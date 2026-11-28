@@ -3342,6 +3342,11 @@ void mal_vm_object_store_hit_marking(MalObject *object, MalValue *field, MalValu
     mal_gc_card(&object->header, value);
 }
 
+void mal_vm_object_slot_store_prototype(MalObject *object) {
+    mal_object_note_prototype_mutation(object);
+    MAL_PERF_COUNT(prototype_epoch_define_invalidations);
+}
+
 void mal_vm_object_store_hit_card(MalObject *object, MalValue value) {
     if (object->header.dirty != MAL_REMEMBERED_FULL &&
         !mal_heap_mark_is_old(mal_heap_mark_load(mal_value_to_heap(value)))) {
@@ -7395,7 +7400,9 @@ MalValue mal_vm_load_known_own_data_miss(MalObject *object, MalValue key_value, 
     return own.desc.value;
 }
 
-void mal_vm_store_known_own_data_miss(MalObject *object, MalValue key_value, MalValue value, MalInlineCache *ic) {
+void mal_vm_store_known_own_data_miss(
+    const MalVm *vm, MalObject *object, MalValue key_value, MalValue value, MalInlineCache *ic
+) {
     assert(object->header.type == MAL_HEAP_OBJECT);
     if (ic != nullptr) MAL_FEEDBACK_OBSERVE_MISS(ic, mal_feedback_receiver(object), key_value, true);
     assert(mal_value_is_string(key_value));
@@ -7409,7 +7416,7 @@ void mal_vm_store_known_own_data_miss(MalObject *object, MalValue key_value, Mal
         if (found >= 0) {
             const MalShapeProp *prop = &object->shape->props[found];
             assert(!(prop->attrs & MAL_PROPERTY_ACCESSOR) && (prop->attrs & MAL_PROPERTY_WRITABLE));
-            mal_vm_object_slot_store(object, prop->slot, value);
+            mal_vm_object_slot_store(vm, object, prop->slot, value);
             if (ic != nullptr) mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
             return;
         }

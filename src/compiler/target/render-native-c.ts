@@ -10574,7 +10574,7 @@ function profileDecisionsForInstruction(
 		}
 	} else if (operation === "property") {
 		if (
-			source.includes("mal_vm_object_slot_store(mal_value_to_object(") ||
+			/mal_vm_object_slot_store(?:_primitive)?\(vm, mal_value_to_object\(/.test(source) ||
 			source.includes("mal_object_field_load_shaped(mal_value_to_object(")
 		) {
 			decisions.push(decision("property.exact-own-slot", "applied"));
@@ -11512,6 +11512,18 @@ class NativeInstructionEmission {
 			this.operandRep(operand) === "string" ||
 			this.operandKind(operand) === COMPILER_VALUE_KIND_STRING
 		);
+	}
+
+	/**
+	 * A store helper, or its `_primitive` variant for a value that is never a heap
+	 * reference, which stores with no generational card.
+	 */
+	storeHelper(helper: string, value: number): string {
+		return ((this.operandKind(value) ?? COMPILER_VALUE_KIND_TOP) &
+			~COMPILER_VALUE_KIND_NUMERIC_PRIMITIVE) ===
+			0
+			? `${helper}_primitive`
+			: helper;
 	}
 
 	nativeNumberOperand(operand: number): string | null {
@@ -16560,7 +16572,7 @@ class NativeInstructionEmission {
 			return [
 				...begin,
 				`if (${fast}) {`,
-				`  mal_vm_constructor_initialization_store(${object}, ${cache}, ${this.boxed(instruction.value)});`,
+				`  ${this.storeHelper("mal_vm_constructor_initialization_store", instruction.value)}(vm, ${object}, ${cache}, ${this.boxed(instruction.value)});`,
 				`} else {`,
 				...fallback.map((line) => `  ${line}`),
 				`}`,
@@ -16652,13 +16664,10 @@ class NativeInstructionEmission {
 			}
 			return numericKey !== null ? ordinary(this.slowPathFramePosition()) : ordinary();
 		}
-		// A value that is never a heap reference stores with no generational card.
-		const storeProbe =
-			((this.operandKind(instruction.value) ?? COMPILER_VALUE_KIND_TOP) &
-				~COMPILER_VALUE_KIND_NUMERIC_PRIMITIVE) ===
-			0
-				? "mal_vm_object_try_store_static_primitive"
-				: "mal_vm_object_try_store_static";
+		const storeProbe = this.storeHelper(
+			"mal_vm_object_try_store_static",
+			instruction.value,
+		);
 		const probe = (): string =>
 			`${receiverName} && ${storeProbe}(vm, ${receiverName}, ${this.boxed(instruction.value)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}])`;
 		const slowStore = [
@@ -16700,7 +16709,7 @@ class NativeInstructionEmission {
 				receiverName,
 				this.boxed(instruction.object),
 				({ index }) =>
-					`mal_vm_object_slot_store(${receiverName}, ${index}, ${this.boxed(instruction.value)});`,
+					`${this.storeHelper("mal_vm_object_slot_store", instruction.value)}(vm, ${receiverName}, ${index}, ${this.boxed(instruction.value)});`,
 				[
 					`${receiverName} = mal_vm_as_object(${this.boxed(instruction.object)});`,
 					...inlineCacheStore,
@@ -18313,7 +18322,7 @@ class NativeInstructionEmission {
 						object,
 						this.boxed(instruction.object),
 						({ index }) =>
-							`mal_vm_object_slot_store(${object}, ${index}, ${this.boxed(instruction.value)});`,
+							`${this.storeHelper("mal_vm_object_slot_store", instruction.value)}(vm, ${object}, ${index}, ${this.boxed(instruction.value)});`,
 						hinted,
 					),
 					"}",
@@ -19769,7 +19778,7 @@ function emitInstruction(
 			case "STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT":
 				return [
 					"MAL_PERF_COUNT(exact_own_slot_stores);",
-					`mal_vm_object_slot_store(mal_value_to_object(${emission.boxed(instruction.object)}), ${nativePlan.slot}, ${emission.boxed(instruction.value)});`,
+					`${emission.storeHelper("mal_vm_object_slot_store", instruction.value)}(vm, mal_value_to_object(${emission.boxed(instruction.object)}), ${nativePlan.slot}, ${emission.boxed(instruction.value)});`,
 				];
 		}
 	}

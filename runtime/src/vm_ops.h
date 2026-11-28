@@ -3005,12 +3005,12 @@ __attribute__((noinline, cold)) void mal_vm_object_store_hit_marking(
 __attribute__((noinline)) void mal_vm_object_store_hit_card(MalObject *object, MalValue value);
 
 /*
- * The write of a monomorphic store hit, whose shape match proves the slot in range.
- * Each site expands it whole: as a plain inline call clang outlined the shared field
- * store, so every hit paid a call and a frame. The marking flag comes through
- * `vm->isolate` rather than the thread's isolate lookup; that plain load lets clang
- * reuse one read across the hits of a call-free stretch, which is sound because only
- * the mutator flips the flag, inside a safepoint or collection that a call reaches.
+ * The write into a slot that the caller's shape check proves in range, such as a
+ * monomorphic store hit. Each site expands it whole: as a plain inline call clang
+ * outlined the shared field store, so every hit paid a call and a frame. The marking
+ * flag is a plain load through `vm->isolate` rather than the thread's isolate lookup,
+ * which is sound because only the mutator flips the flag, inside a safepoint or
+ * collection that a call reaches.
  */
 static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
     const MalVm *vm, MalObject *object, u32 slot, MalValue value
@@ -3085,15 +3085,31 @@ static inline bool mal_vm_property_try_store_static(const MalVm *vm, MalValue re
     return object != nullptr && mal_vm_object_try_store_static(vm, object, value, ic);
 }
 
-/** A store to a slot that Core or a matched class layout proves within the shape. */
-static inline void mal_vm_object_slot_store(MalObject *object, u32 slot, MalValue value) {
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-    }
-    mal_object_field_store_shaped(object, slot, value);
+/** Invalidates the caches that depend on a prototype object before a slot store into it. */
+__attribute__((noinline, cold)) void mal_vm_object_slot_store_prototype(MalObject *object);
+
+/*
+ * A store to a slot that Core or a matched class layout proves within the shape. It
+ * takes the store hit's inline write: as a plain inline call, clang outlined the
+ * whole store in large generated functions, so each one paid a call and a frame.
+ */
+static inline __attribute__((always_inline)) void mal_vm_object_slot_store(
+    const MalVm *vm, MalObject *object, u32 slot, MalValue value
+) {
+    if (__builtin_expect(object->is_prototype, 0)) mal_vm_object_slot_store_prototype(object);
+    mal_vm_object_store_hit(vm, object, slot, value);
 }
 
-void mal_vm_store_known_own_data_miss(MalObject *object, MalValue key, MalValue value, MalInlineCache *ic);
+/** The slot store of a value the compiler proves is never a heap reference. */
+static inline __attribute__((always_inline)) void mal_vm_object_slot_store_primitive(
+    const MalVm *vm, MalObject *object, u32 slot, MalValue value
+) {
+    if (__builtin_expect(object->is_prototype, 0)) mal_vm_object_slot_store_prototype(object);
+    mal_vm_object_store_hit_primitive(vm, object, slot, value);
+}
+
+void mal_vm_store_known_own_data_miss(
+    const MalVm *vm, MalObject *object, MalValue key, MalValue value, MalInlineCache *ic);
 
 // Core proves writability and own presence; cache misses only resolve the physical slot.
 static inline void mal_vm_store_known_own_data(
@@ -3101,7 +3117,7 @@ static inline void mal_vm_store_known_own_data(
 ) {
     MalObject *object = mal_value_to_object(receiver);
     if (ic != nullptr && ic->mode == MAL_IC_MODE_SHAPE && mal_vm_object_try_store_static(vm, object, value, ic)) return;
-    mal_vm_store_known_own_data_miss(object, key, value, ic);
+    mal_vm_store_known_own_data_miss(vm, object, key, value, ic);
 }
 
 static inline bool mal_vm_constructor_try_begin_initialization(
@@ -3131,19 +3147,32 @@ static inline bool mal_vm_constructor_try_begin_initialization(
     u32 old_count = object->shape->inline_count;
     u32 final_count = shape->inline_count;
     if (final_count > object->slot_capacity) return false;
-    for (u32 slot = old_count; slot < final_count; slot++) {
-        mal_object_field_initialize(object, shape, slot, MAL_VALUE_UNDEFINED);
-    }
+    // The new slots held no property value, so overwriting them needs no SATB record,
+    // and undefined is not a heap reference, so they need no card.
+    MalValue *fields = (MalValue *) mal_object_fields_nonempty(object);
+    for (u32 slot = old_count; slot < final_count; slot++) fields[slot] = MAL_VALUE_UNDEFINED;
     object->shape = (MalShape *) shape;
     return true;
 }
 
-static inline void mal_vm_constructor_initialization_store(
-    MalObject *object,
-    const MalInlineCache *site,
-    MalValue value
+/*
+ * A store of an admitted constructor initialization. Admission checked every site
+ * against the shape chain it published and rejected prototype receivers, and the
+ * region between the stores runs no user code or safepoint, so the slot is within
+ * the receiver's shape and the receiver is still no prototype. The barriers stay: the
+ * receiver may have been promoted, or marking started, before admission.
+ */
+static inline __attribute__((always_inline)) void mal_vm_constructor_initialization_store(
+    const MalVm *vm, MalObject *object, const MalInlineCache *site, MalValue value
 ) {
-    mal_object_field_store(object, site->slot, value);
+    mal_vm_object_store_hit(vm, object, site->slot, value);
+}
+
+/** An admitted constructor store of a value the compiler proves is never a heap reference. */
+static inline __attribute__((always_inline)) void mal_vm_constructor_initialization_store_primitive(
+    const MalVm *vm, MalObject *object, const MalInlineCache *site, MalValue value
+) {
+    mal_vm_object_store_hit_primitive(vm, object, site->slot, value);
 }
 
 /** Exact shaped-literal writable-slot overwrite with the ordinary store as fallback. */
@@ -3169,7 +3198,7 @@ static inline bool mal_vm_try_store_known_own_slots(
             MalShape **row = vm->literal_shape_cache[shape_function_index];
             MalShape *expected = row == nullptr ? nullptr : row[shape_cache_index];
             if (expected == nullptr || object->shape != expected) continue;
-            mal_vm_object_slot_store(object, (u32) slot, value);
+            mal_vm_object_slot_store(vm, object, (u32) slot, value);
             mal_vm_record_own_slot(ic, object->shape, expected->props[slot].key, (u32) slot);
             MAL_PERF_COUNT(known_own_slot_store_hits);
             return true;
