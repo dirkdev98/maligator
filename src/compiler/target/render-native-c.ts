@@ -7437,6 +7437,30 @@ interface NativeBuiltinCollectionCallChainAction {
 	readonly role: "property" | "call";
 	/** The brand the chain's call plan proves for the receiver, on the property role. */
 	readonly exactReceiver?: CompilerExactCollectionBrand;
+	/**
+	 * On both roles of an unproven receiver's chain: the capture records which brand it
+	 * captured in a flag the call reads, instead of the call testing the method and brand
+	 * again.
+	 */
+	readonly carried?: true;
+}
+
+/**
+ * A `super.<method>(...)` call naming a Map or Set method. The home object's prototype
+ * decides the callee, so the load resolves the intrinsic method when that prototype is an
+ * intrinsic collection prototype whose methods are intact, and the call then runs the
+ * builtin as a collection chain's call does.
+ */
+interface NativeSuperCollectionCallAction {
+	readonly role: "property" | "call";
+	readonly callIp: number;
+	/** The string constant the key register holds when the load names the method. */
+	readonly keyStringIndex: number;
+	/** The method on the first brand that has it; it names the dispatcher's operation. */
+	readonly operation: NativeBuiltinCollectionCallChain["operation"];
+	readonly brands: ReadonlyArray<"Map" | "Set">;
+	/** The load records which brand it resolved for a receiver of that brand. */
+	readonly carried?: true;
 }
 
 function dataViewAccessorName(call: Omit<NativeDataViewCall, "ip">): string {
@@ -7464,23 +7488,100 @@ function dataViewAccessor(
 
 /**
  * Attaches the call plan's exact receiver brand to each chain's property role, so the
- * capture can skip the brand dispatch the call plan already settled.
+ * capture can skip the brand dispatch the call plan already settled, and marks the
+ * chains whose capture outcome reaches the call in a flag.
  */
-function withExactCollectionReceivers(
+function withCollectionCallFacts(
 	actions: ReadonlyMap<number, NativeBuiltinCollectionCallChainAction>,
 	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
+	fn: BytecodeFunction,
+	reps: ReadonlyArray<RegisterRep>,
+	jumpTargets: ReadonlySet<number>,
 ): ReadonlyMap<number, NativeBuiltinCollectionCallChainAction> {
 	if (actions.size === 0) return actions;
 	return new Map(
 		[...actions].map(([ip, action]) => {
 			const call = nativeInstructions[action.chain.callIp];
-			const exactReceiver =
-				action.role === "property" && call?.kind === "call"
-					? call.exactCollectionReceiver
-					: undefined;
-			return [ip, exactReceiver === undefined ? action : { ...action, exactReceiver }];
+			const callReceiver =
+				call?.kind === "call" ? call.exactCollectionReceiver : undefined;
+			const exactReceiver = action.role === "property" ? callReceiver : undefined;
+			const carried =
+				directCollectionBrands(action.chain, callReceiver).length > 0 &&
+				operandsReachCall(
+					fn,
+					action.chain.propertyIp,
+					action.chain.callIp,
+					reps,
+					jumpTargets,
+				);
+			return [
+				ip,
+				exactReceiver === undefined && !carried
+					? action
+					: {
+							...action,
+							...(exactReceiver === undefined ? {} : { exactReceiver }),
+							...(carried ? { carried: true as const } : {}),
+						},
+			];
 		}),
 	);
+}
+
+const FLAG_SAFE_NUMBER_OPERATORS: ReadonlySet<string> = new Set([
+	"+",
+	"-",
+	"*",
+	"&",
+	"|",
+	"^",
+	"<<",
+	">>",
+	">>>",
+]);
+
+/**
+ * Whether a chain's capture outcome can reach its call in a flag at no cost. Only
+ * register moves, constants and inline Number arithmetic may separate them: across a
+ * call, allocation or poll the flag needs a callee-saved register or a spill, which a
+ * loop around the site pays on every iteration. Any other chain's call tests the loaded
+ * method and the brand again.
+ */
+function operandsReachCall(
+	fn: BytecodeFunction,
+	propertyIp: number,
+	callIp: number,
+	reps: ReadonlyArray<RegisterRep>,
+	jumpTargets: ReadonlySet<number>,
+): boolean {
+	for (let ip = propertyIp + 1; ip < callIp; ip++) {
+		// A path entering between the capture and the call would read a stale flag.
+		if (jumpTargets.has(ip)) return false;
+		const instruction = fn.instructions[ip]!;
+		switch (instruction.opcode) {
+			case "MOVE":
+			case "CREATE_NUMBER":
+			case "CREATE_F64":
+			case "CREATE_BOOLEAN":
+			case "CREATE_STRING":
+			case "CREATE_UNDEFINED":
+			case "CREATE_NULL":
+			case "LOAD_THIS":
+				continue;
+			case "BINARY":
+				if (
+					FLAG_SAFE_NUMBER_OPERATORS.has(instruction.operator) &&
+					isNumericRep(reps[instruction.dst]!) &&
+					isNumericRep(reps[instruction.left]!) &&
+					isNumericRep(reps[instruction.right]!)
+				)
+					continue;
+				return false;
+			default:
+				return false;
+		}
+	}
+	return !jumpTargets.has(callIp);
 }
 
 const EXACT_COLLECTION_PROTOTYPES: Readonly<
@@ -7529,6 +7630,99 @@ function directCollectionBrands(
 	return (["Map", "Set"] as const).filter(
 		(brand) => exactCollectionMethodIntrinsics(brand, chain.operation) !== undefined,
 	);
+}
+
+/** The flag a carried capture sets: 0 for none, else 1 + the captured brand's index. */
+function collectionCaptureFlag(callIp: number): string {
+	return `__collection_capture_${callIp}`;
+}
+
+/**
+ * Registers whose only write is a string constant, with that constant's index. The write
+ * need not reach every read, so a reader that relies on the value still compares it.
+ */
+function stringConstantRegisters(fn: BytecodeFunction): ReadonlyMap<number, number> {
+	const constants = new Map<number, number>();
+	// Parameters arrive in their registers without an instruction.
+	const written = new Set(
+		Array.from({ length: fn.parameterCount }, (_, register) => register),
+	);
+	for (const instruction of fn.instructions) {
+		for (const register of vmInstructionWriteRegisters(instruction)) {
+			if (written.has(register)) constants.delete(register);
+			else if (instruction.opcode === "CREATE_STRING")
+				constants.set(register, instruction.stringIndex);
+			written.add(register);
+		}
+	}
+	return constants;
+}
+
+/**
+ * Pairs each `super` load of a Map or Set method name with the call that immediately
+ * uses it as callee, on the same receiver. Calls with a native plan of their own keep it.
+ */
+function superCollectionCallActions(
+	fn: BytecodeFunction,
+	reps: ReadonlyArray<RegisterRep>,
+	jumpTargets: ReadonlySet<number>,
+	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
+	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
+): ReadonlyMap<number, NativeSuperCollectionCallAction> {
+	const actions = new Map<number, NativeSuperCollectionCallAction>();
+	let constants: ReadonlyMap<number, number> | undefined;
+	for (const [ip, load] of fn.instructions.entries()) {
+		if (load.opcode !== "LOAD_SUPER_PROPERTY") continue;
+		constants ??= stringConstantRegisters(fn);
+		const key = constants.get(load.key);
+		if (key === undefined) continue;
+		const method = String.fromCharCode(...(stringConstants[key] ?? []));
+		const brands = (["Map", "Set"] as const).filter((brand) =>
+			EXACT_COLLECTION_PROTOTYPES[brand].methods.includes(method),
+		);
+		if (brands.length === 0) continue;
+		let callIp: number | undefined;
+		for (
+			let next = ip + 1;
+			next < fn.instructions.length && !jumpTargets.has(next);
+			next++
+		) {
+			const instruction = fn.instructions[next]!;
+			if (instruction.opcode === "CALL") {
+				if (
+					instruction.callee === load.dst &&
+					instruction.thisValue === load.receiver &&
+					nativeInstructions[next] === undefined
+				)
+					callIp = next;
+				break;
+			}
+			const writes = vmInstructionWriteRegisters(instruction);
+			if (
+				writes.includes(load.dst) ||
+				writes.includes(load.receiver) ||
+				instruction.opcode === "JUMP" ||
+				instruction.opcode === "JUMP_IF" ||
+				instruction.opcode === "RETURN" ||
+				instruction.opcode === "THROW"
+			)
+				break;
+		}
+		if (callIp === undefined) continue;
+		const operation =
+			`${brands[0]!}.prototype.${method}` as NativeSuperCollectionCallAction["operation"];
+		const carried = operandsReachCall(fn, ip, callIp, reps, jumpTargets);
+		const action = {
+			callIp,
+			keyStringIndex: key,
+			operation,
+			brands,
+			...(carried ? { carried: true as const } : {}),
+		};
+		actions.set(ip, { ...action, role: "property" });
+		actions.set(callIp, { ...action, role: "call" });
+	}
+	return actions;
 }
 
 function nativeBuiltinCollectionOperation(
@@ -8919,6 +9113,28 @@ function emitBody(
 		if (action.role !== "call") continue;
 		lines.push(`bool __string_method_${action.chain.callIp}_captured = false;`);
 	}
+	const collectionCallChainActions = withCollectionCallFacts(
+		nativeBuiltinCollectionCallChainActionByIp,
+		nativeInstructions,
+		fn,
+		reps,
+		jumpTargets,
+	);
+	const superCollectionCalls = superCollectionCallActions(
+		fn,
+		reps,
+		jumpTargets,
+		stringConstants,
+		nativeInstructions,
+	);
+	for (const action of [
+		...collectionCallChainActions.values(),
+		...superCollectionCalls.values(),
+	]) {
+		if (action.role !== "call" || action.carried !== true) continue;
+		const callIp = "chain" in action ? action.chain.callIp : action.callIp;
+		lines.push(`u8 ${collectionCaptureFlag(callIp)} = 0;`);
+	}
 	for (const action of nativeIteratorCursorActionByIp.values()) {
 		if (action.role !== "initialize") continue;
 		lines.push(
@@ -9388,6 +9604,7 @@ function emitBody(
 		nativeStringSpanAction: undefined,
 		nativeStringMethodChainAction: undefined,
 		nativeBuiltinCollectionCallChainAction: undefined,
+		superCollectionCallAction: undefined,
 		nativeIteratorCursorAction: undefined,
 		deferredIteratorCursor: false,
 		nativeArrayPairDestructureAction: undefined,
@@ -9588,13 +9805,8 @@ function emitBody(
 	registerActions("regexpLiteralAction", regexpLiteralActions);
 	registerActions("nativeStringSpanAction", nativeStringSpanActionByIp);
 	registerActions("nativeStringMethodChainAction", nativeStringMethodChainActionByIp);
-	registerActions(
-		"nativeBuiltinCollectionCallChainAction",
-		withExactCollectionReceivers(
-			nativeBuiltinCollectionCallChainActionByIp,
-			nativeInstructions,
-		),
-	);
+	registerActions("nativeBuiltinCollectionCallChainAction", collectionCallChainActions);
+	registerActions("superCollectionCallAction", superCollectionCalls);
 	registerActions("nativeIteratorCursorAction", nativeIteratorCursorActionByIp);
 	registerActions(
 		"nativeArrayPairDestructureAction",
@@ -10796,6 +11008,7 @@ interface NativeInstructionActions {
 	readonly nativeStringSpanAction?: NativeStringSpanAction;
 	readonly nativeStringMethodChainAction?: NativeStringMethodChainAction;
 	readonly nativeBuiltinCollectionCallChainAction?: NativeBuiltinCollectionCallChainAction;
+	readonly superCollectionCallAction?: NativeSuperCollectionCallAction;
 	readonly nativeIteratorCursorAction?: NativeIteratorCursorAction;
 	readonly deferredIteratorCursor: boolean;
 	readonly nativeArrayPairDestructureAction?: NativeArrayPairDestructureAction;
@@ -11465,6 +11678,96 @@ class NativeInstructionEmission {
 		}
 	}
 
+	/**
+	 * A collection method call on a receiver of unproven brand: the captured brand's
+	 * builtin, a script method through the generic call, or any other native through the
+	 * runtime dispatcher. Without `flag` the call tests the loaded method and the brand
+	 * again, since a flag would stay live across argument evaluation that calls or
+	 * allocates. A receiver whose capture failed is mostly a script object with a method
+	 * of the same name, so the miss skips the other brands' builtins.
+	 */
+	unprovenCollectionCall(
+		instruction: Extract<BytecodeInstruction, { opcode: "CALL" }>,
+		operation: NativeBuiltinCollectionCallChain["operation"],
+		brands: ReadonlyArray<"Map" | "Set">,
+		flag: string | undefined,
+		argsExpr: string,
+	): Array<string> {
+		const args = instruction.arguments;
+		const tmp = `call_result_${this.ip}`;
+		const callResult = (value: string): string => this.callValue(instruction.dst, value);
+		const method = operation.slice(operation.lastIndexOf(".") + 1);
+		const callee = this.boxedOperand(instruction.callee);
+		const receiver = this.boxedOperand(instruction.thisValue);
+		return [
+			...brands.flatMap((brand, index) => {
+				const builtin = this.collectionBuiltinCall(
+					`${brand}.prototype.${method}`,
+					receiver,
+					args,
+				)!;
+				const intrinsics = exactCollectionMethodIntrinsics(brand, operation)!;
+				const captured =
+					flag === undefined
+						? `${callee} == vm->intrinsics[${intrinsics.method}] && mal_value_is_${brand.toLowerCase()}_object(${receiver})`
+						: `${flag} == ${index + 1}`;
+				return [
+					`${index === 0 ? "if" : "} else if"} (${captured}) {`,
+					`  MAL_PERF_COUNT(collection_direct_${brand.toLowerCase()}_${method}_hits);`,
+					`  r${instruction.dst} = ${callResult(builtin.boolean ? `mal_value_new_boolean(${builtin.call})` : builtin.call)};`,
+					...(builtin.mayThrow === true ? [`  ${this.throwCheck()}`] : []),
+				];
+			}),
+			`} else if (!mal_value_is_native_function_object(${callee})) {`,
+			`  MAL_PERF_COUNT(collection_direct_fallbacks);`,
+			`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
+			`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
+			`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+			`} else {`,
+			`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${nativeBuiltinCollectionOperation(operation)}, MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
+			`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
+			`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+			`}`,
+			this.callPoll(),
+		];
+	}
+
+	/**
+	 * With the methods intact, an intrinsic collection prototype as the home object's
+	 * prototype resolves the method's name to the intrinsic method for any receiver; an
+	 * override on the subclass's own prototype is never reached by `super`. Any other
+	 * prototype or key takes the ordinary `load`.
+	 */
+	superCollectionMethodLoad(
+		instruction: Extract<BytecodeInstruction, { opcode: "LOAD_SUPER_PROPERTY" }>,
+		action: NativeSuperCollectionCallAction,
+		load: ReadonlyArray<string>,
+	): Array<string> {
+		const prototype = this.boxed(instruction.object);
+		const receiver = this.boxed(instruction.receiver);
+		const key = `${this.boxed(instruction.key)} == ${this.context.relocation.stringValue(action.keyStringIndex)}`;
+		const flag =
+			action.carried === true ? collectionCaptureFlag(action.callIp) : undefined;
+		return [
+			...action.brands.flatMap((brand, index) => {
+				const intrinsics = exactCollectionMethodIntrinsics(brand, action.operation)!;
+				return [
+					`${index === 0 ? "if" : "} else if"} (${key} && mal_vm_watched_methods_intact(vm) && ${prototype} == vm->intrinsics[${intrinsics.prototype}]) {`,
+					`  r${instruction.dst} = vm->intrinsics[${intrinsics.method}];`,
+					...(flag === undefined
+						? []
+						: [
+								`  ${flag} = mal_value_is_${brand.toLowerCase()}_object(${receiver}) ? ${index + 1} : 0;`,
+							]),
+				];
+			}),
+			`} else {`,
+			...(flag === undefined ? [] : [`  ${flag} = 0;`]),
+			...load.map((line) => `  ${line}`),
+			`}`,
+		];
+	}
+
 	fixedCollectionCall(
 		operation: string,
 		dst: number,
@@ -11984,7 +12287,7 @@ class NativeInstructionEmission {
 		) {
 			const fallback = this.emitGenericInstruction();
 			if (fallback === null) return null;
-			const { chain, exactReceiver } =
+			const { chain, exactReceiver, carried } =
 				this.context.nativeBuiltinCollectionCallChainAction;
 			const receiver = this.boxed(instruction.object);
 			const exact =
@@ -11999,6 +12302,15 @@ class NativeInstructionEmission {
 					const intrinsics = exactCollectionMethodIntrinsics(brand, chain.operation)!;
 					return `(mal_value_is_${brand.toLowerCase()}_object(${receiver}) && mal_vm_try_capture_exact_collection_method(vm, ${receiver}, ${intrinsics.prototype}, ${intrinsics.method}, &r${instruction.dst}))`;
 				});
+				if (carried === true) {
+					const flag = collectionCaptureFlag(chain.callIp);
+					return [
+						`${flag} = ${captures.map((capture, index) => `${capture} ? ${index + 1} : `).join("")}0;`,
+						`if (${flag} == 0) {`,
+						...fallback.map((line) => `  ${line}`),
+						`}`,
+					];
+				}
 				return [
 					`if (!(${captures.join(" || ")})) {`,
 					...fallback.map((line) => `  ${line}`),
@@ -15027,6 +15339,17 @@ class NativeInstructionEmission {
 				: `((MalValue[]){ ${args.map(this.boxedOperand.bind(this)).join(", ")} })`;
 		const tmp = `call_result_${this.ip}`;
 		const callResult = (value: string): string => this.callValue(instruction.dst, value);
+		const superCollectionCall = this.context.superCollectionCallAction;
+		if (superCollectionCall?.role === "call")
+			return this.unprovenCollectionCall(
+				instruction,
+				superCollectionCall.operation,
+				superCollectionCall.brands,
+				superCollectionCall.carried === true
+					? collectionCaptureFlag(superCollectionCall.callIp)
+					: undefined,
+				argsExpr,
+			);
 		const foreign = callPlan?.foreignCall;
 		if (foreign !== undefined) {
 			if (foreign.scalar !== undefined) {
@@ -15767,44 +16090,16 @@ class NativeInstructionEmission {
 			collectionChain?.role === "call"
 				? directCollectionBrands(collectionChain.chain, callPlan?.exactCollectionReceiver)
 				: [];
-		if (collectionChain !== undefined && directBrands.length > 0) {
-			const { operation } = collectionChain.chain;
-			const method = operation.slice(operation.lastIndexOf(".") + 1);
-			const callee = this.boxedOperand(instruction.callee);
-			const receiver = this.boxedOperand(instruction.thisValue);
-			// The call tests the method and brand again rather than carrying the capture's
-			// outcome in a flag: a flag stays live across argument evaluation, which can
-			// cost the surrounding loops a register. A receiver whose capture failed is
-			// mostly a script object with a method of the same name, so the miss skips the
-			// other brands' builtins; the runtime dispatcher still runs any builtin.
-			return [
-				...directBrands.flatMap((brand, index) => {
-					const builtin = this.collectionBuiltinCall(
-						`${brand}.prototype.${method}`,
-						receiver,
-						args,
-					)!;
-					const intrinsics = exactCollectionMethodIntrinsics(brand, operation)!;
-					return [
-						`${index === 0 ? "if" : "} else if"} (${callee} == vm->intrinsics[${intrinsics.method}] && mal_value_is_${brand.toLowerCase()}_object(${receiver})) {`,
-						`  MAL_PERF_COUNT(collection_direct_${brand.toLowerCase()}_${method}_hits);`,
-						`  r${instruction.dst} = ${callResult(builtin.boolean ? `mal_value_new_boolean(${builtin.call})` : builtin.call)};`,
-						...(builtin.mayThrow === true ? [`  ${this.throwCheck()}`] : []),
-					];
-				}),
-				`} else if (!mal_value_is_native_function_object(${callee})) {`,
-				`  MAL_PERF_COUNT(collection_direct_fallbacks);`,
-				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
-				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
-				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
-				`} else {`,
-				`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${nativeBuiltinCollectionOperation(operation)}, MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
-				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
-				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
-				`}`,
-				this.callPoll(),
-			];
-		}
+		if (collectionChain !== undefined && directBrands.length > 0)
+			return this.unprovenCollectionCall(
+				instruction,
+				collectionChain.chain.operation,
+				directBrands,
+				collectionChain.carried === true
+					? collectionCaptureFlag(collectionChain.chain.callIp)
+					: undefined,
+				argsExpr,
+			);
 		if (
 			collectionChain?.role === "call" &&
 			collectionChain.chain.calleeGuard === "elided"
@@ -18118,11 +18413,16 @@ class NativeInstructionEmission {
 				return [
 					`r${instruction.dst} = mal_vm_op_load_prototype(vm, ${this.boxed(instruction.object)});`,
 				];
-			case "LOAD_SUPER_PROPERTY":
-				return [
+			case "LOAD_SUPER_PROPERTY": {
+				const load = [
 					`r${instruction.dst} = mal_vm_op_load_super_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.receiver)});`,
 					this.throwCheck(),
 				];
+				const collectionCall = this.context.superCollectionCallAction;
+				return collectionCall?.role === "property"
+					? this.superCollectionMethodLoad(instruction, collectionCall, load)
+					: load;
+			}
 			case "SET_FUNCTION_NAME":
 				// Installs the "name" data property from an already-evaluated key; no user code.
 				return [

@@ -19,8 +19,8 @@ function field(line: string, name: string): number {
 	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
 }
 
-function mapStats(binary: string): string {
-	const result = spawnSync(binary, [], {
+function mapStats(binary: string, args: ReadonlyArray<string> = []): string {
+	const result = spawnSync(binary, args, {
 		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf-8",
 	});
@@ -76,5 +76,15 @@ describe("collection method capture on exact receivers", () => {
 
 	it("captures ordinary Maps and Sets inline at sites of unknown receivers", () => {
 		expect(field(mapStats(mutableCompiled), "exact_capture_hits")).toBeGreaterThan(0);
+	});
+
+	it("runs super calls on Map and Set subclasses as direct builtin calls", () => {
+		// Each round makes two super.get calls on the Map subclass, one super.has, and
+		// two super.has calls on the Set subclass.
+		const rounds = 1000;
+		const line = mapStats(mutableCompiled, ["super", String(rounds)]);
+		expect(field(line, "direct_get_hits")).toBeGreaterThanOrEqual(2 * rounds);
+		expect(field(line, "direct_map_has_hits")).toBeGreaterThanOrEqual(rounds);
+		expect(field(line, "direct_set_has_hits")).toBeGreaterThanOrEqual(2 * rounds);
 	});
 });

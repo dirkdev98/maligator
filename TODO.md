@@ -156,11 +156,6 @@ static generated-code size and helper counts do not establish runtime cost.
       Express: span exclusions, method loads in another block, and loads with several
       uses).
 
-- [ ] Close the last 10 to 18 retired instructions per call between unproven and
-      proven Map/Set calls. The call re-tests the receiver's brand because carrying the
-      capture result across argument evaluation cost javascript-v2's inner loops more
-      than it saved; carry it only when the arguments make no calls.
-
 - [ ] Order program-wide specialization discovery by hotness or cost. The discovery
       budget skips about half of Express's functions for every local specialization.
 
