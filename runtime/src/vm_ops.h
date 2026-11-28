@@ -1979,7 +1979,11 @@ static inline MalValue mal_vm_load_known_own_data(MalValue receiver, MalValue ke
     return mal_vm_load_known_own_data_miss(object, key, ic);
 }
 
-// Every inherited-method hit outside the inline probe runs this check.
+// Every inherited-method hit outside the inline probe runs this check. The inherited
+// value rows keep the plain public-overflow test instead of the key-aware
+// `mal_object_overflow_may_hold`: inlined into every hit, the key check measurably slows
+// untagged receivers, and a symbol-tagged receiver still hits through the out-of-line
+// stub and holder probes.
 static inline __attribute__((always_inline)) bool mal_vm_local_inherited_value_try_load_static(
     const MalObject *object, const MalInlineCache *ic, MalValue *out
 ) {
@@ -2362,7 +2366,7 @@ static inline bool mal_vm_inherited_stub_value_row_holds(
 static inline __attribute__((always_inline)) bool mal_vm_inherited_stub_value_try_load(
     const MalVm *vm, const MalObject *object, MalValue key, MalValue *out
 ) {
-    if ((u8) object->header.type != MAL_HEAP_OBJECT || mal_object_has_public_overflow(object)) {
+    if ((u8) object->header.type != MAL_HEAP_OBJECT || mal_object_overflow_may_hold(object, key)) {
         return false;
     }
     const MalObject *prototype = mal_object_prototype(object);
@@ -2973,7 +2977,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
     // Structural mutations eagerly invalidate it, leaving an O(1) hit guard.
     if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
         key == ic->key && mal_object_prototype(object) == ic->obj &&
-        !mal_object_has_public_overflow(object) && object->extensible) {
+        mal_object_strings_shaped(object) && object->extensible) {
         const MalShape *child = ic->poly_shape[0];
         u32 old_count = object->shape->inline_count;
         if (object->watched_method_proto) {
@@ -5115,7 +5119,7 @@ static inline bool mal_vm_inherited_accessor_row_holds(
         return false;
     }
     const MalObject *object = mal_value_to_object(object_value);
-    if (mal_object_has_public_overflow(object)) return false;
+    if (mal_object_overflow_may_hold(object, key_value)) return false;
     const MalObject *prototype = mal_object_prototype(object);
     return (object->shape == ic->shape && prototype == ic->proto_object[0]) ||
         (ic->poly_count == 2 && object->shape == mal_ic_accessor_alternate_shape(ic) &&
@@ -5308,7 +5312,7 @@ static inline i32 mal_vm_has_cached(MalVm *vm, MalValue object_value, MalValue k
     if (row->shape != object->shape || row->key != key ||
         row->prototype != mal_object_prototype(object) ||
         row->epoch != vm->isolate->prototype_chain_epoch ||
-        mal_object_has_public_overflow(object)) {
+        mal_object_overflow_may_hold(object, key)) {
         return -1;
     }
     MAL_PERF_COUNT(has_cache_hits);

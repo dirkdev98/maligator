@@ -303,6 +303,7 @@ MalTable *mal_table_new(void) {
     table->entry_capacity = 0;
     table->iterator_pins = 0;
     table->process_environment = false;
+    table->non_symbol_keys = false;
     table->slots = nullptr;
     table->entries = nullptr;
 
@@ -459,6 +460,7 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
     u32 entry_index = table->entry_count++;
     MalTableEntry *entry = &table->entries[entry_index];
     entry->key = encoded | mal_table_hash_fingerprint(hash);
+    if (key.kind != MAL_KEY_SYMBOL) table->non_symbol_keys = true;
     entry->payload.value = mal_value_new_undefined();
 
     if (table->slot_capacity != 0) {

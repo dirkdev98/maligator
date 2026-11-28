@@ -279,6 +279,16 @@ static bool mal_object_shapes_private(const MalObject *object) {
         object->shape != mal_shape_dictionary_empty();
 }
 
+/**
+ * A new string-keyed data property can join the shape: no table string precedes it.
+ * A dictionary-mode object always has a public table, so only a symbol-only one
+ * needs the sentinel comparison.
+ */
+static bool mal_object_shapes_strings(const MalObject *object) {
+    return !mal_object_has_public_overflow(object) ||
+        (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty());
+}
+
 static void mal_object_dictionarize(MalObject *object);
 
 MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol) {
@@ -417,6 +427,8 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     if (mal_object_note_prototype_mutation(object)) {
         MAL_PERF_COUNT(prototype_epoch_define_invalidations);
     }
+    // The table may already hold public symbols that a shaped string followed.
+    bool private_only = !mal_object_has_public_overflow(object);
     MalTable *table = mal_object_ensure_overflow(object);
     MalShape *public_shape = shape->tree_root;
     MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
@@ -441,7 +453,7 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     for (u32 i = 0; i < count; i++) mal_gc_write_barrier(fields[i]);
     for (u32 i = 0; i < kept; i++) fields[i] = values[i];
     object->shape = public_shape;
-    object->overflow_private_only = true;
+    object->overflow_private_only = private_only;
     return true;
 }
 
@@ -450,7 +462,11 @@ MalTable *mal_object_properties(MalObject *object) {
     // to dictionary mode first. Callers (seal/freeze, array length, Reflect-style
     // direct set) already imply or tolerate dictionarization.
     mal_object_dictionarize(object);
-    return mal_object_ensure_overflow(object);
+    MalTable *table = mal_object_ensure_overflow(object);
+    // Callers insert rows directly, and process.env relies on its table owning every
+    // string key so that no shape store bypasses coercion.
+    table->non_symbol_keys = true;
+    return table;
 }
 
 bool mal_object_is_extensible(const MalObject *object) {
@@ -885,7 +901,7 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
             }
             // An attribute transition needs the dictionary's full descriptor
             // compatibility machinery.
-        } else if (!mal_object_has_public_overflow(object) &&
+        } else if (mal_object_shapes_strings(object) &&
             (mal_object_desc_is_default_data(desc) ||
                 mal_object_shapes_attributed_data(object, desc)) &&
             (mal_object_can_add_shaped_property(object) ||
@@ -911,13 +927,13 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
     }
 
     // Symbols and appended accessors can keep the existing string slots in place.
-    // Later string additions follow the shape's prefix in the tail so reflection
+    // String additions after a table string follow it in the tail so reflection
     // preserves insertion order.
     bool tail_property = object->header.type == MAL_HEAP_OBJECT && !object->is_arguments
         && object->shape->inline_count != 0
         && (key.kind == MAL_KEY_SYMBOL ||
             (key.kind == MAL_KEY_STRING
-                && (mal_object_desc_is_accessor(*desc) || mal_object_has_public_overflow(object))
+                && (mal_object_desc_is_accessor(*desc) || !mal_object_shapes_strings(object))
                 && mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0))
         && (mal_object_overflow(object) == nullptr
             || mal_table_size(mal_object_overflow(object)) < MAL_SHAPE_ORDINARY_SLOTS);

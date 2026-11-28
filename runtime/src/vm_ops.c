@@ -3407,7 +3407,7 @@ static bool mal_ic_prototype_epoch_current(const MalInlineCache *ic) {
 static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
     const MalObject *object, const MalInlineCache *ic
 ) {
-    if (object->shape != ic->shape || mal_object_has_public_overflow(object)) {
+    if (object->shape != ic->shape || mal_object_overflow_may_hold(object, ic->key)) {
         return false;
     }
     if (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
@@ -3594,7 +3594,7 @@ mal_vm_property_try_load_static_rows(
         if (stub->key == ic->key && stub->mode == MAL_IC_MODE_INHERITED_VALUE &&
             stub->poly_count > 0 && stub->receiver_type == MAL_HEAP_OBJECT &&
             (u8) object->header.type == MAL_HEAP_OBJECT && object->shape == stub->shape &&
-            prototype == stub->proto_object[0] && !mal_object_has_public_overflow(object)) {
+            prototype == stub->proto_object[0] && !mal_object_overflow_may_hold(object, ic->key)) {
             mal_perf_ic_load_inherited_hit();
             return (MalStaticPropertyProbeResult) { .hit = true, .value = stub->value };
         }
@@ -7479,7 +7479,7 @@ __attribute__((noinline)) bool mal_vm_inherited_holder_try_load(
     }
 
     const MalObject *object = mal_value_to_object(receiver);
-    if (object->shape != ic->shape || mal_object_has_public_overflow(object)) {
+    if (object->shape != ic->shape || mal_object_overflow_may_hold(object, ic->key)) {
         return false;
     }
     if (mal_object_prototype(object) != ic->proto_object[0] ||
@@ -7791,7 +7791,7 @@ static bool mal_ic_try_record_inherited_slot(
         return false;
     }
 
-    bool dictionary_receiver = mal_object_has_public_overflow(object);
+    bool dictionary_receiver = mal_object_overflow_may_hold(object, key_value);
     if ((dictionary_receiver && (internal_state || object->shape->inline_count != 0)) ||
         resolution.holder == nullptr ||
         !mal_ic_chain_object_admits(resolution.holder, key)) {
@@ -7932,7 +7932,7 @@ static bool mal_ic_try_record_missing(
         return false;
     }
     MalObject *object = mal_value_to_object(receiver);
-    if (mal_object_has_public_overflow(object)) {
+    if (mal_object_overflow_may_hold(object, key_value)) {
         return false;
     }
 
@@ -8032,7 +8032,7 @@ static bool mal_ic_try_record_inherited_getter(
         return false;
     }
     MalObject *object = mal_value_to_object(receiver);
-    if (mal_object_has_public_overflow(object)) return false;
+    if (mal_object_overflow_may_hold(object, key_value)) return false;
     bool found_holder = false;
     for (MalObject *cursor = mal_object_prototype(object); cursor != nullptr;
          cursor = mal_object_prototype(cursor)) {
@@ -8078,7 +8078,7 @@ static bool mal_ic_try_record_inherited_getter(
 static bool mal_ic_try_record_inherited_setter(
     MalObject *object, MalKey key, MalValue key_value, MalInlineCache *ic
 ) {
-    if (object->header.type != MAL_HEAP_OBJECT || mal_object_has_public_overflow(object)) {
+    if (object->header.type != MAL_HEAP_OBJECT || mal_object_overflow_may_hold(object, key_value)) {
         return false;
     }
     MalPropertyResolution resolution = mal_object_resolve_property(object, key);
@@ -9115,7 +9115,9 @@ static void mal_vm_op_store_object_property_ic(
             mal_object_field_store(object, prop->slot, value);
             return;
         }
-        if (idx < 0 && !mal_object_has_public_overflow(object) && object->extensible &&
+        if (idx < 0 && object->extensible &&
+            (!mal_object_has_public_overflow(object) ||
+             (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty())) &&
             mal_object_can_add_shaped_property(object) &&
             mal_ic_key_is_stable_string(key_value) &&
             mal_ic_can_apply_transition_store(object, key)) {

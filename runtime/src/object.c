@@ -587,6 +587,10 @@ void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count)
     object->slot_capacity = (u8) capacity;
 }
 
+bool mal_object_public_overflow_may_hold(const MalObject *object, MalValue key) {
+    return mal_object_overflow(object)->non_symbol_keys || !mal_value_is_string(key);
+}
+
 void mal_object_record_slot_dictionary_migration(MalObject *object) {
     if (mal_object_fields(object) != nullptr && !object->slots_owned
         && object->header.storage == MAL_HEAP_STORAGE_DYNAMIC) {

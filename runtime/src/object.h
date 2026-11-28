@@ -194,6 +194,30 @@ static inline bool mal_object_has_public_overflow(const MalObject *object) {
     return mal_object_overflow(object) != nullptr && !object->overflow_private_only;
 }
 
+/**
+ * Whether no string-keyed own property lives in the overflow table. Symbol keys
+ * never enter a shape, so a symbol-keyed property must not push the string
+ * properties added after it out of the shape: own-keys order lists all strings
+ * before any symbol, so the shape can keep growing in front of a symbol-only table.
+ */
+static inline bool mal_object_strings_shaped(const MalObject *object) {
+    const MalTable *overflow = mal_object_overflow(object);
+    return overflow == nullptr || !overflow->non_symbol_keys;
+}
+
+bool mal_object_public_overflow_may_hold(const MalObject *object, MalValue key);
+
+/**
+ * Whether the overflow table may hold a public own property named `key`, which a
+ * cache row proven against the shape alone cannot see. A symbol-only table never
+ * holds a string key, so a symbol-keyed tag on a receiver keeps its string rows.
+ * Site-cache hits inline this, so the key is only examined out of line.
+ */
+static inline bool mal_object_overflow_may_hold(const MalObject *object, MalValue key) {
+    return __builtin_expect(mal_object_has_public_overflow(object), 0) &&
+        mal_object_public_overflow_may_hold(object, key);
+}
+
 static inline bool mal_object_is_process_environment(const MalObject *object) {
     const MalTable *properties = mal_object_overflow(object);
     return properties != nullptr && properties->process_environment;

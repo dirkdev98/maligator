@@ -38,6 +38,12 @@ struct MalTable {
     u32 entry_capacity;
     u32 iterator_pins;
     bool process_environment;
+    /**
+     * Some row was ever inserted under a string or index key. It never clears, so a
+     * false value proves an object's overflow table holds symbols only and its shape
+     * still lists every string-keyed property.
+     */
+    bool non_symbol_keys;
     i32 *slots;
     MalTableEntry *entries;
 };
