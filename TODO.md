@@ -164,6 +164,15 @@ static generated-code size and helper counts do not establish runtime cost.
 - [ ] Order program-wide specialization discovery by hotness or cost. The discovery
       budget skips about half of Express's functions for every local specialization.
 
+- [ ] Port the callee-summary refinement of direct calls into Core. The pass that
+      applied a known callee's effect summary to its call (`refine-direct-call-effects`)
+      was deleted in the Core cutover (85a77e814) and never ported; its fact kind is
+      still declared but nothing creates it, so every call with a known target still
+      invalidates all memory facts. Measured upper bound if every call were transparent:
+      0.49% of self-compile and 0.06% of Express; non-call barriers (constructor and
+      literal `defineProperty`, boxed binary ops that may call `valueOf`, computed-key
+      loads, stores that could hit a setter) lose about 3.7 times more facts.
+
 - [ ] Keep an inlined method's number result unboxed into its caller. An inlined
       `this.x * 2.5 + this.y` on a class-known receiver boxes its result because the
       inlined body's result check ends the region before the caller's `s +=`; letting
