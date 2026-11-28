@@ -947,16 +947,15 @@ static inline __attribute__((always_inline)) void mal_heap_cell_init(
     }
 }
 
-/* The inline fast path hands out the lowest claimed cell; claims, large cells, profiling
- * and injected failures go out of line. */
-static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_storage(
-    MalHeap *heap, usize alloc_size, MalHeapType type, bool clear_payload
+/* The inline fast path hands out the lowest claimed cell of a small size class, or
+ * returns null; claims, profiling and injected failures go out of line. Callers that
+ * allocate one size repeatedly can compute its class once. */
+static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_class(
+    MalHeap *heap, u32 size_class, MalHeapType type, bool clear_payload
 ) {
-    if (alloc_size - 1 >= MAL_GC_LARGE_THRESHOLD) return nullptr;
 #if MAL_PROFILE
     if (heap->profile_state != nullptr) return nullptr;
 #endif
-    u32 size_class = mal_heap_size_class(alloc_size);
     MalHeapCellCursor *cursor = &heap->cell_cursors[size_class];
     u64 bits = cursor->bits;
     if (__builtin_expect(bits == 0, 0)) return nullptr;
@@ -965,6 +964,13 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_s
         cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * MAL_GC_CELL_ALIGN);
     mal_heap_cell_init(heap, cell, type, mal_heap_class_cell_size(size_class), clear_payload);
     return cell;
+}
+
+static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_storage(
+    MalHeap *heap, usize alloc_size, MalHeapType type, bool clear_payload
+) {
+    if (alloc_size - 1 >= MAL_GC_LARGE_THRESHOLD) return nullptr;
+    return mal_heap_cell_take_class(heap, mal_heap_size_class(alloc_size), type, clear_payload);
 }
 
 static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take(

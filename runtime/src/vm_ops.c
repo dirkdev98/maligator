@@ -2268,16 +2268,97 @@ static bool mal_vm_capture_value(MalEnv *env, i32 owner_function_index, i32 inde
     return false;
 }
 
+// Snapshot only a sparse slice whose owner exceeds the copied display.
+static i32 mal_vm_closure_snapshot_count(const MalVm *vm, const MalClosureCaptureLayout *layout) {
+    i32 value_count = layout != nullptr && layout->values != nullptr &&
+            layout->value_count > 0 && layout->value_count <= 16 ? layout->value_count : 0;
+    if (value_count == 0) return 0;
+    i32 owner = layout->values[0].owner_function_index;
+    if (owner < 0 || owner >= vm->runtime_image->function_count ||
+            vm->runtime_image->functions[owner].captured_count <= value_count + 1) {
+        return 0;
+    }
+    for (i32 i = 1; i < value_count; i++) {
+        if (layout->values[i].owner_function_index != owner) return 0;
+    }
+    return value_count;
+}
+
+// Each plan reproduces exactly what mal_vm_create_function derives for a layout
+// without a value snapshot; everything else keeps the general path.
+static void mal_vm_plan_closure_captures(
+    const MalVm *vm, const MalFunction *definition, MalClosureMetadata *metadata
+) {
+    const MalClosureCaptureLayout *layout = definition->closure_captures;
+    i32 count = definition->closure_capture_owner_count;
+    metadata->capture_plan = MAL_CLOSURE_CAPTURES_GENERAL;
+    metadata->capture_owner = -1;
+    metadata->capture_owner_count = 0;
+    if (layout == nullptr) {
+        metadata->capture_plan = MAL_CLOSURE_CAPTURES_CHAIN;
+    } else if (mal_vm_closure_snapshot_count(vm, layout) == 0) {
+        if (count == 0) {
+            metadata->capture_plan = MAL_CLOSURE_CAPTURES_NONE;
+        } else if (count == 1) {
+            metadata->capture_plan = MAL_CLOSURE_CAPTURES_OWNER;
+            metadata->capture_owner = layout->owners[0];
+        } else if (count > 1 && count <= UINT8_MAX && layout->owners[0] >= 0 &&
+                layout->owners[count - 1] - layout->owners[0] == count - 1) {
+            metadata->capture_plan = MAL_CLOSURE_CAPTURES_CONSECUTIVE;
+            metadata->capture_owner = layout->owners[count - 1];
+            metadata->capture_owner_count = (u8) count;
+        }
+    }
+    // A frame copy fills every value of the layout.
+    bool copies = layout != nullptr && layout->values != nullptr &&
+        layout->value_count > 0 && layout->value_count <= 16;
+    metadata->capture_values = copies ? layout->values : nullptr;
+    metadata->capture_value_count = copies ? (u8) layout->value_count : 0;
+    metadata->frame_copy_size_class = copies
+        ? (u8) mal_heap_size_class(
+            sizeof(MalFunctionObject) + sizeof(MalEnv) + ((usize) layout->value_count + 1) * sizeof(MalValue))
+        : 0;
+}
+
+static inline __attribute__((always_inline)) MalClosureMetadataPool *mal_vm_closure_metadata_pool(MalVm *vm) {
+#if MAL_REALMS
+    return &vm->current_realm->closure_metadata;
+#else
+    return &vm->closure_metadata;
+#endif
+}
+
+// Null until the definition's first closure in this realm builds the row.
+static inline __attribute__((always_inline)) MalClosureMetadata *mal_vm_closure_metadata_row(
+    MalVm *vm, i32 function_index
+) {
+    usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
+    usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
+    MalClosureMetadataPool *pool = mal_vm_closure_metadata_pool(vm);
+    MalClosureMetadata *page = page_index < pool->page_count ? pool->pages[page_index] : nullptr;
+    return page != nullptr && page[slot].values[MAL_FUNCTION_NAME_SLOT] != 0 ? &page[slot] : nullptr;
+}
+
 static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadata(
-    MalVm *vm, MalClosureMetadataPool *pool, usize page_index, usize slot,
-    const MalFunction *definition
+    MalVm *vm, i32 function_index, const MalFunction *definition
 ) {
     if (definition->compiled != nullptr &&
         (definition->property_ic_count > 0 || definition->literal_shape_count > 0)) {
         // Later closures share the definition's rows, just as they share this metadata.
-        i32 function_index = (i32) (page_index * MAL_CLOSURE_METADATA_PAGE_SIZE + slot);
         mal_vm_ensure_function_caches(vm, function_index);
     }
+    if (vm->closure_metadata_shape == nullptr) {
+        // Every closure cell is built from a row, so the fast paths load the shape unchecked.
+        vm->closure_metadata_shape = mal_function_object_metadata_shape(
+            &vm->heap,
+            mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH),
+            mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME),
+            true);
+        assert(vm->closure_metadata_shape->inline_count == 2);
+    }
+    usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
+    usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
+    MalClosureMetadataPool *pool = mal_vm_closure_metadata_pool(vm);
     if (page_index >= pool->page_count) {
         usize count = ((usize) vm->function_capacity + MAL_CLOSURE_METADATA_PAGE_SIZE - 1)
             / MAL_CLOSURE_METADATA_PAGE_SIZE;
@@ -2321,41 +2402,45 @@ static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadat
         .values = {mal_value_from_i32(definition->length), mal_value_from_string(name)},
         .storage = {.prototype = prototype, .fields = page[slot].values},
     };
+    mal_vm_plan_closure_captures(vm, definition, &page[slot]);
     return &page[slot];
+}
+
+static inline __attribute__((always_inline)) MalClosureMetadata *mal_vm_closure_metadata(
+    MalVm *vm, i32 function_index, const MalFunction *definition
+) {
+    MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
+    return metadata != nullptr ? metadata : mal_vm_init_closure_metadata(vm, function_index, definition);
 }
 
 // The caller fills the capture tail and sets the creation environment.
 static MalFunctionObject *mal_vm_new_closure(
     MalVm *vm, i32 function_index, const MalFunction *definition, usize capture_bytes
 ) {
-    usize page_index = (u32) function_index / MAL_CLOSURE_METADATA_PAGE_SIZE;
-    usize slot = (u32) function_index % MAL_CLOSURE_METADATA_PAGE_SIZE;
-#if MAL_REALMS
-    MalClosureMetadataPool *pool = &vm->current_realm->closure_metadata;
-#else
-    MalClosureMetadataPool *pool = &vm->closure_metadata;
-#endif
-    MalClosureMetadata *page = page_index < pool->page_count ? pool->pages[page_index] : nullptr;
-    MalClosureMetadata *metadata = page != nullptr && page[slot].values[MAL_FUNCTION_NAME_SLOT] != 0
-        ? &page[slot] : mal_vm_init_closure_metadata(vm, pool, page_index, slot, definition);
-    MalShape *shape = vm->closure_metadata_shape;
-    if (__builtin_expect(shape == nullptr, 0)) {
-        shape = mal_function_object_metadata_shape(
-            &vm->heap,
-            mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH),
-            mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME),
-            true);
-        vm->closure_metadata_shape = shape;
-    }
+    MalClosureMetadata *metadata = mal_vm_closure_metadata(vm, function_index, definition);
     return mal_function_object_new(
         &vm->heap,
-        shape,
+        vm->closure_metadata_shape,
         function_index,
         metadata,
         capture_bytes);
 }
 
-static MalValue mal_vm_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env) {
+// A closure cell from the definition's precomputed size class, or null when the
+// class has no claimed cell left and the general allocator must refill it.
+static inline __attribute__((always_inline)) MalFunctionObject *mal_vm_try_take_closure(
+    MalVm *vm, i32 function_index, MalClosureMetadata *metadata, u32 size_class
+) {
+    MalHeapHeader *cell = mal_heap_cell_take_class(
+        &vm->heap, size_class, MAL_HEAP_FUNCTION_OBJECT, false);
+    if (__builtin_expect(cell == nullptr, 0)) return nullptr;
+    return mal_function_object_init(
+        &vm->heap, (MalFunctionObject *) cell, vm->closure_metadata_shape, function_index, metadata);
+}
+
+static __attribute__((noinline)) MalValue mal_vm_create_function(
+    MalVm *vm, i32 function_index, MalEnv *creation_env
+) {
     const MalFunction *definition = &vm->runtime_image->functions[function_index];
     const MalClosureCaptureLayout *layout = definition->closure_captures;
     i32 capture_count = layout != nullptr
@@ -2364,23 +2449,7 @@ static MalValue mal_vm_create_function(MalVm *vm, i32 function_index, MalEnv *cr
         creation_env, layout->owners, capture_count);
     usize capture_bytes = capture_count > 1 && !complete_capture_chain
         ? sizeof(MalEnv) + ((usize) capture_count + 1) * sizeof(void *) : 0;
-    i32 value_count = layout != nullptr && layout->values != nullptr &&
-            layout->value_count > 0 && layout->value_count <= 16 ? layout->value_count : 0;
-    if (value_count > 0) {
-        i32 owner = layout->values[0].owner_function_index;
-        // Snapshot only a sparse slice whose owner exceeds the copied display.
-        if (owner < 0 || owner >= vm->runtime_image->function_count ||
-                vm->runtime_image->functions[owner].captured_count <= value_count + 1) {
-            value_count = 0;
-        } else {
-            for (i32 i = 1; i < value_count; i++) {
-                if (layout->values[i].owner_function_index != owner) {
-                    value_count = 0;
-                    break;
-                }
-            }
-        }
-    }
+    i32 value_count = mal_vm_closure_snapshot_count(vm, layout);
     usize value_bytes = value_count > 0 ? sizeof(MalEnv) + ((usize) value_count + 1) * sizeof(MalValue) : 0;
     if (value_bytes > capture_bytes) capture_bytes = value_bytes;
     MalFunctionObject *function = mal_vm_new_closure(vm, function_index, definition, capture_bytes);
@@ -2437,31 +2506,67 @@ static MalValue mal_vm_create_function(MalVm *vm, i32 function_index, MalEnv *cr
     return mal_value_from_function_object(function);
 }
 
+// Closures are created per call. Once the definition has a row, its plan resolves
+// the creation scope without consulting the layout, and the cell comes from a
+// fixed size class; any other case takes mal_vm_create_function.
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env) {
-    return mal_vm_create_function(vm, function_index, creation_env);
+    MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
+    if (__builtin_expect(metadata == nullptr, 0)) {
+        return mal_vm_create_function(vm, function_index, creation_env);
+    }
+    MalEnv *env;
+    switch (metadata->capture_plan) {
+        case MAL_CLOSURE_CAPTURES_NONE:
+            env = nullptr;
+            break;
+        case MAL_CLOSURE_CAPTURES_CHAIN:
+            env = creation_env;
+            break;
+        case MAL_CLOSURE_CAPTURES_OWNER: {
+            MalEnv *owner = mal_vm_capture_owner_at(creation_env, metadata->capture_owner, 0);
+            env = owner != nullptr ? mal_env_tag_single_owner(owner) : creation_env;
+            break;
+        }
+        case MAL_CLOSURE_CAPTURES_CONSECUTIVE:
+            // The chain certificate of mal_vm_capture_chain_is_complete; a chain
+            // without one may still be complete, which the general path decides.
+            if (creation_env == nullptr || mal_env_is_single_owner(creation_env) ||
+                    creation_env->compact_chain_length != metadata->capture_owner_count ||
+                    creation_env->function_index != metadata->capture_owner) {
+                return mal_vm_create_function(vm, function_index, creation_env);
+            }
+            env = creation_env;
+            break;
+        default:
+            return mal_vm_create_function(vm, function_index, creation_env);
+    }
+    MalFunctionObject *function = mal_vm_try_take_closure(
+        vm, function_index, metadata, mal_heap_size_class(sizeof(MalFunctionObject)));
+    if (__builtin_expect(function == nullptr, 0)) {
+        return mal_vm_create_function(vm, function_index, creation_env);
+    }
+    function->creation_env = env;
+    return mal_value_from_function_object(function);
 }
 
-// The compiler emits a frame copy only for a closure whose every capture is an
-// initialized immutable value in this frame, so the display is always complete
-// and the cell needs no room for an owner vector fallback.
-MalValue mal_vm_create_function_from_frame(MalVm *vm, i32 function_index, const MalValue *values) {
-    const MalFunction *definition = &vm->runtime_image->functions[function_index];
-    const MalClosureCaptureLayout *layout = definition->closure_captures;
-    assert(layout != nullptr && layout->values != nullptr);
-    i32 value_count = layout->value_count;
-    assert(value_count > 0 && value_count <= 16);
-    MalFunctionObject *function = mal_vm_new_closure(
-        vm, function_index, definition,
-        sizeof(MalEnv) + ((usize) value_count + 1) * sizeof(MalValue));
+static __attribute__((noinline)) MalValue mal_vm_remember_closure(MalFunctionObject *function) {
+    mal_gc_remember_if_old(&function->object.header);
+    return mal_value_from_function_object(function);
+}
+
+static inline __attribute__((always_inline)) MalValue mal_vm_fill_frame_copy(
+    MalFunctionObject *function, const MalClosureCaptureValue *layout, i32 value_count,
+    const MalValue *values
+) {
     MalEnv *captures = (MalEnv *) (function + 1);
     captures->parent = (MalEnv *) function;
     captures->function_index = MAL_ENV_CAPTURE_VALUES;
     captures->slot_count = value_count;
     captures->compact_parent = false;
     captures->compact_chain_length = 0;
-    ((const MalClosureCaptureValue **)(void *) captures->slots)[0] = layout->values;
+    ((const MalClosureCaptureValue **)(void *) captures->slots)[0] = layout;
     for (i32 i = 0; i < value_count; i++) {
-        MalValue value = values[layout->values[i].captured_index];
+        MalValue value = values[layout[i].captured_index];
         assert(!mal_value_is_empty(value));
 #if defined(__wasi__)
         captures->slots[i + 1] = value;
@@ -2470,8 +2575,41 @@ MalValue mal_vm_create_function_from_frame(MalVm *vm, i32 function_index, const 
 #endif
     }
     function->creation_env = captures;
-    mal_gc_remember_if_old(&function->object.header);
+    // A cell born old remembers the values in its display. The call stays a tail
+    // call, so the fast path keeps no register live across it.
+    if (__builtin_expect(mal_heap_mark_is_old(mal_heap_mark_load(&function->object.header)), 0)) {
+        return mal_vm_remember_closure(function);
+    }
     return mal_value_from_function_object(function);
+}
+
+static __attribute__((noinline)) MalValue mal_vm_create_function_from_frame_slow(
+    MalVm *vm, i32 function_index, const MalValue *values
+) {
+    const MalFunction *definition = &vm->runtime_image->functions[function_index];
+    const MalClosureCaptureLayout *layout = definition->closure_captures;
+    assert(layout != nullptr && layout->values != nullptr);
+    i32 value_count = layout->value_count;
+    assert(value_count > 0 && value_count <= 16);
+    MalFunctionObject *function = mal_vm_new_closure(
+        vm, function_index, definition,
+        sizeof(MalEnv) + ((usize) value_count + 1) * sizeof(MalValue));
+    return mal_vm_fill_frame_copy(function, layout->values, value_count, values);
+}
+
+// The compiler emits a frame copy only for a closure whose every capture is an
+// initialized immutable value in this frame, so the display is always complete
+// and the cell needs no room for an owner vector fallback.
+MalValue mal_vm_create_function_from_frame(MalVm *vm, i32 function_index, const MalValue *values) {
+    MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
+    MalFunctionObject *function = metadata != nullptr && metadata->capture_values != nullptr
+        ? mal_vm_try_take_closure(vm, function_index, metadata, metadata->frame_copy_size_class)
+        : nullptr;
+    if (__builtin_expect(function == nullptr, 0)) {
+        return mal_vm_create_function_from_frame_slow(vm, function_index, values);
+    }
+    return mal_vm_fill_frame_copy(
+        function, metadata->capture_values, metadata->capture_value_count, values);
 }
 
 void mal_op_create_function(MalCallable *callable, const MalInstruction *instruction) {

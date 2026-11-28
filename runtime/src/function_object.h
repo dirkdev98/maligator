@@ -6,6 +6,7 @@
 typedef struct MalVm MalVm;
 typedef struct MalString MalString;
 typedef struct MalEnv MalEnv;
+typedef struct MalClosureCaptureValue MalClosureCaptureValue;
 #if MAL_REALMS
 typedef struct MalRealm MalRealm;
 #endif
@@ -20,10 +21,33 @@ typedef enum MalFunctionOwnKey {
 
 enum { MAL_FUNCTION_NAME_SLOT = 1 };
 
+/** How a closure links its captures; fixed per definition by its capture layout. */
+typedef enum MalClosureCapturePlan : u8 {
+    // A closed image proved the closure reads no enclosing scope.
+    MAL_CLOSURE_CAPTURES_NONE,
+    // A dynamic image retains the whole lexical chain.
+    MAL_CLOSURE_CAPTURES_CHAIN,
+    // One owner, linked as a tagged single owner when the chain reaches it.
+    MAL_CLOSURE_CAPTURES_OWNER,
+    // Consecutive owners whose chain certificate can prove the creation scope exact.
+    MAL_CLOSURE_CAPTURES_CONSECUTIVE,
+    // Value snapshots and owner vectors.
+    MAL_CLOSURE_CAPTURES_GENERAL,
+} MalClosureCapturePlan;
+
 typedef struct MalClosureMetadata {
     MalObjectStorage storage;
     MalValue values[2];
     struct MalClosureMetadata *named;
+    // The creation plan precomputes what each closure of the definition would
+    // otherwise rederive from its capture layout.
+    const MalClosureCaptureValue *capture_values;
+    i32 capture_owner;
+    u8 capture_owner_count;
+    MalClosureCapturePlan capture_plan;
+    // A frame copy fills the definition's whole value display, from this size class.
+    u8 capture_value_count;
+    u8 frame_copy_size_class;
 } MalClosureMetadata;
 
 typedef struct MalFunctionObject {
@@ -131,20 +155,17 @@ MalShape *mal_function_object_metadata_shape(
     MalHeap *heap, MalKey length_key, MalKey name_key, bool named);
 
 /**
- * A fresh closure borrows immutable property values from its definition. The caller
- * initializes its capture tail before any allocation, publication, or safepoint.
+ * A fresh closure borrows immutable property values from its definition, whose
+ * metadata shape holds `length` and `name` inline. The caller initializes its capture
+ * tail before any allocation, publication, or safepoint.
  */
-static inline MalFunctionObject *mal_function_object_new(
+static inline __attribute__((always_inline)) MalFunctionObject *mal_function_object_init(
     MalHeap *heap,
+    MalFunctionObject *function,
     MalShape *metadata_shape,
     i32 function_index,
-    MalClosureMetadata *metadata,
-    usize capture_bytes
+    MalClosureMetadata *metadata
 ) {
-    assert(metadata_shape->inline_count == 2);
-    MalFunctionObject *function = mal_heap_alloc_uninitialized(
-        heap, sizeof(MalFunctionObject) + capture_bytes,
-        MAL_HEAP_FUNCTION_OBJECT);
     // Closures are created per call, so the fresh cell is initialized in place rather
     // than through the generic object and shaped-value constructors.
     MalHeapHeader header = function->object.header;
@@ -162,8 +183,23 @@ static inline MalFunctionObject *mal_function_object_new(
     function->creation_env = nullptr;
 #if MAL_REALMS
     function->realm = heap->current_realm;
+#else
+    (void) heap;
 #endif
     return function;
+}
+
+static inline MalFunctionObject *mal_function_object_new(
+    MalHeap *heap,
+    MalShape *metadata_shape,
+    i32 function_index,
+    MalClosureMetadata *metadata,
+    usize capture_bytes
+) {
+    MalFunctionObject *function = mal_heap_alloc_uninitialized(
+        heap, sizeof(MalFunctionObject) + capture_bytes,
+        MAL_HEAP_FUNCTION_OBJECT);
+    return mal_function_object_init(heap, function, metadata_shape, function_index, metadata);
 }
 
 /** Load one of the two immutable definition properties without consulting its shape. */
