@@ -538,6 +538,13 @@ distinct when measuring text work.
       only keys interned pattern strings, so `new RegExp(source)` with a computed
       `source` recompiles on every call, even when the same text repeats.
 
+- [ ] Cache symbol-keyed property reads and writes on ordinary objects. router 2.3.0
+      tags every request with `req[matchedRoute]`; after f4dc14a5c kept string
+      properties shaped, in-process Express on that router still retires 3.21G against
+      2.87G with a string-keyed tag, from the tag's own uncached symbol reads and writes
+      and two overflow-table allocations per request. Router's tracing check (five
+      native `hasSubscribers` getter calls per layer) costs a further 0.26G.
+
 - [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,220
       instructions against Node's 740; `test()` and projected execs now run at or below
       Node. Inside the call (825): the C entry and RegExpBuiltinExec frame with its
