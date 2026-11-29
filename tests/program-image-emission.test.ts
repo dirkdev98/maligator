@@ -1990,9 +1990,9 @@ describe("emit-program-image instruction packing", () => {
 			)!,
 		);
 		expect(callee).toMatch(
-			/MAL_FRAME_ENTER\(&__frame_record, \w+, \(__mal_relocation->function_base \+ 1\)\)/,
+			/MAL_FRAME_ENTER_INDEX\(&__frame_record, \w+, \(__mal_relocation->function_base \+ 1\)\)/,
 		);
-		expect(callee).not.toMatch(/MAL_FRAME_ENTER\(&__frame_record, \w+, \d/);
+		expect(callee).not.toMatch(/MAL_FRAME_ENTER(?:_INDEX)?\(&__frame_record, \w+, \d/);
 	});
 
 	it("rejects an invalid translation-unit budget", () => {

@@ -1156,14 +1156,18 @@ function compiledCachePrologue(
 // record, so a body that calls out before entering its frame declares the record first.
 const FRAME_RECORD_DECLARATION = "    MalNativeFrame __frame_record;";
 
+/** `descriptorIndex` is the descriptor's index field, or undefined when records carry the index. */
 function compiledFrameEntry(
 	symbol: string,
 	functionIndex: string,
+	descriptorIndex: string | undefined,
 	recordDeclared = false,
 ): Array<string> {
+	const enter =
+		descriptorIndex === undefined ? "MAL_FRAME_ENTER_INDEX" : "MAL_FRAME_ENTER";
 	return [
 		...(recordDeclared ? [] : [FRAME_RECORD_DECLARATION]),
-		`    MalNativeFrame *const __frame_row = MAL_FRAME_ENTER(&__frame_record, ${frameDescriptorName(symbol)}, ${functionIndex});`,
+		`    MalNativeFrame *const __frame_row = ${enter}(&__frame_record, ${frameDescriptorName(symbol)}, ${functionIndex});`,
 	];
 }
 
@@ -1172,10 +1176,11 @@ function compiledFrameDescriptor(
 	symbol: string,
 	owner: string,
 	ownerDeclaration: string,
+	descriptorIndex: string | undefined,
 ): Array<string> {
 	return [
 		`${ownerDeclaration};`,
-		`MAL_FRAME_DESC(${frameDescriptorName(symbol)}, ${owner});`,
+		`MAL_FRAME_DESC(${frameDescriptorName(symbol)}, ${owner}, ${descriptorIndex ?? ".record_index = true"});`,
 	];
 }
 
@@ -1286,6 +1291,11 @@ interface NativeRelocationExpressions {
 	/** Slots in first-use order, referenced as `<link symbol>[slot]`. */
 	readonly link: ReadonlyArray<NativeLinkSlot>;
 	readonly functionIndex: (index: number) => string;
+	/**
+	 * A frame descriptor's static initializer field naming the function's index, or
+	 * undefined when the index depends on where the overlay is spliced.
+	 */
+	frameDescriptorIndex(index: number): string | undefined;
 	ownerFunctionIndex(index: number): string;
 	globalIndex(index: number): string;
 	stringIndex(index: number): string;
@@ -1341,6 +1351,11 @@ function nativeRelocationExpressions(
 		},
 		link,
 		functionIndex: (index) => indexed("function_base", index),
+		frameDescriptorIndex: (index) => {
+			if (!enabled) return `.function_index = ${index}`;
+			if (relative) return undefined;
+			return `.function_index_slot = &${indexed("function_base", index)}`;
+		},
 		ownerFunctionIndex: (index) =>
 			index < 0 ? String(index) : indexed("function_base", index),
 		globalIndex: (index) => {
@@ -5056,7 +5071,12 @@ function emitCompiledVariant(
 		);
 	if (directEntry === undefined && !bodyEntry) lines.push(`    (void) entry_state;`);
 	lines.push(
-		...compiledFrameEntry(entrySymbol, relocation.functionIndex(index), true),
+		...compiledFrameEntry(
+			entrySymbol,
+			relocation.functionIndex(index),
+			relocation.frameDescriptorIndex(index),
+			true,
+		),
 		`    if (__frame_row == nullptr) return ${directEntry === undefined ? "MAL_VALUE_UNDEFINED" : zeroOf(directEntry.resultRepresentation)};`,
 		...COMPILED_ENTRY_SCOPE,
 	);
@@ -5283,6 +5303,7 @@ function emitCompiledVariant(
 		entrySymbol,
 		entrySymbol,
 		`${linkage === "static" ? "static " : ""}${resultType} ${entrySymbol}(${parameterList})`,
+		relocation.frameDescriptorIndex(index),
 	);
 	const split = splitNativeFunction(
 		{
@@ -5510,6 +5531,7 @@ function emitCompiledVariant(
 					symbol,
 					fullSymbol,
 					`${fullLinkage}${resultType} ${fullSymbol}(${parameterList})`,
+					relocation.frameDescriptorIndex(index),
 				)),
 		...definition,
 	];
@@ -7269,6 +7291,7 @@ function emitResumableFunction(
 			symbol,
 			symbol,
 			`${linkage === "static" ? "static " : ""}MalValue ${symbol}(${coroutineParameters})`,
+			relocation.frameDescriptorIndex(index),
 		),
 		`${linkage === "static" ? "static " : ""}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((aligned(64))) MalValue ${symbol}(${coroutineParameters}) {`,
 	);
@@ -7282,7 +7305,7 @@ function emitResumableFunction(
 	lines.push(`    (void) new_target;`);
 	// A refused resume settles the coroutine as the throwing body would.
 	lines.push(
-		...compiledFrameEntry(symbol, self),
+		...compiledFrameEntry(symbol, self, relocation.frameDescriptorIndex(index)),
 		`    if (__frame_row == nullptr) {`,
 		isAsyncFunction
 			? `        if (entry_state != nullptr) mal_vm_op_async_complete_compiled(vm, (MalAsyncFunctionState *) entry_state, MAL_VALUE_UNDEFINED, true, vm->completion.value);`

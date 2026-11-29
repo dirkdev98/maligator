@@ -183,9 +183,11 @@ typedef enum MalTypeofResult {
     MAL_TYPEOF_RESULT_COUNT,
 } MalTypeofResult;
 
-typedef enum MalCompletionKind {
+/* Generated code tests for a throw after every call and most runtime helpers. A bool
+ * underlying type tells the compiler THROW is the only other kind, so every such test
+ * is one load and one bit test, and tests of the same completion fold together. */
+typedef enum MalCompletionKind : bool {
     MAL_COMPLETION_NORMAL,
-    MAL_COMPLETION_RETURN,
     MAL_COMPLETION_THROW,
 } MalCompletionKind;
 
@@ -1603,9 +1605,11 @@ static inline MalEnv *mal_vm_capture_owner_at(MalEnv *env, i32 owner_function_in
 
 #if defined(__APPLE__)
 #define MAL_COMPILED_TEXT_SECTION "__TEXT,__mal_js,regular,pure_instructions"
+#define MAL_COMPILED_FRAME_DESC_SECTION "__DATA,__mal_frames"
 #else
 // A C-identifier name makes the linker define __start_/__stop_ bounds for it.
 #define MAL_COMPILED_TEXT_SECTION "mal_js_text"
+#define MAL_COMPILED_FRAME_DESC_SECTION "mal_js_frames"
 #endif
 
 struct MalCompiledFrameDesc;
@@ -1620,10 +1624,17 @@ struct MalCompiledFrameDesc;
  */
 typedef struct MalNativeFrame {
 #if MAL_NATIVE_FRAME_WALK
-    /** Identifies the record a walk found at its function's frame offset. */
+    /** The descriptor of the function that wrote the record, or null while it is absent. */
     const struct MalCompiledFrameDesc *desc;
+    /**
+     * The writing activation's frame pointer. A walk accepts a record only at its own
+     * frame, so a stale record of an earlier activation never stands for this one.
+     */
+    uptr frame;
 #endif
+    /** Unwritten in a walked record whose descriptor holds the index. */
     i32 function_index;
+    /** One past the entry in the function's position table; zero means no position. */
     i32 position_entry;
 #if MAL_PROFILE
     i32 site_id;
@@ -1631,14 +1642,28 @@ typedef struct MalNativeFrame {
 } MalNativeFrame;
 
 #if MAL_NATIVE_FRAME_WALK
-/** A generated function that owns a frame record; its layout is learned on first entry. */
+/**
+ * A generated function that owns a frame record. Every descriptor sits in
+ * MAL_COMPILED_FRAME_DESC_SECTION, so a walk knows each frame-owning function without
+ * entries registering themselves, and learns a record's offset the first time it
+ * finds one; see mal_vm_walk_compiled_frames.
+ */
 typedef struct MalCompiledFrameDesc {
     const void *code;
-    /** The record's offset from the function's frame pointer; zero until registered. */
-    _Atomic(i32) frame_offset;
+    /**
+     * The function's index lives here rather than in every record: in the link slot
+     * when set, else in function_index. A relocated overlay's index depends on where it
+     * was spliced, so its records carry the index (record_index).
+     */
+    const i32 *function_index_slot;
+    i32 function_index;
+    bool record_index;
+    /** The record's offset from the function's frame pointer; zero until a walk finds it. */
+    i32 frame_offset;
 } MalCompiledFrameDesc;
-
-void mal_compiled_frame_register(MalCompiledFrameDesc *desc, i32 frame_offset);
+// A walk reads the section as an array. Compilers may align a global this large to 16
+// bytes, so a size that is a multiple of 16 keeps the descriptors contiguous.
+static_assert(sizeof(MalCompiledFrameDesc) % 16 == 0, "frame descriptor section stride");
 #endif
 
 static inline bool mal_native_frame_hidden(const MalNativeFrame *frame) {
@@ -1959,16 +1984,15 @@ typedef struct MalVm {
     /**
      * The limit compiled entries compare against. It holds stack_limit except while
      * a conservative image's poll is pending: its calls skip return polls, so a
-     * request raises the isolate's word and the next entry services the safepoint.
-     * A precise image points at its own word, since its roots are only published
-     * at polls. See mal_vm_sync_entry_stack_limit.
+     * request raises this word through the isolate's entry_stack_limit pointer and
+     * the next entry services the safepoint. A precise image's word is not reachable
+     * from requests, since its roots are only published at polls. See
+     * mal_vm_sync_entry_stack_limit.
      */
 #if defined(__wasi__)
-    uptr *entry_stack_limit;
-    uptr own_entry_stack_limit;
+    uptr entry_stack_limit;
 #else
-    _Atomic(uptr) *entry_stack_limit;
-    _Atomic(uptr) own_entry_stack_limit;
+    _Atomic(uptr) entry_stack_limit;
 #endif
     /** Highest address of the OS thread stack the isolate was created on, or zero
      * when unknown; the main fiber's conservative root scan ends here. */
@@ -2845,16 +2869,26 @@ void mal_vm_throw_stack_overflow(MalVm *vm);
 
 static inline uptr mal_vm_entry_stack_limit(const MalVm *vm) {
 #if defined(__wasi__)
-    return *vm->entry_stack_limit;
+    return vm->entry_stack_limit;
 #else
-    return atomic_load_explicit(vm->entry_stack_limit, memory_order_relaxed);
+    return atomic_load_explicit(&vm->entry_stack_limit, memory_order_relaxed);
 #endif
 }
 
-/** Point compiled entries at the right limit word and load the running stack's limit. */
+/** Load the running stack's limit; a conservative image's word also takes poll requests. */
 void mal_vm_sync_entry_stack_limit(MalVm *vm);
+/** Withdraw the VM's limit word from poll requests before its memory goes away. */
+void mal_vm_detach_entry_stack_limit(MalVm *vm);
 /** An entry below its limit: false after an overflow or termination, else polls serviced. */
 bool mal_vm_enter_compiled_limit(MalVm *vm);
+#if MAL_NATIVE_FRAME_WALK
+/**
+ * mal_vm_enter_compiled_limit for a walked frame. Only walks read a frame record,
+ * behind the compiler's back, so passing the record here is what keeps the compiler
+ * from deleting its stores: an escaped record may be read by every later call.
+ */
+bool mal_vm_enter_compiled_frame_limit(MalVm *vm, const MalNativeFrame *record);
+#endif
 /** Allocate the frame rows or report the overflow; the entry's row when it proceeds. */
 MalNativeFrame *mal_vm_enter_compiled_slow(MalVm *vm, i32 function_index);
 
@@ -2883,7 +2917,7 @@ static inline MalNativeFrame *mal_vm_push_native_frame(
     MalNativeFrame *row = &vm->native_frames[count];
     *row = (MalNativeFrame) {
         .function_index = function_index,
-        .position_entry = -1,
+        .position_entry = 0,
 #if MAL_PROFILE
         .site_id = -1,
 #endif
@@ -2911,26 +2945,28 @@ static inline bool mal_vm_enter_compiled(MalVm *vm, i32 function_index) {
 #if MAL_NATIVE_FRAME_WALK
 /** The caller-owned record of a walked frame, or nullptr after recording a RangeError. */
 static inline __attribute__((always_inline)) MalNativeFrame *mal_vm_enter_compiled_frame(
-    MalVm *vm, MalNativeFrame *record, MalCompiledFrameDesc *desc, i32 function_index,
-    void *frame_address
+    MalVm *vm, MalNativeFrame *record, const MalCompiledFrameDesc *desc, void *frame_address
 ) {
     MAL_PERF_COUNT(compiled_enter_calls);
-    *record = (MalNativeFrame) {
-        .desc = desc,
-        .function_index = function_index,
-        .position_entry = -1,
-    };
-    // Registered before the stack check: the overflow's own capture walks this frame.
-    if (__builtin_expect(
-            atomic_load_explicit(&desc->frame_offset, memory_order_relaxed) == 0, 0)) {
-        mal_compiled_frame_register(desc, (i32) ((char *) record - (char *) frame_address));
-    }
+    // Written before the stack check: the overflow's own capture walks this frame.
+    record->desc = desc;
+    record->frame = (uptr) frame_address;
+    record->position_entry = 0;
     // A zero limit admits every address.
     if (__builtin_expect(mal_vm_native_stack_address() < mal_vm_entry_stack_limit(vm), 0) &&
-            !mal_vm_enter_compiled_limit(vm)) {
+            !mal_vm_enter_compiled_frame_limit(vm, record)) {
         return nullptr;
     }
     return record;
+}
+
+/** mal_vm_enter_compiled_frame for a descriptor whose records carry the function index. */
+static inline __attribute__((always_inline)) MalNativeFrame *mal_vm_enter_compiled_frame_index(
+    MalVm *vm, MalNativeFrame *record, const MalCompiledFrameDesc *desc, i32 function_index,
+    void *frame_address
+) {
+    record->function_index = function_index;
+    return mal_vm_enter_compiled_frame(vm, record, desc, frame_address);
 }
 #endif
 
@@ -2953,7 +2989,7 @@ static inline i32 mal_function_position_entry_id(const MalFunction *function, i3
 
 static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFrame *frame) {
     return mal_function_position_entry_id(
-        &vm->runtime_image->functions[frame->function_index], frame->position_entry);
+        &vm->runtime_image->functions[frame->function_index], frame->position_entry - 1);
 }
 
 static inline void mal_vm_leave_compiled(MalVm *vm) {

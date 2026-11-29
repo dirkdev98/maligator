@@ -1328,6 +1328,7 @@ void mal_vm_free(MalVm *vm) {
     vm->frames = nullptr;
     vm->frame_count = 0;
     vm->frame_capacity = 0;
+    mal_vm_detach_entry_stack_limit(vm);
 }
 
 // Rebase a spliced instruction's references into the merged tables. Function
@@ -4814,20 +4815,30 @@ __attribute__((cold, noinline)) void mal_vm_throw_stack_overflow(MalVm *vm) {
 
 void mal_vm_sync_entry_stack_limit(MalVm *vm) {
 #if !defined(__wasi__)
-    if (vm->runtime_image != nullptr && vm->runtime_image->conservative_stack_roots) {
-        vm->entry_stack_limit = &vm->isolate->entry_stack_limit;
-        atomic_store_explicit(vm->entry_stack_limit, vm->stack_limit, memory_order_relaxed);
-        // Stored after the real limit, so a request between the two is not lost.
-        if (mal_vm_gc_poll_requested(vm)) {
-            atomic_store_explicit(vm->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
-        }
-        return;
+    bool conservative = vm->runtime_image != nullptr && vm->runtime_image->conservative_stack_roots;
+    atomic_store_explicit(
+        &vm->isolate->entry_stack_limit, conservative ? &vm->entry_stack_limit : nullptr,
+        memory_order_release);
+    atomic_store_explicit(&vm->entry_stack_limit, vm->stack_limit, memory_order_relaxed);
+    // Stored after the real limit, so a request between the two is not lost.
+    if (conservative && mal_vm_gc_poll_requested(vm)) {
+        atomic_store_explicit(&vm->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
     }
-    vm->entry_stack_limit = &vm->own_entry_stack_limit;
-    atomic_store_explicit(vm->entry_stack_limit, vm->stack_limit, memory_order_relaxed);
 #else
-    vm->entry_stack_limit = &vm->own_entry_stack_limit;
-    *vm->entry_stack_limit = vm->stack_limit;
+    vm->entry_stack_limit = vm->stack_limit;
+#endif
+}
+
+void mal_vm_detach_entry_stack_limit(MalVm *vm) {
+#if !defined(__wasi__)
+    MalIsolateLocals *isolate = vm->isolate;
+    _Atomic(uptr) *expected = &vm->entry_stack_limit;
+    if (!atomic_compare_exchange_strong(&isolate->entry_stack_limit, &expected, nullptr)) return;
+    // A request from another thread may still hold the word; it is a few instructions long.
+    while (atomic_load(&isolate->entry_stack_limit_requests) != 0) {
+    }
+#else
+    (void) vm;
 #endif
 }
 
@@ -4844,6 +4855,16 @@ __attribute__((cold, noinline)) bool mal_vm_enter_compiled_limit(MalVm *vm) {
     if (mal_vm_gc_poll_requested(vm)) mal_vm_sync_entry_stack_limit(vm);
     return true;
 }
+
+#if MAL_NATIVE_FRAME_WALK
+__attribute__((cold, noinline)) bool mal_vm_enter_compiled_frame_limit(
+    MalVm *vm, const MalNativeFrame *record
+) {
+    // An opaque use, so interprocedural optimization cannot mark the record unescaped.
+    __asm__ volatile("" : : "r"(record) : "memory");
+    return mal_vm_enter_compiled_limit(vm);
+}
+#endif
 
 __attribute__((cold, noinline)) MalNativeFrame *mal_vm_enter_compiled_slow(
     MalVm *vm, i32 function_index
@@ -4904,60 +4925,21 @@ static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
 }
 
 #if MAL_NATIVE_FRAME_WALK
-/* Every registered descriptor, sorted by code address when a capture needs it.
- * Registration happens once per generated function and captures are rare next to
- * calls, so one lock serves both. */
+/* Every frame descriptor in the executable, sorted by code address on the first walk.
+ * Walks learn record offsets as they go, so one lock serves both. */
 static pthread_mutex_t g_compiled_frames_lock = PTHREAD_MUTEX_INITIALIZER;
 static MalCompiledFrameDesc **g_compiled_frames;
 static usize g_compiled_frame_count;
-static usize g_compiled_frame_capacity;
-static bool g_compiled_frames_sorted = true;
+static bool g_compiled_frames_loaded;
 static uptr g_compiled_text_start;
 static uptr g_compiled_text_end;
 
 #if !defined(__APPLE__)
 extern const char __start_mal_js_text[] __attribute__((weak));
 extern const char __stop_mal_js_text[] __attribute__((weak));
+extern MalCompiledFrameDesc __start_mal_js_frames[] __attribute__((weak));
+extern MalCompiledFrameDesc __stop_mal_js_frames[] __attribute__((weak));
 #endif
-
-static void mal_compiled_text_bounds(const void *code) {
-#if defined(__APPLE__)
-    Dl_info info;
-    unsigned long size = 0;
-    if (dladdr(code, &info) == 0 || info.dli_fbase == nullptr) return;
-    const u8 *start = getsectiondata(
-        (const struct mach_header_64 *) info.dli_fbase, "__TEXT", "__mal_js", &size);
-    if (start == nullptr) return;
-    g_compiled_text_start = (uptr) start;
-    g_compiled_text_end = (uptr) start + size;
-#else
-    (void) code;
-    g_compiled_text_start = (uptr) __start_mal_js_text;
-    g_compiled_text_end = (uptr) __stop_mal_js_text;
-#endif
-}
-
-void mal_compiled_frame_register(MalCompiledFrameDesc *desc, i32 frame_offset) {
-    pthread_mutex_lock(&g_compiled_frames_lock);
-    if (atomic_load_explicit(&desc->frame_offset, memory_order_relaxed) == 0) {
-        if (g_compiled_frame_count == g_compiled_frame_capacity) {
-            usize capacity = g_compiled_frame_capacity == 0 ? 256 : g_compiled_frame_capacity * 2;
-            MalCompiledFrameDesc **frames = realloc(g_compiled_frames, capacity * sizeof *frames);
-            // Without a slot the function stays out of traces and retries on its next entry.
-            if (frames == nullptr) goto done;
-            g_compiled_frames = frames;
-            g_compiled_frame_capacity = capacity;
-        }
-        // All generated descriptors belong to this executable. A linker may merge
-        // the compiled section into standard text, so missing bounds stay unknown.
-        if (g_compiled_frame_count == 0) mal_compiled_text_bounds(desc->code);
-        g_compiled_frames[g_compiled_frame_count++] = desc;
-        g_compiled_frames_sorted = false;
-        atomic_store_explicit(&desc->frame_offset, frame_offset, memory_order_release);
-    }
-done:
-    pthread_mutex_unlock(&g_compiled_frames_lock);
-}
 
 static int mal_compiled_frame_compare(const void *left, const void *right) {
     uptr a = (uptr) (*(MalCompiledFrameDesc *const *) left)->code;
@@ -4965,7 +4947,42 @@ static int mal_compiled_frame_compare(const void *left, const void *right) {
     return a < b ? -1 : a > b;
 }
 
-static const MalCompiledFrameDesc *mal_compiled_frame_containing(uptr address) {
+/* Generated code links into the runtime's executable, so its sections bound every
+ * frame-owning function. Without them a walk finds no compiled frames. */
+static void mal_compiled_frames_load(void) {
+    g_compiled_frames_loaded = true;
+    MalCompiledFrameDesc *descs = nullptr;
+    usize count = 0;
+#if defined(__APPLE__)
+    Dl_info info;
+    if (dladdr((const void *) mal_compiled_frames_load, &info) == 0 || info.dli_fbase == nullptr) return;
+    const struct mach_header_64 *header = (const struct mach_header_64 *) info.dli_fbase;
+    unsigned long size = 0;
+    const u8 *text = getsectiondata(header, "__TEXT", "__mal_js", &size);
+    if (text != nullptr) {
+        g_compiled_text_start = (uptr) text;
+        g_compiled_text_end = (uptr) text + size;
+    }
+    descs = (MalCompiledFrameDesc *) getsectiondata(header, "__DATA", "__mal_frames", &size);
+    count = descs == nullptr ? 0 : size / sizeof *descs;
+#else
+    // A linker may merge the compiled section into standard text, so missing bounds
+    // stay unknown and leave the descriptor lookup as the only filter.
+    g_compiled_text_start = (uptr) __start_mal_js_text;
+    g_compiled_text_end = (uptr) __stop_mal_js_text;
+    descs = __start_mal_js_frames;
+    count = descs == nullptr ? 0 : (usize) (__stop_mal_js_frames - __start_mal_js_frames);
+#endif
+    if (count == 0) return;
+    MalCompiledFrameDesc **frames = malloc(count * sizeof *frames);
+    if (frames == nullptr) return;
+    for (usize index = 0; index < count; index++) frames[index] = &descs[index];
+    qsort(frames, count, sizeof *frames, mal_compiled_frame_compare);
+    g_compiled_frames = frames;
+    g_compiled_frame_count = count;
+}
+
+static MalCompiledFrameDesc *mal_compiled_frame_containing(uptr address) {
     // Unknown bounds leave the record's descriptor check as the only filter.
     if (g_compiled_text_end != 0 &&
             (address < g_compiled_text_start || address >= g_compiled_text_end)) {
@@ -4992,8 +5009,36 @@ static uptr mal_vm_running_stack_top(const MalVm *vm) {
 typedef struct MalWalkedFrame {
     /** The compiled function's frame pointer, which orders it against interpreted frames. */
     uptr frame;
-    const MalNativeFrame *record;
+    /** The record as of the walk, with the function index its descriptor may hold. */
+    MalNativeFrame row;
 } MalWalkedFrame;
+
+/*
+ * The live record of `desc`'s function in the frame at `caller`, whose callee's frame
+ * is at `frame`, or nullptr while the function has none. The record lies between the
+ * callee's frame record and the function's own; the first walk to find it there
+ * learns its offset, which is fixed for the function's code. Only a record naming
+ * this frame counts, so stale records of earlier activations and spilled copies of
+ * the descriptor never match.
+ */
+static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *mal_compiled_frame_record(
+    MalCompiledFrameDesc *desc, uptr frame, uptr caller
+) {
+    if (desc->frame_offset != 0) {
+        const MalNativeFrame *record = (const MalNativeFrame *) (caller + (uptr) (intptr_t) desc->frame_offset);
+        if ((uptr) record <= frame) return nullptr;
+        return record->desc == desc && record->frame == caller ? record : nullptr;
+    }
+    for (uptr slot = frame + 2 * sizeof(uptr); slot + sizeof(MalNativeFrame) <= caller;
+         slot += sizeof(uptr)) {
+        const MalNativeFrame *record = (const MalNativeFrame *) slot;
+        if (record->desc == desc && record->frame == caller) {
+            desc->frame_offset = (i32) ((intptr_t) slot - (intptr_t) caller);
+            return record;
+        }
+    }
+    return nullptr;
+}
 
 /* Compiled frames from the innermost outwards, counting past `capacity`. The walk
  * ends at the first frame record that does not lie above the previous one. Like the
@@ -5005,26 +5050,26 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     uptr frame = (uptr) __builtin_frame_address(0);
     usize count = 0;
     pthread_mutex_lock(&g_compiled_frames_lock);
-    if (!g_compiled_frames_sorted) {
-        qsort(g_compiled_frames, g_compiled_frame_count, sizeof *g_compiled_frames,
-              mal_compiled_frame_compare);
-        g_compiled_frames_sorted = true;
-    }
+    if (!g_compiled_frames_loaded) mal_compiled_frames_load();
     for (;;) {
         const uptr *link = (const uptr *) frame;
         uptr caller = link[0];
         uptr return_address = link[1];
         if (caller <= frame || caller >= top || (caller & (sizeof(uptr) - 1)) != 0) break;
         // A call that ends its function returns to the first byte of the next one.
-        const MalCompiledFrameDesc *desc = mal_compiled_frame_containing(return_address - 1);
-        if (desc != nullptr) {
-            i32 offset = atomic_load_explicit(&desc->frame_offset, memory_order_acquire);
-            const MalNativeFrame *record = (const MalNativeFrame *) ((const char *) caller + offset);
-            if (offset != 0 && (uptr) record > frame && (uptr) (record + 1) <= top &&
-                    record->desc == desc) {
-                if (count < capacity) out[count] = (MalWalkedFrame) {.frame = caller, .record = record};
-                count++;
+        MalCompiledFrameDesc *desc = mal_compiled_frame_containing(return_address - 1);
+        const MalNativeFrame *record = desc == nullptr ? nullptr : mal_compiled_frame_record(desc, frame, caller);
+        if (record != nullptr) {
+            if (count < capacity) {
+                i32 function_index = desc->record_index ? record->function_index
+                    : desc->function_index_slot != nullptr ? *desc->function_index_slot
+                    : desc->function_index;
+                out[count] = (MalWalkedFrame) {
+                    .frame = caller,
+                    .row = {.function_index = function_index, .position_entry = record->position_entry},
+                };
             }
+            count++;
         }
         frame = caller;
     }
@@ -5039,7 +5084,7 @@ i32 mal_vm_innermost_compiled_function(MalVm *vm) {
     usize capacity = sizeof frames / sizeof frames[0];
     usize count = mal_vm_walk_compiled_frames(vm, frames, capacity);
     for (usize index = 0; index < count && index < capacity; index++) {
-        if (!mal_native_frame_hidden(frames[index].record)) return frames[index].record->function_index;
+        if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
     }
 #else
     for (i32 index = vm->native_frame_count - 1; index >= 0; index--) {
@@ -5059,7 +5104,7 @@ i32 mal_vm_innermost_function(MalVm *vm) {
     usize count = mal_vm_walk_compiled_frames(vm, frames, capacity);
     for (usize index = 0; index < count && index < capacity; index++) {
         if (interpreted >= 0 && mal_vm_frame_native_positions(vm)[interpreted] <= frames[index].frame) break;
-        if (!mal_native_frame_hidden(frames[index].record)) return frames[index].record->function_index;
+        if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
     }
 #else
     for (i32 native = vm->native_frame_count - 1; native >= 0; native--) {
@@ -5133,7 +5178,7 @@ MalStackTrace *mal_vm_capture_stack(MalVm *vm) {
                 mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
             mal_stack_trace_push_interpreted(trace, &vm->frames[interpreted--]);
         } else {
-            mal_stack_trace_push_native(vm, trace, native[next_native++].record);
+            mal_stack_trace_push_native(vm, trace, &native[next_native++].row);
         }
     }
     if (native != inline_native) free(native);

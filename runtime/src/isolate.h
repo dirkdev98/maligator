@@ -42,9 +42,13 @@ typedef struct MalIsolateLocals {
 #else
     _Atomic bool gc_poll;
     _Atomic bool gc_termination;
-    /* The compiled-entry stack limit of a VM whose calls skip return polls. A request
-     * raises it to UINTPTR_MAX so the next compiled entry services the safepoint. */
-    _Atomic(uptr) entry_stack_limit;
+    /* The compiled-entry stack limit word of the running VM when its calls skip return
+     * polls, else null. A request raises the word to UINTPTR_MAX so the next compiled
+     * entry services the safepoint. */
+    _Atomic(_Atomic(uptr) *) entry_stack_limit;
+    /* Requests between loading entry_stack_limit and storing through it; a VM withdrawing
+     * its word waits for these, since a request may come from another thread. */
+    _Atomic(u32) entry_stack_limit_requests;
 #endif
     /* Set during an incremental major mark cycle (init-mark → remark). */
     bool gc_marking_active;
@@ -122,7 +126,14 @@ static inline void mal_isolate_request_poll(MalIsolateLocals *isolate) {
     isolate->gc_poll = true;
 #else
     atomic_store_explicit(&isolate->gc_poll, true, memory_order_release);
-    atomic_store_explicit(&isolate->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
+    // Sequentially consistent with mal_vm_detach_entry_stack_limit: either the detach
+    // sees this request counted, or the request sees the word withdrawn.
+    atomic_fetch_add(&isolate->entry_stack_limit_requests, 1);
+    _Atomic(uptr) *entry_stack_limit = atomic_load(&isolate->entry_stack_limit);
+    if (entry_stack_limit != nullptr) {
+        atomic_store_explicit(entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
+    }
+    atomic_fetch_sub_explicit(&isolate->entry_stack_limit_requests, 1, memory_order_release);
 #endif
 }
 #define mal_gc_termination (mal_isolate_locals()->gc_termination)
