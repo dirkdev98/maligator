@@ -19,12 +19,13 @@ struct MalObject;
  * also keep an observation history per site: every receiver an inline cache
  * miss, slot-key hit or shared inherited row serves, every state a row held
  * before a miss or an invalidation replaced it, the functions those loads
- * produced, and the callees of the interpreter's plain calls. Other runtimes
- * compile none of it, and read only the rows as they are at the end.
+ * produced, how often each of the interpreter's call and construct
+ * instructions ran, and the callees of its plain calls. Other runtimes compile
+ * none of it, and read only the rows as they are at the end.
  *
  * The dump is a little-endian binary file, translated by the CLI's
  * `src/feedback/` module:
- *   "MALFDB03", u32 version (3), u32 vm function count, u32 known primordial
+ *   "MALFDB04", u32 version (4), u32 vm function count, u32 known primordial
  *   count, u32 record count,
  *   per record: i32 function index, u32 property IC count, u32 site count,
  *   per site: u32 IC index, u8 flags (1 megamorphic, 2 dictionary, 4 mixed or
@@ -35,7 +36,8 @@ struct MalObject;
  *   key u8 attributes (1 writable, 2 enumerable, 4 configurable, 8 accessor),
  *   u32 byte length and its UTF-8 bytes, in slot order, then the site's targets;
  *   then u32 call site count, per call site: u32 function index, u32 source
- *   position id of the call instruction, then its targets.
+ *   position id of the instruction, u8 kind (0 call, 1 construct), u64
+ *   executions, then its targets (a plain call's callees, none otherwise).
  *   Targets: u8 flags (1 megamorphic: a function without a portable name, or
  *   more than four), u8 count, per target u8 tag and u32 index: tag 1 is a
  *   source function's VM function index, tag 2 a known primordial node.
@@ -91,13 +93,18 @@ void mal_feedback_observe_row(MalFeedbackHistory *history, const struct MalInlin
 void mal_feedback_observe_seed(MalFeedbackHistory *history, const struct MalInlineCache *ic);
 
 /**
- * The interpreter's `instruction` calls `callee` with `this_value`. Only plain
- * calls, which pass undefined or the global object, are recorded: a method
- * call's callee is the function its property site loaded, recorded there.
+ * The interpreter's `instruction` calls `callee` with `this_value`. Every call
+ * counts; only a plain call's callee is recorded, one that passes undefined or
+ * the global object: a method call's callee is the function its property site
+ * loaded, recorded there.
  */
 void mal_feedback_observe_call(
     MalFeedbackHistory *history, const struct MalInstruction *instruction,
     MalValue callee, MalValue this_value);
+
+/** The interpreter ran `instruction`, a call or construct whose callee isn't recorded. */
+void mal_feedback_observe_invocation(
+    MalFeedbackHistory *history, const struct MalInstruction *instruction, bool construct);
 
 static inline MalFeedbackHistory *mal_feedback_recording(void) {
     MalFeedbackHistory *history =
@@ -139,6 +146,11 @@ static inline MalValue mal_feedback_receiver(const struct MalObject *object) {
     if (mal_feedback_ != nullptr) \
         mal_feedback_observe_call(mal_feedback_, (instruction), (callee), (this_value)); \
 } while (0)
+#define MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, construct) do { \
+    MalFeedbackHistory *mal_feedback_ = mal_feedback_recording(); \
+    if (mal_feedback_ != nullptr) \
+        mal_feedback_observe_invocation(mal_feedback_, (instruction), (construct)); \
+} while (0)
 #else
 #define MAL_FEEDBACK_OBSERVE_MISS(ic, receiver, key, store) ((void) 0)
 #define MAL_FEEDBACK_OBSERVE_RECEIVER(ic, object, value) ((void) 0)
@@ -146,4 +158,5 @@ static inline MalValue mal_feedback_receiver(const struct MalObject *object) {
 #define MAL_FEEDBACK_OBSERVE_ROW(ic) ((void) 0)
 #define MAL_FEEDBACK_OBSERVE_SEED(ic) ((void) 0)
 #define MAL_FEEDBACK_OBSERVE_CALL(instruction, callee, this_value) ((void) 0)
+#define MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, construct) ((void) 0)
 #endif

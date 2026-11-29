@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import type { ESTree } from "meriyah";
-import { coreFeedbackPositionKey } from "../compiler/core/core-feedback.ts";
+import {
+	coreFeedbackCallKey,
+	coreFeedbackPositionKey,
+} from "../compiler/core/core-feedback.ts";
 import type {
 	CoreFeedback,
 	CoreFeedbackProjection,
@@ -26,13 +29,16 @@ import { feedbackModuleKey } from "./project.ts";
 
 const MAX_SHAPES = 4;
 const MAX_TARGETS = 4;
+// The bucket of the largest count a 64-bit counter holds.
+const MAX_COUNT = 64;
 const SHA256 = /^[0-9a-f]{64}$/;
 const TARGET = /^(?:builtin:.+|fn:[0-9a-f]{64}:[0-9a-f]{64})$/s;
 const SITE_KEY = /^(0|[1-9]\d*):([a-z][a-z-]*):(.+)$/s;
 const FLAGS = /^w?e?c?a?$/;
 // Ops a production build attaches; recorded ops it can't use yet stay out of the
 // projection, so recording them changes no build identity.
-const APPLIED_OPS: ReadonlySet<string> = new Set(["get", "set"]);
+const APPLIED_OPS: ReadonlySet<string> = new Set(["get", "set", "call", "construct"]);
+const COUNTED_OPS: ReadonlySet<string> = new Set(["call", "construct"]);
 
 export class FeedbackFileError extends Error {
 	constructor(file: string, location: string, message: string) {
@@ -108,18 +114,43 @@ function readTargets(
 	return { targets: [...new Set(targets as Array<string>)].sort() };
 }
 
-/** A `call` site's entry: the callees alone. */
-function readCallValue(
+function readCount(entry: Record<string, unknown>, location: string, fail: Reader) {
+	const count = entry.count;
+	if (count === undefined) return {};
+	if (
+		typeof count !== "number" ||
+		!Number.isSafeInteger(count) ||
+		count < 0 ||
+		count > MAX_COUNT
+	)
+		fail(`${location}.count`, `is a bucket from 0 to ${MAX_COUNT}`);
+	return { count };
+}
+
+/** A `call` site's entry, its count and callees, or a `construct` site's count alone. */
+function readInvocationValue(
+	op: string,
 	entry: Record<string, unknown>,
 	location: string,
 	fail: Reader,
 ): FeedbackSiteValue {
 	for (const field of ["shapes", "mode", "kind", "megamorphic", "dictionary"])
-		if (entry[field] !== undefined) fail(location, `a call entry has no ${field}`);
+		if (entry[field] !== undefined) fail(location, `a ${op} entry has no ${field}`);
+	const count = readCount(entry, location, fail);
+	if (op === "construct") {
+		if (entry.targets !== undefined || entry.targetsMegamorphic !== undefined)
+			fail(location, "a construct entry has no targets");
+		if (count.count === undefined) fail(location, "a construct entry holds a count");
+		return count;
+	}
 	const targets = readTargets(entry, location, fail);
-	if (targets.targets === undefined && targets.targetsMegamorphic === undefined)
-		fail(location, "a call entry holds targets or targetsMegamorphic");
-	return targets;
+	if (
+		count.count === undefined &&
+		targets.targets === undefined &&
+		targets.targetsMegamorphic === undefined
+	)
+		fail(location, "a call entry holds a count, targets or targetsMegamorphic");
+	return { ...count, ...targets };
 }
 
 function readValue(
@@ -127,6 +158,8 @@ function readValue(
 	location: string,
 	fail: Reader,
 ): FeedbackSiteValue {
+	if (entry.count !== undefined)
+		fail(location, "only call and construct entries hold a count");
 	return {
 		...readPropertyValue(entry, location, fail),
 		...readTargets(entry, location, fail),
@@ -169,11 +202,17 @@ function readPropertyValue(
 }
 
 /**
- * Normalized for hashing: shape lists sorted as the writer sorts them, and only
- * the receiver part, which a build applies; targets wait for a consumer, so
- * recording them changes no build identity.
+ * Normalized for hashing: what a build applies, a property site's receiver part
+ * with shape lists sorted as the writer sorts them, or a call or construct
+ * site's count. Targets wait for a consumer, so recording them changes no build
+ * identity. Undefined for a site that carries nothing applied.
  */
-function canonicalValue(site: FeedbackSiteValue): FeedbackSiteValue {
+function canonicalValue(
+	op: string,
+	site: FeedbackSiteValue,
+): FeedbackSiteValue | undefined {
+	if (COUNTED_OPS.has(op))
+		return site.count === undefined ? undefined : { count: site.count };
 	const value = feedbackPropertyPart(site)!;
 	if (!("shapes" in value) || value.shapes === undefined) return value;
 	const shapes = value.shapes
@@ -314,13 +353,15 @@ export class ProductionFeedback implements CoreFeedbackSource {
 							fail(`${entryAt}.units`, `unit ${unit} appears twice at this site`);
 						seen.add(unit);
 					}
-					const value =
-						parts[2] === "call"
-							? readCallValue(entry, entryAt, fail)
-							: readValue(entry, entryAt, fail);
+					const value = COUNTED_OPS.has(parts[2]!)
+						? readInvocationValue(parts[2]!, entry, entryAt, fail)
+						: readValue(entry, entryAt, fail);
 					combined = combined === undefined ? value : combineSiteValues(combined, value);
 				}
-				if (APPLIED_OPS.has(parts[2]!)) sites.set(siteKey, canonicalValue(combined!));
+				const applied = APPLIED_OPS.has(parts[2]!)
+					? canonicalValue(parts[2]!, combined!)
+					: undefined;
+				if (applied !== undefined) sites.set(siteKey, applied);
 			}
 			functions.set(origin, { revision: fn.revision, sites });
 		}
@@ -360,6 +401,7 @@ export class ProductionFeedback implements CoreFeedbackSource {
 		}
 		const projection = this.project(identities);
 		const sites = new Map<string, Map<string, FeedbackSiteValue>>();
+		const calls = new Map<string, number>();
 		const starts = new Map<SemanticFile, Array<number>>();
 		let recordedSites = 0;
 		for (const [origin, functionSites] of projection.functions) {
@@ -371,6 +413,13 @@ export class ProductionFeedback implements CoreFeedbackSource {
 				const [, offset, op, key] = SITE_KEY.exec(siteKey)!;
 				const { line, column } = positionOf(fileStarts, start + Number(offset));
 				const position = coreFeedbackPositionKey(file.path, line, column);
+				if (COUNTED_OPS.has(op!)) {
+					calls.set(
+						coreFeedbackCallKey(position, op as "call" | "construct"),
+						value.count!,
+					);
+					continue;
+				}
 				let byPosition = sites.get(position);
 				if (byPosition === undefined)
 					sites.set(position, (byPosition = new Map<string, FeedbackSiteValue>()));
@@ -378,7 +427,7 @@ export class ProductionFeedback implements CoreFeedbackSource {
 				recordedSites++;
 			}
 		}
-		return { projection, identities, sites, recordedSites };
+		return { projection, identities, sites, recordedSites, calls };
 	}
 
 	/**

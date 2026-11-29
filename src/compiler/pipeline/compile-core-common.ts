@@ -132,6 +132,7 @@ export function optimizeConstructedCore(
 						feedback,
 						constructedFeedbackSites,
 						attachedCoreFeedbackSites(feedback, optimized.program),
+						optimizedResult.report.transforms.siteCountApplications,
 					),
 				});
 	options.afterCoreOptimization?.(

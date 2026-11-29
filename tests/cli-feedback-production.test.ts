@@ -223,16 +223,24 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		return cache![1]!;
 	}
 
+	/** The C a production build of `main.js` generates. */
+	function printed(directory: string, feedback: ReadonlyArray<string>): string {
+		const result = invokeCli(directory, [
+			"build",
+			"main.js",
+			"--production",
+			"--print",
+			...feedback,
+		]);
+		succeed(result);
+		return result.stdout;
+	}
+
 	it("generates the same C for feedback that matches nothing", () => {
 		const directory = projectWithFeedback(SITES_SOURCE, foreignFeedback());
-		const printed = (feedback: ReadonlyArray<string>) =>
-			invokeCli(directory, ["build", "main.js", "--production", "--print", ...feedback]);
-		const generated = printed([]);
-		succeed(generated);
-		expect(generated.stdout.length).toBeGreaterThan(0);
-		const generatedWithFeedback = printed(["--feedback", "app.feedback.json"]);
-		succeed(generatedWithFeedback);
-		expect(generatedWithFeedback.stdout).toBe(generated.stdout);
+		const generated = printed(directory, []);
+		expect(generated.length).toBeGreaterThan(0);
+		expect(printed(directory, ["--feedback", "app.feedback.json"])).toBe(generated);
 	});
 
 	it("shares the build identity of a build without feedback when nothing matches", () => {
@@ -248,8 +256,14 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		expect(frontendCache(directory, [])).toBe("miss");
 	});
 
-	/** `file` without call sites and without the targets of its property sites. */
-	function withoutTargets(file: FeedbackFile): FeedbackFile {
+	/** `file` with every site's entries rewritten by `rewrite`, dropping sites it returns undefined for. */
+	function withSites(
+		file: FeedbackFile,
+		rewrite: (
+			siteKey: string,
+			entries: Array<Record<string, unknown>>,
+		) => [string, Array<Record<string, unknown>>] | undefined,
+	): FeedbackFile {
 		return {
 			...file,
 			functions: Object.fromEntries(
@@ -258,14 +272,10 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 					{
 						...fn,
 						sites: Object.fromEntries(
-							Object.entries(fn.sites)
-								.filter(([siteKey]) => !siteKey.includes(":call:"))
-								.map(([siteKey, entries]) => [
-									siteKey,
-									entries.map(
-										({ targets: _targets, targetsMegamorphic: _mega, ...entry }) => entry,
-									),
-								]),
+							Object.entries(fn.sites).flatMap(([siteKey, entries]) => {
+								const rewritten = rewrite(siteKey, entries);
+								return rewritten === undefined ? [] : [rewritten];
+							}),
 						),
 					},
 				]),
@@ -273,31 +283,74 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		};
 	}
 
-	it("generates the same C whether or not the file carries targets and call sites", () => {
-		expect(recorded).toMatch(/"targets"/);
-		expect(recorded).toMatch(/:call:\*"/);
+	/** `file` without the targets of its sites. */
+	const withoutTargets = (file: FeedbackFile): FeedbackFile =>
+		withSites(file, (siteKey, entries) => [
+			siteKey,
+			entries.map(({ targets: _targets, targetsMegamorphic: _mega, ...entry }) => entry),
+		]);
+
+	const isCountedSite = (siteKey: string) => /^\d+:(call|construct):/.test(siteKey);
+
+	it("generates the same C for call counts that name no call", () => {
+		const file = JSON.parse(recorded) as FeedbackFile;
+		const directory = projectWithFeedback(
+			SITES_SOURCE,
+			JSON.stringify(
+				withSites(file, (siteKey, entries) =>
+					isCountedSite(siteKey) ? undefined : [siteKey, entries],
+				),
+			),
+		);
+		const withoutCounts = printed(directory, ["--feedback", "app.feedback.json"]);
+		// Past the end of every function, where no call lies.
+		writeFileSync(
+			join(directory, "app.feedback.json"),
+			JSON.stringify(
+				withSites(file, (siteKey, entries) => {
+					if (!isCountedSite(siteKey)) return [siteKey, entries];
+					const offset = Number(siteKey.slice(0, siteKey.indexOf(":")));
+					return [`${offset + 1_000_000}${siteKey.slice(siteKey.indexOf(":"))}`, entries];
+				}),
+			),
+		);
+		expect(printed(directory, ["--feedback", "app.feedback.json"])).toBe(withoutCounts);
+	});
+
+	it("hands recorded call counts to the cross-call transforms", () => {
 		const directory = projectWithFeedback(SITES_SOURCE, recorded);
-		const printed = () => {
-			const result = invokeCli(directory, [
+		const output = succeed(
+			invokeCli(directory, [
 				"build",
 				"main.js",
 				"--production",
-				"--print",
 				"--feedback",
 				"app.feedback.json",
-			]);
-			succeed(result);
-			return result.stdout;
-		};
-		const withTargets = printed();
+				"--core-report",
+				"counters",
+				"--print",
+			]),
+		);
+		const tally =
+			/cross-call transforms at sites that ran (\d+)\/unknown \d+\/never ran \d+/.exec(
+				output,
+			);
+		expect(tally, output).not.toBeNull();
+		expect(Number(tally![1])).toBeGreaterThan(0);
+	});
+
+	it("generates the same C whether or not the file carries targets", () => {
+		expect(recorded).toMatch(/"targets"/);
+		const directory = projectWithFeedback(SITES_SOURCE, recorded);
+		const withTargets = printed(directory, ["--feedback", "app.feedback.json"]);
 		writeFileSync(
 			join(directory, "app.feedback.json"),
 			`${JSON.stringify(withoutTargets(JSON.parse(recorded) as FeedbackFile))}\n`,
 		);
-		expect(printed()).toBe(withTargets);
+		expect(printed(directory, ["--feedback", "app.feedback.json"])).toBe(withTargets);
 	});
 
-	it("gives a file the build identity of the same file without targets and call sites", () => {
+	it("gives a file the build identity of the same file without targets", () => {
 		const directory = projectWithFeedback(SITES_SOURCE, recorded);
 		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("miss");
 		writeFileSync(
@@ -307,7 +360,7 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("hit");
 	});
 
-	it("rejects a call site entry that names no callee", () => {
+	it("rejects a call site entry that holds a property site's value", () => {
 		const file = JSON.parse(recorded) as FeedbackFile;
 		const [origin, fn] = Object.entries(file.functions)[0]!;
 		fn.sites["0:call:*"] = [{ units: [0], shapes: [["x"]] }];

@@ -697,6 +697,65 @@ describe("bounded Core cross-call transforms", () => {
 		).toEqual([1, 2, 3, 4]);
 	});
 
+	describe("ordered by recorded site counts", () => {
+		const candidate = (site: number, priorityClass: number): CoreTransformCandidate => ({
+			kind: "inline",
+			caller: site as never,
+			site: site as never,
+			revision: 0,
+			priorityClass,
+			priorityScore: site,
+			targets: [],
+			generatedCodeCost: 1,
+			compilerWorkCost: 1,
+			expansive: false,
+		});
+		// Site to its execution bucket: 0 never ran, undefined unknown.
+		const counts = new Map<number, number | undefined>([
+			[1, 0],
+			[2, undefined],
+			[3, 4],
+			[4, 9],
+			[5, 4],
+			[6, 9],
+			[7, 12],
+		]);
+		const classes: ReadonlyArray<[number, number]> = [
+			[1, 2],
+			[2, 2],
+			[3, 2],
+			[4, 2],
+			[5, 2],
+			[6, 3],
+			[7, 3],
+		];
+		const orderedService = () => {
+			const service = new CoreTransformCandidateService();
+			service.orderBySiteCount((_caller, site) => counts.get(site));
+			for (const [site, priorityClass] of classes)
+				service.offer(candidate(site, priorityClass));
+			return service;
+		};
+
+		it("takes sites that ran first, busiest first, then unknown sites, then sites that never ran, within each class", () => {
+			const service = orderedService();
+			expect(Array.from({ length: classes.length }, () => service.next()?.site)).toEqual([
+				4, 3, 5, 2, 1, 7, 6,
+			]);
+		});
+
+		it("counts applied transforms by whether their sites ran", () => {
+			const service = orderedService();
+			for (let next = service.next(); next !== undefined; next = service.next())
+				service.recordApplied(next);
+			expect(service.siteCountApplications()).toEqual({
+				ran: 5,
+				unknown: 1,
+				neverRan: 1,
+			});
+		});
+	});
+
 	it("discovers inline candidates without mutating analysis metadata into Core", () => {
 		const program = analysisProgram();
 		appendCaller(program, 1);

@@ -134,6 +134,16 @@ static generated-code size and helper counts do not establish runtime cost.
       accessor (an int32-key variant would save both), and a macro for the per-site
       guard and call would shorten the generated C the splitter parses.
 
+- [ ] Cut the compile cost of `build --production --feedback`. With feedback,
+      self-compile's frontend retires 3% to 5% more instructions than without, even
+      when no pass uses the counts: about 1 s resolving feedback and 2.5 to 4 s more in
+      Core optimization, including two full walks over every instruction per feedback
+      build for the report counters, which should run only with `--core-report`.
+
+- [ ] Count calls that development builds move into their caller. Their call sites
+      leave no interpreted CALL to count, so production builds see them as unknown
+      hotness (40 of 1,453 cross-call transforms on self-compile).
+
 - [ ] Inline guarded call targets recorded by `run --feedback` once the inliner takes
       the bodies that matter. A prototype that inlined every single-target Express call
       site from a training recording reached -1.55% retired instructions parsed and

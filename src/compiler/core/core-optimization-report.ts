@@ -16,6 +16,7 @@ import type {
 	CoreOptimizationRuntimeCounterReaders,
 } from "./core-optimization-owners.ts";
 import type { CoreConstructionStatistics, CoreProgram } from "./core-store.ts";
+import type { CoreTransformSiteCountApplications } from "./core-transform-candidates.ts";
 
 export type CoreInstrumentationMode = "off" | "phases" | "counters" | "full";
 
@@ -248,6 +249,8 @@ export interface CoreTransformWorkReport {
 	readonly wildcardAggregateRecomputations: number;
 	readonly exactReverseCallerVisits: number;
 	readonly wildcardReverseCallerVisits: number;
+	/** Applied cross-call transforms by how often their sites ran, when feedback ordered them. */
+	readonly siteCountApplications?: CoreTransformSiteCountApplications;
 }
 
 export interface CoreProgramWorkReport {

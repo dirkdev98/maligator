@@ -175,8 +175,9 @@ export interface CoreCompilationContext {
 	readonly data: CoreProgramData;
 	/**
 	 * Development-run feedback matched to this program, looked up per instruction
-	 * with `corePropertyFeedback`. It is speculation, never a proof: whatever a
-	 * pass derives from it needs a guard and a generic fallback.
+	 * with `corePropertyFeedback` and `coreCallSiteCount`. It is speculation, never
+	 * a proof: whatever a pass derives from it needs a guard and a generic
+	 * fallback, or may only choose among transforms that are correct anyway.
 	 */
 	readonly feedback?: CoreFeedback;
 }

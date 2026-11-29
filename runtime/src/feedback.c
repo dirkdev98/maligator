@@ -69,6 +69,8 @@ typedef struct MalFeedbackSite {
     const MalShape *shapes[MAL_FEEDBACK_SHAPE_LIMIT];
     // Inline cache modes the row held, one bit per mode.
     u64 modes;
+    // How often a call site's instruction ran.
+    u64 executions;
     MalFeedbackTargets targets;
     u8 shape_count;
     // Heap type of the object receivers, or MAL_FEEDBACK_NO_KIND before the first.
@@ -78,6 +80,7 @@ typedef struct MalFeedbackSite {
     u8 flags;
     bool observed;
     bool call;
+    bool construct;
 #if MAL_FEEDBACK_HISTORY
     // The row still holds the compiler's seed, captured here, which no access observed.
     bool seeded;
@@ -147,6 +150,13 @@ static void mal_feedback_u32(MalFeedbackBuffer *buffer, u32 value) {
     };
     mal_feedback_write(buffer, bytes, sizeof(bytes));
 }
+
+#if MAL_FEEDBACK_HISTORY
+static void mal_feedback_u64(MalFeedbackBuffer *buffer, u64 value) {
+    mal_feedback_u32(buffer, (u32) value);
+    mal_feedback_u32(buffer, (u32) (value >> 32));
+}
+#endif
 
 static void mal_feedback_patch_u32(MalFeedbackBuffer *buffer, usize offset, u32 value) {
     if (buffer->failed) return;
@@ -833,20 +843,35 @@ void mal_feedback_observe_seed(MalFeedbackHistory *history, const MalInlineCache
     site->seed_poly_count = ic->poly_count;
 }
 
+static MalFeedbackSite *mal_feedback_count_invocation(
+    MalFeedbackHistory *history, const MalInstruction *instruction, bool construct
+) {
+    MalFeedbackSite *site = mal_feedback_site(history, instruction);
+    if (site == nullptr) return nullptr;
+    site->call = true;
+    site->construct = construct;
+    site->observed = true;
+    site->executions++;
+    return site;
+}
+
 void mal_feedback_observe_call(
     MalFeedbackHistory *history, const MalInstruction *instruction, MalValue callee,
     MalValue this_value
 ) {
-    // Sloppy code may pass the global object it would bind anyway.
-    if (!mal_value_is_undefined(this_value) &&
-        this_value != g_feedback_vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
-        return;
-    }
-    MalFeedbackSite *site = mal_feedback_site(history, instruction);
+    MalFeedbackSite *site = mal_feedback_count_invocation(history, instruction, false);
     if (site == nullptr) return;
-    site->call = true;
-    site->observed = true;
-    mal_feedback_note_target(&site->targets, callee);
+    // Sloppy code may pass the global object it would bind anyway.
+    if (mal_value_is_undefined(this_value) ||
+        this_value == g_feedback_vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
+        mal_feedback_note_target(&site->targets, callee);
+    }
+}
+
+void mal_feedback_observe_invocation(
+    MalFeedbackHistory *history, const MalInstruction *instruction, bool construct
+) {
+    mal_feedback_count_invocation(history, instruction, construct);
 }
 
 /**
@@ -895,6 +920,8 @@ static void mal_feedback_write_calls(
         }
         mal_feedback_u32(buffer, (u32) function_index);
         mal_feedback_u32(buffer, (u32) position);
+        mal_feedback_u8(buffer, site->construct ? 1 : 0);
+        mal_feedback_u64(buffer, site->executions);
         mal_feedback_write_targets(buffer, names, &site->targets);
         count++;
     }
@@ -904,8 +931,8 @@ static void mal_feedback_write_calls(
 
 static void mal_feedback_serialize(MalVm *vm, MalFeedbackBuffer *buffer, MalFeedbackNames *names) {
     const MalRuntimeImage *image = vm->runtime_image;
-    mal_feedback_write(buffer, "MALFDB03", 8);
-    mal_feedback_u32(buffer, 3);
+    mal_feedback_write(buffer, "MALFDB04", 8);
+    mal_feedback_u32(buffer, 4);
     mal_feedback_u32(buffer, (u32) image->function_count);
     mal_feedback_u32(buffer, MAL_KNOWN_PRIMORDIAL_COUNT);
     usize record_count_offset = buffer->length;

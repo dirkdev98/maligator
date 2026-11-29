@@ -5,6 +5,7 @@ import type { ProbeReadKind } from "../shared/compiler-instruction.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+import type { CoreTransformSiteCountApplications } from "./core-transform-candidates.ts";
 
 /** What a feedback file says about a program, as its source functions name it. */
 export interface CoreFeedbackProjection {
@@ -31,6 +32,11 @@ export interface CoreFeedback {
 	/** `coreFeedbackPositionKey` to `<op>:<key>` to the combined value. */
 	readonly sites: ReadonlyMap<string, ReadonlyMap<string, FeedbackSiteValue>>;
 	readonly recordedSites: number;
+	/**
+	 * `coreFeedbackCallKey` to the call or construct's execution bucket, 0 when
+	 * it never ran. A call without an entry is unknown.
+	 */
+	readonly calls: ReadonlyMap<string, number>;
 }
 
 export interface CoreFeedbackSource {
@@ -47,6 +53,50 @@ export function coreFeedbackPositionKey(
 	column: number,
 ): string {
 	return `${sourcePath}\n${line}:${column}`;
+}
+
+export function coreFeedbackCallKey(position: string, op: "call" | "construct"): string {
+	return `${position}\n${op}`;
+}
+
+/** The source position of `instruction`, in the file of the function it was written in. */
+function feedbackPositionOf(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): string | undefined {
+	const positionId = fn.instructionSourcePosition(instruction);
+	if (positionId === undefined) return undefined;
+	const position = program.sourcePositionAt(positionId);
+	if (position === undefined) return undefined;
+	const inlined = position.inlinedFunctionIndex as CoreFunctionId | undefined;
+	if (inlined !== undefined && !program.hasFunction(inlined)) return undefined;
+	const owner = inlined === undefined ? fn : program.function(inlined);
+	return coreFeedbackPositionKey(
+		owner.metadata.sourcePath,
+		position.line,
+		position.column,
+	);
+}
+
+/**
+ * The execution bucket recorded for a call or construct instruction: at least 1
+ * when it ran, 0 when it never ran, undefined when unknown.
+ */
+export function coreCallSiteCount(
+	feedback: CoreFeedback,
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): number | undefined {
+	if (feedback.calls.size === 0) return undefined;
+	const invocation = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer
+		?.invocation;
+	if (invocation === undefined) return undefined;
+	const position = feedbackPositionOf(program, fn, instruction);
+	return position === undefined
+		? undefined
+		: feedback.calls.get(coreFeedbackCallKey(position, invocation));
 }
 
 /** The recorder's op and key for a Core instruction that owns a property inline cache. */
@@ -102,21 +152,11 @@ function propertyFeedbackAt(
 ): { readonly position: string; readonly site: string } | undefined {
 	if (feedback.sites.size === 0) return undefined;
 	const site = corePropertyFeedbackSite(program, fn, instruction);
-	const positionId = fn.instructionSourcePosition(instruction);
-	if (site === undefined || positionId === undefined) return undefined;
-	const position = program.sourcePositionAt(positionId);
-	if (position === undefined) return undefined;
-	const inlined = position.inlinedFunctionIndex as CoreFunctionId | undefined;
-	if (inlined !== undefined && !program.hasFunction(inlined)) return undefined;
-	const owner = inlined === undefined ? fn : program.function(inlined);
-	return {
-		position: coreFeedbackPositionKey(
-			owner.metadata.sourcePath,
-			position.line,
-			position.column,
-		),
-		site: `${site.op}:${site.key}`,
-	};
+	if (site === undefined) return undefined;
+	const position = feedbackPositionOf(program, fn, instruction);
+	return position === undefined
+		? undefined
+		: { position, site: `${site.op}:${site.key}` };
 }
 
 /** The combined feedback recorded at a property get or set site, if any. */
@@ -169,6 +209,10 @@ export interface CoreFeedbackReport {
 	readonly instructions: number;
 	/** Attached sites per value class: shapes, dictionary, megamorphic or `mode <name>`. */
 	readonly classes: Readonly<Record<string, number>>;
+	/** Call and construct sites with a recorded count, 0 included. */
+	readonly recordedCalls: number;
+	/** Applied cross-call transforms by how often their sites ran, when counts ordered them. */
+	readonly crossCall?: CoreTransformSiteCountApplications;
 }
 
 function valueClass(value: FeedbackSiteValue): string {
@@ -182,6 +226,7 @@ export function coreFeedbackReport(
 	feedback: CoreFeedback,
 	constructed: number,
 	optimized: ReturnType<typeof attachedCoreFeedbackSites>,
+	crossCall?: CoreTransformSiteCountApplications,
 ): CoreFeedbackReport {
 	const classes = new Map<string, number>();
 	for (const value of optimized.sites.values()) {
@@ -199,6 +244,8 @@ export function coreFeedbackReport(
 		classes: Object.fromEntries(
 			[...classes].sort(([left], [right]) => (left < right ? -1 : 1)),
 		),
+		recordedCalls: feedback.calls.size,
+		...(crossCall === undefined ? {} : { crossCall }),
 	};
 }
 
@@ -207,5 +254,9 @@ export function formatCoreFeedbackReport(report: CoreFeedbackReport): string {
 		Object.entries(report.classes)
 			.map(([name, count]) => `${name}=${count}`)
 			.join(", ") || "none";
-	return `${report.matched} functions matched/${report.stale} stale/${report.absent} absent, ${report.recordedSites} recorded sites, ${report.constructed} attached after construction, ${report.attached} after optimization on ${report.instructions} instructions (${classes})`;
+	const crossCall =
+		report.crossCall === undefined
+			? ""
+			: `, cross-call transforms at sites that ran ${report.crossCall.ran}/unknown ${report.crossCall.unknown}/never ran ${report.crossCall.neverRan}`;
+	return `${report.matched} functions matched/${report.stale} stale/${report.absent} absent, ${report.recordedSites} recorded sites, ${report.constructed} attached after construction, ${report.attached} after optimization on ${report.instructions} instructions (${classes}), ${report.recordedCalls} recorded calls${crossCall}`;
 }

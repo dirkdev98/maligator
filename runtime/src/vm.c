@@ -3509,10 +3509,12 @@ void mal_vm_interpret(
                 break;
             }
             MAL_VM_CASE(CALL_REST_ARGUMENTS) {
+                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, false);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_REST_ARGUMENTS) {
+                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
                 break;
             }
@@ -3526,10 +3528,12 @@ void mal_vm_interpret(
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_SPREAD) {
+                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_spread(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_SPREAD_ITERABLE) {
+                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
                     mal_op_construct_spread_iterable(frame, instruction));
                 break;
@@ -4109,6 +4113,7 @@ void mal_vm_interpret(
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_known(frame, instruction));
                 break;
             MAL_VM_CASE(CONSTRUCT) {
+                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct(frame, instruction));
                 break;
             }

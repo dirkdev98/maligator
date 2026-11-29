@@ -190,21 +190,14 @@ describe("maligator run --feedback", () => {
 	});
 
 	it("records an inherited method site with its receiver shape and method", () => {
-		expect(sitesOf(recorded, "sites.ts", "label")).toEqual(
-			new Map([
-				[
-					"get:toString",
-					[
-						{
-							units: ["run:sites.ts"],
-							mode: "inherited",
-							shapes: [[]],
-							targets: ["builtin:Object.prototype.toString"],
-						},
-					],
-				],
-			]),
-		);
+		expect(sitesOf(recorded, "sites.ts", "label")?.get("get:toString")).toEqual([
+			{
+				units: ["run:sites.ts"],
+				mode: "inherited",
+				shapes: [[]],
+				targets: ["builtin:Object.prototype.toString"],
+			},
+		]);
 	});
 
 	it("names a function receiver's kind and its keys' non-default attributes", () => {
@@ -360,14 +353,17 @@ describe("maligator run --feedback call targets", () => {
 		return JSON.parse(readFileSync(join(directory, output), "utf8")) as FeedbackFile;
 	}
 
-	/** The entries recorded at `op:key` in the function starting at `marker`, `0` for the module body. */
+	/**
+	 * The entries recorded at `op:key` in the function starting at `marker`, `0`
+	 * for the module body, without their execution counts.
+	 */
 	function siteAt(file: FeedbackFile, marker: string | 0, site: string) {
 		const start = marker === 0 ? 0 : TARGETS_SOURCE.indexOf(marker);
 		const fn = Object.values(file.functions).find(
 			(candidate) => candidate.start === start,
 		);
 		const entry = Object.entries(fn?.sites ?? {}).find(([key]) => key.endsWith(site));
-		return entry?.[1].map(({ units: _units, ...value }) => value);
+		return entry?.[1].map(({ units: _units, count: _count, ...value }) => value);
 	}
 
 	/** The target name of the source function starting at `marker`, as its recorded entry names it. */
@@ -450,5 +446,106 @@ describe("maligator run --feedback call targets", () => {
 		const origin = (name: string) => name.split(":")[1];
 		expect(origin(target!)).toBe(origin(before));
 		expect(target).not.toBe(before);
+	});
+});
+
+// The dependency compiles to a development image of its own, which the runtime
+// splices next to the entry's.
+const COUNTS_DEPENDENCY = `export function twice(step, value) {
+	return step(step(value));
+}
+`;
+
+const COUNTS_SOURCE = `import { twice } from "dep";
+class Box {
+	constructor(value) {
+		this.value = value;
+	}
+	read() {
+		return this.value;
+	}
+}
+const inc = (value) => value + 1;
+function run(flag) {
+	let total = inc(0);
+	for (let index = 0; index < 1000; index++) total = twice(inc, total);
+	for (let index = 0; index < 5; index++) total += new Box(index).read();
+	if (flag) total = inc(total);
+	return total;
+}
+console.log(run(process.argv.length > 9));
+`;
+
+describe("maligator run --feedback call counts", () => {
+	let directory: string;
+	let recorded: FeedbackFile;
+
+	beforeAll(() => {
+		directory = mkdtempSync(join(tmpdir(), "mal-cli-feedback-counts-"));
+		writeFileSync(join(directory, "package.json"), '{ "type": "module" }\n');
+		mkdirSync(join(directory, "node_modules", "dep"), { recursive: true });
+		writeFileSync(
+			join(directory, "node_modules", "dep", "package.json"),
+			'{ "name": "dep", "type": "module", "main": "index.js" }\n',
+		);
+		writeFileSync(join(directory, "node_modules", "dep", "index.js"), COUNTS_DEPENDENCY);
+		writeFileSync(join(directory, "counts.js"), COUNTS_SOURCE);
+		const result = invokeCli(
+			directory,
+			["run", "counts.js", "--feedback", "feedback.json"],
+			coldRunnerTimeoutMs,
+		);
+		expect(result.error, result.stderr).toBeUndefined();
+		expect(result.status, result.stderr).toBe(0);
+		recorded = JSON.parse(
+			readFileSync(join(directory, "feedback.json"), "utf8"),
+		) as FeedbackFile;
+	}, coldRunnerTimeoutMs + 5000);
+	afterAll(() => {
+		if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+	});
+
+	/** The counts recorded for the `op` site at `call` in the function at `marker` of `module`. */
+	function countsAt(
+		module: string,
+		source: string,
+		marker: string,
+		call: string,
+		op: "call" | "construct",
+	) {
+		const start = source.indexOf(marker);
+		const fn = Object.values(recorded.functions).find(
+			(candidate) => candidate.module === module && candidate.start === start,
+		);
+		return fn?.sites[`${source.indexOf(call) - start}:${op}:*`]?.map(
+			(entry) => entry.count,
+		);
+	}
+	const runCounts = (call: string, op: "call" | "construct" = "call") =>
+		countsAt("counts.js", COUNTS_SOURCE, "function run(", call, op);
+
+	it("records how often each call and construct ran as a log2 bucket", () => {
+		expect(runCounts("inc(0)")).toEqual([1]);
+		expect(runCounts("twice(inc")).toEqual([10]);
+		expect(runCounts("new Box", "construct")).toEqual([3]);
+		// The method call starts where the construct of its receiver starts.
+		expect(runCounts("new Box")).toEqual([3]);
+	});
+
+	it("records a call of a function that ran as count 0 when the call never ran", () => {
+		expect(runCounts("inc(total)")).toEqual([0]);
+	});
+
+	it("counts the calls of a dependency's development image", () => {
+		const twiceCounts = (call: string) =>
+			countsAt(
+				"node_modules/dep/index.js",
+				COUNTS_DEPENDENCY,
+				"function twice(",
+				call,
+				"call",
+			);
+		expect(twiceCounts("step(step")).toEqual([10]);
+		expect(twiceCounts("step(value)")).toEqual([10]);
 	});
 });

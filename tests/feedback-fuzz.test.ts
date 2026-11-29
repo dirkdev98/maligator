@@ -235,7 +235,17 @@ const TARGET_POOL = [
 	`fn:${"a".repeat(64)}:${"b".repeat(64)}`,
 ];
 
-const isCallSite = (siteKey: string) => siteKey.includes(":call:");
+type SiteOp = "property" | "call" | "construct";
+
+function siteOp(siteKey: string): SiteOp {
+	if (siteKey.includes(":call:")) return "call";
+	return siteKey.includes(":construct:") ? "construct" : "property";
+}
+
+/** An execution bucket, 0 for never, up to the largest a 64-bit counter holds. */
+function randomCount(next: () => number): SiteValue {
+	return { count: next() < 0.1 ? 64 : Math.floor(next() * 25) };
+}
 
 /** 1 to 4 target names from the pool and `known`, or megamorphic targets. */
 function randomTargets(next: () => number, known: ReadonlyArray<string>): SiteValue {
@@ -255,9 +265,16 @@ function randomValue(
 	siteKey: string,
 	known: ReadonlyArray<string>,
 ): SiteValue {
-	if (isCallSite(siteKey)) return randomTargets(next, known);
-	const targets = next() < 0.3 ? randomTargets(next, known) : {};
-	return { ...randomPropertyValue(next), ...targets };
+	switch (siteOp(siteKey)) {
+		case "construct":
+			return randomCount(next);
+		case "call":
+			return { ...randomCount(next), ...randomTargets(next, known) };
+		default: {
+			const targets = next() < 0.3 ? randomTargets(next, known) : {};
+			return { ...randomPropertyValue(next), ...targets };
+		}
+	}
 }
 
 function randomPropertyValue(next: () => number): SiteValue {
@@ -285,19 +302,25 @@ function randomPropertyValue(next: () => number): SiteValue {
 	}
 }
 
-/** Each site's first value, property and call sites apart: neither op accepts the other's. */
-function siteValues(file: FeedbackFile): {
-	property: Array<SiteValue>;
-	call: Array<SiteValue>;
-} {
-	const values = { property: [] as Array<SiteValue>, call: [] as Array<SiteValue> };
+type SiteValues = Record<SiteOp, Array<SiteValue>>;
+
+/** Each site's first value, apart by op: no op accepts another's. */
+function siteValues(file: FeedbackFile): SiteValues {
+	const values: SiteValues = { property: [], call: [], construct: [] };
 	for (const fn of Object.values(file.functions))
 		for (const [siteKey, entries] of Object.entries(fn.sites)) {
 			const { units: _units, ...value } = entries[0]!;
-			values[isCallSite(siteKey) ? "call" : "property"].push(value);
+			values[siteOp(siteKey)].push(value);
 		}
 	return values;
 }
+
+/** A value every site of the op accepts and no consumer can use. */
+const FALLBACK_VALUES: Record<SiteOp, SiteValue> = {
+	property: { megamorphic: true },
+	call: { targetsMegamorphic: true },
+	construct: { count: 0 },
+};
 
 function targetNames(file: FeedbackFile): Array<string> {
 	return [
@@ -312,14 +335,9 @@ function targetNames(file: FeedbackFile): Array<string> {
 }
 
 /** The `index`th value of the pool for the site's op, wrapping. */
-function pooled(
-	pools: { property: Array<SiteValue>; call: Array<SiteValue> },
-	index: number,
-	siteKey: string,
-): SiteValue {
-	const pool = pools[isCallSite(siteKey) ? "call" : "property"];
-	if (pool.length === 0)
-		return isCallSite(siteKey) ? { targetsMegamorphic: true } : { megamorphic: true };
+function pooled(pools: SiteValues, index: number, siteKey: string): SiteValue {
+	const pool = pools[siteOp(siteKey)];
+	if (pool.length === 0) return FALLBACK_VALUES[siteOp(siteKey)];
 	return pool[index % pool.length]!;
 }
 
@@ -396,9 +414,9 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 			[
 				"megamorphic",
 				withSiteValues(recorded, (_index, siteKey) =>
-					isCallSite(siteKey)
-						? { targetsMegamorphic: true }
-						: { megamorphic: true, targetsMegamorphic: true },
+					siteOp(siteKey) === "property"
+						? { megamorphic: true, targetsMegamorphic: true }
+						: FALLBACK_VALUES[siteOp(siteKey)],
 				),
 			],
 			[
@@ -416,8 +434,12 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 					() =>
 						Object.fromEntries(
 							Array.from({ length: 3 }, () => {
-								const op = ["get", "set", "call"][Math.floor(next() * 3)]!;
-								const siteKey = `${Math.floor(next() * 400)}:${op}:${op === "call" ? "*" : KEY_POOL[Math.floor(next() * KEY_POOL.length)]}`;
+								const op = ["get", "set", "call", "construct"][Math.floor(next() * 4)]!;
+								const key =
+									op === "get" || op === "set"
+										? KEY_POOL[Math.floor(next() * KEY_POOL.length)]
+										: "*";
+								const siteKey = `${Math.floor(next() * 400)}:${op}:${key}`;
 								return [siteKey, randomValue(next, siteKey, known)];
 							}),
 						),

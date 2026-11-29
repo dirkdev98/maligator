@@ -124,6 +124,48 @@ export function coreProgramTransformBudgets(
 
 export const CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION = 4;
 
+/**
+ * How often a candidate's site ran in a recorded development run: its log2
+ * execution bucket, 0 when it never ran, undefined when unknown.
+ */
+export type CoreTransformSiteCount = (
+	caller: CoreFunctionId,
+	site: CoreInstructionId,
+) => number | undefined;
+
+/** Applied transforms by how often their sites ran, while candidates are ordered by it. */
+export interface CoreTransformSiteCountApplications {
+	readonly ran: number;
+	readonly unknown: number;
+	readonly neverRan: number;
+}
+
+// Sites that ran come first, busiest first; unknown sites next; sites that never ran last.
+function siteHeat(count: number | undefined): number {
+	if (count === undefined) return 1;
+	return count === 0 ? 0 : count + 1;
+}
+
+/**
+ * A stable order by priority class, then by heat, so the static order breaks
+ * ties. Heat never crosses a class: classes rank transform families by cost and
+ * risk, which how often a site ran doesn't capture.
+ */
+function orderWithinClassesByHeat(
+	candidates: ReadonlyArray<CoreTransformCandidate>,
+	heat: (candidate: CoreTransformCandidate) => number,
+): Array<CoreTransformCandidate> {
+	return candidates
+		.map((candidate, index) => ({ candidate, index, heat: heat(candidate) }))
+		.sort(
+			(left, right) =>
+				left.candidate.priorityClass - right.candidate.priorityClass ||
+				right.heat - left.heat ||
+				left.index - right.index,
+		)
+		.map(({ candidate }) => candidate);
+}
+
 export interface CoreTransformBudgetStatistics {
 	readonly considered: number;
 	readonly applied: number;
@@ -303,6 +345,10 @@ export class CoreTransformCandidateService {
 	readonly #retirableEntries = new WeakSet<CoreTransformCandidate>();
 	readonly #siteExpansions = new Map<CoreFunctionId, Map<CoreInstructionId, number>>();
 	readonly #caller = new Map<CoreFunctionId, CallerConsumption>();
+	#siteCount: CoreTransformSiteCount | undefined;
+	// Read when a candidate is offered, while its site is still in its caller.
+	readonly #heat = new WeakMap<CoreTransformCandidate, number>();
+	readonly #siteCountApplications = { ran: 0, unknown: 0, neverRan: 0 };
 	#considered = 0;
 	#applied = 0;
 	#declined = 0;
@@ -324,8 +370,30 @@ export class CoreTransformCandidateService {
 		return this.#fairScheduling ? roundRobinByCaller(opportunities) : opportunities;
 	}
 
+	/**
+	 * Order queued candidates within each priority class by how often their
+	 * sites ran, until called again without a count. Applies to the fair
+	 * schedule, from the next candidate offered on.
+	 */
+	orderBySiteCount(count: CoreTransformSiteCount | undefined): void {
+		this.#siteCount = count;
+	}
+
+	siteCountApplications(): CoreTransformSiteCountApplications {
+		return Object.freeze({ ...this.#siteCountApplications });
+	}
+
 	offer(candidate: CoreTransformCandidate): boolean {
 		if (!this.consider(candidate)) return false;
+		if (this.#siteCount !== undefined)
+			this.#heat.set(
+				candidate,
+				siteHeat(
+					hasCallerSite(candidate)
+						? this.#siteCount(candidate.caller, candidate.site)
+						: undefined,
+				),
+			);
 		pushCandidate(this.#queue, candidate);
 		return true;
 	}
@@ -363,6 +431,11 @@ export class CoreTransformCandidateService {
 				candidatePrecedes(left, right) ? -1 : candidatePrecedes(right, left) ? 1 : 0,
 			);
 		this.#fairQueue = roundRobinByCaller(candidates);
+		if (this.#siteCount !== undefined)
+			this.#fairQueue = orderWithinClassesByHeat(
+				this.#fairQueue,
+				(candidate) => this.#heat.get(candidate) ?? siteHeat(undefined),
+			);
 		this.#fairCursor = 0;
 		const next = this.#fairQueue[0];
 		if (next !== undefined) this.#fairCursor = 1;
@@ -520,6 +593,12 @@ export class CoreTransformCandidateService {
 		this.#compilerWork += candidate.compilerWorkCost;
 		this.#applied++;
 		this.#appliedByKind[candidate.kind]++;
+		const heat = this.#siteCount === undefined ? undefined : this.#heat.get(candidate);
+		if (heat !== undefined) {
+			if (heat === 0) this.#siteCountApplications.neverRan++;
+			else if (heat === 1) this.#siteCountApplications.unknown++;
+			else this.#siteCountApplications.ran++;
+		}
 		if (
 			candidate.kind === "direct-entry" &&
 			!candidate.expansive &&

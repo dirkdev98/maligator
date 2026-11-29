@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "../atomic-file.ts";
 import type {
+	FeedbackCount,
 	FeedbackPropertyValue,
 	FeedbackShape,
 	FeedbackSiteValue,
@@ -73,6 +74,17 @@ export function feedbackTargetPart(value: FeedbackSiteValue): FeedbackTargets {
 	return value.targets === undefined ? {} : { targets: value.targets };
 }
 
+export function feedbackCountPart(value: FeedbackSiteValue): FeedbackCount {
+	return value.count === undefined ? {} : { count: value.count };
+}
+
+/** The larger bucket: a site ran as often as its busiest unit ran it. */
+function combineCounts(left: FeedbackCount, right: FeedbackCount): FeedbackCount {
+	if (left.count === undefined) return right;
+	if (right.count === undefined) return left;
+	return { count: Math.max(left.count, right.count) };
+}
+
 /** Targets union; more than four distinct names are megamorphic. */
 export function combineTargets(
 	left: FeedbackTargets,
@@ -89,13 +101,16 @@ export function combineTargets(
  * Combine what several caches saw for one source site, as a reader combines
  * units: the same mode and receiver kind union their shapes up to four; anything
  * else that differs, a dictionary among them, is megamorphic. Targets combine
- * separately, by union.
+ * separately, by union, and counts by maximum.
  */
 export function combineSiteValues(
 	left: FeedbackSiteValue,
 	right: FeedbackSiteValue,
 ): FeedbackSiteValue {
-	const targets = combineTargets(feedbackTargetPart(left), feedbackTargetPart(right));
+	const targets = {
+		...combineCounts(feedbackCountPart(left), feedbackCountPart(right)),
+		...combineTargets(feedbackTargetPart(left), feedbackTargetPart(right)),
+	};
 	const leftProperty = feedbackPropertyPart(left);
 	const rightProperty = feedbackPropertyPart(right);
 	if (leftProperty === undefined || rightProperty === undefined) {
@@ -148,6 +163,7 @@ function entryOf(units: Array<number>, value: FeedbackSiteValue): FeedbackEntry 
 	return {
 		units,
 		...propertyEntry(feedbackPropertyPart(value)),
+		...feedbackCountPart(value),
 		...(targets.targets === undefined
 			? targets
 			: { targets: [...targets.targets].sort() }),

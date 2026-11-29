@@ -109,24 +109,48 @@ const CALL_OPCODES: ReadonlySet<string> = new Set([
 	"CALL",
 	"CALL_SPREAD",
 	"CALL_SPREAD_ITERABLE",
+	"CALL_REST_ARGUMENTS",
+]);
+const CONSTRUCT_OPCODES: ReadonlySet<string> = new Set([
+	"CONSTRUCT",
+	"CONSTRUCT_SPREAD",
+	"CONSTRUCT_SPREAD_ITERABLE",
+	"CONSTRUCT_REST_ARGUMENTS",
 ]);
 
+/** The call and construct instructions at one source position. */
+export interface FeedbackCallSite extends FeedbackSourcePosition {
+	readonly call: boolean;
+	readonly construct: boolean;
+}
+
 /**
- * Map each function's call instructions, the ones the interpreter records the
- * callees of, to their innermost source position, as property sites are mapped.
- * Calls are keyed by source position id: loading drops instructions, such as
+ * Map each function's call and construct instructions, the ones the interpreter
+ * counts, to their innermost source position, as property sites are mapped.
+ * They are keyed by source position id: loading drops instructions, such as
  * jumps to the next one, so a runtime instruction index names no wire instruction.
  */
 export function feedbackCallSites(
 	image: RuntimeImage,
-): Array<ReadonlyMap<number, FeedbackSourcePosition>> {
+): Array<ReadonlyMap<number, FeedbackCallSite>> {
 	return image.functions.map((fn, functionIndex) => {
-		const sites = new Map<number, FeedbackSourcePosition>();
+		const sites = new Map<number, FeedbackCallSite>();
 		for (const [ip, instruction] of fn.instructions.entries()) {
+			const call = CALL_OPCODES.has(instruction.opcode);
+			const construct = CONSTRUCT_OPCODES.has(instruction.opcode);
+			if (!call && !construct) continue;
 			const positionId = fn.positions[ip] ?? -1;
-			if (!CALL_OPCODES.has(instruction.opcode) || sites.has(positionId)) continue;
+			const known = sites.get(positionId);
+			if (known !== undefined) {
+				sites.set(positionId, {
+					...known,
+					call: known.call || call,
+					construct: known.construct || construct,
+				});
+				continue;
+			}
 			const position = sourcePositionById(image, functionIndex, positionId);
-			if (position !== undefined) sites.set(positionId, position);
+			if (position !== undefined) sites.set(positionId, { ...position, call, construct });
 		}
 		return sites;
 	});

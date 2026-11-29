@@ -28,11 +28,21 @@ export type FeedbackPropertyValue =
 	| { readonly dictionary: true };
 
 /**
+ * How often a `call` or `construct` site ran, as a log2 bucket:
+ * `floor(log2(executions)) + 1`, 0 for never. Units combine by maximum.
+ */
+export interface FeedbackCount {
+	readonly count?: number;
+}
+
+/**
  * What one site observed: a property site's receivers and the functions it
- * loaded, or a `call` site's callees alone.
+ * loaded, or a `call` or `construct` site's execution count and a plain call's
+ * callees.
  */
 export type FeedbackSiteValue = (FeedbackPropertyValue | Record<never, never>) &
-	FeedbackTargets;
+	FeedbackTargets &
+	FeedbackCount;
 
 /** A function the runtime named: a VM function index, or a known primordial node. */
 export interface FeedbackDumpTarget {
@@ -62,10 +72,13 @@ export interface FeedbackDumpSite {
 	readonly targets: FeedbackDumpTargets;
 }
 
-/** A plain call's callees, at a source position of a VM function's call instruction. */
+/** A call or construct instruction at a source position of a VM function. */
 export interface FeedbackDumpCall {
 	readonly functionIndex: number;
 	readonly position: number;
+	readonly construct: boolean;
+	readonly executions: number;
+	/** A plain call's callees; empty for a construct or a call that passed a receiver. */
 	readonly targets: FeedbackDumpTargets;
 }
 
@@ -84,8 +97,8 @@ export interface FeedbackDump {
 	readonly calls: ReadonlyArray<FeedbackDumpCall>;
 }
 
-const MAGIC = "MALFDB03";
-const VERSION = 3;
+const MAGIC = "MALFDB04";
+const VERSION = 4;
 const TARGET_KINDS: ReadonlyArray<FeedbackDumpTarget["kind"] | undefined> = [
 	undefined,
 	"source",
@@ -187,7 +200,17 @@ export function parseFeedbackDump(bytes: Uint8Array): FeedbackDump {
 	for (let count = u32(); count > 0; count--) {
 		const functionIndex = u32();
 		const position = u32();
-		calls.push({ functionIndex, position, targets: targets() });
+		const kind = u8();
+		if (kind > 1) throw new Error("feedback dump has an unknown call kind");
+		const low = u32();
+		const executions = u32() * 2 ** 32 + low;
+		calls.push({
+			functionIndex,
+			position,
+			construct: kind === 1,
+			executions,
+			targets: targets(),
+		});
 	}
 	if (offset !== bytes.byteLength) throw new Error("feedback dump has trailing data");
 	return { functionCount, primordialCount, functions, calls };
@@ -219,4 +242,12 @@ export function feedbackPropertyValue(site: FeedbackDumpSite): FeedbackPropertyV
 	return site.shapes.length === 0
 		? { megamorphic: true }
 		: { shapes: site.shapes, ...kind };
+}
+
+/**
+ * The log2 bucket of an execution count, `floor(log2(executions)) + 1` and 0 for
+ * never: the count's bit length, which stays exact where `Math.log2` rounds.
+ */
+export function feedbackCountBucket(executions: number): number {
+	return executions < 1 ? 0 : Math.floor(executions).toString(2).length;
 }

@@ -14,15 +14,16 @@ import {
 	feedbackPropertySites,
 } from "../compiler/target/feedback-site-table.ts";
 import type {
+	FeedbackCallSite,
 	FeedbackFunctionSource,
 	FeedbackPropertySite,
 	FeedbackSourcePosition,
 } from "../compiler/target/feedback-site-table.ts";
 import { deserializeRuntimeImage } from "../compiler/target/program-image-codec.ts";
 import { SourceProfileIdentities } from "../source-profile-identity.ts";
-import { feedbackPropertyValue, parseFeedbackDump } from "./dump.ts";
+import { feedbackCountBucket, feedbackPropertyValue, parseFeedbackDump } from "./dump.ts";
 import type { FeedbackDumpTargets, FeedbackSiteValue, FeedbackTargets } from "./dump.ts";
-import { combineSiteValues, writeFeedbackUnit } from "./feedback-file.ts";
+import { combineSiteValues, combineTargets, writeFeedbackUnit } from "./feedback-file.ts";
 import { feedbackModuleKey } from "./project.ts";
 
 export interface FeedbackRecording {
@@ -160,12 +161,21 @@ export function recordFeedback(recording: FeedbackRecording): FeedbackRecordingS
 		deserializeRuntimeImage(new Uint8Array(readFileSync(wire))),
 	);
 	const sitesByFunction: Array<ReadonlyMap<number, FeedbackPropertySite>> = [];
-	const callsByFunction: Array<ReadonlyMap<number, FeedbackSourcePosition>> = [];
+	const callsByFunction: Array<ReadonlyMap<number, FeedbackCallSite>> = [];
 	const functionSources: Array<FeedbackFunctionSource | undefined> = [];
 	const icCounts: Array<number> = [];
+	// Splicing appends each image's source positions to the program's table, so
+	// the runtime names a later image's positions past those of the images before.
+	let positionBase = 0;
 	for (const image of images) {
 		sitesByFunction.push(...feedbackPropertySites(image));
-		callsByFunction.push(...feedbackCallSites(image));
+		const base = positionBase;
+		callsByFunction.push(
+			...feedbackCallSites(image).map(
+				(sites) => new Map([...sites].map(([id, site]) => [id + base, site])),
+			),
+		);
+		positionBase += image.sourcePositions.length;
 		functionSources.push(...feedbackFunctionSources(image));
 		for (const fn of image.functions) icCounts.push(fn.propertyIcCount);
 	}
@@ -312,13 +322,55 @@ export function recordFeedback(recording: FeedbackRecording): FeedbackRecordingS
 				});
 		}
 	}
+	// Copies of one source call, such as the halves of a peeled loop, run as
+	// separate instructions; the site ran as often as all of them together.
+	const calls = new Map<
+		string,
+		{
+			site: FeedbackSourcePosition;
+			op: "call" | "construct";
+			executions: number;
+			targets: FeedbackTargets;
+		}
+	>();
+	const countCall = (
+		site: FeedbackSourcePosition,
+		op: "call" | "construct",
+		executions: number,
+		targets: FeedbackTargets,
+	) => {
+		const key = `${site.file}\n${site.line}:${site.column}\n${op}`;
+		const known = calls.get(key);
+		if (known === undefined) calls.set(key, { site, op, executions, targets });
+		else {
+			known.executions += executions;
+			known.targets = combineTargets(known.targets, targets);
+		}
+	};
+	// A function that ran made every call it holds or none: a call site of one
+	// without executions never ran. Calls the development build inlined away
+	// have no instruction, so their counts stay unknown.
+	const ran = new Set<number>();
+	for (const recorded of dump.functions)
+		if (recorded.sites.size > 0) ran.add(recorded.functionIndex);
 	for (const call of dump.calls) {
 		const site = callsByFunction[call.functionIndex]?.get(call.position);
-		const value = namedTargets(call.targets);
-		// A site whose calls never reached a function recorded nothing.
-		if (site !== undefined && Object.keys(value).length > 0)
-			recordSite(site, "call", "*", value);
+		if (site === undefined || call.executions === 0) continue;
+		ran.add(call.functionIndex);
+		countCall(
+			site,
+			call.construct ? "construct" : "call",
+			call.executions,
+			namedTargets(call.targets),
+		);
 	}
+	for (const functionIndex of ran)
+		for (const site of callsByFunction[functionIndex]?.values() ?? []) {
+			if (site.call) countCall(site, "call", 0, {});
+			if (site.construct) countCall(site, "construct", 0, {});
+		}
+	for (const { site, op, executions, targets } of calls.values())
+		recordSite(site, op, "*", { count: feedbackCountBucket(executions), ...targets });
 
 	writeFeedbackUnit(recording.output, recording.unit, functions, recording.root);
 	let siteCount = 0;

@@ -76,6 +76,7 @@ import {
 	applyCoreFactoryProjection,
 	coreFactoryProjection,
 } from "./core-factory-projections.ts";
+import { coreCallSiteCount } from "./core-feedback.ts";
 import {
 	coreCaptureOwners,
 	coreCreatesFunctions,
@@ -245,6 +246,7 @@ import type {
 	CoreTransformBudgetLimits,
 	CoreTransformBudgetStatistics,
 	CoreTransformCandidate,
+	CoreTransformSiteCountApplications,
 } from "./core-transform-candidates.ts";
 import { virtualizeGuardedCallbackEnvironment } from "./core-virtual-captures.ts";
 import { coreWeakCollectionNormalConstant } from "./core-weak-collection-facts.ts";
@@ -271,6 +273,8 @@ export interface CoreCrossCallTransformStatistics
 	readonly wildcardAggregateRecomputations: number;
 	readonly exactReverseCallerVisits: number;
 	readonly wildcardReverseCallerVisits: number;
+	/** Present when recorded call counts ordered the candidates. */
+	readonly siteCountApplications?: CoreTransformSiteCountApplications;
 }
 
 interface AppliedTransform {
@@ -6720,8 +6724,67 @@ export function runCoreCrossCallTransforms(
 	readAccessors = true,
 	collectAccessorWork = false,
 ): CoreCrossCallTransformResult {
+	const service =
+		candidateService ??
+		new CoreTransformCandidateService(limits ?? DEFAULT_CORE_TRANSFORM_BUDGETS);
+	const feedback = analyses.compilationContext.feedback;
+	if (feedback === undefined || feedback.calls.size === 0)
+		return runCrossCallTransformPhase(
+			program,
+			analyses,
+			prepareCaller,
+			service,
+			limits,
+			initialFlow,
+			readAccessors,
+			collectAccessorWork,
+		);
+	// The program budget buys the transforms at the sites a recorded run made
+	// busiest first, within each priority class; the region planner keeps the
+	// static order, where ordering by counts paid no better than a larger budget.
+	const baseline = service.siteCountApplications();
+	service.orderBySiteCount((caller, site) =>
+		coreCallSiteCount(feedback, program, program.function(caller), site),
+	);
+	try {
+		const result = runCrossCallTransformPhase(
+			program,
+			analyses,
+			prepareCaller,
+			service,
+			limits,
+			initialFlow,
+			readAccessors,
+			collectAccessorWork,
+		);
+		const applied = service.siteCountApplications();
+		return Object.freeze({
+			...result,
+			statistics: Object.freeze({
+				...result.statistics,
+				siteCountApplications: Object.freeze({
+					ran: applied.ran - baseline.ran,
+					unknown: applied.unknown - baseline.unknown,
+					neverRan: applied.neverRan - baseline.neverRan,
+				}),
+			}),
+		});
+	} finally {
+		service.orderBySiteCount(undefined);
+	}
+}
+
+function runCrossCallTransformPhase(
+	program: CoreProgram,
+	analyses: CoreAnalysisManager,
+	prepareCaller: CoreCrossCallCallerPreparation,
+	service: CoreTransformCandidateService,
+	limits: CoreTransformBudgetLimits | undefined,
+	initialFlow: CoreProgramFlowState | undefined,
+	readAccessors: boolean,
+	collectAccessorWork: boolean,
+): CoreCrossCallTransformResult {
 	const phaseLimits = limits ?? DEFAULT_CORE_TRANSFORM_BUDGETS;
-	const service = candidateService ?? new CoreTransformCandidateService(phaseLimits);
 	const budgetBaseline = service.statistics();
 	const accessorWork: CoreReadAccessorWork | undefined = collectAccessorWork
 		? {
