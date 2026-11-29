@@ -2,14 +2,44 @@ import { coreClassLayoutKeyId, coreClassLayouts } from "../core/core-class-layou
 import type { CoreClassLayout } from "../core/core-class-layouts.ts";
 import type { CoreCompilation } from "../core/core-compilation.ts";
 import { CORE_MAX_SHAPED_OBJECT_SLOTS } from "../core/core-constructor-layout.ts";
-import { CORE_NORMAL_RESULT_HEAP_BRAND_ATTRIBUTE } from "../core/core-internal-attributes.ts";
+import {
+	coreGuardedReadAccessorSummary,
+	guardedReadChain,
+} from "../core/core-guarded-read-accessors.ts";
+import type {
+	GuardedReadAccessorSummary,
+	GuardedReadValue,
+} from "../core/core-guarded-read-accessors.ts";
+import {
+	CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE,
+	CORE_NORMAL_RESULT_HEAP_BRAND_ATTRIBUTE,
+} from "../core/core-internal-attributes.ts";
+import { buildCoreControlFlow } from "../core/core-ir-control-flow.ts";
 import { analyzeCoreValueClasses } from "../core/core-ir-value-classes.ts";
 import type { CoreValueClassAnalysis } from "../core/core-ir-value-classes.ts";
 import { coreInstructionId } from "../core/core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "../core/core-ir.ts";
 import { coreModulePrivateNames } from "../core/core-private-names.ts";
-import type { CoreFunctionStore } from "../core/core-store.ts";
-import type { CompilerClassLayoutSite } from "../shared/compiler-instruction.ts";
+import { coreReadAccessorSummary } from "../core/core-read-accessors.ts";
+import {
+	coreSpecializationRecipeAnchorsAt,
+	coreSpecializationRecipeFunctionAt,
+	coreSpecializationRecipeKindAt,
+	coreSpecializationRecipeRepresentationAt,
+	coreSpecializationRecipeTargetFunctionsAt,
+} from "../core/core-specialization-recipes.ts";
+import type { CoreFunctionStore, CoreProgram } from "../core/core-store.ts";
+import {
+	classAccessorSiteRows,
+	COMPILER_CLASS_ACCESSOR_COMPARISONS,
+} from "../shared/compiler-instruction.ts";
+import type {
+	CompilerClassAccessor,
+	CompilerClassAccessorComparison,
+	CompilerClassAccessorStep,
+	CompilerClassAccessorValue,
+	CompilerClassLayoutSite,
+} from "../shared/compiler-instruction.ts";
 import type { CoreTargetClassLayout, CoreTargetFunctionMap } from "./core-target-ir.ts";
 
 const UNDER_CONSTRUCTION: ReadonlySet<string> = new Set([
@@ -25,6 +55,12 @@ const UNDER_CONSTRUCTION: ReadonlySet<string> = new Set([
 
 /** A guard chain longer than this costs more on a miss than the inline cache it precedes. */
 const CLASS_LAYOUT_SITE_CANDIDATES = 4;
+
+/**
+ * Accessor arms one call site tries. Each arm puts a guard and a call before the miss,
+ * and a name more classes define is rarely monomorphic enough to pay for them.
+ */
+const CLASS_ACCESSOR_SITE_ARMS = 2;
 
 /**
  * Operations whose result the value-class analysis can brand. Parameters, joins and
@@ -57,6 +93,8 @@ interface PlannedLayout {
 	readonly ordinal: number;
 	readonly slots: ReadonlyMap<string, number>;
 	readonly methods: ReadonlyMap<number, number>;
+	/** The accessors of this layout's methods, by method ordinal. */
+	readonly accessors: ReadonlyMap<number, CompilerClassAccessor>;
 }
 
 function rootValue(fn: CoreFunctionStore, value: CoreValueId): CoreValueId {
@@ -121,6 +159,214 @@ function calledOnReceiver(fn: CoreFunctionStore, load: CoreInstructionId): boole
 	return calls > 0;
 }
 
+/** Each call site's single target that Core proved exact, by caller and call. */
+function exactCallTargets(
+	compilation: CoreCompilation,
+): ReadonlyMap<CoreFunctionId, ReadonlyMap<CoreInstructionId, CoreFunctionId>> {
+	const targets = new Map<CoreFunctionId, Map<CoreInstructionId, CoreFunctionId>>();
+	const recipes = compilation.plan.recipes;
+	for (let row = 0; row < recipes.count; row++) {
+		if (
+			coreSpecializationRecipeKindAt(recipes, row) !== "guarded-direct-call" ||
+			coreSpecializationRecipeRepresentationAt(recipes, row) !== "exact-function"
+		)
+			continue;
+		const functions = coreSpecializationRecipeTargetFunctionsAt(recipes, row);
+		const call = coreSpecializationRecipeAnchorsAt(recipes, row)[0];
+		if (functions.length !== 1 || call === undefined) continue;
+		const caller = coreSpecializationRecipeFunctionAt(recipes, row);
+		let calls = targets.get(caller);
+		if (calls === undefined)
+			targets.set(caller, (calls = new Map<CoreInstructionId, CoreFunctionId>()));
+		calls.set(call, functions[0]!);
+	}
+	return targets;
+}
+
+/**
+ * Summarizes methods and the exact helpers they call. A helper is summarized once,
+ * and a cycle of helpers leaves its calls unsummarized.
+ */
+class MethodSummaries {
+	readonly #program: CoreProgram;
+	readonly #targets: ReadonlyMap<
+		CoreFunctionId,
+		ReadonlyMap<CoreInstructionId, CoreFunctionId>
+	>;
+	readonly #summaries = new Map<string, GuardedReadAccessorSummary | undefined>();
+	readonly #active = new Set<CoreFunctionId>();
+
+	constructor(compilation: CoreCompilation) {
+		this.#program = compilation.program;
+		this.#targets = exactCallTargets(compilation);
+	}
+
+	summary(
+		target: CoreFunctionId,
+		helper = false,
+	): GuardedReadAccessorSummary | undefined {
+		const key = `${target}:${helper}`;
+		if (this.#summaries.has(key)) return this.#summaries.get(key);
+		if (this.#active.has(target)) return undefined;
+		this.#active.add(target);
+		const summary = this.#summarize(target, helper);
+		this.#active.delete(target);
+		this.#summaries.set(key, summary);
+		return summary;
+	}
+
+	#summarize(target: CoreFunctionId, helper: boolean) {
+		const fn = this.#program.function(target);
+		// Most methods fail the summaries' block budget; skip building their control flow.
+		if (fn.blockCapacity > 64) return undefined;
+		const cfg = buildCoreControlFlow(this.#program, target);
+		const pure = coreReadAccessorSummary(fn, cfg);
+		if (pure !== undefined) return guardedReadChain(pure);
+		const calls = this.#targets.get(target);
+		return coreGuardedReadAccessorSummary(
+			fn,
+			cfg,
+			calls === undefined
+				? undefined
+				: (call) => {
+						const callee = calls.get(call);
+						return callee === undefined ? undefined : this.summary(callee, true);
+					},
+			helper,
+		);
+	}
+}
+
+function accessorValue(value: GuardedReadValue): CompilerClassAccessorValue | undefined {
+	if (value.kind !== "number") return value;
+	return Number.isInteger(value.value) &&
+		value.value >= -0x80000000 &&
+		value.value <= 0x7fffffff &&
+		!Object.is(value.value, -0)
+		? { kind: "int32", value: value.value }
+		: undefined;
+}
+
+function isComparison(operator: string): operator is CompilerClassAccessorComparison {
+	return (COMPILER_CLASS_ACCESSOR_COMPARISONS as ReadonlyArray<string>).includes(
+		operator,
+	);
+}
+
+/**
+ * Lowers a method's guarded read summary onto one layout. Private reads must be the
+ * receiver's own layout slots, which the cell's shape guard licenses; a private read on
+ * any other object needs a brand check, so the method keeps its call.
+ */
+function layoutAccessor(
+	summary: GuardedReadAccessorSummary,
+	slot: (privateName: number) => number | undefined,
+): CompilerClassAccessor | undefined {
+	const steps: Array<CompilerClassAccessorStep> = [];
+	const nil = (value: CompilerClassAccessorValue) =>
+		value.kind === "undefined" || value.kind === "null";
+	for (const step of summary.steps) {
+		let lowered: CompilerClassAccessorStep | undefined;
+		switch (step.kind) {
+			case "private": {
+				const index = step.object.kind === "receiver" ? slot(step.slot) : undefined;
+				if (index !== undefined) lowered = { kind: "slot", slot: index };
+				break;
+			}
+			case "named": {
+				const object = accessorValue(step.object);
+				if (object !== undefined)
+					lowered = { kind: "named", object, stringIndex: step.stringIndex };
+				break;
+			}
+			case "indexed": {
+				const object = accessorValue(step.object),
+					key = accessorValue(step.key);
+				if (object !== undefined && key !== undefined)
+					lowered = { kind: "element", object, key };
+				break;
+			}
+			case "binary": {
+				const left = accessorValue(step.left),
+					right = accessorValue(step.right);
+				const relational = step.operator.startsWith("<") || step.operator.startsWith(">");
+				if (
+					left === undefined ||
+					right === undefined ||
+					!isComparison(step.operator) ||
+					left.kind === "string" ||
+					right.kind === "string" ||
+					(relational && (nil(left) || nil(right)))
+				)
+					break;
+				lowered = { kind: "compare", operator: step.operator, left, right };
+				break;
+			}
+			case "require": {
+				const condition = accessorValue(step.condition);
+				if (condition !== undefined)
+					lowered = { kind: "require", condition, truthy: step.truthy };
+				break;
+			}
+			case "select": {
+				const condition = accessorValue(step.condition),
+					consequent = accessorValue(step.consequent),
+					alternate = accessorValue(step.alternate);
+				if (
+					condition !== undefined &&
+					consequent !== undefined &&
+					alternate !== undefined
+				)
+					lowered = { kind: "select", condition, consequent, alternate };
+				break;
+			}
+		}
+		if (lowered === undefined) return undefined;
+		steps.push(lowered);
+	}
+	const result = accessorValue(summary.result);
+	return result === undefined ? undefined : { steps, result };
+}
+
+function methodCalls(
+	fn: CoreFunctionStore,
+	load: CoreInstructionId,
+): ReadonlyArray<CoreInstructionId> {
+	if (fn.kernel.instructionResultCount(load) !== 1) return [];
+	const receiver = rootValue(
+		fn,
+		fn.kernel.operandAt(fn.kernel.instructionOperandStart(load)),
+	);
+	const method = fn.kernel.resultAt(fn.kernel.instructionResultStart(load));
+	const calls: Array<CoreInstructionId> = [];
+	for (
+		let use = fn.kernel.valueFirstUse(method);
+		use >= 0;
+		use = fn.kernel.useNext(use)
+	) {
+		if (fn.kernel.useLive(use) === 0) continue;
+		const user = fn.kernel.useInstruction(use);
+		// A guarded inline dispatch's fallback runs only for callees it did not match,
+		// which are never the methods its accessors would admit.
+		if (
+			fn.instructionKind(user) !== "operation" ||
+			fn.instructionOpcodeName(user) !== "call" ||
+			fn.instructionAttributes(user)[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true
+		)
+			continue;
+		const transfer = fn.registry.byId(fn.instructionOpcode(user)).callTransfer;
+		const start = fn.kernel.instructionOperandStart(user);
+		if (
+			transfer?.invocation === "call" &&
+			transfer.receiverOperand !== undefined &&
+			fn.kernel.operandAt(start + transfer.calleeOperand) === method &&
+			rootValue(fn, fn.kernel.operandAt(start + transfer.receiverOperand)) === receiver
+		)
+			calls.push(user);
+	}
+	return calls;
+}
+
 /**
  * Assigns each live class a layout ordinal and each class-member access the
  * layouts it can guard on: the method's own class family for `this`, otherwise
@@ -136,6 +382,7 @@ export function planCoreClassLayouts(
 	const live = (id: CoreFunctionId) => (functionMap.coreToExecution[id] ?? -1) >= 0;
 	const layouts: Array<CoreTargetClassLayout> = [];
 	const planned = new Map<CoreFunctionId, PlannedLayout>();
+	const summaries = new MethodSummaries(compilation);
 	const plan = (layout: CoreClassLayout): void => {
 		if (!live(layout.constructor)) return;
 		const keys: Array<number> = [];
@@ -148,8 +395,14 @@ export function planCoreClassLayouts(
 		}
 		const methods: Array<number> = [];
 		const methodOrdinals = new Map<number, number>();
+		const accessors = new Map<number, CompilerClassAccessor>();
+		const slot = (privateName: number) =>
+			slots.get(coreClassLayoutKeyId({ private: true, index: privateName }));
 		for (const method of layout.methods) {
 			if (!live(method.target)) continue;
+			const summary = summaries.summary(method.target);
+			const accessor = summary === undefined ? undefined : layoutAccessor(summary, slot);
+			if (accessor !== undefined) accessors.set(methods.length / 2, accessor);
 			methodOrdinals.set(method.stringIndex, methods.length / 2);
 			methods.push(method.stringIndex, functionMap.coreToExecution[method.target]!);
 		}
@@ -158,14 +411,26 @@ export function planCoreClassLayouts(
 			ordinal: layouts.length,
 			slots,
 			methods: methodOrdinals,
+			accessors,
 		});
 		layouts.push({
 			constructor: functionMap.coreToExecution[layout.constructor]!,
 			keys,
 			methods,
+			...(accessors.size === 0
+				? {}
+				: {
+						accessors: Array.from(
+							{ length: methods.length / 2 },
+							(_, ordinal) => accessors.get(ordinal) ?? null,
+						),
+					}),
 		});
 	};
+	const accessorLayouts = new Map<number, PlannedLayout>();
 	for (const layout of index.layouts.values()) plan(layout);
+	for (const layout of planned.values())
+		if (layout.accessors.size > 0) accessorLayouts.set(layout.ordinal, layout);
 	const receiverReserves = new Map<CoreFunctionId, number>();
 	for (const layout of index.layouts.values()) {
 		if (layout.parent !== undefined) continue;
@@ -203,6 +468,7 @@ export function planCoreClassLayouts(
 		const family = owner === undefined ? undefined : index.family.get(owner);
 		let functionSites: Map<CoreInstructionId, CompilerClassLayoutSite> | undefined;
 		let classes: CoreValueClassAnalysis | undefined;
+		let accessorRows = 0;
 		for (const instruction of fn.instructionIds()) {
 			if (fn.instructionKind(instruction) !== "operation") continue;
 			const opcode = fn.instructionOpcodeName(instruction);
@@ -264,6 +530,24 @@ export function planCoreClassLayouts(
 			}
 			functionSites ??= new Map();
 			functionSites.set(instruction, result);
+			if (result.kind !== "method") continue;
+			const arms = result.candidates
+				.filter(({ layout, index }) => accessorLayouts.get(layout)?.accessors.has(index))
+				.slice(0, CLASS_ACCESSOR_SITE_ARMS);
+			if (arms.length === 0) continue;
+			const accessors = arms.map(({ layout, index }) =>
+				accessorLayouts.get(layout)!.accessors.get(index)!,
+			);
+			for (const call of methodCalls(fn, instruction)) {
+				const site: CompilerClassLayoutSite = {
+					kind: "accessor",
+					candidates: arms,
+					accessors,
+				};
+				const named = classAccessorSiteRows(site);
+				functionSites.set(call, named === 0 ? site : { ...site, row: accessorRows });
+				accessorRows += named;
+			}
 		}
 		if (functionSites !== undefined) sites.set(core, functionSites);
 	}

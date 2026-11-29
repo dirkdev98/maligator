@@ -17,7 +17,14 @@ import type {
 import { NODE_EXPORT_GROUPS } from "../frontend/builtin-member-data.ts";
 import type { HostExportSelection } from "../frontend/host-export-uses.ts";
 import { DATA_VIEW_ACCESSOR_TYPES } from "../shared/builtin-registry.ts";
+import {
+	COMPILER_CLASS_ACCESSOR_COMPARISONS,
+	linkClassAccessorSite,
+} from "../shared/compiler-instruction.ts";
 import type {
+	CompilerClassAccessor,
+	CompilerClassAccessorStep,
+	CompilerClassAccessorValue,
 	CompilerClassLayoutSite,
 	CompilerExactCollectionBrand,
 	CompilerNumericTypedArrayKind,
@@ -135,7 +142,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 485;
+export const COMPILER_ARTIFACT_VERSION = 486;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -2336,10 +2343,209 @@ function validateClassLayout(layout: CoreTargetClassLayout, def: RuntimeImage): 
 			index % 2 === 0
 				? value < 0 || value >= def.stringConstants.length
 				: value < 0 || value >= def.functions.length,
-		)
+		) ||
+		(layout.accessors !== undefined &&
+			(layout.accessors.length !== methods.length / 2 ||
+				layout.accessors.some(
+					(accessor) =>
+						accessor !== null &&
+						!classAccessorIsValid(accessor, keys.length, def.stringConstants.length),
+				)))
 	)
 		throw new RangeError("program-image-codec: invalid class layout");
 }
+
+function classAccessorIsValid(
+	accessor: CompilerClassAccessor,
+	slotCount: number,
+	stringCount: number,
+): boolean {
+	let steps = 0;
+	const value = (operand: CompilerClassAccessorValue): boolean => {
+		switch (operand.kind) {
+			case "argument":
+				return (
+					Number.isInteger(operand.index) && operand.index >= 0 && operand.index < 256
+				);
+			case "step":
+				return (
+					Number.isInteger(operand.index) && operand.index >= 0 && operand.index < steps
+				);
+			case "int32":
+				return (operand.value | 0) === operand.value;
+			case "string":
+				return (
+					Number.isInteger(operand.stringIndex) &&
+					operand.stringIndex >= 0 &&
+					operand.stringIndex < stringCount
+				);
+			default:
+				return true;
+		}
+	};
+	for (const step of accessor.steps) {
+		const valid =
+			step.kind === "slot"
+				? Number.isInteger(step.slot) && step.slot >= 0 && step.slot < slotCount
+				: step.kind === "named"
+					? value(step.object) &&
+						Number.isInteger(step.stringIndex) &&
+						step.stringIndex >= 0 &&
+						step.stringIndex < stringCount
+					: step.kind === "element"
+						? value(step.object) && value(step.key)
+						: step.kind === "compare"
+							? COMPILER_CLASS_ACCESSOR_COMPARISONS.includes(step.operator) &&
+								value(step.left) &&
+								value(step.right)
+							: step.kind === "require"
+								? value(step.condition)
+								: value(step.condition) &&
+									value(step.consequent) &&
+									value(step.alternate);
+		if (!valid) return false;
+		steps++;
+	}
+	return value(accessor.result);
+}
+
+const CLASS_ACCESSOR_VALUE_KINDS = [
+	"receiver",
+	"argument",
+	"step",
+	"int32",
+	"string",
+	"undefined",
+	"null",
+] as const;
+
+function writeClassAccessorValue(w: Writer, value: CompilerClassAccessorValue): void {
+	w.u8(CLASS_ACCESSOR_VALUE_KINDS.indexOf(value.kind));
+	w.i32(
+		value.kind === "argument" || value.kind === "step"
+			? value.index
+			: value.kind === "int32"
+				? value.value
+				: value.kind === "string"
+					? value.stringIndex
+					: 0,
+	);
+}
+
+function readClassAccessorValue(r: Reader): CompilerClassAccessorValue {
+	const kind = CLASS_ACCESSOR_VALUE_KINDS[r.u8()];
+	const payload = r.i32();
+	switch (kind) {
+		case "argument":
+		case "step":
+			return { kind, index: payload };
+		case "int32":
+			return { kind, value: payload };
+		case "string":
+			return { kind, stringIndex: payload };
+		case "receiver":
+		case "undefined":
+		case "null":
+			return { kind };
+		default:
+			throw new RangeError("program-image-codec: invalid class accessor value");
+	}
+}
+
+const CLASS_ACCESSOR_STEP_KINDS = [
+	"slot",
+	"named",
+	"element",
+	"compare",
+	"require",
+	"select",
+] as const;
+
+function writeClassAccessor(w: Writer, accessor: CompilerClassAccessor): void {
+	w.u32(accessor.steps.length);
+	for (const step of accessor.steps) {
+		w.u8(CLASS_ACCESSOR_STEP_KINDS.indexOf(step.kind));
+		switch (step.kind) {
+			case "slot":
+				w.u32(step.slot);
+				break;
+			case "named":
+				writeClassAccessorValue(w, step.object);
+				w.u32(step.stringIndex);
+				break;
+			case "element":
+				writeClassAccessorValue(w, step.object);
+				writeClassAccessorValue(w, step.key);
+				break;
+			case "compare":
+				w.u8(COMPILER_CLASS_ACCESSOR_COMPARISONS.indexOf(step.operator));
+				writeClassAccessorValue(w, step.left);
+				writeClassAccessorValue(w, step.right);
+				break;
+			case "require":
+				writeClassAccessorValue(w, step.condition);
+				w.u8(step.truthy ? 1 : 0);
+				break;
+			case "select":
+				writeClassAccessorValue(w, step.condition);
+				writeClassAccessorValue(w, step.consequent);
+				writeClassAccessorValue(w, step.alternate);
+				break;
+		}
+	}
+	writeClassAccessorValue(w, accessor.result);
+}
+
+function readClassAccessor(r: Reader): CompilerClassAccessor {
+	const steps: Array<CompilerClassAccessorStep> = [];
+	const count = r.count(2);
+	for (let index = 0; index < count; index++) {
+		const kind = CLASS_ACCESSOR_STEP_KINDS[r.u8()];
+		switch (kind) {
+			case "slot":
+				steps.push({ kind, slot: r.u32() });
+				break;
+			case "named":
+				steps.push({ kind, object: readClassAccessorValue(r), stringIndex: r.u32() });
+				break;
+			case "element":
+				steps.push({
+					kind,
+					object: readClassAccessorValue(r),
+					key: readClassAccessorValue(r),
+				});
+				break;
+			case "compare": {
+				const operator = COMPILER_CLASS_ACCESSOR_COMPARISONS[r.u8()];
+				if (operator === undefined)
+					throw new RangeError("program-image-codec: invalid class accessor comparison");
+				steps.push({
+					kind,
+					operator,
+					left: readClassAccessorValue(r),
+					right: readClassAccessorValue(r),
+				});
+				break;
+			}
+			case "require":
+				steps.push({ kind, condition: readClassAccessorValue(r), truthy: r.u8() === 1 });
+				break;
+			case "select":
+				steps.push({
+					kind,
+					condition: readClassAccessorValue(r),
+					consequent: readClassAccessorValue(r),
+					alternate: readClassAccessorValue(r),
+				});
+				break;
+			default:
+				throw new RangeError("program-image-codec: invalid class accessor step");
+		}
+	}
+	return { steps, result: readClassAccessorValue(r) };
+}
+
+const CLASS_LAYOUT_SITE_KINDS = ["slot", "method", "accessor"] as const;
 
 function validateClassLayoutSite(
 	site: CompilerClassLayoutSite,
@@ -2350,15 +2556,18 @@ function validateClassLayoutSite(
 		site.candidates.length === 0 ||
 		site.candidates.length > 255 ||
 		(site.kind === "method" && opcode !== "LOAD_PROPERTY_STATIC") ||
+		(site.kind === "accessor") !== (opcode === "CALL") ||
 		site.candidates.some(({ layout, index }) => {
 			const target = layouts?.[layout];
 			return (
 				target === undefined ||
 				!Number.isInteger(index) ||
 				index < 0 ||
-				index >= (site.kind === "method" ? target.methods.length / 2 : target.keys.length)
+				index >= (site.kind === "slot" ? target.keys.length : target.methods.length / 2)
 			);
-		})
+		}) ||
+		(site.row !== undefined &&
+			(site.kind !== "accessor" || !Number.isInteger(site.row) || site.row < 0))
 	)
 		throw new RangeError("program-image-codec: invalid class layout site");
 }
@@ -2439,6 +2648,11 @@ function writeCompilerArtifact(
 		w.i32(layout.constructor);
 		w.i32Array([...layout.keys]);
 		w.i32Array([...layout.methods]);
+		w.u8(layout.accessors === undefined ? 0 : 1);
+		for (const accessor of layout.accessors ?? []) {
+			w.u8(accessor === null ? 0 : 1);
+			if (accessor !== null) writeClassAccessor(w, accessor);
+		}
 	}
 
 	// The compiler artifact appends native-only plans to the runtime payload. Its
@@ -3065,7 +3279,8 @@ function writeCompilerArtifact(
 				(instruction.opcode === "LOAD_PROPERTY_STATIC" ||
 					instruction.opcode === "STORE_PROPERTY_STATIC" ||
 					instruction.opcode === "LOAD_PRIVATE" ||
-					instruction.opcode === "STORE_PRIVATE")
+					instruction.opcode === "STORE_PRIVATE" ||
+					instruction.opcode === "CALL")
 			) {
 				validateClassLayoutSite(
 					plan.site,
@@ -3073,12 +3288,13 @@ function writeCompilerArtifact(
 					compiler.native.classLayouts,
 				);
 				w.u8(24);
-				w.u8(plan.site.kind === "method" ? 1 : 0);
+				w.u8(CLASS_LAYOUT_SITE_KINDS.indexOf(plan.site.kind));
 				w.u8(plan.site.candidates.length);
 				for (const candidate of plan.site.candidates) {
 					w.u32(candidate.layout);
 					w.u32(candidate.index);
 				}
+				if (plan.site.kind === "accessor") w.i32(plan.site.row ?? -1);
 			} else {
 				throw new RangeError(
 					"program-image-codec: native instruction plan opcode mismatch",
@@ -5129,7 +5345,21 @@ function readCompilerArtifact(
 	const classLayouts: Array<CoreTargetClassLayout> = [];
 	const classLayoutCount = r.count(12);
 	for (let index = 0; index < classLayoutCount; index++) {
-		const layout = { constructor: r.i32(), keys: r.i32Array(), methods: r.i32Array() };
+		const constructor = r.i32(),
+			keys = r.i32Array(),
+			methods = r.i32Array();
+		const accessors =
+			r.u8() === 0
+				? undefined
+				: Array.from({ length: methods.length >> 1 }, () =>
+						r.u8() === 0 ? null : readClassAccessor(r),
+					);
+		const layout: CoreTargetClassLayout = {
+			constructor,
+			keys,
+			methods,
+			...(accessors === undefined ? {} : { accessors }),
+		};
 		validateClassLayout(layout, nativeImage);
 		classLayouts.push(layout);
 	}
@@ -5884,16 +6114,24 @@ function readCompilerArtifact(
 				(instruction.opcode === "LOAD_PROPERTY_STATIC" ||
 					instruction.opcode === "STORE_PROPERTY_STATIC" ||
 					instruction.opcode === "LOAD_PRIVATE" ||
-					instruction.opcode === "STORE_PRIVATE")
+					instruction.opcode === "STORE_PRIVATE" ||
+					instruction.opcode === "CALL")
 			) {
-				const kind = r.u8() === 1 ? ("method" as const) : ("slot" as const);
+				const kind = CLASS_LAYOUT_SITE_KINDS[r.u8()];
+				if (kind === undefined)
+					throw new RangeError("program-image-codec: invalid class layout site");
 				const count = r.u8();
 				const candidates = Array.from({ length: count }, () => ({
 					layout: r.u32(),
 					index: r.u32(),
 				}));
-				const site = { kind, candidates };
+				let site: CompilerClassLayoutSite = { kind, candidates };
+				if (kind === "accessor") {
+					const row = r.i32();
+					site = { kind, candidates, ...(row < 0 ? {} : { row }) };
+				}
 				validateClassLayoutSite(site, instruction.opcode, classLayouts);
+				if (kind === "accessor") site = linkClassAccessorSite(site, classLayouts);
 				nativeInstructions[instructionIndex] = { kind: "class-layout", site };
 			} else if (
 				tag === 18 &&

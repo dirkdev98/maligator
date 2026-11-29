@@ -34,6 +34,7 @@ import {
 import { bigintLimbs } from "../shared/bigint-digits.ts";
 import { exactBuiltinCallDescriptor } from "../shared/builtin-registry.ts";
 import {
+	classAccessorSiteRows,
 	GUARDED_SEMANTIC_EPOCH_MASKS,
 	PROBE_READ_KINDS,
 	probeReadIsNamed,
@@ -54,12 +55,14 @@ import { validateNativeProgramStorage } from "./lower-native-storage.ts";
 import { shiftNativeSourceRanges } from "./native-source-map.ts";
 import type { NativeSourceRange } from "./native-source-map.ts";
 import { finalizeCompilerRemarks } from "./profile-metadata.ts";
-import type { ProgramImage } from "./program-image.ts";
+import type { NativeFunctionPlan, ProgramImage } from "./program-image.ts";
 import {
 	validateNativeBodyAbis,
 	validateNativeDirectEntry,
 	validateNativeRecordCalls,
 } from "./program-image.ts";
+import { classAccessorFunction } from "./render-class-accessors.ts";
+import type { ClassAccessorFunction } from "./render-class-accessors.ts";
 import {
 	COMPILED_FUNCTION_DECLARATION,
 	directCompiledEntryKey,
@@ -502,6 +505,27 @@ function malFunctionRow(
 		fn.hasPrototype,
 	];
 	return [`    MAL_FUNCTION_ROW(${values.join(", ")}),`];
+}
+
+/** Cache rows a function's compiled accessor sites append after its own. */
+function nativeClassAccessorRows(native: NativeFunctionPlan | undefined): number {
+	let rows = 0;
+	for (const plan of native?.instructions ?? [])
+		if (plan?.kind === "class-layout" && plan.site.row !== undefined)
+			rows = Math.max(rows, plan.site.row + classAccessorSiteRows(plan.site));
+	return rows;
+}
+
+/** The distinct accessor functions of the class layouts' methods; sites name the ones they call. */
+function classAccessorFunctions(image: ProgramImage, suffix: string) {
+	const functions = new Map<string, ClassAccessorFunction>();
+	for (const layout of image.native.classLayouts ?? [])
+		for (const accessor of layout.accessors ?? []) {
+			if (accessor === null) continue;
+			const fn = classAccessorFunction(accessor, suffix);
+			functions.set(fn.symbol, fn);
+		}
+	return [...functions.values()];
 }
 
 function malNativeFunctionRow(
@@ -1818,6 +1842,8 @@ function emitProgramImageParts(
 			lines.push("#undef MAL_DECLARE_COMPILED", "");
 		}
 	} else {
+		for (const fn of classAccessorFunctions(image, suffix))
+			lines.push(fn.staticDefinition, "");
 		for (const [functionIndex, fn] of compiled.entries()) {
 			if (fn === null) continue;
 			if (captureSourceMap && fn.source.length > 0)
@@ -2008,7 +2034,14 @@ function emitProgramImageParts(
 	const functionType = compactFunctions ? "MalNativeFunction" : "MalFunction";
 	lines.push(`static const ${functionType} mal_functions${suffix}[] = {`);
 	for (let i = 0; i < runtime.functions.length; ++i) {
-		const fn = runtime.functions[i]!;
+		const rows = useCompiled ? nativeClassAccessorRows(image.native.functions[i]) : 0;
+		const fn =
+			rows === 0
+				? runtime.functions[i]!
+				: {
+						...runtime.functions[i]!,
+						propertyIcCount: runtime.functions[i]!.propertyIcCount + rows,
+					};
 		const dataCount = instructionDataByFunction[i]!.data.length;
 		const dataSymbol =
 			dataCount > 0 ? `mal_function_${i}_instruction_data${suffix}` : "nullptr";
@@ -2304,8 +2337,14 @@ function prepareTranslationUnitInputs(
 			...splitData.lines,
 		]);
 
-		const generatedDeclarations: Array<GeneratedDeclaration> =
-			splitData.declarations.concat(compiledFunctionDeclarations(emitted.compiled));
+		// An inline accessor is defined in every unit that calls it; out-of-line bodies and
+		// slow twins are declared there and defined once, in units of their own.
+		const accessors = classAccessorFunctions(image, options.symbolSuffix ?? "");
+		const generatedDeclarations: Array<GeneratedDeclaration> = [
+			...splitData.declarations,
+			...compiledFunctionDeclarations(emitted.compiled),
+			...accessors.map((fn) => ({ symbol: fn.symbol, source: fn.unitDeclaration })),
+		];
 		const declarationIndicesBySymbol = new Map<string, Array<number>>();
 		for (const [index, declaration] of generatedDeclarations.entries()) {
 			const indices = declarationIndicesBySymbol.get(declaration.symbol);
@@ -2313,12 +2352,25 @@ function prepareTranslationUnitInputs(
 				declarationIndicesBySymbol.set(declaration.symbol, [index]);
 			else indices.push(index);
 		}
+		const referenced = new Set(
+			emitted.compiled.flatMap((fn) =>
+				fn === null
+					? []
+					: [
+							...fn.declarationSymbols,
+							...fn.directEntries.flatMap((entry) => [...entry.declarationSymbols]),
+						],
+			),
+		);
 		return {
 			compiled: emitted.compiled,
 			dataDefinitions: splitData.definitions,
 			runtimeChunks,
 			generatedDeclarations,
 			declarationIndicesBySymbol,
+			sharedAccessors: accessors.filter(
+				(fn) => fn.sharedDefinition.length > 0 && referenced.has(fn.symbol),
+			),
 		};
 	};
 	// Rendering bounds each definition before its declarations are known; a definition
@@ -2363,6 +2415,7 @@ export function emitProgramTranslationUnits(
 		runtimeChunks,
 		generatedDeclarations,
 		declarationIndicesBySymbol,
+		sharedAccessors,
 	} = inputs;
 	const preparePart = (
 		part: Omit<TranslationUnitPart, "declarationIndices" | "partitionHashes">,
@@ -2556,6 +2609,18 @@ export function emitProgramTranslationUnits(
 		...partition("code", NATIVE_C_HEADER_LINES, dependencyCode),
 		// Separate units keep an application edit from recompiling dependency code.
 		...partition("code", NATIVE_C_HEADER_LINES, applicationCode, "app-"),
+		...partition(
+			"code",
+			NATIVE_C_HEADER_LINES,
+			sharedAccessors.map((fn) => ({
+				kind: "compiled function" as const,
+				symbol: fn.symbol,
+				partitionKey: fn.symbol,
+				source: fn.sharedDefinition,
+				declarationSymbols: new Set<string>(),
+			})),
+			"class-accessors-",
+		),
 		...assetDataTranslationUnits(options.assets ?? [], options.symbolSuffix ?? ""),
 	];
 }
@@ -3732,6 +3797,11 @@ function emitBatchUnits(
 		);
 		lines.push(...declared);
 		if (declared.length > 0) lines.push("");
+		const accessorDefinitions = classAccessorFunctions(image, suffix).flatMap((fn) => [
+			fn.staticDefinition,
+			"",
+		]);
+		lines.push(...accessorDefinitions);
 		if (sharedPrefix > 0) {
 			const shared = compiled.slice(0, sharedPrefix);
 			const sharedDeclarations = shared.flatMap((fn, index) =>
@@ -3744,7 +3814,12 @@ function emitBatchUnits(
 			);
 			if (sharedBodies.some((source) => source.includes(`mal_bigints${suffix}[`)))
 				sharedLines.push(`extern MalBigInt mal_bigints${suffix}[];`);
-			sharedLines.push(...sharedDeclarations, "", ...sharedBodies);
+			sharedLines.push(
+				...sharedDeclarations,
+				"",
+				...accessorDefinitions,
+				...sharedBodies,
+			);
 		}
 		for (const fn of compiled.slice(sharedPrefix)) {
 			if (fn !== null) {
@@ -3887,9 +3962,15 @@ function emitBatchUnits(
 
 		lines.push(`static const MalFunction mal_functions${suffix}[] = {`);
 		for (let i = 0; i < runtime.functions.length; ++i) {
+			const rows = useCompiled ? nativeClassAccessorRows(image.native.functions[i]) : 0;
 			lines.push(
 				...malFunctionRow(
-					runtime.functions[i]!,
+					rows === 0
+						? runtime.functions[i]!
+						: {
+								...runtime.functions[i]!,
+								propertyIcCount: runtime.functions[i]!.propertyIcCount + rows,
+							},
 					instructionSymbols[i]!,
 					instructionDataSymbols[i]!,
 					instructionDataCounts[i]!,

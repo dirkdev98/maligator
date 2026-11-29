@@ -118,22 +118,21 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
-- [ ] Inline more of self-compile's class-method calls. About 21,000 call sites load
-      the method through the class cell yet call generically: 7,600 valid guarded
-      candidates never get a turn because the region planner's code budget runs out
-      first, 10,500 sit outside loops in callers the small-method gate excludes, and
-      1,900 have more than four defining classes. Guarded direct calls alone don't pay:
+- [ ] Inline more of self-compile's class-method calls. Guarded read accessors at
+      class-cell sites now run as one shared C function per accessor program (about
+      313M hits), but other class-method calls still call generically: valid guarded
+      candidates that never get a turn because the region planner's code budget runs out
+      first, sites outside loops in callers the small-method gate excludes, and names
+      with more than four defining classes. Guarded direct calls alone don't pay:
       `mal_vm_call_cached` already saves all but about 10 instructions per call, and
       converting 354M calls made self-compile 0.5% slower with 3.6% more code. Inlining
       saves 99 to 137 per call on small bodies, so the open question is which sites
-      deserve the budget. About 359M of self-compile's generic calls go to some 40 Core
-      store accessors (a `#retired` check, a typed-array read, cold throws). Inlining
-      their hot path as ordinary Core blocks at 1,555 more sites removed 48.7M calls but
-      made self-compile 0.78% slower and its compile 5.2% longer: each site added 10 to
-      14 blocks, and the generic element probe costs more than the accessor's own
-      typed-array read. A retry needs one Core instruction for the whole guarded read,
-      lowered to straight-line C with a single miss label, and an element read that
-      checks the receiver once as the expected typed array.
+      deserve the budget.
+
+- [ ] Widen the guarded accessor reads: typed-array element reads still fall back to
+      the call, number arguments are boxed at the site and decoded again in the
+      accessor (an int32-key variant would save both), and a macro for the per-site
+      guard and call would shorten the generated C the splitter parses.
 
 - [ ] Inline guarded call targets recorded by `run --feedback` once the inliner takes
       the bodies that matter. A prototype that inlined every single-target Express call

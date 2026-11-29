@@ -1,4 +1,7 @@
-import { probeReadIsNamed } from "../compiler/shared/compiler-instruction.ts";
+import {
+	mapClassAccessorStrings,
+	probeReadIsNamed,
+} from "../compiler/shared/compiler-instruction.ts";
 import type { CompilerClassLayoutSite } from "../compiler/shared/compiler-instruction.ts";
 import { scanLiteralTemplateSegment } from "../compiler/shared/literal-template-data.ts";
 import type { CoreTargetClassLayout } from "../compiler/target/core-target-ir.ts";
@@ -101,6 +104,15 @@ function cloneClassLayout(
 		methods: layout.methods.map(
 			(value, index) => value + (index % 2 === 0 ? base.string : base.function),
 		),
+		...(layout.accessors === undefined
+			? {}
+			: {
+					accessors: layout.accessors.map((accessor) =>
+						accessor === null
+							? null
+							: mapClassAccessorStrings(accessor, (index) => index + base.string)!,
+					),
+				}),
 	};
 }
 
@@ -114,6 +126,16 @@ function cloneClassLayoutSite(
 			layout: candidate.layout + base.classLayout,
 			index: candidate.index,
 		})),
+		...(site.accessors === undefined
+			? {}
+			: {
+					accessors: site.accessors.map((accessor) =>
+						accessor === null
+							? null
+							: mapClassAccessorStrings(accessor, (index) => index + base.string)!,
+					),
+				}),
+		...(site.row === undefined ? {} : { row: site.row }),
 	};
 }
 

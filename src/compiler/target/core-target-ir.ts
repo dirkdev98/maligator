@@ -9,7 +9,10 @@ import type {
 	CoreInstructionId,
 	SealedCoreProgram,
 } from "../core/core-ir.ts";
-import type { CompilerInstruction } from "../shared/compiler-instruction.ts";
+import type {
+	CompilerClassAccessor,
+	CompilerInstruction,
+} from "../shared/compiler-instruction.ts";
 import { probeReadKindIsNamed } from "../shared/compiler-instruction.ts";
 import {
 	compilerValueKindMaskIsValid,
@@ -63,6 +66,11 @@ export interface CoreTargetClassLayout {
 	readonly keys: ReadonlyArray<number>;
 	/** Method name string constant index and method function index, pairwise. */
 	readonly methods: ReadonlyArray<number>;
+	/**
+	 * COMPILE-ONLY: the guarded read each method computes on this layout, by method
+	 * ordinal, or null for a method that has none. Accessor call sites name them.
+	 */
+	readonly accessors?: ReadonlyArray<CompilerClassAccessor | null>;
 }
 
 /** Stable Core identities relocated to the dense function table used at runtime. */

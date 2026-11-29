@@ -1514,12 +1514,13 @@ static void mal_perf_stats_print(void) {
     fprintf(
         stderr,
         "[perf-class-layout-stats] admissions=%llu rejections=%llu slot_hits=%llu "
-        "method_hits=%llu misses=%llu\n",
+        "method_hits=%llu misses=%llu accessor_hits=%llu\n",
         (unsigned long long) mal_perf_stats.class_layout_admissions,
         (unsigned long long) mal_perf_stats.class_layout_rejections,
         (unsigned long long) mal_perf_stats.class_layout_slot_hits,
         (unsigned long long) mal_perf_stats.class_layout_method_hits,
-        (unsigned long long) mal_perf_stats.class_layout_misses
+        (unsigned long long) mal_perf_stats.class_layout_misses,
+        (unsigned long long) mal_perf_stats.class_layout_accessor_hits
     );
     fprintf(
         stderr,

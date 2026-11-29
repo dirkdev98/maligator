@@ -666,6 +666,7 @@ typedef struct MalPerfStats {
     u64 class_layout_slot_hits;
     u64 class_layout_method_hits;
     u64 class_layout_misses;
+    u64 class_layout_accessor_hits;
 
     u64 probe_read_attempts[3];
     u64 probe_read_hits[3];

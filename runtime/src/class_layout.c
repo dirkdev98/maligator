@@ -58,6 +58,12 @@ static bool mal_class_layout_admits(
     return true;
 }
 
+bool mal_class_accessor_named_miss(
+    MalVm *vm, MalValue object, i32 string_index, MalInlineCache *ic, MalValue *out
+) {
+    return mal_vm_probe_named_read(vm, object, string_index, ic, out);
+}
+
 bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue receiver) {
     if (cell->ic.shape != nullptr) return true;
     cell->probes++;

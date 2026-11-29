@@ -297,9 +297,10 @@ export function recordFeedback(recording: FeedbackRecording): FeedbackRecordingS
 	for (const recorded of dump.functions) {
 		const sites = sitesByFunction[recorded.functionIndex];
 		// Functions past the images (eval) or of a different program have no sites here.
+		// Compiled code may append private cache rows after the function's own ones.
 		if (
 			sites === undefined ||
-			icCounts[recorded.functionIndex] !== recorded.propertyIcCount
+			recorded.propertyIcCount < (icCounts[recorded.functionIndex] ?? Infinity)
 		)
 			continue;
 		for (const [icIndex, observed] of recorded.sites) {

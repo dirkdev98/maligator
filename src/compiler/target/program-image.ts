@@ -27,6 +27,10 @@ import type {
 	CompilerNumericSortCallback,
 } from "../shared/compiler-instruction.ts";
 import {
+	linkClassAccessorSite,
+	mapClassAccessorStrings,
+} from "../shared/compiler-instruction.ts";
+import {
 	compilerValueKindMaskIsValid,
 	COMPILER_VALUE_KIND_OBJECT,
 } from "../shared/compiler-value-kinds.ts";
@@ -2837,7 +2841,11 @@ export type NativeInstructionPlan =
 	| { readonly kind: "primitive-string-length" }
 	| { readonly kind: "class-layout"; readonly site: CompilerClassLayoutSite };
 
-/** Whether an access keeps its ordinary lowering, at most without checks Core proved. */
+/**
+ * Whether an access keeps its ordinary lowering, at most without checks Core proved. A
+ * class accessor call keeps its call and only puts a read path before it that neither
+ * allocates nor runs user code and assigns the call's final value.
+ */
 export function nativePlanKeepsOrdinaryLowering(
 	plan: NativeInstructionPlan | undefined,
 ): boolean {
@@ -2845,7 +2853,8 @@ export function nativePlanKeepsOrdinaryLowering(
 		plan === undefined ||
 		plan.kind === "exact-array-element" ||
 		plan.kind === "private-array-store" ||
-		plan.kind === "return-completion"
+		plan.kind === "return-completion" ||
+		(plan.kind === "class-layout" && plan.site.kind === "accessor")
 	);
 }
 
@@ -3255,7 +3264,21 @@ function remapClassLayout(
 			return { constructor: layout.constructor, keys: [], methods: [] };
 		methods.push(name, layout.methods[index + 1]!);
 	}
-	return { constructor: layout.constructor, keys, methods };
+	// A method whose accessor names a vanished string keeps its call at every site.
+	const accessors = layout.accessors?.map(
+		(accessor) =>
+			(accessor === null
+				? undefined
+				: mapClassAccessorStrings(accessor, (index) =>
+						compacted.stringOldToNew.get(index),
+					)) ?? null,
+	);
+	return {
+		constructor: layout.constructor,
+		keys,
+		methods,
+		...(accessors === undefined ? {} : { accessors }),
+	};
 }
 
 function remapNativeConstants(
@@ -3270,6 +3293,17 @@ function remapNativeConstants(
 	const functions = native.functions.map((fn, index) => ({
 		...fn,
 		body: bodies?.[index] ?? fn.body,
+		instructions:
+			classLayouts === undefined
+				? fn.instructions
+				: fn.instructions.map((plan): NativeInstructionPlan | undefined =>
+						plan?.kind === "class-layout" && plan.site.kind === "accessor"
+							? {
+									kind: "class-layout",
+									site: linkClassAccessorSite(plan.site, classLayouts),
+								}
+							: plan,
+					),
 		...(fn.literalSwitches === undefined
 			? {}
 			: {
@@ -3500,7 +3534,9 @@ function nativeInstructionPlanFromExecution(
 				instruction.directStringCharCodeAtPosition === undefined &&
 				instruction.foreignCall === undefined
 			)
-				return undefined;
+				return instruction.classLayout === undefined
+					? undefined
+					: { kind: "class-layout", site: instruction.classLayout };
 			return {
 				kind: "call",
 				directFunctionIndex: instruction.directFunctionIndex,

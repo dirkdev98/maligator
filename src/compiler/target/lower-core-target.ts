@@ -2507,7 +2507,9 @@ function lowerFunctionToTarget(
 			const classLayout = classLayoutSites?.get(instruction);
 			if (
 				classLayout !== undefined &&
-				(rebuilt.type === "loadPropertyStatic" ||
+				(classLayout.kind === "accessor") === (rebuilt.type === "call") &&
+				(rebuilt.type === "call" ||
+					rebuilt.type === "loadPropertyStatic" ||
 					rebuilt.type === "storePropertyStatic" ||
 					rebuilt.type === "loadPrivate" ||
 					rebuilt.type === "storePrivate")

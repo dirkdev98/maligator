@@ -17,6 +17,7 @@ tests/native/bigint-allocation.test.ts
 tests/native/bound-binding-calls.test.ts
 tests/native/builtin-identity-protector.test.ts
 tests/native/canonical-typed-dispatch.test.ts
+tests/native/class-accessor-reads.test.ts
 tests/native/class-layout-guards.test.ts
 tests/native/class-store-barriers.test.ts
 tests/native/collection-direct.test.ts

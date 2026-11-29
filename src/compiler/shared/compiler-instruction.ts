@@ -110,8 +110,164 @@ export interface CompilerKnownOwnSlot {
  * the runtime has admitted a receiver of that layout. Every site keeps its fallback.
  */
 export interface CompilerClassLayoutSite {
-	readonly kind: "slot" | "method";
+	/** An `accessor` site is a call of the method ordinal `index` on its receiver. */
+	readonly kind: "slot" | "method" | "accessor";
 	readonly candidates: ReadonlyArray<{ readonly layout: number; readonly index: number }>;
+	/**
+	 * COMPILE-ONLY: for an `accessor` site, each candidate's accessor from its layout's
+	 * `accessors`, which own them; null where the layout has none. Artifacts store only
+	 * the layouts' copy and decoding links sites back to it.
+	 */
+	readonly accessors?: ReadonlyArray<CompilerClassAccessor | null>;
+	/**
+	 * For an `accessor` site with named reads, its first cache row past the calling
+	 * function's own rows; each named step of each arm takes the next one in order.
+	 */
+	readonly row?: number;
+}
+
+/** The private cache rows an accessor site's named reads use, arm after arm. */
+export function classAccessorSiteRows(site: CompilerClassLayoutSite): number {
+	let rows = 0;
+	for (const accessor of site.accessors ?? []) rows += classAccessorNamedReads(accessor);
+	return rows;
+}
+
+/** The cache rows one arm's named reads take, in step order. */
+export function classAccessorNamedReads(accessor: CompilerClassAccessor | null): number {
+	let rows = 0;
+	for (const step of accessor?.steps ?? []) if (step.kind === "named") rows++;
+	return rows;
+}
+
+/** An accessor site with its candidates' current accessors from `layouts`. */
+export function linkClassAccessorSite(
+	site: CompilerClassLayoutSite,
+	layouts: ReadonlyArray<{
+		readonly accessors?: ReadonlyArray<CompilerClassAccessor | null>;
+	}>,
+): CompilerClassLayoutSite {
+	return {
+		...site,
+		accessors: site.candidates.map(
+			({ layout, index }) => layouts[layout]?.accessors?.[index] ?? null,
+		),
+	};
+}
+
+/** An operand of a class accessor read: the receiver, a call argument, an earlier step or a constant. */
+export type CompilerClassAccessorValue =
+	| { readonly kind: "receiver" }
+	| { readonly kind: "argument"; readonly index: number }
+	| { readonly kind: "step"; readonly index: number }
+	| { readonly kind: "int32"; readonly value: number }
+	| { readonly kind: "string"; readonly stringIndex: number }
+	| { readonly kind: "undefined" }
+	| { readonly kind: "null" };
+
+export const COMPILER_CLASS_ACCESSOR_COMPARISONS = [
+	"<",
+	"<=",
+	">",
+	">=",
+	"==",
+	"===",
+	"!=",
+	"!==",
+] as const;
+
+export type CompilerClassAccessorComparison =
+	(typeof COMPILER_CLASS_ACCESSOR_COMPARISONS)[number];
+
+/**
+ * One step of a class method's guarded read path, relative to its layout. `slot` reads
+ * the receiver's layout slot, which the cell's shape guard licenses; a `compare` yields a
+ * boolean and admits only Numbers, or a nil test against an `undefined` or `null`
+ * constant. A step that cannot complete, or a `require` that fails, makes the original
+ * call instead, so the method keeps its own throws and slow paths.
+ */
+export type CompilerClassAccessorStep =
+	| { readonly kind: "slot"; readonly slot: number }
+	| {
+			readonly kind: "named";
+			readonly object: CompilerClassAccessorValue;
+			readonly stringIndex: number;
+	  }
+	| {
+			readonly kind: "element";
+			readonly object: CompilerClassAccessorValue;
+			readonly key: CompilerClassAccessorValue;
+	  }
+	| {
+			readonly kind: "compare";
+			readonly operator: CompilerClassAccessorComparison;
+			readonly left: CompilerClassAccessorValue;
+			readonly right: CompilerClassAccessorValue;
+	  }
+	| {
+			readonly kind: "require";
+			readonly condition: CompilerClassAccessorValue;
+			readonly truthy: boolean;
+	  }
+	| {
+			readonly kind: "select";
+			readonly condition: CompilerClassAccessorValue;
+			readonly consequent: CompilerClassAccessorValue;
+			readonly alternate: CompilerClassAccessorValue;
+	  };
+
+/**
+ * COMPILE-ONLY: what a class method computes when its guards pass, as reads that never
+ * write, allocate or run user code. A caller that checks the callee and receiver against
+ * the method's class cell may run it in place of the call.
+ */
+export interface CompilerClassAccessor {
+	readonly steps: ReadonlyArray<CompilerClassAccessorStep>;
+	readonly result: CompilerClassAccessorValue;
+}
+
+/** Relocates an accessor's string constants; undefined when one of them has no new index. */
+export function mapClassAccessorStrings(
+	accessor: CompilerClassAccessor,
+	map: (stringIndex: number) => number | undefined,
+): CompilerClassAccessor | undefined {
+	let complete = true;
+	const value = (operand: CompilerClassAccessorValue): CompilerClassAccessorValue => {
+		if (operand.kind !== "string") return operand;
+		const stringIndex = map(operand.stringIndex);
+		if (stringIndex === undefined) complete = false;
+		return { kind: "string", stringIndex: stringIndex ?? 0 };
+	};
+	const steps = accessor.steps.map((step): CompilerClassAccessorStep => {
+		switch (step.kind) {
+			case "slot":
+				return step;
+			case "named": {
+				const stringIndex = map(step.stringIndex);
+				if (stringIndex === undefined) complete = false;
+				return {
+					kind: "named",
+					object: value(step.object),
+					stringIndex: stringIndex ?? 0,
+				};
+			}
+			case "element":
+				return { kind: "element", object: value(step.object), key: value(step.key) };
+			case "compare":
+				return { ...step, left: value(step.left), right: value(step.right) };
+			case "require":
+				return { ...step, condition: value(step.condition) };
+			case "select":
+				return {
+					kind: "select",
+					condition: value(step.condition),
+					consequent: value(step.consequent),
+					alternate: value(step.alternate),
+				};
+		}
+	});
+	const result = value(accessor.result);
+	return complete ? { steps, result } : undefined;
 }
 
 /** One layout admitted by a shared exact-shape case selector. */
@@ -510,6 +666,8 @@ type CompilerOperation =
 			 * activation; an empty callee means its environment comes from that scope.
 			 */
 			directClosureOwner?: number;
+			/** COMPILE-ONLY: the callee is a class method load on this call's receiver. */
+			classLayout?: CompilerClassLayoutSite;
 			numericSortCallback?: CompilerNumericSortCallback;
 			/**
 			 * COMPILE-ONLY: this is an exact `target.call(thisArg, ...args)` property-call

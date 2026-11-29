@@ -18,7 +18,10 @@ import {
 	primordialGlobalBindings,
 } from "../shared/builtin-registry.ts";
 import type { CompilerExactCollectionBrand } from "../shared/compiler-instruction.ts";
-import { GUARDED_SEMANTIC_EPOCH_MASKS } from "../shared/compiler-instruction.ts";
+import {
+	classAccessorNamedReads,
+	GUARDED_SEMANTIC_EPOCH_MASKS,
+} from "../shared/compiler-instruction.ts";
 import {
 	compilerComparisonInputKindsAvoidObjectCoercion,
 	compilerValueKindTruthiness,
@@ -238,6 +241,7 @@ import type {
 	VmSemanticDependency,
 	VmSemanticProtectorFact,
 } from "./program-image.ts";
+import { classAccessorFunction } from "./render-class-accessors.ts";
 import type { NativeFastTryAbi } from "./render-native-fast-entry.ts";
 import { renderNativeFastEntry } from "./render-native-fast-entry.ts";
 import {
@@ -9522,6 +9526,7 @@ function emitBody(
 		inactiveRootMaskStatements,
 		nativePlan: undefined,
 		stringConstants,
+		propertyIcCount: fn.propertyIcCount,
 		staticDefineStringIndexByIp,
 		receiverFields,
 		fusedFieldDefines,
@@ -10097,7 +10102,12 @@ function emitBody(
 							const load = `r${binding.dst} = mal_vm_loop_invariant_load(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}]);`;
 							// A class layout serves the original load without filling its cache row.
 							const layout = nativeInstructions[bindingIp];
-							if (layout?.kind !== "class-layout" || relocation.relative) return load;
+							if (
+								layout?.kind !== "class-layout" ||
+								layout.site.kind === "accessor" ||
+								relocation.relative
+							)
+								return load;
 							const object = `__loop_co_${bindingIp}`;
 							return [
 								`{ MalObject *${object} = mal_class_receiver(r${binding.object});`,
@@ -11098,6 +11108,8 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly slowPathFramePosition?: NativeSlowPathFramePosition;
 	readonly relocation: NativeRelocationExpressions;
 	readonly stringConstants: ReadonlyArray<ReadonlyArray<number>>;
+	/** The function's own cache rows; class accessor sites append theirs after them. */
+	readonly propertyIcCount: number;
 	readonly staticDefineStringIndexByIp: ReadonlyMap<number, number>;
 	/** Static string keys of the declared fields each base construct receiver creates. */
 	readonly receiverFields: ReadonlyMap<number, ReadonlyArray<number>>;
@@ -11267,6 +11279,7 @@ class NativeInstructionEmission {
 			scalarInputValues: this.context.scalarInputValues,
 			inactiveRootMaskStatements: this.context.inactiveRootMaskStatements,
 			stringConstants: this.context.stringConstants,
+			propertyIcCount: this.context.propertyIcCount,
 			stringComparisons: this.context.stringComparisons,
 			staticDefineStringIndexByIp: this.context.staticDefineStringIndexByIp,
 			receiverFields: this.context.receiverFields,
@@ -12753,9 +12766,12 @@ class NativeInstructionEmission {
 			probes.push(`${probeHelper}(vm, ${receiver}, ${cache}, ${result})`);
 			return probes.join(" || ");
 		};
+		const layoutPlan = this.context.nativePlan;
 		const classLayout =
-			this.context.nativePlan?.kind === "class-layout" && this.classLayoutsEnabled
-				? this.context.nativePlan.site
+			layoutPlan?.kind === "class-layout" &&
+			layoutPlan.site.kind !== "accessor" &&
+			this.classLayoutsEnabled
+				? { kind: layoutPlan.site.kind, candidates: layoutPlan.site.candidates }
 				: undefined;
 		const ordinary = (position: ReadonlyArray<string> = []): Array<string> =>
 			classLayout === undefined
@@ -18253,7 +18269,11 @@ class NativeInstructionEmission {
 					: [`${columns}_private = true;`, ...call];
 			}
 			case "CALL": {
-				const call = this.emitImmediateAwaitCall(instruction, this.emitCall(instruction));
+				const call = classAccessorCall(
+					this,
+					instruction,
+					this.emitImmediateAwaitCall(instruction, this.emitCall(instruction)),
+				);
 				const columns = this.context.recordColumnsProducer;
 				return call === null || columns === undefined
 					? call
@@ -20599,3 +20619,80 @@ function emitInstruction(
 }
 
 export type { RegisterRep };
+
+/**
+ * Runs a class accessor site's guarded read in place of its generic call. Each arm
+ * admits the receiver only when the callee is the arm's cell-resolved method and the
+ * receiver has the cell's shape, then calls the layout method's accessor function; a
+ * miss leaves the site to the unchanged call. The function neither allocates nor
+ * calls user code, so the roots the call publishes before it stay valid and nothing
+ * new needs publishing on the hit path.
+ */
+function classAccessorCall(
+	emission: NativeInstructionEmission,
+	instruction: Extract<BytecodeInstruction, { opcode: "CALL" }>,
+	call: Array<string> | null,
+): Array<string> | null {
+	const plan = emission.context.nativePlan;
+	if (
+		call === null ||
+		plan?.kind !== "class-layout" ||
+		plan.site.kind !== "accessor" ||
+		plan.site.accessors === undefined ||
+		plan.site.accessors.includes(null) ||
+		!emission.classLayoutsEnabled ||
+		emission.coro !== null ||
+		// Only a generic call pays for the arms; direct and guarded calls are cheaper.
+		!call.some((line) => line.includes("mal_vm_call_cached("))
+	)
+		return call;
+	const { ip } = emission;
+	const object = `__ca_o_${ip}`,
+		result = `__ca_v_${ip}`;
+	const callee = emission.boxedOperand(instruction.callee),
+		receiver = emission.boxedOperand(instruction.thisValue);
+	const { relocation, resources } = emission.context;
+	let row = emission.context.propertyIcCount + (plan.site.row ?? 0);
+	const arms = plan.site.accessors.map((accessor, position) => {
+		const { layout, index } = plan.site.candidates[position]!;
+		const target = classAccessorFunction(accessor!, emission.suffix);
+		relocation.reference(target.symbol);
+		const rows = row;
+		row += classAccessorNamedReads(accessor);
+		const inputs = target.parameters.map((parameter) => {
+			switch (parameter.kind) {
+				case "vm":
+					return "vm";
+				case "object":
+					return object;
+				case "receiver":
+					return receiver;
+				case "rows":
+					return `&${nativeBodyReference(resources, "propertyCache")}[${rows}]`;
+				case "argument": {
+					const argument = instruction.arguments[parameter.index];
+					return argument === undefined
+						? "MAL_VALUE_UNDEFINED"
+						: emission.boxedOperand(argument);
+				}
+				case "name":
+					return relocation.stringIndex(parameter.stringIndex);
+				case "string":
+					return relocation.stringValue(parameter.stringIndex);
+			}
+		});
+		return `${position === 0 ? "if" : "else if"} ((${object} = mal_class_accessor_receiver(vm, ${callee}, ${receiver}, ${layout}, ${index})) != nullptr) ${result} = ${target.symbol}(${inputs.join(", ")});`;
+	});
+	return [
+		"{",
+		`MalObject *${object}; MalValue ${result} = MAL_CLASS_ACCESSOR_MISS;`,
+		...arms,
+		`if (__builtin_expect(${result} != MAL_CLASS_ACCESSOR_MISS, 1)) {`,
+		"  MAL_CLASS_COUNT(class_layout_accessor_hits);",
+		`  r${instruction.dst} = ${emission.callValue(instruction.dst, result)};`,
+		"} else {",
+		...call,
+		"}",
+		"}",
+	];
+}

@@ -110,6 +110,100 @@ test("a name that plain objects own as data keeps its guard only where it is cal
 	expect(sites).toEqual(["LOAD_PROPERTY_STATIC:method"]);
 });
 
+function functionSites(image: ProgramImage, functionName: string) {
+	const name = (index: number) =>
+		String.fromCharCode(...(image.runtime.stringConstants[index] ?? []));
+	const fn = image.native.functions.find(
+		(candidate) => name(candidate.body.nameStringIndex) === functionName,
+	)!;
+	return fn.instructions.flatMap((plan, ip) =>
+		plan?.kind === "class-layout" && fn.body.instructions[ip]!.opcode === "CALL"
+			? [plan.site]
+			: [],
+	);
+}
+
+test("a call of a guarded read accessor carries the read its method computes", () => {
+	const image = compile(`
+		class Store {
+			#retired = false;
+			#ops;
+			#columns;
+			constructor(ops, columns) { this.#ops = ops; this.#columns = columns; }
+			retire() { this.#retired = true; }
+			opcode(id) {
+				if (this.#retired) throw new Error("retired");
+				const op = this.#ops[id] ?? -1;
+				if (op < 0) throw new Error("not an operation");
+				return op;
+			}
+			block(id) {
+				if (this.#retired) throw new Error("retired");
+				return this.#columns.block[id] ?? 0;
+			}
+		}
+		function read(stores, id) { return stores[id & 1].opcode(id) + stores[0].block(id); }
+		globalThis.total = read([new Store([1], { block: [2] })], 0);
+	`);
+	const sites = functionSites(image, "read");
+	expect(sites.map((site) => site.kind)).toEqual(["accessor", "accessor"]);
+	const steps = sites.map((site) => site.accessors![0]!.steps.map((step) => step.kind));
+	expect(steps[0]).toEqual(
+		expect.arrayContaining(["slot", "require", "element", "compare"]),
+	);
+	expect(steps[1]).toEqual(
+		expect.arrayContaining(["slot", "named", "element", "select"]),
+	);
+	// Each named read gets a cache row of its own.
+	expect(sites[1]!.row).toBe(0);
+	const roundTripped = deserializeCompilerArtifact(serializeCompilerArtifact(image));
+	expect(functionSites(roundTripped, "read")).toEqual(sites);
+});
+
+test("a call of a method that validates through a private helper reads the helper's checks too", () => {
+	const image = compile(`
+		class Store {
+			#retired = false;
+			#ops;
+			constructor(ops) { this.#ops = ops; }
+			#require(id) {
+				if (this.#retired) throw new Error("retired");
+				const op = this.#ops[id] ?? -8;
+				if (op === -8)
+					throw new Error(\`unknown \${id} (\${typeof id}, \${id * 2}, \${id + 1}, \${id - 1}, \${id / 2}, \${id % 3}) of \${this.#ops.length}\`);
+				return op;
+			}
+			checked(id) {
+				const op = this.#require(id);
+				if (op < 0) throw new Error("not an operation");
+				return op;
+			}
+		}
+		function read(stores, id) { return stores[id & 1].checked(id); }
+		globalThis.total = read([new Store([1])], 0);
+	`);
+	const [site] = functionSites(image, "read");
+	expect(site?.kind).toBe("accessor");
+	expect(site!.accessors![0]!.steps.map((step) => step.kind)).toEqual(
+		expect.arrayContaining(["slot", "require", "element", "compare"]),
+	);
+});
+
+test("a method that writes or calls on its common path keeps a plain call", () => {
+	const image = compile(`
+		class Counter {
+			#count = 0;
+			#ops = [1, 2];
+			next(id) { this.#count++; return this.#ops[id]; }
+			label(id) { return this.describe(this.#ops[id]); }
+			describe(op) { return "op" + op; }
+		}
+		function read(counters, id) { return counters[0].next(id) + counters[0].label(id); }
+		globalThis.total = read([new Counter()], 1);
+	`);
+	expect(functionSites(image, "read")).toEqual([]);
+});
+
 test("classes in a function scope extend their parent's layout and reserve it in the base receiver", () => {
 	const image = compile(`
 		function make(value) {

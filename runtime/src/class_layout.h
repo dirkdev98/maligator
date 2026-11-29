@@ -98,6 +98,170 @@ static inline __attribute__((always_inline)) bool mal_class_cell_learnable(
          ? (void) mal_vm_class_cell_learn(vm, &vm->class_cells[l], (v)) : (void) 0)
 #define MAL_CLASS_MISS(o, v, l) (MAL_CLASS_COUNT(class_layout_misses), MAL_CLASS_LEARN(o, v, l))
 
+/*
+ * Class accessor reads. A call whose callee is a class method with a layout accessor
+ * runs the method's guarded read path in place of the call once the callee is the
+ * method the cell resolved and the receiver has the cell's shape, so the receiver's
+ * layout slots hold the method's private fields. Generated code emits each path once
+ * per layout method, as a function built from the helpers below. The path writes
+ * nothing, allocates nothing and runs no user code, so any helper below that returns
+ * false hands the site to its unchanged call, which then sees exactly the state the
+ * path read.
+ */
+
+/** The receiver when `callee` is the cell's resolved method and the receiver matches its shape. */
+static inline __attribute__((always_inline)) MalObject *mal_class_accessor_receiver(
+    MalVm *vm, MalValue callee, MalValue receiver, u32 layout, u32 method
+) {
+    MalObject *object = mal_class_receiver(receiver);
+    if (object == nullptr) return nullptr;
+    const MalClassLayoutCell *cell = &vm->class_cells[layout];
+    return callee == cell->methods[method] && mal_class_cell_matches_shape(cell, object)
+        ? object : nullptr;
+}
+
+/** A present dense element of an Array for an Int32 or integral Number key; holes miss. */
+static inline __attribute__((always_inline)) bool mal_class_accessor_element(
+    MalValue array, MalValue key, MalValue *out
+) {
+    if (!mal_value_is_array_object(array)) return false;
+    u32 index;
+    if ((key & MAL_VALUE_CLASS_MASK) == MAL_VALUE_INT32) {
+        i32 integer = (i32) (u32) key;
+        if (integer < 0) return false;
+        index = (u32) integer;
+    } else {
+        if (!mal_value_is_f64(key)) return false;
+        f64 number = mal_value_to_f64(key);
+        // Array indices stop below 2^32 - 1; -0 names element 0.
+        if (!(number >= 0 && number < 4294967295.0)) return false;
+        index = (u32) number;
+        if ((f64) index != number) return false;
+    }
+    return mal_array_object_dense_get(
+        (const MalArrayObject *) mal_value_to_heap(array), index, out);
+}
+
+bool mal_class_accessor_named_miss(
+    MalVm *vm, MalValue object, i32 string_index, MalInlineCache *ic, MalValue *out
+);
+
+/** A named own data property by the site's private cache row's own-shape hit alone. */
+static inline __attribute__((always_inline)) bool mal_class_accessor_named_hit(
+    MalValue object, const MalInlineCache *ic, MalValue *out
+) {
+    const MalObject *holder = mal_vm_as_object(object);
+    if (holder != nullptr && ic->mode == MAL_IC_MODE_SHAPE && holder->shape == ic->shape &&
+        !holder->is_arguments) {
+        *out = mal_object_field_load_shaped(holder, ic->slot);
+        return true;
+    }
+    return false;
+}
+
+/**
+ * A named own data property through the site's private cache row: the own-shape hit
+ * inline, anything else through the probe, which fills the row and still never runs a
+ * getter or proxy trap.
+ */
+static inline __attribute__((always_inline)) bool mal_class_accessor_named(
+    MalVm *vm, MalValue object, i32 string_index, MalInlineCache *ic, MalValue *out
+) {
+    return mal_class_accessor_named_hit(object, ic, out) ||
+        mal_class_accessor_named_miss(vm, object, string_index, ic, out);
+}
+
+/** ToBoolean by the cases that need no call; false leaves the value undecided. */
+static inline __attribute__((always_inline)) bool mal_class_accessor_truthy(
+    MalValue value, bool *out
+) {
+    if (value == MAL_VALUE_TRUE || mal_value_is_object(value)) {
+        *out = true;
+        return true;
+    }
+    if (value == MAL_VALUE_FALSE || mal_value_is_nil(value)) {
+        *out = false;
+        return true;
+    }
+    if (mal_value_is_int32(value)) {
+        *out = mal_value_to_i32(value) != 0;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Whether a guard's value has truthiness `expected` by the cheap cases alone. Any other
+ * value leaves the site to its call, which evaluates the guard itself.
+ */
+static inline __attribute__((always_inline)) bool mal_class_accessor_test(
+    MalValue value, bool expected
+) {
+    if (value == MAL_VALUE_TRUE) return expected;
+    if (value == MAL_VALUE_FALSE || mal_value_is_nil(value)) return !expected;
+    return false;
+}
+
+typedef enum MalClassAccessorComparison {
+    MAL_CLASS_ACCESSOR_LT,
+    MAL_CLASS_ACCESSOR_LE,
+    MAL_CLASS_ACCESSOR_GT,
+    MAL_CLASS_ACCESSOR_GE,
+    MAL_CLASS_ACCESSOR_EQ,
+    MAL_CLASS_ACCESSOR_NE,
+} MalClassAccessorComparison;
+
+/**
+ * A comparison only Numbers take inline: Int32 operands compare as integers, other
+ * Numbers as doubles, whose IEEE ordering and equality match the JavaScript operators
+ * for NaN and -0. Any other operand leaves the site to its call, which may convert it.
+ */
+static inline __attribute__((always_inline)) bool mal_class_accessor_compare(
+    MalValue left, MalValue right, MalClassAccessorComparison comparison, bool *out
+) {
+    if (mal_value_is_int32(left) && mal_value_is_int32(right)) {
+        i32 l = mal_value_to_i32(left), r = mal_value_to_i32(right);
+        switch (comparison) {
+        case MAL_CLASS_ACCESSOR_LT: *out = l < r; return true;
+        case MAL_CLASS_ACCESSOR_LE: *out = l <= r; return true;
+        case MAL_CLASS_ACCESSOR_GT: *out = l > r; return true;
+        case MAL_CLASS_ACCESSOR_GE: *out = l >= r; return true;
+        case MAL_CLASS_ACCESSOR_EQ: *out = l == r; return true;
+        case MAL_CLASS_ACCESSOR_NE: *out = l != r; return true;
+        }
+    }
+    f64 l, r;
+    if (!mal_ops_try_number_as_f64(left, &l) || !mal_ops_try_number_as_f64(right, &r)) return false;
+    switch (comparison) {
+    case MAL_CLASS_ACCESSOR_LT: *out = l < r; return true;
+    case MAL_CLASS_ACCESSOR_LE: *out = l <= r; return true;
+    case MAL_CLASS_ACCESSOR_GT: *out = l > r; return true;
+    case MAL_CLASS_ACCESSOR_GE: *out = l >= r; return true;
+    case MAL_CLASS_ACCESSOR_EQ: *out = l == r; return true;
+    case MAL_CLASS_ACCESSOR_NE: *out = l != r; return true;
+    }
+    return false;
+}
+
+/**
+ * What a class accessor function returns when its read path cannot complete, so the
+ * site makes its call. A method never returns the TDZ sentinel, and a field holding it
+ * only sends the site to that call.
+ */
+#define MAL_CLASS_ACCESSOR_MISS MAL_VALUE_EMPTY
+
+/*
+ * Out-of-line accessor functions preserve the caller's scratch registers, so a site's
+ * hit path keeps its live values in registers across the call; the leaf functions
+ * barely use any.
+ */
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32) && \
+    __has_attribute(preserve_most)
+#define MAL_CLASS_ACCESSOR_CC __attribute__((preserve_most))
+#else
+#define MAL_CLASS_ACCESSOR_CC
+#endif
+
 /** Admit `receiver`'s layout into the cell when it matches; never runs user code. */
 bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue receiver);
 
