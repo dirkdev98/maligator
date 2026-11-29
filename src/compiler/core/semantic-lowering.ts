@@ -10748,10 +10748,10 @@ function routeThroughFinalizer(
 }
 
 /**
- * Emit a return, routing it through any enclosing finalizers and closing
- * for-of iterators on the way out, innermost first. The innermost finalizer
- * takes over the return: its epilogue resumes the walk from its own position
- * once the finally body has run.
+ * Emit a return, routing it through any enclosing finalizers, closing for-of
+ * iterators and leaving per-iteration scopes on the way out, innermost first.
+ * The innermost finalizer takes over the return: its epilogue resumes the walk
+ * from its own position once the finally body has run.
  */
 function emitReturn(
 	program: CoreFrontendContext,
@@ -10788,6 +10788,12 @@ function emitReturn(
 				scope.iteratorDoneRegister,
 				scope.iteratorCloseAsync === true,
 			);
+		}
+
+		// The frame's chain dies with it, but an inlined copy of this function returns
+		// into its caller's chain, so a return leaves scopes as break does.
+		if (scope.perIterationScopeId !== undefined) {
+			block.emitter.emit({ type: "envPop" });
 		}
 	}
 	if (

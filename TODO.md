@@ -785,6 +785,15 @@ distinct when measuring text work.
 
 ## Active correctness clusters
 
+- [ ] Restore the try statement's environment when a handler catches. A throw out of
+      a `for (let ...)` loop whose bindings a closure captures, caught inside an
+      enclosing loop of the same kind, leaves the inner loop's per-iteration scope on
+      the chain: the outer loop's next copy takes the inner scope's bindings, so
+      `for (let i...) { try { for (let j...) { capture; throw } } catch {} }` stops
+      after one outer round, compiled and interpreted. The VM unwinder and native
+      handler entry keep the environment the throw left. Inlining refuses copies with
+      scope operations at protected sites for the same reason.
+
 - [ ] Reject a null super base before converting a computed `super[k]` key. Current
       ECMAScript keeps the raw key in the super reference and converts it in
       GetValue/PutValue after the base check, so `k`'s conversion hooks must not run

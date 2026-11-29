@@ -1531,6 +1531,50 @@ describe("bounded Core cross-call transforms", () => {
 		});
 	});
 
+	describe("copies whose loops push scopes", () => {
+		/** Loops in `run`: its own, plus the closure's when the closure is copied in. */
+		const loopsInCaller = (call: string): number => {
+			const source = [
+				`"use strict";`,
+				"function run(stop) {",
+				"\tconst later = [];",
+				"\tfor (let round = 0; round < 3; round++) {",
+				"\t\tconst collect = (limit) => {",
+				"\t\t\tfor (let step = 0; step < 3; step++) {",
+				"\t\t\t\tlater.push(() => round + step);",
+				"\t\t\t\tif (step === limit) throw step;",
+				"\t\t\t}",
+				"\t\t\treturn -1;",
+				"\t\t};",
+				`\t\t${call}`,
+				"\t}",
+				"\treturn later;",
+				"}",
+				"globalThis.run = run;",
+			].join("\n");
+			let optimized: CoreProgram | undefined;
+			compileSemanticProgramToProgramImage(
+				analyzeSourceAndRunSemanticAnalysis(source, "/virtual/scoped-copies.js"),
+				{
+					coreVerification: "per-pass",
+					afterCoreOptimization(program) {
+						optimized = program;
+					},
+				},
+			);
+			const run = coreFunctionNamed(optimized!, "run")!;
+			return buildCoreControlFlow(optimized!, run.id, { exceptions: true }).loops.length;
+		};
+
+		it("copies the loop where a throw out of it leaves the caller's frame", () => {
+			expect(loopsInCaller("collect(stop);")).toBe(2);
+		});
+
+		it("keeps the closure a call where the caller catches its throw", () => {
+			expect(loopsInCaller("try { collect(stop); } catch {}")).toBe(1);
+		});
+	});
+
 	it("retains closed callee facts across nested argument relocation", () => {
 		let optimized: CoreProgram | undefined;
 		compileSemanticProgramToProgramImage(

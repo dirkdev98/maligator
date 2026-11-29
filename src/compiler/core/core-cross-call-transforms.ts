@@ -1133,10 +1133,20 @@ function inlineTarget(
 		return true;
 	};
 	if (!visit(fn.entry) || returns.length === 0) return undefined;
-	// A per-iteration scope the copy pushes lands on the caller's environment chain, and
-	// only the copy's own pops take it off: unwinding out of the loop skips them, where the
-	// callee's frame would drop its chain on any exit. Copies with such loops keep to the
-	// contexts that admitted loops before copies did.
+	// A scope the copy pushes lands on the caller's environment chain. Returns pop it, but
+	// a throw skips the pops, as the callee's frame drops its chain on any exit. Caught by
+	// the caller, it would leave the scope under the handler, whose scoped loops then copy
+	// and pop the wrong environment.
+	if (
+		scopedEnvironments &&
+		(captureContext === undefined ||
+			captureContext.caller.kernel.blockHandlerBlock(
+				captureContext.caller.instructionBlock(captureContext.site),
+			) !== undefined)
+	)
+		return undefined;
+	// Loops that push scopes stay with the contexts that admitted loops before copies did;
+	// copies at recorded calls were measured without them.
 	if (
 		scopedEnvironments &&
 		loops &&
