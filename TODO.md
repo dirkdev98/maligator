@@ -472,6 +472,19 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       current workload has only this guard; Express needs the full object anyway. Fix
       it when a program hits it.
 
+- [ ] Cut the collector's per-cell costs, which type information doesn't reach. GC is
+      about 5.7% of self-compile's retired instructions (about 9% of cycles) and 5.3%
+      of Express's. Freeing the side buffers dead cells own costs 151 to 210
+      instructions each inside the sweeps (0.9% of self-compile, mostly Sets, Maps and
+      iterators; 2.2% of Express, objects and arrays with out-of-line storage); inline
+      small storage or let the sweep free buffers with their owner. Express objects
+      outgrow their inline slots 4.2 times per request: size allocations per site from
+      slack tracking. 98% of card-barrier calls see a young owner (up to 0.3% and
+      0.8%). Arrays have no element kinds, so major marking scans 110M element slots on
+      self-compile, 92% of them numbers; and the tracer marks shape keys once per
+      object rather than once per shape. Recorded types for pretenuring, pointer-free
+      layouts or barrier elision were each priced under 0.3%.
+
 ## Compiler infrastructure
 
 - [ ] Give LibMaligator's embedded eval-compiler build headroom. It compiles the eval
