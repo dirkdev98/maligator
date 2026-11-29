@@ -927,6 +927,8 @@ function inlineTarget(
 	// A site's positional argument count; reads of `arguments` resolve against it.
 	argumentCount?: number,
 	expansion: "call" | "array-iteration" = "call",
+	// The call ran in the recorded run, so a copy may carry the callee's loops.
+	copiesLoops = false,
 ): InlineTarget | undefined {
 	const fn = program.function(target);
 	const platform = fn.metadata.canonicalPlatformSource;
@@ -940,10 +942,14 @@ function inlineTarget(
 	const callbackConsumer =
 		synchronousCallback?.function === fn &&
 		synchronousCallback.bodyVersion === fn.version("body");
-	// A closure whose only use is this call moves its loops here rather than copying them.
+	// A closure whose only use is this call moves its body here rather than copying it.
 	const moved = captureContext?.moved === true;
+	// A copy keeps the callee's loops, whose back edges poll wherever they land, only at a
+	// call the recorded run executed, where the budget weighs the copied body against
+	// what the call cost; without a count nothing shows that a larger caller pays for
+	// itself.
 	const loopsAllowed =
-		callbackConsumer || moved || captureContext?.sameScopeChain === true;
+		copiesLoops || callbackConsumer || moved || captureContext?.sameScopeChain === true;
 	// Iteration amortizes callback expansion over its elements; program budgets still
 	// charge the loop and callback together before either graph is changed.
 	const largerBody = callbackConsumer || moved || expansion === "array-iteration";
@@ -998,6 +1004,7 @@ function inlineTarget(
 	let linear = true;
 	let loops = false;
 	let instructionCount = 0;
+	let scopedEnvironments = false;
 	const visit = (block: CoreBlockId): boolean => {
 		if (active.has(block)) {
 			linear = false;
@@ -1005,6 +1012,8 @@ function inlineTarget(
 			return loopsAllowed;
 		}
 		if (visited.has(block)) return true;
+		// Handler regions stay with callback consumers: copied into a large caller, a
+		// protected region cost the caller more than the call saved.
 		if (
 			visited.size >= (largerBody ? 64 : 16) ||
 			(!callbackConsumer && fn.kernel.blockHandlerBlock(block) !== undefined)
@@ -1071,6 +1080,7 @@ function inlineTarget(
 				(opcode === "loadThis" && !fn.metadata.strict)
 			)
 				return false;
+			if (CAPTURE_ENVIRONMENT_REBINDS.has(opcode)) scopedEnvironments = true;
 			const refinement = fn.instructionEffectRefinement(instruction);
 			if (refinement !== undefined) {
 				const fact = fn.fact(refinement.proof);
@@ -1123,6 +1133,18 @@ function inlineTarget(
 		return true;
 	};
 	if (!visit(fn.entry) || returns.length === 0) return undefined;
+	// A per-iteration scope the copy pushes lands on the caller's environment chain, and
+	// only the copy's own pops take it off: unwinding out of the loop skips them, where the
+	// callee's frame would drop its chain on any exit. Copies with such loops keep to the
+	// contexts that admitted loops before copies did.
+	if (
+		scopedEnvironments &&
+		loops &&
+		!callbackConsumer &&
+		!moved &&
+		captureContext?.sameScopeChain !== true
+	)
+		return undefined;
 	// The positional forwarding guard consumes one fresh state in the same block.
 	// Other control flow retains the activation-based forwarding operation.
 	if (restArguments.size > 0 && !linear) return undefined;
@@ -1944,6 +1966,7 @@ function offerFunctionCandidates(
 	const globalTargetUses = new Map<CoreFunctionId, number>();
 	const blockFrequencies = new Map<CoreBlockId, number>();
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
+	const feedback = analyses.compilationContext.feedback;
 	for (const site of outgoing) {
 		const target =
 			site.targets.functions.length === 1 ? site.targets.functions[0] : undefined;
@@ -1954,6 +1977,9 @@ function offerFunctionCandidates(
 	}
 	for (const site of outgoing) {
 		if (!fn.isInstructionLive(site.instruction)) continue;
+		const copiesLoops =
+			feedback !== undefined &&
+			(coreCallSiteCount(feedback, program, fn, site.instruction) ?? 0) > 0;
 		const generatorTarget = coreCalleeTargetsSingleFunction(site.targets);
 		const generator =
 			generatorTarget !== undefined && program.function(generatorTarget).isGenerator
@@ -2194,6 +2220,8 @@ function offerFunctionCandidates(
 					undefined,
 					undefined,
 					positionalArgumentCount(fn, site.instruction),
+					"call",
+					copiesLoops,
 				),
 			);
 			const generatedCodeCost = inlines.reduce(
@@ -2236,6 +2264,7 @@ function offerFunctionCandidates(
 					),
 					targets: Object.freeze([...finiteTargets]),
 					targetSetKind,
+					...(copiesLoops ? { copiesLoops: true as const } : {}),
 					generatedCodeCost,
 					compilerWorkCost: inlines.reduce(
 						(cost, inline) =>
@@ -2367,6 +2396,8 @@ function offerFunctionCandidates(
 			captureContext,
 			synchronousCallback,
 			positionalArgumentCount(fn, site.instruction),
+			"call",
+			copiesLoops,
 		);
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
@@ -2479,6 +2510,7 @@ function offerFunctionCandidates(
 				),
 				targets: Object.freeze([target]),
 				...(regionCost === undefined ? {} : { readAccessorRegion: regionCost.plan }),
+				...(copiesLoops ? { copiesLoops: true as const } : {}),
 				...(inLoop && readAccessor ? { readAccessorLoopEligible: true as const } : {}),
 				...(cloneSpecialization ? { cloneSpecialization: true as const } : {}),
 				generatedCodeCost: regionCost?.generatedCode ?? generatedCodeCost,
@@ -3723,6 +3755,8 @@ function applyLinearInline(
 			applicationCaptureContext(program, caller, callee, candidate.site, target),
 			undefined,
 			positionalArgumentCount(caller, candidate.site),
+			"call",
+			candidate.copiesLoops === true,
 		);
 	if (inline === undefined) return undefined;
 	if (inline.construction) return applyGuardedInline(program, candidate, editor, false);
@@ -4038,6 +4072,8 @@ function applyGuardedInline(
 			applicationCaptureContext(program, caller, callee, candidate.site, target),
 			synchronousCallback,
 			positionalArgumentCount(caller, candidate.site),
+			"call",
+			candidate.copiesLoops === true,
 		);
 	if (inline === undefined) return undefined;
 	if (
@@ -4705,6 +4741,8 @@ function applyFiniteDispatch(
 				undefined,
 				undefined,
 				positionalArgumentCount(caller, candidate.site),
+				"call",
+				candidate.copiesLoops === true,
 			);
 			return (
 				inline === undefined ||

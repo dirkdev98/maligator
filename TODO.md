@@ -195,24 +195,25 @@ static generated-code size and helper counts do not establish runtime cost.
       leave no interpreted CALL to count, so production builds see them as unknown
       hotness (40 of 1,453 cross-call transforms on self-compile).
 
-- [ ] Let the inliner take the callees Express runs most. The cross-call budget
-      already ranks transforms by recorded executions times a measured saving per
-      kind, and on Express it declines only cold candidates: the hot declines are
-      callees the inliner refuses (936k exact and 210k guarded executions in a measured
-      run), with loops in copies (`layer.match`), try/catch (`getPathname`) and
-      closures created in the callee (`debug`, `handleRequest`, `next`, `handle`).
-      Callees that read their closure environment were tried through a read of the
-      admitted closure's `creation_env` (a new operation through every layer): those
-      inlines themselves cost Express 1.14% parsed, so it was not landed. Offering
-      recorded targets to the inliner gained nothing over guarded body-entry calls.
-      On self-compile the biggest declined volume is hinted guarded calls and
-      accessors, which need their own measured saving to compete; callbacks a
-      development build inlines everywhere have no entry count and fall back to a
-      static per-element estimate. Inlining a constructor call drops the number fact
-      of a field read after it. Other consumers measured not worth building: guards
-      per property site from recorded shapes (ceiling under 0.7%), and moving
-      never-run regions out of hot functions from recorded coverage (-0.73% on
-      self-compile; a training run picks 92% of the same regions).
+- [ ] Let the inliner take the callees Express runs most. With feedback, calls that
+      ran copy their callee's loops; the budget ranks by recorded saving and declines
+      only cold candidates on Express. Still refused, in executions of a measured
+      20k-request run: callees that read or write their closure environment (433k:
+      `parseurl` 135k guarded, the `done` closure in `processParams` 126k), callees over
+      the 16-block or 48-instruction limit (`trimPrefix` 102k), try/catch (`getPathname`
+      129k; copied into the router's `next()` it gained 0.1% parsed and cost 0.45% to
+      0.9% raw, cause unknown) and closures over the callee's own locals (30k). A
+      closure-environment prototype read through the admitted closure's `creation_env`
+      and lost 1.14%: it missed the capture-values display the callee's own body reads
+      in one load and kept closures allocated, so a repeat should read at the capture
+      index or resolve module scopes statically. On self-compile the biggest declined
+      volume is hinted guarded calls and accessors, which need their own measured
+      saving to compete; callbacks a development build inlines everywhere have no
+      entry count. Inlining a constructor call drops the number fact of a field read
+      after it. Other consumers measured not worth building: guards per property site
+      from recorded shapes (ceiling under 0.7%), and moving never-run regions out of
+      hot functions from recorded coverage (-0.73% on self-compile; a training run
+      picks 92% of the same regions).
 
 - [ ] Cut the callee-saved register saves of compiled entries, the largest part of call
       entry and exit (1.6% of self-compile's retired instructions, 2.3% of Express's).

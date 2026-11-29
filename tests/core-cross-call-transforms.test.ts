@@ -1456,6 +1456,81 @@ describe("bounded Core cross-call transforms", () => {
 		expect(typeof source?.callerPosId).toBe("number");
 	});
 
+	describe("loops in copies", () => {
+		const source = [
+			`"use strict";`,
+			"function load() {",
+			"\tfunction count(text) {",
+			"\t\tlet spaces = 0;",
+			"\t\tfor (let index = 0; index < text.length; index++)",
+			"\t\t\tif (text.charCodeAt(index) === 32) spaces++;",
+			"\t\treturn spaces;",
+			"\t}",
+			'\tfunction counts(text) { return count(text) + count(text + " "); }',
+			"\treturn { counts };",
+			"}",
+			"globalThis.api = load();",
+		].join("\n");
+		const file = "/virtual/loop-copies.js";
+		/** Feedback that saw both calls to `count` run, or none. */
+		const recorded = (bucket: number): CoreFeedbackSource => ({
+			resolve(semantic) {
+				const calls = new CoreFeedbackCalls();
+				for (const text of ["count(text) +", 'count(text + " ")']) {
+					const offset = source.indexOf(text);
+					calls.setCount(
+						semantic.files[0]!.path,
+						source.slice(0, offset).split("\n").length,
+						offset - (source.lastIndexOf("\n", offset - 1) + 1),
+						"call",
+						bucket,
+					);
+				}
+				return {
+					projection: {
+						hash: "recorded",
+						functions: new Map(),
+						matched: 1,
+						stale: 0,
+						absent: 0,
+					},
+					identities: new Map(),
+					sites: new Map(),
+					recordedSites: 0,
+					calls,
+					targets: new CoreFeedbackTargets(new Map()),
+					entries: new CoreFeedbackEntries(new Map()),
+				};
+			},
+		});
+		/** Copies of `count`'s loop in `counts`. */
+		const copiedLoops = (feedback?: CoreFeedbackSource): number => {
+			let optimized: CoreProgram | undefined;
+			compileSemanticProgramToProgramImage(
+				analyzeSourceAndRunSemanticAnalysis(source, file),
+				{
+					coreVerification: "per-pass",
+					...(feedback === undefined ? {} : { feedback }),
+					afterCoreOptimization(program) {
+						optimized = program;
+					},
+				},
+			);
+			const counts = coreFunctionNamed(optimized!, "counts")!;
+			return buildCoreControlFlow(optimized!, counts.id, { exceptions: true }).loops
+				.length;
+		};
+
+		it("copies a module helper's loop into calls that ran", () => {
+			expect(copiedLoops(recorded(10))).toBe(2);
+		});
+
+		it("keeps a loop helper a call where nothing recorded it running", () => {
+			expect(copiedLoops(recorded(0))).toBe(0);
+			expect(copiedLoops()).toBe(0);
+		});
+	});
+
 	it("retains closed callee facts across nested argument relocation", () => {
 		let optimized: CoreProgram | undefined;
 		compileSemanticProgramToProgramImage(

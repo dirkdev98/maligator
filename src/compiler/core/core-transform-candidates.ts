@@ -63,6 +63,8 @@ export interface CoreTransformCandidate {
 	readonly factoryProjection?: CoreFactoryProjection;
 	readonly generatorFusion?: CoreGeneratorFusion;
 	readonly readAccessorLoopEligible?: true;
+	/** The call ran in the recorded run, so its inline may copy the callee's loops. */
+	readonly copiesLoops?: true;
 	readonly generatedCodeCost: number;
 	readonly compilerWorkCost: number;
 	readonly expansive: boolean;
