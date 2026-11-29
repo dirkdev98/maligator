@@ -481,6 +481,8 @@ typedef struct MalPerfStats {
 	/** Known-target calls entering a body entry, and ordinary entries adapting into one. */
 	u64 body_entry_calls;
 	u64 body_entry_adapter_calls;
+	/** Function-index guarded calls whose callee matched no target, so they called generically. */
+	u64 guarded_call_misses;
 	u64 record_materializations;
 	u64 numeric_sort_callback_calls;
 	u64 numeric_sort_kernel_runs;

@@ -349,23 +349,43 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		);
 	});
 
-	it("generates the same C whether or not the file carries targets", () => {
-		expect(recorded).toMatch(/"targets"/);
-		const directory = projectWithFeedback(SITES_SOURCE, recorded);
-		const withTargets = printed(directory, ["--feedback", "app.feedback.json"]);
-		writeFileSync(
-			join(directory, "app.feedback.json"),
-			`${JSON.stringify(withoutTargets(JSON.parse(recorded) as FeedbackFile))}\n`,
-		);
-		expect(printed(directory, ["--feedback", "app.feedback.json"])).toBe(withTargets);
-	});
+	/** `file` with every source-function target recorded at another revision. */
+	const withStaleTargets = (file: FeedbackFile): FeedbackFile =>
+		withSites(file, (siteKey, entries) => [
+			siteKey,
+			entries.map((entry) =>
+				Array.isArray(entry.targets)
+					? {
+							...entry,
+							targets: (entry.targets as Array<string>).map((name) =>
+								name.startsWith("fn:") ? `${name.slice(0, -64)}${"0".repeat(64)}` : name,
+							),
+						}
+					: entry,
+			),
+		]);
 
-	it("gives a file the build identity of the same file without targets", () => {
+	it("gives a file with current call targets its own build identity", () => {
+		expect(recorded).toMatch(/"fn:[0-9a-f]{64}:/);
 		const directory = projectWithFeedback(SITES_SOURCE, recorded);
 		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("miss");
 		writeFileSync(
 			join(directory, "app.feedback.json"),
 			`${JSON.stringify(withoutTargets(JSON.parse(recorded) as FeedbackFile))}\n`,
+		);
+		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("miss");
+	});
+
+	it("drops targets recorded for another revision of their function", () => {
+		const file = JSON.parse(recorded) as FeedbackFile;
+		const directory = projectWithFeedback(
+			SITES_SOURCE,
+			`${JSON.stringify(withoutTargets(file))}\n`,
+		);
+		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("miss");
+		writeFileSync(
+			join(directory, "app.feedback.json"),
+			`${JSON.stringify(withStaleTargets(file))}\n`,
 		);
 		expect(frontendCache(directory, ["--feedback", "app.feedback.json"])).toBe("hit");
 	});

@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import type { ESTree } from "meriyah";
 import {
-	CoreFeedbackCallCounts,
+	CoreFeedbackCalls,
 	coreFeedbackPositionKey,
+	CoreFeedbackTargets,
 } from "../compiler/core/core-feedback.ts";
 import type {
 	CoreFeedback,
@@ -204,22 +205,56 @@ function readPropertyValue(
 /**
  * Normalized for hashing: what a build applies, a property site's receiver part
  * with shape lists sorted as the writer sorts them, or a call or construct
- * site's count. Targets wait for a consumer, so recording them changes no build
- * identity. Undefined for a site that carries nothing applied.
+ * site's count, plus the targets of a plain call or a property load, which
+ * `project` reduces to one current function. Undefined for a site that carries
+ * nothing applied.
  */
 function canonicalValue(
 	op: string,
 	site: FeedbackSiteValue,
 ): FeedbackSiteValue | undefined {
-	if (COUNTED_OPS.has(op))
+	const targets =
+		(op === "call" || op === "get") && site.targets !== undefined
+			? { targets: site.targets }
+			: {};
+	if (op === "call") {
+		const value = {
+			...(site.count === undefined ? {} : { count: site.count }),
+			...targets,
+		};
+		return Object.keys(value).length === 0 ? undefined : value;
+	}
+	if (op === "construct")
 		return site.count === undefined ? undefined : { count: site.count };
 	const value = feedbackPropertyPart(site)!;
-	if (!("shapes" in value) || value.shapes === undefined) return value;
+	if (!("shapes" in value) || value.shapes === undefined) return { ...value, ...targets };
 	const shapes = value.shapes
 		.map((shape) => ({ shape, text: JSON.stringify(shape) }))
 		.sort((left, right) => (left.text < right.text ? -1 : left.text > right.text ? 1 : 0))
 		.map(({ shape }) => shape);
-	return { ...value, shapes };
+	return { ...value, shapes, ...targets };
+}
+
+/**
+ * The site as this program applies it: a `fn:` target recorded at another
+ * revision, or for a function the program lacks, is stale and dropped, and the
+ * targets stay only when exactly one current source function remains, since a
+ * call guards on one function.
+ */
+function currentTargets(
+	value: FeedbackSiteValue,
+	identities: ReadonlyMap<string, string>,
+): FeedbackSiteValue | undefined {
+	if (value.targets === undefined) return value;
+	const current = value.targets.filter((name) => {
+		if (!name.startsWith("fn:")) return true;
+		const [, origin, revision] = name.split(":");
+		return identities.get(origin!) === revision;
+	});
+	if (current.length === 1 && current[0]!.startsWith("fn:"))
+		return value.targets.length === 1 ? value : { ...value, targets: current };
+	const { targets: _recorded, ...rest } = value;
+	return Object.keys(rest).length === 0 ? undefined : rest;
 }
 
 // The line terminators of the parser's `loc` lines, which source positions use.
@@ -425,7 +460,10 @@ export class ProductionFeedback implements CoreFeedbackSource {
 		});
 		const resolver = new SourceProfileIdentities();
 		const identities = new Map<string, string>();
-		const located = new Map<string, { file: SemanticFile; start: number }>();
+		const located = new Map<
+			string,
+			{ file: SemanticFile; start: number; node: ESTree.Node }
+		>();
 		for (const file of semantic.files) {
 			const visit = (node: ESTree.Node) => {
 				if (ownsSites(node)) {
@@ -433,7 +471,7 @@ export class ProductionFeedback implements CoreFeedbackSource {
 					const identity = resolver.functionIdentity(origin);
 					if (identity.status === "known" && origin?.status === "captured") {
 						identities.set(identity.origin, identity.revision);
-						located.set(identity.origin, { file, start: origin.start });
+						located.set(identity.origin, { file, start: origin.start, node });
 					}
 				}
 				forEachEstreeChild(node, visit);
@@ -441,10 +479,11 @@ export class ProductionFeedback implements CoreFeedbackSource {
 			visit(file.ast);
 		}
 		const projection = this.project(identities);
-		const calls = new CoreFeedbackCallCounts();
+		const calls = new CoreFeedbackCalls();
+		const targetNodes = new Map<string, ESTree.Node>();
 		const starts = new Map<SemanticFile, ReadonlyArray<number>>();
-		// Property sites stay keyed by offset until something reads them: no pass
-		// does yet, and their position index would outlive lowering.
+		// Property sites stay keyed by offset until a method call's target lookup
+		// reads them, so a build that never asks keeps no position index.
 		const propertySites: Array<MatchedFunctionSites> = [];
 		let recordedSites = 0;
 		for (const [origin, functionSites] of projection.functions) {
@@ -455,12 +494,25 @@ export class ProductionFeedback implements CoreFeedbackSource {
 			let properties = 0;
 			for (const [siteKey, value] of functionSites) {
 				const [, offset, op] = SITE_KEY.exec(siteKey)!;
+				const target = value.targets?.[0];
+				if (target !== undefined) {
+					const [, targetOrigin] = target.split(":");
+					targetNodes.set(target, located.get(targetOrigin!)!.node);
+				}
 				if (!COUNTED_OPS.has(op!)) {
 					properties++;
 					continue;
 				}
 				const { line, column } = positionOf(fileStarts, start + Number(offset));
-				calls.set(file.path, line, column, op as "call" | "construct", value.count!);
+				if (value.count !== undefined)
+					calls.setCount(
+						file.path,
+						line,
+						column,
+						op as "call" | "construct",
+						value.count,
+					);
+				if (target !== undefined) calls.setTarget(file.path, line, column, target);
 			}
 			if (properties === 0) continue;
 			recordedSites += properties;
@@ -472,7 +524,13 @@ export class ProductionFeedback implements CoreFeedbackSource {
 			});
 		}
 		return withPropertySites(
-			{ projection, identities, recordedSites, calls },
+			{
+				projection,
+				identities,
+				recordedSites,
+				calls,
+				targets: new CoreFeedbackTargets(targetNodes),
+			},
 			propertySites,
 		);
 	}
@@ -494,7 +552,17 @@ export class ProductionFeedback implements CoreFeedbackSource {
 			else if (revision !== fn.revision) stale++;
 			else {
 				matched++;
-				if (fn.sites.size > 0) functions.set(origin, fn.sites);
+				let sites: ReadonlyMap<string, FeedbackSiteValue> = fn.sites;
+				for (const [siteKey, value] of fn.sites) {
+					if (value.targets === undefined) continue;
+					const current = currentTargets(value, identities);
+					if (current === value) continue;
+					if (sites === fn.sites) sites = new Map(fn.sites);
+					const edited = sites as Map<string, FeedbackSiteValue>;
+					if (current === undefined) edited.delete(siteKey);
+					else edited.set(siteKey, current);
+				}
+				if (sites.size > 0) functions.set(origin, sites);
 			}
 		}
 		const sorted = [...functions.keys()].sort();

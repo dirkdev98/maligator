@@ -3,7 +3,7 @@ import type { SemanticProgram } from "../frontend/semantic-analysis.ts";
 import { probeReadKindIsNamed } from "../shared/compiler-instruction.ts";
 import type { ProbeReadKind } from "../shared/compiler-instruction.ts";
 import { coreInstructionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import type { CoreTransformSiteCountApplications } from "./core-transform-candidates.ts";
 
@@ -30,12 +30,13 @@ export interface CoreFeedback {
 	/** Every source function of the program with a known identity: origin to revision. */
 	readonly identities: ReadonlyMap<string, string>;
 	/**
-	 * `coreFeedbackPositionKey` to `<op>:<key>` to the combined value. No pass reads
-	 * property sites yet, so a source may build this index on first read.
+	 * `coreFeedbackPositionKey` to `<op>:<key>` to the combined value. Only target
+	 * lowering reads property sites, so a source may build this index on first read.
 	 */
 	readonly sites: ReadonlyMap<string, ReadonlyMap<string, FeedbackSiteValue>>;
 	readonly recordedSites: number;
-	readonly calls: CoreFeedbackCallCounts;
+	readonly calls: CoreFeedbackCalls;
+	readonly targets: CoreFeedbackTargets;
 }
 
 // A call's line and column fold into one number per file, so a lookup allocates
@@ -43,18 +44,21 @@ export interface CoreFeedback {
 const CALL_POSITION_LIMIT = 2 ** 26;
 
 /**
- * The execution bucket of each recorded call or construct, by source file and
- * position: 0 when it never ran, absent when unknown.
+ * What was recorded at each call or construct, by source file and position: its
+ * execution bucket (0 when it never ran, absent when unknown) and, for a plain
+ * call that called one current function, that function's target name.
  */
-export class CoreFeedbackCallCounts {
-	readonly #files = new Map<string, Map<number, number>>();
+export class CoreFeedbackCalls {
+	readonly #counts = new Map<string, Map<number, number>>();
+	readonly #targets = new Map<string, Map<number, string>>();
 	#size = 0;
 
+	/** Call and construct sites with a recorded count. */
 	get size(): number {
 		return this.#size;
 	}
 
-	set(
+	setCount(
 		sourcePath: string,
 		line: number,
 		column: number,
@@ -63,21 +67,35 @@ export class CoreFeedbackCallCounts {
 	): void {
 		const key = callPositionKey(line, column, op);
 		if (key === undefined) return;
-		let file = this.#files.get(sourcePath);
+		let file = this.#counts.get(sourcePath);
 		if (file === undefined)
-			this.#files.set(sourcePath, (file = new Map<number, number>()));
+			this.#counts.set(sourcePath, (file = new Map<number, number>()));
 		if (!file.has(key)) this.#size++;
 		file.set(key, bucket);
 	}
 
-	get(
+	count(
 		sourcePath: string,
 		line: number,
 		column: number,
 		op: "call" | "construct",
 	): number | undefined {
 		const key = callPositionKey(line, column, op);
-		return key === undefined ? undefined : this.#files.get(sourcePath)?.get(key);
+		return key === undefined ? undefined : this.#counts.get(sourcePath)?.get(key);
+	}
+
+	setTarget(sourcePath: string, line: number, column: number, name: string): void {
+		const key = callPositionKey(line, column, "call");
+		if (key === undefined) return;
+		let file = this.#targets.get(sourcePath);
+		if (file === undefined)
+			this.#targets.set(sourcePath, (file = new Map<number, string>()));
+		file.set(key, name);
+	}
+
+	target(sourcePath: string, line: number, column: number): string | undefined {
+		const key = callPositionKey(line, column, "call");
+		return key === undefined ? undefined : this.#targets.get(sourcePath)?.get(key);
 	}
 }
 
@@ -88,6 +106,38 @@ function callPositionKey(
 ): number | undefined {
 	if (line >= CALL_POSITION_LIMIT || column >= CALL_POSITION_LIMIT) return undefined;
 	return (line * CALL_POSITION_LIMIT + column) * 2 + (op === "construct" ? 1 : 0);
+}
+
+/**
+ * The Core function each recorded target name (`fn:<origin>:<revision>`) names.
+ * Matching names a target by its source function node, before lowering creates
+ * Core functions; `bind` then trades each node for the function lowering created
+ * from it, so Core never holds the syntax tree.
+ */
+export class CoreFeedbackTargets {
+	#nodes: ReadonlyMap<string, object> | undefined;
+	readonly #functions = new Map<string, CoreFunctionId>();
+
+	constructor(nodes: ReadonlyMap<string, object>) {
+		this.#nodes = nodes;
+	}
+
+	get size(): number {
+		return this.#functions.size + (this.#nodes?.size ?? 0);
+	}
+
+	/** Called once lowering is done; a node lowering never reached names nothing. */
+	bind(functionOf: (node: object) => number | undefined): void {
+		for (const [name, node] of this.#nodes ?? []) {
+			const id = functionOf(node);
+			if (id !== undefined) this.#functions.set(name, id as CoreFunctionId);
+		}
+		this.#nodes = undefined;
+	}
+
+	get(name: string): CoreFunctionId | undefined {
+		return this.#functions.get(name);
+	}
 }
 
 export interface CoreFeedbackSource {
@@ -160,7 +210,70 @@ export function coreCallSiteCount(
 	const position = feedbackSourcePositionOf(program, fn, instruction);
 	return position === undefined
 		? undefined
-		: feedback.calls.get(position.sourcePath, position.line, position.column, invocation);
+		: feedback.calls.count(
+				position.sourcePath,
+				position.line,
+				position.column,
+				invocation,
+			);
+}
+
+function calleeDefinition(
+	fn: CoreFunctionStore,
+	value: CoreValueId,
+): CoreInstructionId | undefined {
+	for (let depth = 0; depth < 16; depth++) {
+		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
+		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
+	}
+	return undefined;
+}
+
+/**
+ * The one function a plain call or method call called while recording: a method
+ * call's from the property load that produced its callee, a plain call's from its
+ * own site. Undefined when the site called several functions, a builtin, a function
+ * that changed since, or one this program doesn't lower.
+ */
+export function coreCallSiteTarget(
+	feedback: CoreFeedback,
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): CoreFunctionId | undefined {
+	if (feedback.targets.size === 0) return undefined;
+	const transfer = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer;
+	if (transfer?.invocation !== "call") return undefined;
+	const callee = calleeDefinition(
+		fn,
+		fn.kernel.operandAt(
+			fn.kernel.instructionOperandStart(instruction) + transfer.calleeOperand,
+		),
+	);
+	let name: string | undefined;
+	// A call site's targets belong to the plain call written there, and other calls can
+	// share its position: the outer call of `make().method()` starts where `make()`
+	// does, and an iteration's protocol calls take its iterable's call position.
+	if (
+		callee !== undefined &&
+		corePropertyFeedbackSite(program, fn, callee) !== undefined
+	) {
+		const targets = corePropertyFeedback(feedback, program, fn, callee)?.targets;
+		name = targets?.length === 1 ? targets[0] : undefined;
+	} else if (
+		callee === undefined ||
+		fn.instructionOpcodeName(callee) !== "loadIntrinsic"
+	) {
+		const position = feedbackSourcePositionOf(program, fn, instruction);
+		name =
+			position === undefined
+				? undefined
+				: feedback.calls.target(position.sourcePath, position.line, position.column);
+	}
+	const target = name === undefined ? undefined : feedback.targets.get(name);
+	return target !== undefined && program.hasFunction(target) ? target : undefined;
 }
 
 /** The recorder's op and key for a Core instruction that owns a property inline cache. */

@@ -150,10 +150,24 @@ static generated-code size and helper counts do not establish runtime cost.
       guard and call would shorten the generated C the splitter parses.
 
 - [ ] Cut the compile cost of `build --production --feedback`. With feedback,
-      self-compile's frontend retires 3% to 5% more instructions than without, even
-      when no pass uses the counts: about 1 s resolving feedback and 2.5 to 4 s more in
-      Core optimization, including two full walks over every instruction per feedback
-      build for the report counters, which should run only with `--core-report`.
+      self-compile's frontend retires about 3% more instructions than without, even when
+      no pass uses the counts. The feedback code itself is under 1 s; the rest is GC:
+      60 to 80 MB more long-lived data entering optimization (the parsed file, the
+      resolved indexes and something feedback-dependent not yet named) costs two extra
+      major collections and about 1.3 s more pause.
+
+- [ ] Let recorded call targets reach more calls. A generic call that ran with one
+      recorded source function enters that function's body entry behind a
+      function-index guard (Express parsed -1.7% retired instructions, no misses).
+      Callback and closure-factory specialization clone functions, and closures of a
+      clone carry the clone's index, so a guard naming the original misses there:
+      most of self-compile's 3.9% misses. Cloning should record each clone's
+      original, so a recorded target can guard on the original and its clones. Still
+      generic: calls the builtin collection call chain guesses by method name
+      (`req.get` as `Map.prototype.get`) although the recording names a source
+      function, sites with two to four recorded targets, and targets without a body
+      entry (see the body-entry item). Next: versions of the hottest targets that take
+      their recorded parameter kinds unboxed.
 
 - [ ] Count calls that development builds move into their caller. Their call sites
       leave no interpreted CALL to count, so production builds see them as unknown
@@ -168,12 +182,11 @@ static generated-code size and helper counts do not establish runtime cost.
       decline: callees reading captured cells of another module or a per-request
       closure (24%; needs a read through the admitted closure's `creation_env`), callees
       that create closures (19%), loops in guarded copies (14%), try/catch and size (7%).
-      A consumer also needs hotness, which the feedback format doesn't record, and its
-      own code budget. Inlining a constructor call currently drops the number fact of a
-      field read after it. Other consumers measured not worth building: guards per
-      property site from recorded shapes (ceiling under 0.7%), and moving never-run
-      regions out of hot functions from recorded coverage (-0.73% on self-compile; a
-      training run picks 92% of the same regions).
+      A consumer also needs its own code budget. Inlining a constructor call currently
+      drops the number fact of a field read after it. Other consumers measured not worth
+      building: guards per property site from recorded shapes (ceiling under 0.7%), and
+      moving never-run regions out of hot functions from recorded coverage (-0.73% on
+      self-compile; a training run picks 92% of the same regions).
 
 - [ ] Extend the String method chain's guarded direct form to `re.test` on a
       const-bound regexp and to the guarded String sites it still misses (43 of 287 on

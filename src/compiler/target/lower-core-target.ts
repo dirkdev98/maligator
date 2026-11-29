@@ -120,9 +120,11 @@ import {
 import { planCoreClassLayouts } from "./lower-class-layouts.ts";
 import { planCoreExactArrayAccesses } from "./lower-exact-arrays.ts";
 import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
+import { planRecordedCallTargets } from "./lower-recorded-calls.ts";
 import type { mappedFunctionArrayCallHints } from "./mapped-function-array-hints.ts";
 import { planCoreDirectClosures } from "./plan-direct-closures.ts";
 import type { CoreDirectClosurePlan } from "./plan-direct-closures.ts";
+import { NATIVE_BODY_ENTRY_PARAMETERS } from "./render-native-c.ts";
 import { verifyCoreTargetBlockLayout } from "./verify-core-target-layout.ts";
 
 export type {
@@ -220,6 +222,23 @@ export function coreSupportsDirectEntries(fn: CoreFunctionStore): boolean {
 			(instruction) =>
 				fn.instructionKind(instruction) === "operation" &&
 				RAW_ARGUMENT_OPCODES.has(fn.instructionOpcodeName(instruction)),
+		)
+	);
+}
+
+/**
+ * Whether native planning gives `fn` a register body entry once a known-target call
+ * enters it: `nativeBodyEntryEligible`'s conditions as far as Core shows them. The
+ * plan-level ones (typed direct entries, run-once and module code) are the caller's.
+ */
+function coreTakesBodyEntry(fn: CoreFunctionStore): boolean {
+	return (
+		fn.parameterCount <= NATIVE_BODY_ENTRY_PARAMETERS &&
+		coreSupportsDirectEntries(fn) &&
+		![...fn.instructionIds()].some(
+			(instruction) =>
+				fn.instructionKind(instruction) === "operation" &&
+				fn.instructionOpcodeName(instruction) === "loadNewTarget",
 		)
 	);
 }
@@ -1843,6 +1862,7 @@ function prepareFunctionForTargets(
 	instructionSites: WeakMap<object, CompilerSiteFacts>,
 	classLayoutSites: ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite> | undefined,
 	classLayoutCalls: ReadonlyMap<CoreInstructionId, ReadonlyArray<number>> | undefined,
+	recordedCalls: ReadonlyMap<CoreInstructionId, number> | undefined,
 	receiverReserve: number | undefined,
 	exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>,
 	foreignCalls: ReadonlyMap<CoreInstructionId, FfiDirectEntry>,
@@ -2103,6 +2123,7 @@ function prepareFunctionForTargets(
 		instructionSites,
 		classLayoutSites,
 		classLayoutCalls,
+		recordedCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2207,6 +2228,7 @@ function lowerFunctionToTarget(
 		instructionSites,
 		classLayoutSites,
 		classLayoutCalls,
+		recordedCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2544,6 +2566,14 @@ function lowerFunctionToTarget(
 				callHasNoTargetPlan(rebuilt)
 			)
 				rebuilt.guardedFunctionIndices = methodTargets;
+			const recordedTarget = recordedCalls?.get(instruction);
+			if (
+				recordedTarget !== undefined &&
+				rebuilt.type === "call" &&
+				rebuilt.classLayout === undefined &&
+				callHasNoTargetPlan(rebuilt)
+			)
+				rebuilt.guardedFunctionIndices = [recordedTarget];
 			if (directClosures?.creations.has(instruction) && rebuilt.type === "createFunction")
 				rebuilt.directClosure = true;
 			const materialization = directClosures?.materializations.get(instruction);
@@ -3670,6 +3700,21 @@ export function prepareCoreCompilationToTargets(
 		options.excludeClassAccessorSites === true,
 	);
 	const foreignSlots = coreForeignSlots(compilation.context.data.hostInstallCandidates);
+	const withoutBodyEntry = new Set<CoreFunctionId>([
+		...specializedOnly,
+		...(compilation.plan.runOnceFunctions ?? []),
+		...(compilation.plan.commonJsInitializers ?? []),
+		...(compilation.context.data
+			.cjsModuleFunctionIndices as ReadonlyArray<CoreFunctionId>),
+	]);
+	const recordedCalls = planRecordedCallTargets(
+		compilation,
+		functionMap,
+		(id) =>
+			!withoutBodyEntry.has(id) &&
+			(directEntryPlans.get(id)?.length ?? 0) === 0 &&
+			coreTakesBodyEntry(compilation.program.function(id)),
+	);
 	const functions = functionMap.executionToCore.map((core, execution) => {
 		if (!hasBody(core)) return undefined;
 		return prepareFunctionForTargets(
@@ -3703,6 +3748,7 @@ export function prepareCoreCompilationToTargets(
 			compilation.context.facts.instructionSites,
 			classLayouts.sites.get(core),
 			classLayouts.methodCalls.get(core),
+			recordedCalls.get(core),
 			classLayouts.receiverReserves.get(core),
 			planCoreExactArrayAccesses(compilation, core),
 			coreForeignCalls(compilation.program.function(core), foreignSlots),

@@ -1031,7 +1031,7 @@ const NATIVE_ENTRY_ATTRIBUTES = "__attribute__((no_stack_protector)) ";
  * `env` and `callee` push parameters onto the stack on arm64. The runtime has one
  * `mal_vm_construct_body_<count>` helper per count up to it.
  */
-const NATIVE_BODY_ENTRY_PARAMETERS = 4;
+export const NATIVE_BODY_ENTRY_PARAMETERS = 4;
 
 /**
  * Instructions that read what a body entry does not receive: the argument slice beyond
@@ -16873,6 +16873,7 @@ class NativeInstructionEmission {
 				`i32 ${guardedIndex} = MAL_FUNCTION_INDEX_OF(${guardedCallee});`,
 				...branches,
 				`else {`,
+				"  MAL_PERF_COUNT(guarded_call_misses);",
 				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${guardedCallee}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
