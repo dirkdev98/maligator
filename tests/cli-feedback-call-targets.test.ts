@@ -11,12 +11,14 @@ const commandTimeoutMs = 300_000;
 const ROUNDS = 400;
 
 // No call in `run` has a target the compiler can see: every `bump` is stored under a
-// name only JSON.parse knows and `scale` comes out of a Map, so only recorded
-// targets can guard them. `measured(step).bump(step)` and the loop over `sizes(step)`
+// name only JSON.parse knows, `scale` comes out of a Map and `settings` is a
+// parameter, so only recorded targets can guard them. `settings.get` would otherwise
+// be guessed as Map.prototype.get, and `settings.set` reads `arguments.length`, so
+// it has no body entry. `measured(step).bump(step)` and the loop over `sizes(step)`
 // put more calls at a plain call's position. Training runs `run` once; the checks
-// then call the same sites with another closure of `scale`, a reassigned `bump` and
-// functions the recording never saw. Steps are objects so no typed entry takes the
-// place of a body entry.
+// then call the same sites with another closure of `scale`, a reassigned `bump`, a
+// real Map and functions the recording never saw. Steps are objects so no typed
+// entry takes the place of a body entry.
 const SOURCE = `const { method } = JSON.parse('{"method":"bump"}');
 const counterMethods = {};
 counterMethods[method] = function (step) {
@@ -44,7 +46,20 @@ function sizes(step) {
 function measured(step) {
 	return counter(step.size);
 }
-function run(counter, scale, rounds) {
+function makeSettings(size) {
+	return {
+		values: { size },
+		get(name) {
+			return this.values[name];
+		},
+		set(name, value) {
+			if (arguments.length === 1) return this.values[name];
+			this.values[name] = value;
+			return this;
+		},
+	};
+}
+function run(counter, scale, rounds, settings) {
 	let total = 0;
 	for (let index = 0; index < rounds; index++) {
 		const step = steps[index % steps.length];
@@ -52,20 +67,21 @@ function run(counter, scale, rounds) {
 		total += scale(step);
 		total += measured(step).bump(step);
 		for (const size of sizes(step)) total += size;
+		settings.set("size", settings.get("size") + step.size);
 	}
-	return total;
+	return total + settings.get("size");
 }
-console.log(run(counter(0), scales.get(2), ${ROUNDS}));
+console.log(run(counter(0), scales.get(2), ${ROUNDS}, makeSettings(0)));
 if (process.argv[2] === "check") {
-	console.log(run(counter(5), scales.get(3), 10));
+	console.log(run(counter(5), scales.get(3), 10, makeSettings(2)));
 	counterMethods[method] = function (step) {
 		this.value -= step.size;
 		return this.value;
 	};
-	console.log(run(counter(1), scales.get(2), 10));
+	console.log(run(counter(1), scales.get(2), 10, new Map([["size", 1]])));
 	const other = {};
 	other[method] = (step) => step.size * 7;
-	console.log(run(other, (step) => -step.size, 10));
+	console.log(run(other, (step) => -step.size, 10, makeSettings(4)));
 }
 `;
 
@@ -85,10 +101,10 @@ function invokeCli(
 	return result;
 }
 
-function perfCounter(stderr: string, name: string): number {
+function perfCounter(stderr: string, name: string, group = "call-cache"): number {
 	const line = stderr
 		.split("\n")
-		.find((candidate) => candidate.startsWith("[perf-call-cache-stats]"));
+		.find((candidate) => candidate.startsWith(`[perf-${group}-stats]`));
 	return Number(line?.match(new RegExp(`\\b${name}=([0-9]+)`))?.[1] ?? Number.NaN);
 }
 
@@ -136,15 +152,27 @@ describe("production builds with recorded call targets", { timeout: 900_000 }, (
 		expect(runs.get("recorded check")!.stdout).toBe(expected);
 	});
 
-	it("enters the recorded targets' bodies directly and calls others generically", () => {
+	it("enters the recorded targets directly and calls others generically", () => {
 		const recorded = runs.get("recorded check")!.stderr;
 		const unguarded = runs.get("static check")!.stderr;
-		// Three of `run`'s calls have a recorded target and run every round.
+		// Five of `run`'s calls have a recorded target and run every round. `bump` and
+		// `scale` enter a body entry; `settings.get` has typed entries and `settings.set`
+		// reads `arguments`, so they enter the ordinary entry.
+		expect(
+			perfCounter(unguarded, "probes") - perfCounter(recorded, "probes"),
+		).toBeGreaterThanOrEqual(5 * ROUNDS);
 		expect(
 			perfCounter(recorded, "body_entry_calls") -
 				perfCounter(unguarded, "body_entry_calls"),
 		).toBeGreaterThanOrEqual(3 * ROUNDS);
 		expect(perfCounter(recorded, "guarded_call_misses")).toBeGreaterThan(0);
+	});
+
+	it("drops the Map method guess at a site the recording saw call a source function", () => {
+		expect(
+			perfCounter(runs.get("static")!.stderr, "direct_fallbacks", "map") -
+				perfCounter(runs.get("recorded")!.stderr, "direct_fallbacks", "map"),
+		).toBeGreaterThanOrEqual(ROUNDS);
 	});
 
 	it("never misses a guard when the program runs as it was recorded", () => {

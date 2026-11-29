@@ -111,7 +111,6 @@ import type {
 } from "./core-target-ir.ts";
 import {
 	coreTargetFunctionIndex,
-	NATIVE_BODY_ENTRY_PARAMETERS,
 	targetInstructionUsesPropertyCache,
 } from "./core-target-ir.ts";
 import {
@@ -227,19 +226,18 @@ export function coreSupportsDirectEntries(fn: CoreFunctionStore): boolean {
 }
 
 /**
- * Whether native planning gives `fn` a register body entry once a known-target call
- * enters it: `nativeBodyEntryEligible`'s conditions as far as Core shows them. The
- * plan-level ones (typed direct entries, run-once and module code) are the caller's.
+ * Whether a recorded call can enter `fn` behind a function-index guard: through its
+ * register body entry where native planning gives it one, otherwise through its
+ * ordinary entry, which reads the argument array but still skips the generic
+ * dispatch. Class constructors must throw when called, and generators and async
+ * functions start through their own entries.
  */
-function coreTakesBodyEntry(fn: CoreFunctionStore): boolean {
+function coreTakesRecordedGuard(fn: CoreFunctionStore): boolean {
 	return (
-		fn.parameterCount <= NATIVE_BODY_ENTRY_PARAMETERS &&
-		coreSupportsDirectEntries(fn) &&
-		![...fn.instructionIds()].some(
-			(instruction) =>
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "loadNewTarget",
-		)
+		!fn.isGenerator &&
+		!fn.isAsync &&
+		!fn.metadata.isClassConstructor &&
+		!fn.metadata.isDerivedConstructor
 	);
 }
 
@@ -3700,7 +3698,9 @@ export function prepareCoreCompilationToTargets(
 		options.excludeClassAccessorSites === true,
 	);
 	const foreignSlots = coreForeignSlots(compilation.context.data.hostInstallCandidates);
-	const withoutBodyEntry = new Set<CoreFunctionId>([
+	// A specialized-only function has no canonical entry to enter, and run-once or
+	// module code would carry a guard for a call that happens once.
+	const unguardedTargets = new Set<CoreFunctionId>([
 		...specializedOnly,
 		...(compilation.plan.runOnceFunctions ?? []),
 		...(compilation.plan.commonJsInitializers ?? []),
@@ -3711,9 +3711,8 @@ export function prepareCoreCompilationToTargets(
 		compilation,
 		functionMap,
 		(id) =>
-			!withoutBodyEntry.has(id) &&
-			(directEntryPlans.get(id)?.length ?? 0) === 0 &&
-			coreTakesBodyEntry(compilation.program.function(id)),
+			!unguardedTargets.has(id) &&
+			coreTakesRecordedGuard(compilation.program.function(id)),
 	);
 	const functions = functionMap.executionToCore.map((core, execution) => {
 		if (!hasBody(core)) return undefined;

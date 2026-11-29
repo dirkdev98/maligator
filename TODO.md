@@ -157,17 +157,18 @@ static generated-code size and helper counts do not establish runtime cost.
       major collections and about 1.3 s more pause.
 
 - [ ] Let recorded call targets reach more calls. A generic call that ran with one
-      recorded source function enters that function's body entry behind a
-      function-index guard (Express parsed -1.7% retired instructions, no misses).
-      Callback and closure-factory specialization clone functions, and closures of a
-      clone carry the clone's index, so a guard naming the original misses there:
-      most of self-compile's 3.9% misses. Cloning should record each clone's
-      original, so a recorded target can guard on the original and its clones. Still
-      generic: calls the builtin collection call chain guesses by method name
-      (`req.get` as `Map.prototype.get`) although the recording names a source
-      function, sites with two to four recorded targets, and targets without a body
-      entry (see the body-entry item). Next: versions of the hottest targets that take
-      their recorded parameter kinds unboxed.
+      recorded source function enters that function behind a function-index guard,
+      through its body entry or else its ordinary entry, and drops the builtin guess a
+      method name would get (`req.get` as `Map.prototype.get`). Express's ordinary-entry
+      targets are mostly `arguments.length` readers (`app.set`, `res.set`); a body entry
+      that also takes the argument count would serve them. Callback and closure-factory
+      specialization clone functions, and closures of a clone carry the clone's index,
+      so a guard naming the original misses there (self-compile: 0.34M misses against
+      8.4M hits, too few to pay for provenance yet). Sites with two to four recorded
+      targets stay generic: Express has none and self-compile about 1% of the recorded
+      call volume. A method call whose property load the recorder didn't key, such as
+      one that ran once after a loop over the same method, gets no target. Next:
+      versions of the hottest targets that take their recorded parameter kinds unboxed.
 
 - [ ] Make typed function versions pay before using recorded parameter kinds.
       Number variants of self-compile's 200 most-entered functions, chosen from kinds

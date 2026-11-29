@@ -7,18 +7,17 @@ import type { CoreTargetFunctionMap } from "./core-target-ir.ts";
 /**
  * Calls whose development run called one source function, mapped to that function's
  * execution index, for target lowering to give a function-index guard and a direct
- * call. Only a call that ran while recording pays, since the guard and the direct
- * call add code, and only a target `takesBodyEntry` admits: a hit then skips the
- * argument array and the generic dispatch, while a call into the ordinary entry
- * saves too little for its code. The guard compares the live callee, so a
- * reassigned method, another closure of the same function (the call passes the
+ * call. Only a call that ran while recording pays for the guard's code. A hit enters
+ * the target's register body entry where it has one and its ordinary entry
+ * otherwise; either skips the generic dispatch. The guard compares the live callee,
+ * so a reassigned method, another closure of the same function (the call passes the
  * callee's own environment) or a polymorphic site keeps the generic call for every
  * other function.
  */
 export function planRecordedCallTargets(
 	compilation: CoreCompilation,
 	functionMap: CoreTargetFunctionMap,
-	takesBodyEntry: (id: CoreFunctionId) => boolean,
+	takesGuard: (id: CoreFunctionId) => boolean,
 ): ReadonlyMap<CoreFunctionId, ReadonlyMap<CoreInstructionId, number>> {
 	const calls = new Map<CoreFunctionId, Map<CoreInstructionId, number>>();
 	const feedback = compilation.context.feedback;
@@ -42,7 +41,7 @@ export function planRecordedCallTargets(
 			if (target === undefined) continue;
 			const execution = functionMap.coreToExecution[target] ?? -1;
 			let admits = admitted.get(target);
-			if (admits === undefined) admitted.set(target, (admits = takesBodyEntry(target)));
+			if (admits === undefined) admitted.set(target, (admits = takesGuard(target)));
 			if (execution < 0 || !admits) continue;
 			if (functionCalls === undefined)
 				calls.set(core, (functionCalls = new Map<CoreInstructionId, number>()));
