@@ -194,20 +194,27 @@ static generated-code size and helper counts do not establish runtime cost.
       leave no interpreted CALL to count, so production builds see them as unknown
       hotness (40 of 1,453 cross-call transforms on self-compile).
 
-- [ ] Inline guarded call targets recorded by `run --feedback` once the inliner takes
-      the bodies that matter. A prototype that inlined every single-target Express call
-      site from a training recording reached -1.55% retired instructions parsed and
-      -0.84% raw (+0.62% code), against -0.62% and -0.60% for a static build with the
-      same extra code budget; also mapping `loadCallee` to the admitted callee reached
-      -1.75% and -0.80%. Weighted by executions, 70% of single-target sites still
-      decline: callees reading captured cells of another module or a per-request
-      closure (24%; needs a read through the admitted closure's `creation_env`), callees
-      that create closures (19%), loops in guarded copies (14%), try/catch and size (7%).
-      A consumer also needs its own code budget. Inlining a constructor call currently
-      drops the number fact of a field read after it. Other consumers measured not worth
-      building: guards per property site from recorded shapes (ceiling under 0.7%), and
-      moving never-run regions out of hot functions from recorded coverage (-0.73% on
-      self-compile; a training run picks 92% of the same regions).
+- [ ] Rank cross-call inlining by what each site saves, not by its own call count.
+      The budget orders sites by recorded call count, which undervalues callbacks that
+      run once per element. A prototype that read captured cells through the admitted
+      closure's `creation_env` (a new operation through Core, the target IR, the wire
+      codec, the interpreter and the renderer) let callees that read their environment
+      inline. Ranked with exact inlines, they pushed six array-iteration callback
+      inlines out of the budget and made Express parsed 1.74% slower. Ranked last, none
+      fit on Express: -0.21% parsed with feedback, +0.3% raw on plain builds, so it was
+      not landed. Doubling the budget makes the current build 0.85% slower. Offering
+      recorded targets to the inliner as well (today they only reach target lowering,
+      after inlining) inlined 45% of the execution-weighted recorded sites instead of
+      19% with no gain (-0.08% to -0.50%), because guarded body-entry calls are already
+      cheap. Measure the saving per inlined call at today's call costs before ranking;
+      the earlier estimate of about 75 instructions no longer holds. Remaining declines
+      on Express: callees that create closures (`debug`, `handleRequest`, `next`,
+      `handle`), loops in copies (`layer.match`) and try/catch (`getPathname`).
+      Inlining a constructor call drops the number fact of a field read after it.
+      Other consumers measured not worth building: guards per property site from
+      recorded shapes (ceiling under 0.7%), and moving never-run regions out of hot
+      functions from recorded coverage (-0.73% on self-compile; a training run picks
+      92% of the same regions).
 
 - [ ] Extend the String method chain's guarded direct form to `re.test` on a
       const-bound regexp and to the guarded String sites it still misses (43 of 287 on
