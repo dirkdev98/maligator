@@ -180,6 +180,16 @@ static generated-code size and helper counts do not establish runtime cost.
       int32 parameter ABI come first; object and `this` kinds (one class 69% of the time
       on self-compile) are where the remaining volume is.
 
+- [ ] Revisit field kinds only as "instance of class C with this shape" kinds. Recorded
+      int32, Number and boolean kinds on self-compile's class-layout slots, enforced on
+      stores with a one-way per-cell generalization, measured +0.02% (no generalizations
+      happened): only 27% of field loads are class-slot hits, and most of the Number
+      checks M6 priced follow loads from object literals, records and arrays instead.
+      A plain "object" kind removes only the tag test, not the class receiver check
+      (0.47%); that needs a class-and-shape kind with shape-stability tracking, used only
+      on the value after a passing class guard, with every store path checked and a
+      correct continuation on a miss.
+
 - [ ] Count calls that development builds move into their caller. Their call sites
       leave no interpreted CALL to count, so production builds see them as unknown
       hotness (40 of 1,453 cross-call transforms on self-compile).
