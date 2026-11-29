@@ -542,7 +542,9 @@ distinct when measuring text work.
       properties shaped, in-process Express on that router still retires 3.21G against
       2.87G with a string-keyed tag, from the tag's own uncached symbol reads and writes
       and two overflow-table allocations per request. Router's tracing check (five
-      native `hasSubscribers` getter calls per layer) costs a further 0.26G.
+      native `hasSubscribers` getter calls per layer) costs a further 0.26G. Against
+      router 2.2.0 the step is +25% parsed and +22% raw for Maligator but +3% and +1%
+      for Node, so raw mode now retires about 4% more instructions than Node.
 
 - [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,220
       instructions against Node's 740; `test()` and projected execs now run at or below
