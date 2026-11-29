@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanTestEnvironment } from "../scripts/test-environment.ts";
 
 /**
@@ -121,6 +121,11 @@ console.log(sum, "a-b".split("-").length, /b/.test("abc"));
 `;
 
 const cliEntry = resolve("src/index.ts");
+// A cold checkout builds the development runner on the first recording and the
+// production runtime on the first production build. `beforeAll` pays both once,
+// so every fixture's commands fit `commandTimeoutMs`.
+const coldRunnerTimeoutMs = 300_000;
+const coldProductionTimeoutMs = 600_000;
 const commandTimeoutMs = 180_000;
 
 type SiteValue = Record<string, unknown>;
@@ -139,12 +144,12 @@ interface FeedbackFile {
 	>;
 }
 
-function invokeCli(cwd: string, args: ReadonlyArray<string>) {
+function invokeCli(cwd: string, args: ReadonlyArray<string>, timeout = commandTimeoutMs) {
 	return spawnSync(process.execPath, [cliEntry, ...args], {
 		cwd,
 		env: cleanTestEnvironment(),
 		encoding: "utf8",
-		timeout: commandTimeoutMs,
+		timeout,
 	});
 }
 
@@ -161,8 +166,14 @@ function project(entry: string, source: string): string {
 	return directory;
 }
 
-function record(directory: string, entry: string): FeedbackFile {
-	succeed(invokeCli(directory, ["run", entry, "--feedback", "recorded.feedback.json"]));
+function record(
+	directory: string,
+	entry: string,
+	timeout = commandTimeoutMs,
+): FeedbackFile {
+	succeed(
+		invokeCli(directory, ["run", entry, "--feedback", "recorded.feedback.json"], timeout),
+	);
 	return JSON.parse(
 		readFileSync(join(directory, "recorded.feedback.json"), "utf8"),
 	) as FeedbackFile;
@@ -349,17 +360,23 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 			rmSync(directory, { recursive: true, force: true });
 	});
 
-	const foreign = (() => {
-		let values: ReturnType<typeof siteValues> | undefined;
-		return () => {
-			if (values !== undefined) return values;
+	let foreign: ReturnType<typeof siteValues>;
+	beforeAll(
+		() => {
 			const directory = project("foreign.js", FOREIGN_SOURCE);
 			directories.push(directory);
-			values = siteValues(record(directory, "foreign.js"));
-			expect(values.property.length).toBeGreaterThan(0);
-			return values;
-		};
-	})();
+			foreign = siteValues(record(directory, "foreign.js", coldRunnerTimeoutMs));
+			expect(foreign.property.length).toBeGreaterThan(0);
+			succeed(
+				invokeCli(
+					directory,
+					["build", "foreign.js", "--production"],
+					coldProductionTimeoutMs,
+				),
+			);
+		},
+		coldRunnerTimeoutMs + coldProductionTimeoutMs + 5000,
+	);
 
 	it.each(FEEDBACK_FUZZ_FIXTURES)("$name", ({ source }) => {
 		const directory = project("main.js", source);
@@ -386,7 +403,7 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 			],
 			[
 				"foreign",
-				withSiteValues(recorded, (index, siteKey) => pooled(foreign(), index, siteKey)),
+				withSiteValues(recorded, (index, siteKey) => pooled(foreign, index, siteKey)),
 			],
 		];
 		for (const seed of [1, 2, 3]) {

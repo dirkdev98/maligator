@@ -58,6 +58,8 @@ function lowerOptimizedCoreToProgramImage(
 	const lowered = runPhase("core to execution", () => {
 		preparation = prepareCoreCompilationToTargets(optimized, {
 			excludeGuardedDirectCalls,
+			excludeClassAccessorSites:
+				options.coreOptimizationBenchmarkAblation?.family === "class-read-accessors",
 			mappedFunctionArrayCallHints,
 		});
 		return lowerCoreCompilationToExecution(optimized, {

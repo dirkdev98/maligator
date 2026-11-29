@@ -371,10 +371,15 @@ function methodCalls(
  * Assigns each live class a layout ordinal and each class-member access the
  * layouts it can guard on: the method's own class family for `this`, otherwise
  * every class that installs the key or resolves the method name.
+ *
+ * With `excludeAccessorSites`, every call to a read accessor stays an ordinary
+ * call. Accessor sites are a class read-accessor fast path, so the control build
+ * of the `class-read-accessors` benchmark ablation must not plan them.
  */
 export function planCoreClassLayouts(
 	compilation: CoreCompilation,
 	functionMap: CoreTargetFunctionMap,
+	excludeAccessorSites = false,
 ): CoreClassLayoutPlan {
 	const program = compilation.program;
 	const index = coreClassLayouts(program);
@@ -382,7 +387,7 @@ export function planCoreClassLayouts(
 	const live = (id: CoreFunctionId) => (functionMap.coreToExecution[id] ?? -1) >= 0;
 	const layouts: Array<CoreTargetClassLayout> = [];
 	const planned = new Map<CoreFunctionId, PlannedLayout>();
-	const summaries = new MethodSummaries(compilation);
+	const summaries = excludeAccessorSites ? undefined : new MethodSummaries(compilation);
 	const plan = (layout: CoreClassLayout): void => {
 		if (!live(layout.constructor)) return;
 		const keys: Array<number> = [];
@@ -400,7 +405,7 @@ export function planCoreClassLayouts(
 			slots.get(coreClassLayoutKeyId({ private: true, index: privateName }));
 		for (const method of layout.methods) {
 			if (!live(method.target)) continue;
-			const summary = summaries.summary(method.target);
+			const summary = summaries?.summary(method.target);
 			const accessor = summary === undefined ? undefined : layoutAccessor(summary, slot);
 			if (accessor !== undefined) accessors.set(methods.length / 2, accessor);
 			methodOrdinals.set(method.stringIndex, methods.length / 2);

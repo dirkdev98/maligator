@@ -3469,6 +3469,7 @@ export function prepareCoreCompilationToTargets(
 	compilation: CoreCompilation,
 	options: {
 		readonly excludeGuardedDirectCalls?: boolean;
+		readonly excludeClassAccessorSites?: boolean;
 		readonly mappedFunctionArrayCallHints?: typeof mappedFunctionArrayCallHints;
 	} = {},
 ) {
@@ -3634,7 +3635,11 @@ export function prepareCoreCompilationToTargets(
 		]),
 	);
 	const specializedOnly = new Set(compilation.plan.specializedOnlyFunctions ?? []);
-	const classLayouts = planCoreClassLayouts(compilation, functionMap);
+	const classLayouts = planCoreClassLayouts(
+		compilation,
+		functionMap,
+		options.excludeClassAccessorSites === true,
+	);
 	const foreignSlots = coreForeignSlots(compilation.context.data.hostInstallCandidates);
 	const functions = functionMap.executionToCore.map((core, execution) => {
 		if (!hasBody(core)) return undefined;
