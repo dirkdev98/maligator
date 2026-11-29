@@ -339,6 +339,16 @@ describe("maligator build --production --feedback", { timeout: 600_000 }, () => 
 		expect(Number(tally![1])).toBeGreaterThan(0);
 	});
 
+	// `--core-report` forces a fresh compile, so the second build can't reuse the first's output.
+	it("generates the same C with every compiler diagnostic switched on", () => {
+		const directory = projectWithFeedback(SITES_SOURCE, recorded);
+		const feedback = ["--feedback", "app.feedback.json"];
+		const generated = printed(directory, feedback);
+		expect(printed(directory, [...feedback, "--verbose", "--core-report", "full"])).toBe(
+			generated,
+		);
+	});
+
 	it("generates the same C whether or not the file carries targets", () => {
 		expect(recorded).toMatch(/"targets"/);
 		const directory = projectWithFeedback(SITES_SOURCE, recorded);
