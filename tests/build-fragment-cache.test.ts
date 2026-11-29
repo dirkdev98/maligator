@@ -216,23 +216,32 @@ describe("interpreted application images", () => {
 		);
 	});
 
-	it("groups the modules of a large application into fewer images that an edit recompiles one at a time", () => {
-		const modules = 160;
-		const chain = (index: number, revision: number) =>
-			index === 0
-				? `export const value0 = ${revision};\n`
-				: `import { value${index - 1} } from "./m${index - 1}.mjs";\nexport const value${index} = value${index - 1} + 1;\n`;
-		const { write, compile } = project({
-			...Object.fromEntries(
-				Array.from({ length: modules }, (_, index) => [`m${index}.mjs`, chain(index, 0)]),
-			),
-			"entry.mjs": `import { value${modules - 1} } from "./m${modules - 1}.mjs";\nconsole.log(value${modules - 1});\n`,
-		});
-		const cold = compile();
-		expect(cold.runtimeArtifacts.length).toBeLessThan(modules / 2);
+	// A cold compile of a 160-module application plus a recompile after one edit takes
+	// about 5 s on a CI runner.
+	it(
+		"groups the modules of a large application into fewer images that an edit recompiles one at a time",
+		{ timeout: 30_000 },
+		() => {
+			const modules = 160;
+			const chain = (index: number, revision: number) =>
+				index === 0
+					? `export const value0 = ${revision};\n`
+					: `import { value${index - 1} } from "./m${index - 1}.mjs";\nexport const value${index} = value${index - 1} + 1;\n`;
+			const { write, compile } = project({
+				...Object.fromEntries(
+					Array.from({ length: modules }, (_, index) => [
+						`m${index}.mjs`,
+						chain(index, 0),
+					]),
+				),
+				"entry.mjs": `import { value${modules - 1} } from "./m${modules - 1}.mjs";\nconsole.log(value${modules - 1});\n`,
+			});
+			const cold = compile();
+			expect(cold.runtimeArtifacts.length).toBeLessThan(modules / 2);
 
-		write("m0.mjs", chain(0, 1));
+			write("m0.mjs", chain(0, 1));
 
-		expect(compile().fragmentArtifacts?.misses).toBe(1);
-	});
+			expect(compile().fragmentArtifacts?.misses).toBe(1);
+		},
+	);
 });
