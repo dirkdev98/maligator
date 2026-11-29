@@ -464,6 +464,12 @@ object. Retained loop experiments preserve effects, authoritative state and fall
 
 ## Compiler infrastructure
 
+- [ ] Give LibMaligator's embedded eval-compiler build headroom. It compiles the eval
+      compiler from src/ and keeps about 1.73 GB live in the roughly 2 GB default heap
+      of macOS CI runners, so about 15% more compiler source runs it out of memory
+      again (as an accidental renderer import did in fce176479). Lower its peak (drop
+      per-phase data earlier, stream the generated C) rather than raising the limit.
+
 - [ ] Remove aggregate transport-size ceilings from root-compiler requests,
       dependency metadata, diagnostics, and thrown values. Preserve structured
       clone semantics, error identity, source validation, and cancellation while
