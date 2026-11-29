@@ -109,7 +109,7 @@ export interface CoreOptimizationReport {
 	readonly queue: CoreQueueWorkReport;
 	readonly budget: CoreBudgetWorkReport;
 	readonly counters: CoreCompilerWorkCounters;
-	/** Present when the compilation was given development-run feedback. */
+	/** Present when the compilation was given development-run feedback and collects counters. */
 	readonly feedback?: CoreFeedbackReport;
 }
 

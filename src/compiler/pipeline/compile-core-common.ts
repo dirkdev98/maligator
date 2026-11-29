@@ -105,7 +105,13 @@ export function optimizeConstructedCore(
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 	privateRestIteration = options.privateRestIteration,
 ): CoreCompilation {
-	const feedback = core.context.feedback;
+	const instrumentation = options.coreInstrumentation ?? "off";
+	// The tally walks every instruction before and after optimization, so a
+	// feedback build pays for it only when the report collects counters.
+	const feedback =
+		instrumentation === "counters" || instrumentation === "full"
+			? core.context.feedback
+			: undefined;
 	const constructedFeedbackSites =
 		feedback === undefined
 			? 0
@@ -115,7 +121,7 @@ export function optimizeConstructedCore(
 			privateRestIteration,
 			verification: options.coreVerification,
 			mode: options.optimization ?? "full",
-			instrumentation: options.coreInstrumentation ?? "off",
+			instrumentation,
 			benchmarkAblation: options.coreOptimizationBenchmarkAblation,
 		});
 	});

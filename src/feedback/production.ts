@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { ESTree } from "meriyah";
 import {
-	coreFeedbackCallKey,
+	CoreFeedbackCallCounts,
 	coreFeedbackPositionKey,
 } from "../compiler/core/core-feedback.ts";
 import type {
@@ -249,6 +249,47 @@ function positionOf(
 	return { line: low + 1, column: offset - starts[low]! };
 }
 
+/** A matched function's sites, keyed by offset from `start` in a file with these line starts. */
+interface MatchedFunctionSites {
+	readonly path: string;
+	readonly starts: ReadonlyArray<number>;
+	readonly start: number;
+	readonly sites: ReadonlyMap<string, FeedbackSiteValue>;
+}
+
+function propertySitesByPosition(
+	functions: ReadonlyArray<MatchedFunctionSites>,
+): Map<string, Map<string, FeedbackSiteValue>> {
+	const sites = new Map<string, Map<string, FeedbackSiteValue>>();
+	for (const fn of functions)
+		for (const [siteKey, value] of fn.sites) {
+			const [, offset, op, key] = SITE_KEY.exec(siteKey)!;
+			if (COUNTED_OPS.has(op!)) continue;
+			const { line, column } = positionOf(fn.starts, fn.start + Number(offset));
+			const position = coreFeedbackPositionKey(fn.path, line, column);
+			let byPosition = sites.get(position);
+			if (byPosition === undefined)
+				sites.set(position, (byPosition = new Map<string, FeedbackSiteValue>()));
+			byPosition.set(`${op}:${key}`, value);
+		}
+	return sites;
+}
+
+// A getter created inside `resolve` would share its closure context and keep
+// the semantic program reachable from Core for the whole optimization.
+function withPropertySites(
+	feedback: Omit<CoreFeedback, "sites">,
+	functions: ReadonlyArray<MatchedFunctionSites>,
+): CoreFeedback {
+	let sites: Map<string, Map<string, FeedbackSiteValue>> | undefined;
+	return {
+		...feedback,
+		get sites() {
+			return (sites ??= propertySitesByPosition(functions));
+		},
+	};
+}
+
 /** A node the recorder attributes sites to: a function, or the module body around them. */
 function ownsSites(node: ESTree.Node): boolean {
 	return (
@@ -400,34 +441,40 @@ export class ProductionFeedback implements CoreFeedbackSource {
 			visit(file.ast);
 		}
 		const projection = this.project(identities);
-		const sites = new Map<string, Map<string, FeedbackSiteValue>>();
-		const calls = new Map<string, number>();
-		const starts = new Map<SemanticFile, Array<number>>();
+		const calls = new CoreFeedbackCallCounts();
+		const starts = new Map<SemanticFile, ReadonlyArray<number>>();
+		// Property sites stay keyed by offset until something reads them: no pass
+		// does yet, and their position index would outlive lowering.
+		const propertySites: Array<MatchedFunctionSites> = [];
 		let recordedSites = 0;
 		for (const [origin, functionSites] of projection.functions) {
 			const { file, start } = located.get(origin)!;
 			let fileStarts = starts.get(file);
 			if (fileStarts === undefined)
 				starts.set(file, (fileStarts = lineStarts(file.contents)));
+			let properties = 0;
 			for (const [siteKey, value] of functionSites) {
-				const [, offset, op, key] = SITE_KEY.exec(siteKey)!;
-				const { line, column } = positionOf(fileStarts, start + Number(offset));
-				const position = coreFeedbackPositionKey(file.path, line, column);
-				if (COUNTED_OPS.has(op!)) {
-					calls.set(
-						coreFeedbackCallKey(position, op as "call" | "construct"),
-						value.count!,
-					);
+				const [, offset, op] = SITE_KEY.exec(siteKey)!;
+				if (!COUNTED_OPS.has(op!)) {
+					properties++;
 					continue;
 				}
-				let byPosition = sites.get(position);
-				if (byPosition === undefined)
-					sites.set(position, (byPosition = new Map<string, FeedbackSiteValue>()));
-				byPosition.set(`${op}:${key}`, value);
-				recordedSites++;
+				const { line, column } = positionOf(fileStarts, start + Number(offset));
+				calls.set(file.path, line, column, op as "call" | "construct", value.count!);
 			}
+			if (properties === 0) continue;
+			recordedSites += properties;
+			propertySites.push({
+				path: file.path,
+				starts: fileStarts,
+				start,
+				sites: functionSites,
+			});
 		}
-		return { projection, identities, sites, recordedSites, calls };
+		return withPropertySites(
+			{ projection, identities, recordedSites, calls },
+			propertySites,
+		);
 	}
 
 	/**

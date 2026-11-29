@@ -29,14 +29,65 @@ export interface CoreFeedback {
 	readonly projection: CoreFeedbackProjection;
 	/** Every source function of the program with a known identity: origin to revision. */
 	readonly identities: ReadonlyMap<string, string>;
-	/** `coreFeedbackPositionKey` to `<op>:<key>` to the combined value. */
+	/**
+	 * `coreFeedbackPositionKey` to `<op>:<key>` to the combined value. No pass reads
+	 * property sites yet, so a source may build this index on first read.
+	 */
 	readonly sites: ReadonlyMap<string, ReadonlyMap<string, FeedbackSiteValue>>;
 	readonly recordedSites: number;
-	/**
-	 * `coreFeedbackCallKey` to the call or construct's execution bucket, 0 when
-	 * it never ran. A call without an entry is unknown.
-	 */
-	readonly calls: ReadonlyMap<string, number>;
+	readonly calls: CoreFeedbackCallCounts;
+}
+
+// A call's line and column fold into one number per file, so a lookup allocates
+// nothing; both stay below 2^26, which keeps the key a safe integer.
+const CALL_POSITION_LIMIT = 2 ** 26;
+
+/**
+ * The execution bucket of each recorded call or construct, by source file and
+ * position: 0 when it never ran, absent when unknown.
+ */
+export class CoreFeedbackCallCounts {
+	readonly #files = new Map<string, Map<number, number>>();
+	#size = 0;
+
+	get size(): number {
+		return this.#size;
+	}
+
+	set(
+		sourcePath: string,
+		line: number,
+		column: number,
+		op: "call" | "construct",
+		bucket: number,
+	): void {
+		const key = callPositionKey(line, column, op);
+		if (key === undefined) return;
+		let file = this.#files.get(sourcePath);
+		if (file === undefined)
+			this.#files.set(sourcePath, (file = new Map<number, number>()));
+		if (!file.has(key)) this.#size++;
+		file.set(key, bucket);
+	}
+
+	get(
+		sourcePath: string,
+		line: number,
+		column: number,
+		op: "call" | "construct",
+	): number | undefined {
+		const key = callPositionKey(line, column, op);
+		return key === undefined ? undefined : this.#files.get(sourcePath)?.get(key);
+	}
+}
+
+function callPositionKey(
+	line: number,
+	column: number,
+	op: "call" | "construct",
+): number | undefined {
+	if (line >= CALL_POSITION_LIMIT || column >= CALL_POSITION_LIMIT) return undefined;
+	return (line * CALL_POSITION_LIMIT + column) * 2 + (op === "construct" ? 1 : 0);
 }
 
 export interface CoreFeedbackSource {
@@ -55,16 +106,18 @@ export function coreFeedbackPositionKey(
 	return `${sourcePath}\n${line}:${column}`;
 }
 
-export function coreFeedbackCallKey(position: string, op: "call" | "construct"): string {
-	return `${position}\n${op}`;
-}
-
 /** The source position of `instruction`, in the file of the function it was written in. */
-function feedbackPositionOf(
+function feedbackSourcePositionOf(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
-): string | undefined {
+):
+	| {
+			readonly sourcePath: string;
+			readonly line: number;
+			readonly column: number;
+	  }
+	| undefined {
 	const positionId = fn.instructionSourcePosition(instruction);
 	if (positionId === undefined) return undefined;
 	const position = program.sourcePositionAt(positionId);
@@ -72,11 +125,22 @@ function feedbackPositionOf(
 	const inlined = position.inlinedFunctionIndex as CoreFunctionId | undefined;
 	if (inlined !== undefined && !program.hasFunction(inlined)) return undefined;
 	const owner = inlined === undefined ? fn : program.function(inlined);
-	return coreFeedbackPositionKey(
-		owner.metadata.sourcePath,
-		position.line,
-		position.column,
-	);
+	return {
+		sourcePath: owner.metadata.sourcePath,
+		line: position.line,
+		column: position.column,
+	};
+}
+
+function feedbackPositionOf(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): string | undefined {
+	const position = feedbackSourcePositionOf(program, fn, instruction);
+	return position === undefined
+		? undefined
+		: coreFeedbackPositionKey(position.sourcePath, position.line, position.column);
 }
 
 /**
@@ -93,10 +157,10 @@ export function coreCallSiteCount(
 	const invocation = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer
 		?.invocation;
 	if (invocation === undefined) return undefined;
-	const position = feedbackPositionOf(program, fn, instruction);
+	const position = feedbackSourcePositionOf(program, fn, instruction);
 	return position === undefined
 		? undefined
-		: feedback.calls.get(coreFeedbackCallKey(position, invocation));
+		: feedback.calls.get(position.sourcePath, position.line, position.column, invocation);
 }
 
 /** The recorder's op and key for a Core instruction that owns a property inline cache. */
