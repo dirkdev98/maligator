@@ -2626,39 +2626,16 @@ static inline MalVm *mal_vm_from_heap(MalHeap *heap) {
 /** Lazily materialize one function's property and shaped-literal cache rows. */
 void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index);
 
-/*
- * Body entries of compiled functions take their declared parameters in registers. A
- * constructible function's ordinary entry hands a construction to the helper for its
- * parameter count, which runs the body as an ordinary call and applies the construct
- * result rule, so the entry itself stays a frameless tail call for ordinary calls.
+/**
+ * The result of a [[Construct]] call into compiled code: a non-object completion
+ * becomes `this` (OrdinaryCallEvaluateBody). Compiled entries return their completion
+ * unchanged even when constructing, so each construct caller applies the rule after
+ * the call; ordinary calls then pay nothing for it at every return. A derived
+ * constructor's completion reaches this already checked to be an object.
  */
-typedef MalValue (*MalBodyEntry0)(MalVm *, MalValue, MalEnv *, MalValue);
-typedef MalValue (*MalBodyEntry1)(MalVm *, MalValue, MalValue, MalEnv *, MalValue);
-typedef MalValue (*MalBodyEntry2)(MalVm *, MalValue, MalValue, MalValue, MalEnv *, MalValue);
-typedef MalValue (*MalBodyEntry3)(MalVm *, MalValue, MalValue, MalValue, MalValue, MalEnv *, MalValue);
-typedef MalValue (*MalBodyEntry4)(
-    MalVm *, MalValue, MalValue, MalValue, MalValue, MalValue, MalEnv *, MalValue
-);
-MalValue mal_vm_construct_body_0(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, MalBodyEntry0 body
-);
-MalValue mal_vm_construct_body_1(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, MalBodyEntry1 body
-);
-MalValue mal_vm_construct_body_2(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, MalBodyEntry2 body
-);
-MalValue mal_vm_construct_body_3(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, MalBodyEntry3 body
-);
-MalValue mal_vm_construct_body_4(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, MalBodyEntry4 body
-);
+static inline MalValue mal_vm_compiled_construct_result(MalValue value, MalValue this_value) {
+    return mal_value_is_object(value) ? value : this_value;
+}
 
 #if MAL_REALMS
 /**

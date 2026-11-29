@@ -291,17 +291,6 @@ static inline i32 mal_ops_int32_tagged_number_to_i32(MalValue value) {
 }
 
 /**
- * The result of a function body for the native backend's RETURN: for a
- * [[Construct]] call a non-object completion becomes `this`
- * (OrdinaryCallEvaluateBody), mirroring the interpreter's frame->is_construct
- * handling. `new_target` is the constructor object for a construct and undefined
- * for a plain call, so a plain call always passes its value through unchanged.
- */
-static inline MalValue mal_ops_construct_result(MalValue value, MalValue this_value, MalValue new_target) {
-    return (mal_value_is_object(new_target) && !mal_value_is_object(value)) ? this_value : value;
-}
-
-/**
  * Box a f64 as an int32 when integral and in range, else as f64/NaN. Kept
  * `static inline` (value_ops.h reaches both the runtime and the emitted C) so the
  * native-C backend's boundary boxing inlines in the hot loop instead of a cross-TU

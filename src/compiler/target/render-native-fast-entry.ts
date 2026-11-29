@@ -472,11 +472,7 @@ export function renderNativeFastEntry(
 	const emit = (output: ReadonlyArray<string>): ReadonlyArray<string> => {
 		if (exported) input.onTryAbi?.(tryAbi);
 		// The fast body follows its prologue; suffix text is deliberately unmapped.
-		const fastStart = exported
-			? 2
-			: 2 +
-				(input.dispatch?.length ?? 0) +
-				(fn.hasPrototype && directEntry === undefined ? 1 : 0);
+		const fastStart = exported ? 2 : 2 + (input.dispatch?.length ?? 0);
 		const prefix = output.slice(0, fastStart).join("\n");
 		const prologue = fast.slice(0, fast.length - lines.length).join("\n");
 		const offset =
@@ -505,9 +501,6 @@ export function renderNativeFastEntry(
 			input.signature,
 			pragma,
 			...(input.dispatch ?? []),
-			...(fn.hasPrototype && directEntry === undefined
-				? ["    if (!mal_value_is_undefined(new_target)) goto __full;"]
-				: []),
 			...fast,
 			"__full:",
 			full,
@@ -556,7 +549,7 @@ export function renderNativeFastEntry(
 		input.signature,
 		...(input.dispatch ?? []),
 		...(tryAbi.result.kind === "boxed" ? ["    MalValue __fast_result;"] : []),
-		`    if (${fn.hasPrototype ? "mal_value_is_undefined(new_target) && " : ""}${entryGuards.length === 0 ? "" : `${entryGuards.join(" && ")} && `}${call}) return ${resultValue};`,
+		`    if (${entryGuards.length === 0 ? "" : `${entryGuards.join(" && ")} && `}${call}) return ${resultValue};`,
 		full,
 		"}",
 	]);

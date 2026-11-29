@@ -71,11 +71,13 @@ import {
 	numericReductionDeclaration,
 	numericSortSite,
 	nativeBodyEntryDeclaration,
-	nativeBodyEntryEligible,
+	nativeBodyEntryShape,
+	nativeBodyEntryShapeKey,
 	nativeDirectClosureKey,
 } from "./render-native-c.ts";
 import type {
 	CompiledFunction,
+	NativeBodyEntryShape,
 	NativeDirectClosureEnvironment,
 } from "./render-native-c.ts";
 import type { NativeFastTryAbi } from "./render-native-fast-entry.ts";
@@ -953,8 +955,8 @@ interface NativeCompilationAvailability {
 	directCompiledTargets: Set<number>;
 	/** Functions whose canonical body exports a frameless fast path. */
 	fastTryTargets: Map<number, NativeFastTryAbi>;
-	/** Parameter counts of direct targets whose canonical body has a body entry. */
-	bodyEntryTargets: Map<number, number>;
+	/** Conventions of direct targets whose canonical body has a body entry. */
+	bodyEntryTargets: Map<number, NativeBodyEntryShape>;
 	/** Closures, by creator, whose creator and every caller run native code that enters them without an object. */
 	directClosures: Map<string, NativeDirectClosureEnvironment>;
 	directCompiledEntries: Map<
@@ -1092,12 +1094,12 @@ function nativeCompilationAvailability(
 		}
 	}
 	const fastTryTargets = new Map<number, NativeFastTryAbi>();
-	const bodyEntryTargets = new Map<number, number>();
+	const bodyEntryTargets = new Map<number, NativeBodyEntryShape>();
 	for (const target of directCompiledTargets) {
 		if (compiled[target]?.trySymbol !== undefined)
 			fastTryTargets.set(target, compiled[target].tryAbi!);
 		const body = compiled[target]?.body;
-		if (body !== undefined) bodyEntryTargets.set(target, body.parameterCount);
+		if (body !== undefined) bodyEntryTargets.set(target, body.shape);
 	}
 	const directClosures = new Map<string, NativeDirectClosureEnvironment>();
 	for (const [key, site] of plan.closureSites)
@@ -1155,7 +1157,8 @@ function compiledAvailabilityMatches(
 			(a.source.length === 0) !== (b.source.length === 0) ||
 			(a.trySymbol === undefined) !== (b.trySymbol === undefined) ||
 			nativeFastTryAbiKey(a.tryAbi) !== nativeFastTryAbiKey(b.tryAbi) ||
-			a.body?.parameterCount !== b.body?.parameterCount ||
+			(a.body === undefined ? "" : nativeBodyEntryShapeKey(a.body.shape)) !==
+				(b.body === undefined ? "" : nativeBodyEntryShapeKey(b.body.shape)) ||
 			a.directEntries.length !== b.directEntries.length
 		)
 			return false;
@@ -1445,10 +1448,12 @@ function prepareNativeFunctionEmission(
 		const referenced = references[functionIndex]!;
 		// A body entry is emitted only for a function some known-target call enters.
 		let key = availability.directCompiledTargets.has(functionIndex) ? "T" : "F";
-		for (const target of referenced.targets)
+		for (const target of referenced.targets) {
+			const shape = availability.bodyEntryTargets.get(target);
 			key += availability.directCompiledTargets.has(target)
-				? `${availability.bodyEntryTargets.get(target) ?? ""}1`
+				? `${shape === undefined ? "" : nativeBodyEntryShapeKey(shape)}1`
 				: "0";
+		}
 		for (const entry of referenced.entries) {
 			const current = availability.directCompiledEntries.get(entry);
 			if (current === undefined) key += "0";
@@ -1483,10 +1488,10 @@ function prepareNativeFunctionEmission(
 			options.relocation !== undefined
 				? []
 				: [...candidateTargets].flatMap((target) => {
-						const native = image.native.functions[target]!;
-						return nativeBodyEntryEligible(native) && !moduleWrappers.has(target)
-							? [[target, native.body.parameterCount] as const]
-							: [];
+						const shape = moduleWrappers.has(target)
+							? undefined
+							: nativeBodyEntryShape(image.native.functions[target]!);
+						return shape === undefined ? [] : [[target, shape] as const];
 					}),
 		),
 		directCompiledEntries: new Map(
@@ -1812,7 +1817,7 @@ function emitProgramImageParts(
 					lines.push(`static MalValue ${fn.symbol}${COMPILED_FUNCTION_DECLARATION};`);
 					if (fn.body !== undefined)
 						lines.push(
-							`static ${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.parameterCount)};`,
+							`static ${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.shape)};`,
 						);
 					if (fn.trySymbol !== undefined)
 						lines.push(
@@ -1858,9 +1863,7 @@ function emitProgramImageParts(
 			if (fn !== null) {
 				if (fn.source.length > 0) lines.push(`MAL_DECLARE_COMPILED(${fn.symbol});`);
 				if (fn.body !== undefined)
-					lines.push(
-						`${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.parameterCount)};`,
-					);
+					lines.push(`${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.shape)};`);
 				if (fn.trySymbol !== undefined)
 					lines.push(
 						`bool ${fn.trySymbol}(${nativeFastTryParameterList(fn.tryAbi!)});`,
@@ -2213,7 +2216,7 @@ function compiledFunctionDeclarations(
 							: [
 									{
 										symbol: fn.body.symbol,
-										source: `${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.parameterCount)};`,
+										source: `${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.shape)};`,
 									},
 								]),
 						...(fn.trySymbol === undefined
@@ -3818,9 +3821,7 @@ function emitBatchUnits(
 				? [`${storage}MalValue ${fn.symbol}${COMPILED_FUNCTION_DECLARATION};`]
 				: []),
 			...(canonical && fn.body !== undefined
-				? [
-						`${storage}${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.parameterCount)};`,
-					]
+				? [`${storage}${nativeBodyEntryDeclaration(fn.body.symbol, fn.body.shape)};`]
 				: []),
 			...(canonical && fn.trySymbol !== undefined
 				? [

@@ -1804,14 +1804,15 @@ describe("native fast entries", () => {
 		expect(selected).not.toContain("__fast_r2 = MAL_VALUE_UNDEFINED;");
 	});
 
-	it("opens a constructible entry with the floating-point pragma before its new.target guard", () => {
-		const lines = fastEntry(
-			body(loadCompareReturn, { hasPrototype: true }),
-			undefined,
-			false,
-		);
-		expect(lines?.[1]).toBe("#pragma STDC FP_CONTRACT OFF");
-		expect(lines?.[2]).toContain("mal_value_is_undefined(new_target)");
+	it("serves constructions of a constructible function on the fast path", () => {
+		for (const exported of [false, true]) {
+			const lines = fastEntry(
+				body(loadCompareReturn, { hasPrototype: true }),
+				undefined,
+				exported,
+			);
+			expect(lines?.join("\n")).not.toContain("new_target)");
+		}
 	});
 	it("call only helpers that cannot collect or run JavaScript", () => {
 		const lines = fastEntry(body(loadCompareReturn));

@@ -4114,7 +4114,8 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
                 }
             }
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
-                vm->frames[caller_frame_index].registers[dst] = result;
+                vm->frames[caller_frame_index].registers[dst] =
+                    mal_vm_compiled_construct_result(result, this_value);
             }
             vm->value_stack_size = base;
         } else if (mal_vm_push_function_frame(vm, callee_index, env, this_value, resolution.arg_count, dst, vm->frame_count - 1)) {

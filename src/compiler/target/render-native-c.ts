@@ -1028,8 +1028,7 @@ const NATIVE_ENTRY_ATTRIBUTES = "__attribute__((no_stack_protector)) ";
 
 /**
  * Parameters a body entry takes in registers. Past this, the fixed `vm`, `this_value`,
- * `env` and `callee` push parameters onto the stack on arm64. The runtime has one
- * `mal_vm_construct_body_<count>` helper per count up to it.
+ * `env` and `callee` push parameters onto the stack on arm64.
  */
 const NATIVE_BODY_ENTRY_PARAMETERS = 4;
 
@@ -1038,7 +1037,6 @@ const NATIVE_BODY_ENTRY_PARAMETERS = 4;
  * the declared parameters, and `new.target`.
  */
 const BODY_ENTRY_EXCLUDED_OPCODES: ReadonlySet<string> = new Set([
-	"LOAD_ARGUMENT_COUNT",
 	"LOAD_ARGUMENT",
 	"LOAD_STATIC_ARGUMENT",
 	"LOAD_DYNAMIC_ARGUMENT",
@@ -1050,18 +1048,31 @@ const BODY_ENTRY_EXCLUDED_OPCODES: ReadonlySet<string> = new Set([
 	"LOAD_NEW_TARGET",
 ]);
 
+/** The register convention of a body entry. */
+export interface NativeBodyEntryShape {
+	readonly parameterCount: number;
+	/** The body reads `arguments.length`, so it also takes the call's argument count. */
+	readonly argumentCount: boolean;
+}
+
 /**
- * Whether a canonical body can take its declared parameters in registers behind a
- * frameless adapter (`mal_body_<stem>`). The body never sees the argument count, the
- * argument slice or `new.target`, so a known-target call can pass exactly the declared
- * parameters, with `undefined` for missing ones, and drop extra arguments. A
- * construction keeps working through the adapter, which applies the construct result
- * rule to the body's return value; class constructors stay on the ordinary entry
- * because `super` and the uninitialized `this` read the construction state.
+ * The body entry a canonical body can have: its declared parameters in registers behind
+ * a frameless adapter (`mal_body_<stem>`). The body never sees the argument slice or
+ * `new.target`, so a known-target call can pass exactly the declared parameters, with
+ * `undefined` for missing ones, and drop extra arguments; a body that reads only the
+ * slice's length takes the count beside them. A construction enters it through the
+ * adapter like a call, since the construct caller applies the result rule; class
+ * constructors stay on the ordinary entry because `super` and the uninitialized `this`
+ * read the construction state.
  */
-export function nativeBodyEntryEligible(native: NativeFunctionPlan): boolean {
+export function nativeBodyEntryShape(
+	native: NativeFunctionPlan,
+): NativeBodyEntryShape | undefined {
 	const fn = native.body;
-	return (
+	const argumentCount = fn.instructions.some(
+		(instruction) => instruction.opcode === "LOAD_ARGUMENT_COUNT",
+	);
+	const eligible =
 		native.mode === "direct" &&
 		native.specializedOnly !== true &&
 		native.runOnce !== true &&
@@ -1071,13 +1082,17 @@ export function nativeBodyEntryEligible(native: NativeFunctionPlan): boolean {
 		!fn.isClassConstructor &&
 		!fn.isDerivedConstructor &&
 		!fn.mappedArguments &&
-		fn.argumentSnapshotCount === 0 &&
-		fn.parameterCount <= NATIVE_BODY_ENTRY_PARAMETERS &&
+		fn.parameterCount + (argumentCount ? 1 : 0) <= NATIVE_BODY_ENTRY_PARAMETERS &&
 		native.directEntries.length === 0 &&
 		!fn.instructions.some((instruction) =>
 			BODY_ENTRY_EXCLUDED_OPCODES.has(instruction.opcode),
-		)
-	);
+		);
+	return eligible ? { parameterCount: fn.parameterCount, argumentCount } : undefined;
+}
+
+/** Distinguishes body entry conventions in a caller's availability key. */
+export function nativeBodyEntryShapeKey(shape: NativeBodyEntryShape): string {
+	return `${shape.parameterCount}${shape.argumentCount ? "n" : ""}`;
 }
 
 /**
@@ -1102,22 +1117,26 @@ export function nativeBodyEntrySymbol(name: number | string, suffix: string): st
 	return `mal_body_${name}${suffix}`;
 }
 
-function nativeBodyEntryParameters(parameterCount: number): string {
+function nativeBodyEntryParameters(shape: NativeBodyEntryShape): string {
 	return [
 		"MalVm *vm",
 		"MalValue this_value",
-		...Array.from({ length: parameterCount }, (_, parameter) => `MalValue p${parameter}`),
+		...Array.from(
+			{ length: shape.parameterCount },
+			(_, parameter) => `MalValue p${parameter}`,
+		),
+		...(shape.argumentCount ? ["i32 arg_count"] : []),
 		"MalEnv *env",
 		"MalValue callee",
 	].join(", ");
 }
 
-/** The C prototype of a body entry taking `parameterCount` boxed parameters. */
+/** The C prototype of a body entry with `shape`'s convention. */
 export function nativeBodyEntryDeclaration(
 	symbol: string,
-	parameterCount: number,
+	shape: NativeBodyEntryShape,
 ): string {
-	return `MalValue ${symbol}(${nativeBodyEntryParameters(parameterCount)})`;
+	return `MalValue ${symbol}(${nativeBodyEntryParameters(shape)})`;
 }
 
 // An entry enters its own frame, so call sites carry no bookkeeping; a row build pops it on every return.
@@ -1217,7 +1236,7 @@ export interface CompiledFunction extends NativeCallCoverage {
 	 * The canonical body's entry taking its declared parameters in registers, which
 	 * `symbol` adapts the ordinary calling convention to.
 	 */
-	body?: { readonly symbol: string; readonly parameterCount: number };
+	body?: { readonly symbol: string; readonly shape: NativeBodyEntryShape };
 	/** Additional native-only ordinary-call symbols emitted beside the canonical body. */
 	directEntries: Array<{
 		readonly declarationSymbols: ReadonlySet<string>;
@@ -4302,7 +4321,7 @@ function emitCompiledVariant(
 	moduleWrapper = false,
 	seededPropertySites?: ReadonlySet<number>,
 	cachesReady = false,
-	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+	bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 ): CompiledFunction | null {
 	// Generators and async functions suspend mid-body: they lower to a resumable C
 	// function (a heap register frame + entry dispatch to the saved resume point)
@@ -4413,13 +4432,15 @@ function emitCompiledVariant(
 			: renderCanonicalDispatch(dispatchEntry, name, suffix, true);
 	// Only a function some known-target call enters pays for an adapter. Size-optimized
 	// run-once bodies and relocated overlays keep the ordinary entry.
-	const bodyEntry =
+	const bodyEntryShape =
 		directEntry === undefined &&
 		directCompiledTargets.has(index) &&
 		dispatchEntry === undefined &&
 		!sizeOptimize &&
-		(relocatable === false || relocatable.relocation === undefined) &&
-		nativeBodyEntryEligible(native);
+		(relocatable === false || relocatable.relocation === undefined)
+			? nativeBodyEntryShape(native)
+			: undefined;
+	const bodyEntry = bodyEntryShape !== undefined;
 	const entrySymbol = bodyEntry ? nativeBodyEntrySymbol(name, suffix) : symbol;
 	const relocation = nativeRelocationExpressions(
 		relocatable === false ? undefined : `${symbol}_link`,
@@ -5049,7 +5070,7 @@ function emitCompiledVariant(
 	const ordinaryParameterList =
 		"MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env, MalValue callee, void *entry_state";
 	const parameterList = bodyEntry
-		? nativeBodyEntryParameters(fn.parameterCount)
+		? nativeBodyEntryParameters(bodyEntryShape)
 		: directParameters === undefined
 			? ordinaryParameterList
 			: [
@@ -5279,18 +5300,15 @@ function emitCompiledVariant(
 		lines.push(`    ${line}`);
 	}
 
-	// Falling off the end returns undefined — or `this` for a constructor with no
-	// explicit object return. A derived constructor routes through the checked
-	// helper (returning before super() is a ReferenceError); everything else uses
-	// mal_ops_construct_result (with new_target set for a [[Construct]] call).
+	// Falling off the end returns undefined, which a construction's caller replaces
+	// with `this`. A derived constructor routes through the checked helper instead:
+	// its `this` is bound by super(), and returning before that is a ReferenceError.
 	const fallOff = [
 		directEntry !== undefined
 			? `    ${gcUnlink}return ${zeroOf(directEntry.resultRepresentation)};`
 			: thisSlot >= 0
 				? `    ${gcUnlink}return mal_vm_op_derived_construct_return(vm, MAL_VALUE_UNDEFINED, __gc_slots[${thisSlot}]);`
-				: !fn.hasPrototype
-					? `    ${gcUnlink}return MAL_VALUE_UNDEFINED;`
-					: `    ${gcUnlink}return mal_ops_construct_result(MAL_VALUE_UNDEFINED, this_value, new_target);`,
+				: `    ${gcUnlink}return MAL_VALUE_UNDEFINED;`,
 	];
 	// Shared throw-exit: unlink the root frame and leave the compiled frame with the
 	// throw pending (the dispatch caller observes vm->completion). Reached only by
@@ -5504,8 +5522,7 @@ function emitCompiledVariant(
 		? renderBodyEntryAdapter(
 				fastEntry === undefined ? symbol : fullSymbol,
 				entrySymbol,
-				fn.parameterCount,
-				fn.hasPrototype,
+				bodyEntryShape,
 				linkage,
 			)
 		: [];
@@ -5588,9 +5605,7 @@ function emitCompiledVariant(
 	return {
 		...(sourceMap === undefined ? {} : { sourceMap }),
 		symbol,
-		...(bodyEntry
-			? { body: { symbol: entrySymbol, parameterCount: fn.parameterCount } }
-			: {}),
+		...(bodyEntry ? { body: { symbol: entrySymbol, shape: bodyEntryShape } } : {}),
 		declarationSymbols: new Set([
 			symbol,
 			entrySymbol,
@@ -5616,38 +5631,32 @@ function emitCompiledVariant(
 
 /**
  * The ordinary entry of a function with a body entry: it reads the declared parameters
- * from the argument slice and enters the body, keeping no frame of its own. A
- * construction goes through a runtime helper that runs the body as an ordinary call and
- * then applies the construct result rule, which is all a body that never reads
- * `new.target` does with it; both paths stay tail calls.
+ * from the argument slice and enters the body as a tail call, keeping no frame of its
+ * own. A body never reads `new.target` and its caller applies the construct result
+ * rule, so a construction enters it the same way.
  */
 function renderBodyEntryAdapter(
 	symbol: string,
 	bodySymbol: string,
-	parameterCount: number,
-	constructible: boolean,
+	shape: NativeBodyEntryShape,
 	linkage: "static" | "external",
 ): Array<string> {
 	const call = `${bodySymbol}(${[
 		"vm",
 		"this_value",
 		...Array.from(
-			{ length: parameterCount },
+			{ length: shape.parameterCount },
 			(_, parameter) =>
 				`arg_count > ${parameter} ? args[${parameter}] : MAL_VALUE_UNDEFINED`,
 		),
+		...(shape.argumentCount ? ["arg_count"] : []),
 		"env",
 		"callee",
 	].join(", ")})`;
 	return [
 		`${linkage === "static" ? "static " : ""}${NATIVE_ENTRY_ATTRIBUTES}MalValue ${symbol}${COMPILED_FUNCTION_DECLARATION} {`,
+		"    (void) new_target;",
 		"    (void) entry_state;",
-		...(constructible
-			? [
-					"    if (__builtin_expect(mal_value_is_object(new_target), 0))",
-					`        return mal_vm_construct_body_${parameterCount}(vm, this_value, args, arg_count, new_target, env, callee, ${bodySymbol});`,
-				]
-			: ["    (void) new_target;"]),
 		"    MAL_PERF_COUNT(body_entry_adapter_calls);",
 		`    return ${call};`,
 		"}",
@@ -6173,7 +6182,7 @@ export function emitCompiledFunction(
 	reductionEntries: ReadonlySet<string> = new Set(),
 	fastTryTargets: ReadonlyMap<number, NativeFastTryAbi> = new Map(),
 	directClosures: ReadonlyMap<string, NativeDirectClosureEnvironment> = new Map(),
-	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+	bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 ): CompiledFunction | null {
 	if (native.storage === undefined)
 		throw new Error("Native rendering requires a lowered storage plan");
@@ -6240,7 +6249,7 @@ export function createNativeFunctionRenderer(
 		reductionEntries: ReadonlySet<string> = new Set(),
 		fastTryTargets: ReadonlyMap<number, NativeFastTryAbi> = new Map(),
 		directClosures: ReadonlyMap<string, NativeDirectClosureEnvironment> = new Map(),
-		bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+		bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 	): CompiledFunction | null => {
 		if (native.storage === undefined)
 			throw new Error("Native rendering requires a lowered storage plan");
@@ -6314,7 +6323,7 @@ function renderCompiledFunction(
 	moduleWrapper = false,
 	seededPropertySites?: ReadonlySet<number>,
 	cachesReady = false,
-	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+	bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 ): CompiledFunction | null {
 	const fn = native.body;
 	const canonical = emitCompiledVariant(
@@ -8821,7 +8830,7 @@ function emitBody(
 	stringBuilders = false,
 	compactRunOnce = false,
 	seededPropertySites?: ReadonlySet<number>,
-	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+	bodyEntryTargets: ReadonlyMap<number, NativeBodyEntryShape> = new Map(),
 	thisRegisters?: ReadonlySet<number>,
 ): EmittedBody | null {
 	const elided = new Set(elidedPureIps);
@@ -9826,7 +9835,6 @@ function emitBody(
 		objectEnumerationSnapshot: undefined,
 		mappedArguments: fn.mappedArguments,
 		mappedArgumentSlots: fn.mappedArgumentSlots,
-		hasPrototype: fn.hasPrototype,
 		indexedLengthLoopAction: undefined,
 		nativeArrayPresenceProjectionAction: undefined,
 		pairedArrayLoopAction: undefined,
@@ -11317,8 +11325,8 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly directCompiledEntries: DirectCompiledEntries;
 	readonly fastTryTargets?: ReadonlyMap<number, NativeFastTryAbi>;
 	readonly onFastTryLookup?: (target: number, resultKind?: "undefined") => void;
-	/** Parameter counts of the targets whose canonical body has a body entry. */
-	readonly bodyEntryTargets?: ReadonlyMap<number, number>;
+	/** Conventions of the targets whose canonical body has a body entry. */
+	readonly bodyEntryTargets?: ReadonlyMap<number, NativeBodyEntryShape>;
 	/** Registers whose every definition reads `this_value`. */
 	readonly thisRegisters?: ReadonlySet<number>;
 	readonly directResultRepresentation?: VmRegisterRepresentation;
@@ -11332,7 +11340,6 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
 	readonly mappedArguments: boolean;
 	readonly mappedArgumentSlots: ReadonlyArray<number>;
-	readonly hasPrototype: boolean;
 	/**
 	 * The instruction's pending frame-position store. An emitter whose fast path cannot
 	 * throw may move it into its slow path by marking it consumed; otherwise it
@@ -11581,7 +11588,6 @@ class NativeInstructionEmission {
 			stringTransform: this.context.stringTransform,
 			mappedArguments: this.context.mappedArguments,
 			mappedArgumentSlots: this.context.mappedArgumentSlots,
-			hasPrototype: this.context.hasPrototype,
 			relocation: this.context.relocation,
 			deferredIteratorCursor: false,
 		};
@@ -15510,7 +15516,7 @@ class NativeInstructionEmission {
 	/**
 	 * A call of `target`'s body entry with the declared parameters in registers, when its
 	 * canonical body has one. Missing arguments pass `undefined`; extra ones are already
-	 * evaluated and a body entry never reads the argument slice.
+	 * evaluated and a body entry never reads the argument slice, at most its length.
 	 */
 	bodyEntryCall(
 		target: number,
@@ -15519,17 +15525,23 @@ class NativeInstructionEmission {
 		environment: string,
 		callee: string,
 	): string | undefined {
-		const parameterCount = this.context.bodyEntryTargets?.get(target);
-		if (parameterCount === undefined || this.context.relocation.relative)
-			return undefined;
-		const parameters = Array.from({ length: parameterCount }, (_, parameter) => {
+		const shape = this.context.bodyEntryTargets?.get(target);
+		if (shape === undefined || this.context.relocation.relative) return undefined;
+		const parameters = Array.from({ length: shape.parameterCount }, (_, parameter) => {
 			const argument = args[parameter];
 			return argument === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(argument);
 		});
 		const symbol = this.context.relocation.reference(
 			nativeBodyEntrySymbol(this.context.relocation.stem(target), this.suffix),
 		);
-		return `${symbol}(${["vm", receiver, ...parameters, environment, callee].join(", ")})`;
+		return `${symbol}(${[
+			"vm",
+			receiver,
+			...parameters,
+			...(shape.argumentCount ? [String(args.length)] : []),
+			environment,
+			callee,
+		].join(", ")})`;
 	}
 
 	compiledCallWithFastPath(input: {
@@ -17781,22 +17793,10 @@ class NativeInstructionEmission {
 				`${this.gcUnlink}return ${ret};`,
 			];
 		}
+		// A construction's caller substitutes `this` for a non-object completion
+		// (`mal_vm_compiled_construct_result`), so the return passes it through.
 		if (materialize.length === 0) this.elideFramePosition();
-		if (!this.context.hasPrototype) {
-			return [...materialize, `${this.gcUnlink}return ${value};`];
-		}
-		if (completion === "primitive")
-			return [
-				...materialize,
-				`${this.gcUnlink}return mal_value_is_object(${nativeBodyReference(this.context.resources, "newTarget")}) ? this_value : ${value};`,
-			];
-		// Route through mal_ops_construct_result so a [[Construct]] invocation
-		// (new_target set) substitutes `this` for a non-object completion; a
-		// plain call passes the value through unchanged.
-		return [
-			...materialize,
-			`${this.gcUnlink}return mal_ops_construct_result(${value}, this_value, ${nativeBodyReference(this.context.resources, "newTarget")});`,
-		];
+		return [...materialize, `${this.gcUnlink}return ${value};`];
 	}
 
 	emitOrdinary(instruction: BytecodeInstruction): Array<string> | null {

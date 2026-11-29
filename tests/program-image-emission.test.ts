@@ -3220,14 +3220,29 @@ describe("native update-expression representation", () => {
 		const output = emit(`
 			function invoke(value) {
 				const target = value
-					? function first(input) { return input + arguments.length; }
-					: function second(input) { return input - arguments.length; };
+					? function first(input) { return input + arguments[1]; }
+					: function second(input) { return input - arguments[1]; };
 				return target(value);
 			}
 			globalThis.invoke = invoke;
 		`);
 		expect(output).toMatch(/MalValue __guarded_value_\d+_\d+ = mal_compiled_\w+\(vm,/);
 		expect(output).toContain("mal_vm_call_cached(vm,");
+	});
+
+	it("passes the argument count to the body entries of guarded `arguments.length` readers", () => {
+		const output = emit(`
+			function invoke(value) {
+				const target = value
+					? function first(input) { return input + arguments.length; }
+					: function second(input) { return input - arguments.length; };
+				return target(value);
+			}
+			globalThis.invoke = invoke;
+		`);
+		expect(output).toMatch(
+			/MalValue __guarded_value_\d+_\d+ = mal_body_\w+\(vm, [^;]+, 1, mal_value_to_function_object\(/,
+		);
 	});
 
 	it("keeps class-call rejection outside the ordinary compiled-entry path", () => {
@@ -4292,17 +4307,15 @@ describe("native update-expression representation", () => {
 		expect(output).not.toMatch(/\?[^\n]*mal_vm_binary_op[^\n]*;\n\s+if \(MAL_THREW\(\)/);
 	});
 
-	it("returns directly from non-constructible functions", () => {
+	it("returns completions directly and leaves the construct result rule to constructions' callers", () => {
 		const output = withoutNativeFastEntries(
 			emit(
-				`"use strict"; const explicit = (value) => value + 1; const fallthrough = () => {}; globalThis.keep = [explicit, fallthrough];`,
+				`"use strict"; const explicit = (value) => value + 1; function Constructible(value) { this.value = value; if (value > 1) return value + 1; } globalThis.keep = [explicit, Constructible];`,
 			),
 		);
-		const explicit = boxedNativeFunction(output, 1);
-		expect(explicit).toMatch(/return r\d+;/);
-		expect(explicit).not.toContain("mal_ops_construct_result");
-		const fallthrough = boxedNativeFunction(output, 2);
-		expect(fallthrough).toContain("return MAL_VALUE_UNDEFINED;");
+		for (const index of [1, 2])
+			expect(boxedNativeFunction(output, index)).toMatch(/return r\d+;/);
+		expect(boxedNativeFunction(output, 2)).toContain("return MAL_VALUE_UNDEFINED;");
 	});
 
 	it("guards direct unary and binary Math calls by exact callbacks", () => {

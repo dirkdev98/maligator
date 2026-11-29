@@ -2,9 +2,11 @@
 // parameters. `settings.get` and `settings.set` carry Map method names, which the
 // compiler would otherwise guess as Map.prototype.get and .set. The helpers read
 // `arguments`, a rest parameter, `new.target` and sloppy `this`, or take six
-// parameters, so none has a register body entry. `check` then calls the same sites
-// with a real Map, a reassigned method, another closure of each method and functions
-// the recording never saw.
+// parameters, so most have no register body entry; `settings.set` reads only
+// `arguments.length` and takes the count beside its parameters. `made` and `failing`
+// are also constructed, and their constructions complete as the caller's result rule
+// says. `check` then calls the same sites with a real Map, a reassigned method,
+// another closure of each method and functions the recording never saw.
 const rounds = Number(process.argv[3] ?? 300);
 
 function makeSettings(size) {
@@ -41,7 +43,37 @@ function receiver(step) {
 	return `${typeof this}${step}`;
 }
 
-const helpers = { counted, labelled, wide, invoked, receiver };
+function made(name, extra) {
+	if (!(this instanceof made)) return `${name}:${arguments.length}`;
+	this.name = name;
+	if (arguments.length > 2) return { many: arguments.length };
+	return extra;
+}
+
+function failing(message) {
+	throw new Error(message);
+}
+
+const helpers = { counted, labelled, wide, invoked, receiver, made, failing };
+
+function constructed(use, index) {
+	const values = [
+		use.made("call", index),
+		new use.made("none"),
+		new use.made("primitive", index),
+		new use.made("object", { index }),
+		new use.made("many", 1, 2),
+		Reflect.construct(use.made, ["reflect", 3]),
+	];
+	for (const make of [() => new use.failing("new"), () => use.failing("call")]) {
+		try {
+			make();
+		} catch (error) {
+			values.push(`${error.message}:${String(error.stack).includes(use.failing.name)}`);
+		}
+	}
+	return JSON.stringify(values);
+}
 
 function run(settings, use, steps) {
 	let total = 0;
@@ -51,10 +83,10 @@ function run(settings, use, steps) {
 		total += use.wide(index, 1, 2, 3, 4, index % 2 === 0 ? undefined : 5);
 		if (index % 50 === 0) {
 			text += use.counted(index, "x") + use.labelled("l", index, index + 1);
-			text += use.invoked() + use.receiver(index);
+			text += use.invoked() + use.receiver(index) + constructed(use, index);
 		}
 	}
-	return `${settings.get("size")} ${total} ${text.length} ${text.slice(0, 80)}`;
+	return `${settings.get("size")} ${total} ${text.length} ${text}`;
 }
 
 console.log(run(makeSettings(0), helpers, rounds));
@@ -76,6 +108,12 @@ if (process.argv[2] === "check") {
 				wide: (a, b) => a - b,
 				invoked: () => "arrow",
 				receiver: (step) => step * 3,
+				made: function other(name) {
+					return name;
+				},
+				failing: function thrower(message) {
+					throw new TypeError(message);
+				},
 			},
 			20,
 		),

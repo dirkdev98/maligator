@@ -26,10 +26,11 @@ function perfCounter(stderr: string, name: string): number {
 describe("native body entries", () => {
 	let expected: string;
 	let compiled: string;
+	let interpreted: string;
 
 	beforeAll(() => {
 		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
-		({ compiled } = buildBackendPairFromOneProgramImage({
+		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			nativeStackRoots: "precise",
 			fixture,
 			name: "body-entries",
@@ -40,14 +41,16 @@ describe("native body entries", () => {
 		}));
 	}, 600_000);
 
-	it("keeps ordinary call semantics for known-target calls under GC stress", () => {
-		expect(runToStdout(compiled, { env: { MAL_HOST_GC: "1" } })).toBe(expected);
-		expect(
-			runToStdout(compiled, {
-				env: { MAL_HOST_GC: "1", ...STRESS_ENV },
-				timeoutMs: 60_000,
-			}),
-		).toBe(expected);
+	it("keeps call and construct semantics for known-target calls under GC stress", () => {
+		for (const binary of [compiled, interpreted]) {
+			expect(runToStdout(binary, { env: { MAL_HOST_GC: "1" } })).toBe(expected);
+			expect(
+				runToStdout(binary, {
+					env: { MAL_HOST_GC: "1", ...STRESS_ENV },
+					timeoutMs: 60_000,
+				}),
+			).toBe(expected);
+		}
 	});
 
 	it("enters bodies directly from known-target calls and through adapters otherwise", () => {
