@@ -387,15 +387,17 @@ describe("class read-accessor lowering", () => {
 			operations.some(({ opcode }) => opcode === "readServiceEpoch"),
 			formatCoreFunction(input.program, fn.id),
 		).toBe(true);
+		const accessorGuards = operations.filter(
+			({ opcode }) => opcode === "guardFunctionIndex",
+		);
+		expect(accessorGuards).toHaveLength(name === "materializeTerminatorEdge" ? 4 : 3);
+		// Every expanded accessor reads its own kernel column once, the loop's included.
 		expect(
 			operations.filter(
 				({ opcode, attributes }) =>
 					opcode === "probeRead" && attributes.readKind === "private",
 			),
-		).toHaveLength(name === "materializeTerminatorEdge" ? 3 : 2);
-		expect(
-			operations.filter(({ opcode }) => opcode === "guardFunctionIndex"),
-		).toHaveLength(name === "materializeTerminatorEdge" ? 4 : 3);
+		).toHaveLength(accessorGuards.length);
 		const cfg = buildCoreControlFlow(input.program, fn.id);
 		expect(cfg.loops.length).toBeGreaterThan(0);
 	});

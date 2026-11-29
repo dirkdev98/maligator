@@ -129,6 +129,14 @@ static generated-code size and helper counts do not establish runtime cost.
       saves 99 to 137 per call on small bodies, so the open question is which sites
       deserve the budget.
 
+- [ ] Make exact typed-array element loads cheap enough to use for int32 columns. An
+      `Int32Array` load still returns a boxed `number | undefined`, so a `?? default`
+      and every consumer's number check stay, and the exact load checks the buffer's
+      detached, shared, length-tracking and bounds state each time: +25 to +29 retired
+      instructions per accessor call on self-compile's store columns. An int32 result
+      kind for exact Int32 loads and a cheaper load for buffers that can't detach or
+      resize would let the Core store keep its number columns in typed arrays.
+
 - [ ] Widen body entries to the functions still on the ordinary entry: more than four
       parameters, `arguments`, rest or `new.target` readers, generators, async functions,
       class constructors and functions that already have typed direct entries. Loads from

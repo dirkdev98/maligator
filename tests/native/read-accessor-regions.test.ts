@@ -91,9 +91,9 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 							? "materializeInstructionResults"
 							: "materializeTerminatorEdge";
 				const accessor = kind === "results" ? "resultAt" : "operandAt";
-				const readArray = kind === "edge" ? "operands" : kind;
+				let privateOutsideLoop: number | undefined;
 				let denseDiscovery:
-					| { private: number; kernel: number; array: number; method: number }
+					| { private: number; kernel: number; method: number }
 					| undefined;
 				for (const count of [0, 1, 2, 8, 32]) {
 					const capture = path.join(directory, `${kind}-${count}.bin`);
@@ -134,7 +134,6 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 					const counts = {
 						private: 0,
 						kernel: 0,
-						array: 0,
 						method: 0,
 						indexed: 0,
 						admissions: 0,
@@ -159,7 +158,6 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 										]!,
 									);
 									if (key === "kernel") counts.kernel += executions;
-									if (key === readArray) counts.array += executions;
 								}
 							} else if (
 								instruction.opcode === "GUARD_FUNCTION_INDEX" &&
@@ -176,7 +174,9 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 					expect(counts.admissions).toBe(count === 0 ? 0 : 1);
 					expect(counts.checks).toBe(Math.max(count - 1, 0));
 					expect(counts.method).toBe(count === 0 ? 0 : 1);
-					expect(counts.array).toBe(count === 0 ? 0 : 1);
+					// The loop prefix reads the materialized column once, whatever the count.
+					if (count === 0) privateOutsideLoop = counts.private;
+					else expect(counts.private).toBe(privateOutsideLoop! + 1);
 					expect(counts.indexed).toBe(count + (kind === "edge" ? 3 : 2));
 					expect(counts.generic).toBe(0);
 					const bodyExecutions = sites
@@ -187,7 +187,6 @@ console.log(JSON.stringify({ count: output.length, sum }));`,
 						const discovery = {
 							private: counts.private,
 							kernel: counts.kernel,
-							array: counts.array,
 							method: counts.method,
 						};
 						if (denseDiscovery === undefined) denseDiscovery = discovery;
@@ -314,6 +313,10 @@ console.log(count);`),
 					sites.some((site) => names[site.functionIndex] === name),
 					name,
 				).toBe(true);
+			// Without the expansion, every accessor call reads its column through a class layout
+			// cell. The expanded loop may read each column as often as those calls did, since a
+			// kernel column is one private field, but never more: it saves the calls themselves.
+			const controlLayout = probeCounters(control.stderr, "class-layout-stats");
 			for (const mode of ["dense", "hole"]) {
 				const capture = path.join(directory, `${mode}.bin`);
 				const result = spawnSync(built.binaryPath, [mode], {
@@ -348,7 +351,7 @@ console.log(count);`),
 				}
 				if (mode === "dense") {
 					expect(probes.private).toBeGreaterThan(0);
-					expect(probes.private).toBeLessThanOrEqual(600);
+					expect(probes.private).toBeLessThanOrEqual(controlLayout.slot_hits!);
 				}
 				const diagnostic = spawnSync(built.binaryPath, [mode], {
 					env: {
@@ -364,9 +367,7 @@ console.log(count);`),
 				expect(diagnostic.stdout.trim()).toBe("400");
 				const counters = probeCounters(diagnostic.stderr);
 				if (mode === "dense") {
-					// Without the expansion, private reads guard on class layout cells instead.
-					const controlLayout = probeCounters(control.stderr, "class-layout-stats");
-					expect(counters.private_load_attempts).toBeLessThan(
+					expect(counters.private_load_attempts).toBeLessThanOrEqual(
 						controlCounters.private_load_attempts! + controlLayout.slot_hits!,
 					);
 					expect(counters.private_hint_hits! + counters.private_searches!).toBe(
