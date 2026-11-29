@@ -216,6 +216,18 @@ static generated-code size and helper counts do not establish runtime cost.
       functions from recorded coverage (-0.73% on self-compile; a training run picks
       92% of the same regions).
 
+- [ ] Cut the callee-saved register saves of compiled entries, the largest part of call
+      entry and exit (1.6% of self-compile's retired instructions, 2.3% of Express's).
+      Two mechanisms measured below a 1% bar: outlining cold regions (-0.66% and -0.36%,
+      +2 MB), and the `preserve_none` convention on compiled entries (+0.46% and -0.59%),
+      because callers then spill and reload every value live across a call (the
+      self-compiler's id cursor `next` went from 135 to 188 stack loads) and runtime C
+      calling compiled code saves all ten register pairs. `preserve_none` also needs
+      clang 19 or later (no GCC or Wasm), and with ASan Apple clang 21 miscompiles an
+      ordinary function that uses x19 as its stack base pointer and calls
+      `preserve_none` code. Left: `preserve_most` on more runtime helpers that never call
+      user code, and fewer values live across calls in call-heavy bodies.
+
 - [ ] Extend the String method chain's guarded direct form to `re.test` on a
       const-bound regexp and to the guarded String sites it still misses (43 of 287 on
       Express: span exclusions, method loads in another block, and loads with several
