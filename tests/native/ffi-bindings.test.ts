@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FfiCheckReport } from "../../src/ffi/check.ts";
-import { preparedNativeEvalConfig } from "../helpers/native-eval-config.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cliEntry = path.join(repositoryRoot, "src/index.ts");
@@ -60,10 +59,10 @@ const EXPECTED_RESULTS = [
 	"callback threw stop here after 1 call",
 ];
 
-function cli(cwd: string, args: Array<string>) {
+function cli(cwd: string, args: Array<string>, env: NodeJS.ProcessEnv = process.env) {
 	const result = spawnSync(process.execPath, [cliEntry, ...args], {
 		cwd,
-		env: process.env,
+		env,
 		encoding: "utf-8",
 		timeout: 600_000,
 	});
@@ -147,16 +146,17 @@ describe("C library bindings", () => {
 	}, 300_000);
 
 	it("releases a dropped handle with collect when the garbage collector reclaims it", () => {
-		const { engine } = preparedNativeEvalConfig();
 		writeFileSync(
 			path.join(project, "collect.build.ts"),
 			`export default ${JSON.stringify({
 				entry: "collect.ts",
-				engine,
 				ffi: { shapes: { contract: "shapes.ffi.ts" } },
 			})};\n`,
 		);
-		const executed = cli(project, ["run", "--config", "collect.build.ts"]);
+		const executed = cli(project, ["run", "--config", "collect.build.ts"], {
+			...process.env,
+			MAL_HOST_GC: "1",
+		});
 		expect(outputLines(executed.stdout)).toEqual([
 			"open before collection 1",
 			"open after collection 0",

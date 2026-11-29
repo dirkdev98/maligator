@@ -2,8 +2,10 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import type { ResolvedBuildConfig } from "../../src/build-config.ts";
 
 /**
- * Native global setup prebuilds the shared eval compiler for exactly these feature
- * sets; an eval fixture with any other set compiles that compiler inside its timed hook.
+ * Native global setup prebuilds the shared eval compiler for builds with exactly these
+ * feature sets. A fixture with any other set compiles that compiler inside its timed
+ * hook, and so does `maligator run`, whose development runner compiles the runtime with
+ * its own defines.
  */
 export function preparedNativeEvalConfig({
 	realms = true,
