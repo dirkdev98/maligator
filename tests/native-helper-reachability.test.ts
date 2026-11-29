@@ -93,12 +93,12 @@ describe("conditional helper reachability", () => {
 						new Set(),
 						image.runtime.stringConstants,
 					)!;
-					expect(emitted.source).toContain("mal_builtin_map_set_number(");
+					expect(emitted.source).toContain("mal_builtin_map_set_key_value(");
 					expect(emitted.directEntries[entry.id]!.source).not.toContain(
-						"mal_builtin_map_set_number(",
+						"mal_builtin_map_set_key_value(",
 					);
 					expect(emitted.directEntries[entry.id]!.source).toContain(
-						"mal_builtin_map_get_number(",
+						"mal_builtin_map_get_key(",
 					);
 				}
 			}

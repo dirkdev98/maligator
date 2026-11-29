@@ -1,0 +1,65 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+	assertPassLine,
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
+
+const fixture = "tests/local/collection-int32-keys.js";
+const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-int32-keys-"));
+
+const tag = "collection-int32-keys";
+const lookupsPerTable = Number(
+	readFileSync(fixture, "utf-8").match(/^const LOOKUPS = ([0-9]+);$/m)?.[1],
+);
+
+function storageLookups(stderr: string, prefix: string): number {
+	const line = stderr.split("\n").find((candidate) => candidate.startsWith(prefix)) ?? "";
+	return Number(line.match(/(?:^|\s)int32_lookups=([0-9]+)/)?.[1] ?? -1);
+}
+
+describe("Map and Set lookups of int32 keys", () => {
+	let compiled: string;
+	let interpreted: string;
+
+	beforeAll(() => {
+		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "collection-int32-keys",
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		}));
+	}, 600_000);
+
+	it("keep SameValueZero, widening, deletion and insertion order", () => {
+		for (const binary of [compiled, interpreted])
+			assertPassLine(runToStdout(binary), tag);
+	});
+
+	it("survive GC stress", () => {
+		for (const binary of [compiled, interpreted])
+			assertPassLine(runToStdout(binary, { env: STRESS_ENV }), tag);
+	});
+
+	it("probe int32 storage directly for int32 keys", () => {
+		const result = spawnSync(compiled, [], {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf-8",
+		});
+		expect(result.status, result.stderr || result.stdout).toBe(0);
+		assertPassLine(result.stdout, tag);
+		// On the hashed int32 tables alone, each lookup round makes two Map gets, a has and
+		// a set, and a Set has and add.
+		expect(storageLookups(result.stderr, "[perf-map-storage]")).toBeGreaterThanOrEqual(
+			4 * lookupsPerTable,
+		);
+		expect(storageLookups(result.stderr, "[perf-set-storage]")).toBeGreaterThanOrEqual(
+			2 * lookupsPerTable,
+		);
+	});
+});

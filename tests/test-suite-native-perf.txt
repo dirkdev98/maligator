@@ -21,6 +21,7 @@ tests/native/class-accessor-reads.test.ts
 tests/native/class-layout-guards.test.ts
 tests/native/class-store-barriers.test.ts
 tests/native/collection-direct.test.ts
+tests/native/collection-int32-keys.test.ts
 tests/native/collection-perf-stats.test.ts
 tests/native/compiled-call-cache-family.test.ts
 tests/native/constant-key-property-cache.test.ts

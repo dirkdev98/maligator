@@ -821,6 +821,7 @@ typedef struct MalPerfStats {
     u64 map_storage_compactions;
     u64 map_storage_domain_selections[6];
     u64 map_storage_domain_widenings[6];
+    u64 map_storage_int32_lookups;
     u64 set_storage_descriptors;
     u64 set_storage_promotions;
     u64 set_storage_small_inserts;
@@ -831,6 +832,7 @@ typedef struct MalPerfStats {
     u64 set_storage_domain_selections[6];
     u64 set_storage_domain_widenings[6];
     u64 set_storage_query_kinds[MAL_PERF_MAP_KEY_KIND_COUNT];
+    u64 set_storage_int32_lookups;
     u64 array_element_writes[MAL_PERF_ARRAY_ELEMENT_KIND_COUNT];
     u64 array_element_kind_widenings;
     u64 array_final_kinds[MAL_PERF_ARRAY_FINAL_KIND_COUNT];

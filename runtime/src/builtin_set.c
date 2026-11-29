@@ -279,25 +279,6 @@ bool mal_builtin_set_delete_value(MalVm *vm, MalValue this_value, MalValue value
     return mal_set_object_delete(mal_value_to_set_object(this_value), value);
 }
 
-MalValue mal_builtin_set_add_number(MalVm *vm, MalValue this_value, f64 value) {
-    (void) vm;
-    mal_set_object_add_canonical(
-        mal_value_to_set_object(this_value), mal_collection_canonical_number(value));
-    return this_value;
-}
-
-bool mal_builtin_set_has_number(MalVm *vm, MalValue this_value, f64 value) {
-    (void) vm;
-    return mal_set_object_has_canonical(
-        mal_value_to_set_object(this_value), mal_collection_canonical_number(value));
-}
-
-bool mal_builtin_set_delete_number(MalVm *vm, MalValue this_value, f64 value) {
-    (void) vm;
-    return mal_set_object_delete_canonical(
-        mal_value_to_set_object(this_value), mal_collection_canonical_number(value));
-}
-
 MalValue mal_builtin_set_delete_known(
     MalVm *vm,
     MalValue this_value,

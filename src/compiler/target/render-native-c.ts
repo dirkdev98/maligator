@@ -11784,8 +11784,9 @@ class NativeInstructionEmission {
 	storeBoolean(dst: number, expression: string): string {
 		return `r${dst} = ${this.reps[dst] === "boolean" ? expression : this.profileCall("boxing", `mal_value_new_boolean(${expression})`)};`;
 	}
-	// Exact-receiver collection builtin body. Keys already held as Numbers use the
-	// unboxed entries, which canonicalize the f64 directly instead of boxing it first.
+	// Exact-receiver collection builtin body. Keys go boxed: the runtime looks an int32
+	// key up on int32 storage without converting it to a Number, and boxing keeps an
+	// integral double an int32.
 	collectionBuiltinCall(
 		operation: string,
 		receiver: string,
@@ -11793,14 +11794,19 @@ class NativeInstructionEmission {
 	):
 		| { readonly call: string; readonly boolean: boolean; readonly mayThrow?: true }
 		| undefined {
-		const numberKey = args[0] === undefined ? null : this.nativeNumberOperand(args[0]);
+		const int32Key =
+			args[0] !== undefined && this.operandRep(args[0]) === "number"
+				? this.exactInt32Operand(args[0])
+				: undefined;
 		const key =
-			numberKey ??
-			(args[0] === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(args[0]));
+			int32Key !== undefined
+				? `mal_value_from_i32(${int32Key})`
+				: args[0] === undefined
+					? "MAL_VALUE_UNDEFINED"
+					: this.boxedOperand(args[0]);
 		const value =
 			args[1] === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(args[1]);
-		const entry = (boxed: string, number: string): string =>
-			`${numberKey === null ? boxed : number}(vm, ${receiver}, ${key}`;
+		const entry = (name: string): string => `${name}(vm, ${receiver}, ${key}`;
 		const mapEntry = this.context.mapEntry;
 		if (
 			mapEntry !== undefined &&
@@ -11819,37 +11825,37 @@ class NativeInstructionEmission {
 		switch (operation) {
 			case "Map.prototype.get":
 				return {
-					call: `${entry("mal_builtin_map_get_key", "mal_builtin_map_get_number")})`,
+					call: `${entry("mal_builtin_map_get_key")})`,
 					boolean: false,
 				};
 			case "Map.prototype.set":
 				return {
-					call: `${entry("mal_builtin_map_set_key_value", "mal_builtin_map_set_number")}, ${value})`,
+					call: `${entry("mal_builtin_map_set_key_value")}, ${value})`,
 					boolean: false,
 				};
 			case "Map.prototype.has":
 				return {
-					call: `${entry("mal_builtin_map_has_key", "mal_builtin_map_has_number")})`,
+					call: `${entry("mal_builtin_map_has_key")})`,
 					boolean: true,
 				};
 			case "Map.prototype.delete":
 				return {
-					call: `${entry("mal_builtin_map_delete_key", "mal_builtin_map_delete_number")})`,
+					call: `${entry("mal_builtin_map_delete_key")})`,
 					boolean: true,
 				};
 			case "Set.prototype.add":
 				return {
-					call: `${entry("mal_builtin_set_add_value", "mal_builtin_set_add_number")})`,
+					call: `${entry("mal_builtin_set_add_value")})`,
 					boolean: false,
 				};
 			case "Set.prototype.has":
 				return {
-					call: `${entry("mal_builtin_set_has_value", "mal_builtin_set_has_number")})`,
+					call: `${entry("mal_builtin_set_has_value")})`,
 					boolean: true,
 				};
 			case "Set.prototype.delete":
 				return {
-					call: `${entry("mal_builtin_set_delete_value", "mal_builtin_set_delete_number")})`,
+					call: `${entry("mal_builtin_set_delete_value")})`,
 					boolean: true,
 				};
 			case "WeakMap.prototype.get":

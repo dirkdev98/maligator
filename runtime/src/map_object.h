@@ -50,6 +50,7 @@ void mal_map_object_update_entry(MalMapObject *map, u32 entry, MalValue key, Mal
 // Canonical lookups that consult and refresh the entry hint shared with get/set call sequences.
 u32 mal_map_object_entry_hint(const MalMapObject *map, MalValue key);
 void mal_map_object_remember_entry(MalMapObject *map, u32 entry);
+// The hinted operations also take keys that are not yet canonical.
 u32 mal_map_object_find_hinted(MalMapObject *map, MalValue key);
 MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key);
 void mal_map_object_set_hinted(MalMapObject *map, MalValue key, MalValue value);

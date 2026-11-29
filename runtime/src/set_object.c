@@ -439,9 +439,10 @@ static __attribute__((noinline)) bool mal_set_storage_has_string(
 
 // Hashed int32 and identity members compare by their bits and strings by their cached hash,
 // so their lookup calls little; small storage and other domains take the general path.
-bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
+static inline __attribute__((always_inline)) bool mal_set_storage_has_canonical(
+    const MalSetStorage *storage, MalValue key
+) {
     mal_set_perf_query(key);
-    const MalSetStorage *storage = set->entries;
     if (storage == nullptr || storage->payload == nullptr) {
         return mal_set_storage_has_general(storage, key);
     }
@@ -461,8 +462,39 @@ bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
     return slot != UINT32_MAX;
 }
 
-bool mal_set_object_has(const MalSetObject *set, MalValue value) {
-    return mal_set_object_has_canonical(set, mal_collection_key_from_value(value).value);
+bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
+    return mal_set_storage_has_canonical(set->entries, key);
+}
+
+/*
+ * has and add take any member and canonicalize it themselves, so a builtin wrapper makes a
+ * single call, which keeps it small enough for call sites to inline; they stay out of line
+ * so inlining them into a wrapper does not undo that. An int32 member needs neither the
+ * canonical Number's domain test nor its conversion back to an int32: on int32 storage an
+ * equal member holds the same canonical bits, so the small table compares those and the
+ * packed column compares the int32, and the hash is the canonical Number's, as at insertion.
+ */
+__attribute__((noinline)) bool mal_set_object_has(const MalSetObject *set, MalValue value) {
+    const MalSetStorage *storage = set->entries;
+    if (!mal_value_is_int32(value)) {
+        if (value == MAL_VALUE_NEGATIVE_ZERO) value = mal_value_from_f64(0.0);
+        return mal_set_storage_has_canonical(storage, value);
+    }
+    i32 key = mal_value_to_i32(value);
+    MalValue canonical = mal_value_from_f64((f64) key);
+    if (storage == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
+        return mal_set_object_has_canonical(set, canonical);
+    }
+    mal_set_perf_query(canonical);
+    MAL_PERF_COUNT(set_storage_int32_lookups);
+    if (storage->payload == nullptr) {
+        for (u32 i = 0; i < storage->count; i++) {
+            if (storage->small[i] == canonical) return true;
+        }
+        return false;
+    }
+    u64 hash = mal_key_hash_mix(canonical);
+    return mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) != UINT32_MAX;
 }
 
 static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *set, MalValue key) {
@@ -539,7 +571,9 @@ static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *s
 
 // Adding a present int32, identity or string member changes nothing, so finding it is the
 // leaf probe of has; every other add tail-calls the general path.
-void mal_set_object_add_canonical(MalSetObject *set, MalValue key) {
+static inline __attribute__((always_inline)) void mal_set_storage_add_canonical(
+    MalSetObject *set, MalValue key
+) {
     const MalSetStorage *storage = set->entries;
     if (storage != nullptr && storage->payload != nullptr) {
         u32 slot = UINT32_MAX;
@@ -561,8 +595,29 @@ void mal_set_object_add_canonical(MalSetObject *set, MalValue key) {
     mal_set_object_add_general(set, key);
 }
 
-void mal_set_object_add(MalSetObject *set, MalValue value) {
-    mal_set_object_add_canonical(set, mal_collection_key_from_value(value).value);
+void mal_set_object_add_canonical(MalSetObject *set, MalValue key) {
+    mal_set_storage_add_canonical(set, key);
+}
+
+// A present int32 member on hashed int32 storage needs no canonical domain test.
+__attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue value) {
+    if (!mal_value_is_int32(value)) {
+        if (value == MAL_VALUE_NEGATIVE_ZERO) value = mal_value_from_f64(0.0);
+        mal_set_storage_add_canonical(set, value);
+        return;
+    }
+    const MalSetStorage *storage = set->entries;
+    i32 key = mal_value_to_i32(value);
+    MalValue canonical = mal_value_from_f64((f64) key);
+    if (storage == nullptr || storage->payload == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
+        mal_set_object_add_canonical(set, canonical);
+        return;
+    }
+    MAL_PERF_COUNT(set_storage_int32_lookups);
+    u64 hash = mal_key_hash_mix(canonical);
+    if (mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) == UINT32_MAX) {
+        mal_set_object_add_general(set, canonical);
+    }
 }
 
 bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {

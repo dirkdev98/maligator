@@ -343,7 +343,7 @@ static MalValue mal_builtin_map_get_value(
 ) {
     (void) vm;
     (void) this_value;
-    return mal_map_object_get_hinted(map, mal_collection_canonical_value(key_value));
+    return mal_map_object_get_hinted(map, key_value);
 }
 
 static bool mal_builtin_map_has_value(
@@ -351,18 +351,14 @@ static bool mal_builtin_map_has_value(
 ) {
     (void) vm;
     (void) this_value;
-    return mal_map_object_find_hinted(map, mal_collection_canonical_value(key_value)) != 0;
-}
-
-static void mal_builtin_map_set_canonical(MalMapObject *map, MalValue key, MalValue value) {
-    mal_map_object_set_hinted(map, key, value);
+    return mal_map_object_find_hinted(map, key_value) != 0;
 }
 
 static MalValue mal_builtin_map_set_value(
     MalVm *vm, MalValue this_value, MalMapObject *map, MalValue key, MalValue value
 ) {
     (void) vm;
-    mal_builtin_map_set_canonical(map, mal_collection_canonical_value(key), value);
+    mal_map_object_set_hinted(map, key, value);
     return this_value;
 }
 
@@ -415,31 +411,6 @@ static MalValue mal_builtin_map_prototype_set(MalVm *vm, MalValue this_value, co
 
 MalValue mal_builtin_map_set_key_value(MalVm *vm, MalValue this_value, MalValue key, MalValue value) {
     return mal_builtin_map_set_value(vm, this_value, mal_value_to_map_object(this_value), key, value);
-}
-
-MalValue mal_builtin_map_get_number(MalVm *vm, MalValue this_value, f64 key) {
-    (void) vm;
-    return mal_map_object_get_hinted(
-        mal_value_to_map_object(this_value), mal_collection_canonical_number(key));
-}
-
-MalValue mal_builtin_map_set_number(MalVm *vm, MalValue this_value, f64 key, MalValue value) {
-    (void) vm;
-    mal_builtin_map_set_canonical(
-        mal_value_to_map_object(this_value), mal_collection_canonical_number(key), value);
-    return this_value;
-}
-
-bool mal_builtin_map_has_number(MalVm *vm, MalValue this_value, f64 key) {
-    (void) vm;
-    return mal_map_object_find_hinted(
-        mal_value_to_map_object(this_value), mal_collection_canonical_number(key)) != 0;
-}
-
-bool mal_builtin_map_delete_number(MalVm *vm, MalValue this_value, f64 key) {
-    (void) vm;
-    return mal_map_object_delete_canonical(
-        mal_value_to_map_object(this_value), mal_collection_canonical_number(key));
 }
 
 MalValue mal_builtin_map_set_known(
