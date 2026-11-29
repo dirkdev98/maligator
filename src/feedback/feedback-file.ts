@@ -1,8 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "../atomic-file.ts";
+import { FEEDBACK_ENTRY_KINDS } from "./dump.ts";
 import type {
 	FeedbackCount,
+	FeedbackEntryKind,
+	FeedbackParameters,
 	FeedbackPropertyValue,
 	FeedbackShape,
 	FeedbackSiteValue,
@@ -78,6 +81,36 @@ export function feedbackCountPart(value: FeedbackSiteValue): FeedbackCount {
 	return value.count === undefined ? {} : { count: value.count };
 }
 
+export function feedbackParametersPart(value: FeedbackSiteValue): FeedbackParameters {
+	return value.parameters === undefined ? {} : { parameters: value.parameters };
+}
+
+/** Each parameter's kinds in `FEEDBACK_ENTRY_KINDS` order, without repeats. */
+export function sortedEntryKinds(
+	kinds: Iterable<FeedbackEntryKind>,
+): Array<FeedbackEntryKind> {
+	const present = new Set(kinds);
+	return FEEDBACK_ENTRY_KINDS.filter((kind) => present.has(kind));
+}
+
+/** Kinds union per parameter; a parameter one side lacks keeps the other's kinds. */
+export function combineParameters(
+	left: FeedbackParameters,
+	right: FeedbackParameters,
+): FeedbackParameters {
+	if (left.parameters === undefined) return right;
+	if (right.parameters === undefined) return left;
+	const count = Math.max(left.parameters.length, right.parameters.length);
+	return {
+		parameters: Array.from({ length: count }, (_, index) =>
+			sortedEntryKinds([
+				...(left.parameters![index] ?? []),
+				...(right.parameters![index] ?? []),
+			]),
+		),
+	};
+}
+
 /** The larger bucket: a site ran as often as its busiest unit ran it. */
 function combineCounts(left: FeedbackCount, right: FeedbackCount): FeedbackCount {
 	if (left.count === undefined) return right;
@@ -110,6 +143,7 @@ export function combineSiteValues(
 	const targets = {
 		...combineCounts(feedbackCountPart(left), feedbackCountPart(right)),
 		...combineTargets(feedbackTargetPart(left), feedbackTargetPart(right)),
+		...combineParameters(feedbackParametersPart(left), feedbackParametersPart(right)),
 	};
 	const leftProperty = feedbackPropertyPart(left);
 	const rightProperty = feedbackPropertyPart(right);
@@ -164,6 +198,9 @@ function entryOf(units: Array<number>, value: FeedbackSiteValue): FeedbackEntry 
 		units,
 		...propertyEntry(feedbackPropertyPart(value)),
 		...feedbackCountPart(value),
+		...(value.parameters === undefined
+			? {}
+			: { parameters: value.parameters.map((kinds) => sortedEntryKinds(kinds)) }),
 		...(targets.targets === undefined
 			? targets
 			: { targets: [...targets.targets].sort() }),

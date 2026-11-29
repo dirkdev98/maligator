@@ -109,6 +109,36 @@ for (let index = 0; index < 30; index++) {
 console.log(out.join(","));
 `,
 	},
+	{
+		name: "parameter kinds",
+		source: `const names = JSON.parse('["scale","mix","clamp","pick"]');
+const ops = {};
+ops[names[0]] = function (value, factor) {
+	let total = 0;
+	for (let k = 0; k < 3; k++) total += value * factor + k;
+	return total;
+};
+ops[names[1]] = function (left, right, weight) {
+	return left * weight + right * (1 - weight);
+};
+ops[names[2]] = function (value, low, high) {
+	return value < low ? low : value > high ? high : value;
+};
+ops[names[3]] = function (list, index) {
+	return list[index] ?? index;
+};
+const values = [1, 2.5, -0, NaN, "7", { valueOf: () => 3 }, undefined, 2 ** 40, -1, true, null];
+const show = (value) => (Object.is(value, -0) ? "-0" : String(value));
+const out = [];
+for (let index = 0; index < 44; index++) {
+	const value = values[index % values.length];
+	out.push(ops[names[0]](index, 3), ops[names[0]](value, 2), ops[names[0]](index));
+	out.push(ops[names[1]](index, value, 0.5), ops[names[1]](-0, index, 1));
+	out.push(ops[names[2]](value, 0, index), ops[names[3]](values, index % 13));
+}
+console.log(out.map(show).join(","));
+`,
+	},
 ];
 
 const FOREIGN_SOURCE = `function area(rect) {
@@ -235,11 +265,38 @@ const TARGET_POOL = [
 	`fn:${"a".repeat(64)}:${"b".repeat(64)}`,
 ];
 
-type SiteOp = "property" | "call" | "construct";
+type SiteOp = "property" | "call" | "construct" | "entry";
 
 function siteOp(siteKey: string): SiteOp {
 	if (siteKey.includes(":call:")) return "call";
+	if (siteKey.includes(":entry:")) return "entry";
 	return siteKey.includes(":construct:") ? "construct" : "property";
+}
+
+const ENTRY_KINDS = [
+	"int32",
+	"double",
+	"boolean",
+	"string",
+	"undefined",
+	"null",
+	"object",
+	"other",
+];
+
+/** 0 to 5 parameters, each a single Number kind half of the time, else 1 to 3 kinds. */
+function randomParameters(next: () => number): SiteValue {
+	const parameters = Array.from({ length: Math.floor(next() * 6) }, () => {
+		if (next() < 0.5) return [next() < 0.5 ? "int32" : "double"];
+		const kinds = new Set(
+			Array.from(
+				{ length: 1 + Math.floor(next() * 3) },
+				() => ENTRY_KINDS[Math.floor(next() * ENTRY_KINDS.length)]!,
+			),
+		);
+		return ENTRY_KINDS.filter((kind) => kinds.has(kind));
+	});
+	return { ...randomCount(next), parameters };
 }
 
 /** An execution bucket, 0 for never, up to the largest a 64-bit counter holds. */
@@ -268,6 +325,8 @@ function randomValue(
 	switch (siteOp(siteKey)) {
 		case "construct":
 			return randomCount(next);
+		case "entry":
+			return randomParameters(next);
 		case "call":
 			return { ...randomCount(next), ...randomTargets(next, known) };
 		default: {
@@ -306,7 +365,7 @@ type SiteValues = Record<SiteOp, Array<SiteValue>>;
 
 /** Each site's first value, apart by op: no op accepts another's. */
 function siteValues(file: FeedbackFile): SiteValues {
-	const values: SiteValues = { property: [], call: [], construct: [] };
+	const values: SiteValues = { property: [], call: [], construct: [], entry: [] };
 	for (const fn of Object.values(file.functions))
 		for (const [siteKey, entries] of Object.entries(fn.sites)) {
 			const { units: _units, ...value } = entries[0]!;
@@ -320,6 +379,7 @@ const FALLBACK_VALUES: Record<SiteOp, SiteValue> = {
 	property: { megamorphic: true },
 	call: { targetsMegamorphic: true },
 	construct: { count: 0 },
+	entry: { parameters: [] },
 };
 
 function targetNames(file: FeedbackFile): Array<string> {
@@ -334,6 +394,11 @@ function targetNames(file: FeedbackFile): Array<string> {
 	];
 }
 
+function honest(file: FeedbackFile, origin: string, siteKey: string): SiteValue {
+	const { units: _units, ...value } = file.functions[origin]!.sites[siteKey]![0]!;
+	return value;
+}
+
 /** The `index`th value of the pool for the site's op, wrapping. */
 function pooled(pools: SiteValues, index: number, siteKey: string): SiteValue {
 	const pool = pools[siteOp(siteKey)];
@@ -344,7 +409,7 @@ function pooled(pools: SiteValues, index: number, siteKey: string): SiteValue {
 /** `file` with every site's entries replaced by `valueFor(site index)`, units kept. */
 function withSiteValues(
 	file: FeedbackFile,
-	valueFor: (index: number, siteKey: string) => SiteValue,
+	valueFor: (index: number, siteKey: string, origin: string) => SiteValue,
 	extraSites: (origin: string) => Record<string, SiteValue> = () => ({}),
 ): FeedbackFile {
 	let index = 0;
@@ -360,7 +425,7 @@ function withSiteValues(
 						[
 							...Object.keys(fn.sites).map((siteKey): [string, SiteValue] => [
 								siteKey,
-								valueFor(index++, siteKey),
+								valueFor(index++, siteKey, origin),
 							]),
 							...Object.entries(extraSites(origin)),
 						].map(([siteKey, value]) => [siteKey, [{ units, ...value }]]),
@@ -420,8 +485,18 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 				),
 			],
 			[
-				"foreign",
-				withSiteValues(recorded, (index, siteKey) => pooled(foreign, index, siteKey)),
+				"every parameter a hot int32",
+				withSiteValues(recorded, (_index, siteKey, origin) =>
+					siteOp(siteKey) === "entry"
+						? {
+								count: 30,
+								parameters: (
+									recorded.functions[origin]!.sites[siteKey]![0]!
+										.parameters as Array<unknown>
+								).map(() => ["int32"]),
+							}
+						: honest(recorded, origin, siteKey),
+				),
 			],
 		];
 		for (const seed of [1, 2, 3]) {
@@ -434,7 +509,9 @@ describe("production builds ignore lying feedback", { timeout: 900_000 }, () => 
 					() =>
 						Object.fromEntries(
 							Array.from({ length: 3 }, () => {
-								const op = ["get", "set", "call", "construct"][Math.floor(next() * 4)]!;
+								const op = ["get", "set", "call", "construct", "entry"][
+									Math.floor(next() * 5)
+								]!;
 								const key =
 									op === "get" || op === "set"
 										? KEY_POOL[Math.floor(next() * KEY_POOL.length)]

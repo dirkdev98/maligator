@@ -114,20 +114,25 @@ describe("maligator run --feedback", () => {
 		return JSON.parse(readFileSync(feedbackPath, "utf8")) as FeedbackFile;
 	}
 
-	/** The sites of the function, or module body, starting at `start` in `entry`, by `op:key`. */
+	/**
+	 * The property and call sites of the function, or module body, starting at `start`
+	 * in `entry`, by `op:key`. Entry kinds have their own test file.
+	 */
 	function sitesFrom(file: FeedbackFile, entry: string, start: number) {
 		const fn = Object.values(file.functions).find(
 			(candidate) => candidate.module === entry && candidate.start === start,
 		);
 		if (fn === undefined) return undefined;
 		return new Map(
-			Object.entries(fn.sites).map(([key, entries]) => [
-				key.slice(key.indexOf(":") + 1),
-				entries.map(({ units, ...value }) => ({
-					units: units.map((index) => file.units[index]),
-					...value,
-				})),
-			]),
+			Object.entries(fn.sites)
+				.filter(([key]) => !key.includes(":entry:"))
+				.map(([key, entries]) => [
+					key.slice(key.indexOf(":") + 1),
+					entries.map(({ units, ...value }) => ({
+						units: units.map((index) => file.units[index]),
+						...value,
+					})),
+				]),
 		);
 	}
 

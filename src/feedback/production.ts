@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { ESTree } from "meriyah";
 import {
 	CoreFeedbackCalls,
+	CoreFeedbackEntries,
 	coreFeedbackPositionKey,
 	CoreFeedbackTargets,
 } from "../compiler/core/core-feedback.ts";
@@ -20,11 +21,18 @@ import {
 	hashCanonicalProfileJson,
 	SourceProfileIdentities,
 } from "../source-profile-identity.ts";
-import type { FeedbackShape, FeedbackSiteValue, FeedbackTargets } from "./dump.ts";
+import { FEEDBACK_ENTRY_KINDS } from "./dump.ts";
+import type {
+	FeedbackEntryKind,
+	FeedbackShape,
+	FeedbackSiteValue,
+	FeedbackTargets,
+} from "./dump.ts";
 import {
 	combineSiteValues,
 	FEEDBACK_FORMAT,
 	feedbackPropertyPart,
+	sortedEntryKinds,
 } from "./feedback-file.ts";
 import { feedbackModuleKey } from "./project.ts";
 
@@ -38,7 +46,14 @@ const SITE_KEY = /^(0|[1-9]\d*):([a-z][a-z-]*):(.+)$/s;
 const FLAGS = /^w?e?c?a?$/;
 // Ops a production build attaches; recorded ops it can't use yet stay out of the
 // projection, so recording them changes no build identity.
-const APPLIED_OPS: ReadonlySet<string> = new Set(["get", "set", "call", "construct"]);
+const APPLIED_OPS: ReadonlySet<string> = new Set([
+	"get",
+	"set",
+	"call",
+	"construct",
+	"entry",
+]);
+const ENTRY_KINDS: ReadonlySet<string> = new Set(FEEDBACK_ENTRY_KINDS);
 const COUNTED_OPS: ReadonlySet<string> = new Set(["call", "construct"]);
 
 export class FeedbackFileError extends Error {
@@ -154,13 +169,52 @@ function readInvocationValue(
 	return { ...count, ...targets };
 }
 
+/** An `entry` site's entry: its count bucket and each declared parameter's kinds. */
+function readEntryValue(
+	entry: Record<string, unknown>,
+	location: string,
+	fail: Reader,
+): FeedbackSiteValue {
+	for (const field of [
+		"shapes",
+		"mode",
+		"kind",
+		"megamorphic",
+		"dictionary",
+		"targets",
+		"targetsMegamorphic",
+	])
+		if (entry[field] !== undefined) fail(location, `an entry site has no ${field}`);
+	const parameters = entry.parameters;
+	if (
+		!Array.isArray(parameters) ||
+		!parameters.every(
+			(kinds) =>
+				Array.isArray(kinds) &&
+				kinds.length > 0 &&
+				kinds.every((kind) => typeof kind === "string" && ENTRY_KINDS.has(kind)),
+		)
+	)
+		fail(
+			`${location}.parameters`,
+			`lists per parameter 1 or more of ${FEEDBACK_ENTRY_KINDS.join(", ")}`,
+		);
+	return {
+		...readCount(entry, location, fail),
+		parameters: (parameters as Array<Array<FeedbackEntryKind>>).map((kinds) =>
+			sortedEntryKinds(kinds),
+		),
+	};
+}
+
 function readValue(
 	entry: Record<string, unknown>,
 	location: string,
 	fail: Reader,
 ): FeedbackSiteValue {
+	if (entry.parameters !== undefined) fail(location, "only entry sites hold parameters");
 	if (entry.count !== undefined)
-		fail(location, "only call and construct entries hold a count");
+		fail(location, "only call, construct and entry sites hold a count");
 	return {
 		...readPropertyValue(entry, location, fail),
 		...readTargets(entry, location, fail),
@@ -204,10 +258,10 @@ function readPropertyValue(
 
 /**
  * Normalized for hashing: what a build applies, a property site's receiver part
- * with shape lists sorted as the writer sorts them, or a call or construct
- * site's count, plus the targets of a plain call or a property load, which
+ * with shape lists sorted as the writer sorts them, or a call, construct or
+ * entry site's count, plus the targets of a plain call or a property load, which
  * `project` reduces to one current function. Undefined for a site that carries
- * nothing applied.
+ * nothing applied. An entry's parameter kinds stay out: no build reads them.
  */
 function canonicalValue(
 	op: string,
@@ -224,7 +278,7 @@ function canonicalValue(
 		};
 		return Object.keys(value).length === 0 ? undefined : value;
 	}
-	if (op === "construct")
+	if (op === "construct" || op === "entry")
 		return site.count === undefined ? undefined : { count: site.count };
 	const value = feedbackPropertyPart(site)!;
 	if (!("shapes" in value) || value.shapes === undefined) return { ...value, ...targets };
@@ -299,7 +353,7 @@ function propertySitesByPosition(
 	for (const fn of functions)
 		for (const [siteKey, value] of fn.sites) {
 			const [, offset, op, key] = SITE_KEY.exec(siteKey)!;
-			if (COUNTED_OPS.has(op!)) continue;
+			if (COUNTED_OPS.has(op!) || op === "entry") continue;
 			const { line, column } = positionOf(fn.starts, fn.start + Number(offset));
 			const position = coreFeedbackPositionKey(fn.path, line, column);
 			let byPosition = sites.get(position);
@@ -431,7 +485,9 @@ export class ProductionFeedback implements CoreFeedbackSource {
 					}
 					const value = COUNTED_OPS.has(parts[2]!)
 						? readInvocationValue(parts[2]!, entry, entryAt, fail)
-						: readValue(entry, entryAt, fail);
+						: parts[2] === "entry"
+							? readEntryValue(entry, entryAt, fail)
+							: readValue(entry, entryAt, fail);
 					combined = combined === undefined ? value : combineSiteValues(combined, value);
 				}
 				const applied = APPLIED_OPS.has(parts[2]!)
@@ -481,19 +537,24 @@ export class ProductionFeedback implements CoreFeedbackSource {
 		const projection = this.project(identities);
 		const calls = new CoreFeedbackCalls();
 		const targetNodes = new Map<string, ESTree.Node>();
+		const entryNodes = new Map<ESTree.Node, number>();
 		const starts = new Map<SemanticFile, ReadonlyArray<number>>();
 		// Property sites stay keyed by offset until a method call's target lookup
 		// reads them, so a build that never asks keeps no position index.
 		const propertySites: Array<MatchedFunctionSites> = [];
 		let recordedSites = 0;
 		for (const [origin, functionSites] of projection.functions) {
-			const { file, start } = located.get(origin)!;
+			const { file, start, node } = located.get(origin)!;
 			let fileStarts = starts.get(file);
 			if (fileStarts === undefined)
 				starts.set(file, (fileStarts = lineStarts(file.contents)));
 			let properties = 0;
 			for (const [siteKey, value] of functionSites) {
 				const [, offset, op] = SITE_KEY.exec(siteKey)!;
+				if (op === "entry") {
+					if (value.count !== undefined) entryNodes.set(node, value.count);
+					continue;
+				}
 				const target = value.targets?.[0];
 				if (target !== undefined) {
 					const [, targetOrigin] = target.split(":");
@@ -530,6 +591,7 @@ export class ProductionFeedback implements CoreFeedbackSource {
 				recordedSites,
 				calls,
 				targets: new CoreFeedbackTargets(targetNodes),
+				entries: new CoreFeedbackEntries(entryNodes),
 			},
 			propertySites,
 		);

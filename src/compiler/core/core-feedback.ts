@@ -37,6 +37,7 @@ export interface CoreFeedback {
 	readonly recordedSites: number;
 	readonly calls: CoreFeedbackCalls;
 	readonly targets: CoreFeedbackTargets;
+	readonly entries: CoreFeedbackEntries;
 }
 
 // A call's line and column fold into one number per file, so a lookup allocates
@@ -137,6 +138,41 @@ export class CoreFeedbackTargets {
 
 	get(name: string): CoreFunctionId | undefined {
 		return this.#functions.get(name);
+	}
+}
+
+/**
+ * How often each function was entered while recording, as a log2 bucket, by the
+ * Core function lowered from its source function. Matching keys the buckets by
+ * function node and `bind` trades each node for its Core function, as
+ * `CoreFeedbackTargets` does, so a clone Core creates later has no count.
+ */
+export class CoreFeedbackEntries {
+	#nodes: ReadonlyMap<object, number> | undefined;
+	readonly #functions = new Map<CoreFunctionId, number>();
+
+	constructor(nodes: ReadonlyMap<object, number>) {
+		this.#nodes = nodes;
+	}
+
+	get size(): number {
+		return this.#functions.size + (this.#nodes?.size ?? 0);
+	}
+
+	bind(functionOf: (node: object) => number | undefined): void {
+		for (const [node, bucket] of this.#nodes ?? []) {
+			const id = functionOf(node);
+			if (id !== undefined) this.#functions.set(id as CoreFunctionId, bucket);
+		}
+		this.#nodes = undefined;
+	}
+
+	/**
+	 * At least 1 for a function that was entered; undefined when unknown, which
+	 * includes a function a development build inlined everywhere it was called.
+	 */
+	count(id: CoreFunctionId): number | undefined {
+		return this.#functions.get(id);
 	}
 }
 
@@ -388,6 +424,8 @@ export interface CoreFeedbackReport {
 	readonly classes: Readonly<Record<string, number>>;
 	/** Call and construct sites with a recorded count, 0 included. */
 	readonly recordedCalls: number;
+	/** Core functions with a recorded entry count. */
+	readonly recordedEntries: number;
 	/** Applied cross-call transforms by how often their sites ran, when counts ordered them. */
 	readonly crossCall?: CoreTransformSiteCountApplications;
 }
@@ -422,6 +460,7 @@ export function coreFeedbackReport(
 			[...classes].sort(([left], [right]) => (left < right ? -1 : 1)),
 		),
 		recordedCalls: feedback.calls.size,
+		recordedEntries: feedback.entries.size,
 		...(crossCall === undefined ? {} : { crossCall }),
 	};
 }
@@ -435,5 +474,5 @@ export function formatCoreFeedbackReport(report: CoreFeedbackReport): string {
 		report.crossCall === undefined
 			? ""
 			: `, cross-call transforms at sites that ran ${report.crossCall.ran}/unknown ${report.crossCall.unknown}/never ran ${report.crossCall.neverRan}`;
-	return `${report.matched} functions matched/${report.stale} stale/${report.absent} absent, ${report.recordedSites} recorded sites, ${report.constructed} attached after construction, ${report.attached} after optimization on ${report.instructions} instructions (${classes}), ${report.recordedCalls} recorded calls${crossCall}`;
+	return `${report.matched} functions matched/${report.stale} stale/${report.absent} absent, ${report.recordedSites} recorded sites, ${report.constructed} attached after construction, ${report.attached} after optimization on ${report.instructions} instructions (${classes}), ${report.recordedCalls} recorded calls, ${report.recordedEntries} recorded entries${crossCall}`;
 }

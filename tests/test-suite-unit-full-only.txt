@@ -8,6 +8,7 @@ tests/cli-print.test.ts
 tests/cli-feedback.test.ts
 tests/cli-feedback-production.test.ts
 tests/cli-feedback-call-targets.test.ts
+tests/cli-feedback-parameter-kinds.test.ts
 tests/feedback-fuzz.test.ts
 tests/self-compile-experiment.test.ts
 tests/wasm-cache.test.ts

@@ -1360,9 +1360,10 @@ function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompila
 					({ id }) => !reachedHostInstallers.includes(hostInstallerSymbol(id)),
 				)
 			: [];
-	program.feedback?.targets.bind(
-		(node) => program.nodeToFunctionCache.get(node as ESTree.Node)?.fnIndex,
-	);
+	const functionOf = (node: object) =>
+		program.nodeToFunctionCache.get(node as ESTree.Node)?.fnIndex;
+	program.feedback?.targets.bind(functionOf);
+	program.feedback?.entries.bind(functionOf);
 	CoreEditor.configureProgram(program.core, {
 		stringConstants: program.stringConstants,
 		bigintConstants: program.bigintConstants,

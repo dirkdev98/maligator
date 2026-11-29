@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <signal.h>
 #endif
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -647,11 +648,32 @@ static void mal_feedback_write_site(
 }
 
 #if MAL_FEEDBACK_HISTORY
+/** How often an interpreted function was entered, and the kinds its parameters held. */
+typedef struct MalFeedbackEntry {
+    u64 executions;
+    // Per declared parameter, one MAL_FEEDBACK_ENTRY_* bit per kind it held.
+    u8 kinds[];
+} MalFeedbackEntry;
+
 struct MalFeedbackHistory {
     MalFeedbackSite *sites;
     // A power of two, at most half full.
     usize capacity;
     usize count;
+    // Per VM function index, its entries; null for a function never entered.
+    MalFeedbackEntry **entries;
+    i32 entry_capacity;
+};
+
+enum {
+    MAL_FEEDBACK_ENTRY_INT32 = 1,
+    MAL_FEEDBACK_ENTRY_DOUBLE = 2,
+    MAL_FEEDBACK_ENTRY_BOOLEAN = 4,
+    MAL_FEEDBACK_ENTRY_STRING = 8,
+    MAL_FEEDBACK_ENTRY_UNDEFINED = 16,
+    MAL_FEEDBACK_ENTRY_NULL = 32,
+    MAL_FEEDBACK_ENTRY_OBJECT = 64,
+    MAL_FEEDBACK_ENTRY_OTHER = 128,
 };
 
 _Atomic(MalFeedbackHistory *) mal_feedback_history = nullptr;
@@ -874,6 +896,54 @@ void mal_feedback_observe_invocation(
     mal_feedback_count_invocation(history, instruction, construct);
 }
 
+// The canonical rule of `mal_ops_number_value`: a Number is int32 when it is
+// integral, in range and not -0, whichever encoding the caller boxed it in.
+static u8 mal_feedback_entry_kind(MalValue value) {
+    if (mal_value_is_int32(value)) return MAL_FEEDBACK_ENTRY_INT32;
+    if (mal_value_is_f64(value)) {
+        f64 number = mal_value_to_f64(value);
+        return number >= INT32_MIN && number <= INT32_MAX && number == (f64) (i32) number &&
+                (number != 0 || !signbit(number))
+            ? MAL_FEEDBACK_ENTRY_INT32 : MAL_FEEDBACK_ENTRY_DOUBLE;
+    }
+    if (mal_value_is_boolean(value)) return MAL_FEEDBACK_ENTRY_BOOLEAN;
+    if (mal_value_is_string(value)) return MAL_FEEDBACK_ENTRY_STRING;
+    if (mal_value_is_undefined(value)) return MAL_FEEDBACK_ENTRY_UNDEFINED;
+    if (mal_value_is_null(value)) return MAL_FEEDBACK_ENTRY_NULL;
+    if (mal_value_is_object(value)) return MAL_FEEDBACK_ENTRY_OBJECT;
+    return MAL_FEEDBACK_ENTRY_OTHER;
+}
+
+void mal_feedback_observe_entry(
+    MalFeedbackHistory *history, i32 function_index, const MalValue *parameters, i32 count
+) {
+    if (count < 0 || function_index < 0) return;
+    if (function_index >= history->entry_capacity) {
+        i32 capacity = history->entry_capacity == 0 ? 1024 : history->entry_capacity;
+        while (capacity <= function_index) {
+            if (capacity > INT32_MAX / 2) return;
+            capacity *= 2;
+        }
+        MalFeedbackEntry **grown =
+            realloc(history->entries, (usize) capacity * sizeof(MalFeedbackEntry *));
+        if (grown == nullptr) return;
+        memset(
+            grown + history->entry_capacity, 0,
+            (usize) (capacity - history->entry_capacity) * sizeof(MalFeedbackEntry *));
+        history->entries = grown;
+        history->entry_capacity = capacity;
+    }
+    MalFeedbackEntry *entry = history->entries[function_index];
+    if (entry == nullptr) {
+        entry = calloc(1, sizeof(MalFeedbackEntry) + (usize) count);
+        if (entry == nullptr) return;
+        history->entries[function_index] = entry;
+    }
+    entry->executions++;
+    for (i32 parameter = 0; parameter < count; parameter++)
+        entry->kinds[parameter] |= mal_feedback_entry_kind(parameters[parameter]);
+}
+
 /**
  * The function holding a call site's instruction and the instruction's source
  * position id, false when no interpreted function holds it. Loading removes
@@ -927,12 +997,33 @@ static void mal_feedback_write_calls(
     }
     mal_feedback_patch_u32(buffer, count_offset, count);
 }
+
+static void mal_feedback_write_entries(
+    MalFeedbackBuffer *buffer, const MalFeedbackHistory *history, const MalRuntimeImage *image
+) {
+    usize count_offset = buffer->length;
+    mal_feedback_u32(buffer, 0);
+    u32 count = 0;
+    i32 limit = history == nullptr ? 0 : history->entry_capacity;
+    if (limit > image->function_count) limit = image->function_count;
+    for (i32 function_index = 0; function_index < limit; function_index++) {
+        const MalFeedbackEntry *entry = history->entries[function_index];
+        if (entry == nullptr) continue;
+        i32 parameters = image->functions[function_index].parameter_count;
+        mal_feedback_u32(buffer, (u32) function_index);
+        mal_feedback_u64(buffer, entry->executions);
+        mal_feedback_u32(buffer, (u32) parameters);
+        mal_feedback_write(buffer, entry->kinds, (usize) parameters);
+        count++;
+    }
+    mal_feedback_patch_u32(buffer, count_offset, count);
+}
 #endif
 
 static void mal_feedback_serialize(MalVm *vm, MalFeedbackBuffer *buffer, MalFeedbackNames *names) {
     const MalRuntimeImage *image = vm->runtime_image;
-    mal_feedback_write(buffer, "MALFDB04", 8);
-    mal_feedback_u32(buffer, 4);
+    mal_feedback_write(buffer, "MALFDB05", 8);
+    mal_feedback_u32(buffer, 5);
     mal_feedback_u32(buffer, (u32) image->function_count);
     mal_feedback_u32(buffer, MAL_KNOWN_PRIMORDIAL_COUNT);
     usize record_count_offset = buffer->length;
@@ -943,6 +1034,7 @@ static void mal_feedback_serialize(MalVm *vm, MalFeedbackBuffer *buffer, MalFeed
         atomic_load_explicit(&mal_feedback_history, memory_order_relaxed);
 #endif
     if (vm->property_cache == nullptr) {
+        mal_feedback_u32(buffer, 0);
         mal_feedback_u32(buffer, 0);
         return;
     }
@@ -984,7 +1076,9 @@ static void mal_feedback_serialize(MalVm *vm, MalFeedbackBuffer *buffer, MalFeed
     mal_feedback_patch_u32(buffer, record_count_offset, record_count);
 #if MAL_FEEDBACK_HISTORY
     mal_feedback_write_calls(buffer, names, history, image);
+    mal_feedback_write_entries(buffer, history, image);
 #else
+    mal_feedback_u32(buffer, 0);
     mal_feedback_u32(buffer, 0);
 #endif
 }
@@ -1027,7 +1121,12 @@ void mal_feedback_finish(MalVm *vm) {
 #if MAL_FEEDBACK_HISTORY
     // Other threads see the old pointer at most, and never follow it.
     MalFeedbackHistory *history = atomic_exchange(&mal_feedback_history, nullptr);
-    if (history != nullptr) free(history->sites);
+    if (history != nullptr) {
+        free(history->sites);
+        for (i32 index = 0; index < history->entry_capacity; index++)
+            free(history->entries[index]);
+        free(history->entries);
+    }
     free(history);
 #endif
 #if !defined(__wasi__)

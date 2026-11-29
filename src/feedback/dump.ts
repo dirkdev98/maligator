@@ -35,14 +35,41 @@ export interface FeedbackCount {
 	readonly count?: number;
 }
 
+/** Kinds of value the recorder tells apart at function entry, in the file's terms. */
+export const FEEDBACK_ENTRY_KINDS = [
+	"int32",
+	"double",
+	"boolean",
+	"string",
+	"undefined",
+	"null",
+	"object",
+	"other",
+] as const;
+
+export type FeedbackEntryKind = (typeof FEEDBACK_ENTRY_KINDS)[number];
+
+/** The site holding a function's entry kinds: at the function's own start, op `entry`. */
+export const FEEDBACK_ENTRY_SITE = "0:entry:*";
+
+/**
+ * What an `entry` site saw: per declared parameter, the kinds it held when the
+ * function was entered, in `FEEDBACK_ENTRY_KINDS` order. Units combine by union
+ * per parameter; the site's `count` buckets the entries.
+ */
+export interface FeedbackParameters {
+	readonly parameters?: ReadonlyArray<ReadonlyArray<FeedbackEntryKind>>;
+}
+
 /**
  * What one site observed: a property site's receivers and the functions it
- * loaded, or a `call` or `construct` site's execution count and a plain call's
- * callees.
+ * loaded, a `call` or `construct` site's execution count and a plain call's
+ * callees, or a function `entry`'s parameter kinds.
  */
 export type FeedbackSiteValue = (FeedbackPropertyValue | Record<never, never>) &
 	FeedbackTargets &
-	FeedbackCount;
+	FeedbackCount &
+	FeedbackParameters;
 
 /** A function the runtime named: a VM function index, or a known primordial node. */
 export interface FeedbackDumpTarget {
@@ -82,6 +109,14 @@ export interface FeedbackDumpCall {
 	readonly targets: FeedbackDumpTargets;
 }
 
+/** An interpreted function that was entered: per declared parameter, its kind bits. */
+export interface FeedbackDumpEntry {
+	readonly functionIndex: number;
+	readonly executions: number;
+	/** Bit `i` set when the parameter held `FEEDBACK_ENTRY_KINDS[i]`. */
+	readonly kinds: ReadonlyArray<number>;
+}
+
 export interface FeedbackDumpFunction {
 	readonly functionIndex: number;
 	readonly propertyIcCount: number;
@@ -95,10 +130,11 @@ export interface FeedbackDump {
 	readonly primordialCount: number;
 	readonly functions: ReadonlyArray<FeedbackDumpFunction>;
 	readonly calls: ReadonlyArray<FeedbackDumpCall>;
+	readonly entries: ReadonlyArray<FeedbackDumpEntry>;
 }
 
-const MAGIC = "MALFDB04";
-const VERSION = 4;
+const MAGIC = "MALFDB05";
+const VERSION = 5;
 const TARGET_KINDS: ReadonlyArray<FeedbackDumpTarget["kind"] | undefined> = [
 	undefined,
 	"source",
@@ -212,8 +248,17 @@ export function parseFeedbackDump(bytes: Uint8Array): FeedbackDump {
 			targets: targets(),
 		});
 	}
+	const entries: Array<FeedbackDumpEntry> = [];
+	for (let count = u32(); count > 0; count--) {
+		const functionIndex = u32();
+		const low = u32();
+		const executions = u32() * 2 ** 32 + low;
+		const kinds: Array<number> = [];
+		for (let parameters = u32(); parameters > 0; parameters--) kinds.push(u8());
+		entries.push({ functionIndex, executions, kinds });
+	}
 	if (offset !== bytes.byteLength) throw new Error("feedback dump has trailing data");
-	return { functionCount, primordialCount, functions, calls };
+	return { functionCount, primordialCount, functions, calls, entries };
 }
 
 /**
@@ -242,6 +287,11 @@ export function feedbackPropertyValue(site: FeedbackDumpSite): FeedbackPropertyV
 	return site.shapes.length === 0
 		? { megamorphic: true }
 		: { shapes: site.shapes, ...kind };
+}
+
+/** The kind names of a parameter's kind bits, in `FEEDBACK_ENTRY_KINDS` order. */
+export function feedbackEntryKinds(bits: number): Array<FeedbackEntryKind> {
+	return FEEDBACK_ENTRY_KINDS.filter((_, index) => (bits & (1 << index)) !== 0);
 }
 
 /**

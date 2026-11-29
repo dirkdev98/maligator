@@ -2494,6 +2494,7 @@ static inline void mal_vm_init_function_frame(
 #if MAL_REALMS
     frame->realm = vm->current_realm;
 #endif
+    MAL_FEEDBACK_OBSERVE_ENTRY(function_index, registers, function->parameter_count);
 }
 
 bool mal_vm_push_function_frame(

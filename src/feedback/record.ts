@@ -21,9 +21,25 @@ import type {
 } from "../compiler/target/feedback-site-table.ts";
 import { deserializeRuntimeImage } from "../compiler/target/program-image-codec.ts";
 import { SourceProfileIdentities } from "../source-profile-identity.ts";
-import { feedbackCountBucket, feedbackPropertyValue, parseFeedbackDump } from "./dump.ts";
-import type { FeedbackDumpTargets, FeedbackSiteValue, FeedbackTargets } from "./dump.ts";
-import { combineSiteValues, combineTargets, writeFeedbackUnit } from "./feedback-file.ts";
+import {
+	FEEDBACK_ENTRY_SITE,
+	feedbackCountBucket,
+	feedbackEntryKinds,
+	feedbackPropertyValue,
+	parseFeedbackDump,
+} from "./dump.ts";
+import type {
+	FeedbackDumpTargets,
+	FeedbackEntryKind,
+	FeedbackSiteValue,
+	FeedbackTargets,
+} from "./dump.ts";
+import {
+	combineParameters,
+	combineSiteValues,
+	combineTargets,
+	writeFeedbackUnit,
+} from "./feedback-file.ts";
 import { feedbackModuleKey } from "./project.ts";
 
 export interface FeedbackRecording {
@@ -44,6 +60,13 @@ export interface FeedbackRecording {
 export interface FeedbackRecordingSummary {
 	readonly functions: number;
 	readonly sites: number;
+}
+
+interface RecordedFunctionSites {
+	module: string;
+	revision: string;
+	start: number;
+	sites: Map<string, FeedbackSiteValue>;
 }
 
 type SourceFunction =
@@ -269,15 +292,7 @@ export function recordFeedback(recording: FeedbackRecording): FeedbackRecordingS
 		}
 		return names.size === 0 ? {} : { targets: [...names].sort() };
 	};
-	const functions = new Map<
-		string,
-		{
-			module: string;
-			revision: string;
-			start: number;
-			sites: Map<string, FeedbackSiteValue>;
-		}
-	>();
+	const functions = new Map<string, RecordedFunctionSites>();
 	const recordSite = (
 		position: { file: string; line: number; column: number },
 		op: string,
@@ -371,6 +386,49 @@ export function recordFeedback(recording: FeedbackRecording): FeedbackRecordingS
 		}
 	for (const { site, op, executions, targets } of calls.values())
 		recordSite(site, op, "*", { count: feedbackCountBucket(executions), ...targets });
+	// A function's entries land on its own `0:entry:*` site; copies of one source
+	// function, in several images or specialized, sum their entries and union their kinds.
+	const entries = new Map<
+		RecordedFunctionSites,
+		{ executions: number; parameters: Array<Array<FeedbackEntryKind>> }
+	>();
+	for (const entry of dump.entries) {
+		const source = functionSources[entry.functionIndex];
+		if (source === undefined) continue;
+		const located = locate(
+			source.position,
+			true,
+			source.kind === "created" ? source.ordinal : undefined,
+		);
+		if (located === undefined) continue;
+		const { origin, identity } = located;
+		let fn = functions.get(identity.origin);
+		if (fn === undefined) {
+			fn = {
+				module: origin.source.moduleKey,
+				revision: identity.revision,
+				start: origin.start,
+				sites: new Map(),
+			};
+			functions.set(identity.origin, fn);
+		}
+		const parameters = entry.kinds.map((bits) => feedbackEntryKinds(bits));
+		const known = entries.get(fn);
+		if (known === undefined)
+			entries.set(fn, { executions: entry.executions, parameters });
+		else {
+			known.executions += entry.executions;
+			known.parameters = combineParameters(
+				{ parameters: known.parameters },
+				{ parameters },
+			).parameters as Array<Array<FeedbackEntryKind>>;
+		}
+	}
+	for (const [fn, { executions, parameters }] of entries)
+		fn.sites.set(FEEDBACK_ENTRY_SITE, {
+			count: feedbackCountBucket(executions),
+			parameters,
+		});
 
 	writeFeedbackUnit(recording.output, recording.unit, functions, recording.root);
 	let siteCount = 0;

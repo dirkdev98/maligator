@@ -77,6 +77,7 @@ import {
 	coreFactoryProjection,
 } from "./core-factory-projections.ts";
 import { coreCallSiteCount } from "./core-feedback.ts";
+import type { CoreFeedback } from "./core-feedback.ts";
 import {
 	coreCaptureOwners,
 	coreCreatesFunctions,
@@ -6714,6 +6715,62 @@ function discoverProgramCallResultIdentities(
 	return results;
 }
 
+/**
+ * Retired instructions an applied transform saves per execution of the work it
+ * removes, measured with each kind skipped after admission: Express's exact
+ * inlines with feedback (an inlined call against a direct call), its inlined
+ * constructs, and a kernel's `forEach` callback invocations. A guarded inline
+ * keeps its guard and saved half of what an exact one did in the same kernel.
+ * Only the ratios order candidates.
+ */
+const RECORDED_SAVING_PER_EXECUTION = Object.freeze({
+	call: 33,
+	guardedCall: 16,
+	construct: 175,
+	callback: 168,
+});
+
+// A log2 bucket's lower bound; every estimate scales alike, so the order holds.
+function bucketExecutions(bucket: number): number {
+	return bucket === 0 ? 0 : 2 ** (bucket - 1);
+}
+
+function recordedTransformSaving(
+	feedback: CoreFeedback,
+	program: CoreProgram,
+	candidate: CoreTransformCandidate,
+): number | undefined {
+	const fn = program.function(candidate.caller);
+	const site = coreCallSiteCount(feedback, program, fn, candidate.site);
+	if (candidate.kind === "array-iteration-inline") {
+		// The saving recurs per callback invocation, which the passing call's count
+		// misses; the callback's own entries count them, or else the static
+		// per-element estimate does.
+		if (site === 0) return 0;
+		const entries = feedback.entries.count(candidate.targets[0]!);
+		const executions =
+			entries !== undefined
+				? bucketExecutions(entries)
+				: site === undefined
+					? undefined
+					: bucketExecutions(site) * ARRAY_ITERATION_CALLBACK_EXPOSURE;
+		return executions === undefined
+			? undefined
+			: executions * RECORDED_SAVING_PER_EXECUTION.callback;
+	}
+	if (site === undefined) return undefined;
+	const perExecution =
+		fn.registry.byId(fn.instructionOpcode(candidate.site)).callTransfer?.invocation ===
+		"construct"
+			? RECORDED_SAVING_PER_EXECUTION.construct
+			: candidate.kind === "guarded-inline" ||
+				  candidate.kind === "guarded-read-accessor" ||
+				  candidate.kind === "finite-dispatch"
+				? RECORDED_SAVING_PER_EXECUTION.guardedCall
+				: RECORDED_SAVING_PER_EXECUTION.call;
+	return bucketExecutions(site) * perExecution;
+}
+
 export function runCoreCrossCallTransforms(
 	program: CoreProgram,
 	analyses: CoreAnalysisManager,
@@ -6739,12 +6796,12 @@ export function runCoreCrossCallTransforms(
 			readAccessors,
 			collectAccessorWork,
 		);
-	// The program budget buys the transforms at the sites a recorded run made
-	// busiest first, within each priority class; the region planner keeps the
+	// The program budget buys the transforms that would have saved the most in a
+	// recorded run first, within each priority class; the region planner keeps the
 	// static order, where ordering by counts paid no better than a larger budget.
 	const baseline = service.siteCountApplications();
-	service.orderBySiteCount((caller, site) =>
-		coreCallSiteCount(feedback, program, program.function(caller), site),
+	service.orderByRecordedSaving((candidate) =>
+		recordedTransformSaving(feedback, program, candidate),
 	);
 	try {
 		const result = runCrossCallTransformPhase(
@@ -6770,7 +6827,7 @@ export function runCoreCrossCallTransforms(
 			}),
 		});
 	} finally {
-		service.orderBySiteCount(undefined);
+		service.orderByRecordedSaving(undefined);
 	}
 }
 
