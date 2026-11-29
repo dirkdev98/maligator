@@ -138,11 +138,13 @@ static generated-code size and helper counts do not establish runtime cost.
       resize would let the Core store keep its number columns in typed arrays.
 
 - [ ] Widen body entries to the functions still on the ordinary entry: more than four
-      parameters, `arguments`, rest or `new.target` readers, generators, async functions,
-      class constructors and functions that already have typed direct entries. Loads from
-      `this` inside a body still compare its shape each time; carrying the caller's
-      class-cell proof into a second entry, or a summary of what callees can change,
-      would remove that.
+      parameters, readers of `arguments` beyond its length, rest or `new.target` readers,
+      generators, async functions, class constructors and functions that already have
+      typed direct entries. A rest parameter needs the arguments in memory anyway, and
+      Express's `debug(...args)` already defers its array, so a body entry would save it
+      little. Loads from `this` inside a body still compare its shape each time; carrying
+      the caller's class-cell proof into a second entry, or a summary of what callees
+      can change, would remove that.
 
 - [ ] Widen the guarded accessor reads: typed-array element reads still fall back to
       the call, number arguments are boxed at the site and decoded again in the
@@ -159,14 +161,14 @@ static generated-code size and helper counts do not establish runtime cost.
 - [ ] Let recorded call targets reach more calls. A generic call that ran with one
       recorded source function enters that function behind a function-index guard,
       through its body entry or else its ordinary entry, and drops the builtin guess a
-      method name would get (`req.get` as `Map.prototype.get`). Express's ordinary-entry
-      targets are mostly `arguments.length` readers (`app.set`, `res.set`); a body entry
-      that also takes the argument count would serve them. Callback and closure-factory
-      specialization clone functions, and closures of a clone carry the clone's index,
-      so a guard naming the original misses there (self-compile: 0.34M misses against
-      8.4M hits, too few to pay for provenance yet). Sites with two to four recorded
-      targets stay generic: Express has none and self-compile about 1% of the recorded
-      call volume. A method call whose property load the recorder didn't key, such as
+      method name would get (`req.get` as `Map.prototype.get`). Express's remaining
+      ordinary-entry targets are mostly `debug`'s rest parameter, targets with typed
+      direct entries and functions with more than four parameters. Callback and
+      closure-factory specialization clone functions, and closures of a clone carry the
+      clone's index, so a guard naming the original misses there (self-compile: 0.34M
+      misses against 8.4M hits, too few to pay for provenance yet). Sites with two to
+      four recorded targets stay generic: Express has none and self-compile about 1% of
+      the recorded call volume. A method call whose property load the recorder didn't key, such as
       one that ran once after a loop over the same method, gets no target. Next:
       versions of the hottest targets that take their recorded parameter kinds unboxed.
 
@@ -495,9 +497,18 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       of Express's. Freeing the side buffers dead cells own costs 151 to 210
       instructions each inside the sweeps (0.9% of self-compile, mostly Sets, Maps and
       iterators; 2.2% of Express, objects and arrays with out-of-line storage); inline
-      small storage or let the sweep free buffers with their owner. Express objects
-      outgrow their inline slots 4.2 times per request: size allocations per site from
-      slack tracking. 98% of card-barrier calls see a young owner (up to 0.3% and
+      small storage or let the sweep free buffers with their owner. RegExp `exec`
+      results create a named-property buffer at birth for `index`, `input` and
+      `groups` (about 0.43% of Express). 43% to 54% of self-compile's Maps and Sets die
+      empty, yet allocate and free storage (about 0.31%). Object literals with
+      conditional spreads start with one slot though their maximum size is known, and
+      some array literals grow past their length while being built. Sizing objects
+      per allocation site from recordings or slack tracking is stable (p95 equals max
+      at nearly every growing site) but pays little on real code: 98% of Express's
+      grows come from the in-process benchmark harness's fake request and response
+      objects, which a real `http` server builds natively (reserve slots there
+      instead), and self-compile would gain about 0.18%; array, Map and Set sizes
+      depend on the input. 98% of card-barrier calls see a young owner (up to 0.3% and
       0.8%). Arrays have no element kinds, so major marking scans 110M element slots on
       self-compile, 92% of them numbers; and the tracer marks shape keys once per
       object rather than once per shape. Recorded types for pretenuring, pointer-free
