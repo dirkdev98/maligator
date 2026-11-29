@@ -111,6 +111,7 @@ import type {
 } from "./core-target-ir.ts";
 import {
 	coreTargetFunctionIndex,
+	NATIVE_BODY_ENTRY_PARAMETERS,
 	targetInstructionUsesPropertyCache,
 } from "./core-target-ir.ts";
 import {
@@ -124,7 +125,6 @@ import { planRecordedCallTargets } from "./lower-recorded-calls.ts";
 import type { mappedFunctionArrayCallHints } from "./mapped-function-array-hints.ts";
 import { planCoreDirectClosures } from "./plan-direct-closures.ts";
 import type { CoreDirectClosurePlan } from "./plan-direct-closures.ts";
-import { NATIVE_BODY_ENTRY_PARAMETERS } from "./render-native-c.ts";
 import { verifyCoreTargetBlockLayout } from "./verify-core-target-layout.ts";
 
 export type {

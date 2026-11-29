@@ -23,7 +23,9 @@ const s2 = Symbol("s2");
 const s3 = Symbol("s3");
 
 // A request tagged once per routing step, as router 2.3.0 tags every request with
-// its matched route, and saves and restores the tag around nested dispatch.
+// its matched route, and saves and restores the tag around nested dispatch. The
+// first argument sets the request count: the site-cache counter test runs many,
+// while the GC stress runs, which collect at every safepoint, keep the default.
 const matchedRoute = Symbol("matchedRoute");
 const requestPrototype = Object.create({
 	header(name) {
@@ -36,7 +38,7 @@ function restore(obj, ...props) {
 		for (let i = 0; i < props.length; i++) obj[props[i]] = vals[i];
 	};
 }
-const REQUESTS = 20000;
+const REQUESTS = Number(process.argv[2] ?? 200);
 let checksum = 0;
 for (let index = 0; index < REQUESTS; index++) {
 	const req = Object.create(requestPrototype);

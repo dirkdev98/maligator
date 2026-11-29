@@ -28,6 +28,15 @@ import {
 } from "../shared/integer-range.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 
+/**
+ * Parameters a native body entry takes in registers. Past this, the fixed `vm`,
+ * `this_value`, `env` and `callee` push parameters onto the stack on arm64. The
+ * runtime has one `mal_vm_construct_body_<count>` helper per count up to it. Target
+ * lowering plans recorded calls against it without importing the native renderer,
+ * which would pull the whole C backend into the embedded eval compiler.
+ */
+export const NATIVE_BODY_ENTRY_PARAMETERS = 4;
+
 export function targetInstructionUsesPropertyCache(
 	instruction: CompilerInstruction,
 ): boolean {

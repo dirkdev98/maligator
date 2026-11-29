@@ -73,6 +73,7 @@ import {
 } from "../shared/native-string-switch.ts";
 import { staticDataQueryTag } from "../shared/static-data-query.ts";
 import { bytecodeLoopInstructions } from "./bytecode-loops.ts";
+import { NATIVE_BODY_ENTRY_PARAMETERS } from "./core-target-ir.ts";
 import {
 	emitBinaryOperator,
 	emitIntrinsic,
@@ -1025,13 +1026,6 @@ export const COMPILED_FUNCTION_DECLARATION =
 
 // Generated frames index their arrays only by constants, so the per-call canary is waste.
 const NATIVE_ENTRY_ATTRIBUTES = "__attribute__((no_stack_protector)) ";
-
-/**
- * Parameters a body entry takes in registers. Past this, the fixed `vm`, `this_value`,
- * `env` and `callee` push parameters onto the stack on arm64. The runtime has one
- * `mal_vm_construct_body_<count>` helper per count up to it.
- */
-export const NATIVE_BODY_ENTRY_PARAMETERS = 4;
 
 /**
  * Instructions that read what a body entry does not receive: the argument slice beyond

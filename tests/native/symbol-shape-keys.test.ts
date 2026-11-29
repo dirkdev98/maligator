@@ -18,6 +18,20 @@ function field(line: string, name: string): number {
 	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
 }
 
+function inlineCacheStats(binary: string, requests: number): string {
+	const result = spawnSync(binary, [String(requests)], {
+		env: { ...process.env, MAL_PERF_STATS: "1" },
+		encoding: "utf-8",
+	});
+	expect(result.status, result.stderr || result.stdout).toBe(0);
+	assertResultPass(result.stdout);
+	const line = result.stderr
+		.split("\n")
+		.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
+	expect(line).toBeDefined();
+	return line ?? "";
+}
+
 describe("public symbol keys in shapes", () => {
 	let compiled: string;
 	let interpreted: string;
@@ -40,21 +54,16 @@ describe("public symbol keys in shapes", () => {
 	}
 
 	it("serves a per-request symbol tag from the site caches", () => {
-		const result = spawnSync(compiled, [], {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-			encoding: "utf-8",
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertResultPass(result.stdout);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
-		expect(line).toBeDefined();
-		// Each of the fixture's 20,000 requests saves, sets, reads and restores its tag:
-		// five stores and three loads, which all take the complete keyed path when the
-		// tag lives in an overflow table.
+		// Each request saves, sets, reads and restores its tag: five stores and three
+		// loads, which all take the complete keyed path when the tag lives in an
+		// overflow table. The fixture's other sections take that path on purpose, so
+		// only what the requests add counts.
 		const requests = 20_000;
-		expect(field(line ?? "", "store_plain_generic")).toBeLessThan(0.25 * requests);
-		expect(field(line ?? "", "load_plain_generic")).toBeLessThan(0.25 * requests);
+		const idle = inlineCacheStats(compiled, 0);
+		const busy = inlineCacheStats(compiled, requests);
+		for (const counter of ["store_plain_generic", "load_plain_generic"]) {
+			expect(field(idle, counter)).toBeGreaterThanOrEqual(0);
+			expect(field(busy, counter) - field(idle, counter)).toBeLessThan(0.25 * requests);
+		}
 	});
 });
