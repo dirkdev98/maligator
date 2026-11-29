@@ -235,7 +235,12 @@ static generated-code size and helper counts do not establish runtime cost.
       uses).
 
 - [ ] Order program-wide specialization discovery by hotness or cost. The discovery
-      budget skips about half of Express's functions for every local specialization.
+      budget skips about half of Express's functions for every local specialization,
+      and 27,922 of self-compile's 51,021 candidates, among them the cursor plans of
+      Array, Set and Map loops and most sort comparators (4.3M calls of `sortedIds`'s
+      `(l, r) => l - r` alone). A 16x budget removes 58% of the iterator objects but
+      measures -0.35% on self-compile (+12% binary) and +0.45% on Express, and ordering
+      by recorded counts reaches no more, so the cost model has to pick the sites.
 
 - [ ] Port the callee-summary refinement of direct calls into Core. The pass that
       applied a known callee's effect summary to its call (`refine-direct-call-effects`)
@@ -308,7 +313,10 @@ static generated-code size and helper counts do not establish runtime cost.
       refills about 0.2 times per request. A layout-keyed inherited-getter row removes
       those refills, but on in-process Express the gain stayed within run noise
       (−644 instructions per request, standard error 676), so wait for a workload
-      that reads inherited getters through many shapes.
+      that reads inherited getters through many shapes. A class getter read at a site
+      that sees two classes falls back to a full string-key lookup on every read
+      (about 1,750 instructions against 166 at a monomorphic row): rare here
+      (self-compile 20k reads, Express 0.4 per request), but a cliff.
 
 - [ ] Bring a guarded method inlined in a loop to the hand-inlined level. For
       `points[i].weight()` with `weight() { return this.x * 2 }`, the guarded inline
@@ -466,6 +474,17 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       picks the Map or Set cursor only for collections built in the same function and
       guesses an array otherwise; when the guess fails every step calls the runtime.
       Retry with the collection cursor once, as the String cursor already does.
+
+- [ ] Call a `for...of` site's recorded `next` directly. A custom iterator runs the
+      full protocol even for `for (const v of new Cursor(data))`: self-compile makes
+      16.4M runtime steps into the four `next` methods of `core-id-cursors.ts`, and
+      javascript-v2 1.08M into `range`. A recording that names the `next` target per
+      site (99.3% the same single target between a training and a measured input) lets
+      production check the iterator's `next` once at loop entry, which is exact since
+      `next` is read once per iterator, then call it directly (about 182 instructions
+      saved per step) or inline it (240): self-compile -1.0% to -1.4%, javascript-v2
+      about -3%, Express nothing. Removing the `{done, value}` result object would save
+      up to 280 more per step.
 
 - [ ] Bound one typed-store side-exit experiment to core-to-execution or optimizer-queue
       and the corresponding compiler loop. First establish removable executed cost; then
