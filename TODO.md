@@ -169,6 +169,17 @@ static generated-code size and helper counts do not establish runtime cost.
       entry (see the body-entry item). Next: versions of the hottest targets that take
       their recorded parameter kinds unboxed.
 
+- [ ] Make typed function versions pay before using recorded parameter kinds.
+      Number variants of self-compile's 200 most-entered functions, chosen from kinds
+      recorded at function entry and run through the existing canonical-dispatch typed
+      entries, made it 0.63% slower: compiled frames can't tail-call, so each variant
+      hit sets up a second frame, only 1.9M of about 52M variant entries came from call
+      sites already holding unboxed arguments, and the hot Number parameters are int32
+      ids used as keys, which gain little as f64. M6 bounds all feedback-only Number
+      checks on parameters at 0.39%. A frameless dispatcher in front of the body and an
+      int32 parameter ABI come first; object and `this` kinds (one class 69% of the time
+      on self-compile) are where the remaining volume is.
+
 - [ ] Count calls that development builds move into their caller. Their call sites
       leave no interpreted CALL to count, so production builds see them as unknown
       hotness (40 of 1,453 cross-call transforms on self-compile).
