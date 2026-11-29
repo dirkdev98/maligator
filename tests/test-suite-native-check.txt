@@ -20,6 +20,7 @@ tests/native/eval-gc-runtime-compilation-p0.test.ts
 tests/native/express-smoke.test.ts
 tests/native/function-call-direct.test.ts
 tests/native/direct-entry-abi.test.ts
+tests/native/body-entries.test.ts
 tests/native/native-callback-transport.test.ts
 tests/native/compiler-entry-chains.test.ts
 tests/native/error-constructor-roots.test.ts

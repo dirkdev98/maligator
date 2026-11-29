@@ -478,6 +478,9 @@ typedef struct MalPerfStats {
     u64 argument_snapshot_temporary_copies;
     u64 arguments_objects;
 	u64 direct_entry_hits;
+	/** Known-target calls entering a body entry, and ordinary entries adapting into one. */
+	u64 body_entry_calls;
+	u64 body_entry_adapter_calls;
 	u64 record_materializations;
 	u64 numeric_sort_callback_calls;
 	u64 numeric_sort_kernel_runs;

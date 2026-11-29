@@ -87,6 +87,17 @@ export interface CoreClassLayoutPlan {
 		CoreFunctionId,
 		ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite>
 	>;
+	/**
+	 * Calls of a method a class-layout site loaded on the call's own receiver, with the
+	 * execution indices of the methods its candidates resolve to. A cell admits a
+	 * layout only when each of its methods is the function with the recorded index, so
+	 * a hit gives the callee exactly and a guard on the callee's index can call it
+	 * directly; a miss loads some other value and keeps the generic call.
+	 */
+	readonly methodCalls: ReadonlyMap<
+		CoreFunctionId,
+		ReadonlyMap<CoreInstructionId, ReadonlyArray<number>>
+	>;
 }
 
 interface PlannedLayout {
@@ -452,7 +463,12 @@ export function planCoreClassLayouts(
 		CoreFunctionId,
 		Map<CoreInstructionId, CompilerClassLayoutSite>
 	>();
-	if (layouts.length === 0) return { layouts, sites, receiverReserves };
+	const methodCallTargets = new Map<
+		CoreFunctionId,
+		Map<CoreInstructionId, ReadonlyArray<number>>
+	>();
+	if (layouts.length === 0)
+		return { layouts, sites, receiverReserves, methodCalls: methodCallTargets };
 	const site = (
 		classes: ReadonlyArray<CoreFunctionId> | undefined,
 		select: (layout: PlannedLayout) => number | undefined,
@@ -539,7 +555,25 @@ export function planCoreClassLayouts(
 			const arms = result.candidates
 				.filter(({ layout, index }) => accessorLayouts.get(layout)?.accessors.has(index))
 				.slice(0, CLASS_ACCESSOR_SITE_ARMS);
-			if (arms.length === 0) continue;
+			if (arms.length === 0) {
+				const targets = [
+					...new Set(
+						result.candidates.map(
+							({ layout, index }) => layouts[layout]!.methods[index * 2 + 1]!,
+						),
+					),
+				].sort((left, right) => left - right);
+				for (const call of methodCalls(fn, instruction)) {
+					let calls = methodCallTargets.get(core);
+					if (calls === undefined)
+						methodCallTargets.set(
+							core,
+							(calls = new Map<CoreInstructionId, ReadonlyArray<number>>()),
+						);
+					calls.set(call, targets);
+				}
+				continue;
+			}
 			const accessors = arms.map(({ layout, index }) =>
 				accessorLayouts.get(layout)!.accessors.get(index)!,
 			);
@@ -556,5 +590,5 @@ export function planCoreClassLayouts(
 		}
 		if (functionSites !== undefined) sites.set(core, functionSites);
 	}
-	return { layouts, sites, receiverReserves };
+	return { layouts, sites, receiverReserves, methodCalls: methodCallTargets };
 }

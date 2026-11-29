@@ -2209,6 +2209,68 @@ MalValue mal_vm_callee_this(MalVm *vm, const MalFunction *function, MalValue thi
     return this_value;
 }
 
+static inline MalValue mal_vm_body_argument(const MalValue *args, i32 arg_count, i32 index) {
+    return arg_count > index ? args[index] : MAL_VALUE_UNDEFINED;
+}
+
+static MalValue mal_vm_constructed(MalVm *vm, MalValue value, MalValue this_value, MalValue new_target) {
+    return vm->completion.kind == MAL_COMPLETION_THROW
+        ? MAL_VALUE_UNDEFINED
+        : mal_ops_construct_result(value, this_value, new_target);
+}
+
+MalValue mal_vm_construct_body_0(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry0 body
+) {
+    (void) args;
+    (void) arg_count;
+    return mal_vm_constructed(vm, body(vm, this_value, env, callee), this_value, new_target);
+}
+
+MalValue mal_vm_construct_body_1(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry1 body
+) {
+    MalValue value = body(vm, this_value, mal_vm_body_argument(args, arg_count, 0), env, callee);
+    return mal_vm_constructed(vm, value, this_value, new_target);
+}
+
+MalValue mal_vm_construct_body_2(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry2 body
+) {
+    MalValue value = body(
+        vm, this_value, mal_vm_body_argument(args, arg_count, 0),
+        mal_vm_body_argument(args, arg_count, 1), env, callee
+    );
+    return mal_vm_constructed(vm, value, this_value, new_target);
+}
+
+MalValue mal_vm_construct_body_3(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry3 body
+) {
+    MalValue value = body(
+        vm, this_value, mal_vm_body_argument(args, arg_count, 0),
+        mal_vm_body_argument(args, arg_count, 1), mal_vm_body_argument(args, arg_count, 2), env,
+        callee
+    );
+    return mal_vm_constructed(vm, value, this_value, new_target);
+}
+
+MalValue mal_vm_construct_body_4(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry4 body
+) {
+    MalValue value = body(
+        vm, this_value, mal_vm_body_argument(args, arg_count, 0),
+        mal_vm_body_argument(args, arg_count, 1), mal_vm_body_argument(args, arg_count, 2),
+        mal_vm_body_argument(args, arg_count, 3), env, callee
+    );
+    return mal_vm_constructed(vm, value, this_value, new_target);
+}
+
 #if MAL_REALMS
 bool mal_vm_owns_realm(const MalVm *vm, const MalRealm *realm) {
     if (realm == nullptr) return false;

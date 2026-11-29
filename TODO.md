@@ -129,6 +129,13 @@ static generated-code size and helper counts do not establish runtime cost.
       saves 99 to 137 per call on small bodies, so the open question is which sites
       deserve the budget.
 
+- [ ] Widen body entries to the functions still on the ordinary entry: more than four
+      parameters, `arguments`, rest or `new.target` readers, generators, async functions,
+      class constructors and functions that already have typed direct entries. Loads from
+      `this` inside a body still compare its shape each time; carrying the caller's
+      class-cell proof into a second entry, or a summary of what callees can change,
+      would remove that.
+
 - [ ] Widen the guarded accessor reads: typed-array element reads still fall back to
       the call, number arguments are boxed at the site and decoded again in the
       accessor (an int32-key variant would save both), and a macro for the per-site

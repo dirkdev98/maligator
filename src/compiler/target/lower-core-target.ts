@@ -1842,6 +1842,7 @@ function prepareFunctionForTargets(
 	siteFacts: ReadonlyMap<string, CompilerSiteFacts>,
 	instructionSites: WeakMap<object, CompilerSiteFacts>,
 	classLayoutSites: ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite> | undefined,
+	classLayoutCalls: ReadonlyMap<CoreInstructionId, ReadonlyArray<number>> | undefined,
 	receiverReserve: number | undefined,
 	exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>,
 	foreignCalls: ReadonlyMap<CoreInstructionId, FfiDirectEntry>,
@@ -2101,6 +2102,7 @@ function prepareFunctionForTargets(
 		siteFacts,
 		instructionSites,
 		classLayoutSites,
+		classLayoutCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2162,6 +2164,24 @@ function lowerOmittedMethod(
 	};
 }
 
+/** A generic call: no Core plan named its target, a builtin or a foreign entry. */
+function callHasNoTargetPlan(
+	call: Extract<CompilerInstruction, { type: "call" }>,
+): boolean {
+	return (
+		call.directFunctionIndex === undefined &&
+		call.guardedFunctionIndices === undefined &&
+		call.directEntryId === undefined &&
+		call.numericSortCallback === undefined &&
+		call.directFunctionCall !== true &&
+		call.directCallTargetFunctionIndex === undefined &&
+		call.directCallbackFunctionIndex === undefined &&
+		call.knownBuiltinCall === undefined &&
+		call.directStringCharCodeAtPosition === undefined &&
+		call.foreignCall === undefined
+	);
+}
+
 function lowerFunctionToTarget(
 	prepared: CoreTargetFunctionPreparation,
 	options: LowerCoreToCoreTargetOptions,
@@ -2186,6 +2206,7 @@ function lowerFunctionToTarget(
 		siteFacts,
 		instructionSites,
 		classLayoutSites,
+		classLayoutCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2515,6 +2536,14 @@ function lowerFunctionToTarget(
 					rebuilt.type === "storePrivate")
 			)
 				rebuilt.classLayout = classLayout;
+			const methodTargets = classLayoutCalls?.get(instruction);
+			if (
+				methodTargets !== undefined &&
+				rebuilt.type === "call" &&
+				rebuilt.classLayout === undefined &&
+				callHasNoTargetPlan(rebuilt)
+			)
+				rebuilt.guardedFunctionIndices = methodTargets;
 			if (directClosures?.creations.has(instruction) && rebuilt.type === "createFunction")
 				rebuilt.directClosure = true;
 			const materialization = directClosures?.materializations.get(instruction);
@@ -3673,6 +3702,7 @@ export function prepareCoreCompilationToTargets(
 			compilation.context.facts.sites,
 			compilation.context.facts.instructionSites,
 			classLayouts.sites.get(core),
+			classLayouts.methodCalls.get(core),
 			classLayouts.receiverReserves.get(core),
 			planCoreExactArrayAccesses(compilation, core),
 			coreForeignCalls(compilation.program.function(core), foreignSlots),

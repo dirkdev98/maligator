@@ -56,6 +56,16 @@ static inline __attribute__((always_inline)) bool mal_class_receiver_is_ordinary
         object->header.type == MAL_HEAP_OBJECT;
 }
 
+/**
+ * `this` as the receiver of a function's class-member sites: the object when it is a
+ * `MAL_HEAP_OBJECT`, otherwise null. A heap type never changes, so a function tests it
+ * once and its `this` sites compare only the shape (and, for methods, the prototype).
+ */
+static inline __attribute__((always_inline)) MalObject *mal_class_ordinary_receiver(MalValue value) {
+    MalObject *object = mal_class_receiver(value);
+    return object != nullptr && mal_class_receiver_is_ordinary(object) ? object : nullptr;
+}
+
 static inline __attribute__((always_inline)) bool mal_class_cell_matches_shape(
     const MalClassLayoutCell *cell, const MalObject *object
 ) {
@@ -90,6 +100,14 @@ static inline __attribute__((always_inline)) bool mal_class_cell_learnable(
      (MAL_CLASS_COUNT(class_layout_slot_hits), true))
 #define MAL_CLASS_METHOD(o, l) \
     ((o) != nullptr && mal_class_cell_matches(&vm->class_cells[l], (o)) && \
+     (MAL_CLASS_COUNT(class_layout_method_hits), true))
+// Sites whose receiver came from `mal_class_ordinary_receiver`.
+#define MAL_CLASS_ORDINARY_SLOT(o, l) \
+    ((o) != nullptr && (o)->shape == vm->class_cells[l].ic.shape && \
+     (MAL_CLASS_COUNT(class_layout_slot_hits), true))
+#define MAL_CLASS_ORDINARY_METHOD(o, l) \
+    ((o) != nullptr && (o)->shape == vm->class_cells[l].ic.shape && \
+     !mal_object_has_public_overflow(o) && mal_object_prototype(o) == vm->class_cells[l].ic.obj && \
      (MAL_CLASS_COUNT(class_layout_method_hits), true))
 // Only ordinary objects can be admitted, so other receivers must not spend probes.
 #define MAL_CLASS_LEARN(o, v, l) \

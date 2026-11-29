@@ -2602,6 +2602,40 @@ static inline MalVm *mal_vm_from_heap(MalHeap *heap) {
 /** Lazily materialize one function's property and shaped-literal cache rows. */
 void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index);
 
+/*
+ * Body entries of compiled functions take their declared parameters in registers. A
+ * constructible function's ordinary entry hands a construction to the helper for its
+ * parameter count, which runs the body as an ordinary call and applies the construct
+ * result rule, so the entry itself stays a frameless tail call for ordinary calls.
+ */
+typedef MalValue (*MalBodyEntry0)(MalVm *, MalValue, MalEnv *, MalValue);
+typedef MalValue (*MalBodyEntry1)(MalVm *, MalValue, MalValue, MalEnv *, MalValue);
+typedef MalValue (*MalBodyEntry2)(MalVm *, MalValue, MalValue, MalValue, MalEnv *, MalValue);
+typedef MalValue (*MalBodyEntry3)(MalVm *, MalValue, MalValue, MalValue, MalValue, MalEnv *, MalValue);
+typedef MalValue (*MalBodyEntry4)(
+    MalVm *, MalValue, MalValue, MalValue, MalValue, MalValue, MalEnv *, MalValue
+);
+MalValue mal_vm_construct_body_0(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry0 body
+);
+MalValue mal_vm_construct_body_1(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry1 body
+);
+MalValue mal_vm_construct_body_2(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry2 body
+);
+MalValue mal_vm_construct_body_3(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry3 body
+);
+MalValue mal_vm_construct_body_4(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, MalBodyEntry4 body
+);
+
 #if MAL_REALMS
 /**
  * Enter `target` realm if it is not already current. The predicted same-realm
@@ -2627,6 +2661,7 @@ static inline void mal_vm_realm_switch_to(MalVm *vm, MalRealm *target) {
  */
 MalRealm *mal_vm_callee_realm(MalVm *vm, MalValue callee);
 bool mal_vm_owns_realm(const MalVm *vm, const MalRealm *realm);
+
 
 /**
  * GetFunctionRealm (ECMA-262 10.2.2): resolve a callable's owning realm through

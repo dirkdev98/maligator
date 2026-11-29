@@ -820,8 +820,9 @@ function classLayoutAccess(
 	receiver: string,
 	hit: (candidate: ClassLayoutCandidate) => string,
 	fallback: ReadonlyArray<string>,
+	ordinary = false,
 ): Array<string> {
-	const guard = kind === "method" ? "MAL_CLASS_METHOD" : "MAL_CLASS_SLOT";
+	const guard = `MAL_CLASS_${ordinary ? "ORDINARY_" : ""}${kind === "method" ? "METHOD" : "SLOT"}`;
 	return [
 		...candidates.map(
 			(candidate, position) =>
@@ -1025,6 +1026,100 @@ export const COMPILED_FUNCTION_DECLARATION =
 // Generated frames index their arrays only by constants, so the per-call canary is waste.
 const NATIVE_ENTRY_ATTRIBUTES = "__attribute__((no_stack_protector)) ";
 
+/**
+ * Parameters a body entry takes in registers. Past this, the fixed `vm`, `this_value`,
+ * `env` and `callee` push parameters onto the stack on arm64. The runtime has one
+ * `mal_vm_construct_body_<count>` helper per count up to it.
+ */
+const NATIVE_BODY_ENTRY_PARAMETERS = 4;
+
+/**
+ * Instructions that read what a body entry does not receive: the argument slice beyond
+ * the declared parameters, and `new.target`.
+ */
+const BODY_ENTRY_EXCLUDED_OPCODES: ReadonlySet<string> = new Set([
+	"LOAD_ARGUMENT_COUNT",
+	"LOAD_ARGUMENT",
+	"LOAD_STATIC_ARGUMENT",
+	"LOAD_DYNAMIC_ARGUMENT",
+	"CREATE_ARGUMENTS_OBJECT",
+	"CREATE_REST_ARGUMENTS",
+	"CALL_REST_ARGUMENTS",
+	"CONSTRUCT_REST_ARGUMENTS",
+	"CONSTRUCT_SUPER_FORWARD",
+	"LOAD_NEW_TARGET",
+]);
+
+/**
+ * Whether a canonical body can take its declared parameters in registers behind a
+ * frameless adapter (`mal_body_<stem>`). The body never sees the argument count, the
+ * argument slice or `new.target`, so a known-target call can pass exactly the declared
+ * parameters, with `undefined` for missing ones, and drop extra arguments. A
+ * construction keeps working through the adapter, which applies the construct result
+ * rule to the body's return value; class constructors stay on the ordinary entry
+ * because `super` and the uninitialized `this` read the construction state.
+ */
+export function nativeBodyEntryEligible(native: NativeFunctionPlan): boolean {
+	const fn = native.body;
+	return (
+		native.mode === "direct" &&
+		native.specializedOnly !== true &&
+		native.runOnce !== true &&
+		native.commonJsInitializer !== true &&
+		!fn.isGenerator &&
+		!fn.isAsync &&
+		!fn.isClassConstructor &&
+		!fn.isDerivedConstructor &&
+		!fn.mappedArguments &&
+		fn.argumentSnapshotCount === 0 &&
+		fn.parameterCount <= NATIVE_BODY_ENTRY_PARAMETERS &&
+		native.directEntries.length === 0 &&
+		!fn.instructions.some((instruction) =>
+			BODY_ENTRY_EXCLUDED_OPCODES.has(instruction.opcode),
+		)
+	);
+}
+
+/**
+ * Registers past the parameters whose every write is `LOAD_THIS`. A register holds Core
+ * values whose definitions dominate their uses, and joins arrive as moves, so every use
+ * of such a register reads `this_value`. A derived constructor's `this` is bound late
+ * and stays out.
+ */
+function nativeThisRegisters(fn: BytecodeFunction): ReadonlySet<number> | undefined {
+	if (fn.isDerivedConstructor || fn.isGenerator || fn.isAsync) return undefined;
+	const loads = new Set<number>();
+	const others = new Set<number>();
+	for (const instruction of fn.instructions)
+		for (const register of vmInstructionWriteRegisters(instruction))
+			(instruction.opcode === "LOAD_THIS" ? loads : others).add(register);
+	for (const register of others) loads.delete(register);
+	for (let register = 0; register < fn.parameterCount; register++) loads.delete(register);
+	return loads.size === 0 ? undefined : loads;
+}
+
+export function nativeBodyEntrySymbol(name: number | string, suffix: string): string {
+	return `mal_body_${name}${suffix}`;
+}
+
+function nativeBodyEntryParameters(parameterCount: number): string {
+	return [
+		"MalVm *vm",
+		"MalValue this_value",
+		...Array.from({ length: parameterCount }, (_, parameter) => `MalValue p${parameter}`),
+		"MalEnv *env",
+		"MalValue callee",
+	].join(", ");
+}
+
+/** The C prototype of a body entry taking `parameterCount` boxed parameters. */
+export function nativeBodyEntryDeclaration(
+	symbol: string,
+	parameterCount: number,
+): string {
+	return `MalValue ${symbol}(${nativeBodyEntryParameters(parameterCount)})`;
+}
+
 // An entry enters its own frame, so call sites carry no bookkeeping; a row build pops it on every return.
 const COMPILED_ENTRY_SCOPE = ["    MAL_FRAME_SCOPE();", "    (void) __frame_row;"];
 
@@ -1113,6 +1208,11 @@ export interface CompiledFunction extends NativeCallCoverage {
 	/** The canonical body's exported frameless fast path, which other fast paths call. */
 	trySymbol?: string;
 	tryAbi?: NativeFastTryAbi;
+	/**
+	 * The canonical body's entry taking its declared parameters in registers, which
+	 * `symbol` adapts the ordinary calling convention to.
+	 */
+	body?: { readonly symbol: string; readonly parameterCount: number };
 	/** Additional native-only ordinary-call symbols emitted beside the canonical body. */
 	directEntries: Array<{
 		readonly declarationSymbols: ReadonlySet<string>;
@@ -4187,6 +4287,7 @@ function emitCompiledVariant(
 	moduleWrapper = false,
 	seededPropertySites?: ReadonlySet<number>,
 	cachesReady = false,
+	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
 ): CompiledFunction | null {
 	// Generators and async functions suspend mid-body: they lower to a resumable C
 	// function (a heap register frame + entry dispatch to the saved resume point)
@@ -4295,6 +4396,16 @@ function emitCompiledVariant(
 		dispatchEntry === undefined
 			? []
 			: renderCanonicalDispatch(dispatchEntry, name, suffix, true);
+	// Only a function some known-target call enters pays for an adapter. Size-optimized
+	// run-once bodies and relocated overlays keep the ordinary entry.
+	const bodyEntry =
+		directEntry === undefined &&
+		directCompiledTargets.has(index) &&
+		dispatchEntry === undefined &&
+		!sizeOptimize &&
+		(relocatable === false || relocatable.relocation === undefined) &&
+		nativeBodyEntryEligible(native);
+	const entrySymbol = bodyEntry ? nativeBodyEntrySymbol(name, suffix) : symbol;
 	const relocation = nativeRelocationExpressions(
 		relocatable === false ? undefined : `${symbol}_link`,
 		relocatable === false ? undefined : relocatable.symbolStems,
@@ -4871,6 +4982,8 @@ function emitCompiledVariant(
 		conservativeRoots,
 		native.runOnce === true && !relocation.relative,
 		seededPropertySites,
+		bodyEntryTargets,
+		nativeThisRegisters(fn),
 	);
 	if (body === null) {
 		return null;
@@ -4918,9 +5031,12 @@ function emitCompiledVariant(
 						})),
 					),
 				];
-	const parameterList =
-		directParameters === undefined
-			? "MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env, MalValue callee, void *entry_state"
+	const ordinaryParameterList =
+		"MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env, MalValue callee, void *entry_state";
+	const parameterList = bodyEntry
+		? nativeBodyEntryParameters(fn.parameterCount)
+		: directParameters === undefined
+			? ordinaryParameterList
 			: [
 					"MalVm *vm",
 					"MalValue this_value",
@@ -4931,9 +5047,12 @@ function emitCompiledVariant(
 	const resultType =
 		directEntry === undefined ? "MalValue" : cTypeOf(directEntry.resultRepresentation);
 	// Keep native entries on 64-byte boundaries as neighboring generated code changes.
-	const signature = `${linkage === "static" ? "static " : ""}${NATIVE_ENTRY_ATTRIBUTES}__attribute__((aligned(64))) ${resultType} ${symbol}(${parameterList}) {`;
-	const frameSignature = `${linkage === "static" ? "static " : ""}${compactModuleInit ? "__attribute__((minsize)) " : ""}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((aligned(64))) ${resultType} ${symbol}(${parameterList}) {`;
+	// A fast entry's wrapper keeps the ordinary convention in front of a body entry.
+	const signature = `${linkage === "static" ? "static " : ""}${NATIVE_ENTRY_ATTRIBUTES}__attribute__((aligned(64))) ${resultType} ${symbol}(${bodyEntry ? ordinaryParameterList : parameterList}) {`;
+	const frameSignature = `${linkage === "static" ? "static " : ""}${compactModuleInit ? "__attribute__((minsize)) " : ""}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((aligned(64))) ${resultType} ${entrySymbol}(${parameterList}) {`;
 	lines.push(`    (void) this_value;`);
+	// A body entry runs only ordinary calls; its adapter applies the construct result rule.
+	if (bodyEntry) lines.push(`    const MalValue new_target = MAL_VALUE_UNDEFINED;`);
 	if (directEntry === undefined) lines.push(`    (void) new_target;`);
 	lines.push(`    (void) env;`);
 	lines.push(`    (void) callee;`);
@@ -4941,9 +5060,9 @@ function emitCompiledVariant(
 		lines.push(
 			`    const MalNativeProgramRelocation *__mal_relocation = ${relocatable.relocation};`,
 		);
-	if (directEntry === undefined) lines.push(`    (void) entry_state;`);
+	if (directEntry === undefined && !bodyEntry) lines.push(`    (void) entry_state;`);
 	lines.push(
-		...compiledFrameEntry(symbol, relocation.functionIndex(index), true),
+		...compiledFrameEntry(entrySymbol, relocation.functionIndex(index), true),
 		`    if (__frame_row == nullptr) return ${directEntry === undefined ? "MAL_VALUE_UNDEFINED" : zeroOf(directEntry.resultRepresentation)};`,
 		...COMPILED_ENTRY_SCOPE,
 	);
@@ -4957,6 +5076,10 @@ function emitCompiledVariant(
 			cachesReady,
 		),
 	);
+	if (body.resources.has("thisObject"))
+		lines.push(
+			"    MalObject *const __this_object = mal_class_ordinary_receiver(this_value);",
+		);
 
 	// Numeric/scalar and eligible private boxed registers are plain C locals.
 	// Continuously rooted values alias the frame; the shared r<i> spelling lets
@@ -5023,12 +5146,14 @@ function emitCompiledVariant(
 
 	for (let i = 0; i < fn.parameterCount; i++) {
 		lines.push(
-			directEntry === undefined
-				? `    r${i} = arg_count > ${i} ? args[${i}] : MAL_VALUE_UNDEFINED;`
-				: directEntry.argumentRepresentations !== undefined &&
-					  i >= directEntry.argumentRepresentations.length
-					? `    r${i} = MAL_VALUE_UNDEFINED;`
-					: `    r${i} = p${i};`,
+			bodyEntry
+				? `    r${i} = p${i};`
+				: directEntry === undefined
+					? `    r${i} = arg_count > ${i} ? args[${i}] : MAL_VALUE_UNDEFINED;`
+					: directEntry.argumentRepresentations !== undefined &&
+						  i >= directEntry.argumentRepresentations.length
+						? `    r${i} = MAL_VALUE_UNDEFINED;`
+						: `    r${i} = p${i};`,
 		);
 	}
 	const zeroedSlots = new Set<number>();
@@ -5161,9 +5286,9 @@ function emitCompiledVariant(
 	const linkDeclarations =
 		relocation.link.length === 0 ? [] : [`extern const i32 ${symbol}_link[];`];
 	const frameDescriptor = compiledFrameDescriptor(
-		symbol,
-		symbol,
-		`${linkage === "static" ? "static " : ""}${resultType} ${symbol}(${parameterList})`,
+		entrySymbol,
+		entrySymbol,
+		`${linkage === "static" ? "static " : ""}${resultType} ${entrySymbol}(${parameterList})`,
 	);
 	const split = splitNativeFunction(
 		{
@@ -5342,9 +5467,11 @@ function emitCompiledVariant(
 	// its fast body, and the body dispatches again because a call whose own fast-path
 	// attempt failed enters the body directly.
 	const bodyDispatch = [FRAME_RECORD_DECLARATION, ...ownDispatch];
+	// With a body entry, the body owns the frame and `<symbol>_full` adapts to it.
+	const frameOwner = fastEntry === undefined || bodyEntry;
 	const bodyOffset =
 		joinedCodeUnits([
-			fastEntry === undefined
+			frameOwner
 				? frameSignature
 				: `${fullLinkage}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((noinline)) __attribute__((aligned(64))) ${resultType} ${fullSymbol}(${parameterList}) {`,
 			"#pragma STDC FP_CONTRACT OFF",
@@ -5352,25 +5479,38 @@ function emitCompiledVariant(
 			...rootMaskStatements.declarations,
 			...lines,
 		]) + 1;
-	const definition = split ?? [
-		fastEntry === undefined
-			? frameSignature
-			: `${fullLinkage}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((noinline)) __attribute__((aligned(64))) ${resultType} ${fullSymbol}(${parameterList}) {`,
-		// Each JavaScript arithmetic operation rounds separately, including expression chains.
-		"#pragma STDC FP_CONTRACT OFF",
-		...bodyDispatch,
-		...rootMaskStatements.declarations,
-		...lines,
-		...body.lines,
-		...fallOff,
-		...throwExit,
-		"}",
-		...trailer,
-		...(fastEntry ?? []),
-	];
+	const adapter = bodyEntry
+		? renderBodyEntryAdapter(
+				fastEntry === undefined ? symbol : fullSymbol,
+				entrySymbol,
+				fn.parameterCount,
+				fn.hasPrototype,
+				linkage,
+			)
+		: [];
+	const definition =
+		split === undefined
+			? [
+					frameOwner
+						? frameSignature
+						: `${fullLinkage}${NATIVE_ENTRY_ATTRIBUTES}MAL_COMPILED_FRAME __attribute__((noinline)) __attribute__((aligned(64))) ${resultType} ${fullSymbol}(${parameterList}) {`,
+					// Each JavaScript arithmetic operation rounds separately, including expression chains.
+					"#pragma STDC FP_CONTRACT OFF",
+					...bodyDispatch,
+					...rootMaskStatements.declarations,
+					...lines,
+					...body.lines,
+					...fallOff,
+					...throwExit,
+					"}",
+					...trailer,
+					...(fastEntry ?? []),
+					...adapter,
+				]
+			: [...split, ...adapter];
 	const source = [
 		...linkDeclarations,
-		...(fastEntry === undefined
+		...(frameOwner
 			? frameDescriptor
 			: compiledFrameDescriptor(
 					symbol,
@@ -5426,8 +5566,12 @@ function emitCompiledVariant(
 	return {
 		...(sourceMap === undefined ? {} : { sourceMap }),
 		symbol,
+		...(bodyEntry
+			? { body: { symbol: entrySymbol, parameterCount: fn.parameterCount } }
+			: {}),
 		declarationSymbols: new Set([
 			symbol,
+			entrySymbol,
 			...relocation.declarationSymbols,
 			...generatedDeclarationSymbols([...dispatch, ...(fastEntry ?? [])].join("\n")),
 		]),
@@ -5446,6 +5590,46 @@ function emitCompiledVariant(
 		directEntryCalls: body.directEntryCalls,
 		directEntries: [],
 	};
+}
+
+/**
+ * The ordinary entry of a function with a body entry: it reads the declared parameters
+ * from the argument slice and enters the body, keeping no frame of its own. A
+ * construction goes through a runtime helper that runs the body as an ordinary call and
+ * then applies the construct result rule, which is all a body that never reads
+ * `new.target` does with it; both paths stay tail calls.
+ */
+function renderBodyEntryAdapter(
+	symbol: string,
+	bodySymbol: string,
+	parameterCount: number,
+	constructible: boolean,
+	linkage: "static" | "external",
+): Array<string> {
+	const call = `${bodySymbol}(${[
+		"vm",
+		"this_value",
+		...Array.from(
+			{ length: parameterCount },
+			(_, parameter) =>
+				`arg_count > ${parameter} ? args[${parameter}] : MAL_VALUE_UNDEFINED`,
+		),
+		"env",
+		"callee",
+	].join(", ")})`;
+	return [
+		`${linkage === "static" ? "static " : ""}${NATIVE_ENTRY_ATTRIBUTES}MalValue ${symbol}${COMPILED_FUNCTION_DECLARATION} {`,
+		"    (void) entry_state;",
+		...(constructible
+			? [
+					"    if (__builtin_expect(mal_value_is_object(new_target), 0))",
+					`        return mal_vm_construct_body_${parameterCount}(vm, this_value, args, arg_count, new_target, env, callee, ${bodySymbol});`,
+				]
+			: ["    (void) new_target;"]),
+		"    MAL_PERF_COUNT(body_entry_adapter_calls);",
+		`    return ${call};`,
+		"}",
+	];
 }
 
 function renderScalarExpression(
@@ -5967,6 +6151,7 @@ export function emitCompiledFunction(
 	reductionEntries: ReadonlySet<string> = new Set(),
 	fastTryTargets: ReadonlyMap<number, NativeFastTryAbi> = new Map(),
 	directClosures: ReadonlyMap<string, NativeDirectClosureEnvironment> = new Map(),
+	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
 ): CompiledFunction | null {
 	if (native.storage === undefined)
 		throw new Error("Native rendering requires a lowered storage plan");
@@ -5990,6 +6175,11 @@ export function emitCompiledFunction(
 		reductionEntries,
 		fastTryTargets,
 		directClosures,
+		undefined,
+		false,
+		undefined,
+		false,
+		bodyEntryTargets,
 	);
 }
 
@@ -6028,6 +6218,7 @@ export function createNativeFunctionRenderer(
 		reductionEntries: ReadonlySet<string> = new Set(),
 		fastTryTargets: ReadonlyMap<number, NativeFastTryAbi> = new Map(),
 		directClosures: ReadonlyMap<string, NativeDirectClosureEnvironment> = new Map(),
+		bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
 	): CompiledFunction | null => {
 		if (native.storage === undefined)
 			throw new Error("Native rendering requires a lowered storage plan");
@@ -6072,6 +6263,7 @@ export function createNativeFunctionRenderer(
 			// closures and relocated overlays can enter without one.
 			elidableClosureTargets?.has(index) === false &&
 				(relocatable === false || relocatable.relocation === undefined),
+			bodyEntryTargets,
 		);
 	};
 }
@@ -6100,6 +6292,7 @@ function renderCompiledFunction(
 	moduleWrapper = false,
 	seededPropertySites?: ReadonlySet<number>,
 	cachesReady = false,
+	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
 ): CompiledFunction | null {
 	const fn = native.body;
 	const canonical = emitCompiledVariant(
@@ -6125,6 +6318,7 @@ function renderCompiledFunction(
 		moduleWrapper,
 		seededPropertySites,
 		cachesReady,
+		bodyEntryTargets,
 	);
 	if (canonical === null) return null;
 	const name = relocatable === false ? index : relocatable.symbolStem;
@@ -6156,6 +6350,8 @@ function renderCompiledFunction(
 			onFastTryLookup,
 			false,
 			seededPropertySites,
+			false,
+			bodyEntryTargets,
 		);
 		if (emitted === null) return [];
 		let leafSourceMap: ReadonlyArray<NativeSourceRange> = [];
@@ -7944,7 +8140,12 @@ interface NativeArrayPresenceProjectionAction {
 	readonly indexed: IndexedLengthLoopAction;
 }
 
-type NativeBodyResource = "propertyCache" | "literalShapes" | "newTarget" | "throwExit";
+type NativeBodyResource =
+	| "propertyCache"
+	| "literalShapes"
+	| "newTarget"
+	| "throwExit"
+	| "thisObject";
 
 interface EmittedBody extends NativeCallCoverage {
 	readonly lines: Array<string>;
@@ -7960,6 +8161,7 @@ const NATIVE_BODY_REFERENCES: Readonly<Record<NativeBodyResource, string>> = {
 	literalShapes: "__literal_shapes",
 	newTarget: "new_target",
 	throwExit: "__throw_exit",
+	thisObject: "__this_object",
 };
 
 function shapeSnapshotName(icIndex: number): string {
@@ -8596,6 +8798,8 @@ function emitBody(
 	stringBuilders = false,
 	compactRunOnce = false,
 	seededPropertySites?: ReadonlySet<number>,
+	bodyEntryTargets: ReadonlyMap<number, number> = new Map(),
+	thisRegisters?: ReadonlySet<number>,
 ): EmittedBody | null {
 	const elided = new Set(elidedPureIps);
 	const copiedClosures = new Set(analysis.captures.copiedClosureIps);
@@ -9565,6 +9769,8 @@ function emitBody(
 		directCompiledEntries,
 		fastTryTargets,
 		onFastTryLookup,
+		bodyEntryTargets,
+		thisRegisters,
 		ownedCaptureFunctionIndex: ownsCaptureEnvironment ? functionIndex : undefined,
 		functionIndex,
 		directClosures,
@@ -11088,6 +11294,10 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly directCompiledEntries: DirectCompiledEntries;
 	readonly fastTryTargets?: ReadonlyMap<number, NativeFastTryAbi>;
 	readonly onFastTryLookup?: (target: number, resultKind?: "undefined") => void;
+	/** Parameter counts of the targets whose canonical body has a body entry. */
+	readonly bodyEntryTargets?: ReadonlyMap<number, number>;
+	/** Registers whose every definition reads `this_value`. */
+	readonly thisRegisters?: ReadonlySet<number>;
 	readonly directResultRepresentation?: VmRegisterRepresentation;
 	readonly directArgumentRepresentations?: ReadonlyArray<VmRegisterRepresentation>;
 	readonly fieldEntryCall?: NativeFieldCall;
@@ -11329,6 +11539,8 @@ class NativeInstructionEmission {
 			directCompiledEntries: this.context.directCompiledEntries,
 			fastTryTargets: this.context.fastTryTargets,
 			onFastTryLookup: this.context.onFastTryLookup,
+			bodyEntryTargets: this.context.bodyEntryTargets,
+			thisRegisters: this.context.thisRegisters,
 			directResultRepresentation: this.context.directResultRepresentation,
 			directArgumentRepresentations: this.context.directArgumentRepresentations,
 			constantBoolean: this.context.constantBoolean,
@@ -12777,7 +12989,7 @@ class NativeInstructionEmission {
 			classLayout === undefined
 				? inlineCacheLoad(position)
 				: [
-						`{ MalObject *__co_${this.ip} = mal_class_receiver(${this.boxed(instruction.object)});`,
+						`{ MalObject *__co_${this.ip} = ${this.classReceiver(instruction.object)};`,
 						...classLayoutAccess(
 							classLayout.kind,
 							classLayout.candidates,
@@ -12791,6 +13003,7 @@ class NativeInstructionEmission {
 										: `mal_object_field_load_shaped(__co_${this.ip}, ${index})`,
 								)};`,
 							inlineCacheLoad(position),
+							this.context.thisRegisters?.has(instruction.object) === true,
 						),
 						"}",
 					];
@@ -15254,6 +15467,42 @@ class NativeInstructionEmission {
 		];
 	}
 
+	/**
+	 * The receiver of a class-member site. A register that only ever holds `this` reads
+	 * the function's `this` object, tested once at entry for being an ordinary object,
+	 * so the site's guard compares only the shape; otherwise the site tests its own.
+	 */
+	classReceiver(register: number): string {
+		return this.context.thisRegisters?.has(register) === true
+			? nativeBodyReference(this.context.resources, "thisObject")
+			: `mal_class_receiver(${this.boxed(register)})`;
+	}
+
+	/**
+	 * A call of `target`'s body entry with the declared parameters in registers, when its
+	 * canonical body has one. Missing arguments pass `undefined`; extra ones are already
+	 * evaluated and a body entry never reads the argument slice.
+	 */
+	bodyEntryCall(
+		target: number,
+		receiver: string,
+		args: ReadonlyArray<number>,
+		environment: string,
+		callee: string,
+	): string | undefined {
+		const parameterCount = this.context.bodyEntryTargets?.get(target);
+		if (parameterCount === undefined || this.context.relocation.relative)
+			return undefined;
+		const parameters = Array.from({ length: parameterCount }, (_, parameter) => {
+			const argument = args[parameter];
+			return argument === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(argument);
+		});
+		const symbol = this.context.relocation.reference(
+			nativeBodyEntrySymbol(this.context.relocation.stem(target), this.suffix),
+		);
+		return `${symbol}(${["vm", receiver, ...parameters, environment, callee].join(", ")})`;
+	}
+
 	compiledCallWithFastPath(input: {
 		readonly target: number | undefined;
 		readonly value: string;
@@ -15264,6 +15513,8 @@ class NativeInstructionEmission {
 		readonly ordinary: string;
 		/** The canonical call's argument list, which `<target>_full` shares. */
 		readonly ordinaryArguments: string;
+		/** The target's body entry call, which a failed fast attempt enters directly. */
+		readonly bodyCall?: string;
 		readonly mode: "direct" | "guarded";
 	}): Array<string> {
 		const {
@@ -15328,9 +15579,11 @@ class NativeInstructionEmission {
 		// The canonical entry of a function with an exported fast path retries that path
 		// first, and a failed attempt fails again with the same inputs, so a miss enters the
 		// body behind it. Fast success preserves the normal completion of generated calls.
-		const full = `${this.context.relocation.reference(
-			`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}_full`,
-		)}(${ordinaryArguments})`;
+		const full =
+			input.bodyCall ??
+			`${this.context.relocation.reference(
+				`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}_full`,
+			)}(${ordinaryArguments})`;
 		const miss =
 			ordinaryThrowCheck === undefined
 				? `${value} = ${full};`
@@ -16568,7 +16821,16 @@ class NativeInstructionEmission {
 						? this.boxedOperand(instruction.thisValue)
 						: `mal_vm_callee_this(vm, &vm->runtime_image->functions[${this.context.relocation.functionIndex(target)}], ${this.boxedOperand(instruction.thisValue)})`;
 					const ordinaryArguments = `vm, ${receiver}, ${argsExpr}, ${args.length}, MAL_VALUE_UNDEFINED, mal_value_to_function_object(${guardedCallee})->creation_env, ${guardedCallee}, nullptr`;
-					const ordinary = `${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}(${ordinaryArguments})`;
+					const bodyCall = this.bodyEntryCall(
+						target,
+						receiver,
+						args,
+						`mal_value_to_function_object(${guardedCallee})->creation_env`,
+						guardedCallee,
+					);
+					const ordinary =
+						bodyCall ??
+						`${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}(${ordinaryArguments})`;
 					const invoke = this.compiledCallWithFastPath({
 						target:
 							strict &&
@@ -16583,11 +16845,13 @@ class NativeInstructionEmission {
 						environment: `mal_value_to_function_object(${guardedCallee})->creation_env`,
 						ordinary,
 						ordinaryArguments,
+						...(bodyCall === undefined ? {} : { bodyCall }),
 						mode: "guarded",
 					});
 					return [
 						`${index === 0 ? "if" : "else if"} (${guardedIndex} == ${this.context.relocation.functionIndex(target)}) {`,
 						`  MAL_CALLEE_REALM_ENTER(${guardedCallee});`,
+						...(bodyCall === undefined ? [] : ["  MAL_PERF_COUNT(body_entry_calls);"]),
 						...invoke.map((line) => `  ${line}`),
 						"  MAL_CALLEE_REALM_LEAVE();",
 						`  ${this.throwCheck()}`,
@@ -16728,10 +16992,20 @@ class NativeInstructionEmission {
 				);
 				const directValue = `__direct_value_${this.ip}`;
 				const ordinaryArguments = `vm, ${thisArgument}, ${argsExpr}, ${args.length}, MAL_VALUE_UNDEFINED, ${directEnvironment}, ${directCallee}, nullptr`;
-				const ordinary = `${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}(${ordinaryArguments})`;
+				const bodyCall = this.bodyEntryCall(
+					target,
+					thisArgument,
+					args,
+					directEnvironment,
+					directCallee,
+				);
+				const ordinary =
+					bodyCall ??
+					`${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}(${ordinaryArguments})`;
 				return [
 					`MalValue ${directCallee} = ${this.boxedOperand(instruction.callee)};`,
 					...functionDeclaration,
+					...(bodyCall === undefined ? [] : ["MAL_PERF_COUNT(body_entry_calls);"]),
 					...this.compiledCallWithFastPath({
 						target:
 							targetIsStrict && this.context.callTransport === undefined
@@ -16744,6 +17018,7 @@ class NativeInstructionEmission {
 						environment: directEnvironment,
 						ordinary,
 						ordinaryArguments,
+						...(bodyCall === undefined ? {} : { bodyCall }),
 						// Value-producing helpers can have a preferred scalar dispatch.
 						mode: "direct",
 					}),
@@ -17013,7 +17288,7 @@ class NativeInstructionEmission {
 		// The store cache expects an ordinary object or null, which the class guard's
 		// receiver is not.
 		return [
-			`MalObject *${receiverName} = mal_class_receiver(${this.boxed(instruction.object)});`,
+			`MalObject *${receiverName} = ${this.classReceiver(instruction.object)};`,
 			...classLayoutAccess(
 				"slot",
 				classLayout.candidates,
@@ -17025,6 +17300,7 @@ class NativeInstructionEmission {
 					`${receiverName} = mal_vm_as_object(${this.boxed(instruction.object)});`,
 					...inlineCacheStore,
 				],
+				this.context.thisRegisters?.has(instruction.object) === true,
 			),
 		];
 	}
@@ -18554,7 +18830,7 @@ class NativeInstructionEmission {
 					!this.classLayoutsEnabled
 						? hinted
 						: [
-								`{ MalObject *${object} = mal_class_receiver(${this.boxed(instruction.object)});`,
+								`{ MalObject *${object} = ${this.classReceiver(instruction.object)};`,
 								...classLayoutAccess(
 									"slot",
 									this.context.nativePlan.site.candidates,
@@ -18563,6 +18839,7 @@ class NativeInstructionEmission {
 									({ index }) =>
 										`r${instruction.dst} = ${this.callValue(instruction.dst, `mal_object_field_load_shaped(${object}, ${index})`)};`,
 									hinted,
+									this.context.thisRegisters?.has(instruction.object) === true,
 								),
 								"}",
 							];
@@ -18635,7 +18912,7 @@ class NativeInstructionEmission {
 					return hinted;
 				const object = `__co_${this.ip}`;
 				return [
-					`{ MalObject *${object} = mal_class_receiver(${this.boxed(instruction.object)});`,
+					`{ MalObject *${object} = ${this.classReceiver(instruction.object)};`,
 					...classLayoutAccess(
 						"slot",
 						this.context.nativePlan.site.candidates,
@@ -18644,6 +18921,7 @@ class NativeInstructionEmission {
 						({ index }) =>
 							`${this.storeHelper("mal_vm_object_slot_store", instruction.value)}(vm, ${object}, ${index}, ${this.boxed(instruction.value)});`,
 						hinted,
+						this.context.thisRegisters?.has(instruction.object) === true,
 					),
 					"}",
 				];

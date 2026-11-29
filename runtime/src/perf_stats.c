@@ -1527,7 +1527,8 @@ static void mal_perf_stats_print(void) {
         "[perf-call-cache-stats] probes=%llu compiled_dispatches=%llu native_dispatches=%llu "
         "dispatch_misses=%llu function_call_forwards=%llu function_apply_forwards=%llu "
         "compiled_enters=%llu compiled_debug_frames=%llu "
-        "direct_entry_hits=%llu record_materializations=%llu numeric_sort_callback_calls=%llu "
+        "direct_entry_hits=%llu body_entry_calls=%llu body_entry_adapter_calls=%llu "
+        "record_materializations=%llu numeric_sort_callback_calls=%llu "
         "numeric_sort_kernel_runs=%llu record_sort_kernel_runs=%llu record_iteration_region_admissions=%llu "
         "record_columns_admissions=%llu record_columns_flushes=%llu record_columns_polls=%llu\n",
         (unsigned long long) mal_perf_stats.call_cache_probes,
@@ -1539,6 +1540,8 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.compiled_enter_calls,
         (unsigned long long) mal_perf_stats.compiled_debug_frame_entries,
         (unsigned long long) mal_perf_stats.direct_entry_hits,
+        (unsigned long long) mal_perf_stats.body_entry_calls,
+        (unsigned long long) mal_perf_stats.body_entry_adapter_calls,
         (unsigned long long) mal_perf_stats.record_materializations,
         (unsigned long long) mal_perf_stats.numeric_sort_callback_calls,
         (unsigned long long) mal_perf_stats.numeric_sort_kernel_runs,
