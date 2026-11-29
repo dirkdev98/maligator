@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "./heap_string.h"
+#include "./heap_symbol.h"
 #include "./isolate.h"
 #include "./value.h"
 #include "./perf_stats.h"
@@ -215,6 +216,15 @@ void mal_shape_heap_init(MalHeap *heap) {
     mal_shape_init_empty(heap->shape_root);
     heap->shape_root->tree_root = heap->shape_root;
     heap->shape_removal_budget = MAL_SHAPE_REMOVAL_BUDGET;
+    heap->shape_symbol_budget = MAL_SHAPE_SYMBOL_BUDGET;
+}
+
+bool mal_shape_admit_symbol(MalHeap *heap, MalSymbol *symbol) {
+    if (symbol->shape_resident) return true;
+    if (heap->shape_symbol_budget == 0) return false;
+    heap->shape_symbol_budget--;
+    symbol->shape_resident = true;
+    return true;
 }
 
 static void mal_shape_free_children(MalShape *shape) {
@@ -437,6 +447,10 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     return child;
 }
 
+static bool mal_shape_key_is_private(MalValue key) {
+    return mal_value_is_symbol(key) && mal_value_to_symbol(key)->is_private;
+}
+
 MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
     u8 clear = (u8) MAL_PROPERTY_CONFIGURABLE;
     if (clear_writable) clear |= (u8) MAL_PROPERTY_WRITABLE;
@@ -444,7 +458,7 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
     // Private elements are not properties; integrity levels never reach them.
     bool changed = false;
     for (u32 i = 0; i < shape->inline_count; i++) {
-        if (mal_value_is_string(shape->props[i].key) && (shape->props[i].attrs & clear) != 0) {
+        if (!mal_shape_key_is_private(shape->props[i].key) && (shape->props[i].attrs & clear) != 0) {
             changed = true;
             break;
         }
@@ -470,7 +484,7 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
         child->props, shape->props,
         sizeof(MalShapeProp) * child->inline_count);
     for (u32 i = 0; i < child->inline_count; i++) {
-        if (mal_value_is_string(child->props[i].key)) child->props[i].attrs &= (u8) ~clear;
+        if (!mal_shape_key_is_private(child->props[i].key)) child->props[i].attrs &= (u8) ~clear;
     }
 
     MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));

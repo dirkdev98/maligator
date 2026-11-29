@@ -29,6 +29,33 @@ try {
 }
 check("traceSync propagates callback errors", propagated);
 
+// Router-style tracing checks read hasSubscribers through warm sites on every request.
+function shouldTrace(channel) {
+	return (
+		channel.start.hasSubscribers ||
+		channel.end.hasSubscribers ||
+		channel.error.hasSubscribers
+	);
+}
+let warmTraced = 0;
+for (let round = 0; round < 1000; round++) warmTraced += shouldTrace(tracing) ? 1 : 0;
+const onStart = () => {};
+tracing.start.subscribe(onStart);
+const subscribedTrace = shouldTrace(tracing);
+tracing.start.unsubscribe(onStart);
+const getter = Object.getOwnPropertyDescriptor(
+	Object.getPrototypeOf(tracing.end),
+	"hasSubscribers",
+).get;
+check(
+	"warm hasSubscribers reads follow subscriptions",
+	warmTraced === 0 &&
+		subscribedTrace &&
+		!shouldTrace(tracing) &&
+		typeof getter === "function" &&
+		getter.call(tracing.end) === false,
+);
+
 for (const [name, ok] of results) {
 	if (!ok) console.log(`FAIL: ${name}`);
 }

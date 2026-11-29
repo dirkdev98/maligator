@@ -3472,16 +3472,52 @@ void mal_vm_register_native_getter_read(MalNativeGetterRead read) {
     atomic_store_explicit(&mal_vm_native_getter_read, read, memory_order_relaxed);
 }
 
-/** A native reader's answer for an inherited getter row that still holds for `receiver`. */
+/** A constant getter's slot, which stands for its call. */
+static inline bool mal_vm_constant_getter_try_read(MalValue getter, MalValue *out) {
+    if (!mal_value_is_native_function_object(getter)) return false;
+    const MalNativeFunctionObject *function = mal_value_to_native_function_object(getter);
+    if (mal_native_function_object_callback(function) != mal_native_constant_getter) return false;
+    MAL_PERF_COUNT(ic_load_constant_getter_reads);
+    *out = mal_native_function_object_get_slot(function, function->slot_count - 1);
+    return true;
+}
+
+/**
+ * An inherited getter row's answer when its getter is constant. Reading the slot runs
+ * no code and allocates nothing, so static probes, leaf code included, take it as a hit.
+ */
+static inline bool mal_vm_constant_getter_row_try_read(
+    MalValue receiver, const MalInlineCache *ic, MalValue *out
+) {
+    return mal_value_is_native_function_object(ic->value) &&
+        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic) &&
+        mal_vm_constant_getter_try_read(ic->value, out);
+}
+
+/**
+ * A native getter's result for `receiver` without its call: a constant getter's slot,
+ * or the registered reader's answer.
+ */
+static inline bool mal_vm_native_getter_try_read(
+    MalVm *vm, MalValue getter, MalValue receiver, MalValue *out
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_native_function_object(getter)) {
+        return false;
+    }
+    if (mal_vm_constant_getter_try_read(getter, out)) return true;
+    MalNativeGetterRead read =
+        atomic_load_explicit(&mal_vm_native_getter_read, memory_order_relaxed);
+    return read != nullptr && read(vm, getter, receiver, out);
+}
+
+/** A native getter's result for an inherited getter row that still holds for `receiver`. */
 static inline bool mal_vm_native_getter_row_try_read(
     MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
-    MalNativeGetterRead read =
-        atomic_load_explicit(&mal_vm_native_getter_read, memory_order_relaxed);
-    return read != nullptr && ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
+    return ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
+        mal_value_is_native_function_object(ic->value) &&
         mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic) &&
-        vm->completion.kind != MAL_COMPLETION_THROW &&
-        mal_value_is_native_function_object(ic->value) && read(vm, ic->value, receiver, out);
+        mal_vm_native_getter_try_read(vm, ic->value, receiver, out);
 }
 
 static inline bool mal_vm_own_table_row_try_load(
@@ -3535,9 +3571,13 @@ mal_vm_property_try_load_static_mode(
     if (mode == MAL_IC_MODE_OWN_TABLE) {
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_own_table(vm, receiver, object, ic);
     }
-    if (mode == MAL_IC_MODE_INHERITED_GETTER || mode == MAL_IC_MODE_OWN_GETTER) {
-        return (MalStaticPropertyProbeResult) {.hit = false};
+    if (mode == MAL_IC_MODE_INHERITED_GETTER) {
+        MalValue value;
+        return mal_vm_constant_getter_row_try_read(receiver, ic, &value)
+            ? (MalStaticPropertyProbeResult) {.hit = true, .value = value}
+            : (MalStaticPropertyProbeResult) {.hit = false};
     }
+    if (mode == MAL_IC_MODE_OWN_GETTER) return (MalStaticPropertyProbeResult) {.hit = false};
     MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
@@ -7162,13 +7202,26 @@ static bool mal_ic_key_is_stable_string(MalValue key) {
     return string->property_atom || string->header.storage == MAL_HEAP_STORAGE_IMMORTAL;
 }
 
+/** A public symbol the heap's shape transition tree retains, so it never dies. */
+static bool mal_ic_key_is_shape_symbol(MalValue key) {
+    return mal_value_is_symbol(key) && mal_value_to_symbol(key)->shape_resident;
+}
+
 /**
- * A key a per-site or shared inherited row may hold: a stable string, or a
+ * A key a shaped-slot row may hold: a stable string, or a symbol that keys shape
+ * properties. Only such symbols can name a shape slot.
+ */
+static bool mal_ic_key_is_stable_name(MalValue key) {
+    return mal_ic_key_is_stable_string(key) || mal_ic_key_is_shape_symbol(key);
+}
+
+/**
+ * A key a per-site or shared inherited row may hold: a stable name, or a
  * well-known symbol, which the VM's intrinsics root. The own-slot stub, keyed by
  * atom identity, takes stable strings only.
  */
 static bool mal_ic_key_is_stable(MalValue key) {
-    return mal_ic_key_is_stable_string(key) ||
+    return mal_ic_key_is_stable_name(key) ||
         (mal_value_is_symbol(key) && mal_value_to_symbol(key)->well_known);
 }
 
@@ -8317,12 +8370,7 @@ static __attribute__((noinline)) bool mal_vm_getter_row_try_load(
             return true;
         }
     }
-    MalNativeGetterRead read =
-        atomic_load_explicit(&mal_vm_native_getter_read, memory_order_relaxed);
-    if (read != nullptr && vm->completion.kind != MAL_COMPLETION_THROW &&
-        mal_value_is_native_function_object(getter) && read(vm, getter, object_value, out)) {
-        return true;
-    }
+    if (mal_vm_native_getter_try_read(vm, getter, object_value, out)) return true;
     MalCompletion completion = mal_vm_call_value(vm, getter, object_value, nullptr, 0);
     if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
     *out = completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
@@ -8492,15 +8540,16 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         }
         MAL_PROFILE_PROPERTY_LOOKUP(vm, profile_site_id);
         if (ic->megamorphic || key_value != ic->key) MAL_PERF_COUNT(ic_load_mega_misses);
-        if (key.kind == MAL_KEY_STRING) {
+        if (key.kind == MAL_KEY_STRING || mal_ic_key_is_shape_symbol(key_value)) {
             i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_LOAD_IC);
             if (idx >= 0) {
                 MAL_PERF_COUNT(ic_load_shape_hits);
                 const MalShapeProp *prop = &object->shape->props[idx];
-                // Canonical string atoms are rooted by the VM for the lifetime of
-                // this VM-owned cache row, so pointer identity is ABA-safe even
-                // when the source expression produced a collectable string.
-                if (mal_ic_key_is_stable_string(key_value)) {
+                // Canonical string atoms are rooted by the VM, and shape symbols by
+                // the transition tree, for the lifetime of this VM-owned cache row,
+                // so pointer identity is ABA-safe even when the source expression
+                // produced a collectable string.
+                if (mal_ic_key_is_stable_name(key_value)) {
                     if (mal_object_storage_is_borrowed(object)) {
                         mal_ic_record_special(
                             vm, ic, MAL_IC_MODE_FUNCTION_METADATA, 0, key_value,
@@ -8529,7 +8578,8 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             // overflow table (no shape slot), so `String.fromCharCode` / `Math.floor`
             // would re-hash every call. Cache the value until a watched intrinsic
             // changes. Accessors are excluded (their getter must run per access).
-            if (object->watched_method_proto && mal_vm_watched_rows_fillable(vm)
+            if (key.kind == MAL_KEY_STRING &&
+                object->watched_method_proto && mal_vm_watched_rows_fillable(vm)
                 && mal_ic_key_is_stable_string(key_value)) {
                 MalPropertyLookup own = mal_object_get_own(object, key);
                 if (own.present && !(own.desc.flags & MAL_PROPERTY_ACCESSOR)) {
@@ -9080,11 +9130,15 @@ static void mal_vm_op_store_object_property_ic(
     } else if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
         return;
     }
-    if (key.kind == MAL_KEY_STRING) {
+    // A symbol joins shapes once define_own admits it; after that its stores take the
+    // shaped paths below, except that a transition row, whose inline hit only proves
+    // the table holds no string, is never filled for it.
+    bool shape_symbol = key.kind == MAL_KEY_SYMBOL && mal_ic_key_is_shape_symbol(key.value);
+    if (key.kind == MAL_KEY_STRING || shape_symbol) {
         // A site whose row serves another key or shape repeats a known addition from
         // the isolate's table instead of re-proving the chain and replacing its row.
         // Overwrites keep the path below, which grows the row's alternate shapes.
-        if (ic->shape != nullptr && !object->primordial_locked &&
+        if ((ic->shape != nullptr || shape_symbol) && !object->primordial_locked &&
             object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS] &&
             mal_object_add_cached(object, key, value)) {
             return;
@@ -9094,9 +9148,9 @@ static void mal_vm_op_store_object_property_ic(
         if (idx >= 0 && mal_ic_store_slot_admits(object->shape->props[idx].attrs)) {
             MAL_PERF_COUNT(ic_store_shape_hits);
             const MalShapeProp *prop = &object->shape->props[idx];
-            // Canonical string atoms share the VM/cache lifetime. Accumulate
-            // alternate shapes (polymorphic sites) like the load path.
-            if (mal_ic_key_is_stable_string(key_value)) {
+            // Canonical string atoms and shape symbols share the VM/cache lifetime.
+            // Accumulate alternate shapes (polymorphic sites) like the load path.
+            if (mal_ic_key_is_stable_name(key_value)) {
                 mal_vm_record_own_slot(ic, object->shape, key_value, prop->slot);
                 MalPropertyStubEntry *stub =
                     &mal_vm_property_stub_cache(vm)[
@@ -9115,11 +9169,19 @@ static void mal_vm_op_store_object_property_ic(
             mal_object_field_store(object, prop->slot, value);
             return;
         }
+        // A shape symbol is added here only where define_own would shape it: an
+        // ordinary object without a public table, which can hold no older symbol.
         if (idx < 0 && object->extensible &&
-            (!mal_object_has_public_overflow(object) ||
-             (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty())) &&
+            (shape_symbol
+                ? object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
+                    !object->watched_method_proto && !object->primordial_locked &&
+                    !mal_object_has_public_overflow(object) &&
+                    object->shape != mal_shape_dictionary_empty()
+                : !mal_object_has_public_overflow(object) ||
+                    (mal_object_strings_shaped(object) &&
+                     object->shape != mal_shape_dictionary_empty())) &&
             mal_object_can_add_shaped_property(object) &&
-            mal_ic_key_is_stable_string(key_value) &&
+            mal_ic_key_is_stable_name(key_value) &&
             mal_ic_can_apply_transition_store(object, key)) {
             MalShape *source = object->shape;
             MalShape *child = mal_shape_add_property(
@@ -9138,11 +9200,12 @@ static void mal_vm_op_store_object_property_ic(
             object->shape = child;
             mal_gc_card(&object->header, value);
             mal_gc_card(&object->header, key.value);
-            // Only sites already serving another key or shape read the table.
-            if (ic->shape != nullptr && !object->primordial_locked) {
+            // Only sites already serving another key or shape read the table, and
+            // every symbol site, since it fills no transition row.
+            if ((ic->shape != nullptr || shape_symbol) && !object->primordial_locked) {
                 mal_object_note_added_property(object, source, key);
             }
-            if (mal_ic_record_transition(
+            if (!shape_symbol && mal_ic_record_transition(
                     object, source, key_value, child, ic)) {
                 MAL_PERF_COUNT(ic_store_transition_fills);
             }

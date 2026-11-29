@@ -243,12 +243,6 @@ static MalValue dc_channel_unbind_store(
     return mal_value_new_boolean(false);
 }
 
-static MalValue dc_has_subscribers_getter(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target;
-    return mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1);
-}
-
 /* Slots of one store-run step: the channel's data, the next step, the store, its transform. */
 enum { DC_STEP_STATE, DC_STEP_DATA, DC_STEP_NEXT, DC_STEP_STORE, DC_STEP_TRANSFORM, DC_STEP_SLOTS };
 
@@ -731,7 +725,8 @@ void mal_host_install_node_diagnostics_channel(
                 dc_define(vm, prototype, channel_methods[i].name, channel_methods[i].length,
                     channel_methods[i].callback, state, DC_METHOD);
             }
-            dc_define_getter(vm, prototype, "hasSubscribers", dc_has_subscribers_getter, state,
+            // Each prototype's answer is fixed, so cached reads skip the getter call.
+            dc_define_getter(vm, prototype, "hasSubscribers", mal_native_constant_getter, state,
                 mal_value_new_boolean(active == 1));
         }
         MalNativeFunctionObject *channel_ctor = mal_native_function_object_new_with_slots_arity(&vm->heap,

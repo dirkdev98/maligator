@@ -1,6 +1,7 @@
 #include "property_iter.h"
 
 #include "array_object.h"
+#include "heap_symbol.h"
 
 #define MAL_PROPERTY_ITER_PHASE_INDEX 0
 #define MAL_PROPERTY_ITER_PHASE_STRING 1
@@ -34,16 +35,23 @@ static bool mal_property_iter_has_overflow(const MalPropertyIter *iter) {
     return mal_object_overflow(iter->object) != nullptr;
 }
 
+static bool mal_property_iter_key_is_private(MalValue key) {
+    return mal_value_is_symbol(key) && mal_value_to_symbol(key)->is_private;
+}
+
 /**
- * Emit the next shaped string property, advancing `shape_index`; shaped private
- * elements are not properties. Respects the enumerable filter. Returns false when
- * exhausted.
+ * Emit the next shaped property of the wanted kind, advancing `shape_index`: strings,
+ * public symbols, or both in slot order. Shaped private elements are not properties.
+ * Respects the enumerable filter. Returns false when exhausted.
  */
-static bool mal_property_iter_next_shape(MalPropertyIter *iter, MalKey *key_out, MalPropertyDesc *desc_out) {
+static bool mal_property_iter_next_shape(
+    MalPropertyIter *iter, bool strings, bool symbols, MalKey *key_out, MalPropertyDesc *desc_out
+) {
     const MalShape *shape = iter->object->shape;
     while (iter->shape_index < shape->inline_count) {
         const MalShapeProp *prop = &shape->props[iter->shape_index++];
-        if (!mal_value_is_string(prop->key)) continue;
+        if (mal_value_is_string(prop->key) ? !strings
+                : !symbols || mal_property_iter_key_is_private(prop->key)) continue;
         MalPropertyDesc desc = mal_property_desc_from_shape(iter->object, prop);
 
         if (!mal_property_iter_desc_matches(iter, desc)) {
@@ -98,8 +106,8 @@ static bool mal_property_iter_next_storage(MalPropertyIter *iter, MalKey *key_ou
         return true;
     }
 
-    // Inline (shaped) string properties first, in slot order.
-    if (mal_property_iter_next_shape(iter, key_out, desc_out)) {
+    // Inline (shaped) properties first, in slot order.
+    if (mal_property_iter_next_shape(iter, true, true, key_out, desc_out)) {
         return true;
     }
 
@@ -221,6 +229,7 @@ static bool mal_property_iter_next_kind(MalPropertyIter *iter, MalKeyKind kind, 
 
 static void mal_property_iter_start_phase(MalPropertyIter *iter, u32 phase) {
     iter->phase = phase;
+    iter->shape_index = 0;
     if (mal_property_iter_has_overflow(iter)) {
         mal_table_iter_init(&iter->table_iter, mal_object_overflow(iter->object), MAL_TABLE_ITER_STORAGE);
     }
@@ -257,7 +266,7 @@ bool mal_property_iter_next(MalPropertyIter *iter, MalKey *key_out, MalPropertyD
         if (iter->phase == MAL_PROPERTY_ITER_PHASE_STRING) {
             // Inline (shaped) string properties first, in slot/insertion order,
             // then any dictionary string keys.
-            if (mal_property_iter_next_shape(iter, key_out, desc_out)) {
+            if (mal_property_iter_next_shape(iter, true, false, key_out, desc_out)) {
                 return true;
             }
             if (mal_property_iter_next_kind(iter, MAL_KEY_STRING, key_out, desc_out)) {
@@ -268,7 +277,9 @@ bool mal_property_iter_next(MalPropertyIter *iter, MalKey *key_out, MalPropertyD
             continue;
         }
 
-        if (mal_property_iter_next_kind(iter, MAL_KEY_SYMBOL, key_out, desc_out)) {
+        // A shaped symbol precedes every table symbol, as with strings.
+        if (mal_property_iter_next_shape(iter, false, true, key_out, desc_out) ||
+            mal_property_iter_next_kind(iter, MAL_KEY_SYMBOL, key_out, desc_out)) {
             return true;
         }
 

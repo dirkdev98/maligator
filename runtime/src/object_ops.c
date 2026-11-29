@@ -289,6 +289,31 @@ static bool mal_object_shapes_strings(const MalObject *object) {
         (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty());
 }
 
+/** Whether a symbol `key` may be in a shape: a private name or a retained public symbol. */
+static bool mal_object_symbol_may_be_shaped(MalKey key) {
+    const MalSymbol *symbol = mal_value_to_symbol(key.value);
+    return symbol->is_private || symbol->shape_resident;
+}
+
+/**
+ * A new public symbol-keyed data property can join the shape. Own-keys order lists
+ * symbols after every string, so only an older table symbol must stay ahead of it.
+ * Well-known symbols stay in tables, where the protocol and protector fast paths
+ * look for them, and so do watched and locked built-ins. Admission comes last,
+ * since it spends the heap's symbol budget.
+ */
+static bool mal_object_shapes_symbol(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
+    MalSymbol *symbol = mal_value_to_symbol(key.value);
+    const MalTable *overflow = mal_object_overflow(object);
+    return object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
+        !object->watched_method_proto && !object->primordial_locked && object->extensible &&
+        !symbol->well_known && mal_object_desc_is_default_data(desc) &&
+        object->shape != mal_shape_dictionary_empty() &&
+        (overflow == nullptr || object->overflow_private_only || !overflow->public_symbol_keys) &&
+        mal_object_can_add_shaped_property(object) &&
+        mal_shape_admit_symbol(mal_gc_current_heap(), symbol);
+}
+
 static void mal_object_dictionarize(MalObject *object);
 
 MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol) {
@@ -420,7 +445,8 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     u32 count = shape->inline_count;
     bool shaped_private = false;
     for (u32 i = 0; i < count && !shaped_private; i++) {
-        shaped_private = !mal_value_is_string(shape->props[i].key);
+        shaped_private = mal_value_is_symbol(shape->props[i].key) &&
+            mal_value_to_symbol(shape->props[i].key)->is_private;
     }
     if (!shaped_private || shape->tree_root == nullptr) return false;
     MAL_PERF_COUNT(shape_private_evictions);
@@ -436,7 +462,7 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     for (u32 i = 0; i < count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         MalValue value = mal_object_field_load(object, i);
-        if (mal_value_is_string(prop->key)) {
+        if (!mal_value_is_symbol(prop->key) || !mal_value_to_symbol(prop->key)->is_private) {
             public_shape = mal_shape_add_property(
                 public_shape, mal_key_from_value(prop->key), prop->attrs);
             values[kept++] = value;
@@ -563,7 +589,8 @@ void mal_object_freeze_primordial(MalObject *object) {
     const MalShape *shape = object->shape;
     for (u32 i = 0; i < shape->inline_count; i++) {
         // A shape has no room for the marker, so the object becomes a dictionary.
-        if (mal_value_is_string(shape->props[i].key) &&
+        if (!(mal_value_is_symbol(shape->props[i].key) &&
+              mal_value_to_symbol(shape->props[i].key)->is_private) &&
             (shape->props[i].attrs & MAL_PROPERTY_WRITABLE)) {
             mal_object_dictionarize(object);
             break;
@@ -718,8 +745,10 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
     }
     bool private_key = key.kind == MAL_KEY_SYMBOL &&
         mal_symbol_is_private(mal_value_to_symbol(key.value));
-    // Shaped string property or private element: synthesize a data descriptor from the inline slot.
-    if (key.kind == MAL_KEY_STRING || private_key) {
+    // Shaped string or symbol property, or private element: synthesize a data
+    // descriptor from the inline slot.
+    if (key.kind == MAL_KEY_STRING ||
+        (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
         i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
         if (idx >= 0) {
             const MalShapeProp *prop = &object->shape->props[idx];
@@ -730,7 +759,7 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
             };
         }
     }
-    // Index/symbol keys and dictionary-mode objects live in the overflow table.
+    // Index keys, other symbols and dictionary-mode objects live in the overflow table.
     if (mal_object_overflow(object) != nullptr &&
         (!object->overflow_private_only || private_key)) {
         return mal_property_lookup(mal_object_overflow(object), key);
@@ -883,8 +912,10 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
     // Shape fast path: exact-attribute data redefinitions stay shaped. This is
     // especially important for SetFunctionName updating the configurable `name`
     // slot installed at function creation.
-    if (key.kind == MAL_KEY_STRING && !mal_object_desc_is_accessor(*desc)) {
-        i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN);
+    bool symbol_key = key.kind == MAL_KEY_SYMBOL;
+    if ((key.kind == MAL_KEY_STRING || symbol_key) && !mal_object_desc_is_accessor(*desc)) {
+        i32 idx = !symbol_key || mal_object_symbol_may_be_shaped(key)
+            ? mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) : -1;
         if (idx >= 0) {
             const MalShapeProp *prop = &object->shape->props[idx];
             if (prop->attrs == (u8) desc->flags) {
@@ -901,7 +932,8 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
             }
             // An attribute transition needs the dictionary's full descriptor
             // compatibility machinery.
-        } else if (mal_object_shapes_strings(object) &&
+        } else if (symbol_key ? mal_object_shapes_symbol(object, key, desc) :
+            mal_object_shapes_strings(object) &&
             (mal_object_desc_is_default_data(desc) ||
                 mal_object_shapes_attributed_data(object, desc)) &&
             (mal_object_can_add_shaped_property(object) ||
@@ -926,12 +958,14 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
         // Object already carries dictionary props: fall through to the table path.
     }
 
-    // Symbols and appended accessors can keep the existing string slots in place.
+    // New symbols and appended accessors can keep the existing slots in place.
     // String additions after a table string follow it in the tail so reflection
-    // preserves insertion order.
+    // preserves insertion order. A shaped key changing its attributes moves every
+    // property to the table instead.
     bool tail_property = object->header.type == MAL_HEAP_OBJECT && !object->is_arguments
         && object->shape->inline_count != 0
-        && (key.kind == MAL_KEY_SYMBOL ||
+        && ((symbol_key && (!mal_object_symbol_may_be_shaped(key) ||
+                mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0)) ||
             (key.kind == MAL_KEY_STRING
                 && (mal_object_desc_is_accessor(*desc) || !mal_object_shapes_strings(object))
                 && mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0))
@@ -1128,7 +1162,8 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
     mal_gc_write_barrier(lookup.desc.getter);
     mal_gc_write_barrier(lookup.desc.setter);
 
-    if (key.kind == MAL_KEY_STRING) {
+    if (key.kind == MAL_KEY_STRING ||
+        (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
         i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DELETE_OWN);
         if (index >= 0) {
             if (mal_object_remove_shaped(object, (u32) index)) return true;
@@ -1174,9 +1209,12 @@ static MalObjectSetSite *mal_object_set_site(const MalShape *shape, MalValue key
 }
 
 // Prototype mutations bump the epoch, and so does freeing a prototype before its
-// address can return; the receiver's own keys are exactly its shape's.
+// address can return; the receiver's own keys are exactly its shape's. A symbol key
+// must be one the shape tree retains, so no later symbol reuses its address.
 static bool mal_object_set_is_cacheable(const MalObject *object, MalKey key) {
-    return key.kind == MAL_KEY_STRING && object->header.type == MAL_HEAP_OBJECT &&
+    return (key.kind == MAL_KEY_STRING ||
+            (key.kind == MAL_KEY_SYMBOL && mal_value_to_symbol(key.value)->shape_resident)) &&
+        object->header.type == MAL_HEAP_OBJECT &&
         !object->is_prototype && !object->watched_method_proto && object->extensible &&
         !mal_object_has_public_overflow(object) && mal_prototype_chain_epoch != 0;
 }

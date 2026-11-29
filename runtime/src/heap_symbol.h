@@ -33,8 +33,15 @@ typedef struct MalSymbol {
      */
     u32 well_known : 1;
 
+    /**
+     * Set once this public symbol keys a shape transition. The heap's transition tree
+     * keeps its keys for the heap's lifetime, so untraced property cache rows may key
+     * on it as on atoms, and a symbol without it is in no shape.
+     */
+    u32 shape_resident : 1;
+
     // A truncated 1-based shape slot or table entry index, validated against each receiver.
-    u32 private_entry_hint : 28;
+    u32 private_entry_hint : 27;
 
     MalString *description;
 } MalSymbol;

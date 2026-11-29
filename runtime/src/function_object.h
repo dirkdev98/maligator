@@ -314,6 +314,15 @@ void mal_native_function_object_set_handles_new_target_prototype(
     MalNativeFunctionObject *function);
 
 /**
+ * A getter callback whose result is its function's last internal slot. It runs no
+ * code and cannot throw, so a property cache that resolved it reads the slot instead
+ * of calling it.
+ */
+MalValue mal_native_constant_getter(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee);
+
+/**
  * Read internal slot `index` (the spec's closure state). Returns undefined when
  * out of range, so callbacks can read optional slots without bounds checks.
  */

@@ -195,10 +195,11 @@ static inline bool mal_object_has_public_overflow(const MalObject *object) {
 }
 
 /**
- * Whether no string-keyed own property lives in the overflow table. Symbol keys
- * never enter a shape, so a symbol-keyed property must not push the string
- * properties added after it out of the shape: own-keys order lists all strings
- * before any symbol, so the shape can keep growing in front of a symbol-only table.
+ * Whether no string-keyed own property lives in the overflow table. Symbols that
+ * cannot join the shape, such as accessors and well-known symbols, go to the table,
+ * but they must not push the string properties added after them out of the shape:
+ * own-keys order lists all strings before any symbol, so the shape can keep growing
+ * in front of a symbol-only table.
  */
 static inline bool mal_object_strings_shaped(const MalObject *object) {
     const MalTable *overflow = mal_object_overflow(object);

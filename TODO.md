@@ -250,10 +250,10 @@ static generated-code size and helper counts do not establish runtime cost.
       since guarded loop versioning needs a single exit. Expose the guarded field read
       and Number result to the loop consumer first; Express has no such hot loop.
 
-- [ ] Make the remaining operations that end Express's leaf fast paths leaf code: the
-      `hasSubscribers` accessor, `indexOf` and RegExp calls, and crypto calls, and
-      check whether the 64-instruction leaf limit, which `isstats` now exceeds, is set
-      right. Leaf `instanceof`, `in`, Number coercions, `charCodeAt` and `str[i]`
+- [ ] Make the remaining operations that end Express's leaf fast paths leaf code:
+      `indexOf` and RegExp calls, and crypto calls, and check whether the
+      64-instruction leaf limit, which `isstats` now exceeds, is set right. Leaf
+      `instanceof`, `in`, Number coercions, `charCodeAt` and `str[i]`
       cut Express's fast-path misses from 865,644 to 297,465 per 10k requests; leaf
       loops (capped at 128 iterations) made the header scanners succeed but cost about
       2,400 instructions per request, so loops stay out.
@@ -546,15 +546,6 @@ distinct when measuring text work.
 - [ ] Cache compiled RegExp matchers for runtime-created patterns. The template cache
       only keys interned pattern strings, so `new RegExp(source)` with a computed
       `source` recompiles on every call, even when the same text repeats.
-
-- [ ] Cache symbol-keyed property reads and writes on ordinary objects. router 2.3.0
-      tags every request with `req[matchedRoute]`; after f4dc14a5c kept string
-      properties shaped, in-process Express on that router still retires 3.21G against
-      2.87G with a string-keyed tag, from the tag's own uncached symbol reads and writes
-      and two overflow-table allocations per request. Router's tracing check (five
-      native `hasSubscribers` getter calls per layer) costs a further 0.26G. Against
-      router 2.2.0 the step is +25% parsed and +22% raw for Maligator but +3% and +1%
-      for Node, so raw mode now retires about 4% more instructions than Node.
 
 - [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,220
       instructions against Node's 740; `test()` and projected execs now run at or below

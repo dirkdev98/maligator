@@ -19,6 +19,12 @@
 #define MAL_SHAPE_MAX_INLINE_SLOTS 255
 /** Shapes per heap that deletion may create; churn beyond it falls back to dictionary mode. */
 #define MAL_SHAPE_REMOVAL_BUDGET 4096
+/**
+ * Public symbols per heap that may key shape properties. The transition tree keeps
+ * its keys alive, so a program minting a fresh symbol per object keeps the rest in
+ * overflow tables, where they stay collectable.
+ */
+#define MAL_SHAPE_SYMBOL_BUDGET 1024
 
 typedef struct MalShape MalShape;
 typedef struct MalShapeTransition MalShapeTransition;
@@ -147,6 +153,12 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs);
  * once deletions have created the heap's budget of shapes.
  */
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index);
+
+/**
+ * Whether the public symbol `symbol` may key a shape property: it already does, or the
+ * heap's symbol budget admits it now. Admission is permanent.
+ */
+bool mal_shape_admit_symbol(MalHeap *heap, MalSymbol *symbol);
 
 /** The interned child for adding `key` with `attrs`, or null before its first addition. */
 MalShape *mal_shape_find_add_transition(MalShape *shape, MalKey key, u8 attrs);

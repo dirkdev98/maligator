@@ -1253,16 +1253,26 @@ static bool mal_builtin_object_enumeration_capture(
     bool reads_values = kind == MAL_OBJECT_ENUMERATION_VALUES || kind == MAL_OBJECT_ENUMERATION_ENTRIES;
     if (!mal_value_is_array_object(target) && !mal_object_has_public_overflow(object)) {
         const MalShape *shape = object->shape;
-        for (u32 i = 0; i < shape->inline_count; i++) {
-            const MalShapeProp *prop = &shape->props[i];
-            if (!mal_builtin_object_enumeration_key_matches(kind, mal_key_from_value(prop->key), prop->attrs)) continue;
-            if (count == capacity / stride || (reads_values &&
-                (prop->attrs & MAL_PROPERTY_ACCESSOR))) return false;
-            elements[count * stride] = kind == MAL_OBJECT_ENUMERATION_VALUES
-                ? mal_object_field_load(object, prop->slot) : prop->key;
-            if (kind == MAL_OBJECT_ENUMERATION_ENTRIES)
-                elements[count * stride + 1] = mal_object_field_load(object, prop->slot);
-            count++;
+        // A shape can interleave strings and symbols; own-keys order lists every
+        // string first, so symbols take a second pass.
+        bool symbol_pass_needed =
+            kind == MAL_OBJECT_ENUMERATION_OWN_KEYS || kind == MAL_OBJECT_ENUMERATION_SYMBOLS;
+        for (u32 pass = 0; pass < 2; pass++) {
+            bool symbols = pass == 1;
+            if (symbols ? !symbol_pass_needed : kind == MAL_OBJECT_ENUMERATION_SYMBOLS) continue;
+            for (u32 i = 0; i < shape->inline_count; i++) {
+                const MalShapeProp *prop = &shape->props[i];
+                if (mal_value_is_symbol(prop->key) != symbols ||
+                    !mal_builtin_object_enumeration_key_matches(
+                        kind, mal_key_from_value(prop->key), prop->attrs)) continue;
+                if (count == capacity / stride || (reads_values &&
+                    (prop->attrs & MAL_PROPERTY_ACCESSOR))) return false;
+                elements[count * stride] = kind == MAL_OBJECT_ENUMERATION_VALUES
+                    ? mal_object_field_load(object, prop->slot) : prop->key;
+                if (kind == MAL_OBJECT_ENUMERATION_ENTRIES)
+                    elements[count * stride + 1] = mal_object_field_load(object, prop->slot);
+                count++;
+            }
         }
     } else {
         MalPropertyIter iter;

@@ -232,6 +232,15 @@ void mal_native_function_object_set_handles_new_target_prototype(
     function->handles_new_target_prototype = true;
 }
 
+MalValue mal_native_constant_getter(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) vm, (void) this_value, (void) args, (void) arg_count, (void) new_target;
+    const MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
+    return mal_native_function_object_get_slot(function, function->slot_count - 1);
+}
+
 MalValue mal_native_function_object_get_slot(const MalNativeFunctionObject *function, i32 index) {
     if (index < 0 || index >= function->slot_count) {
         return mal_value_new_undefined();

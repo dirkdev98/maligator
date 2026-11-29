@@ -1640,7 +1640,7 @@ static void mal_perf_stats_print(void) {
         "load_other_generic=%llu inherited_fills=%llu inherited_reject_basic=%llu "
         "inherited_reject_key=%llu inherited_reject_receiver=%llu "
         "inherited_reject_resolution=%llu inherited_reject_chain=%llu "
-        "inherited_getter_fills=%llu load_inherited_getter_hits=%llu "
+        "inherited_getter_fills=%llu load_inherited_getter_hits=%llu load_constant_getter_reads=%llu "
         "own_getter_fills=%llu load_own_getter_hits=%llu "
         "object_set_cache_hits=%llu object_set_cache_misses=%llu object_set_cache_fills=%llu "
         "prototype_epoch_invalidations=%llu prototype_epoch_define=%llu "
@@ -1696,6 +1696,7 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.ic_inherited_reject_chain,
         (unsigned long long) mal_perf_stats.ic_inherited_getter_fills,
         (unsigned long long) mal_perf_stats.ic_load_inherited_getter_hits,
+        (unsigned long long) mal_perf_stats.ic_load_constant_getter_reads,
         (unsigned long long) mal_perf_stats.ic_own_getter_fills,
         (unsigned long long) mal_perf_stats.ic_load_own_getter_hits,
         (unsigned long long) mal_perf_stats.object_set_cache_hits,

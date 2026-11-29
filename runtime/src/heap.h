@@ -184,6 +184,8 @@ typedef struct MalHeap {
     MalShape *shape_root;
     /** Shapes that property deletion may still create; the tree never frees one. */
     u32 shape_removal_budget;
+    /** Public symbols that may still become shape keys, which the tree then retains. */
+    u32 shape_symbol_budget;
     /** Canonical metadata keys reused by every native function allocation. */
     MalString *native_function_length_key;
     MalString *native_function_name_key;

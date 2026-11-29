@@ -44,6 +44,12 @@ struct MalTable {
      * still lists every string-keyed property.
      */
     bool non_symbol_keys;
+    /**
+     * Some row was ever inserted under a public symbol key. It never clears, so a false
+     * value lets a new public symbol join the object's shape without listing it before
+     * an older symbol in own-keys order.
+     */
+    bool public_symbol_keys;
     i32 *slots;
     MalTableEntry *entries;
 };
