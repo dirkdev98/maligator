@@ -36,6 +36,15 @@ describe("function own-slot property cache", () => {
 	});
 
 	it("serves script, native, and bound function properties through noncollecting monomorphic hits", () => {
+		expect(field(icStats(), "load_mono_hits")).toBeGreaterThan(5_900);
+	});
+
+	it("answers own-slot hits on function receivers before the shared row search", () => {
+		// The steady loop reads two own properties of an Express-style app 2,000 times.
+		expect(field(icStats(), "load_callable_shape_hits")).toBeGreaterThanOrEqual(4_000);
+	});
+
+	function icStats(): string {
 		const result = spawnSync(compiled, [], {
 			env: { ...process.env, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
 			encoding: "utf-8",
@@ -46,6 +55,6 @@ describe("function own-slot property cache", () => {
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
 		expect(line).toBeDefined();
-		expect(field(line ?? "", "load_mono_hits")).toBeGreaterThan(5_900);
-	});
+		return line ?? "";
+	}
 });

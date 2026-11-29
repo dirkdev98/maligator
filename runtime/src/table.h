@@ -76,6 +76,19 @@ static inline bool mal_table_private_hint_read(
     return true;
 }
 
+/** Read the data row behind an entry handle whose stored identity is `identity`. */
+static inline bool mal_table_identity_hint_read(
+    const MalTable *table, const void *handle, u64 identity, MalValue *value, u8 *property_flags
+) {
+    const MalTableEntry *row = handle == nullptr ? nullptr : mal_table_handle_row(table, handle);
+    if (row == nullptr || (row->key & (MAL_TABLE_IDENTITY_MASK | MAL_TABLE_OWNS_DATA)) != identity) {
+        return false;
+    }
+    *value = row->payload.value;
+    *property_flags = (u8) ((row->key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT);
+    return true;
+}
+
 /**
  * Read a string- or symbol-keyed data row through its entry handle without a
  * lookup. The stored identity must equal the key, so a stale handle misses.
@@ -85,14 +98,19 @@ static inline bool mal_table_named_hint_read(
 ) {
     u64 kind = mal_value_is_string(key) ? MAL_TABLE_STRING
         : mal_value_is_symbol(key) ? MAL_TABLE_SYMBOL : 0;
-    const MalTableEntry *row = handle == nullptr ? nullptr : mal_table_handle_row(table, handle);
-    if (kind == 0 || row == nullptr ||
-        (row->key & (MAL_TABLE_IDENTITY_MASK | MAL_TABLE_OWNS_DATA)) != (kind | (key & MAKS_PTR))) {
-        return false;
-    }
-    *value = row->payload.value;
-    *property_flags = (u8) ((row->key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT);
-    return true;
+    return kind != 0 &&
+        mal_table_identity_hint_read(table, handle, kind | (key & MAKS_PTR), value, property_flags);
+}
+
+/**
+ * `mal_table_named_hint_read` for a caller whose key is a string, such as a static
+ * property name; a row for any other key misses.
+ */
+static inline bool mal_table_string_hint_read(
+    const MalTable *table, const void *handle, MalValue key, MalValue *value, u8 *property_flags
+) {
+    return mal_table_identity_hint_read(
+        table, handle, MAL_TABLE_STRING | (key & MAKS_PTR), value, property_flags);
 }
 
 /** The value cell of a private data element behind a symbol's entry hint, or null. */

@@ -3520,15 +3520,17 @@ static inline bool mal_vm_native_getter_row_try_read(
         mal_vm_native_getter_try_read(vm, ic->value, receiver, out);
 }
 
+/** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
 static inline bool mal_vm_own_table_row_try_load(
-    const MalObject *object, const MalInlineCache *ic, MalValue *out
+    const MalObject *object, const MalInlineCache *ic, bool static_name, MalValue *out
 ) {
     if (object->shape->inline_count != 0) return false;
     const MalTable *table = mal_object_overflow(object);
     if (table == nullptr) return false;
     MalValue value;
     u8 flags;
-    if (!mal_table_named_hint_read(table, ic->entry, ic->key, &value, &flags) ||
+    if (!(static_name ? mal_table_string_hint_read(table, ic->entry, ic->key, &value, &flags)
+                      : mal_table_named_hint_read(table, ic->entry, ic->key, &value, &flags)) ||
         (flags & MAL_PROPERTY_ACCESSOR)) {
         return false;
     }
@@ -3546,10 +3548,41 @@ mal_vm_property_try_load_static_own_table(
         object = (const MalObject *) mal_value_to_heap(receiver);
     }
     MalValue value;
-    if (object != nullptr && mal_vm_own_table_row_try_load(object, ic, &value)) {
+    if (object != nullptr && mal_vm_own_table_row_try_load(object, ic, true, &value)) {
+        if ((receiver & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
+            MAL_PERF_COUNT(ic_load_callable_own_table_hits);
+        }
         return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
     }
     return (MalStaticPropertyProbeResult) {.hit = false};
+}
+
+/**
+ * A callable receiver's own-slot row. Script, native and bound functions keep named own
+ * properties in MalObject storage under their shape like plain objects, so a shape or
+ * slot-key match reads the same field. Admitting functions in the inline probes would grow
+ * every static load site and add a test for every other receiver, so those stay guarded to
+ * plain objects and this small tier answers a function before the shared row search and its
+ * larger frame. Rows that prove a key absent stay with plain objects: lazily installed
+ * function keys such as `prototype` are own properties a function's shape doesn't list yet.
+ */
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_callable(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    const MalObject *callable = (const MalObject *) mal_value_to_heap(receiver);
+    MalValue value;
+    if (callable->shape == ic->shape) {
+        mal_perf_ic_load_mono_hit();
+        MAL_PERF_COUNT(ic_load_callable_shape_hits);
+        return (MalStaticPropertyProbeResult) {
+            .hit = true, .value = mal_object_field_load_shaped(callable, ic->slot)};
+    }
+    if (mal_vm_object_try_load_slot_key(callable, ic, &value)) {
+        MAL_PERF_COUNT(ic_load_callable_shape_hits);
+        return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
+    }
+    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
 // Keep the same signature so unhandled modes can transfer without a caller frame.
@@ -3578,6 +3611,9 @@ mal_vm_property_try_load_static_mode(
             : (MalStaticPropertyProbeResult) {.hit = false};
     }
     if (mode == MAL_IC_MODE_OWN_GETTER) return (MalStaticPropertyProbeResult) {.hit = false};
+    if (mode == MAL_IC_MODE_SHAPE && (receiver & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
+        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_callable(vm, receiver, object, ic);
+    }
     MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
@@ -7266,7 +7302,7 @@ bool mal_vm_own_table_try_load(
          mal_tag_for_heap_type(object->header.type) != MAL_VALUE_CALLABLE) || key != ic->key) {
         return false;
     }
-    return mal_vm_own_table_row_try_load(object, ic, out);
+    return mal_vm_own_table_row_try_load(object, ic, false, out);
 }
 
 static void mal_ic_record_own_entry(MalInlineCache *ic, u8 mode, MalValue key, void *entry) {
