@@ -65,6 +65,34 @@ The command writes to `.cache/prebuilt-runtime/<rust-triple>` unless you pass
 `--out <directory>`. The manifest records the portable keys and each file's
 SHA-256 digest and size.
 
+## Trained CLI feedback
+
+Release builds of the native CLI read a [feedback file](../website/docs/api/cli.md#feedback)
+recorded from development runs of the compiler: call counts order cross-call inlining,
+and recorded call targets get a guarded direct entry. `npm run release:train-feedback`
+records it in one development run of
+[`scripts/cli-feedback-workload.mts`](../scripts/cli-feedback-workload.mts), which
+compiles a few real programs the way `build --print` and `run` do. It writes
+`.cache/cli-feedback/cli.feedback.json` unless you pass `--out <file>`.
+
+The `CLI feedback` workflow runs the training on every push to `main` and uploads the
+file as the `maligator-cli-feedback` artifact. The release workflow's first job picks the
+newest successful training run whose commit the release commit contains, logs that run
+and commit, and adds them to the run summary; every target then builds with that file.
+Without such an artifact, the CLI builds without feedback and the log says so. Feedback
+matches per source function, so a file recorded a few commits earlier only loses its
+effect on functions edited since and never changes behavior.
+
+Note that the artifact expires after 90 days, so a release after a longer quiet period
+builds without feedback until a push to `main` trains a new one.
+
+Pass the file to a local release build:
+
+```shell
+npm run release:train-feedback
+npm run release:build -- --target aarch64-apple-darwin --feedback .cache/cli-feedback/cli.feedback.json
+```
+
 ## Create the GitHub release
 
 Download the successful run's `maligator-<version>-packages` artifact into

@@ -25,6 +25,7 @@ import {
 	NPM_WEB_LOGIN_ARGUMENTS,
 	parseReleaseManifest,
 	parsePublishReleaseArguments,
+	parseReleaseBuildArguments,
 	preparedTarballIntegrity,
 	selectReleaseTargetTriples,
 } from "../scripts/release.ts";
@@ -203,6 +204,26 @@ describe("release targets", () => {
 			"usage",
 		);
 	});
+
+	it("takes one optional feedback file beside the target selection", () => {
+		expect(parseReleaseBuildArguments(["--target", "x86_64-unknown-linux-gnu"])).toEqual({
+			selection: ["--target", "x86_64-unknown-linux-gnu"],
+			feedback: undefined,
+		});
+		expect(
+			parseReleaseBuildArguments(["--all-targets", "--feedback", "cli.feedback.json"]),
+		).toEqual({
+			selection: ["--all-targets"],
+			feedback: path.resolve("cli.feedback.json"),
+		});
+		expect(() => parseReleaseBuildArguments(["--feedback"])).toThrow("usage");
+		expect(() => parseReleaseBuildArguments(["--feedback", "--all-targets"])).toThrow(
+			"usage",
+		);
+		expect(() =>
+			parseReleaseBuildArguments(["--feedback", "a.json", "--feedback", "b.json"]),
+		).toThrow("usage");
+	});
 });
 
 describe("npm launcher", () => {
@@ -358,6 +379,45 @@ describe("npm launcher", () => {
 			[...allTargets].sort(),
 		);
 		expect(commands(smoke!)).toContain("release:smoke");
+	});
+
+	it("builds the CLI from the feedback artifact the training workflow uploads", () => {
+		interface Step {
+			uses?: string;
+			run?: string;
+			with?: Record<string, string>;
+		}
+		interface Job {
+			needs?: string;
+			steps: Array<Step>;
+		}
+		const workflow = (name: string) =>
+			parse(
+				readFileSync(
+					path.resolve(import.meta.dirname, "../.github/workflows", name),
+					"utf-8",
+				),
+			) as { on: { push?: { branches: Array<string> } }; jobs: Record<string, Job> };
+		const action = (job: Job, name: string) =>
+			job.steps.find((step) => step.uses?.startsWith(`actions/${name}@`))!;
+		const training = workflow("cli-feedback.yml");
+		const release = workflow("release-packages.yml");
+		const artifact = action(training.jobs.train!, "upload-artifact").with!.name;
+
+		expect(training.on.push!.branches).toEqual(["main"]);
+		const lookup = release.jobs.feedback!.steps.map((step) => step.run ?? "").join("\n");
+		expect(lookup).toContain(
+			"workflows/cli-feedback.yml/runs?branch=main&status=success",
+		);
+		expect(lookup).toContain(`artifacts?name=${artifact}`);
+		expect(release.jobs.build!.needs).toBe("feedback");
+		expect(action(release.jobs.build!, "download-artifact").with).toMatchObject({
+			name: artifact,
+			"run-id": "${{ needs.feedback.outputs.run-id }}",
+		});
+		expect(release.jobs.build!.steps.map((step) => step.run ?? "").join("\n")).toContain(
+			"--feedback",
+		);
 	});
 
 	it("resumes only when an existing package has identical tarball contents", () => {
