@@ -1544,9 +1544,7 @@ function verifySpecialization(
 			selection.composition !== "exclusive" ||
 			selection.representation !== expected.representation ||
 			selection.semanticProtectors.length !== 0 ||
-			selection.targetFunctions.length !== 0 ||
-			fn.isGenerator ||
-			fn.isAsync
+			selection.targetFunctions.length !== 0
 		) {
 			fail(`${selection.id} has an invalid iterator-cursor certificate`);
 		}

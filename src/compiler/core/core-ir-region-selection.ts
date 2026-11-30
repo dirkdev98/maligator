@@ -1195,13 +1195,7 @@ function buildCoreLocalOptimizationPlanInput(
 			priorityScore = Math.min(priorityScore, -benefit * Math.max(1, loopWeight));
 		}
 		// A single loop cursor can remove both allocation at entry and protocol dispatch per step.
-		if (
-			!fn.isAsync &&
-			!fn.isGenerator &&
-			iteratorInitializations === 1 &&
-			iteratorSteps === 1 &&
-			iteratorStepWeight > 0
-		) {
+		if (iteratorInitializations === 1 && iteratorSteps === 1 && iteratorStepWeight > 0) {
 			priorityScore = Math.min(priorityScore, -96 * iteratorStepWeight);
 		}
 	}

@@ -297,11 +297,6 @@ static generated-code size and helper counts do not establish runtime cost.
       per request) gets no inline offer, and `layer.handleRequest` in `trim_prefix`
       has no loop weight.
 
-- [ ] Admit iterator-cursor, entry-pair, enumeration-snapshot and indexed-loop plans in
-      async functions and generators for loops that contain no `await` or `yield`. Each
-      plan rejects the whole function today, so a request handler's loops all take the
-      generic iterator path.
-
 - [ ] Reserve class layout slots past a constructor's first branch and in derived
       constructors. The predicted layout stops at the constructor's first branch, so
       keys stored unconditionally after an `if` are missing from it, and derived

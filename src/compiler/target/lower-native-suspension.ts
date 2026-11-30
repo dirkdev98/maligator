@@ -1,5 +1,6 @@
 import type { NativeBodyFacts } from "./native-body-facts.ts";
 import type { NativeFunctionPlan } from "./program-image.ts";
+import type { BytecodeFunction } from "./runtime-image.ts";
 import {
 	vmExceptionHandlerTargets,
 	vmInstructionReadRegisters,
@@ -19,6 +20,15 @@ export interface NativeSuspensionPlan {
 	readonly valueSlot: number;
 	readonly modeSlot: number;
 	readonly slotCount: number;
+}
+
+export function nativeSuspensionIps(fn: BytecodeFunction): Array<number> {
+	const ips: Array<number> = [];
+	for (const [ip, { opcode }] of fn.instructions.entries()) {
+		if (opcode === "GENERATOR_START" || opcode === "YIELD" || opcode === "AWAIT")
+			ips.push(ip);
+	}
+	return ips;
 }
 
 export function lowerNativeSuspension(
@@ -151,9 +161,8 @@ export function lowerNativeSuspension(
 		]),
 	);
 	const points: Array<NativeSuspensionPoint> = [];
-	for (const [ip, op] of fn.instructions.entries()) {
-		if (op.opcode !== "GENERATOR_START" && op.opcode !== "YIELD" && op.opcode !== "AWAIT")
-			continue;
+	for (const ip of nativeSuspensionIps(fn)) {
+		const op = fn.instructions[ip]!;
 		const registers = new Set<number>();
 		const block = blockAt[ip]!;
 		const nextBlocks = [...successors[block]!];
@@ -175,7 +184,7 @@ export function lowerNativeSuspension(
 			}
 		// Only GC-owned heap locals are safe to copy; conservative handler edges can name stale bits.
 		for (const register of roots.get(ip) ?? []) registers.add(register);
-		if (op.opcode !== "GENERATOR_START") {
+		if (op.opcode === "YIELD" || op.opcode === "AWAIT") {
 			registers.delete(op.valueDst);
 			registers.delete(op.modeDst);
 		}

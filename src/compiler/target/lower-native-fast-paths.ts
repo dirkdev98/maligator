@@ -5298,6 +5298,9 @@ export function analyzeNativeFastPaths(
 				snapshotOverlayIps.add(action.ip);
 				blocked.add(action.ip);
 				const site = region.sites[action.primaryIndex!]!;
+				// A numeric loop restart spills the bytecode registers, while a reverse
+				// indexed fallback reads its own induction local initialized before the loop.
+				if (site.reverseInduction !== undefined) numericLoopBlocked.add(action.ip);
 				const element =
 					action.role === "element" ? site.elements[action.secondaryIndex!] : undefined;
 				const op = fn.instructions[action.ip]!;
@@ -5362,61 +5365,58 @@ export function analyzeNativeFastPaths(
 	for (const plan of objectEnumerationSnapshots)
 		for (const ip of plan.claimedIps) claim(ip);
 	// Profiled sites observe each original instruction.
-	if (
-		native.mode === "direct" &&
-		!fn.isGenerator &&
-		!fn.isAsync &&
-		fn.profileSiteIds === undefined
-	) {
-		const loops =
-			body.staticPropertyLoadIps.length > 0 &&
-			(hasBackedge || body.projection !== undefined)
-				? bytecodeLoopInstructions(fn)
-				: undefined;
-		for (const ip of body.staticPropertyLoadIps) {
-			if (unavailable(ip)) continue;
-			const plan = lowerNumberRecordRegion(
+	if (fn.profileSiteIds === undefined) {
+		if (native.mode === "direct") {
+			const loops =
+				body.staticPropertyLoadIps.length > 0 &&
+				(hasBackedge || body.projection !== undefined)
+					? bytecodeLoopInstructions(fn)
+					: undefined;
+			for (const ip of body.staticPropertyLoadIps) {
+				if (unavailable(ip)) continue;
+				const plan = lowerNumberRecordRegion(
+					fn,
+					ip,
+					native.registerRepresentations,
+					body,
+					(candidate) => {
+						return (
+							unavailable(candidate) ||
+							!numberInputsPossible(candidate) ||
+							!receiverObjectPossible(candidate) ||
+							!nativePlanKeepsOrdinaryLowering(native.instructions[candidate])
+						);
+					},
+					loops?.[ip] === 1,
+				);
+				if (plan === undefined) continue;
+				const members = new Set(plan.claimedIps);
+				// Fallback fusion temporaries cannot enter or leave the admitted record state.
+				if (
+					plan.claimedIps.some((ip) => {
+						const fusion = fusions.get(ip);
+						return (
+							fusion !== undefined &&
+							(!members.has(fusion.id) || !members.has(fusion.finishIp))
+						);
+					})
+				)
+					continue;
+				numberRecordRegions.push(plan);
+				// A loop region keeps a number-record region's code as its per-iteration fallback.
+				for (const claimedIp of plan.claimedIps) blocked.add(claimedIp);
+			}
+			// Paired Array loops compare elements of any type, so numeric regions leave them alone.
+			for (const plan of lowerPairedArrayLoops(
 				fn,
-				ip,
-				native.registerRepresentations,
-				body,
-				(candidate) => {
-					return (
-						unavailable(candidate) ||
-						!numberInputsPossible(candidate) ||
-						!receiverObjectPossible(candidate) ||
-						!nativePlanKeepsOrdinaryLowering(native.instructions[candidate])
-					);
-				},
-				loops?.[ip] === 1,
-			);
-			if (plan === undefined) continue;
-			const members = new Set(plan.claimedIps);
-			// Fallback fusion temporaries cannot enter or leave the admitted record state.
-			if (
-				plan.claimedIps.some((ip) => {
-					const fusion = fusions.get(ip);
-					return (
-						fusion !== undefined &&
-						(!members.has(fusion.id) || !members.has(fusion.finishIp))
-					);
-				})
-			)
-				continue;
-			numberRecordRegions.push(plan);
-			// A loop region keeps a number-record region's code as its per-iteration fallback.
-			for (const claimedIp of plan.claimedIps) blocked.add(claimedIp);
+				indexedLoops,
+				jumpTargets,
+				(ip) =>
+					unavailable(ip) || !nativePlanKeepsOrdinaryLowering(native.instructions[ip]),
+				receiverObjectPossible,
+			))
+				for (const ip of plan.claimedIps) numericLoopBlocked.add(ip);
 		}
-		// Paired Array loops compare elements of any type, so numeric regions leave them alone.
-		for (const plan of lowerPairedArrayLoops(
-			fn,
-			indexedLoops,
-			jumpTargets,
-			(ip) =>
-				unavailable(ip) || !nativePlanKeepsOrdinaryLowering(native.instructions[ip]),
-			receiverObjectPossible,
-		))
-			for (const ip of plan.claimedIps) numericLoopBlocked.add(ip);
 
 		if (loopHeaders.length > 0) {
 			// An Array view's length is an own data property, so any `.length` load can bound its loop.
@@ -5542,7 +5542,15 @@ export function analyzeNativeFastPaths(
 					invariantLoadCandidates,
 					builtinCalls,
 				);
-				if (plan === undefined) continue;
+				// numericLoopShape treats resume and handler labels as independent entries.
+				// Coroutine frames do not allocate record-column storage for the loop.
+				if (
+					plan === undefined ||
+					(native.mode === "resumable" &&
+						plan.kind === "array-iteration" &&
+						plan.recordGraph !== undefined)
+				)
+					continue;
 				// Without a counter the trip count is unknown, and proven element accesses are
 				// already cheaper than admitting a view for a few iterations.
 				if (

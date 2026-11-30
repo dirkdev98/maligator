@@ -136,6 +136,7 @@ import {
 	nativeVariantContract,
 } from "./lower-native-storage.ts";
 import type { NativeStringTransformPlan } from "./lower-native-string-transforms.ts";
+import { nativeSuspensionIps } from "./lower-native-suspension.ts";
 import type { NativeSuspensionPlan } from "./lower-native-suspension.ts";
 import { nativeControlFlowContract } from "./native-control-flow.ts";
 import type { NativeControlFlowPlan } from "./native-control-flow.ts";
@@ -1494,23 +1495,6 @@ function regionFallbackPropertyLoad(
 		);
 	}
 	return instruction;
-}
-
-/**
- * The resume points of a coroutine — the instruction after each suspend
- * (GENERATOR_START/YIELD/AWAIT), where a resume re-enters. The instruction pointer
- * is advanced past the suspend before the frame is saved, so the resume IP is the
- * following instruction.
- */
-function resumePointsOf(fn: BytecodeFunction): Array<number> {
-	const points: Array<number> = [];
-	for (let ip = 0; ip < fn.instructions.length; ip++) {
-		const opcode = fn.instructions[ip]!.opcode;
-		if (opcode === "GENERATOR_START" || opcode === "YIELD" || opcode === "AWAIT") {
-			points.push(ip + 1);
-		}
-	}
-	return points;
 }
 
 /**
@@ -4803,21 +4787,14 @@ function emitCompiledVariant(
 			child.parent = site;
 		}
 	}
-	const objectEnumerationSnapshotSites = new Map<
-		number,
-		NativeObjectEnumerationSnapshotSite
-	>();
-	for (const plan of storage.objectEnumerationSnapshots) {
-		const snapshot = plan.elementIps.length > 0;
-		const elementsSlot = snapshot ? nextStackSlot : -1;
-		if (snapshot) nextStackSlot += NATIVE_ENUMERATION_SNAPSHOT_CAPACITY;
-		const materializedSlot = snapshot ? nextStackSlot++ : -1;
-		objectEnumerationSnapshotSites.set(plan.callIp, {
-			...plan,
-			elementsSlot,
-			materializedSlot,
-		});
-	}
+	const objectEnumerationSnapshotSites = renderEnumerationSnapshotSlots(
+		storage.objectEnumerationSnapshots,
+		(count) => {
+			const first = nextStackSlot;
+			nextStackSlot += count;
+			return first;
+		},
+	);
 	const fieldCalls = renderFieldCallSlots(fn, nativeContract, () => nextStackSlot++);
 	const records: NativeRecordStorage = {
 		allocations: recordAllocations,
@@ -7111,6 +7088,29 @@ function renderRecordCallSlots(
 	return { locals, calls, objects, accesses, observers, passes };
 }
 
+function renderEnumerationSnapshotSlots(
+	plans: ReadonlyArray<NativeObjectEnumerationSnapshotPlan>,
+	allocate: (count: number) => number,
+): ReadonlyMap<number, NativeObjectEnumerationSnapshotSite> {
+	return new Map(
+		plans.map((plan) => {
+			const elementsSlot =
+				plan.elementIps.length === 0
+					? -1
+					: allocate(NATIVE_ENUMERATION_SNAPSHOT_CAPACITY + 1);
+			return [
+				plan.callIp,
+				{
+					...plan,
+					elementsSlot,
+					materializedSlot:
+						elementsSlot < 0 ? -1 : elementsSlot + NATIVE_ENUMERATION_SNAPSHOT_CAPACITY,
+				},
+			];
+		}),
+	);
+}
+
 function renderFieldCallSlots(
 	fn: BytecodeFunction,
 	native: NativeFunctionPlan,
@@ -7168,6 +7168,14 @@ function emitResumableFunction(
 	const selfSlot = rootRegisters.length;
 	let nextSlot = selfSlot + 1;
 	const fieldCalls = renderFieldCallSlots(fn, native, () => nextSlot++);
+	const objectEnumerationSnapshotSites = renderEnumerationSnapshotSlots(
+		native.storage!.objectEnumerationSnapshots,
+		(count) => {
+			const first = nextSlot;
+			nextSlot += count;
+			return first;
+		},
+	);
 	const totalSlots = nextSlot;
 
 	const capturesEnv = fn.capturedCount > 0;
@@ -7254,7 +7262,7 @@ function emitResumableFunction(
 		new Map(),
 		new Map(),
 		new Map(),
-		new Map(),
+		objectEnumerationSnapshotSites,
 		directCompiledTargets,
 		directCompiledEntries,
 		undefined,
@@ -7294,7 +7302,7 @@ function emitResumableFunction(
 	// Resume dispatch bypasses body declarations; invocation state must precede it.
 	const resumablePreamble = body.invocationPreamble;
 
-	const resumePoints = resumePointsOf(fn);
+	const resumePoints = nativeSuspensionIps(fn).map((ip) => ip + 1);
 	const self = relocation.functionIndex(index);
 
 	const lines: Array<string> = [];
@@ -9204,7 +9212,7 @@ function emitBody(
 		),
 	);
 	const enumerationPairFieldIps = new Set(
-		fastPathPlans.objectEnumerationSnapshots.flatMap((plan) =>
+		[...objectEnumerationSnapshotSites.values()].flatMap((plan) =>
 			plan.entryProjections.flatMap((projection) =>
 				projection.fields.map((field) => field.ip),
 			),
@@ -9363,6 +9371,7 @@ function emitBody(
 	const shapeSnapshots = new Set<number>();
 	const loopInstructions = bytecodeLoopInstructions(fn);
 	const invocationPreamble: Array<string> = [];
+	const loopStateDeclarations = coro === null ? lines : invocationPreamble;
 	for (const action of nativeStringMethodChainActionByIp.values()) {
 		if (action.role !== "call") continue;
 		lines.push(`bool __string_method_${action.chain.callIp}_captured = false;`);
@@ -9391,25 +9400,28 @@ function emitBody(
 	}
 	for (const action of nativeIteratorCursorActionByIp.values()) {
 		if (action.role !== "initialize") continue;
-		lines.push(
+		loopStateDeclarations.push(
 			`MalIteratorObject *__iter_cursor_${action.cursor.initializeIp} = nullptr;`,
 		);
 		if (action.cursor.protocol === "array-values") {
-			lines.push(
+			loopStateDeclarations.push(
 				`MalIteratorObject *__iter_string_cursor_${action.cursor.initializeIp} = nullptr;`,
 				`MalIteratorObject *__iter_collection_cursor_${action.cursor.initializeIp} = nullptr;`,
 			);
 		}
 		if (deferredIteratorCursors.has(action.cursor.initializeIp)) {
 			// The admission result is loop-invariant while helpers advance the cursor.
-			lines.push(
+			loopStateDeclarations.push(
 				`MalDeferredValuesCursor __iter_deferred_${action.cursor.initializeIp};`,
 				`bool __iter_deferred_${action.cursor.initializeIp}_active = false;`,
 			);
 		}
 	}
 	for (const state of regionReentryStates.values())
-		lines.push(`u8 ${state}_budget = 0;`, `bool ${state}_resumed = false;`);
+		loopStateDeclarations.push(
+			`u8 ${state}_budget = 0;`,
+			`bool ${state}_resumed = false;`,
+		);
 	for (const action of nativeArrayPairDestructureActionByIp.values()) {
 		if (action.role !== "initialize") continue;
 		const id = action.cursor.initializeIp;
@@ -9424,7 +9436,7 @@ function emitBody(
 	for (const action of nativeIteratorEntryPairVirtualizationActionByIp.values()) {
 		if (action.role !== "outerStep") continue;
 		const id = action.region.outerStepIp;
-		lines.push(
+		loopStateDeclarations.push(
 			`bool __iter_entry_pair_${id}_fast = false;`,
 			`MalValue __iter_entry_pair_${id}_first = MAL_VALUE_UNDEFINED;`,
 			`MalValue __iter_entry_pair_${id}_second = MAL_VALUE_UNDEFINED;`,
@@ -9493,7 +9505,7 @@ function emitBody(
 	}
 	for (const action of indexedLengthLoopActionByIp.values()) {
 		if (action.role !== "load") continue;
-		lines.push(
+		loopStateDeclarations.push(
 			`u8 __indexed_length_${action.loadIp}_kind = 0;`,
 			`MalArrayObject *__indexed_length_${action.loadIp}_array = nullptr;`,
 			`MalTypedArrayObject *__indexed_length_${action.loadIp}_typed_array = nullptr;`,
@@ -9983,13 +9995,13 @@ function emitBody(
 			lines.push(`MalRegExpLiteralSite __regexp_literal_${site.producerIp} = { 0 };`);
 	for (const plan of fastPathPlans.mapEntries)
 		lines.push(`u32 __map_entry_${plan.getIp} = 0;`);
-	for (const plan of fastPathPlans.objectEnumerationSnapshots) {
-		lines.push(
+	for (const plan of objectEnumerationSnapshotSites.values()) {
+		loopStateDeclarations.push(
 			`bool __enumeration_snapshot_${plan.callIp}_active = false;`,
 			`u32 __enumeration_snapshot_${plan.callIp}_value = 0;`,
 		);
 		for (const projection of plan.entryProjections)
-			lines.push(
+			loopStateDeclarations.push(
 				`bool __enumeration_pair_${projection.elementIp}_fast = false;`,
 				`u32 __enumeration_pair_${projection.elementIp}_index = 0;`,
 			);
@@ -10503,7 +10515,6 @@ function emitBody(
 			const iteratorCursorAction = nativeIteratorCursorActionByIp.get(ip);
 			const deferredIteratorRoots =
 				deferrableRoots &&
-				coro === null &&
 				fn.instructions[ip]!.opcode === "ITERATOR_STEP" &&
 				nativeInstructions[ip] === undefined &&
 				iteratorCursorAction?.role === "step" &&

@@ -4083,6 +4083,176 @@ describe("native update-expression representation", () => {
 		expect(output).toContain("mal_vm_iterator_step_fast(vm,");
 	});
 
+	it.each([
+		[
+			"admits an iterator between awaits",
+			`async function visit(values) {
+				let sum = await 0;
+				for (const value of values) sum += value;
+				await 0;
+				return sum;
+			}`,
+			"array-values-iterator-cursor",
+			true,
+		],
+		[
+			"keeps an iterator generic when close follows an awaited finalizer",
+			`async function visit(values) {
+				for (const value of values) try { return value; } finally { await 0; }
+			}`,
+			"array-values-iterator-cursor",
+			false,
+		],
+		[
+			"keeps an iterator generic when its catch awaits before continuing",
+			`async function visit(values) {
+				let sum = 0;
+				for (const value of values) {
+					try { if (value < 0) throw value; sum += value; }
+					catch (error) { await 0; sum -= error; }
+				}
+				return sum;
+			}`,
+			"array-values-iterator-cursor",
+			false,
+		],
+		[
+			"admits for-in keys before a yield",
+			`function* visit(query) {
+				let text = "";
+				for (const key in query) text += key;
+				yield text;
+			}`,
+			"array-values-iterator-cursor",
+			true,
+		],
+		[
+			"keeps an iterator generic around delegated yields",
+			`function* visit(values) { for (const value of values) yield* value; }`,
+			"array-values-iterator-cursor",
+			false,
+		],
+		[
+			"admits entry pairs between yields",
+			`function* visit(pairs) {
+				let sum = 0;
+				yield sum;
+				for (const [key, value] of pairs) sum += key + value;
+				yield sum;
+			}`,
+			"iterator-entry-pair-virtualization",
+			true,
+		],
+		[
+			"keeps entry pairs generic around for-await steps",
+			`async function visit(pairs) {
+				for (const [key, values] of pairs) for await (const value of values) observe(key, value);
+			}`,
+			"iterator-entry-pair-virtualization",
+			false,
+		],
+		[
+			"admits an indexed loop before an await",
+			`async function visit(values) {
+				let sum = 0;
+				for (let i = 0; i < values.length; ++i) sum += values[i];
+				await 0;
+				return sum;
+			}`,
+			"indexed-length-loop",
+			true,
+		],
+		[
+			"keeps an indexed loop generic when its backedge follows an await",
+			`async function visit(values) {
+				let sum = 0;
+				for (let i = 0; i < values.length; ++i) { sum += values[i]; await 0; }
+				return sum;
+			}`,
+			"indexed-length-loop",
+			false,
+		],
+	] as const)("%s", (_name, source, kind, selected) => {
+		const image = lower(`${source}\nglobalThis.visit = visit;`);
+		const definition = deserializeCompilerArtifact(serializeCompilerArtifact(image));
+		const fn = definition.native.functions[namedFunctionIndex(definition, "visit")]!;
+		expect(fn.specializations.some((region) => region.kind === kind)).toBe(selected);
+	});
+
+	it.each([
+		[
+			"admits a snapshot consumed before await",
+			"const entry = values[0]; await 0; return entry;",
+			true,
+		],
+		[
+			"keeps an enumeration read generic after await",
+			"await 0; return values[0];",
+			false,
+		],
+	] as const)("%s", (_name, body, selected) => {
+		const image = lower(`async function visit(object) {
+			const values = Object.values(object);
+			${body}
+		} globalThis.visit = visit;`);
+		const fn = image.native.functions[namedFunctionIndex(image, "visit")]!;
+		expect(
+			fn.storage!.objectEnumerationSnapshots.some((plan) => plan.kind === "values"),
+		).toBe(selected);
+	});
+
+	it("materializes a snapshot entry before its fields are read after resume", () => {
+		const image = lower(`async function visit(object) {
+			const entries = Object.entries(object);
+			const entry = entries[0];
+			await 0;
+			return entry[1];
+		} globalThis.visit = visit;`);
+		const fn = image.native.functions[namedFunctionIndex(image, "visit")]!;
+		const plan = fn.storage!.objectEnumerationSnapshots.find(
+			({ kind }) => kind === "entries",
+		);
+		expect(plan).toBeDefined();
+		expect(plan?.entryProjections).toEqual([]);
+	});
+
+	it.each([
+		["admits a fixed numeric loop between awaits", "", true],
+		["keeps a fixed numeric loop generic around an await", "await 0;", false],
+	] as const)("%s", (_name, body, selected) => {
+		const image = lower(`async function visit(req) {
+			let sum = await 0;
+			for (let i = 0; i < req.items.length; ++i) { sum += req.items[i]; ${body} }
+			await 0;
+			return sum;
+		} globalThis.visit = visit;`);
+		const index = namedFunctionIndex(image, "visit");
+		const fn = image.native.functions[index]!;
+		expect(
+			fn.storage!.numericLoopRegions.some(({ kind }) => kind === "fixed-numeric"),
+		).toBe(selected);
+		const output = emitCompiledFunction(fn, index, "", false)!.source;
+		expect(output.includes("mal_vm_dense_number_storage")).toBe(selected);
+	});
+
+	it("keeps the reverse indexed loop's induction in one representation", () => {
+		const image = lower(`function* visit(values) {
+			yield 0;
+			let sum = 0;
+			for (let i = values.length; i > 0; i--) sum += values[i - 1];
+			return sum;
+		} globalThis.visit = visit;`);
+		const fn = image.native.functions[namedFunctionIndex(image, "visit")]!;
+		expect(
+			fn.specializations.some(
+				(region) =>
+					region.kind === "indexed-length-loop" &&
+					region.sites.some((site) => site.reverseInduction !== undefined),
+			),
+		).toBe(true);
+		expect(fn.storage!.numericLoopRegions).toEqual([]);
+	});
+
 	it("retains the boxed coercion path for unproven Number or BigInt operands", () => {
 		const output = emit(
 			`"use strict"; function increment(value) { return value++; } globalThis.increment = increment;`,

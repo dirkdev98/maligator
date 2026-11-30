@@ -78,6 +78,7 @@ import {
 	NATIVE_STRING_HTML_ATTRIBUTES,
 } from "./lower-native-string-transforms.ts";
 import type { NativeStringTransformPlan } from "./lower-native-string-transforms.ts";
+import { nativeSuspensionIps } from "./lower-native-suspension.ts";
 import type { NativeSuspensionPlan } from "./lower-native-suspension.ts";
 import {
 	NATIVE_ENUMERATION_ENTRY_FIELD_CAPACITY,
@@ -142,7 +143,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 488;
+export const COMPILER_ARTIFACT_VERSION = 489;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -3940,42 +3941,71 @@ function validateNumericFusionRegion(
 	}
 }
 
-function bytecodeInstructionDominates(
-	fn: BytecodeFunction,
-	dominatorIp: number,
-	dominatedIp: number,
-): boolean {
-	const handlers = vmExceptionHandlerTargets(fn.instructions.length, fn.handlers);
-	const reachable = (skippedIp: number | undefined): boolean => {
-		const pending = [0];
+function bytecodeReachability(fn: BytecodeFunction) {
+	const handlers =
+		fn.handlers.length === 0
+			? []
+			: vmExceptionHandlerTargets(fn.instructions.length, fn.handlers);
+	return (
+		pending: Array<number>,
+		targets: ReadonlySet<number>,
+		skip?: { readonly ip: number; readonly allowThrow: boolean },
+	): boolean => {
 		const visited = new Set<number>();
 		while (pending.length > 0) {
 			const ip = pending.pop()!;
-			if (ip === skippedIp || visited.has(ip)) continue;
-			if (ip === dominatedIp) return true;
+			if (visited.has(ip)) continue;
 			visited.add(ip);
 			const instruction = fn.instructions[ip];
 			if (instruction === undefined) continue;
+			const skipped = ip === skip?.ip;
 			const handler = handlers[ip];
-			if (handler !== undefined) pending.push(handler);
-			if (instruction.opcode === "JUMP") {
-				pending.push(instruction.targetIp);
-				continue;
-			}
-			if (instruction.opcode === "JUMP_IF") {
-				pending.push(instruction.targetIp, ip + 1);
-				continue;
-			}
+			if (handler !== undefined && (!skipped || skip?.allowThrow === true))
+				pending.push(handler);
+			if (skipped) continue;
+			if (targets.has(ip)) return true;
+			const { opcode } = instruction;
+			if (opcode === "JUMP" || opcode === "JUMP_IF") pending.push(instruction.targetIp);
 			if (
-				instruction.opcode !== "RETURN" &&
-				instruction.opcode !== "THROW" &&
-				instruction.opcode !== "TERMINAL_YIELD"
+				opcode !== "JUMP" &&
+				opcode !== "RETURN" &&
+				opcode !== "THROW" &&
+				opcode !== "TERMINAL_YIELD"
 			)
 				pending.push(ip + 1);
 		}
 		return false;
 	};
-	return dominatorIp !== dominatedIp && reachable(undefined) && !reachable(dominatorIp);
+}
+
+function bytecodeInstructionDominates(
+	fn: BytecodeFunction,
+	dominatorIp: number,
+	dominatedIp: number,
+): boolean {
+	const target = new Set([dominatedIp]);
+	const reaches = bytecodeReachability(fn);
+	return (
+		dominatorIp !== dominatedIp &&
+		reaches([0], target) &&
+		!reaches([0], target, { ip: dominatorIp, allowThrow: false })
+	);
+}
+
+function bytecodeRegionSpansSuspension(
+	fn: BytecodeFunction,
+	initializeIp: number,
+	uses: ReadonlyArray<number>,
+): boolean {
+	if (!fn.isGenerator && !fn.isAsync) return false;
+	const resumeIps = nativeSuspensionIps(fn).map((ip) => ip + 1);
+	return (
+		resumeIps.length > 0 &&
+		bytecodeReachability(fn)(resumeIps, new Set(uses), {
+			ip: initializeIp,
+			allowThrow: true,
+		})
+	);
 }
 
 function validateIndexedLengthLoopRegion(
@@ -4073,6 +4103,13 @@ function validateIndexedLengthLoopRegion(
 							length,
 						)) ||
 				!bytecodeInstructionDominates(fn, loadIp, comparisonIp) ||
+				bytecodeRegionSpansSuspension(fn, loadIp, [
+					comparisonIp,
+					...(reverseInduction === undefined
+						? []
+						: [reverseInduction.coercionIp, reverseInduction.updateIp]),
+					...elements.map(({ ip }) => ip),
+				]) ||
 				elements.length > 8 ||
 				elements.some(({ ip, kind, arrayIndexIsUint32, indexIp }) => {
 					const element = fn.instructions[ip];
@@ -4390,8 +4427,6 @@ function validateIteratorCursorRegion(
 		}
 	}
 	if (
-		fn.isGenerator ||
-		fn.isAsync ||
 		region.representation !== representation ||
 		region.protocol !== protocol ||
 		region.runtimeGuard !== "exact-iterator-brand-next-target" ||
@@ -4418,6 +4453,7 @@ function validateIteratorCursorRegion(
 		initialize.nextDst !== region.next ||
 		region.stepIps.length === 0 ||
 		region.stepIps.length > 32 ||
+		bytecodeRegionSpansSuspension(fn, region.initializeIp, payload) ||
 		new Set(payload).size !== payload.length ||
 		payload.length !== region.claimedIps.length ||
 		payload.some((ip) => !region.claimedIps.includes(ip)) ||
@@ -4521,6 +4557,7 @@ function validateIteratorEntryPairVirtualizationRegion(
 		region.anchors[1] !== region.innerInitializeIp ||
 		region.innerStepIps.length !== 2 ||
 		region.innerCloseIps.length > 8 ||
+		bytecodeRegionSpansSuspension(fn, region.cursorInitializeIp, payload) ||
 		new Set(payload).size !== payload.length ||
 		payload.length !== region.claimedIps.length ||
 		payload.some((ip) => !region.claimedIps.includes(ip)) ||

@@ -4,6 +4,7 @@ import {
 	instructionInputKind,
 } from "../shared/instruction-facts.ts";
 import { stringConstantEquals } from "../shared/string-constant.ts";
+import { nativeSuspensionIps } from "./lower-native-suspension.ts";
 import type { NativeBodyFacts } from "./native-body-facts.ts";
 import { bytecodeDominates, singleWriters } from "./native-body-facts.ts";
 import {
@@ -47,12 +48,13 @@ function entryProjection(
 	elementIp: number,
 	strings: ReadonlyArray<ReadonlyArray<number>>,
 	unavailable: (ip: number) => boolean,
+	suspensions: ReadonlySet<number> | undefined,
 ): NativeObjectEnumerationSnapshotPlan["entryProjections"][number] | undefined {
 	const fn = native.body,
 		producer = fn.instructions[elementIp];
 	if (producer?.opcode !== "LOAD_PROPERTY" || fn.instructions.length > 512)
 		return undefined;
-	const resets = new Set([callIp]);
+	const resets = new Set([callIp, ...(suspensions ?? [])]);
 	const flow = nativeVirtualValueFlow(
 		fn.instructions,
 		elementIp,
@@ -142,14 +144,10 @@ export function selectNativeObjectEnumerationSnapshots(
 ): Array<NativeObjectEnumerationSnapshotPlan> {
 	const fn = native.body,
 		plans: Array<NativeObjectEnumerationSnapshotPlan> = [];
-	if (
-		native.mode !== "direct" ||
-		fn.isGenerator ||
-		fn.isAsync ||
-		fn.profileSiteIds !== undefined ||
-		fn.instructions.length > 4096
-	)
-		return plans;
+	if (fn.profileSiteIds !== undefined || fn.instructions.length > 4096) return plans;
+	// A snapshot or a projected entry must be produced again before any read after resume.
+	const suspensions =
+		native.mode === "resumable" ? new Set(nativeSuspensionIps(fn)) : undefined;
 	const named = (index: number, name: string): boolean =>
 		stringConstantEquals(strings[index], name);
 	const maximumPlans = 8;
@@ -223,7 +221,7 @@ export function selectNativeObjectEnumerationSnapshots(
 			fn.instructions,
 			ip,
 			call.dst,
-			undefined,
+			suspensions,
 			body.handlerTargets,
 			body,
 		);
@@ -288,7 +286,7 @@ export function selectNativeObjectEnumerationSnapshots(
 				},
 				undefined,
 				false,
-				undefined,
+				suspensions,
 				body.handlerTargets,
 				body,
 			);
@@ -301,7 +299,15 @@ export function selectNativeObjectEnumerationSnapshots(
 		// A second indexed observation can materialize or mutate the same cached pair.
 		const projection =
 			kind === "entries" && elementIps.length === 1
-				? entryProjection(native, body, ip, elementIps[0]!, strings, unavailable)
+				? entryProjection(
+						native,
+						body,
+						ip,
+						elementIps[0]!,
+						strings,
+						unavailable,
+						suspensions,
+					)
 				: undefined;
 		(reachesExceptionBoundary ? countsBeforeHandlers : plans).push({
 			callIp: ip,

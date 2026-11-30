@@ -4012,8 +4012,6 @@ function lowerExecutionFunctionToNativePlan(
 				(region.stateSynchronization === "authoritative-language-object" &&
 					closeIps.length !== 0) ||
 				region.suspension !== "forbidden" ||
-				fn.isGenerator ||
-				fn.isAsync ||
 				initializeIp === undefined ||
 				stepIps.length === 0 ||
 				stepIps.some((ip) => ip === undefined) ||

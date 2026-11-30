@@ -18,6 +18,168 @@ function asyncIterator(returnDescriptor) {
 	return iterator;
 }
 
+async function asyncLoops(values, query) {
+	let total = 0;
+	for (const value of values) total += value;
+	await 0;
+	for (const [index, value] of values.entries()) total += index + value;
+	const snapshot = Object.values({ first: 4, second: 8 });
+	for (let i = 0; i < snapshot.length; i++) total += snapshot[i];
+	let keys = "";
+	for (const key in query) {
+		keys += key;
+		if (key === "a") {
+			delete query.b;
+			query.d = 4;
+		}
+	}
+	await 0;
+	for (let i = 0; i < values.length; i++) total += values[i];
+	for (const value of values) {
+		try {
+			if (value === 2) throw value;
+			total += value;
+		} catch (error) {
+			await 0;
+			total += error * 10;
+		}
+	}
+	const acrossAwait = Object.keys(query);
+	await 0;
+	return [total, keys, acrossAwait[0]];
+}
+
+async function indexedRequest(req) {
+	let total = await 0;
+	for (let i = 0; i < req.items.length; i++) total += req.items[i];
+	await 0;
+	return total;
+}
+
+function* generatorLoops(values) {
+	let total = 0;
+	for (const value of values) total += value;
+	yield total;
+	for (const [index, value] of values.entries()) total += index + value;
+	yield total;
+	for (const value of values) yield value;
+	for (const value of values) yield* [value * 2];
+	for (let i = values.length; i > 0; i--) total += values[i - 1];
+	return total;
+}
+
+async function* asyncGeneratorLoops(values) {
+	let total = 0;
+	for (const value of values) total += value;
+	yield total;
+	for (const value of values) total += value;
+	for await (const value of values) total += value;
+	yield total;
+	for (const value of values) total += value;
+	return total;
+}
+
+function tracedIterable(events) {
+	return {
+		[Symbol.iterator]() {
+			let value = 0;
+			return {
+				next() {
+					events.push("step");
+					return { value: ++value, done: value > 2 };
+				},
+				return() {
+					events.push("close");
+					return { done: true };
+				},
+			};
+		},
+	};
+}
+
+async function asyncExit(iterable, completion) {
+	await 0;
+	for (const value of iterable) {
+		if (completion === "break") break;
+		if (completion === "return") return value;
+		throw value;
+	}
+	await 0;
+	return "after";
+}
+
+async function asyncCloseAfterAwait(iterable) {
+	for (const value of iterable) {
+		try {
+			return value;
+		} finally {
+			await 0;
+		}
+	}
+}
+
+function* generatorExit(iterable, completion) {
+	yield "before";
+	for (const value of iterable) {
+		if (completion === "break") break;
+		if (completion === "return") return value;
+		if (completion === "throw") throw value;
+	}
+	yield "after";
+}
+
+async function traceResumableLoops() {
+	const values = [1, 2, 3];
+	const results = [await asyncLoops(values, { a: 1, b: 2, c: 3 })];
+	let reads = 0;
+	results.push(await indexedRequest({ items: values }));
+	results.push(
+		await indexedRequest({
+			get items() {
+				reads++;
+				return values;
+			},
+		}),
+		reads,
+	);
+	const generator = generatorLoops(values);
+	let step;
+	do {
+		step = generator.next();
+		results.push(step);
+	} while (!step.done);
+	const asyncGenerator = asyncGeneratorLoops(values);
+	do {
+		step = await asyncGenerator.next();
+		results.push(step);
+	} while (!step.done);
+	for (const completion of ["break", "return", "throw"]) {
+		const events = [];
+		try {
+			events.push(await asyncExit(tracedIterable(events), completion));
+		} catch (error) {
+			events.push("throw", error);
+		}
+		results.push(events);
+	}
+	const deferredClose = [];
+	deferredClose.push(await asyncCloseAfterAwait(tracedIterable(deferredClose)));
+	results.push(deferredClose);
+	for (const completion of ["break", "return", "throw", "exhaust"]) {
+		const events = [];
+		const iterator = generatorExit(tracedIterable(events), completion);
+		events.push(iterator.next());
+		try {
+			events.push(iterator.next());
+		} catch (error) {
+			events.push("throw", error);
+		}
+		events.push(iterator.return("outside the loop"));
+		results.push(events);
+	}
+	console.log(JSON.stringify(results));
+}
+
 async function main() {
 	{
 		const events = [];
@@ -233,6 +395,7 @@ async function main() {
 	}
 
 	ok("focused checks ran", passed === 14);
+	await traceResumableLoops();
 	console.log("async-iterator-close PASS " + passed + "/" + passed);
 }
 

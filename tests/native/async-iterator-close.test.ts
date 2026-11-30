@@ -1,7 +1,8 @@
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	assertPassLine,
 	buildBackendPairFromOneProgramImage,
@@ -10,14 +11,22 @@ import {
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-async-iterator-close-"));
+const fixture = "tests/local/async-iterator-close.js";
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("AsyncIteratorClose", () => {
 	let compiled: string;
 	let interpreted: string;
+	let expected: string;
 
 	beforeAll(() => {
+		expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+			timeout: 20000,
+		});
+		assertPassLine(expected, "async-iterator-close");
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/async-iterator-close.js",
+			fixture,
 			name: "async-iterator-close",
 			outDir,
 		}));
@@ -26,14 +35,14 @@ describe("AsyncIteratorClose", () => {
 	it.each([
 		["compiled", () => compiled],
 		["interpreted", () => interpreted],
-	] as const)("passes %s", (_name, binary) => {
-		assertPassLine(runToStdout(binary()), "async-iterator-close");
+	] as const)("matches Node through %s iteration and close", (_name, binary) => {
+		expect(runToStdout(binary())).toBe(expected);
 	});
 
 	it.each([
 		["compiled", () => compiled],
 		["interpreted", () => interpreted],
 	] as const)("retains close state under %s GC stress", (_name, binary) => {
-		assertPassLine(runToStdout(binary(), { env: STRESS_ENV }), "async-iterator-close");
+		expect(runToStdout(binary(), { env: STRESS_ENV })).toBe(expected);
 	});
 });

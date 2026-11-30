@@ -3130,6 +3130,71 @@ const INDEXED_LENGTH_LOOP_OPERATORS: ReadonlySet<string> = new Set([
 	"!==",
 ]);
 
+function resumableStateCheck(
+	fn: CoreFunctionStore,
+	control: CoreControlFlow,
+	index: CoreLocalFactIndex,
+) {
+	if (!fn.isGenerator && !fn.isAsync) return undefined;
+	const suspensions = ["generatorStart", "await", "yield"]
+		.flatMap((opcode) => indexedOpcodeInstructions(fn, index, opcode))
+		.filter((ip) => control.reachable.has(fn.instructionBlock(ip)));
+	if (suspensions.length === 0) return undefined;
+	const next = (
+		instruction: CoreInstructionId,
+		block: CoreBlockId,
+	): CoreInstructionId => {
+		const successor = fn.kernel.instructionNext(instruction);
+		return successor < 0 ? fn.blockTerminator(block) : (successor as CoreInstructionId);
+	};
+	const entry = (block: CoreBlockId): CoreInstructionId => {
+		const first = fn.kernel.blockFirstInstruction(block);
+		return first < 0 ? fn.blockTerminator(block) : (first as CoreInstructionId);
+	};
+	return (
+		initialize: CoreInstructionId,
+		uses: ReadonlyArray<CoreInstructionId>,
+		loopBlocks?: ReadonlySet<CoreBlockId>,
+	): boolean => {
+		if (
+			loopBlocks !== undefined &&
+			suspensions.some((ip) => loopBlocks.has(fn.instructionBlock(ip)))
+		)
+			return true;
+		// Resuming starts a new C invocation. Any use reachable before the next
+		// successful initialization would read state from the old invocation.
+		const pending = suspensions.map((ip) => next(ip, fn.instructionBlock(ip)));
+		const visited = new Set<CoreInstructionId>();
+		const consumers = new Set(uses);
+		while (pending.length > 0) {
+			const ip = pending.pop()!;
+			if (visited.has(ip)) continue;
+			visited.add(ip);
+			const block = fn.instructionBlock(ip);
+			if (ip === fn.blockTerminator(block)) {
+				for (const edge of control.successors[block] ?? []) {
+					if (
+						control.edges.kind(edge) === "ordinary" ||
+						fn.instructionKind(ip) === "throw"
+					)
+						pending.push(entry(control.edges.to(edge)));
+				}
+				continue;
+			}
+			if (ip !== initialize && consumers.has(ip)) return true;
+			const handler = handlerBlock(fn, block);
+			if (
+				handler !== undefined &&
+				fn.instructionOpcode(ip) >= 0 &&
+				coreInstructionEffects(fn, ip).mayThrow
+			)
+				pending.push(entry(handler));
+			if (ip !== initialize) pending.push(next(ip, block));
+		}
+		return false;
+	};
+}
+
 function indexedLengthLoopCandidates(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
@@ -3137,8 +3202,8 @@ function indexedLengthLoopCandidates(
 	loops: () => CoreLoopInductionAnalysis,
 	roots: ReadonlyMap<CoreValueId, CoreValueId>,
 	index: CoreLocalFactIndex,
+	spansSuspension: ReturnType<typeof resumableStateCheck>,
 ): ReadonlyArray<CoreIndexedLengthLoopCandidate> {
-	if (fn.isGenerator || fn.isAsync) return [];
 	const candidates: Array<CoreIndexedLengthLoopCandidate> = [];
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	for (const load of indexedOpcodeInstructions(fn, index, "loadPropertyStatic")) {
@@ -3245,6 +3310,7 @@ function indexedLengthLoopCandidates(
 			...elements.map(({ instruction }) => instruction),
 		]);
 		if (elements.length === 0) continue;
+		if (spansSuspension?.(load, instructions, loop.blocks)) continue;
 		const exceptionalBlocks = Object.freeze([
 			...new Set(
 				instructions.flatMap((instruction) => {
@@ -3312,8 +3378,8 @@ function reverseIndexedLengthLoopCandidates(
 	control: CoreControlFlow,
 	roots: ReadonlyMap<CoreValueId, CoreValueId>,
 	index: CoreLocalFactIndex,
+	spansSuspension: ReturnType<typeof resumableStateCheck>,
 ): ReadonlyArray<CoreIndexedLengthLoopCandidate> {
-	if (fn.isGenerator || fn.isAsync) return [];
 	const candidates: Array<CoreIndexedLengthLoopCandidate> = [];
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const loads = indexedOpcodeInstructions(fn, index, "loadPropertyStatic").filter(
@@ -3438,6 +3504,7 @@ function reverseIndexedLengthLoopCandidates(
 				),
 			]);
 			if (exceptionalBlocks.length !== 0) continue;
+			if (spansSuspension?.(load, instructions, induction.loop.blocks)) continue;
 			candidates.push(
 				Object.freeze({
 					key: `indexed-length-loop:${fn.id}:${load}:${comparisonInstruction}:reverse`,
@@ -3614,8 +3681,8 @@ function iteratorCursorCandidates(
 	control: CoreControlFlow,
 	roots: ReadonlyMap<CoreValueId, CoreValueId>,
 	index: CoreLocalFactIndex,
+	spansSuspension: ReturnType<typeof resumableStateCheck>,
 ): ReadonlyArray<CoreIteratorCursorCandidate> {
-	if (fn.isGenerator || fn.isAsync) return [];
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const stepsByIterator = new Map<CoreValueId, Array<CoreInstructionId>>();
 	for (const instruction of indexedOpcodeInstructions(fn, index, "iteratorStep")) {
@@ -3644,6 +3711,13 @@ function iteratorCursorCandidates(
 				.sort((left, right) => left - right),
 		);
 		if (steps.length === 0 || steps.length > 32) continue;
+		if (
+			spansSuspension?.(initialize, [
+				...steps,
+				...iteratorCloseUses(fn, index, root(iterator)),
+			])
+		)
+			continue;
 		const strategy = iteratorCursorKind(program, fn, roots, source);
 		const closes =
 			strategy.kind === "array-values-iterator-cursor"
@@ -3677,6 +3751,18 @@ function iteratorCursorCandidates(
 		);
 	}
 	return candidates;
+}
+
+function iteratorCloseUses(
+	fn: CoreFunctionStore,
+	index: CoreLocalFactIndex,
+	iteratorRoot: CoreValueId,
+): Array<CoreInstructionId> {
+	return (index.uses.get(iteratorRoot) ?? []).flatMap(({ instruction, position }) =>
+		position === 0 && fn.instructionOpcodeName(instruction) === "iteratorClose"
+			? [instruction]
+			: [],
+	);
 }
 
 function exclusiveIteratorCloses(
@@ -3798,8 +3884,8 @@ function iteratorEntryPairVirtualizationCandidates(
 	control: CoreControlFlow,
 	roots: ReadonlyMap<CoreValueId, CoreValueId>,
 	index: CoreLocalFactIndex,
+	spansSuspension: ReturnType<typeof resumableStateCheck>,
 ): ReadonlyArray<CoreIteratorEntryPairVirtualizationCandidate> {
-	if (fn.isGenerator || fn.isAsync) return [];
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const candidates: Array<CoreIteratorEntryPairVirtualizationCandidate> = [];
 	// Region links require one register; canonical handler aliases can lower separately.
@@ -3932,6 +4018,13 @@ function iteratorEntryPairVirtualizationCandidates(
 			...orderedSteps,
 			...innerCloses,
 		]);
+		if (
+			spansSuspension?.(cursorInitialize, [
+				...instructions,
+				...iteratorCloseUses(fn, index, root(instructionOperand(fn, outerStep, 0)!)),
+			])
+		)
+			continue;
 		const exceptionalBlocks = Object.freeze([
 			...new Set(
 				instructions.flatMap((instruction) => {
@@ -5169,15 +5262,31 @@ function discoverCandidates(
 			spanParents.has(roots.get(result) ?? result)
 		);
 	};
+	const spansSuspension = resumableStateCheck(fn, control, index);
 	for (const candidate of [
 		...(requested("fresh-array-length")
 			? freshArrayLengthCandidates(program, fn, provenance(), control, roots, index)
 			: []),
 		...(requested("indexed-length-loop")
-			? indexedLengthLoopCandidates(program, fn, control, loops, roots, index)
+			? indexedLengthLoopCandidates(
+					program,
+					fn,
+					control,
+					loops,
+					roots,
+					index,
+					spansSuspension,
+				)
 			: []),
 		...(requested("indexed-length-loop")
-			? reverseIndexedLengthLoopCandidates(program, fn, control, roots, index)
+			? reverseIndexedLengthLoopCandidates(
+					program,
+					fn,
+					control,
+					roots,
+					index,
+					spansSuspension,
+				)
 			: []),
 		...([
 			"array-values-iterator-cursor",
@@ -5186,13 +5295,19 @@ function discoverCandidates(
 			"map-iterator-cursor",
 			"set-iterator-cursor",
 		].some((kind) => requested(kind as CoreLocalSpecializationCandidate["kind"]))
-			? iteratorCursorCandidates(program, fn, control, roots, index)
+			? iteratorCursorCandidates(program, fn, control, roots, index, spansSuspension)
 			: []),
 		...(requested("iterator-result-virtualization")
 			? iteratorResultVirtualizationCandidates(fn, control, index)
 			: []),
 		...(requested("iterator-entry-pair-virtualization")
-			? iteratorEntryPairVirtualizationCandidates(fn, control, roots, index)
+			? iteratorEntryPairVirtualizationCandidates(
+					fn,
+					control,
+					roots,
+					index,
+					spansSuspension,
+				)
 			: []),
 		...(requested("string-method-chain")
 			? stringMethodChainCandidates(
