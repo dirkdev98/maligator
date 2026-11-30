@@ -584,9 +584,13 @@ distinct when measuring text work.
       takes about 37k, spread thinly over more than 40 functions: cached property
       hits are a fifth of it (19 instructions per hit), function entry and exit
       another fifth (about 50 per call, 146 calls per request), call sites a sixth.
-      Leads: no barriers on a fresh scope's first stores, and inlining
-      inherited-method lookups at the 697 call loads, which costs about 0.9%
-      generated code. A one-compare own-slot check that tagged
+      Inlining inherited-method lookups at the 697 call loads costs about 0.9%
+      generated code. Fresh-scope barrier elision falls below the 0.5% gate. Raw
+      Express executes 9.9 first captured-slot stores per request before any
+      intervening safepoint, call or handler edge, for an upper estimate of 116
+      instructions per request (0.09%). During major marking a fresh scope can
+      already be old, so heap-valued stores can still need the card barrier.
+      A one-compare own-slot check that tagged
       non-slot rows shortened hits to 16 instructions and shrank generated code 6.6%,
       but Express and self-compile each retired about 0.65% more instructions. Take
       loop counts from production perf builds, since `--profile=compiler` plans no
