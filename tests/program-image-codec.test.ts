@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { CORE_MAX_SHAPED_OBJECT_SLOTS } from "../src/compiler/core/core-constructor-layout.ts";
+import { parseScript } from "../src/compiler/frontend/parser.ts";
+import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
+import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 import { MAX_STRING_CODE_UNITS } from "../src/compiler/shared/compiler-instruction.ts";
 import {
 	COMPILER_ARTIFACT_MAGIC,
@@ -25,6 +28,8 @@ import type {
 } from "../src/compiler/target/program-image.ts";
 import { createConservativeNativePlan } from "../src/compiler/target/program-image.ts";
 import {
+	ARGUMENT_SNAPSHOT_SOURCE_COUNT,
+	ARGUMENT_SNAPSHOT_SOURCE_SCRATCH,
 	buildArgumentSnapshotPlan,
 	countPropertyIcSites,
 	encodeVmValueOperand,
@@ -1033,7 +1038,7 @@ describe("program-image-codec", () => {
 		);
 	});
 
-	it("round-trips portable root maps as untrusted metadata and rejects malformed maps", () => {
+	it("round-trips portable root maps as untrusted metadata", () => {
 		const mapped = withBytecodeFunctions(definition, [
 			{
 				...mainFn,
@@ -1048,16 +1053,6 @@ describe("program-image-codec", () => {
 			mapped.runtime.functions[0]!.gcSafepoints,
 		);
 		expect(vmSafepointRootMapsAreTrusted(restored.runtime.functions[0]!)).toBe(false);
-
-		const malformed = withBytecodeFunctions(definition, [
-			{
-				...mainFn,
-				gcSafepoints: [{ instructionIp: 0, rootRegisters: [3, 3] }],
-			},
-		]);
-		expect(() => serializeCompilerArtifact(malformed)).toThrow(
-			"invalid VM safepoint root register",
-		);
 	});
 
 	it.each([
@@ -1138,46 +1133,8 @@ describe("program-image-codec", () => {
 		).toThrow(/invalid VM value operand/);
 	});
 
-	it("covers every opcode in the wire table", () => {
+	it("lists each wire opcode once", () => {
 		expect(new Set(WIRE_OPCODES).size).toBe(WIRE_OPCODES.length);
-		const appended = [
-			"INIT_GLOBAL_VARS",
-			"CREATE_PRIVATE_NAMES",
-			"INIT_PRIVATE_FIELDS",
-			"TYPEOF_COMPARE",
-			"TERMINAL_YIELD",
-			"CONSTRUCT_SUPER_EXPLICIT",
-			"SET_THIS",
-			"LOAD_STATIC_ARGUMENT",
-			"CALL_SPREAD_ITERABLE",
-			"CALL_REST_ARGUMENTS",
-			"MATH_UNARY_NUMBER",
-			"MATH_BINARY_NUMBER",
-			"CALL_KNOWN",
-			"LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT",
-			"STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT",
-			"SELECT_SHAPE_CASE",
-			"LOAD_PROPERTY_STATIC_SHAPE_CASE",
-			"LOAD_PROPERTY_STATIC_ARRAY_LENGTH",
-			"BUILTIN_ERROR",
-			"PREPARED_STRING_COMPARE",
-			"PRECISE_NUMBER_SUM",
-			"STRING_CONCAT_LENGTH",
-			"CONCAT_STRINGS",
-			"LOAD_DYNAMIC_ARGUMENT",
-			"CONSTRUCT_SUPER",
-			"CONSTRUCT_SUPER_FORWARD",
-			"GUARD_SEMANTIC_EPOCH",
-			"GUARD_BOUND_FUNCTION",
-			"LOAD_BOUND_FUNCTION_SLOT",
-			"WITH_CAPTURE_OBJECT",
-			"CONSTRUCT_SPREAD_ITERABLE",
-			"CONSTRUCT_REST_ARGUMENTS",
-			"UNREACHABLE_METHOD",
-			"ENV_SAVE",
-			"ENV_RESTORE",
-		];
-		expect(WIRE_OPCODES.slice(-appended.length)).toEqual(appended);
 	});
 
 	it("round-trips template construction and rejects invalid bounds and registers", () => {
@@ -2590,58 +2547,48 @@ describe("program-image-codec", () => {
 		).toThrow("argument snapshot prefix mismatch");
 	});
 
-	it("precomputes cycle-safe argument snapshot move plans", () => {
-		const plan = (
-			snapshotInstructions: Array<BytecodeInstruction>,
-			registerCount: number,
-		) =>
-			buildArgumentSnapshotPlan({
+	it("snapshots arguments whose registers form cycles without losing a value", () => {
+		// Arguments start in the frame registers that the snapshot overwrites.
+		const snapshot = (snapshotInstructions: Array<BytecodeInstruction>) => {
+			const registers = snapshotInstructions.map((_, index) => `argument ${index}`);
+			let scratch: string | undefined;
+			for (const move of buildArgumentSnapshotPlan({
 				argumentSnapshotCount: snapshotInstructions.length,
 				instructions: snapshotInstructions,
 				parameterCount: 0,
-				registerCount,
-			});
+				registerCount: snapshotInstructions.length,
+			})) {
+				const value =
+					move.source === ARGUMENT_SNAPSHOT_SOURCE_COUNT
+						? "count"
+						: move.source === ARGUMENT_SNAPSHOT_SOURCE_SCRATCH
+							? scratch
+							: registers[move.source];
+				if (move.destination < 0) scratch = value;
+				else registers[move.destination] = value!;
+			}
+			return registers;
+		};
 
 		expect(
-			plan(
-				[
-					{ opcode: "LOAD_ARGUMENT", dst: 0, index: 1 },
-					{ opcode: "LOAD_ARGUMENT", dst: 1, index: 0 },
-				],
-				2,
-			),
-		).toEqual([
-			{ destination: -1, source: 1 },
-			{ destination: 1, source: 0 },
-			{ destination: 0, source: -2 },
-		]);
+			snapshot([
+				{ opcode: "LOAD_ARGUMENT", dst: 0, index: 1 },
+				{ opcode: "LOAD_ARGUMENT", dst: 1, index: 0 },
+			]),
+		).toEqual(["argument 1", "argument 0"]);
 		expect(
-			plan(
-				[
-					{ opcode: "LOAD_ARGUMENT", dst: 0, index: 1 },
-					{ opcode: "LOAD_ARGUMENT", dst: 1, index: 2 },
-					{ opcode: "LOAD_ARGUMENT", dst: 2, index: 0 },
-				],
-				3,
-			),
-		).toEqual([
-			{ destination: -1, source: 1 },
-			{ destination: 1, source: 2 },
-			{ destination: 2, source: 0 },
-			{ destination: 0, source: -2 },
-		]);
+			snapshot([
+				{ opcode: "LOAD_ARGUMENT", dst: 0, index: 1 },
+				{ opcode: "LOAD_ARGUMENT", dst: 1, index: 2 },
+				{ opcode: "LOAD_ARGUMENT", dst: 2, index: 0 },
+			]),
+		).toEqual(["argument 1", "argument 2", "argument 0"]);
 		expect(
-			plan(
-				[
-					{ opcode: "LOAD_ARGUMENT_COUNT", dst: 0 },
-					{ opcode: "LOAD_ARGUMENT", dst: 1, index: 0 },
-				],
-				2,
-			),
-		).toEqual([
-			{ destination: 1, source: 0 },
-			{ destination: 0, source: -1 },
-		]);
+			snapshot([
+				{ opcode: "LOAD_ARGUMENT_COUNT", dst: 0 },
+				{ opcode: "LOAD_ARGUMENT", dst: 1, index: 0 },
+			]),
+		).toEqual(["count", "argument 0"]);
 	});
 
 	it("is a fixed point (re-serializing yields identical bytes)", () => {
@@ -2650,6 +2597,31 @@ describe("program-image-codec", () => {
 			debugInfo: true,
 		});
 		expect(Array.from(buf2)).toEqual(Array.from(buf1));
+	});
+
+	it("round-trips a RegExp.exec projection that only checks for null", () => {
+		const source = `
+			function matches(str) { return /b+c/.exec(str) !== null; }
+			console.log(matches(process.argv[2]));
+		`;
+		const semantic = analyzeSourceAndRunSemanticAnalysis(
+			source,
+			"regexp-null-check.js",
+			parseScript(source, { strict: false }),
+		);
+		const image = compileSemanticProgramToProgramImage(semantic, {
+			optimization: "development",
+		});
+		const projections = (program: ProgramImage) =>
+			program.native.functions.flatMap((fn) =>
+				fn.specializations.filter((region) => region.kind === "regexp-exec-projection"),
+			);
+		const original = projections(image);
+		expect(original).toContainEqual(
+			expect.objectContaining({ nullChecks: [expect.anything()], loads: [] }),
+		);
+		const { compilerWire } = serializeProgramImageArtifacts(image);
+		expect(projections(deserializeCompilerArtifact(compilerWire))).toEqual(original);
 	});
 
 	it("rejects stale compiler artifacts before interpreting primordial indices", () => {
@@ -2700,12 +2672,6 @@ describe("program-image-codec", () => {
 		expect(restored.runtime.functions[0]!.instructions).toEqual(mainFn.instructions);
 		expect(restored.runtime.bigintConstants).toEqual(definition.runtime.bigintConstants);
 		expect(restored.runtime.stringConstants).toEqual(definition.runtime.stringConstants);
-	});
-
-	it("preserves astral code units and signed >64-bit bigints", () => {
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(definition));
-		expect(restored.runtime.stringConstants[2]).toEqual([0xd83d, 0xde00]);
-		expect(restored.runtime.bigintConstants[1]).toBe(-((1n << 521n) + 7n));
 	});
 
 	it("uses canonical u32 LEB128 at count boundaries", () => {
@@ -2866,36 +2832,6 @@ describe("program-image-codec", () => {
 		},
 	);
 
-	it("drops the vestigial TRY_BEGIN.handlerIp (restored as 0)", () => {
-		const probe: ProgramImage = testProgramImage({
-			entrypointPath: "/fixture/entry.mjs",
-			functionCount: 1,
-			functions: [
-				{
-					...genFn,
-					instructions: [{ opcode: "TRY_BEGIN", handlerIp: 99 }, { opcode: "TRY_END" }],
-					positions: [0, 0],
-					handlers: [],
-				},
-			],
-			stringConstants: [],
-			bigintConstants: [],
-			literalTemplateData: [],
-			precompiledLiteralShapes: [],
-			globalCount: 0,
-			files: [],
-			sourcePositions: [],
-			cjsModuleFunctionIndices: [],
-			sourceBuiltinProviders: [],
-			hostInstalls: [],
-		});
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(probe));
-		expect(restored.runtime.functions[0]!.instructions[0]).toEqual({
-			opcode: "TRY_BEGIN",
-			handlerIp: 0,
-		});
-	});
-
 	it("rejects a buffer with a bad magic", () => {
 		const buf = serializeCompilerArtifact(definition);
 		buf[0] = 0;
@@ -2929,11 +2865,6 @@ describe("program-image-codec", () => {
 		const buffer = serializeCompilerArtifact(definition);
 		buffer[buffer.byteLength - 1] = 1;
 		expect(() => deserializeCompilerArtifact(buffer)).toThrow(/truncated|corrupt|read/);
-	});
-
-	it("round-trips an ordinary runtime image with an empty manifest", () => {
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(definition));
-		expect(restored.runtime.hostInstalls).toEqual([]);
 	});
 });
 

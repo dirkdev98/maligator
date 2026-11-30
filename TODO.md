@@ -502,10 +502,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       native-C, interpreter, or runtime contracts inconsistent. Callback invocation
       semantics are owned by the callback work above, not a second descriptor set.
 
-- [ ] Building a file with `--print` and then building it normally fails with
-      `program-image-codec: truncated or corrupt buffer` when a function returns
-      `/b+c/.exec(str) !== null`; the same shape with `.test` works.
-
 ## Compiler measurement and diagnostics
 
 - [ ] Fill accounting gaps for the selected optimization in existing reports: ordinary

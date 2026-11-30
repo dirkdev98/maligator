@@ -6453,14 +6453,11 @@ function readCompilerArtifact(
 					const result = r.i32();
 					const resultRegisters = r.i32Array();
 					const groupsRegisters = r.i32Array();
-					const nullCheckCount = r.count(5);
-					const nullChecks: Array<{
-						comparisonIp: number;
-						nullIp: number;
-					}> = [];
-					for (let check = 0; check < nullCheckCount; check++) {
-						nullChecks.push({ comparisonIp: r.i32(), nullIp: r.i32() });
-					}
+					// Each signed instruction offset can occupy a single byte.
+					const nullChecks = Array.from({ length: r.count(2) }, () => ({
+						comparisonIp: r.i32(),
+						nullIp: r.i32(),
+					}));
 					const lastIndexEffect = r.u8();
 					const loadCount = r.count(4);
 					const loads: Array<
