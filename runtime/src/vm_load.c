@@ -451,23 +451,6 @@ static i32 rd_side_single(Rd *r, I32Builder *builder, i32 expected_count) {
     return offset;
 }
 
-static i32 rd_side_bounded(
-    Rd *r, I32Builder *builder, u32 minimum_count, u32 maximum_count
-) {
-    i32 offset = (i32) builder->count;
-    u32 count = rd_count(r, minimum_count);
-    if (!r->ok || count > maximum_count ||
-        !i32_builder_reserve(builder, r, (usize) count + 1)) {
-        r->ok = false;
-        return 0;
-    }
-    builder->data[builder->count++] = (i32) count;
-    for (u32 index = 0; index < count; index++) {
-        builder->data[builder->count++] = rd_i32(r);
-    }
-    return offset;
-}
-
 static i32 rd_side_constructor_layout(Rd *r, I32Builder *builder) {
     i32 offset = (i32) builder->count;
     i32 method_string_index = rd_i32(r);
@@ -492,7 +475,7 @@ static i32 rd_side_guarded_call(
     Rd *r, I32Builder *builder, i32 exact_function_index, bool allow_guarded
 ) {
     i32 offset = (i32) builder->count;
-    u32 target_count = rd_count(r, 2);
+    u32 target_count = rd_count(r, 1);
     i32 targets[4];
     for (u32 i = 0; r->ok && i < target_count && i < countof(targets); i++) {
         targets[i] = rd_i32(r);
@@ -592,7 +575,7 @@ static i32 rd_side_shape_case_candidates(
 static i32 rd_side_shape_case_load(Rd *r, I32Builder *builder) {
     i32 offset = (i32) builder->count;
     i32 string_index = rd_i32(r);
-    u32 slot_count = rd_count(r, 2);
+    u32 slot_count = rd_count(r, 1);
     if (!r->ok || slot_count < 1 || slot_count > 4 ||
         !i32_builder_reserve(builder, r, 3 + (usize) slot_count)) {
         r->ok = false;
@@ -3439,8 +3422,8 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
     }
 
     for (i32 table = 0; r.ok && table < 2; table++) {
-        // Kind, two length prefixes and the slot are the smallest entry.
-        u32 link_count = rd_count(&r, 13);
+        // The kind, both text length prefixes, and the slot can each fit in one byte.
+        u32 link_count = rd_count(&r, 4);
         MalModuleLink *links = arena_array(
             L, &r, link_count, sizeof(MalModuleLink), alignof(MalModuleLink));
         for (u32 index = 0; r.ok && index < link_count; index++) {

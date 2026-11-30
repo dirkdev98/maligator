@@ -33,8 +33,8 @@ function compileImage(
 	source: string,
 	external: Interfaces,
 	publish: boolean,
+	entry = path.join(root, `${name}.mjs`),
 ): { wire: string; interfaces: Interfaces } {
-	const entry = path.join(root, `${name}.mjs`);
 	const graph = buildModuleGraph(entry, {
 		entryGoal: "module",
 		entrySource: source,
@@ -148,6 +148,26 @@ console.log("shared namespace", counter === globalThis.firstNamespace, count);
 				"shared namespace true 1",
 			]);
 		}
+	});
+
+	it("loads a compact module export at the end of a runtime wire", () => {
+		const library = compileImage(
+			"compact-library",
+			"export const x = 42;",
+			new Map(),
+			true,
+			"/a.mjs",
+		);
+		const consumer = compileImage(
+			"compact-consumer",
+			`import { x } from "/a.mjs";
+console.log(x);`,
+			library.interfaces,
+			false,
+		);
+		const result = run([library.wire, consumer.wire]);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.lines).toEqual(["42"]);
 	});
 
 	it("evaluates an image only after an earlier image's top-level await settles", () => {
