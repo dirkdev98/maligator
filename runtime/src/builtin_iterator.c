@@ -554,6 +554,7 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
 bool mal_vm_deferred_array_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
+    cursor->active = false;
     if (!mal_value_is_array_object(source)) return false;
     MalObject *object = mal_value_to_object(source);
     // The protector covers Array.prototype @@iterator and ArrayIterator next/return.
@@ -569,6 +570,7 @@ bool mal_vm_deferred_array_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = false;
+    cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_array_begins);
     mal_perf_collection_iteration_start(mal_value_to_array_object(source));
     return true;
@@ -578,6 +580,7 @@ bool mal_vm_deferred_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
     if (!mal_value_is_string(source)) return mal_vm_deferred_array_values_begin(vm, source, cursor);
+    cursor->active = false;
     // A rope keeps the ordinary iterator, whose leaf cursor avoids rescanning its spine.
     if (!mal_vm_string_iteration_intact(vm) ||
         mal_value_to_string(source)->storage == MAL_STRING_STORAGE_CONS) {
@@ -586,6 +589,7 @@ bool mal_vm_deferred_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = true;
+    cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_string_begins);
     return true;
 }

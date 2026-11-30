@@ -43,6 +43,8 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
 typedef struct MalDeferredValuesCursor {
     /** The next element index, or the next UTF-16 unit index of a String source. */
     u64 index;
+    /** Whether begin admitted the source; generated String scans read it. */
+    bool active;
     bool done;
     bool string;
 } MalDeferredValuesCursor;
