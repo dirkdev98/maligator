@@ -1213,6 +1213,37 @@ static MalValue net_resolving_close_task(
     return mal_value_new_undefined();
 }
 
+static MalValue net_destroy_error_task(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
+    MalValue socket = mal_native_function_object_get_slot(task, 0);
+    MalValue error = mal_native_function_object_get_slot(task, 1);
+    net_emit(vm, socket, "error", &error, 1);
+    return mal_value_new_undefined();
+}
+
+static MalValue net_unconnected_close_task(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalValue socket = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    net_emit(vm, socket, "close", nullptr, 0);
+    return mal_value_new_undefined();
+}
+
+static MalValue net_unconnected_destroy(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (argc > 1 && mal_value_is_callable(args[1])) {
+        mal_vm_call_value(vm, args[1], mal_value_new_undefined(), &error, 1);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        net_next_tick(vm, receiver, net_unconnected_close_task, nullptr, 0);
+    }
+    return mal_value_new_undefined();
+}
+
 static MalValue net_socket_destroy(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1221,7 +1252,10 @@ static MalValue net_socket_destroy(
     MalNodeNetSocketState *state = net_state(receiver);
     net_clear_idle_timeout(vm, receiver, state);
     if (state == nullptr) {
-        // A socket that never connected has no transport, so the stream base destroys it.
+        // Even without a handle, the default socket hook owns 'close'.
+        if (mal_value_is_object(receiver)) {
+            net_set(vm, receiver, "_malNoEmitClose", mal_value_new_boolean(true));
+        }
         MalValue method;
         MalValue prototype = vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE];
         if (!net_get(vm, prototype, "destroy", &method)) return mal_value_new_undefined();
@@ -1233,6 +1267,10 @@ static MalValue net_socket_destroy(
     state->destroyed = true;
     state->destroy_error = argc > 0 ? args[0] : mal_value_new_undefined();
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
+    // The error follows _destroy's callback. The close still comes from the transport.
+    if (!mal_value_is_nil(state->destroy_error)) {
+        net_next_tick(vm, receiver, net_destroy_error_task, &state->destroy_error, 1);
+    }
     if (state->resolving) {
         net_next_tick(vm, receiver, net_resolving_close_task, nullptr, 0);
     } else {
@@ -1880,7 +1918,8 @@ static void net_dispatch_terminal(
         error = state->path != nullptr && !state->connected
             ? net_pipe_error(vm, code, "connect", state->path) : net_error(vm, code);
     }
-    if (!mal_value_is_nil(error)) net_emit(vm, state->receiver, "error", &error, 1);
+    if (mal_value_is_nil(state->destroy_error) && !mal_value_is_nil(error))
+        net_emit(vm, state->receiver, "error", &error, 1);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         MalValue end = mal_value_new_null();
         net_call_method(vm, state->receiver, "push", &end, 1);
@@ -2861,6 +2900,8 @@ void mal_host_install_node_net(
         (const byte *) "end", 3, net_socket_end);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
         (const byte *) "destroy", 1, net_socket_destroy);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
+        (const byte *) "_destroy", 2, net_unconnected_destroy);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
         (const byte *) "resetAndDestroy", 0, net_socket_reset_and_destroy);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),

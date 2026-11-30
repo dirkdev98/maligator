@@ -1057,11 +1057,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       are module state only today. util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
-- [ ] node:stream: `removeListener('readable')` does not re-evaluate
-      readableListening (Node's updateReadableListening), and 'close' after destroy is
-      emitted synchronously from the destroy callback rather than on the next tick.
-      Middle generator stages in pipeline receive the previous Readable itself, where
-      Node wraps it with fromReadable.
+- [ ] node:stream: middle generator stages in pipeline receive the previous
+      Readable itself, where Node wraps it with fromReadable.
 
 - [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
       a TransformStream in the middle already works.
@@ -1097,8 +1094,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `reusedSocket` on its first request and `agent.destroy()` closes every idle
       connection; it tries one address per request where Node falls back and
       reports an AggregateError (`localhost` with nothing listening); https agents
-      reject pooling options. Stream destroy() emits 'error' and 'close' synchronously
-      where Node defers them a tick.
+      reject pooling options.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

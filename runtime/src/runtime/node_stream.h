@@ -32,6 +32,9 @@ void mal_host_install_node_stream_web(
 /* Complete a host-backed readable after its final queued chunk was delivered. */
 void mal_node_stream_end_readable(MalVm *vm, MalValue receiver);
 
+/* Finish destruction and queue its events after the current callback returns. */
+void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error);
+
 // Host producers stop at readable capacity and resume through their _read hook.
 i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver);
 bool mal_node_stream_push_chunk(MalVm *vm, MalValue receiver, MalValue chunk);

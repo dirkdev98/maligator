@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +11,18 @@ import {
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(join(tmpdir(), "mal-finished-legacy-"));
+const fixture = "tests/local/node-stream-finished-legacy.mjs";
+const destroyEnv = { MAL_TEST_FINISHED_CASE: "destroy" };
 let binaries: { compiled: string; interpreted: string };
+let expectedDestroy: string;
 beforeAll(() => {
+	expectedDestroy = execFileSync(process.execPath, [fixture], {
+		env: { ...process.env, ...destroyEnv },
+		encoding: "utf8",
+		timeout: 10_000,
+	});
 	binaries = buildBackendPairFromOneProgramImage({
-		fixture: "tests/local/node-stream-finished-legacy.mjs",
+		fixture,
 		name: "finished-legacy",
 		mainFile: HOST_MAIN,
 		outDir,
@@ -31,6 +40,13 @@ describe.each(["compiled", "interpreted"] as const)(
 						env: { ...stress, MAL_TEST_FINISHED_CASE: selection },
 					}),
 				).toContain("LEGACY FINISHED PASS");
+		});
+		it("matches Node when destroy and readable listener removal defer events", () => {
+			for (const stress of [{}, STRESS_ENV]) {
+				expect(
+					runToStdout(binaries[backend], { env: { ...stress, ...destroyEnv } }),
+				).toBe(expectedDestroy);
+			}
 		});
 	},
 );
