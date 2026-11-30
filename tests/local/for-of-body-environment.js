@@ -132,3 +132,124 @@ try {
 }
 check(tdz);
 console.log(`for-of-body-environment PASS emptyCalls=${emptyCalls}`);
+
+function traceIteratorClose(name, run) {
+	const events = [];
+	function source(label, throws = true) {
+		return {
+			[Symbol.iterator]() {
+				let value = 0;
+				return {
+					next() {
+						return { value: ++value, done: value > 2 };
+					},
+					return() {
+						events.push(`close ${label}`);
+						if (throws) throw label;
+						return {};
+					},
+				};
+			},
+		};
+	}
+	try {
+		events.push(`result ${run(source, events)}`);
+	} catch (error) {
+		events.push(`outside ${error}`);
+	}
+	console.log(`${name}: ${events.join(", ")}`);
+}
+
+traceIteratorClose("break", (source, events) => {
+	for (const item of source("outer")) {
+		try {
+			break;
+		} catch (error) {
+			events.push(`inside ${error}`);
+		}
+	}
+});
+
+traceIteratorClose("labeled break", (source, events) => {
+	outer: for (const item of source("outer")) {
+		try {
+			break outer;
+		} catch (error) {
+			events.push(`inside ${error}`);
+		}
+	}
+});
+
+traceIteratorClose("labeled continue", (source, events) => {
+	outer: for (const item of [1, 2]) {
+		for (const inner of source("inner")) {
+			try {
+				continue outer;
+			} catch (error) {
+				events.push(`inside ${error}`);
+			}
+		}
+	}
+});
+
+for (const throws of [true, false]) {
+	traceIteratorClose(
+		`return with ${throws ? "failing" : "successful"} close`,
+		(source, events) => {
+			for (const item of source("outer", throws)) {
+				try {
+					return item;
+				} catch (error) {
+					events.push(`inside ${error}`);
+				}
+			}
+		},
+	);
+}
+
+for (const throws of [true, false]) {
+	traceIteratorClose(
+		`nested loop with ${throws ? "failing" : "successful"} inner close`,
+		(source, events) => {
+			outer: for (const item of source("outer")) {
+				try {
+					for (const inner of source("inner", throws)) break outer;
+				} catch (error) {
+					events.push(`inside ${error}`);
+				}
+			}
+		},
+	);
+}
+
+async function traceAsyncIteratorClose() {
+	const events = [];
+	try {
+		for await (const item of {
+			[Symbol.asyncIterator]() {
+				let value = 0;
+				return {
+					async next() {
+						return { value: ++value, done: value > 2 };
+					},
+					async return() {
+						await Promise.resolve();
+						events.push("close outer");
+						throw "outer";
+					},
+				};
+			},
+		}) {
+			try {
+				break;
+			} catch (error) {
+				events.push(`inside ${error}`);
+			}
+		}
+	} catch (error) {
+		events.push(`outside ${error}`);
+	}
+	console.log(`async break: ${events.join(", ")}`);
+}
+
+traceAsyncIteratorClose();

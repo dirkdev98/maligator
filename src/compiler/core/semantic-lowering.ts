@@ -696,11 +696,13 @@ interface SemanticControlContext {
 	 * carry no target but sit on the same stack so abrupt completions route
 	 * through enclosing finalizers in lexical order. "with" entries likewise carry
 	 * no target; they pop the active with-object as control leaves the body.
-	 * "iterator" entries track a destructuring iterator across suspension.
+	 * "iterator" entries track a destructuring iterator across suspension. "try"
+	 * entries defer cleanup that must run outside a try/catch's protected range.
 	 */
-	kind: "loop" | "switch" | "finally" | "label" | "with" | "iterator";
+	kind: "loop" | "switch" | "finally" | "label" | "with" | "iterator" | "try";
 	breakJumps: Array<Extract<CompilerInstruction, { type: "jump" }>>;
 	continueJumps: Array<Extract<CompilerInstruction, { type: "jump" }>>;
+	tryExits?: Array<DeferredTryExit>;
 
 	/**
 	 * Labels attached to this scope (a single statement may carry several).
@@ -750,6 +752,11 @@ interface SemanticControlContext {
 	 * needs no arm (it falls through).
 	 */
 	finalizerArms?: Map<string, { kind: number; fill: (block: CoreFrontendBlock) => void }>;
+}
+
+interface DeferredTryExit {
+	jump: Extract<CompilerInstruction, { type: "jump" }>;
+	resume: (block: CoreFrontendBlock) => void;
 }
 
 interface CoreFrontendBlock extends CoreConstructionBlock {
@@ -10100,10 +10107,6 @@ function compileTryStatement(
 /**
  * Compile try/catch with no finalizer into a marker-delimited protected range
  * with the handler compiled out-of-line.
- *
- * Invariant: no bare temporary register may be kept live across the tryEnd
- * marker, since the exception edge is invisible to the register allocator.
- * Values that cross the try/catch boundary go through bindings.
  */
 function compileTryCatch(
 	program: CoreFrontendContext,
@@ -10120,7 +10123,19 @@ function compileTryCatch(
 	};
 	block.emitter.emit(tryBegin);
 
+	// A jump can already leave a protected range. Route it out of line when an
+	// enclosing iterator's close could throw while carrying out the exit.
+	const scopes = fn.loops;
+	const tryExits: Array<DeferredTryExit> | undefined = scopes?.some(
+		(scope) => scope.iteratorRegister !== undefined,
+	)
+		? []
+		: undefined;
+	if (tryExits) {
+		scopes!.push({ kind: "try", breakJumps: [], continueJumps: [], tryExits });
+	}
 	const tryBlock = compileStatementsToBlock(program, fn, [statement.block]);
+	if (tryExits) scopes!.pop();
 	block.emitter.emit({
 		type: "jump",
 		blocks: [tryBlock],
@@ -10138,6 +10153,14 @@ function compileTryCatch(
 		blocks: [tryExitIdx],
 	});
 	const editsInRange = directCoreEnvironmentEdits(fn);
+
+	// Core attaches handlers at emission time. Closes already emitted for loops
+	// inside the try keep its handler. These exits resume under the outer handlers.
+	for (const { jump, resume } of tryExits ?? []) {
+		const exit: CoreFrontendBlock = { emitter: unboundCoreEmitter };
+		jump.blocks[0] = fn.blocks.push(exit) - 1;
+		resume(exit);
+	}
 
 	// The handler block must start with the catch instruction, which consumes
 	// the throw completion the unwinder left in place.
@@ -10823,6 +10846,19 @@ function routeThroughFinalizer(
 	scope.finallyEntryJumps!.push(jump);
 }
 
+function deferTryExit(
+	block: CoreFrontendBlock,
+	exits: Array<DeferredTryExit>,
+	resume: (block: CoreFrontendBlock) => void,
+): void {
+	const jump: Extract<CompilerInstruction, { type: "jump" }> = {
+		type: "jump",
+		blocks: [-1],
+	};
+	block.emitter.emit(jump);
+	exits.push({ jump, resume });
+}
+
 /**
  * Emit a return, routing it through any enclosing finalizers, closing for-of
  * iterators and leaving per-iteration scopes on the way out, innermost first.
@@ -10846,6 +10882,12 @@ function emitReturn(
 				"return",
 				(b) => emitReturn(program, fn, b, scope.completionValueReg!),
 				valueRegister,
+			);
+			return;
+		}
+		if (scope.tryExits) {
+			deferTryExit(block, scope.tryExits, (next) =>
+				emitReturn(program, fn, next, valueRegister),
 			);
 			return;
 		}
@@ -10912,6 +10954,10 @@ function emitBreak(
 			);
 			return;
 		}
+		if (scope.tryExits) {
+			deferTryExit(block, scope.tryExits, (next) => emitBreak(program, fn, next, label));
+			return;
+		}
 
 		// Leaving a with body pops its object.
 		if (scope.kind === "with") {
@@ -10976,6 +11022,12 @@ function emitContinue(
 				scope,
 				label === undefined ? "continue" : `continue:${label}`,
 				(b) => emitContinue(program, fn, b, label),
+			);
+			return;
+		}
+		if (scope.tryExits) {
+			deferTryExit(block, scope.tryExits, (next) =>
+				emitContinue(program, fn, next, label),
 			);
 			return;
 		}

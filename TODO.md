@@ -753,13 +753,6 @@ distinct when measuring text work.
 
 ## Active correctness clusters
 
-- [ ] Close outer iterators outside the try a `break` or `continue` leaves. The close
-      runs in blocks inside the try's protected range, so the try's own catch takes a
-      `return()` failure that should propagate from the `for...of`: with
-      `outer: for (const x of it) { try { break outer } catch {} }` and a throwing
-      `return()`, the catch runs once per element instead of the error leaving the
-      loop, and an unbounded iterator never stops.
-
 - [ ] Reject a null super base before converting a computed `super[k]` key. Current
       ECMAScript keeps the raw key in the super reference and converts it in
       GetValue/PutValue after the base check, so `k`'s conversion hooks must not run

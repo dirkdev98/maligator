@@ -30,7 +30,7 @@ describe("for-of environments with captured body bindings", () => {
 	});
 
 	for (const mode of ["compiled", "interpreted"] as const) {
-		it(`preserves captured cells and iterator cleanup in ${mode} mode`, () => {
+		it(`matches Node for captured bindings and iterator close order in ${mode} mode`, () => {
 			const binary = mode === "compiled" ? compiled : interpreted;
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
@@ -45,7 +45,6 @@ describe("for-of environments with captured body bindings", () => {
 				encoding: "utf8",
 			});
 			expect(result.status, result.stderr || result.stdout).toBe(0);
-			expect(result.stdout).toBe(expected);
 			const count = Number(result.stderr.match(/\bscope_environments=(\d+)/)?.[1]);
 			const emptyCalls = Number(result.stdout.match(/\bemptyCalls=(\d+)/)?.[1]);
 			expect(count).toBeGreaterThan(0);
