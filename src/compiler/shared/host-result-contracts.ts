@@ -3252,7 +3252,7 @@ function outgoingMethods(
 	return new Map([
 		...emitterMethods(kind),
 		...exportsWithContracts(
-			[hostObject(kind), "setHeader", "destroy"],
+			[hostObject(kind), "setHeader", "appendHeader", "destroy"],
 			[returned(BOOLEAN), "hasHeader"],
 			[returned(UNDEFINED), "removeHeader"],
 			[
@@ -3261,7 +3261,7 @@ function outgoingMethods(
 				),
 				"getHeaders",
 			],
-			[strings, "getHeaderNames"],
+			[strings, "getHeaderNames", "getRawHeaderNames"],
 			[dynamic("A header contains the value originally set by the caller."), "getHeader"],
 		),
 	]);
