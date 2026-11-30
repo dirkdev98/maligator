@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
@@ -10,11 +10,18 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-it("converts URL fields and enumerable extensions with Node's getter and coercion order", () => {
+type FixtureResult = { httpOptions: unknown; formatted: unknown };
+
+let expected: FixtureResult;
+const results: FixtureResult[] = [];
+
+beforeAll(() => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-url-http-options-"));
 	const fixture = "tests/local/node-url-http-options.mjs";
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" }).trim();
 	try {
+		expected = JSON.parse(
+			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+		) as FixtureResult;
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-url-http-options",
@@ -23,10 +30,18 @@ it("converts URL fields and enumerable extensions with Node's getter and coercio
 		});
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			for (const env of [{}, STRESS_ENV]) {
-				expect(runToStdout(binary, { env }).trim()).toBe(expected);
+				results.push(JSON.parse(runToStdout(binary, { env })) as FixtureResult);
 			}
 		}
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
+});
+
+it("converts URL fields and enumerable extensions with Node's getter and coercion order", () => {
+	for (const result of results) expect(result.httpOptions).toEqual(expected.httpOptions);
+});
+
+it("formats legacy queries, host fields and WHATWG URL options like Node", () => {
+	for (const result of results) expect(result.formatted).toEqual(expected.formatted);
 });

@@ -49,6 +49,10 @@ void mal_url_free(void *handle);
  * return its full byte length (probe with out_cap 0, then fill). */
 int32_t mal_url_href(void *handle, uint8_t *out, int32_t out_cap);
 
+/* Serialize a parsed URL with Node's url.format options without mutating it. */
+int32_t mal_url_format(void *handle, bool fragment, bool unicode, bool search,
+                       bool auth, uint8_t *out, int32_t out_cap);
+
 /* Node's domainToASCII (unicode false) / domainToUnicode result as UTF-8; "" when invalid. */
 int32_t mal_url_domain_convert(
     const uint16_t *input, size_t input_len, bool unicode, uint8_t *out, int32_t out_cap);

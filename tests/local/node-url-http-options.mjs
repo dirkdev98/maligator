@@ -1,4 +1,4 @@
-import url, { URL, URLSearchParams, urlToHttpOptions } from "node:url";
+import url, { format, URL, Url, URLSearchParams, urlToHttpOptions } from "node:url";
 const results = [];
 const params = new URLSearchParams("a=1&a=2&x=%C3%A9");
 results.push([
@@ -107,4 +107,100 @@ const instance = Reflect.construct(
 	target,
 );
 results.push(["construct", Object.getPrototypeOf(instance) === null, ntObservations]);
-console.log(JSON.stringify(results));
+
+const formatted = {};
+const query = { "key &": ["one two", "é#?=+"], omitted: [], enabled: true };
+formatted.query = format({
+	protocol: "https",
+	hostname: "example.com",
+	pathname: "a?#",
+	query,
+});
+formatted.emptyQuery = format({ pathname: "/a", query: {} });
+formatted.emptySearch = format({ pathname: "/a", search: "", query });
+formatted.explicitSearch = format({ pathname: "/a", search: "chosen=1#2", query });
+formatted.prefixedSearch = format({ pathname: "/a", search: "?chosen=1", query });
+formatted.stringQuery = format({ pathname: "/a", query: "ignored=1" });
+const legacy = new Url();
+legacy.pathname = "/a";
+legacy.query = query;
+formatted.prototype = legacy.format();
+
+try {
+	format({
+		search: "?chosen=1",
+		query: {
+			get value() {
+				throw new Error("query getter");
+			},
+		},
+	});
+} catch (error) {
+	formatted.queryError = error.message;
+}
+
+formatted.host = format({
+	protocol: "https",
+	host: "chosen.example:81",
+	get hostname() {
+		throw new Error("hostname getter");
+	},
+	get port() {
+		throw new Error("port getter");
+	},
+	pathname: "a",
+	query,
+});
+formatted.ipv6 = format({
+	protocol: "http:",
+	hostname: "::1",
+	port: 81,
+	pathname: "a",
+	query,
+});
+formatted.bracketed = format({
+	protocol: "http:",
+	hostname: "[::1]",
+	port: 0,
+	pathname: "a",
+});
+formatted.noHost = format({ protocol: "https", port: 81, pathname: "a" });
+formatted.file = format({ protocol: "file", pathname: "/a" });
+formatted.slashes = format({
+	protocol: "custom",
+	slashes: true,
+	host: "example.com",
+	pathname: "a",
+});
+formatted.custom = format({
+	protocol: "custom",
+	hostname: "example.com",
+	port: 81,
+	pathname: "/a",
+});
+
+const whatwg = new URL("https://user%3Aname:p%40ss@bücher.example:8443/a?b=1#c");
+formatted.defaults = format(whatwg);
+for (const name of ["auth", "fragment", "search", "unicode"]) {
+	formatted[name] = [format(whatwg, { [name]: false }), format(whatwg, { [name]: true })];
+}
+formatted.combined = format(whatwg, { auth: 0, fragment: "", search: false, unicode: 1 });
+formatted.nullish = format(whatwg, { auth: null, search: undefined });
+formatted.afterOptions = whatwg.href;
+try {
+	format(whatwg, []);
+} catch (error) {
+	formatted.invalidOptions = [error.name, error.code];
+}
+const bareSuffixes = new URL("https://example.com/?#");
+formatted.bareSearch = format(bareSuffixes, { fragment: false });
+formatted.bareFragment = format(bareSuffixes, { search: false });
+formatted.opaque = format(new URL("custom:user@example.com?a#b"), {
+	auth: false,
+	search: false,
+});
+formatted.nonSpecial = format(new URL("git+ssh://user@xn--bcher-kva.example:81/a"), {
+	auth: false,
+	unicode: true,
+});
+console.log(JSON.stringify({ httpOptions: results, formatted }));

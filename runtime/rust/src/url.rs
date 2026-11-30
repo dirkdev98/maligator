@@ -24,11 +24,26 @@ struct AdaString {
 }
 
 impl AdaString {
-    unsafe fn write(&self, output: *mut u8, capacity: i32) -> i32 {
+    unsafe fn as_str(&self) -> &str {
         let bytes = unsafe { nullable_slice(self.data, self.length) };
-        let text = unsafe { core::str::from_utf8_unchecked(bytes) };
-        unsafe { write_utf8(text, output, capacity) }
+        unsafe { core::str::from_utf8_unchecked(bytes) }
     }
+
+    unsafe fn write(&self, output: *mut u8, capacity: i32) -> i32 {
+        unsafe { write_utf8(self.as_str(), output, capacity) }
+    }
+}
+
+#[repr(C)]
+struct AdaUrlComponents {
+    protocol_end: u32,
+    username_end: u32,
+    host_start: u32,
+    host_end: u32,
+    port: u32,
+    pathname_start: u32,
+    search_start: u32,
+    hash_start: u32,
 }
 
 extern "C" {
@@ -55,6 +70,8 @@ extern "C" {
     fn ada_set_port(url: *mut c_void, input: *const u8, length: usize) -> bool;
     fn ada_set_hostname(url: *mut c_void, input: *const u8, length: usize) -> bool;
     fn ada_get_hostname(url: *mut c_void) -> AdaString;
+    fn ada_get_href(url: *mut c_void) -> AdaString;
+    fn ada_get_components(url: *mut c_void) -> *const AdaUrlComponents;
 }
 
 unsafe fn utf16_to_string(ptr: *const u16, len: usize) -> String {
@@ -130,6 +147,52 @@ url_getter!(mal_url_port, ada_get_port);
 url_getter!(mal_url_pathname, ada_get_pathname);
 url_getter!(mal_url_search, ada_get_search);
 url_getter!(mal_url_hash, ada_get_hash);
+
+#[no_mangle]
+pub unsafe extern "C" fn mal_url_format(
+    handle: *mut c_void,
+    fragment: bool,
+    unicode: bool,
+    search: bool,
+    auth: bool,
+    out: *mut u8,
+    capacity: i32,
+) -> i32 {
+    let href_data = unsafe { ada_get_href(handle) };
+    let href = unsafe { href_data.as_str() };
+    if fragment && !unicode && search && auth {
+        return unsafe { write_utf8(href, out, capacity) };
+    }
+
+    // The component getters hide bare '?' and '#', and the hostname setter
+    // converts Unicode back to ASCII. Edit the serialization at Ada's offsets.
+    let components = unsafe { &*ada_get_components(handle) };
+    let fragment_start = (components.hash_start as usize).min(href.len());
+    let search_start = (components.search_start as usize).min(fragment_start);
+    let hostname = unsafe { ada_get_hostname(handle) };
+    let host_end = components.host_end as usize;
+    let host_start = host_end - hostname.length;
+    let credentials_start = components.protocol_end as usize + 2;
+    let mut formatted = String::with_capacity(href.len());
+    if !auth && host_start > credentials_start && href.as_bytes()[host_start - 1] == b'@' {
+        formatted.push_str(&href[..credentials_start]);
+    } else {
+        formatted.push_str(&href[..host_start]);
+    }
+    if unicode && hostname.length != 0 {
+        let decoded = unsafe { ada_idna_to_unicode(hostname.data, hostname.length) };
+        formatted.push_str(unsafe { decoded.as_str() });
+        unsafe { ada_free_owned_string(decoded) };
+    } else {
+        formatted.push_str(&href[host_start..host_end]);
+    }
+    let end = if search { fragment_start } else { search_start };
+    formatted.push_str(&href[host_end..end]);
+    if fragment {
+        formatted.push_str(&href[fragment_start..]);
+    }
+    unsafe { write_utf8(&formatted, out, capacity) }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn mal_url_origin(handle: *mut c_void, out: *mut u8, capacity: i32) -> i32 {

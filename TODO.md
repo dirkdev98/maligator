@@ -1041,9 +1041,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
       a TransformStream in the middle already works.
 
-- [ ] node:url: `url.format` should `querystring.stringify` an object `query` when
-      `search` is absent, and format WHATWG URL objects with its options argument.
-      util.isPartialDeepStrictEqual, and `_extend` on a primitive target throwing V8's
+- [ ] util.isPartialDeepStrictEqual, and `_extend` on a primitive target throwing V8's
       exact message. Once `URL.createObjectURL` exists, buffer.resolveObjectURL must
       look up registered `blob:nodedata:` ids.
 

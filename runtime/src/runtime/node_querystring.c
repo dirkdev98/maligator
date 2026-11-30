@@ -621,6 +621,10 @@ static MalValue qs_stringify(
     return qs_builder_finish(vm, &builder);
 }
 
+MalValue mal_node_querystring_stringify(MalVm *vm, MalValue object) {
+    return qs_stringify(vm, mal_value_new_undefined(), &object, 1, mal_value_new_undefined(), mal_value_new_undefined());
+}
+
 void mal_host_install_node_querystring(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch
