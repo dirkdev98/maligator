@@ -58,8 +58,8 @@ typedef struct FetchClient {
     MalValue request;
     MalValue signal;
     MalValue abort;
-    MalValue controller;
     MalValue reader;
+    MalValue controller;
     void *url;
     char *method;
     byte *body;
@@ -79,10 +79,12 @@ typedef struct FetchClient {
     bool write_in_flight;
     bool aborted;
     bool body_closed;
+    bool body_collected;
 } FetchClient;
 
 static MAL_ISOLATE_LOCAL FetchClient *fetch_clients;
 static MAL_ISOLATE_LOCAL u64 fetch_next_id;
+static MAL_ISOLATE_LOCAL bool fetch_bodies_collected;
 
 // Operations whose client moved on (a followed redirect); their tasks still arrive.
 typedef struct FetchOrphan {
@@ -100,8 +102,23 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->request);
         mal_gc_mark_value(client->signal);
         mal_gc_mark_value(client->abort);
-        mal_gc_mark_value(client->controller);
         mal_gc_mark_value(client->reader);
+        // A read promise can outlive its reader. Keep its controller until the read settles.
+        if (mal_value_is_promise_object(client->promise)
+            || mal_readable_stream_controller_has_pending_reads(client->controller))
+            mal_gc_mark_value(client->controller);
+    }
+}
+
+static void fetch_clear_dead_bodies(MalVm *vm, void *data, bool (*is_live)(MalValue)) {
+    (void) data;
+    for (FetchClient *client = fetch_clients; client != nullptr; client = client->next) {
+        if (client->vm != vm || is_live(client->controller)) continue;
+        client->controller = mal_value_new_undefined();
+        if (!client->body_closed && !client->response_complete) {
+            client->body_collected = true;
+            fetch_bodies_collected = true;
+        }
     }
 }
 
@@ -601,25 +618,29 @@ static MalValue fetch_body_pull(
     return mal_value_new_undefined();
 }
 
+static void fetch_cancel_body(MalVm *vm, FetchClient *client) {
+    if (client->body_closed) return;
+    client->body_closed = true;
+    if (client->operation != 0 && !client->response_complete)
+        (void) mal_http_client_cancel(mal_host(vm), client->operation);
+}
+
 static MalValue fetch_body_cancel(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) args; (void) argc; (void) nt;
     FetchClient *client = fetch_slot_client(vm, callee);
-    if (client != nullptr && !client->body_closed) {
-        client->body_closed = true;
-        if (client->operation != 0 && !client->response_complete)
-            (void) mal_http_client_cancel(mal_host(vm), client->operation);
-    }
+    if (client != nullptr) fetch_cancel_body(vm, client);
     return mal_value_new_undefined();
 }
 
 static void fetch_enqueue(MalVm *vm, FetchClient *client, const byte *bytes, usize length) {
     if (length == 0 || client->body_closed || !mal_value_is_object(client->controller)) return;
-    MalValue chunk = fetch_uint8_array(vm, bytes, length);
+    MalValue roots[2] = {client->controller, mal_value_new_undefined()};
     MalRootSpan root;
-    mal_gc_root(&root, &chunk, 1);
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = fetch_uint8_array(vm, bytes, length);
     if (vm->completion.kind != MAL_COMPLETION_THROW)
-        fetch_call_method(vm, client->controller, "enqueue", &chunk, 1);
+        fetch_call_method(vm, roots[0], "enqueue", &roots[1], 1);
     mal_gc_unroot(&root);
 }
 
@@ -813,9 +834,11 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
     MalValue response = mal_fetch_response_new(vm, status, roots[1], headers,
         null_body ? mal_value_new_undefined() : roots[2], roots[3], client->redirects > 0);
     fetch_settle(vm, client, false, response);
-    // A small body completes without a read, so a program that never reads it can
-    // still let its event loop end.
+    client->request = mal_value_new_undefined();
+    // Give small bodies a chance to complete and return their connection to the pool.
     fetch_grant(vm, client);
+    if (mal_value_is_object(client->controller))
+        mal_http_client_unref_when_read_blocked(mal_host(vm), client->operation);
     mal_gc_unroot(&root);
 }
 
@@ -833,9 +856,13 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             return;
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY:
             if (client->decoder != nullptr) {
-                if (!fetch_decode(vm, client, progress->bytes, progress->length))
+                if (!fetch_decode(vm, client, progress->bytes, progress->length)) {
                     fetch_fail(vm, client, fetch_type_error(vm, "terminated",
                         fetch_cause(vm, "the response body failed to decompress")));
+                } else if (mal_readable_stream_controller_has_pending_reads(client->controller)) {
+                    // Compressed input can spend the credit before producing a chunk.
+                    fetch_grant(vm, client);
+                }
             } else {
                 fetch_enqueue(vm, client, progress->bytes, progress->length);
             }
@@ -872,6 +899,20 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
 
 static bool fetch_drain(MalVm *vm) {
     if (fetch_clients == nullptr && fetch_orphans == nullptr) return false;
+    if (fetch_bodies_collected) {
+        // The weak pass clears the controller before sweep. Transport teardown
+        // runs here, outside the collector.
+        fetch_bodies_collected = false;
+        for (FetchClient *client = fetch_clients; client != nullptr; client = client->next) {
+            if (!client->body_collected) continue;
+            if (client->vm != vm) {
+                fetch_bodies_collected = true;
+                continue;
+            }
+            client->body_collected = false;
+            fetch_cancel_body(vm, client);
+        }
+    }
     MalHost *host = mal_host(vm);
     if (mal_http_client_drain_dns(host)) return true;
     if (mal_host_tasks_pending(&host->tasks) == 0) return false;
@@ -1234,6 +1275,7 @@ static bool web_fetch_client_build(MalVm *vm, MalObject *exports) {
         return false;
     }
     mal_gc_register_root_source(fetch_scan_roots, nullptr);
+    mal_gc_register_weak_source(fetch_clear_dead_bodies, nullptr);
     mal_host_register_macrotask_drain(fetch_drain, false);
     mal_intrinsic_define_method_n(vm, exports, (const byte *) "fetch", 1, fetch_function);
     return true;

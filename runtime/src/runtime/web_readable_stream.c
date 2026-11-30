@@ -273,6 +273,15 @@ static MalReadableStreamObject *rs_reader_for(MalReadableStreamObject *stream) {
     return mal_value_to_readable_stream_object(stream->as.stream.reader);
 }
 
+bool mal_readable_stream_controller_has_pending_reads(MalValue value) {
+    if (!rs_is_controller_kind(value)) return false;
+    MalReadableStreamObject *controller = mal_value_to_readable_stream_object(value);
+    MalReadableStreamObject *stream =
+        mal_value_to_readable_stream_object(controller->as.controller.stream);
+    MalReadableStreamObject *reader = rs_reader_for(stream);
+    return reader != nullptr && reader->as.reader.requests_head != nullptr;
+}
+
 static void rs_clear_algorithms_kind(
     MalReadableStreamObject *controller, bool invalidate_byob_request) {
     mal_gc_write_barrier(controller->as.controller.underlying_source);

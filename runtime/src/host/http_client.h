@@ -106,6 +106,9 @@ MalHttpClientWriteResult mal_http_client_write_owned(
     bool end_stream);
 bool mal_http_client_read_credit(
     MalHost *host, MalHostHandle operation, usize bytes);
+/* After the upload ends, a response waiting for credit can let the loop exit.
+ * Granting more credit restores its work reference. */
+void mal_http_client_unref_when_read_blocked(MalHost *host, MalHostHandle operation);
 bool mal_http_client_response_complete_ack(
     MalHost *host, MalHostHandle operation);
 

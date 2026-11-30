@@ -88,6 +88,8 @@ typedef struct MalHttpClient {
     bool response_head_seen;
     bool response_has_body;
     bool response_complete;
+    bool response_waiting_for_credit;
+    bool unref_when_read_blocked;
     bool head_request;
     bool retained_work;
     bool keep_alive;
@@ -444,6 +446,15 @@ static void client_maybe_complete(MalHttpClient *client) {
     }
 }
 
+static void client_unref_if_read_blocked(MalHttpClient *client) {
+    if (!client->unref_when_read_blocked || !client->response_waiting_for_credit
+        || !client->request_complete || !client->retained_work) return;
+    // A paused response has no socket work until its consumer grants more credit.
+    (void) mal_reactor_cancel_op(&client->host->reactor, &client->read_op);
+    (void) mal_reactor_release_work(&client->host->reactor);
+    client->retained_work = false;
+}
+
 static bool client_arm_read(MalHttpClient *client) {
     if (client->read_op.active || client->fd < 0 || client->read_ended
         || (client->response_complete && client->request_complete)) {
@@ -547,7 +558,7 @@ static bool client_handle_response_event(MalHttpClient *client) {
 
 static void client_process_response(MalHttpClient *client) {
     usize turn = 0;
-    while (turn < MAL_HTTP_CLIENT_IO_TURN && !client->response_complete) {
+    while (!client->response_complete) {
         if (mal_http_codec_event(&client->codec) != MAL_HTTP_CODEC_EVENT_NONE) {
             if (!client_handle_response_event(client)) {
                 client_fail(client, "Malformed HTTP response");
@@ -561,9 +572,15 @@ static void client_process_response(MalHttpClient *client) {
             }
             continue;
         }
-        bool body_blocked = client->response_head_seen
-            && client->response_has_body && client->read_credit == 0;
-        if (body_blocked) return;
+        // The decoder can already have seen the end of the body at the credit limit.
+        if (!client->codec.complete_pending) {
+            if (client->response_head_seen && client->response_has_body && client->read_credit == 0) {
+                client->response_waiting_for_credit = true;
+                client_unref_if_read_blocked(client);
+                return;
+            }
+            if (turn == MAL_HTTP_CLIENT_IO_TURN) break;
+        }
         usize supplied = client->read_length;
         if (supplied > MAL_HTTP_CODEC_BODY_MAX) supplied = MAL_HTTP_CODEC_BODY_MAX;
         if (supplied > MAL_HTTP_CLIENT_IO_TURN - turn) {
@@ -872,6 +889,7 @@ static void client_write_ready(void *data) {
             }
             if (end_stream) {
                 client->request_complete = true;
+                client_unref_if_read_blocked(client);
                 client_maybe_complete(client);
                 return;
             }
@@ -1166,9 +1184,21 @@ bool mal_http_client_read_credit(
         || bytes > MAL_HTTP_CLIENT_READ_MAX - client->read_credit) {
         return false;
     }
+    if (!client->retained_work) {
+        if (!mal_reactor_retain_work(&host->reactor)) return false;
+        client->retained_work = true;
+    }
+    client->response_waiting_for_credit = false;
     client->read_credit += bytes;
     client_process_response(client);
     return true;
+}
+
+void mal_http_client_unref_when_read_blocked(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr) return;
+    client->unref_when_read_blocked = true;
+    client_unref_if_read_blocked(client);
 }
 
 bool mal_http_client_response_complete_ack(

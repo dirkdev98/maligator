@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
@@ -12,10 +12,13 @@ import {
 	buildNativeBinary,
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
+	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-client-"));
+const exec = promisify(execFile);
+const droppedConnections: Array<Promise<void>> = [];
 
 const server = createServer((request, response) => {
 	const chunks: Array<Buffer> = [];
@@ -55,6 +58,22 @@ const server = createServer((request, response) => {
 			case "/big":
 				response.writeHead(200).end("x".repeat(1_000_000));
 				return;
+			case "/unread":
+				droppedConnections.push(
+					new Promise((resolve) => {
+						request.socket.once("close", resolve);
+					}),
+				);
+				// Leave the response incomplete so the server can observe cancellation.
+				response
+					.writeHead(200, { "content-length": 1_000_000 })
+					.write("x".repeat(256 * 1024));
+				return;
+			case "/unread-closed":
+				void Promise.all(droppedConnections.splice(0)).then((closed) => {
+					response.end(String(closed.length));
+				});
+				return;
 			case "/missing":
 				response.writeHead(404, "Not Here").end("nope");
 				return;
@@ -78,6 +97,37 @@ const server = createServer((request, response) => {
 });
 
 const program = (base: string) => `const base = ${JSON.stringify(base)};
+const collectGarbage = globalThis.__mal_collect_garbage ?? globalThis.gc;
+switch (process.argv.at(-1)) {
+case "unread-exit":
+	console.log((await fetch(base + "/big")).status);
+	break;
+case "delayed-read": {
+	const body = (await fetch(base + "/big")).body;
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	collectGarbage();
+	const text = await new Response(body).text();
+	if (text !== "x".repeat(1_000_000)) throw new Error("response body changed");
+	console.log(text.length);
+	break;
+}
+case "unread-collected":
+	for (let i = 0; i < 3; i++) {
+		await dropUnreadResponse();
+	}
+	collectGarbage();
+	console.log(await (await fetch(base + "/unread-closed")).text());
+	break;
+default:
+	await exerciseFetch();
+}
+
+async function dropUnreadResponse() {
+	const response = await fetch(base + "/unread");
+	if (response.status !== 200) throw new Error("unexpected status " + response.status);
+}
+
+async function exerciseFetch() {
 const settle = (promise) => promise.then(
 	(value) => value,
 	(error) => ({ error: error.name, message: error.message, cause: error.cause?.message }),
@@ -122,12 +172,14 @@ results.scheme = await settle(fetch("ftp://example/"));
 r = await fetch("data:text/plain;base64,aGVsbG8=");
 results.data = { status: r.status, type: r.headers.get("content-type"), body: await r.text() };
 console.log(JSON.stringify(results));
+}
 `;
 
 let results: Record<string, unknown>;
 // Collecting at every safepoint shows the requests keep their promises, streams and
 // signals alive while the socket works.
 let stressResults: Record<string, unknown>;
+let invocation: ReturnType<typeof resolveHarnessExecutionInvocation>;
 
 beforeAll(async () => {
 	await new Promise<void>((resolve) => {
@@ -145,11 +197,11 @@ beforeAll(async () => {
 			engine: { eval: false },
 		}),
 	});
-	const invocation = resolveHarnessExecutionInvocation(binary);
+	invocation = resolveHarnessExecutionInvocation(binary);
 	const run = async (env: NodeJS.ProcessEnv) =>
 		JSON.parse(
 			(
-				await promisify(execFile)(invocation.executable, invocation.args, {
+				await exec(invocation.executable, invocation.args, {
 					encoding: "utf8",
 					env: { ...process.env, ...env },
 					timeout: 240_000,
@@ -161,7 +213,9 @@ beforeAll(async () => {
 }, 600_000);
 
 afterAll(() => {
+	server.closeAllConnections();
 	server.close();
+	rmSync(outDir, { recursive: true, force: true });
 });
 
 describe("fetch over the native HTTP client", () => {
@@ -254,5 +308,23 @@ describe("fetch over the native HTTP client", () => {
 
 	it("behaves the same when the collector runs at every safepoint", () => {
 		expect(stressResults).toEqual(results);
+	});
+
+	it("releases unread responses and resumes a body that stays reachable", async () => {
+		for (const gc of [{}, STRESS_ENV]) {
+			const env = { ...process.env, ...gc, MAL_HOST_GC: "1" };
+			for (const [mode, expected] of [
+				["unread-exit", "200"],
+				["delayed-read", "1000000"],
+				["unread-collected", "3"],
+			] as const) {
+				const { stdout } = await exec(invocation.executable, [...invocation.args, mode], {
+					encoding: "utf8",
+					env,
+					timeout: scaledNativeRunTimeoutMs(10_000, env),
+				});
+				expect(stdout.trim(), mode).toBe(expected);
+			}
+		}
 	});
 });
