@@ -785,6 +785,134 @@ static bool initialized_payloads_get_fresh_headers_after_reuse(MalHeap *heap) {
     return true;
 }
 
+/* An owner of RAW storage. A minor that finds it dead defers its finalizer once the
+ * heap, like the collector's, finalizes only owners. */
+static TestCell *new_owner(MalHeap *heap, usize size) {
+    TestCell *cell = new_cell(heap, size);
+    cell->owned = mal_heap_alloc_raw(heap, 64);
+    mal_heap_cell_needs_finalizer(&cell->header);
+    return cell;
+}
+
+static bool occupancy_matches_cells(MalHeap *heap) {
+    return mal_heap_usage(heap).managed_owned_bytes ==
+        mal_heap_current_usage(heap).managed_owned_bytes;
+}
+
+static usize g_walked;
+
+static void count_walked(MalHeapHeader *cell) {
+    (void) cell;
+    g_walked++;
+}
+
+static bool minor_defers_dead_owners_until_their_finalizers_run(MalHeap *heap) {
+    heap->finalize_every_dead_cell = false;
+    TestCell *survivor = new_owner(heap, 512);
+    TestCell *owner = new_owner(heap, 512);
+    TestCell *plain = new_cell(heap, 512);
+    u32 survivor_id = survivor->id;
+    u32 owner_id = owner->id;
+    usize raw_before = mal_heap_current_usage(heap).raw_owned_bytes;
+    mark_live(survivor);
+    mal_heap_sweep_minor(heap, finalize_cell);
+    CHECK(heap->live_bytes == mal_heap_allocation_charge(512));
+    CHECK(g_finalized[owner_id] == 0 && heap->deferred_cells == 1);
+    CHECK(mal_heap_cell_reclaimed(&owner->header) && mal_heap_cell_reclaimed(&plain->header));
+    CHECK(!mal_heap_cell_reclaimed(&survivor->header));
+    CHECK(mal_heap_current_usage(heap).raw_owned_bytes == raw_before);
+    CHECK(occupancy_matches_cells(heap));
+
+    MalHeapCellIndex index;
+    mal_heap_cell_index_init(heap, &index);
+    CHECK(mal_heap_cell_index_find(&index, (uptr) owner) == nullptr);
+    CHECK(mal_heap_cell_index_find(&index, (uptr) survivor) == &survivor->header);
+    mal_heap_cell_index_free(&index);
+    g_walked = 0;
+    mal_heap_walk_cells(heap, count_walked);
+    CHECK(g_walked == 1);
+
+    // Allocation claims nothing from the block, so the owner stays intact for its finalizer.
+    TestCell *fresh = new_cell(heap, 512);
+    CHECK(mal_heap_cell_block(fresh) != mal_heap_cell_block(owner));
+    CHECK(owner->signature == signature(owner_id));
+
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, 1));
+    CHECK(g_finalized[owner_id] == 1 && heap->deferred_cells == 0);
+    CHECK(mal_heap_current_usage(heap).raw_owned_bytes < raw_before);
+    CHECK(occupancy_matches_cells(heap));
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(g_finalized[owner_id] == 1 && live_cell(survivor, survivor_id));
+    return true;
+}
+
+static bool deferred_owners_wait_across_minors_until_a_major_sweep(MalHeap *heap) {
+    heap->finalize_every_dead_cell = false;
+    TestCell *survivor = new_owner(heap, 512);
+    TestCell *first = new_owner(heap, 512);
+    u32 survivor_id = survivor->id;
+    u32 first_id = first->id;
+    mark_live(survivor);
+    mal_heap_sweep_minor(heap, finalize_cell);
+    TestCell *second = new_owner(heap, 1024);
+    u32 second_id = second->id;
+    mal_heap_sweep_minor(heap, finalize_cell);
+    CHECK(heap->deferred_cells == 2);
+    CHECK(g_finalized[first_id] == 0 && g_finalized[second_id] == 0);
+
+    mal_heap_begin_major(heap);
+    mark_live(survivor);
+    mal_heap_sweep(heap, finalize_cell);
+    CHECK(g_finalized[first_id] == 1 && g_finalized[second_id] == 1);
+    CHECK(heap->deferred_cells == 0 && heap->deferred_blocks == nullptr);
+    CHECK(heap->live_bytes == mal_heap_allocation_charge(512) && live_cell(survivor, survivor_id));
+    CHECK(occupancy_matches_cells(heap));
+    return true;
+}
+
+static bool incremental_major_finalizes_the_deferred_owners_it_reaches(MalHeap *heap) {
+    heap->finalize_every_dead_cell = false;
+    TestCell *survivor = new_owner(heap, 512);
+    TestCell *owner = new_owner(heap, 512);
+    u32 survivor_id = survivor->id;
+    u32 owner_id = owner->id;
+    mark_live(survivor);
+    mal_heap_sweep_minor(heap, finalize_cell);
+    mal_heap_begin_major(heap);
+    mark_live(survivor);
+    mal_heap_sweep_begin(heap);
+    CHECK(mal_heap_sweep_step(heap, finalize_cell, (usize) -1));
+    CHECK(g_finalized[owner_id] == 1 && heap->deferred_cells == 0);
+    CHECK(heap->live_bytes == mal_heap_allocation_charge(512) && live_cell(survivor, survivor_id));
+    CHECK(occupancy_matches_cells(heap));
+    return true;
+}
+
+static bool deferred_sweep_recycles_a_block_left_empty(MalHeap *heap) {
+    heap->finalize_every_dead_cell = false;
+    TestCell *owner = new_owner(heap, 2048);
+    u32 owner_id = owner->id;
+    mal_heap_sweep_minor(heap, finalize_cell);
+    CHECK(heap->deferred_cells == 1 && heap->free_blocks == nullptr);
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(g_finalized[owner_id] == 1);
+    CHECK(heap->free_blocks == mal_heap_cell_block(owner));
+    return true;
+}
+
+static bool teardown_finalizes_deferred_owners_once(MalHeap *heap) {
+    heap->finalize_every_dead_cell = false;
+    TestCell *owner = new_owner(heap, 512);
+    u32 owner_id = owner->id;
+    mal_heap_sweep_minor(heap, finalize_cell);
+    CHECK(g_finalized[owner_id] == 0);
+    mal_heap_finalize_all(heap, finalize_cell);
+    CHECK(g_finalized[owner_id] == 1 && heap->deferred_blocks == nullptr);
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(g_finalized[owner_id] == 1);
+    return true;
+}
+
 static bool run_check(bool (*check)(MalHeap *)) {
     MalHeap heap;
     mal_heap_init(&heap, 0);
@@ -824,6 +952,11 @@ int main(void) {
         finalizer_raw_storage_reuses_partial_slots_and_blocks,
         incremental_major_accounts_new_large_cells,
         oversized_large_allocations_leave_heap_usable,
+        minor_defers_dead_owners_until_their_finalizers_run,
+        deferred_owners_wait_across_minors_until_a_major_sweep,
+        incremental_major_finalizes_the_deferred_owners_it_reaches,
+        deferred_sweep_recycles_a_block_left_empty,
+        teardown_finalizes_deferred_owners_once,
     };
     usize passed = 0;
     for (usize i = 0; i < countof(checks); i++) {

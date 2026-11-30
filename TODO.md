@@ -1245,17 +1245,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Validate native worker capacity under live constrained and nested CPU quotas.
       Synthetic v1/v2 mounted-path and visible-ancestor fixtures pass; hidden
       namespace ancestors cannot be inferred. Keep the inline capacity fallback.
-- [ ] Take the minor sweep out of the pause. On native self-compile with the nursery
-      cap, minors sweep about 1.8M young cells each, the longest minor and the longest
-      major slice (whose opening minor dominates it) both reach 35 ms, and sweeping
-      outweighs marking (494 vs 375 ms over 85 minors), led by finalizers freeing RAW
-      buffers. Sweep young blocks lazily on reuse or on the GC workers, preserving
-      finalizer order and exact live accounting; require lower tail latency without a
-      material total-CPU/throughput regression. A sample of the shape workload puts the
-      minor sweep at 2.1% of main-thread time against 5.3% for all safepoints, while both
-      GC workers idle. Lazy reuse must first keep finalizers off other cells (a string
-      cursor clears its iterator's owner, so a reused iterator cell would be written)
-      and audit host type finalizers; a worker sweep needs a concurrent RAW free path.
+- [ ] Run the finalizers minors defer on the GC workers. Minors now leave dead owners
+      for safepoint steps paced by allocation, but the mutator still runs every
+      finalizer while both workers idle. Owned-only finalizers (strings, arrays, objects
+      without prototype or captured-stack flags, typed arrays, weak storage) could run
+      on a worker once RAW buffers have a free path that is safe against the mutator's
+      allocator, such as per-block remote free lists merged at safepoints. Map and Set
+      storage pins, iterator unpins, ArrayBuffer and process accounting, stack-trace
+      release, prototype invalidation, the coroutine, job and FinalizationRegistry
+      pools, and host finalizers stay on the mutator. Require lower main-thread time
+      without a total-CPU regression.
 
 ### Concurrent generational GC experiments
 

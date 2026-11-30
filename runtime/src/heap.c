@@ -325,6 +325,9 @@ static MalGcBlock *mal_gc_new_block(MalHeap *heap, u16 size_class, u8 kind) {
     block->next_free = nullptr;
     block->prev_free = nullptr;
     block->next_young = nullptr;
+    block->deferred = 0;
+    block->next_deferred = nullptr;
+    block->prev_deferred = nullptr;
     block->bump = block_base + mal_gc_cell_data_offset();
     block->limit = block_base + MAL_GC_BLOCK_SIZE;
     memset(block->young_cells, 0, sizeof(block->young_cells));
@@ -603,6 +606,8 @@ void mal_heap_retire_cursors(MalHeap *heap) {
 }
 
 static bool mal_gc_refill_cells(MalHeap *heap, u32 size_class) {
+    // Deferred finalization advances at safepoints in step with allocation.
+    if (heap->deferred_blocks != nullptr) mal_isolate_request_poll(mal_isolate_locals());
     MalGcBlock *block = heap->cell_blocks[size_class];
     for (;;) {
         if (block != nullptr) {
@@ -622,6 +627,13 @@ static bool mal_gc_refill_cells(MalHeap *heap, u32 size_class) {
         bool warm_same_class = recycled != nullptr && recycled->recycled == MAL_GC_RECYCLED_WARM &&
             recycled->kind == MAL_GC_BLOCK_CELL && recycled->size_class == size_class;
         block = heap->cell_avail[size_class];
+        // A block deferred while listed rejoins the list once its owners are finalized.
+        while (block != nullptr && block->deferred) {
+            heap->cell_avail[size_class] = block->next_free;
+            block->next_free = nullptr;
+            block->on_partial = 0;
+            block = heap->cell_avail[size_class];
+        }
         if (block != nullptr && !warm_same_class) {
             heap->cell_avail[size_class] = block->next_free;
             block->next_free = nullptr;
@@ -743,6 +755,8 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     memset(heap->raw_partial, 0, sizeof(heap->raw_partial));
     heap->free_blocks = nullptr;
     heap->young_blocks = nullptr;
+    heap->deferred_blocks = nullptr;
+    heap->deferred_cells = 0;
     heap->bytes_allocated = 0;
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
@@ -837,6 +851,8 @@ void mal_heap_free(MalHeap *heap) {
     memset(heap->raw_partial, 0, sizeof(heap->raw_partial));
     heap->free_blocks = nullptr; // the blocks themselves are freed via the chunks above
     heap->young_blocks = nullptr;
+    heap->deferred_blocks = nullptr;
+    heap->deferred_cells = 0;
     heap->bytes_allocated = 0;
     heap->current_usage = (MalHeapCurrentUsage) {0};
     heap->next_gc_at = (usize) -1;
@@ -1280,6 +1296,39 @@ static void mal_heap_settle_dead(
     block->free_cells[word] |= dead;
 }
 
+static void mal_gc_defer_block(MalHeap *heap, MalGcBlock *block) {
+    block->deferred = 1;
+    block->prev_deferred = nullptr;
+    block->next_deferred = heap->deferred_blocks;
+    if (heap->deferred_blocks != nullptr) heap->deferred_blocks->prev_deferred = block;
+    heap->deferred_blocks = block;
+    if (heap->cell_blocks[block->size_class] == block) heap->cell_blocks[block->size_class] = nullptr;
+}
+
+/* Finalize a deferred block's dead owners and return them to its bitmap. The caller
+ * decides where the block goes next. */
+static usize mal_gc_sweep_deferred_block(MalHeap *heap, MalGcBlock *block, MalHeapFinalizeFn finalize) {
+    if (block->prev_deferred != nullptr) block->prev_deferred->next_deferred = block->next_deferred;
+    else heap->deferred_blocks = block->next_deferred;
+    if (block->next_deferred != nullptr) block->next_deferred->prev_deferred = block->prev_deferred;
+    block->next_deferred = nullptr;
+    block->prev_deferred = nullptr;
+    block->deferred = 0;
+    usize finalized = 0;
+    for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+        u64 owners = block->young_cells[word];
+        if (owners == 0) continue;
+        block->young_cells[word] = 0;
+        mal_heap_settle_dead(heap, block, word, owners, finalize);
+        finalized += (usize) __builtin_popcountll(owners);
+    }
+    usize freed = finalized * block->cell_size;
+    if (heap->deferred_cells < finalized || heap->current_usage.managed_owned_bytes < freed) abort();
+    heap->deferred_cells -= finalized;
+    heap->current_usage.managed_owned_bytes -= freed;
+    return finalized;
+}
+
 /* Sweep one managed block after a major mark: unmarked allocated cells die, survivors
  * become old, and a block with no survivor returns its pages to the OS. Shared by the
  * full and incremental sweeps. */
@@ -1289,6 +1338,8 @@ static void mal_heap_sweep_block(
     if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
         return;
     }
+    // Dead owners a minor deferred are unmarked garbage the major must not count.
+    if (block->deferred) mal_gc_sweep_deferred_block(heap, block, finalize);
     const u64 *starts = g_class_cell_starts[block->size_class];
     usize block_live = 0;
     usize dead_count = 0;
@@ -1359,10 +1410,23 @@ void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_gc_return_free_block_pages(heap);
 }
 
+/* After a minor or deferred sweep: recycle an empty block, or offer freed cells to
+ * its size class. A block linked on a partial list shares `next_free` with the
+ * free-block list, so it stays there until a refill unlinks it. */
+static void mal_gc_place_swept_block(MalHeap *heap, MalGcBlock *block, bool freed) {
+    if (block->live == 0 && heap->cell_blocks[block->size_class] != block && !block->on_partial) {
+        mal_gc_recycle_block(heap, block);
+    } else if (freed) {
+        mal_gc_cell_block_available(heap, block);
+    }
+}
+
 void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_heap_retire_cursors(heap);
     heap->epoch++;
     mal_perf_collection_epoch(heap->epoch);
+    // Observers of every death expect to see it at the collection.
+    bool defer = !mal_heap_finalizes_every_dead_cell(heap);
     MalGcBlock *block = heap->young_blocks;
     heap->young_blocks = nullptr;
     while (block != nullptr) {
@@ -1371,12 +1435,16 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         block->next_young = nullptr;
         // Marking cleared each survivor's young bit, so the bits left are the dead.
         usize dead_count = 0;
+        usize deferred = 0;
         for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
             u64 dead = block->young_cells[word];
             if (dead == 0) continue;
-            block->young_cells[word] = 0;
-            mal_heap_settle_dead(heap, block, word, dead, finalize);
+            u64 owners = defer ? dead & block->finalizable[word] : 0;
+            // Owners stay in young_cells until mal_heap_sweep_deferred finalizes them.
+            block->young_cells[word] = owners;
+            if (dead != owners) mal_heap_settle_dead(heap, block, word, dead & ~owners, finalize);
             dead_count += (usize) __builtin_popcountll(dead);
+            deferred += (usize) __builtin_popcountll(owners);
         }
         usize young = block->young_count;
         block->young_count = 0;
@@ -1385,19 +1453,18 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
             heap->minor_cells_inspected += young;
         }
         if (dead_count > young) abort();
-        usize freed = dead_count * block->cell_size;
+        // Deferred owners keep occupying their cells until they are finalized.
+        usize freed = (dead_count - deferred) * block->cell_size;
         if (heap->current_usage.managed_owned_bytes < freed) abort();
         heap->current_usage.managed_owned_bytes -= freed;
         usize survivors = young - dead_count;
         heap->live_bytes += survivors * block->cell_size;
         block->live += (u32) survivors;
-        // A block linked on a partial list shares `next_free` with the free-block
-        // list, so it stays there until a refill unlinks it.
-        if (block->live == 0 && heap->cell_blocks[block->size_class] != block &&
-            !block->on_partial) {
-            mal_gc_recycle_block(heap, block);
-        } else if (dead_count != 0) {
-            mal_gc_cell_block_available(heap, block);
+        if (deferred != 0) {
+            heap->deferred_cells += deferred;
+            mal_gc_defer_block(heap, block);
+        } else {
+            mal_gc_place_swept_block(heap, block, dead_count != 0);
         }
         block = next;
     }
@@ -1415,6 +1482,16 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         }
         large = next;
     }
+}
+
+bool mal_heap_sweep_deferred(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_cells) {
+    usize finalized = 0;
+    while (heap->deferred_blocks != nullptr && finalized < max_cells) {
+        MalGcBlock *block = heap->deferred_blocks;
+        finalized += mal_gc_sweep_deferred_block(heap, block, finalize);
+        mal_gc_place_swept_block(heap, block, true);
+    }
+    return heap->deferred_blocks == nullptr;
 }
 
 void mal_heap_sweep_begin(MalHeap *heap) {
@@ -1506,7 +1583,8 @@ void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit) {
             }
             const u64 *starts = g_class_cell_starts[block->size_class];
             for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
-                            for (u64 rest = starts[word] & ~block->free_cells[word]; rest != 0;
+                u64 dead = block->deferred ? block->young_cells[word] : 0;
+                for (u64 rest = starts[word] & ~block->free_cells[word] & ~dead; rest != 0;
                     rest &= rest - 1) {
                     visit(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
                 }
@@ -1536,8 +1614,13 @@ void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize) {
                 block->finalizable[word] = 0;
                 block->young_cells[word] = 0;
             }
+            block->deferred = 0;
+            block->next_deferred = nullptr;
+            block->prev_deferred = nullptr;
         }
     }
+    heap->deferred_blocks = nullptr;
+    heap->deferred_cells = 0;
     for (MalGcLarge *large = heap->large; large != nullptr; large = large->next) {
         if (large->finalized) continue;
         large->finalized = 1;
@@ -1723,6 +1806,8 @@ MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr addr
             if (cell + block->cell_size > (uptr) block + MAL_GC_BLOCK_SIZE) return nullptr;
             usize unit = (cell - (uptr) block) / MAL_GC_CELL_ALIGN;
             if ((block->free_cells[unit / 64] >> (unit % 64)) & 1) return nullptr;
+            // A dead owner awaiting its finalizer may reference reclaimed cells.
+            if (block->deferred && ((block->young_cells[unit / 64] >> (unit % 64)) & 1)) return nullptr;
             return (MalHeapHeader *) cell;
         }
     }

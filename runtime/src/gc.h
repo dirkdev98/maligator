@@ -138,7 +138,10 @@ void mal_gc_register_weak_source(MalGcWeakSourceFn fn, void *data);
  * idempotent (null-after-free) — it also runs at teardown. A finalizer may release
  * owned resources but must not allocate from MalHeap, publish heap edges, invoke JS,
  * or reenter collection: sweep has selected dead cells, and teardown discards
- * the heap. */
+ * the heap. A minor defers the finalizers of young cells to later safepoints, where
+ * other cells the dead one references may already be reclaimed and reused, so a
+ * finalizer must not dereference another managed cell. Finalizers always run with the
+ * snapshot barrier off. */
 typedef void (*MalGcFinalizer)(MalHeapHeader *cell);
 void mal_gc_register_finalizer(MalHeapType type, MalGcFinalizer fn);
 
@@ -165,7 +168,8 @@ i32 mal_gc_swap_stress_interval(i32 interval);
  * Invoked explicitly (the gc() host hook); never from the allocator. */
 void mal_gc_collect(MalVm *vm);
 
-/* Complete an in-flight cycle before the mutator idles; never starts a new one. */
+/* Complete an in-flight cycle, or the finalizers a minor deferred, before the mutator
+ * idles; never starts a new cycle. Returns whether it did any work. */
 bool mal_gc_finish_pending_cycle(MalVm *vm);
 /* Whether an incremental major cycle is marking or sweeping. */
 bool mal_gc_cycle_active(const MalVm *vm);

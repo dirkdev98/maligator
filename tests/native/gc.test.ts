@@ -99,6 +99,15 @@ const FIXTURES: Array<GcFixture> = [
 		name: "gc-error-stack-marker",
 		tag: "gc-error-stack-marker",
 	},
+	// Minors defer the finalizers of dead owners to later safepoints while live
+	// objects keep using what those owners shared.
+	{
+		fixture: "tests/local/gc-deferred-finalizers.js",
+		name: "gc-deferred-finalizers",
+		tag: "gc-deferred-finalizers",
+		env: { MAL_GC_THRESHOLD: "1048576", MAL_GC_VERIFY: "1" },
+		stressEnv: { MAL_GC_STRESS: "100", MAL_GC_VERIFY: "1" },
+	},
 ];
 
 describe("targeted GC unit tests", () => {

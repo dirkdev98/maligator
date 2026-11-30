@@ -44,8 +44,10 @@ typedef struct MalGcLarge MalGcLarge;
  * alignment unit, so the minor sweep and allocation never read a dead cell:
  * `free_cells` holds every cell start not handed out, `young_cells` the cells handed
  * out since the last collection that the current minor has not marked, and
- * `finalizable` the cells whose death must run the finalizer. RAW blocks keep a bump
- * pointer, an intrusive free list and a live count instead.
+ * `finalizable` the cells whose death must run the finalizer. On a deferred block,
+ * `young_cells` instead holds the dead owners a minor left for
+ * mal_heap_sweep_deferred. RAW blocks keep a bump pointer, an intrusive free list and
+ * a live count instead.
  */
 struct MalGcBlock {
     u8 kind;
@@ -56,6 +58,9 @@ struct MalGcBlock {
     u8 recycled;
     /* RAW: on heap->raw_partial[size_class]. CELL: on heap->cell_avail[size_class]. */
     u8 on_partial;
+    /* CELL: on heap->deferred_blocks. Allocation claims nothing from the block until
+     * its dead owners are finalized, so their bits never mix with new young cells. */
+    u8 deferred;
     u16 size_class;
     /* CELL: the next free-cell word allocation claims while this is the current block. */
     u16 scan_word;
@@ -70,6 +75,8 @@ struct MalGcBlock {
     struct MalGcBlock *next_free;
     struct MalGcBlock *prev_free;
     struct MalGcBlock *next_young;
+    struct MalGcBlock *next_deferred;
+    struct MalGcBlock *prev_deferred;
     u64 sweep_epoch;
     u64 young_cells[MAL_GC_BLOCK_WORDS];
     u64 free_cells[MAL_GC_BLOCK_WORDS];
@@ -151,6 +158,11 @@ typedef struct MalHeap {
     /** Managed blocks allocated into since the last sweep, including cell reuse.
      * Minor collections sweep only this list; old-only blocks need no visit. */
     MalGcBlock *young_blocks;
+    /** Blocks holding dead owners whose finalizers a minor deferred; see
+     * mal_heap_sweep_deferred. */
+    MalGcBlock *deferred_blocks;
+    /** Dead owners on those blocks that still await their finalizer. */
+    usize deferred_cells;
     // Per-block free chains permit O(1) recycling without scanning another block's cells.
     MalGcBlock *raw_partial[MAL_GC_NUM_SIZE_CLASSES];
     /** Monotonic allocation clock, including separately allocated backing stores. */
@@ -721,10 +733,23 @@ typedef void (*MalHeapFinalizeFn)(MalHeapHeader *cell);
 void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize);
 
 /** Reclaim the young cells a minor mark left unmarked. Marking must have reported
- * every young survivor through mal_heap_note_minor_survivor; the sweep reads only
- * cells that need their finalizer. An empty block outside the current allocation
- * block can be reused by any size class. Its pages stay warm until a major. */
+ * every young survivor through mal_heap_note_minor_survivor. Dead cells that own
+ * nothing return to their bitmaps at once; dead owners keep their cells, unclaimable,
+ * until mal_heap_sweep_deferred finalizes them, unless every dead cell finalizes, which
+ * keeps the whole sweep in this call. `live_bytes` is exact on return, and the sweep
+ * reads no dead cell. An empty block outside the current allocation block can be
+ * reused by any size class. Its pages stay warm until a major. */
 void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize);
+
+/**
+ * Finalize the dead owners minors deferred, a block at a time, until at least
+ * `max_cells` were finalized; `(usize)-1` finishes them all. Returns true when none
+ * remain. A deferred owner is unreachable, so it may wait across later minors; a major
+ * sweep finalizes the deferred owners of every block it reaches. Finalizers run here
+ * outside a collection, so they must not dereference other managed cells, which may
+ * already have been reclaimed and reused.
+ */
+bool mal_heap_sweep_deferred(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_cells);
 
 /**
  * Begin an incremental sweep: bump the epoch (before any
@@ -885,12 +910,15 @@ static inline void mal_heap_note_minor_survivor(MalHeapHeader *cell, u8 mark) {
     mal_heap_cell_block(cell)->young_cells[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
 }
 
-/** Whether a managed cell has been reclaimed. Unmanaged and large headers never are
- * while reachable. */
+/** Whether a managed cell has been reclaimed, including a dead owner awaiting its
+ * deferred finalizer. Unmanaged and large headers never are while reachable. */
 static inline bool mal_heap_cell_reclaimed(const MalHeapHeader *cell) {
     if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) == 0) return false;
     usize unit = mal_heap_cell_unit(cell);
-    return (mal_heap_cell_block(cell)->free_cells[unit / 64] >> (unit % 64)) & 1;
+    const MalGcBlock *block = mal_heap_cell_block(cell);
+    u64 bit = UINT64_C(1) << (unit % 64);
+    return (block->free_cells[unit / 64] & bit) != 0 ||
+        (block->deferred && (block->young_cells[unit / 64] & bit) != 0);
 }
 
 static inline u32 mal_heap_class_cell_size(u32 size_class) {

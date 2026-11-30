@@ -1,0 +1,146 @@
+// Minors leave the finalizers of dead owners for later safepoints. This drives every
+// kind of owner through many minors while live objects keep using what the dead ones
+// shared: storage pinned by abandoned Map and Set iterators, cons strings walked by
+// abandoned string iterators, suspended generators, buffers, captured stacks, and
+// prototypes whose inline caches must be invalidated before their cells are reused.
+
+let passed = 0;
+function ok(name, cond) {
+	if (!cond) {
+		console.log("FAIL " + name);
+		throw new Error("FAIL " + name);
+	}
+	passed++;
+}
+
+const ROUNDS = 400;
+
+function pinnedCollectionStorage() {
+	const map = new Map();
+	const set = new Set();
+	let expected = 0;
+	for (let round = 0; round < ROUNDS; round++) {
+		for (let i = 0; i < 8; i++) {
+			map.set(round * 8 + i, { round, i });
+			set.add("k" + (round * 8 + i));
+		}
+		// Abandoned mid-iteration: each pins the current storage until it is finalized.
+		const mapIterator = map.entries();
+		mapIterator.next();
+		const setIterator = set.values();
+		setIterator.next();
+		for (let i = 0; i < 4; i++) {
+			map.delete(round * 8 + i);
+			set.delete("k" + (round * 8 + i));
+		}
+		// Short-lived collections that own storage and die young.
+		const scratch = new Map([
+			[round, [round]],
+			[round + 1, "x" + round],
+		]);
+		const scratchSet = new Set([round, "y" + round]);
+		expected += scratch.size + scratchSet.size;
+	}
+	let sum = 0;
+	for (const [key, value] of map) sum += key + value.i;
+	let count = 0;
+	for (const key of set) if (key.startsWith("k")) count++;
+	return (
+		map.size === ROUNDS * 4 && count === ROUNDS * 4 && sum > 0 && expected === ROUNDS * 4
+	);
+}
+
+function consStringIteration() {
+	let live = "";
+	let total = 0;
+	for (let round = 0; round < ROUNDS; round++) {
+		let text = "r" + round;
+		for (let i = 0; i < 20; i++) text = text + "-" + i;
+		const iterator = text[Symbol.iterator]();
+		for (let i = 0; i < 5; i++) iterator.next();
+		live = live + text.slice(0, 3);
+		for (const ch of text) total += ch.length;
+	}
+	let walked = 0;
+	for (const ch of live) walked += ch.length;
+	return walked === live.length && total > 0;
+}
+
+function* counter(limit, payload) {
+	const held = { payload, items: new Array(16).fill(payload) };
+	for (let i = 0; i < limit; i++) yield held.items[i % 16] + i;
+}
+
+function abandonedGenerators() {
+	const live = [];
+	let sum = 0;
+	for (let round = 0; round < ROUNDS; round++) {
+		const generator = counter(100, round);
+		sum += generator.next().value;
+		if (round % 50 === 0) live.push(generator);
+	}
+	let resumed = 0;
+	for (const generator of live) resumed += generator.next().value;
+	return (
+		sum === (ROUNDS * (ROUNDS - 1)) / 2 &&
+		resumed === live.reduce((a, _, i) => a + i * 50 + 1, 0)
+	);
+}
+
+function buffersAndViews() {
+	const keep = [];
+	let checksum = 0;
+	for (let round = 0; round < ROUNDS; round++) {
+		const buffer = new ArrayBuffer(512 + (round % 7) * 64);
+		const bytes = new Uint8Array(buffer);
+		bytes.fill(round & 0xff);
+		const words = new Float64Array(64);
+		words[3] = round;
+		checksum += bytes[17] + words[3];
+		if (round % 40 === 0) keep.push(bytes);
+	}
+	let kept = 0;
+	for (let i = 0; i < keep.length; i++)
+		kept += keep[i][100] === ((i * 40) & 0xff) ? 1 : 0;
+	return kept === keep.length && checksum > 0;
+}
+
+function capturedStacks() {
+	let lines = 0;
+	let kept;
+	for (let round = 0; round < ROUNDS; round++) {
+		const error = new Error("e" + round);
+		lines += String(error.stack).length > 0 ? 1 : 0;
+		if (round === ROUNDS / 2) kept = error;
+	}
+	return (
+		lines === ROUNDS &&
+		kept.message === "e" + ROUNDS / 2 &&
+		String(kept.stack).includes("e200")
+	);
+}
+
+function readThroughPrototype(object) {
+	return object.value + object.extra;
+}
+
+function dyingPrototypes() {
+	let sum = 0;
+	for (let round = 0; round < ROUNDS; round++) {
+		const prototype = { value: round, extra: 1 };
+		for (let i = 0; i < 3; i++) sum += readThroughPrototype(Object.create(prototype));
+		// Many properties move later ones into an owned overflow table.
+		const wide = {};
+		for (let i = 0; i < 40; i++) wide["p" + i] = i;
+		sum += wide.p39 - 39;
+	}
+	return sum === 3 * ((ROUNDS * (ROUNDS - 1)) / 2 + ROUNDS);
+}
+
+ok("pinned collection storage", pinnedCollectionStorage());
+ok("cons string iteration", consStringIteration());
+ok("abandoned generators", abandonedGenerators());
+ok("buffers and views", buffersAndViews());
+ok("captured stacks", capturedStacks());
+ok("dying prototypes", dyingPrototypes());
+console.log("gc-deferred-finalizers PASS " + passed + "/" + passed);

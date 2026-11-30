@@ -317,6 +317,7 @@ typedef enum MalGcPauseReason {
     MAL_GC_PAUSE_BACKSTOP,
     MAL_GC_PAUSE_STRESS_MINOR,
     MAL_GC_PAUSE_STRESS_MAJOR,
+    MAL_GC_PAUSE_DEFERRED_SWEEP,
     MAL_GC_PAUSE_REASON_COUNT,
 } MalGcPauseReason;
 
@@ -324,6 +325,42 @@ typedef struct MalGcLatency {
     u64 bins[10];
     u64 max_ns;
 } MalGcLatency;
+
+/* Pause durations in log-spaced bins, sixteen per power of two (within 4.5%), so the
+ * statistics report percentiles without keeping every sample. */
+typedef struct MalGcQuantiles {
+    u32 bins[64 * 16];
+    u64 count;
+} MalGcQuantiles;
+
+static void mal_gc_record_quantile(MalGcQuantiles *quantiles, u64 elapsed_ns) {
+    usize bin = 0;
+    if (elapsed_ns >= 16) {
+        u32 octave = 63u - (u32) __builtin_clzll(elapsed_ns);
+        bin = (usize) octave * 16 + (usize) ((elapsed_ns >> (octave - 4)) & 15);
+    } else {
+        bin = (usize) elapsed_ns;
+    }
+    quantiles->bins[bin]++;
+    quantiles->count++;
+}
+
+/* The midpoint of the bin holding the sample at `fraction` of the sorted order. */
+static double mal_gc_quantile_ms(const MalGcQuantiles *quantiles, double fraction) {
+    if (quantiles->count == 0) return 0;
+    u64 rank = (u64) (fraction * (double) quantiles->count);
+    if (rank >= quantiles->count) rank = quantiles->count - 1;
+    u64 seen = 0;
+    for (usize bin = 0; bin < countof(quantiles->bins); bin++) {
+        seen += quantiles->bins[bin];
+        if (seen <= rank) continue;
+        if (bin < 16) return (double) bin / 1.0e6;
+        usize octave = bin / 16;
+        double low = (double) ((16 + bin % 16) << (octave - 4));
+        return (low + (double) ((u64) 1 << (octave - 4)) / 2) / 1.0e6;
+    }
+    return 0;
+}
 
 static const u64 mal_gc_latency_bounds_ns[] = {
     10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000,
@@ -336,7 +373,7 @@ static const char *const mal_gc_latency_bin_names[] = {
 
 static const char *const mal_gc_pause_reason_names[MAL_GC_PAUSE_REASON_COUNT] = {
     "minor", "major_slice", "explicit", "finish_pending", "backstop",
-    "stress_minor", "stress_major",
+    "stress_minor", "stress_major", "deferred_sweep",
 };
 
 struct MalGcState {
@@ -437,6 +474,8 @@ struct MalGcState {
     usize last_major_raw_owned_bytes;
     usize last_major_array_buffer_bytes;
     usize last_collection_array_buffer_bytes;
+    // Backing-store bytes deferred finalizers released since the last trigger update.
+    usize deferred_array_buffer_released;
     usize promotion_debt;
     u64 promoted_bytes;
 
@@ -470,8 +509,15 @@ struct MalGcState {
     u64 max_minor_pause_ns;
     MalGcLatency pause_latency[MAL_GC_PAUSE_REASON_COUNT];
     MalGcLatency mark_step_latency;
+    MalGcQuantiles minor_pause_quantiles;
+    MalGcQuantiles deferred_sweep_quantiles;
     u64 minor_mark_ns;
     u64 minor_sweep_ns;
+    u64 deferred_steps;
+    u64 deferred_step_cells;
+    u64 deferred_deadline_cells;
+    u64 deferred_idle_cells;
+    u64 deferred_sweep_ns;
     u64 minor_cells_inspected;
     u64 minor_blocks_inspected;
     u64 minor_remembered_owners;
@@ -775,6 +821,8 @@ static void mal_gc_print_stats_now(void) {
             "max_sweep_step_ms=%.3f "
             "minor_pause_ms=%.3f max_minor_pause_ms=%.3f "
             "minor_mark_ms=%.3f minor_sweep_ms=%.3f "
+            "deferred_steps=%llu deferred_step_cells=%llu deferred_deadline_cells=%llu "
+            "deferred_idle_cells=%llu deferred_sweep_ms=%.3f "
             "minor_cells_inspected=%llu minor_blocks_inspected=%llu "
             "remembered_owners=%llu remembered_container_slots=%llu "
             "remembered_discoveries=%llu remembered_array_owners=%llu "
@@ -816,6 +864,11 @@ static void mal_gc_print_stats_now(void) {
             (double) g->max_minor_pause_ns / 1.0e6,
             (double) g->minor_mark_ns / 1.0e6,
             (double) g->minor_sweep_ns / 1.0e6,
+            (unsigned long long) g->deferred_steps,
+            (unsigned long long) g->deferred_step_cells,
+            (unsigned long long) g->deferred_deadline_cells,
+            (unsigned long long) g->deferred_idle_cells,
+            (double) g->deferred_sweep_ns / 1.0e6,
             (unsigned long long) g->minor_cells_inspected,
             (unsigned long long) g->minor_blocks_inspected,
             (unsigned long long) g->minor_remembered_owners,
@@ -895,6 +948,12 @@ static void mal_gc_print_stats_now(void) {
         mal_gc_print_latency(name, &g->pause_latency[i]);
     }
     mal_gc_print_latency("mark_step", &g->mark_step_latency);
+    fprintf(stderr, " minor_pause_p50_ms=%.3f minor_pause_p99_ms=%.3f",
+        mal_gc_quantile_ms(&g->minor_pause_quantiles, 0.5),
+        mal_gc_quantile_ms(&g->minor_pause_quantiles, 0.99));
+    fprintf(stderr, " deferred_sweep_p50_ms=%.3f deferred_sweep_p99_ms=%.3f",
+        mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.5),
+        mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.99));
     fprintf(stderr, "\n");
     if (getenv("MAL_PROMISE_STATS") != nullptr) {
         fprintf(
@@ -3554,6 +3613,7 @@ static void mal_gc_pause_end(MalVm *vm, bool major, MalGcPauseReason reason, u64
     if (!major) {
         g_gc->minor_pause_ns += elapsed_ns;
         if (elapsed_ns > g_gc->max_minor_pause_ns) g_gc->max_minor_pause_ns = elapsed_ns;
+        mal_gc_record_quantile(&g_gc->minor_pause_quantiles, elapsed_ns);
     }
 }
 
@@ -3564,6 +3624,61 @@ static void mal_gc_stat_peak_live(MalVm *vm) {
             g_gc->peak_live_bytes = vm->heap.live_bytes;
         }
     }
+}
+
+// --- Deferred finalization of minor garbage ----------------------------------
+
+/* A minor leaves dead owners for safepoint steps paced by allocation: every cell
+ * refill requests the next step while some remain. A step finalizes at least this many,
+ * a whole block at a time. */
+#define MAL_GC_DEFERRED_CELLS_PER_STEP 256
+
+/* The buffer trigger's baseline was taken while dead ArrayBuffers still held their
+ * stores. Once every deferred finalizer has run, lower it by what they released, to
+ * the value a sweep that finalized them in the pause would have recorded. */
+static void mal_gc_rebase_array_buffer_trigger(MalVm *vm) {
+    usize released = g_gc->deferred_array_buffer_released;
+    g_gc->deferred_array_buffer_released = 0;
+    if (released == 0 || vm->heap.next_array_buffer_gc_at == SIZE_MAX) return;
+    usize buffers = g_gc->last_collection_array_buffer_bytes > released
+        ? g_gc->last_collection_array_buffer_bytes - released : 0;
+    g_gc->last_collection_array_buffer_bytes = buffers;
+    usize headroom = buffers > MAL_GC_MIN_INCREMENT ? buffers : MAL_GC_MIN_INCREMENT;
+    vm->heap.next_array_buffer_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
+}
+
+/* Finalizers run with the snapshot barrier off, as in the sweep that deferred them: a
+ * dead young cell's edges belong to no major snapshot, and the cells they reach may
+ * already be reclaimed and reused. Returns the owners finalized. */
+static usize mal_gc_sweep_deferred(MalVm *vm, usize max_cells) {
+    usize cells = vm->heap.deferred_cells;
+    usize buffers = vm->heap.current_usage.array_buffer_bytes;
+    bool marking = mal_gc_marking_active;
+    mal_gc_marking_active = false;
+    bool done = mal_heap_sweep_deferred(&vm->heap, mal_gc_finalize_cell, max_cells);
+    mal_gc_marking_active = marking;
+    if (vm->heap.current_usage.array_buffer_bytes < buffers) {
+        g_gc->deferred_array_buffer_released += buffers - vm->heap.current_usage.array_buffer_bytes;
+    }
+    if (done) mal_gc_rebase_array_buffer_trigger(vm);
+    return cells - vm->heap.deferred_cells;
+}
+
+static void mal_gc_deferred_sweep_pause(MalVm *vm, usize max_cells, u64 *finalized) {
+    u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
+    mal_profile_event(vm, MAL_PROFILE_RECORD_GC_BEGIN, 0);
+    usize cells = mal_gc_sweep_deferred(vm, max_cells);
+    mal_profile_event(vm, MAL_PROFILE_RECORD_GC_END, 0);
+    if (!g_gc->stats_enabled) return;
+    u64 elapsed = mal_monotonic_now_ns() - start_ns;
+    *finalized += cells;
+    g_gc->deferred_steps++;
+    g_gc->deferred_sweep_ns += elapsed;
+    g_gc->pause_count++;
+    g_gc->total_ns += elapsed;
+    mal_gc_record_latency(&g_gc->pause_latency[MAL_GC_PAUSE_DEFERRED_SWEEP], elapsed);
+    mal_gc_record_quantile(&g_gc->deferred_sweep_quantiles, elapsed);
+    if (elapsed > g_gc->max_pause_ns) g_gc->max_pause_ns = elapsed;
 }
 
 // --- Synchronous (stop-the-world) collection -------------------------------
@@ -3583,6 +3698,7 @@ static usize mal_gc_advance_trigger(MalVm *vm) {
     if (vm->heap.next_array_buffer_gc_at != SIZE_MAX) {
         usize buffers = vm->heap.current_usage.array_buffer_bytes;
         g_gc->last_collection_array_buffer_bytes = buffers;
+        g_gc->deferred_array_buffer_released = 0;
         // Reset to surviving occupancy so freed buffers return all their headroom.
         usize headroom = buffers > MAL_GC_MIN_INCREMENT ? buffers : MAL_GC_MIN_INCREMENT;
         vm->heap.next_array_buffer_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
@@ -4040,7 +4156,13 @@ bool mal_gc_cycle_active(const MalVm *vm) {
 
 bool mal_gc_finish_pending_cycle(MalVm *vm) {
     if (g_gc_vm != vm) abort();
-    if (vm->gc_native_frames != 0 || g_gc->phase == MAL_GC_PHASE_IDLE) return false;
+    if (vm->gc_native_frames != 0) return false;
+    if (g_gc->phase == MAL_GC_PHASE_IDLE) {
+        if (vm->heap.deferred_blocks == nullptr) return false;
+        // Idle time releases the storage of deferred owners before the mutator blocks.
+        mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_idle_cells);
+        return true;
+    }
     mal_gc_pause_with_native_roots(vm, mal_gc_finish_pending_pause);
     return true;
 }
@@ -4132,6 +4254,11 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
     bool pressure = mal_gc_process_take_pressure(g_gc->process);
     if (pressure) g_gc->process_pressure = true;
 
+    // A major sweep in progress finalizes deferred owners as it reaches their blocks.
+    if (vm->heap.deferred_blocks != nullptr && g_gc->phase != MAL_GC_PHASE_SWEEP) {
+        mal_gc_deferred_sweep_pause(vm, MAL_GC_DEFERRED_CELLS_PER_STEP, &g_gc->deferred_step_cells);
+    }
+
     // Stress collection completes at each selected safepoint, preserving the
     // diagnostic's ability to expose a missing root at that exact boundary.
     if (g_gc->stress_interval != 0) {
@@ -4177,6 +4304,12 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
     bool buffers_due = vm->heap.current_usage.array_buffer_bytes >= vm->heap.next_array_buffer_gc_at;
     if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) {
         return; // polled for preemption only; nothing owed
+    }
+    // The decision below reads storage that deferred finalizers release.
+    if (vm->heap.deferred_blocks != nullptr) {
+        mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_deadline_cells);
+        buffers_due = vm->heap.current_usage.array_buffer_bytes >= vm->heap.next_array_buffer_gc_at;
+        if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) return;
     }
 
     // Promotions and growing side buffers can both add old garbage. A cycle reclaims
