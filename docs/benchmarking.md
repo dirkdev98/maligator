@@ -380,6 +380,43 @@ artifacts remain under normal cache management.
 compares the normal compiler with a candidate that skips guarded direct-call
 emission after plan selection. Discovery, admission, and budget charges stay fixed.
 
+## Compiler policy overlays
+
+Use `bench:policy` on macOS to score replacement compiler files against HEAD.
+Pass `--base REF` to pin all three commands to the same commit as HEAD moves.
+Each build starts from a Git archive and a cold Maligator cache.
+
+```sh
+npm run bench:policy -- evaluate --set training --output .cache/policy-search/head
+npm run bench:policy -- evaluate --set training --output .cache/policy-search/candidate \
+  --overlay src/compiler/core/core-optimization-policy.ts=/tmp/policy.ts
+npm run bench:policy -- front
+WASI_SDK_PATH=/path/to/wasi-sdk-34.0 npm run bench:policy -- judge --member MEMBER_ID
+```
+
+The training set runs both JavaScript fixtures and a fixed in-process Express
+request count. The report records raw samples, medians, output digests, and
+percentage changes from the base. It measures retired instructions in the program,
+Node compiler, Clang, and linker, program peak memory footprint, generated C bytes,
+and executable `__text` bytes. The Node, Clang, and linker counts make up compile
+cost. Wall times are indicative. The base has three cold builds per workload to
+measure the spread. Candidates build once and run three times by default. Use
+`--samples N` to set the runtime sample count and `--plan=json` to inspect a run.
+
+Identical overlay paths and bytes reuse the saved result for the same base, host,
+and measurement settings. The frontier considers valid training results only. It
+compares equally weighted geometric means of the per-workload ratios to the base.
+Training output must match the base after removing timing fields.
+
+Judge selected members on the frozen self-compile graph and the website server.
+The emitted C and wire from each native self-compiler must match its Node-hosted
+counterpart. The website build uses the real server with archived pages, plain
+documentation, and generated Explorer bundles and WASM. The first holdout run
+prepares the shared assets from the checkout's HEAD using the WASI SDK and Rust
+`wasm32-wasip1` target. Later runs reuse the frozen assets by digest. Each sample
+checks a fixed loopback request sequence against the base, then stops the server
+to collect its counters.
+
 ## Short compiler macro-benchmarks
 
 On battery, extract a few seconds of compiler work without running a full

@@ -192,7 +192,7 @@ function command(executable: string, args: Array<string>, cwd?: string): string 
 }
 const exportedSources = new Map<string, { commit: string; files: Array<string> }>();
 
-function exportSource(ref: string, destination: string): string {
+export function exportSource(ref: string, destination: string): string {
 	const commit = command("git", ["rev-parse", `${ref}^{commit}`], root).trim();
 	mkdirSync(destination, { recursive: true });
 	const archive = `${destination}.tar`;
