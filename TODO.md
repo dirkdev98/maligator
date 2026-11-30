@@ -180,9 +180,7 @@ static generated-code size and helper counts do not establish runtime cost.
 
 - [ ] Extend the String method chain's guarded direct form to the guarded String sites
       it still misses (43 of 287 on Express: span exclusions, method loads in another
-      block, and loads with several uses). `re.test` on a const-bound regexp already
-      reaches the guarded matcher call; also capturing its method lookup saved 0.04% of
-      Express instructions, too little for its planning and wire cost.
+      block, and loads with several uses).
 
 - [ ] Order program-wide specialization discovery by hotness or cost. The discovery
       budget skips about half of Express's functions for every local specialization,
@@ -286,16 +284,6 @@ static generated-code size and helper counts do not establish runtime cost.
       entries that skip the argument array remain to try; `layer.match` (8.4 calls
       per request) gets no inline offer, and `layer.handleRequest` in `trim_prefix`
       has no loop weight.
-
-- [ ] Keep keys that straight-line code adds after an object literal in the literal's
-      allocation layout when a hot consumer pays for it. A Core census found no
-      qualifying source stores across 9,025 named allocations in self-compile and
-      314 in Express. The four self-compile matches initialize `import.meta` at
-      module startup. Both 100,000-request Express batches ran zero eligible stores,
-      leaving 0% of retired instructions attributable to this change against a 0.5%
-      gate. `parseurl` ran 330,024 straight-line stores per batch including warmup,
-      all on `new Url()`. Revisit when a representative workload adds constant keys
-      to a literal before it escapes.
 
 ## Interpreted development images
 
@@ -588,12 +576,7 @@ distinct when measuring text work.
       hits are a fifth of it (19 instructions per hit), function entry and exit
       another fifth (about 50 per call, 146 calls per request), call sites a sixth.
       Inlining inherited-method lookups at the 697 call loads costs about 0.9%
-      generated code. Fresh-scope barrier elision falls below the 0.5% gate. Raw
-      Express executes 9.9 first captured-slot stores per request before any
-      intervening safepoint, call or handler edge, for an upper estimate of 116
-      instructions per request (0.09%). During major marking a fresh scope can
-      already be old, so heap-valued stores can still need the card barrier.
-      A one-compare own-slot check that tagged
+      generated code. A one-compare own-slot check that tagged
       non-slot rows shortened hits to 16 instructions and shrank generated code 6.6%,
       but Express and self-compile each retired about 0.65% more instructions. Take
       loop counts from production perf builds, since `--profile=compiler` plans no
