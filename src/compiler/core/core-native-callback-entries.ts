@@ -168,6 +168,7 @@ export function coreNativeCallbackEntryOpportunities(
 		return [
 			{
 				function: seed.target,
+				anchorCaller: seed.calls[0]!.caller,
 				instruction: seed.calls[0]!.instruction,
 				revision,
 				generatedCode,

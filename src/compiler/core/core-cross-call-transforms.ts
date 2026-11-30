@@ -1996,6 +1996,24 @@ function offerFunctionCandidates(
 	};
 	const globalTargetUses = new Map<CoreFunctionId, number>();
 	const blockFrequencies = new Map<CoreBlockId, { frequency: number; inLoop: boolean }>();
+	const loopAt = (instruction: CoreInstructionId) => {
+		const block = fn.instructionBlock(instruction);
+		let loop = blockFrequencies.get(block);
+		if (loop === undefined) {
+			const depth = coreBlockLoopDepth(
+				analyses
+					.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, {
+						scope: "function",
+						function: functionId,
+					})
+					.ordinary(),
+				block,
+			);
+			loop = { frequency: coreLoopFrequency(depth), inLoop: depth > 0 };
+			blockFrequencies.set(block, loop);
+		}
+		return loop;
+	};
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
 	for (const site of outgoing) {
 		const target =
@@ -2033,6 +2051,7 @@ function offerFunctionCandidates(
 				revision: fn.version("body"),
 				priorityClass: 0,
 				priorityScore: -64,
+				loopFrequency: loopAt(site.instruction).frequency,
 				targets: [generator.target],
 				generatorFusion: generator,
 				generatedCodeCost: generator.cost,
@@ -2069,6 +2088,7 @@ function offerFunctionCandidates(
 				revision: fn.version("body"),
 				priorityClass: 1,
 				priorityScore: -32,
+				loopFrequency: loopAt(site.instruction).frequency,
 				targets: [],
 				factoryProjection: projection,
 				generatedCodeCost: projection.cost,
@@ -2081,22 +2101,7 @@ function offerFunctionCandidates(
 		if (invocation === undefined) continue;
 		const current = fn.instructionAttributes(site.instruction);
 		if (current[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true) continue;
-		const block = fn.instructionBlock(site.instruction);
-		let loop = blockFrequencies.get(block);
-		if (loop === undefined) {
-			const depth = coreBlockLoopDepth(
-				analyses
-					.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, {
-						scope: "function",
-						function: functionId,
-					})
-					.ordinary(),
-				block,
-			);
-			loop = { frequency: coreLoopFrequency(depth), inLoop: depth > 0 };
-			blockFrequencies.set(block, loop);
-		}
-		const { frequency: loopFrequency, inLoop } = loop;
+		const { frequency: loopFrequency, inLoop } = loopAt(site.instruction);
 		const exposure = loopFrequency;
 		const iteration = coreArrayIterationCall(program, fn, site.instruction);
 		const createdCallback =
@@ -2198,6 +2203,7 @@ function offerFunctionCandidates(
 								generatedCodeCost
 							: 0),
 					targets: [callback],
+					loopFrequency,
 					generatedCodeCost,
 					compilerWorkCost: generatedCodeCost + inline.function.valueCapacity,
 					expansive: true,
@@ -2299,6 +2305,7 @@ function offerFunctionCandidates(
 					),
 					targets: Object.freeze([...finiteTargets]),
 					targetSetKind,
+					loopFrequency,
 					generatedCodeCost,
 					compilerWorkCost: inlines.reduce(
 						(cost, inline) =>
@@ -2547,6 +2554,8 @@ function offerFunctionCandidates(
 					regionCost?.loopPrefixCount,
 				),
 				targets: Object.freeze([target]),
+				...(open ? { targetSetKind: "open-hints" as const } : {}),
+				loopFrequency,
 				...(regionCost === undefined ? {} : { readAccessorRegion: regionCost.plan }),
 				...(inLoop && readAccessor ? { readAccessorLoopEligible: true as const } : {}),
 				...(cloneSpecialization ? { cloneSpecialization: true as const } : {}),
@@ -3255,6 +3264,9 @@ function specializeCoreClosureFactories(
 				0,
 			),
 			targets: [group.target, ...group.closures],
+			...(group.sites.some((site) => site.guarded)
+				? { targetSetKind: "open-hints" as const }
+				: {}),
 			generatedCodeCost: cost,
 			compilerWorkCost: cost + program.function(group.target).valueCapacity,
 			expansive: false,
@@ -6803,7 +6815,22 @@ export function runCoreCrossCallTransforms(
 ): CoreCrossCallTransformResult {
 	const phaseLimits =
 		limits ?? coreProgramTransformBudgets("cross-call", liveInstructions);
-	const service = candidateService ?? new CoreTransformCandidateService(phaseLimits);
+	let flow =
+		initialFlow ?? analyses.get(CORE_PROGRAM_FLOW_ANALYSIS, { scope: "program" });
+	const callerBudgetContext = {
+		program,
+		analyses,
+		liveInstructions:
+			liveInstructions ||
+			flow.reachability.liveFunctions.reduce(
+				(total, caller) =>
+					total + program.function(caller).liveStorageCounts().instructions,
+				0,
+			),
+	};
+	const service =
+		candidateService ??
+		new CoreTransformCandidateService(phaseLimits, true, callerBudgetContext);
 	const budgetBaseline = service.statistics();
 	const accessorWork: CoreReadAccessorWork | undefined = collectAccessorWork
 		? {
@@ -6812,8 +6839,6 @@ export function runCoreCrossCallTransforms(
 				accessorLoopApplications: [],
 			}
 		: undefined;
-	let flow =
-		initialFlow ?? analyses.get(CORE_PROGRAM_FLOW_ANALYSIS, { scope: "program" });
 	let summaries = flow.summaries;
 	let callGraphFunctionsAnalyzed = summaries.targets.statistics.functionsAnalyzed;
 	let summaryFunctionsAnalyzed = summaries.statistics.functionsAnalyzed;
@@ -6988,7 +7013,11 @@ export function runCoreCrossCallTransforms(
 					Math.max(0, cloneLimits.programCompilerWork - cloneCompilerWork),
 				),
 			});
-			const roundService = new CoreTransformCandidateService(roundLimits);
+			const roundService = new CoreTransformCandidateService(
+				roundLimits,
+				true,
+				callerBudgetContext,
+			);
 			const live = new Set(flow.reachability.liveFunctions);
 			const changed = [
 				...specializeCoreCallbackArguments(

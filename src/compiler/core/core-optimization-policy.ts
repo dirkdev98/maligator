@@ -1,3 +1,5 @@
+import type { CoreTransformKind } from "./core-transform-candidates.ts";
+
 export type CoreTransformBudgetPhase = "cross-call" | "specialization";
 
 export type CoreTransformBudgetKind =
@@ -15,6 +17,51 @@ export interface CoreProgramSizeFeatures {
 export interface CoreTransformBudgetFeatures extends CoreProgramSizeFeatures {
 	readonly phase: CoreTransformBudgetPhase;
 	readonly budget: CoreTransformBudgetKind;
+}
+
+export type CoreTransformCallerBudgetKind =
+	| "perCallerExpansions"
+	| "perCallerGeneratedCode"
+	| "perCallerCompilerWork"
+	| "specializationExpansions";
+
+export interface CoreTransformCallerFeatures extends CoreProgramSizeFeatures {
+	readonly callerInstructions: number;
+	readonly deepestLoopDepth: number;
+	readonly hasLoops: boolean;
+}
+
+export interface CoreTransformCallerBudgetFeatures extends CoreTransformCallerFeatures {
+	readonly phase: CoreTransformBudgetPhase;
+	readonly budget: CoreTransformCallerBudgetKind;
+	// Shared and phase-specific limits have already been combined.
+	readonly baseLimit: number;
+}
+
+export interface CoreTransformPriority {
+	readonly priorityClass: number;
+	readonly priorityScore: number;
+}
+
+export interface CoreTransformCandidateFeatures extends CoreTransformPriority {
+	readonly kind: CoreTransformKind;
+	readonly generatedCodeCost: number;
+	readonly compilerWorkCost: number;
+	readonly expansive: boolean;
+	readonly targetCount: number;
+	readonly targetSetClosed: boolean;
+	readonly cloneSpecialization: boolean;
+	readonly loopFrequency: number;
+	readonly hasLoopFrequency: boolean;
+}
+
+export interface CoreTransformDiscoveryFeatures {
+	readonly kind: "local" | "direct-entry" | "guarded-call" | "exact-call";
+	// A function-wide scan uses its deepest loop because discovery finds the anchors.
+	readonly loopDepth: number;
+	readonly priorityScore: number;
+	readonly generatedCodeCost: number;
+	readonly compilerWorkCost: number;
 }
 
 export interface CoreInlineBodyScanFeatures {
@@ -151,6 +198,23 @@ export const coreOptimizationPolicy = Object.freeze({
 			return Math.ceil(base * Math.max(1, liveInstructions / 32_768));
 		}
 		return base;
+	},
+
+	callerTransformBudget({ baseLimit }: CoreTransformCallerBudgetFeatures): number {
+		return baseLimit;
+	},
+
+	// Lower classes precede higher ones, then lower scores break ties within each class.
+	transformCandidatePriority({
+		priorityClass,
+		priorityScore,
+	}: CoreTransformCandidateFeatures): CoreTransformPriority {
+		return { priorityClass, priorityScore };
+	},
+
+	// Lower scores nominate the first opportunities for each caller before interleaving.
+	transformDiscoveryPriority(_features: CoreTransformDiscoveryFeatures): number {
+		return 0;
 	},
 
 	specializationExpansionsPerFunction(_features: CoreProgramSizeFeatures): number {

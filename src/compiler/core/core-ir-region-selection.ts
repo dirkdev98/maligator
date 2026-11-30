@@ -31,8 +31,10 @@ import {
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import {
+	coreBlockLoopDepth,
 	coreGeneratedCodeCostModel,
 	coreGeneratedCodeOverheadCost,
+	coreLoopFrequency,
 } from "./core-ir-generated-cost.ts";
 import type { CoreGeneratedCodeCostModel } from "./core-ir-generated-cost.ts";
 import {
@@ -123,7 +125,7 @@ import type {
 	CoreTransformBudgetLimits,
 	CoreTransformCandidate,
 	CoreTransformDeclineReason,
-	CoreTransformDiscoveryCost,
+	CoreTransformDiscoveryOpportunity,
 } from "./core-transform-candidates.ts";
 
 type CorePendingClaims = Pick<
@@ -157,9 +159,7 @@ interface PendingDirectEntry {
 
 type PendingCandidate = CorePendingOptimizationCandidate | PendingDirectEntry;
 
-interface CorePlanningOpportunity extends CoreTransformDiscoveryCost {
-	readonly kind: "local" | "direct-entry" | "guarded-call" | "exact-call";
-	readonly priorityScore: number;
+interface CorePlanningOpportunity extends CoreTransformDiscoveryOpportunity {
 	readonly resolve: () => ReadonlyArray<PendingCandidate>;
 }
 
@@ -171,7 +171,11 @@ export interface CoreLocalCandidateSummary {
 interface CoreLocalOptimizationPlanInput {
 	readonly function: CoreFunctionId;
 	readonly discovery:
-		| { readonly priorityScore: number; readonly compilerWorkCost: number }
+		| {
+				readonly priorityScore: number;
+				readonly compilerWorkCost: number;
+				readonly loopDepth: number;
+		  }
 		| undefined;
 	readonly instructionFacts: ReadonlyArray<CoreInstructionFactPlan>;
 	readonly privateNumericArrayElements: ReadonlyArray<CorePrivateNumericArrayElementPlan>;
@@ -1114,6 +1118,13 @@ function pendingLocalCandidate(
 			revision: 0,
 			priorityClass: 0,
 			priorityScore: -(runtimeBenefit + candidate.fanOut),
+			...(fn.isInstructionLive(candidate.root)
+				? {
+						loopFrequency: coreLoopFrequency(
+							coreBlockLoopDepth(cfg, fn.instructionBlock(candidate.root)),
+						),
+					}
+				: {}),
 			targets: Object.freeze(
 				candidate.kind === "function-call-chain" && candidate.targetFunction !== undefined
 					? [candidate.targetFunction]
@@ -1158,6 +1169,7 @@ function buildCoreLocalOptimizationPlanInput(
 		.exceptional();
 	let priorityScore = 0;
 	let operationCount = 0;
+	let deepestLoopDepth = 0;
 	if (scanned) {
 		// This only orders function scans; proved candidates still use the full cost model.
 		let iteratorInitializations = 0;
@@ -1165,6 +1177,7 @@ function buildCoreLocalOptimizationPlanInput(
 		let iteratorStepWeight = 0;
 		const loopWeights = new Uint8Array(fn.blockCapacity);
 		for (const loop of cfg.loops) {
+			deepestLoopDepth = Math.max(deepestLoopDepth, loop.depth);
 			const weight = clampCoreOptimizationLimit(
 				coreOptimizationPolicy.localRegionLoopWeight({ depth: loop.depth }),
 				255,
@@ -1211,7 +1224,11 @@ function buildCoreLocalOptimizationPlanInput(
 		function: functionId,
 		discovery:
 			scanned && priorityScore < 0
-				? Object.freeze({ priorityScore, compilerWorkCost: operationCount })
+				? Object.freeze({
+						priorityScore,
+						compilerWorkCost: operationCount,
+						loopDepth: deepestLoopDepth,
+					})
 				: undefined,
 		instructionFacts: coreInstructionFactPlans(program, analyses, [functionId]),
 		privateNumericArrayElements: corePrivateNumericArrayElementPlans(
@@ -1232,6 +1249,18 @@ function buildCoreLocalOptimizationPlanInput(
 			[...fn.blockIds()].filter((block) => !included.has(block)),
 		),
 	});
+}
+
+function callSiteLoopDepth(
+	program: CoreProgram,
+	analyses: CoreAnalysisManager,
+	caller: CoreFunctionId,
+	instruction: CoreInstructionId,
+): number {
+	const cfg = analyses
+		.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, { scope: "function", function: caller })
+		.ordinary();
+	return coreBlockLoopDepth(cfg, program.function(caller).instructionBlock(instruction));
 }
 
 function guardedCallOpportunities(
@@ -1255,9 +1284,11 @@ function guardedCallOpportunities(
 			function: caller,
 		});
 		const reachable = controlFlow.exceptional().reachable;
-		const loopBlocks = new Set(
-			controlFlow.ordinary().loops.flatMap((loop) => [...loop.blocks]),
-		);
+		const loopDepths = new Map<CoreBlockId, number>();
+		for (const loop of controlFlow.ordinary().loops) {
+			for (const block of loop.blocks)
+				loopDepths.set(block, (loopDepths.get(block) ?? 0) + 1);
+		}
 		const outgoing = targetSites.filter(
 			(site) =>
 				fn.isInstructionLive(site.instruction) &&
@@ -1279,6 +1310,7 @@ function guardedCallOpportunities(
 			globalTargetUses.set(target, (globalTargetUses.get(target) ?? 0) + 1);
 		}
 		for (const site of outgoing) {
+			const loopDepth = loopDepths.get(fn.instructionBlock(site.instruction)) ?? 0;
 			const mappedHints =
 				site.targets.functions.length === 0
 					? coreMappedElementFunctionHints(program, fn, site.callee)
@@ -1296,9 +1328,7 @@ function guardedCallOpportunities(
 					: undefined;
 			// Small methods can inherit repetition from callers without containing a loop themselves.
 			const hintedTargets =
-				loopBlocks.has(fn.instructionBlock(site.instruction)) ||
-				smallMethod ||
-				candidateHints?.includes(caller) === true
+				loopDepth > 0 || smallMethod || candidateHints?.includes(caller) === true
 					? candidateHints
 					: undefined;
 			// A method name only guesses the callee; a local plan for the call knows more.
@@ -1326,9 +1356,10 @@ function guardedCallOpportunities(
 			candidates.push({
 				kind: exact ? "exact-call" : "guarded-call",
 				caller,
+				loopDepth,
 				generatedCodeCost: generatedCode,
 				compilerWorkCost: compilerWork,
-				priorityScore: -(loopBlocks.has(fn.instructionBlock(site.instruction)) ? 32 : 8),
+				priorityScore: -(loopDepth > 0 ? 32 : 8),
 				resolve: () => {
 					const materialize = (): CorePlanSpecialization =>
 						Object.freeze({
@@ -1369,6 +1400,8 @@ function guardedCallOpportunities(
 								priorityClass: 1,
 								priorityScore: 0,
 								targets: targetFunctions,
+								...(site.open ? { targetSetKind: "open-hints" as const } : {}),
+								loopFrequency: coreLoopFrequency(loopDepth),
 								generatedCodeCost: generatedCode,
 								compilerWorkCost: compilerWork,
 								expansive: false,
@@ -1564,10 +1597,18 @@ function directEntryOpportunities(
 		([left], [right]) => left - right,
 	)) {
 		const fn = program.function(target);
+		const anchor = callSites[0]!;
+		const loopDepth = callSiteLoopDepth(
+			program,
+			analyses,
+			anchor.caller,
+			anchor.instruction,
+		);
 		const generatedCodeCost = Math.max(8, [...fn.instructionIds()].length);
 		candidates.push({
 			kind: "direct-entry",
 			caller: target,
+			loopDepth,
 			generatedCodeCost,
 			compilerWorkCost: generatedCodeCost + fn.valueCapacity,
 			// A record producer's callers can also stop allocating its result. Callees that
@@ -1933,6 +1974,7 @@ function directEntryOpportunities(
 							priorityClass: 2,
 							priorityScore: -runtimeBenefit,
 							targets: Object.freeze([target]),
+							loopFrequency: coreLoopFrequency(loopDepth),
 							generatedCodeCost: generatedCode,
 							compilerWorkCost: compilerWork,
 							expansive: true,
@@ -2741,9 +2783,16 @@ export function buildCoreOptimizationPlan(
 				analyses,
 				directBuiltinCallbacks,
 			)) {
+				const loopDepth = callSiteLoopDepth(
+					program,
+					analyses,
+					opportunity.anchorCaller,
+					opportunity.instruction,
+				);
 				opportunities.push({
 					kind: "direct-entry",
 					caller: opportunity.function,
+					loopDepth,
 					priorityScore: -opportunity.runtimeBenefit,
 					generatedCodeCost: opportunity.generatedCode,
 					compilerWorkCost: opportunity.compilerWork,
@@ -2763,6 +2812,7 @@ export function buildCoreOptimizationPlan(
 											priorityClass: 2,
 											priorityScore: -opportunity.runtimeBenefit,
 											targets: Object.freeze([opportunity.function]),
+											loopFrequency: coreLoopFrequency(loopDepth),
 											generatedCodeCost: opportunity.generatedCode,
 											compilerWorkCost: opportunity.compilerWork,
 											expansive: true,
@@ -2779,9 +2829,16 @@ export function buildCoreOptimizationPlan(
 			live,
 			new Set(directBuiltinCallbacks.map((callback) => callback.target)),
 		)) {
+			const loopDepth = callSiteLoopDepth(
+				program,
+				analyses,
+				opportunity.function,
+				opportunity.instruction,
+			);
 			opportunities.push({
 				kind: "direct-entry",
 				caller: opportunity.function,
+				loopDepth,
 				priorityScore: -opportunity.runtimeBenefit,
 				generatedCodeCost: opportunity.generatedCode,
 				compilerWorkCost: opportunity.compilerWork,
@@ -2801,6 +2858,7 @@ export function buildCoreOptimizationPlan(
 										priorityClass: 2,
 										priorityScore: -opportunity.runtimeBenefit,
 										targets: Object.freeze([opportunity.function]),
+										loopFrequency: coreLoopFrequency(loopDepth),
 										generatedCodeCost: opportunity.generatedCode,
 										compilerWorkCost: opportunity.compilerWork,
 										// One entry per function, retired when selected calls cover the function.
@@ -2826,8 +2884,18 @@ export function buildCoreOptimizationPlan(
 		options.candidateService ??
 		new CoreTransformCandidateService(
 			options.budgets ?? coreProgramTransformBudgets("specialization", 0),
+			true,
+			{
+				program,
+				analyses,
+				liveInstructions: liveFunctions.reduce(
+					(total, caller) =>
+						total + program.function(caller).liveStorageCounts().instructions,
+					0,
+				),
+			},
 		);
-	service.beginPhase();
+	service.beginPhase("specialization");
 	const budgetBaseline = service.statistics();
 	const byBudget = new WeakMap<CoreTransformCandidate, PendingCandidate>();
 	const discoveredByKind: Record<string, number> = {};
@@ -2842,7 +2910,7 @@ export function buildCoreOptimizationPlan(
 	const selectedByKind: Record<string, number> = {};
 	const declinedByPlanReason: Record<string, number> = {};
 	const selectedExpansionsByFunction = new Map<CoreFunctionId, number>();
-	const perFunctionExpansions =
+	const baseFunctionExpansions =
 		options.perFunctionExpansions ??
 		options.budgets?.perCallerExpansions ??
 		coreSpecializationExpansionsPerFunction(0);
@@ -2983,7 +3051,8 @@ export function buildCoreOptimizationPlan(
 			if (
 				reason === undefined &&
 				budget.expansive &&
-				(selectedExpansionsByFunction.get(budget.caller) ?? 0) >= perFunctionExpansions
+				(selectedExpansionsByFunction.get(budget.caller) ?? 0) >=
+					service.specializationExpansionLimit(budget.caller, baseFunctionExpansions)
 			) {
 				reason = "expansion-limit";
 			}

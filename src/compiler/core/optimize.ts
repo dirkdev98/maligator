@@ -340,6 +340,7 @@ export function optimizeCore(
 	const o3Candidates = new CoreTransformCandidateService(
 		baseO3Budgets,
 		ablatedFamily !== "priority-scheduling",
+		{ program: compilation.program, analyses, liveInstructions },
 	);
 	const crossCallBudgets =
 		profile.o3Budgets ?? coreProgramTransformBudgets("cross-call", liveInstructions);

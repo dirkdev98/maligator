@@ -1,9 +1,18 @@
+import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import type { CoreFactoryProjection } from "./core-factory-projections.ts";
 import type { CoreGeneratorFusion } from "./core-generator-fusion.ts";
+import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
-import type { CoreTransformBudgetPhase } from "./core-optimization-policy.ts";
+import type {
+	CoreTransformBudgetPhase,
+	CoreTransformCallerBudgetKind,
+	CoreTransformCallerFeatures,
+	CoreTransformDiscoveryFeatures,
+	CoreTransformPriority,
+} from "./core-optimization-policy.ts";
 import type { CoreReadAccessorRegionPlan } from "./core-read-accessor-expansion.ts";
+import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export type CoreTransformKind =
 	| "generator-fusion"
@@ -61,6 +70,7 @@ export interface CoreTransformCandidate {
 	readonly priorityScore: number;
 	readonly targets: ReadonlyArray<CoreFunctionId>;
 	readonly targetSetKind?: "closed" | "open-hints";
+	readonly loopFrequency?: number;
 	readonly readAccessorRegion?: CoreReadAccessorRegionPlan;
 	readonly factoryProjection?: CoreFactoryProjection;
 	readonly generatorFusion?: CoreGeneratorFusion;
@@ -83,6 +93,10 @@ export interface CoreTransformDiscoveryCost {
 	readonly compilerWorkCost: number;
 }
 
+export interface CoreTransformDiscoveryOpportunity extends CoreTransformDiscoveryFeatures {
+	readonly caller: CoreFunctionId;
+}
+
 export interface CoreTransformBudgetLimits {
 	readonly perSiteExpansions: number;
 	readonly perCallerExpansions: number;
@@ -91,6 +105,13 @@ export interface CoreTransformBudgetLimits {
 	readonly programGeneratedCode: number;
 	readonly programCompilerWork: number;
 }
+
+const CALLER_BUDGET_CEILINGS = {
+	perCallerExpansions: 256,
+	perCallerGeneratedCode: 4_096,
+	perCallerCompilerWork: 16_384,
+	specializationExpansions: 64,
+} satisfies Readonly<Record<CoreTransformCallerBudgetKind, number>>;
 
 export function clampCoreOptimizationLimit(value: number, ceiling: number): number {
 	return Number.isFinite(value) ? Math.min(ceiling, Math.max(0, Math.trunc(value))) : 0;
@@ -108,9 +129,18 @@ export function coreProgramTransformBudgets(
 	const programCeiling = Math.max(1_048_576, 16 * liveInstructions);
 	return Object.freeze({
 		perSiteExpansions: read("perSiteExpansions", 16),
-		perCallerExpansions: read("perCallerExpansions", 256),
-		perCallerGeneratedCode: read("perCallerGeneratedCode", 4_096),
-		perCallerCompilerWork: read("perCallerCompilerWork", 16_384),
+		perCallerExpansions: read(
+			"perCallerExpansions",
+			CALLER_BUDGET_CEILINGS.perCallerExpansions,
+		),
+		perCallerGeneratedCode: read(
+			"perCallerGeneratedCode",
+			CALLER_BUDGET_CEILINGS.perCallerGeneratedCode,
+		),
+		perCallerCompilerWork: read(
+			"perCallerCompilerWork",
+			CALLER_BUDGET_CEILINGS.perCallerCompilerWork,
+		),
 		programGeneratedCode: read("programGeneratedCode", programCeiling),
 		programCompilerWork: read("programCompilerWork", programCeiling),
 	});
@@ -121,7 +151,7 @@ export function coreSpecializationExpansionsPerFunction(
 ): number {
 	return clampCoreOptimizationLimit(
 		coreOptimizationPolicy.specializationExpansionsPerFunction({ liveInstructions }),
-		64,
+		CALLER_BUDGET_CEILINGS.specializationExpansions,
 	);
 }
 
@@ -139,6 +169,21 @@ interface CallerConsumption {
 	expansions: number;
 	generatedCode: number;
 	compilerWork: number;
+}
+
+interface CallerBudgetContext {
+	readonly program: CoreProgram;
+	readonly analyses: CoreAnalysisManager;
+	readonly liveInstructions: number;
+}
+
+interface RankedCandidate extends CoreTransformPriority {
+	readonly caller: CoreFunctionId;
+	readonly candidate: CoreTransformCandidate;
+}
+
+function clampPriority(value: number): number {
+	return Number.isFinite(value) ? value : 0;
 }
 
 function transformKindCounts(): Record<CoreTransformKind, number> {
@@ -195,13 +240,15 @@ function declineReasonCounts(): Record<CoreTransformDeclineReason, number> {
 }
 
 function candidatePrecedes(
-	left: CoreTransformCandidate,
-	right: CoreTransformCandidate,
+	leftRank: RankedCandidate,
+	rightRank: RankedCandidate,
 ): boolean {
-	if (left.priorityClass !== right.priorityClass)
-		return left.priorityClass < right.priorityClass;
-	if (left.priorityScore !== right.priorityScore)
-		return left.priorityScore < right.priorityScore;
+	if (leftRank.priorityClass !== rightRank.priorityClass)
+		return leftRank.priorityClass < rightRank.priorityClass;
+	if (leftRank.priorityScore !== rightRank.priorityScore)
+		return leftRank.priorityScore < rightRank.priorityScore;
+	const { candidate: left } = leftRank;
+	const { candidate: right } = rightRank;
 	if (left.caller !== right.caller) return left.caller < right.caller;
 	if (left.site !== right.site) return left.site < right.site;
 	if (left.kind !== right.kind) return left.kind < right.kind;
@@ -246,17 +293,14 @@ function sameCandidateIdentity(
 ): boolean {
 	return (
 		left.kind === right.kind &&
-		left.targetSetKind === right.targetSetKind &&
+		(left.kind !== "finite-dispatch" || left.targetSetKind === right.targetSetKind) &&
 		left.revision === right.revision &&
 		left.targets.length === right.targets.length &&
 		left.targets.every((target, index) => target === right.targets[index])
 	);
 }
 
-function pushCandidate(
-	heap: Array<CoreTransformCandidate>,
-	candidate: CoreTransformCandidate,
-): void {
+function pushCandidate(heap: Array<RankedCandidate>, candidate: RankedCandidate): void {
 	let index = heap.length;
 	heap.push(candidate);
 	while (index > 0) {
@@ -268,9 +312,7 @@ function pushCandidate(
 	heap[index] = candidate;
 }
 
-function popCandidate(
-	heap: Array<CoreTransformCandidate>,
-): CoreTransformCandidate | undefined {
+function popCandidate(heap: Array<RankedCandidate>): RankedCandidate | undefined {
 	const first = heap[0];
 	const last = heap.pop();
 	if (first === undefined || last === undefined || heap.length === 0) return first;
@@ -292,12 +334,22 @@ function popCandidate(
 export class CoreTransformCandidateService {
 	readonly #limits: CoreTransformBudgetLimits;
 	readonly #fairScheduling: boolean;
+	readonly #callerBudgetContext: CallerBudgetContext | undefined;
+	readonly #callerFeatures = new WeakMap<
+		CoreFunctionStore,
+		{
+			readonly bodyVersion: number;
+			readonly cfgVersion: number;
+			readonly features: CoreTransformCallerFeatures;
+		}
+	>();
+	#phase: CoreTransformBudgetPhase = "cross-call";
 	readonly #known = new Map<
 		CoreFunctionId,
 		Map<CoreInstructionId, Array<CoreTransformCandidate>>
 	>();
-	readonly #queue: Array<CoreTransformCandidate> = [];
-	#fairQueue: Array<CoreTransformCandidate> = [];
+	readonly #queue: Array<RankedCandidate> = [];
+	#fairQueue: Array<RankedCandidate> = [];
 	#fairCursor = 0;
 	readonly #appliedByKind = transformKindCounts();
 	readonly #declinedByReason = declineReasonCounts();
@@ -314,20 +366,59 @@ export class CoreTransformCandidateService {
 	constructor(
 		limits: CoreTransformBudgetLimits = coreProgramTransformBudgets("cross-call", 0),
 		fairScheduling = true,
+		callerBudgetContext?: CallerBudgetContext,
 	) {
 		this.#limits = limits;
 		this.#fairScheduling = fairScheduling;
+		this.#callerBudgetContext = callerBudgetContext;
 	}
 
-	orderDiscovery<Opportunity extends { readonly caller: CoreFunctionId }>(
+	orderDiscovery<Opportunity extends CoreTransformDiscoveryOpportunity>(
 		opportunities: ReadonlyArray<Opportunity>,
 	): ReadonlyArray<Opportunity> {
-		return this.#fairScheduling ? roundRobinByCaller(opportunities) : opportunities;
+		const ranked = opportunities.map((opportunity) => {
+			const { kind, loopDepth, priorityScore, generatedCodeCost, compilerWorkCost } =
+				opportunity;
+			const priority = clampPriority(
+				coreOptimizationPolicy.transformDiscoveryPriority({
+					kind,
+					loopDepth,
+					priorityScore,
+					generatedCodeCost,
+					compilerWorkCost,
+				}),
+			);
+			return { opportunity, priority };
+		});
+		ranked.sort((left, right) => left.priority - right.priority);
+		const ordered = ranked.map(({ opportunity }) => opportunity);
+		return this.#fairScheduling ? roundRobinByCaller(ordered) : ordered;
 	}
 
 	offer(candidate: CoreTransformCandidate): boolean {
 		if (!this.consider(candidate)) return false;
-		pushCandidate(this.#queue, candidate);
+		// Inlining can leave an editor open until the queue drains.
+		this.#readCallerFeatures(candidate.caller);
+		const rank = coreOptimizationPolicy.transformCandidatePriority({
+			kind: candidate.kind,
+			priorityClass: candidate.priorityClass,
+			priorityScore: candidate.priorityScore,
+			generatedCodeCost: candidate.generatedCodeCost,
+			compilerWorkCost: candidate.compilerWorkCost,
+			expansive: candidate.expansive,
+			targetCount: candidate.targets.length,
+			targetSetClosed:
+				candidate.targets.length > 0 && candidate.targetSetKind !== "open-hints",
+			cloneSpecialization: candidate.cloneSpecialization === true,
+			loopFrequency: candidate.loopFrequency ?? 0,
+			hasLoopFrequency: candidate.loopFrequency !== undefined,
+		});
+		pushCandidate(this.#queue, {
+			caller: candidate.caller,
+			candidate,
+			priorityClass: clampPriority(rank.priorityClass),
+			priorityScore: clampPriority(rank.priorityScore),
+		});
 		return true;
 	}
 
@@ -349,9 +440,9 @@ export class CoreTransformCandidateService {
 	}
 
 	next(): CoreTransformCandidate | undefined {
-		if (!this.#fairScheduling) return popCandidate(this.#queue);
+		if (!this.#fairScheduling) return popCandidate(this.#queue)?.candidate;
 		if (this.#fairCursor < this.#fairQueue.length && this.#queue.length === 0)
-			return this.#fairQueue[this.#fairCursor++];
+			return this.#fairQueue[this.#fairCursor++]!.candidate;
 		const candidates = this.#fairQueue.slice(this.#fairCursor);
 		for (
 			let candidate = popCandidate(this.#queue);
@@ -367,14 +458,62 @@ export class CoreTransformCandidateService {
 		this.#fairCursor = 0;
 		const next = this.#fairQueue[0];
 		if (next !== undefined) this.#fairCursor = 1;
-		return next;
+		return next?.candidate;
 	}
 
-	beginPhase(): void {
+	beginPhase(phase: CoreTransformBudgetPhase = this.#phase): void {
 		if (this.#queue.length !== 0 || this.#fairCursor < this.#fairQueue.length) {
 			throw new Error("Cannot begin a Core transform phase with pending candidates");
 		}
 		this.#known.clear();
+		this.#phase = phase;
+	}
+
+	#readCallerFeatures(caller: CoreFunctionId): CoreTransformCallerFeatures | undefined {
+		const context = this.#callerBudgetContext;
+		if (context === undefined) return undefined;
+		const fn = context.program.function(caller);
+		const bodyVersion = fn.version("body");
+		const cfgVersion = fn.version("cfg");
+		const known = this.#callerFeatures.get(fn);
+		if (known?.bodyVersion === bodyVersion && known.cfgVersion === cfgVersion)
+			return known.features;
+		const cfg = context.analyses
+			.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, { scope: "function", function: caller })
+			.ordinary();
+		const features: CoreTransformCallerFeatures = {
+			callerInstructions: fn.liveStorageCounts().instructions,
+			deepestLoopDepth: cfg.loops.reduce((depth, loop) => Math.max(depth, loop.depth), 0),
+			hasLoops: cfg.loops.length > 0 || cfg.irreducibleCycles.length > 0,
+			liveInstructions: context.liveInstructions,
+		};
+		this.#callerFeatures.set(fn, { bodyVersion, cfgVersion, features });
+		return features;
+	}
+
+	#callerLimit(
+		features: CoreTransformCallerFeatures | undefined,
+		budget: CoreTransformCallerBudgetKind,
+		baseLimit: number,
+	): number {
+		if (features === undefined) return baseLimit;
+		return clampCoreOptimizationLimit(
+			coreOptimizationPolicy.callerTransformBudget({
+				...features,
+				phase: this.#phase,
+				budget,
+				baseLimit,
+			}),
+			Math.max(baseLimit, CALLER_BUDGET_CEILINGS[budget]),
+		);
+	}
+
+	specializationExpansionLimit(caller: CoreFunctionId, baseLimit: number): number {
+		return this.#callerLimit(
+			this.#readCallerFeatures(caller),
+			"specializationExpansions",
+			baseLimit,
+		);
 	}
 
 	#activeLimits(limits?: CoreTransformBudgetLimits): CoreTransformBudgetLimits {
@@ -435,6 +574,7 @@ export class CoreTransformCandidateService {
 	): CoreTransformDeclineReason | undefined {
 		if (candidate.unsupportedReason !== undefined) return candidate.unsupportedReason;
 		const active = this.#activeLimits(limits);
+		const features = this.#readCallerFeatures(candidate.caller);
 		const caller = this.#caller.get(candidate.caller) ?? {
 			expansions: 0,
 			generatedCode: 0,
@@ -445,13 +585,18 @@ export class CoreTransformCandidateService {
 			if (
 				(hasCallerSite(candidate) &&
 					(siteExpansions?.get(candidate.site) ?? 0) >= active.perSiteExpansions) ||
-				caller.expansions >= active.perCallerExpansions
+				caller.expansions >=
+					this.#callerLimit(features, "perCallerExpansions", active.perCallerExpansions)
 			)
 				return "expansion-limit";
 		}
 		if (
 			caller.generatedCode + candidate.generatedCodeCost >
-				active.perCallerGeneratedCode ||
+				this.#callerLimit(
+					features,
+					"perCallerGeneratedCode",
+					active.perCallerGeneratedCode,
+				) ||
 			(candidate.cloneSpecialization === true
 				? this.#cloneGeneratedCode
 				: this.#generatedCode) +
@@ -460,7 +605,12 @@ export class CoreTransformCandidateService {
 		)
 			return "generated-code-cost";
 		if (
-			caller.compilerWork + candidate.compilerWorkCost > active.perCallerCompilerWork ||
+			caller.compilerWork + candidate.compilerWorkCost >
+				this.#callerLimit(
+					features,
+					"perCallerCompilerWork",
+					active.perCallerCompilerWork,
+				) ||
 			this.#compilerWork + candidate.compilerWorkCost > active.programCompilerWork
 		)
 			return "compiler-work-cost";
@@ -472,15 +622,24 @@ export class CoreTransformCandidateService {
 	): CoreTransformDeclineReason | undefined {
 		const active = this.#limits;
 		const caller = this.#caller.get(cost.caller);
+		const features = this.#readCallerFeatures(cost.caller);
 		if (
 			(caller?.generatedCode ?? 0) + cost.generatedCodeCost >
-				active.perCallerGeneratedCode ||
+				this.#callerLimit(
+					features,
+					"perCallerGeneratedCode",
+					active.perCallerGeneratedCode,
+				) ||
 			this.#generatedCode + cost.generatedCodeCost > active.programGeneratedCode
 		)
 			return "generated-code-cost";
 		if (
 			(caller?.compilerWork ?? 0) + cost.compilerWorkCost >
-				active.perCallerCompilerWork ||
+				this.#callerLimit(
+					features,
+					"perCallerCompilerWork",
+					active.perCallerCompilerWork,
+				) ||
 			this.#compilerWork + cost.compilerWorkCost > active.programCompilerWork
 		)
 			return "compiler-work-cost";

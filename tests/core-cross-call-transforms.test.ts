@@ -643,15 +643,22 @@ describe("bounded Core cross-call transforms", () => {
 		expect(Array.from({ length: 5 }, () => service.next()?.priorityScore)).toEqual([
 			1, 4, 2, 5, 3,
 		]);
+		const opportunity = (caller: number, priorityScore: number) => ({
+			kind: "local" as const,
+			caller: caller as CoreFunctionId,
+			priorityScore,
+			loopDepth: 0,
+			generatedCodeCost: 1,
+			compilerWorkCost: 1,
+		});
+		const opportunities = [
+			opportunity(0, 1),
+			opportunity(0, 2),
+			opportunity(1, 3),
+			opportunity(1, 4),
+		];
 		expect(
-			service
-				.orderDiscovery([
-					{ caller: 0 as never, priority: 1 },
-					{ caller: 0 as never, priority: 2 },
-					{ caller: 1 as never, priority: 3 },
-					{ caller: 1 as never, priority: 4 },
-				])
-				.map(({ priority }) => priority),
+			service.orderDiscovery(opportunities).map(({ priorityScore }) => priorityScore),
 		).toEqual([1, 3, 2, 4]);
 		const priorityControl = new CoreTransformCandidateService(undefined, false);
 		for (const item of [
@@ -667,13 +674,8 @@ describe("bounded Core cross-call transforms", () => {
 		).toEqual([1, 2, 3, 4, 5]);
 		expect(
 			priorityControl
-				.orderDiscovery([
-					{ caller: 0 as never, priority: 1 },
-					{ caller: 0 as never, priority: 2 },
-					{ caller: 1 as never, priority: 3 },
-					{ caller: 1 as never, priority: 4 },
-				])
-				.map(({ priority }) => priority),
+				.orderDiscovery(opportunities)
+				.map(({ priorityScore }) => priorityScore),
 		).toEqual([1, 2, 3, 4]);
 	});
 
