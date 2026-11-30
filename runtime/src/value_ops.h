@@ -129,11 +129,38 @@ static inline f64 mal_ops_number_as_f64(MalValue value) {
         ? mal_value_to_f64(value) : (f64) (i32) (u32) (value & MASK_INT32);
 }
 
+typedef struct {
+    MalValue number;
+    MalValue double_value;
+} MalNumberTagLimits;
+
+static const MalNumberTagLimits MAL_NUMBER_TAG_LIMITS = {
+    .number = MAL_VALUE_STATIC,
+    .double_value = MAL_VALUE_TAG_BASE,
+};
+
+static inline MalNumberTagLimits mal_ops_loop_number_tag_limits(void) {
+    MalNumberTagLimits limits = MAL_NUMBER_TAG_LIMITS;
+#if defined(__clang__) && defined(__aarch64__)
+    // AArch64 Clang can rematerialize these compare operands on every iteration.
+    // Make their values opaque once at loop entry so the compares reuse registers.
+    __asm__("" : "+r"(limits.number), "+r"(limits.double_value));
+#endif
+    return limits;
+}
+
+static inline __attribute__((always_inline)) bool mal_ops_try_number_as_f64_with_limits(
+    MalValue value, f64 *out, MalNumberTagLimits limits
+) {
+    if (value >= limits.number) return false;
+    *out = __builtin_expect(value < limits.double_value, 1)
+        ? mal_value_to_f64(value) : (f64) mal_value_to_i32(value);
+    return true;
+}
+
 /** Classify and decode one Number without retaining its boxed form across a guard join. */
 static inline __attribute__((always_inline)) bool mal_ops_try_number_as_f64(MalValue value, f64 *out) {
-    if (value >= MAL_VALUE_STATIC) return false;
-    *out = mal_ops_number_as_f64(value);
-    return true;
+    return mal_ops_try_number_as_f64_with_limits(value, out, MAL_NUMBER_TAG_LIMITS);
 }
 
 /** Reinterpret a uint32 result as the corresponding signed two's-complement value. */

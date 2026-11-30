@@ -3223,13 +3223,11 @@ function emitNumericLoopRegion(
 	const int32 = (register: number) => `mal_safe_integer_to_i32(${local(register)})`;
 	const checked = (call: string, dst: number) =>
 		`if (__builtin_expect(!${call.replace("%DST%", `&${local(dst)}`)}, 0)) ${restart}`;
-	// A loaded value that is not a Number, or in safe-integer locals not a 32-bit
-	// integer, restarts the iteration.
-	const numberValue = (value: string, dst: number) =>
-		floating
-			? `if (__builtin_expect(!mal_ops_is_number(${value}), 0)) ${restart} ${local(dst)} = mal_ops_number_as_f64(${value});`
-			: checked(`mal_integer_element_admit(${value}, %DST%)`, dst);
-	const statement = (ip: number, mode: NumericLoopBodyMode): string => {
+	const statement = (
+		ip: number,
+		mode: NumericLoopBodyMode,
+		numberValue: (value: string, dst: number) => string,
+	): string => {
 		const op = fn.instructions[ip]!;
 		switch (op.opcode) {
 			case "CALL_KNOWN":
@@ -3663,6 +3661,16 @@ function emitNumericLoopRegion(
 					: mode === "typed"
 						? typedIntegral
 						: baseIntegral;
+		let usesNumberTagLimits = false;
+		const tagLimits = `${id}_number_tags`;
+		const numberValue = (value: string, dst: number) => {
+			if (!floating) return checked(`mal_integer_element_admit(${value}, %DST%)`, dst);
+			usesNumberTagLimits = true;
+			return checked(
+				`mal_ops_try_number_as_f64_with_limits(${value}, %DST%, ${tagLimits})`,
+				dst,
+			);
+		};
 		const lines = [
 			// Inner declarations shadow the shared locals that hold doubles elsewhere.
 			...[...integral]
@@ -3709,13 +3717,15 @@ function emitNumericLoopRegion(
 				: []),
 			// Region instructions make no calls, so the thread's isolate cannot change inside.
 			`    MalIsolateLocals *${id}_isolate = vm->isolate;`,
+		];
+		const body = [
 			"    for (;;) {",
 			...(innerHeaders.size > 0
 				? []
 				: heads.slice(1).map((ip) => `      bool ${id}_b${ip} = false;`)),
 		];
 		for (const head of heads) {
-			lines.push(
+			body.push(
 				head === plan.id
 					? "      {"
 					: innerHeaders.size > 0
@@ -3724,17 +3734,21 @@ function emitNumericLoopRegion(
 			);
 			let ip = head;
 			for (;;) {
-				lines.push(`        ${statement(ip, mode)}`);
+				body.push(`        ${statement(ip, mode, numberValue)}`);
 				if (isBranch(ip)) break;
 				if (!members.has(ip + 1) || headSet.has(ip + 1)) {
-					lines.push(`        ${reach(ip + 1, ip, mode)}`);
+					body.push(`        ${reach(ip + 1, ip, mode)}`);
 					break;
 				}
 				ip++;
 			}
-			lines.push("      }");
+			body.push("      }");
 		}
-		lines.push("    }");
+		if (usesNumberTagLimits)
+			lines.push(
+				`    MalNumberTagLimits ${tagLimits} = mal_ops_loop_number_tag_limits();`,
+			);
+		lines.push(...body, "    }");
 		for (const [index, exit] of plan.exits.entries()) {
 			lines.push(`    if (${id}_exit == ${index + 1}) {`);
 			if (cursor !== undefined && exit.targetIp !== doneTarget)

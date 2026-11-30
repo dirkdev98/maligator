@@ -13,8 +13,7 @@ function addAt(values, key, count) {
 	return values;
 }
 
-function sumReloaded(values) {
-	let total = 0;
+function sumReloaded(values, total = 0) {
 	for (let index = 0; index < values.length; index++) total += values[index];
 	return total;
 }
@@ -181,10 +180,12 @@ const show = (label, value) =>
 	lines.push(`${label} ${String(value)} ${Object.is(value, -0)}`);
 show("integers", sumReloaded([1, 2, 3, 4]));
 show("doubles", sumReloaded([0.1, 0.2, 0.3]));
-show("negative zero", sumReloaded([-0, -0]));
-show("special numbers", sumReloaded([1, NaN, Infinity]));
-show("infinities", sumReloaded([Infinity, -Infinity]));
-show("string element", sumReloaded([1, 2, "x", 4]));
+show("negative zero", sumReloaded([-0, -0], -0));
+show("mixed numbers", sumReloaded([-0, 2.5, -7, 2147483647]));
+show("NaN", sumReloaded([-0, 2.5, -7, NaN, Infinity]));
+show("positive infinity", sumReloaded([-0, 2.5, -7, Infinity]));
+show("negative infinity", sumReloaded([-0, 2.5, -7, -Infinity]));
+show("string element", sumReloaded([-0, 2.5, -7, "x", 4]));
 show("object element", sumReloaded([1, { valueOf: () => 7 }, 2]));
 show("hole", sumReloaded([1, , 3]));
 const trailing = [1, 2];

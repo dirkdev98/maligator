@@ -212,12 +212,6 @@ static generated-code size and helper counts do not establish runtime cost.
       performs. Scalar replacement only materializes at a `return`, so such a record
       is now allocated with its stores intact, and a returned field read stays boxed.
 
-- [ ] Keep the NaN-box tag thresholds in registers in dense-number loop regions. On the
-      i64-counter path, which canonical `i < array.length` loops take, clang
-      re-materializes `MAL_VALUE_STATIC - 1` and `MAL_VALUE_TAG_BASE - 1` for every
-      element's number check: 15 ARM64 instructions per element in a summing loop, where
-      the f64-counter path keeps them in registers and needs 14.
-
 - [ ] Serve call sites with a different argument signature without boxing. Region
       selection gives each function one scalar entry, chosen by call weight, and counts
       a missing argument as boxed. For `function scale(values, k = 1)`, `scale(values, 2)`
@@ -382,13 +376,11 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       sound where Core proves a fresh, private Array, String, Map or Set under locked
       primordials, since such an iterator has no `return` to call; that cut a nested
       summing loop from 95 to 78 retired instructions per element in a development
-      build. In production the non-canonical loop already ran a dense numeric region,
-      and canonical status gave it the indexed loop's code, one instruction per element
-      slower because of the tag-threshold item under compiled native output. A fresh private collection also
-      covered none of the loops in the JavaScript benchmarks or Express, which iterate
-      parameters and fields. Covering those needs a guarded loop copy without the
-      handler, so keep this for a workload whose nested loops gain from canonical
-      analysis beyond what the dense region gives.
+      build. In production the non-canonical loop already ran a dense numeric region.
+      A fresh private collection covered none of the loops in the JavaScript benchmarks
+      or Express, which iterate parameters and fields. Covering those needs a guarded
+      loop copy without the handler, so keep this for a workload whose nested loops gain
+      from canonical analysis beyond what the dense region gives.
 
 - [ ] Give reverse loops (`length - 1` down to `>= 0`, `while (i--)`) a guarded int32
       counter and proven indexed reads once a profile shows their checks cost
