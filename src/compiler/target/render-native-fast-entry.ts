@@ -1,3 +1,4 @@
+import { coreOptimizationPolicy } from "../core/core-optimization-policy.ts";
 import { GUARDED_SEMANTIC_EPOCH_MASKS } from "../shared/compiler-instruction.ts";
 import type { CompilerClassLayoutSite } from "../shared/compiler-instruction.ts";
 import {
@@ -66,8 +67,8 @@ import {
 } from "./runtime-image.ts";
 import type { BytecodeFunction, BytecodeInstruction } from "./runtime-image.ts";
 
-const MAXIMUM_FAST_ENTRY_INSTRUCTIONS = 64;
-const MAXIMUM_FAST_ENTRY_SCAN_INSTRUCTIONS = 256;
+const FAST_ENTRY_SCAN_INSTRUCTION_LIMIT = 1_024;
+const FAST_ENTRY_GRAPH_INSTRUCTION_LIMIT = 256;
 
 export type NativeFastTryParameters = ReadonlyArray<"i32" | "boxed" | "unused">;
 
@@ -195,6 +196,14 @@ export function renderNativeFastEntry(
 			targetIp,
 		]),
 	);
+	const exported = input.trySymbol !== undefined;
+	const reachableInstructions = fn.instructions.length - unreachable.size;
+	const scanFeatures = {
+		instructions: fn.instructions.length,
+		reachableInstructions,
+		exported,
+		hasDirectEntry: directEntry !== undefined,
+	};
 	if (
 		input.specialized ||
 		fn.isGenerator ||
@@ -203,7 +212,8 @@ export function renderNativeFastEntry(
 		fn.isDerivedConstructor ||
 		fn.capturedCount !== 0 ||
 		fn.mappedArguments ||
-		fn.instructions.length - unreachable.size > MAXIMUM_FAST_ENTRY_SCAN_INSTRUCTIONS
+		reachableInstructions > FAST_ENTRY_SCAN_INSTRUCTION_LIMIT ||
+		coreOptimizationPolicy.fastEntryScan(scanFeatures) !== true
 	)
 		return undefined;
 	const fieldLoads = new Map(
@@ -212,7 +222,6 @@ export function renderNativeFastEntry(
 	const stringComparisons = new Map(
 		input.stringComparisons.map((plan) => [plan.instructionIp, plan]),
 	);
-	const exported = input.trySymbol !== undefined;
 	const rejected = new Set<number>();
 	const candidateConstants = numberConstantRegisters(
 		fn.instructions,
@@ -248,7 +257,16 @@ export function renderNativeFastEntry(
 	if (fn.instructions.length !== 0 && !returning.has(0)) return undefined;
 	for (const ip of graph.keys()) if (!returning.has(ip)) rejected.add(ip);
 	graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected);
-	if (graph.size > MAXIMUM_FAST_ENTRY_INSTRUCTIONS) return undefined;
+	if (
+		graph.size > FAST_ENTRY_GRAPH_INSTRUCTION_LIMIT ||
+		coreOptimizationPolicy.fastEntry({
+			...scanFeatures,
+			graphInstructions: graph.size,
+			rejectedInstructions: rejected.size,
+			hasCycles: cyclicHeaders.size > 0,
+		}) !== true
+	)
+		return undefined;
 	const fallsThrough =
 		fn.instructions.length === 0 ||
 		[...graph.values()].some((next) => next.includes(fn.instructions.length));

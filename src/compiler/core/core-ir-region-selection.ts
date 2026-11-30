@@ -109,13 +109,15 @@ import type {
 	CoreUnsignedArithmeticPlan,
 } from "./core-native-numeric-analysis.ts";
 import { coreNumericParameterEntryOpportunities } from "./core-native-parameter-entries.ts";
+import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import { analyzeCoreRecordStorageWidths } from "./core-record-storage-widths.ts";
 import { buildCoreSpecializationRecipeTable } from "./core-specialization-recipes.ts";
 import type { CoreProgram } from "./core-store.ts";
 import {
-	CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION,
+	clampCoreOptimizationLimit,
+	coreProgramTransformBudgets,
+	coreSpecializationExpansionsPerFunction,
 	CoreTransformCandidateService,
-	DEFAULT_CORE_SPECIALIZATION_BUDGETS,
 } from "./core-transform-candidates.ts";
 import type {
 	CoreTransformBudgetLimits,
@@ -1163,8 +1165,12 @@ function buildCoreLocalOptimizationPlanInput(
 		let iteratorStepWeight = 0;
 		const loopWeights = new Uint8Array(fn.blockCapacity);
 		for (const loop of cfg.loops) {
+			const weight = clampCoreOptimizationLimit(
+				coreOptimizationPolicy.localRegionLoopWeight({ depth: loop.depth }),
+				255,
+			);
 			for (const block of loop.blocks)
-				loopWeights[block] = Math.max(loopWeights[block]!, 4 ** Math.min(3, loop.depth));
+				loopWeights[block] = Math.max(loopWeights[block]!, weight);
 		}
 		for (const instruction of fn.instructionIds()) {
 			operationCount++;
@@ -1401,19 +1407,35 @@ function directEntryOpportunities(
 				.ordinary();
 			// Unknown trip counts justify only a capped preference for repeated sites.
 			for (const loop of cfg.loops) {
-				const weight = loop.depth > 1 ? 8 : 4;
+				const weight = clampCoreOptimizationLimit(
+					coreOptimizationPolicy.directEntryLoopWeight({
+						depth: loop.depth,
+						irreducible: false,
+					}),
+					255,
+				);
 				for (const block of loop.blocks)
 					weights[block] = Math.max(weights[block]!, weight);
 			}
 			for (const cycle of cfg.irreducibleCycles) {
-				for (const block of cycle.blocks) weights[block] = Math.max(weights[block]!, 4);
+				const weight = clampCoreOptimizationLimit(
+					coreOptimizationPolicy.directEntryLoopWeight({ depth: 0, irreducible: true }),
+					255,
+				);
+				for (const block of cycle.blocks)
+					weights[block] = Math.max(weights[block]!, weight);
 			}
 			loopWeights.set(site.caller, weights);
 		}
-		return (
-			weights[caller.instructionBlock(site.instruction)]! *
-			(site.numericSortCallback === undefined ? 1 : 4)
+		const loopWeight = weights[caller.instructionBlock(site.instruction)]!;
+		const multiplier = clampCoreOptimizationLimit(
+			coreOptimizationPolicy.directEntryCallMultiplier({
+				loopWeight,
+				numericSortCallback: site.numericSortCallback !== undefined,
+			}),
+			255,
 		);
+		return loopWeight * multiplier;
 	};
 	const callsByTarget = new Map<CoreFunctionId, Array<CoreDirectEntryCallSite>>();
 	const singleTargetGuards = new Set<CoreDirectEntryCallSite>();
@@ -2803,7 +2825,7 @@ export function buildCoreOptimizationPlan(
 	const service =
 		options.candidateService ??
 		new CoreTransformCandidateService(
-			options.budgets ?? DEFAULT_CORE_SPECIALIZATION_BUDGETS,
+			options.budgets ?? coreProgramTransformBudgets("specialization", 0),
 		);
 	service.beginPhase();
 	const budgetBaseline = service.statistics();
@@ -2823,7 +2845,7 @@ export function buildCoreOptimizationPlan(
 	const perFunctionExpansions =
 		options.perFunctionExpansions ??
 		options.budgets?.perCallerExpansions ??
-		CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION;
+		coreSpecializationExpansionsPerFunction(0);
 	const claimed = new Map<CoreFunctionId, Map<CoreInstructionId, ClaimState>>();
 	const specializations: Array<CorePlanSpecialization> = [];
 	const directEntriesByFunction = new Map<CoreFunctionId, Array<CoreDirectEntryPlan>>();

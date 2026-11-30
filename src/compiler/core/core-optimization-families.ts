@@ -1,8 +1,7 @@
 import type { CorePassBudget } from "./core-pass.ts";
 import {
-	CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION,
-	DEFAULT_CORE_SPECIALIZATION_BUDGETS,
-	DEFAULT_CORE_TRANSFORM_BUDGETS,
+	coreProgramTransformBudgets,
+	coreSpecializationExpansionsPerFunction,
 } from "./core-transform-candidates.ts";
 
 export const CORE_OPTIMIZATION_FAMILIES = Object.freeze([
@@ -70,6 +69,9 @@ export interface CoreOptimizationProfitabilityContract {
 	readonly measurementLane: string;
 }
 
+const crossCallBudgets = coreProgramTransformBudgets("cross-call", 0);
+const specializationBudgets = coreProgramTransformBudgets("specialization", 0);
+
 export const CORE_OPTIMIZATION_PROFITABILITY_CONTRACTS = Object.freeze({
 	"cfg-loop-licm-pre": Object.freeze({
 		admissionPredicate: "a pass-specific CFG, loop, PRE, or hoist opportunity is present",
@@ -128,8 +130,8 @@ export const CORE_OPTIMIZATION_PROFITABILITY_CONTRACTS = Object.freeze({
 		compilerWorkEstimate:
 			"target instructions, values, guards, and caller reoptimization",
 		generatedCodeEstimate: "cloned target instructions plus guarded generic fallback",
-		perFunctionBudget: `${DEFAULT_CORE_TRANSFORM_BUDGETS.perCallerExpansions} expansions, ${DEFAULT_CORE_TRANSFORM_BUDGETS.perCallerGeneratedCode} generated-code units, and ${DEFAULT_CORE_TRANSFORM_BUDGETS.perCallerCompilerWork} compiler-work units`,
-		wholeProgramBudget: `${DEFAULT_CORE_TRANSFORM_BUDGETS.programGeneratedCode} generated-code units and ${DEFAULT_CORE_TRANSFORM_BUDGETS.programCompilerWork} compiler-work units within the shared O3 ledger`,
+		perFunctionBudget: `${crossCallBudgets.perCallerExpansions} expansions, ${crossCallBudgets.perCallerGeneratedCode} generated-code units, and ${crossCallBudgets.perCallerCompilerWork} compiler-work units`,
+		wholeProgramBudget: `${crossCallBudgets.programGeneratedCode} generated-code units and ${crossCallBudgets.programCompilerWork} compiler-work units within the shared O3 ledger`,
 		measurementLane: "javascript:allocation",
 	}),
 	"late-specialization-direct-entry": Object.freeze({
@@ -140,8 +142,8 @@ export const CORE_OPTIMIZATION_PROFITABILITY_CONTRACTS = Object.freeze({
 		compilerWorkEstimate: "generated-code cost model compile score",
 		generatedCodeEstimate:
 			"estimated C statements and binary bytes including generic fallback",
-		perFunctionBudget: `${CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION} expansive regions, ${DEFAULT_CORE_SPECIALIZATION_BUDGETS.perCallerGeneratedCode} generated-code units, and ${DEFAULT_CORE_SPECIALIZATION_BUDGETS.perCallerCompilerWork} compiler-work units`,
-		wholeProgramBudget: `${DEFAULT_CORE_SPECIALIZATION_BUDGETS.programGeneratedCode} generated-code units and ${DEFAULT_CORE_SPECIALIZATION_BUDGETS.programCompilerWork} compiler-work units shared with cross-call transforms`,
+		perFunctionBudget: `${coreSpecializationExpansionsPerFunction(0)} expansive regions, ${specializationBudgets.perCallerGeneratedCode} generated-code units, and ${specializationBudgets.perCallerCompilerWork} compiler-work units`,
+		wholeProgramBudget: `${specializationBudgets.programGeneratedCode} generated-code units and ${specializationBudgets.programCompilerWork} compiler-work units shared with cross-call transforms`,
 		measurementLane: "http:express-routes",
 	}),
 }) satisfies Readonly<

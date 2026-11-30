@@ -1,0 +1,218 @@
+export type CoreTransformBudgetPhase = "cross-call" | "specialization";
+
+export type CoreTransformBudgetKind =
+	| "perSiteExpansions"
+	| "perCallerExpansions"
+	| "perCallerGeneratedCode"
+	| "perCallerCompilerWork"
+	| "programGeneratedCode"
+	| "programCompilerWork";
+
+export interface CoreProgramSizeFeatures {
+	readonly liveInstructions: number;
+}
+
+export interface CoreTransformBudgetFeatures extends CoreProgramSizeFeatures {
+	readonly phase: CoreTransformBudgetPhase;
+	readonly budget: CoreTransformBudgetKind;
+}
+
+export interface CoreInlineBodyScanFeatures {
+	readonly callbackConsumer: boolean;
+	readonly moved: boolean;
+	readonly arrayIteration: boolean;
+	readonly construct: boolean;
+}
+
+export interface CoreInlineBodyFeatures extends CoreInlineBodyScanFeatures {
+	readonly blocks: number;
+	readonly instructions: number;
+	readonly hasLoops: boolean;
+	readonly hasHandler: boolean;
+}
+
+export interface CoreFastEntryScanFeatures {
+	readonly instructions: number;
+	readonly reachableInstructions: number;
+	readonly exported: boolean;
+	readonly hasDirectEntry: boolean;
+}
+
+export interface CoreFastEntryFeatures extends CoreFastEntryScanFeatures {
+	readonly graphInstructions: number;
+	readonly rejectedInstructions: number;
+	readonly hasCycles: boolean;
+}
+
+export type CoreCallbackCloneBudgetKind = "generatedCode" | "compilerWork";
+
+export interface CoreCallbackCloneBudgetFeatures extends CoreProgramSizeFeatures {
+	readonly budget: CoreCallbackCloneBudgetKind;
+	readonly maximumVariants: number;
+	readonly maximumInstructions: number;
+}
+
+export interface CoreCallbackCloneRoundFeatures extends CoreProgramSizeFeatures {
+	readonly wave: number;
+	readonly round: number;
+	readonly rounds: number;
+	readonly budget: CoreCallbackCloneBudgetKind;
+	readonly total: number;
+	readonly consumed: number;
+}
+
+export interface CoreLoopWeightFeatures {
+	readonly depth: number;
+}
+
+export interface CoreDirectEntryLoopWeightFeatures extends CoreLoopWeightFeatures {
+	readonly irreducible: boolean;
+}
+
+export interface CoreDirectEntryCallFeatures {
+	readonly loopWeight: number;
+	readonly numericSortCallback: boolean;
+}
+
+export interface CoreCallbackEntryCallerFeatures {
+	readonly callbackTarget: boolean;
+}
+
+export interface CoreArrayIterationExposureFeatures {
+	readonly callFrequency: number;
+	readonly callbackInstructions: number;
+	readonly locallyCreated: boolean;
+	readonly flatSingleton: boolean;
+}
+
+export interface CoreHeldCallbackExposureFeatures {
+	readonly callbacks: number;
+	readonly specializingClone: boolean;
+}
+
+const crossCallBudgets = Object.freeze({
+	perSiteExpansions: 1,
+	perCallerExpansions: 64,
+	perCallerGeneratedCode: 192,
+	perCallerCompilerWork: 768,
+	programGeneratedCode: 1_024,
+	programCompilerWork: 16_384,
+}) satisfies Readonly<Record<CoreTransformBudgetKind, number>>;
+
+const specializationBudgets = Object.freeze({
+	perSiteExpansions: 1,
+	perCallerExpansions: 64,
+	perCallerGeneratedCode: 512,
+	perCallerCompilerWork: 2_048,
+	programGeneratedCode: 4_096,
+	programCompilerWork: 32_768,
+}) satisfies Readonly<Record<CoreTransformBudgetKind, number>>;
+
+/** Replaceable as a whole. Decisions are pure and deterministic, and callers clamp numeric results. */
+export const coreOptimizationPolicy = Object.freeze({
+	inlineBodyBlockLimit({
+		callbackConsumer,
+		moved,
+		arrayIteration,
+	}: CoreInlineBodyScanFeatures): number {
+		return callbackConsumer || moved || arrayIteration ? 64 : 16;
+	},
+
+	inlineBodyInstructionLimit({
+		callbackConsumer,
+		moved,
+		arrayIteration,
+	}: CoreInlineBodyScanFeatures): number {
+		return callbackConsumer || moved || arrayIteration ? 128 : 48;
+	},
+
+	inlineBody(_features: CoreInlineBodyFeatures): boolean {
+		return true;
+	},
+
+	fastEntryScan(features: CoreFastEntryScanFeatures): boolean {
+		return features.reachableInstructions <= 256;
+	},
+
+	fastEntry(features: CoreFastEntryFeatures): boolean {
+		return features.graphInstructions <= 64;
+	},
+
+	transformBudget({
+		phase,
+		budget,
+		liveInstructions,
+	}: CoreTransformBudgetFeatures): number {
+		const base = (phase === "cross-call" ? crossCallBudgets : specializationBudgets)[
+			budget
+		];
+		if (budget === "programGeneratedCode" || budget === "programCompilerWork") {
+			// Preserve optimization density without inflating individual bodies.
+			return Math.ceil(base * Math.max(1, liveInstructions / 32_768));
+		}
+		return base;
+	},
+
+	specializationExpansionsPerFunction(_features: CoreProgramSizeFeatures): number {
+		return 4;
+	},
+
+	callbackCloneBudget(features: CoreCallbackCloneBudgetFeatures): number {
+		const code = features.maximumVariants * features.maximumInstructions;
+		return features.budget === "generatedCode" ? code : 2 * code;
+	},
+
+	callbackCloneRounds(_features: CoreProgramSizeFeatures): number {
+		return 3;
+	},
+
+	callbackCloneRoundBudget({
+		round,
+		rounds,
+		total,
+		consumed,
+	}: CoreCallbackCloneRoundFeatures): number {
+		return Math.ceil(total * ((round + 1) / rounds)) - consumed;
+	},
+
+	generatedCodeLoopFrequency({ depth }: CoreLoopWeightFeatures): number {
+		return 4 ** Math.min(3, depth);
+	},
+
+	localRegionLoopWeight({ depth }: CoreLoopWeightFeatures): number {
+		return 4 ** Math.min(3, depth);
+	},
+
+	parameterEntryLoopWeight({ depth }: CoreLoopWeightFeatures): number {
+		return 4 ** Math.min(3, depth);
+	},
+
+	directEntryLoopWeight({
+		depth,
+		irreducible,
+	}: CoreDirectEntryLoopWeightFeatures): number {
+		return irreducible ? 4 : depth > 1 ? 8 : 4;
+	},
+
+	directEntryCallMultiplier({
+		numericSortCallback,
+	}: CoreDirectEntryCallFeatures): number {
+		return numericSortCallback ? 4 : 1;
+	},
+
+	callbackEntryLoopWeight({ depth }: CoreLoopWeightFeatures): number {
+		return depth > 1 ? 8 : 4;
+	},
+
+	callbackEntryCallerWeight({ callbackTarget }: CoreCallbackEntryCallerFeatures): number {
+		return callbackTarget ? 4 : 1;
+	},
+
+	arrayIterationCallbackExposure(_features: CoreArrayIterationExposureFeatures): number {
+		return 8;
+	},
+
+	heldCallbackExposure(_features: CoreHeldCallbackExposureFeatures): number {
+		return 4;
+	},
+});

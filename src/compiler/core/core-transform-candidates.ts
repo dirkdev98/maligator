@@ -1,6 +1,8 @@
 import type { CoreFactoryProjection } from "./core-factory-projections.ts";
 import type { CoreGeneratorFusion } from "./core-generator-fusion.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
+import type { CoreTransformBudgetPhase } from "./core-optimization-policy.ts";
 import type { CoreReadAccessorRegionPlan } from "./core-read-accessor-expansion.ts";
 
 export type CoreTransformKind =
@@ -90,39 +92,38 @@ export interface CoreTransformBudgetLimits {
 	readonly programCompilerWork: number;
 }
 
-export const DEFAULT_CORE_TRANSFORM_BUDGETS: CoreTransformBudgetLimits = Object.freeze({
-	perSiteExpansions: 1,
-	perCallerExpansions: 64,
-	perCallerGeneratedCode: 192,
-	perCallerCompilerWork: 768,
-	programGeneratedCode: 1_024,
-	programCompilerWork: 16_384,
-});
-
-export const DEFAULT_CORE_SPECIALIZATION_BUDGETS: CoreTransformBudgetLimits =
-	Object.freeze({
-		perSiteExpansions: 1,
-		perCallerExpansions: 64,
-		perCallerGeneratedCode: 512,
-		perCallerCompilerWork: 2_048,
-		programGeneratedCode: 4_096,
-		programCompilerWork: 32_768,
-	});
+export function clampCoreOptimizationLimit(value: number, ceiling: number): number {
+	return Number.isFinite(value) ? Math.min(ceiling, Math.max(0, Math.trunc(value))) : 0;
+}
 
 export function coreProgramTransformBudgets(
-	limits: CoreTransformBudgetLimits,
+	phase: CoreTransformBudgetPhase,
 	liveInstructions: number,
 ): CoreTransformBudgetLimits {
-	// Keep optimization density stable as reachable code grows, without inflating individual bodies.
-	const scale = Math.max(1, liveInstructions / 32_768);
+	const read = (budget: keyof CoreTransformBudgetLimits, ceiling: number) =>
+		clampCoreOptimizationLimit(
+			coreOptimizationPolicy.transformBudget({ phase, budget, liveInstructions }),
+			ceiling,
+		);
+	const programCeiling = Math.max(1_048_576, 16 * liveInstructions);
 	return Object.freeze({
-		...limits,
-		programGeneratedCode: Math.ceil(limits.programGeneratedCode * scale),
-		programCompilerWork: Math.ceil(limits.programCompilerWork * scale),
+		perSiteExpansions: read("perSiteExpansions", 16),
+		perCallerExpansions: read("perCallerExpansions", 256),
+		perCallerGeneratedCode: read("perCallerGeneratedCode", 4_096),
+		perCallerCompilerWork: read("perCallerCompilerWork", 16_384),
+		programGeneratedCode: read("programGeneratedCode", programCeiling),
+		programCompilerWork: read("programCompilerWork", programCeiling),
 	});
 }
 
-export const CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION = 4;
+export function coreSpecializationExpansionsPerFunction(
+	liveInstructions: number,
+): number {
+	return clampCoreOptimizationLimit(
+		coreOptimizationPolicy.specializationExpansionsPerFunction({ liveInstructions }),
+		64,
+	);
+}
 
 export interface CoreTransformBudgetStatistics {
 	readonly considered: number;
@@ -311,7 +312,7 @@ export class CoreTransformCandidateService {
 	#compilerWork = 0;
 
 	constructor(
-		limits: CoreTransformBudgetLimits = DEFAULT_CORE_TRANSFORM_BUDGETS,
+		limits: CoreTransformBudgetLimits = coreProgramTransformBudgets("cross-call", 0),
 		fairScheduling = true,
 	) {
 		this.#limits = limits;

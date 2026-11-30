@@ -4,7 +4,7 @@ import { buildCoreOptimizationPlan } from "../src/compiler/core/core-ir-region-s
 import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimization-report.ts";
 import { CORE_PROGRAM_SUMMARIES_ANALYSIS } from "../src/compiler/core/core-program-flow-analysis.ts";
 import { projectCoreSpecializationRecipes } from "../src/compiler/core/core-specialization-recipes.ts";
-import { DEFAULT_CORE_SPECIALIZATION_BUDGETS } from "../src/compiler/core/core-transform-candidates.ts";
+import { coreProgramTransformBudgets } from "../src/compiler/core/core-transform-candidates.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { optimizeSemanticProgramToCore } from "../src/compiler/pipeline/compile-core-common.ts";
 
@@ -55,7 +55,7 @@ describe("iterator cursor discovery priority", () => {
 		const limited = buildCoreOptimizationPlan(program, analyses, summaries, functions, {
 			context,
 			budgets: {
-				...DEFAULT_CORE_SPECIALIZATION_BUDGETS,
+				...coreProgramTransformBudgets("specialization", 0),
 				programGeneratedCode: Math.max(
 					cursor.cost.generatedCode,
 					indexed.cost.generatedCode,
@@ -106,7 +106,7 @@ describe("iterator cursor discovery priority", () => {
 			{
 				context,
 				budgets: {
-					...DEFAULT_CORE_SPECIALIZATION_BUDGETS,
+					...coreProgramTransformBudgets("specialization", 0),
 					programGeneratedCode:
 						cursors.reduce((sum, cursor) => sum + cursor.cost.generatedCode, 0) + 1,
 				},

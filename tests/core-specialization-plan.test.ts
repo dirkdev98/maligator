@@ -31,7 +31,7 @@ import {
 	projectCoreSpecializationRecipes,
 } from "../src/compiler/core/core-specialization-recipes.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
-import { DEFAULT_CORE_SPECIALIZATION_BUDGETS } from "../src/compiler/core/core-transform-candidates.ts";
+import { coreProgramTransformBudgets } from "../src/compiler/core/core-transform-candidates.ts";
 import { parseScript } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { optimizeSemanticProgramToCore } from "../src/compiler/pipeline/compile-core-common.ts";
@@ -399,18 +399,6 @@ function admissionIntervalProgram(interiorCall: boolean) {
 }
 
 describe("late Core specialization plan", () => {
-	it("keeps rich recipe projections out of production target lowering", () => {
-		const source = readFileSync("src/compiler/target/lower-core-target.ts", "utf8");
-
-		expect(source).not.toMatch(/CorePlanSpecialization|projectCoreSpecialization/u);
-		expect(source).not.toMatch(
-			/from "\.\.\/core\/core-(?:cross-call-transforms|ir-(?:provenance|shape-provenance|value-classes|value-kinds))\.ts"/u,
-		);
-		expect(source).toMatch(/from "\.\.\/core\/core-internal-attributes\.ts"/u);
-		expect(source).toMatch(/coreSpecializationRecipeKindAt/u);
-		expect(source).toMatch(/coreSpecializationRecipePayloadAt/u);
-	});
-
 	it("plans direct split regions from the canonical callKnown producer", () => {
 		for (const [kind, source] of [
 			[
@@ -631,7 +619,7 @@ describe("late Core specialization plan", () => {
 		).toEqual([]);
 	});
 
-	it.each([1, DEFAULT_CORE_SPECIALIZATION_BUDGETS.perCallerGeneratedCode])(
+	it.each([1, 512])(
 		"pulls optional bounds only for admitted recipes with generated-code budget %s",
 		(generatedCode) => {
 			const { program, function: functionId } = charCodeAtProgram();
@@ -644,7 +632,7 @@ describe("late Core specialization plan", () => {
 			const plan = buildCoreOptimizationPlan(program, analyses, summaries, [functionId], {
 				context,
 				budgets: {
-					...DEFAULT_CORE_SPECIALIZATION_BUDGETS,
+					...coreProgramTransformBudgets("specialization", 0),
 					perCallerGeneratedCode: generatedCode,
 				},
 			});

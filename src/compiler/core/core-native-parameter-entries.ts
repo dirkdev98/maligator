@@ -11,7 +11,9 @@ import {
 	analyzeCoreNativeEntry,
 	coreArgumentObservation,
 } from "./core-native-entry-analysis.ts";
+import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+import { clampCoreOptimizationLimit } from "./core-transform-candidates.ts";
 
 type ParameterEntry = Pick<
 	CoreDirectEntryPlan,
@@ -76,12 +78,14 @@ export function coreNumericParameterEntryOpportunities(
 		const nominations = nominated.filter((rep) => rep === "f64").length;
 		if (nominations === 0) return [];
 		const loopWeight = new Map<CoreBlockId, number>();
-		for (const loop of loops)
+		for (const loop of loops) {
+			const weight = clampCoreOptimizationLimit(
+				coreOptimizationPolicy.parameterEntryLoopWeight({ depth: loop.depth }),
+				255,
+			);
 			for (const block of loop.blocks)
-				loopWeight.set(
-					block,
-					Math.max(loopWeight.get(block) ?? 0, 4 ** Math.min(3, loop.depth)),
-				);
+				loopWeight.set(block, Math.max(loopWeight.get(block) ?? 0, weight));
+		}
 		const generatedCode = Math.max(8, instructionCount);
 		// One entry analysis; the canonical representations are the baseline.
 		const compilerWork = generatedCode + fn.valueCapacity;

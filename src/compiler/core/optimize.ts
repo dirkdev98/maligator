@@ -54,11 +54,9 @@ import { analyzeCorePrivateFields } from "./core-private-field-analysis.ts";
 import { installCorePrivateFieldFacts } from "./core-private-field-facts.ts";
 import { CORE_PROGRAM_FLOW_ANALYSIS } from "./core-program-flow-analysis.ts";
 import {
-	CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION,
 	coreProgramTransformBudgets,
+	coreSpecializationExpansionsPerFunction,
 	CoreTransformCandidateService,
-	DEFAULT_CORE_SPECIALIZATION_BUDGETS,
-	DEFAULT_CORE_TRANSFORM_BUDGETS,
 } from "./core-transform-candidates.ts";
 import type { CoreTransformBudgetLimits } from "./core-transform-candidates.ts";
 
@@ -338,15 +336,13 @@ export function optimizeCore(
 		0,
 	);
 	const baseO3Budgets =
-		profile.o3Budgets ??
-		coreProgramTransformBudgets(DEFAULT_CORE_SPECIALIZATION_BUDGETS, liveInstructions);
+		profile.o3Budgets ?? coreProgramTransformBudgets("specialization", liveInstructions);
 	const o3Candidates = new CoreTransformCandidateService(
 		baseO3Budgets,
 		ablatedFamily !== "priority-scheduling",
 	);
 	const crossCallBudgets =
-		profile.o3Budgets ??
-		coreProgramTransformBudgets(DEFAULT_CORE_TRANSFORM_BUDGETS, liveInstructions);
+		profile.o3Budgets ?? coreProgramTransformBudgets("cross-call", liveInstructions);
 	const crossCall = measurePhase(
 		"cross-call-transforms",
 		() =>
@@ -374,6 +370,7 @@ export function optimizeCore(
 						o3Candidates,
 						ablatedFamily !== "class-read-accessors",
 						instrumentation === "counters" || instrumentation === "full",
+						liveInstructions,
 					),
 		CORE_OPTIMIZATION_OWNER.crossCallTransforms,
 	);
@@ -527,7 +524,7 @@ export function optimizeCore(
 		{
 			context: compilation.context,
 			candidateService: o3Candidates,
-			perFunctionExpansions: CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION,
+			perFunctionExpansions: coreSpecializationExpansionsPerFunction(liveInstructions),
 			discoverCandidates: ablatedFamily !== "late-specialization-direct-entry",
 			...(reportBuilder.collectsPhases
 				? {

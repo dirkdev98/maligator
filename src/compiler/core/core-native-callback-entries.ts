@@ -16,7 +16,9 @@ import {
 	analyzeCoreNativeEntry,
 	coreArgumentObservation,
 } from "./core-native-entry-analysis.ts";
+import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import type { CoreProgram } from "./core-store.ts";
+import { clampCoreOptimizationLimit } from "./core-transform-candidates.ts";
 
 type CallbackEntry = Pick<
 	CoreDirectEntryPlan,
@@ -42,15 +44,25 @@ export function coreNativeCallbackEntryOpportunities(
 		if (blocks === undefined) {
 			const fn = program.function(site.caller);
 			blocks = new Uint8Array(fn.blockCapacity);
-			blocks.fill(callbackTargets.has(site.caller) ? 4 : 1);
+			blocks.fill(
+				clampCoreOptimizationLimit(
+					coreOptimizationPolicy.callbackEntryCallerWeight({
+						callbackTarget: callbackTargets.has(site.caller),
+					}),
+					255,
+				),
+			);
 			for (const loop of analyses
 				.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, {
 					scope: "function",
 					function: site.caller,
 				})
 				.ordinary().loops) {
-				for (const block of loop.blocks)
-					blocks[block] = Math.max(blocks[block]!, loop.depth > 1 ? 8 : 4);
+				const weight = clampCoreOptimizationLimit(
+					coreOptimizationPolicy.callbackEntryLoopWeight({ depth: loop.depth }),
+					255,
+				);
+				for (const block of loop.blocks) blocks[block] = Math.max(blocks[block]!, weight);
 			}
 			weights.set(site.caller, blocks);
 		}

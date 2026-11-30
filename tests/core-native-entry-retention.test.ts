@@ -12,8 +12,8 @@ import { connectCoreNativeEntries } from "../src/compiler/core/core-native-entry
 import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimization-report.ts";
 import { CORE_PROGRAM_SUMMARIES_ANALYSIS } from "../src/compiler/core/core-program-flow-analysis.ts";
 import {
+	coreProgramTransformBudgets,
 	CoreTransformCandidateService,
-	DEFAULT_CORE_TRANSFORM_BUDGETS,
 } from "../src/compiler/core/core-transform-candidates.ts";
 import type { CoreTransformCandidate } from "../src/compiler/core/core-transform-candidates.ts";
 import {
@@ -249,7 +249,7 @@ describe("retained native entry graph", () => {
 	it("releases retired code capacity while retaining proof-work consumption", () => {
 		const graph = refinedGraph(false, false);
 		const service = new CoreTransformCandidateService({
-			...DEFAULT_CORE_TRANSFORM_BUDGETS,
+			...coreProgramTransformBudgets("cross-call", 0),
 			perCallerGeneratedCode: 8,
 			programGeneratedCode: 8,
 			perCallerCompilerWork: 5,

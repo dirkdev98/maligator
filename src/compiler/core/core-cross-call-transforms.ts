@@ -153,7 +153,8 @@ import {
 import type { CoreControlPoint } from "./core-ir-control-flow.ts";
 import {
 	CORE_GENERATED_CODE_COST_WEIGHTS,
-	coreBlockLoopFrequency,
+	coreBlockLoopDepth,
+	coreLoopFrequency,
 } from "./core-ir-generated-cost.ts";
 import { CORE_LOOP_INDUCTION_ANALYSIS } from "./core-ir-loops.ts";
 import type { CoreIntegerRangeQuery, CoreIntegerRangeState } from "./core-ir-loops.ts";
@@ -194,6 +195,7 @@ import {
 	instantiateNativeInvocation,
 } from "./core-native-invocations.ts";
 import type { CoreNativeInvocation } from "./core-native-invocations.ts";
+import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import { coreModulePrivateNames } from "./core-private-names.ts";
 import type { CoreModulePrivateNameIndex } from "./core-private-names.ts";
 import {
@@ -238,8 +240,9 @@ import type { CoreChangeSet, CoreFunctionStore, CoreProgram } from "./core-store
 import { coreSynchronousCallbackConsumer } from "./core-synchronous-callbacks.ts";
 import type { CoreSynchronousCallbackConsumer } from "./core-synchronous-callbacks.ts";
 import {
+	clampCoreOptimizationLimit,
+	coreProgramTransformBudgets,
 	CoreTransformCandidateService,
-	DEFAULT_CORE_TRANSFORM_BUDGETS,
 } from "./core-transform-candidates.ts";
 import type {
 	CoreTransformBudgetLimits,
@@ -392,8 +395,8 @@ function inlineSourcePositions(
 	return result;
 }
 
-// The callback runs once per element, so its call site is weighted like a loop body.
-const ARRAY_ITERATION_CALLBACK_EXPOSURE = 8;
+const INLINE_SCAN_BLOCK_LIMIT = 256;
+const INLINE_SCAN_INSTRUCTION_LIMIT = 1_024;
 
 const INLINE_ENVIRONMENT_OPCODES: ReadonlySet<string> = new Set([
 	"loadCaptured",
@@ -954,9 +957,6 @@ function inlineTarget(
 	const moved = captureContext?.moved === true;
 	const loopsAllowed =
 		callbackConsumer || moved || captureContext?.sameScopeChain === true;
-	// Iteration amortizes callback expansion over its elements; program budgets still
-	// charge the loop and callback together before either graph is changed.
-	const largerBody = callbackConsumer || moved || expansion === "array-iteration";
 	if (
 		fn.isGenerator ||
 		fn.isAsync ||
@@ -1001,12 +1001,27 @@ function inlineTarget(
 			!functionParameters.has(fn.kernel.blockParameterValue(entryParameterStart + index))
 		)
 			return undefined;
+	const scanFeatures = {
+		callbackConsumer,
+		moved,
+		arrayIteration: expansion === "array-iteration",
+		construct: invocation === "construct",
+	};
+	const blockLimit = clampCoreOptimizationLimit(
+		coreOptimizationPolicy.inlineBodyBlockLimit(scanFeatures),
+		INLINE_SCAN_BLOCK_LIMIT,
+	);
+	const instructionLimit = clampCoreOptimizationLimit(
+		coreOptimizationPolicy.inlineBodyInstructionLimit(scanFeatures),
+		INLINE_SCAN_INSTRUCTION_LIMIT,
+	);
 	const visited = new Set<CoreBlockId>();
 	const active = new Set<CoreBlockId>();
 	const ordered: Array<CoreBlockId> = [];
 	const returns: Array<CoreValueId> = [];
 	let linear = true;
 	let loops = false;
+	let hasHandler = false;
 	let instructionCount = 0;
 	let scopedEnvironments = false;
 	const visit = (block: CoreBlockId): boolean => {
@@ -1016,13 +1031,12 @@ function inlineTarget(
 			return loopsAllowed;
 		}
 		if (visited.has(block)) return true;
+		const handler = fn.kernel.blockHandlerBlock(block);
 		// Handler regions stay with callback consumers: copied into a large caller, a
 		// protected region cost the caller more than the call saved.
-		if (
-			visited.size >= (largerBody ? 64 : 16) ||
-			(!callbackConsumer && fn.kernel.blockHandlerBlock(block) !== undefined)
-		)
+		if (visited.size >= blockLimit || (!callbackConsumer && handler !== undefined))
 			return false;
+		hasHandler ||= handler !== undefined;
 		visited.add(block);
 		active.add(block);
 		const kernel = fn.kernel;
@@ -1062,7 +1076,7 @@ function inlineTarget(
 					return false;
 			}
 			if (
-				++instructionCount > (largerBody ? 128 : 48) ||
+				++instructionCount > instructionLimit ||
 				(INLINE_UNSUPPORTED_OPCODES.has(opcode) &&
 					!restArguments.has(instruction) &&
 					!(
@@ -1108,7 +1122,6 @@ function inlineTarget(
 			}
 		}
 		const terminator = fn.blockTerminator(block);
-		const handler = fn.kernel.blockHandlerBlock(block);
 		if (handler !== undefined) {
 			linear = false;
 			if (!visit(handler)) return false;
@@ -1136,7 +1149,18 @@ function inlineTarget(
 		ordered.push(block);
 		return true;
 	};
-	if (!visit(fn.entry) || returns.length === 0) return undefined;
+	if (
+		!visit(fn.entry) ||
+		returns.length === 0 ||
+		coreOptimizationPolicy.inlineBody({
+			...scanFeatures,
+			blocks: visited.size,
+			instructions: instructionCount,
+			hasLoops: loops,
+			hasHandler,
+		}) !== true
+	)
+		return undefined;
 	// A scope the copy pushes lands on the caller's environment chain. Returns pop it, but
 	// a throw skips the pops, as the callee's frame drops its chain on any exit. A caller
 	// handler that catches it must restore its try statement's environment; the frontend
@@ -1971,7 +1995,7 @@ function offerFunctionCandidates(
 			: movedModuleFunctionContext(program, discovered, caller, callee, site, target);
 	};
 	const globalTargetUses = new Map<CoreFunctionId, number>();
-	const blockFrequencies = new Map<CoreBlockId, number>();
+	const blockFrequencies = new Map<CoreBlockId, { frequency: number; inLoop: boolean }>();
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
 	for (const site of outgoing) {
 		const target =
@@ -2058,9 +2082,9 @@ function offerFunctionCandidates(
 		const current = fn.instructionAttributes(site.instruction);
 		if (current[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true) continue;
 		const block = fn.instructionBlock(site.instruction);
-		let loopFrequency = blockFrequencies.get(block);
-		if (loopFrequency === undefined) {
-			loopFrequency = coreBlockLoopFrequency(
+		let loop = blockFrequencies.get(block);
+		if (loop === undefined) {
+			const depth = coreBlockLoopDepth(
 				analyses
 					.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, {
 						scope: "function",
@@ -2069,9 +2093,10 @@ function offerFunctionCandidates(
 					.ordinary(),
 				block,
 			);
-			blockFrequencies.set(block, loopFrequency);
+			loop = { frequency: coreLoopFrequency(depth), inLoop: depth > 0 };
+			blockFrequencies.set(block, loop);
 		}
-		const inLoop = loopFrequency > 1;
+		const { frequency: loopFrequency, inLoop } = loop;
 		const exposure = loopFrequency;
 		const iteration = coreArrayIterationCall(program, fn, site.instruction);
 		const createdCallback =
@@ -2137,6 +2162,15 @@ function offerFunctionCandidates(
 						inline.function,
 					) !== undefined;
 				const flatSingleton = singleton || guardedSingleton;
+				const callbackExposure = clampCoreOptimizationLimit(
+					coreOptimizationPolicy.arrayIterationCallbackExposure({
+						callFrequency: exposure,
+						callbackInstructions: inline.instructions.length,
+						locallyCreated: createdCallback !== undefined,
+						flatSingleton,
+					}),
+					255,
+				);
 				const generatedCodeCost =
 					32 +
 					inline.instructions.length +
@@ -2153,7 +2187,7 @@ function offerFunctionCandidates(
 					// The method is itself a loop over the callback, wherever it is called from.
 					priorityScore:
 						inlinePriorityScore(
-							exposure * ARRAY_ITERATION_CALLBACK_EXPOSURE,
+							exposure * callbackExposure,
 							generatedCodeCost,
 							CORE_GENERATED_CODE_COST_WEIGHTS.runtime.admissionCheck,
 						) -
@@ -2500,7 +2534,13 @@ function offerFunctionCandidates(
 						(synchronousCallback?.created === false
 							? 1 +
 								synchronousCallback.invocations *
-									CORE_GENERATED_CODE_COST_WEIGHTS.loopFrequency.base
+									clampCoreOptimizationLimit(
+										coreOptimizationPolicy.heldCallbackExposure({
+											callbacks: synchronousCallback.invocations,
+											specializingClone: false,
+										}),
+										255,
+									)
 							: 1),
 					regionCost?.generatedCode ?? generatedCodeCost,
 					open ? CORE_GENERATED_CODE_COST_WEIGHTS.runtime.guard : 0,
@@ -2572,7 +2612,6 @@ const CALLBACK_SPECIALIZATION_SCOPED_OPCODES: ReadonlySet<string> = new Set([
 ]);
 
 const CALLBACK_SPECIALIZATION_VARIANTS = 16;
-const CALLBACK_SPECIALIZATION_ROUNDS = 3;
 const CALLBACK_SPECIALIZATION_MAX_INSTRUCTIONS = 256;
 
 function callbackSpecializationScope(
@@ -2648,7 +2687,7 @@ function callbackUseRepeats(
 		const operand = fn.kernel.useOperand(use);
 		if (operand === 0) {
 			cfg ??= buildCoreControlFlow(program, fn.id);
-			if (coreBlockLoopFrequency(cfg, fn.instructionBlock(instruction)) > 1) return true;
+			if (coreBlockLoopDepth(cfg, fn.instructionBlock(instruction)) > 0) return true;
 			continue;
 		}
 		const site = summaries.targets.site(fn.id, instruction);
@@ -2798,18 +2837,24 @@ function specializeCoreCallbackArguments(
 		const targetFn = program.function(group.target);
 		const cost = targetFn.liveStorageCounts().instructions;
 		const representative = group.sites[0]!.instruction;
+		const specializingClone = group.sites.some((site) => clones.has(site.caller));
+		const callbackExposure = clampCoreOptimizationLimit(
+			coreOptimizationPolicy.heldCallbackExposure({
+				callbacks: group.closures.length,
+				specializingClone,
+			}),
+			255,
+		);
 		const offered = service.offer({
 			kind: "callback-specialization",
 			caller: group.target,
 			site: representative,
 			revision: summaries.version(group.target),
 			// A clone pays off once the callees it forwards its closures to are specialized too.
-			priorityClass: group.sites.some((site) => clones.has(site.caller)) ? 1 : 2,
+			priorityClass: specializingClone ? 1 : 2,
 			// Each shared site stops dispatching to every held closure once per consumer loop iteration.
 			priorityScore: inlinePriorityScore(
-				group.sites.length *
-					(1 +
-						group.closures.length * CORE_GENERATED_CODE_COST_WEIGHTS.loopFrequency.base),
+				group.sites.length * (1 + group.closures.length * callbackExposure),
 				cost,
 				0,
 			),
@@ -6754,8 +6799,10 @@ export function runCoreCrossCallTransforms(
 	candidateService?: CoreTransformCandidateService,
 	readAccessors = true,
 	collectAccessorWork = false,
+	liveInstructions = 0,
 ): CoreCrossCallTransformResult {
-	const phaseLimits = limits ?? DEFAULT_CORE_TRANSFORM_BUDGETS;
+	const phaseLimits =
+		limits ?? coreProgramTransformBudgets("cross-call", liveInstructions);
 	const service = candidateService ?? new CoreTransformCandidateService(phaseLimits);
 	const budgetBaseline = service.statistics();
 	const accessorWork: CoreReadAccessorWork | undefined = collectAccessorWork
@@ -6804,15 +6851,34 @@ export function runCoreCrossCallTransforms(
 	const optimizedFunctions = new Set<CoreFunctionId>();
 	// Clones are new functions rather than growth of their callers, so they draw on a budget of their own.
 	// Each clone is charged to the function it copies; the variant cap bounds that per function.
+	const cloneBudgetFeatures = {
+		liveInstructions,
+		maximumVariants: CALLBACK_SPECIALIZATION_VARIANTS,
+		maximumInstructions: CALLBACK_SPECIALIZATION_MAX_INSTRUCTIONS,
+	};
+	const cloneCallerCeiling =
+		4 * CALLBACK_SPECIALIZATION_VARIANTS * CALLBACK_SPECIALIZATION_MAX_INSTRUCTIONS;
 	const cloneLimits: CoreTransformBudgetLimits = Object.freeze({
 		...phaseLimits,
-		perCallerGeneratedCode:
-			CALLBACK_SPECIALIZATION_VARIANTS * CALLBACK_SPECIALIZATION_MAX_INSTRUCTIONS,
-		perCallerCompilerWork:
-			2 * CALLBACK_SPECIALIZATION_VARIANTS * CALLBACK_SPECIALIZATION_MAX_INSTRUCTIONS,
-		programGeneratedCode: phaseLimits.programGeneratedCode,
-		programCompilerWork: phaseLimits.programCompilerWork,
+		perCallerGeneratedCode: clampCoreOptimizationLimit(
+			coreOptimizationPolicy.callbackCloneBudget({
+				...cloneBudgetFeatures,
+				budget: "generatedCode",
+			}),
+			cloneCallerCeiling,
+		),
+		perCallerCompilerWork: clampCoreOptimizationLimit(
+			coreOptimizationPolicy.callbackCloneBudget({
+				...cloneBudgetFeatures,
+				budget: "compilerWork",
+			}),
+			cloneCallerCeiling,
+		),
 	});
+	const cloneRounds = clampCoreOptimizationLimit(
+		coreOptimizationPolicy.callbackCloneRounds({ liveInstructions }),
+		8,
+	);
 	const cloneVariants = new Map<CoreFunctionId, number>();
 	const clones = new Set<CoreFunctionId>();
 	let cloneGeneratedCode = 0;
@@ -6899,21 +6965,27 @@ export function runCoreCrossCallTransforms(
 		}
 		// Clones of forwarding helpers expose their callees' sites to the next round. Each
 		// round reconsiders every candidate, since one declined earlier may now fit.
-		for (
-			let round = 0;
-			focus === undefined && round < CALLBACK_SPECIALIZATION_ROUNDS;
-			round++
-		) {
-			const share = (round + 1) / CALLBACK_SPECIALIZATION_ROUNDS;
+		for (let round = 0; focus === undefined && round < cloneRounds; round++) {
+			const roundFeatures = { wave, round, rounds: cloneRounds, liveInstructions };
 			const roundLimits: CoreTransformBudgetLimits = Object.freeze({
 				...cloneLimits,
-				programGeneratedCode: Math.max(
-					0,
-					Math.ceil(cloneLimits.programGeneratedCode * share) - cloneGeneratedCode,
+				programGeneratedCode: clampCoreOptimizationLimit(
+					coreOptimizationPolicy.callbackCloneRoundBudget({
+						...roundFeatures,
+						budget: "generatedCode",
+						total: cloneLimits.programGeneratedCode,
+						consumed: cloneGeneratedCode,
+					}),
+					Math.max(0, cloneLimits.programGeneratedCode - cloneGeneratedCode),
 				),
-				programCompilerWork: Math.max(
-					0,
-					Math.ceil(cloneLimits.programCompilerWork * share) - cloneCompilerWork,
+				programCompilerWork: clampCoreOptimizationLimit(
+					coreOptimizationPolicy.callbackCloneRoundBudget({
+						...roundFeatures,
+						budget: "compilerWork",
+						total: cloneLimits.programCompilerWork,
+						consumed: cloneCompilerWork,
+					}),
+					Math.max(0, cloneLimits.programCompilerWork - cloneCompilerWork),
 				),
 			});
 			const roundService = new CoreTransformCandidateService(roundLimits);
