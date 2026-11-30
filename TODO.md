@@ -483,7 +483,13 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       eval-enabled runtime takes 7.5 to 9.5 minutes per variant on Linux runners, and
       native global setup took 24 to 27 minutes in three runs. Each shard keeps its own
       native cache while test files move between shards, so cold builds happen more
-      often than their inputs change.
+      often than their inputs change. Native prepare doesn't build the development eval
+      runtimes some tests need, so after a runtime change the first such test in a
+      shard builds one inside its time limit: `primitive-numeric` (mutable primordials)
+      436 to 919 s on Linux against a 1,200 s limit, the eval case of
+      `development-fragments` 176 to 473 s, `regexp-normalize-retention` 141 to 301 s
+      on macOS. These need eval, so the fix is a preparation for those runtimes, or
+      prepare deriving the runtimes from the selected files.
 
 - [ ] Remove aggregate transport-size ceilings from root-compiler requests,
       dependency metadata, diagnostics, and thrown values. Preserve structured

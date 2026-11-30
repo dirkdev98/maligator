@@ -3,9 +3,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import {
+	hostInstallerSymbol,
+	NODE_FS_READ_STREAM_INSTALLER,
+} from "../../src/compiler/frontend/host-modules.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
+	buildNativeBinaryResult,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -14,14 +20,24 @@ import {
 it("reads a file with only the named createReadStream import", () => {
 	const outDir = mkdtempSync(path.join(tmpdir(), "mal-fs-read-stream-"));
 	try {
-		const binary = buildNativeBinary({
+		// Only a source-closed program narrows the import to the read-stream installer.
+		// The harness default enables eval, which installs the complete fs module next to
+		// Fetch and HTTP, links the URL parser through them, and bakes the eval compiler
+		// into a production runtime.
+		const { binaryPath, programImage } = buildNativeBinaryResult({
 			fixture: "tests/local/node-fs-read-stream.mjs",
 			name: "node-fs-read-stream",
 			mainFile: HOST_MAIN,
 			production: true,
+			config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 			outDir,
 		});
-		expect(runToStdout(binary).trim()).toBe(
+		const installers = programImage.runtime.hostInstalls.map(
+			({ installer }) => installer,
+		);
+		expect(installers).toContain(NODE_FS_READ_STREAM_INSTALLER);
+		expect(installers).not.toContain(hostInstallerSymbol("node:fs"));
+		expect(runToStdout(binaryPath).trim()).toBe(
 			readFileSync("bench/size/hello.txt", "utf8").trim(),
 		);
 	} finally {
