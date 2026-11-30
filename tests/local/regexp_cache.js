@@ -14,7 +14,7 @@ function caught(fn) {
 }
 
 const objects = [];
-for (let i = 0; i < 100; i++) objects.push(new RegExp("(a)(b)?", "g"));
+for (let i = 0; i < 100; i++) objects.push(new RegExp(["(a)", "(b)?"].join(""), "g"));
 
 check("fresh objects keep distinct identity", objects[0] !== objects[1]);
 
@@ -85,6 +85,49 @@ check(
 	"different flags do not alias",
 	!new RegExp("a").test("A") && new RegExp("a", "i").test("A"),
 );
+
+for (let round = 0; round < 3; round++) {
+	const globalPattern = new RegExp(["(a)", "b"].join("/"), "g");
+	const foldedPattern = new RegExp(["(a)", "b"].join("/"), ["i", "g"].join(""));
+	const stickyPattern = new RegExp(["(a)", "b"].join("/"), "gy");
+	check(
+		"computed patterns keep distinct flags",
+		!globalPattern.test("xA/B") &&
+			foldedPattern.test("xA/B") &&
+			!stickyPattern.test("xa/b"),
+	);
+	check(
+		"computed patterns expose escaped source and canonical flags",
+		foldedPattern.source === "(a)\\/b" &&
+			globalPattern.flags === "g" &&
+			foldedPattern.flags === "gi" &&
+			stickyPattern.flags === "gy",
+	);
+	check(
+		"cached computed matches update legacy statics",
+		RegExp.input === "xA/B" && RegExp.lastMatch === "A/B" && RegExp.$1 === "A",
+	);
+}
+
+let invalidCount = 0;
+for (let i = 0; i < 2; i++) {
+	try {
+		new RegExp("(");
+	} catch (error) {
+		if (error instanceof SyntaxError) invalidCount++;
+	}
+}
+check("invalid patterns still throw", invalidCount === 2);
+
+let invalidComputedCount = 0;
+for (let i = 0; i < 2; i++) {
+	try {
+		new RegExp(["bad", "("].join(""), "g");
+	} catch (error) {
+		if (error instanceof SyntaxError) invalidComputedCount++;
+	}
+}
+check("invalid computed patterns throw on each construction", invalidComputedCount === 2);
 
 const fastRecord = /^level=([A-Z]+);user=([a-z]+)-([0-9]+);action=([a-z]+);/.exec(
 	"level=INFO;user=alpha-17;action=read;tail",
@@ -509,6 +552,21 @@ check(
 		/keep(\d)/g.test("keep1"),
 );
 
+const survivorPattern = ["keep", "(\\d)"].join("-");
+new RegExp(survivorPattern, "g");
+const computedSurvivor = new RegExp(survivorPattern, "g");
+let computedMatches = true;
+for (let i = 0; i < 80; i++) {
+	const pattern = new RegExp(["item", i, "x"].join("-"));
+	computedMatches &&= pattern.test(`item-${i}-x`);
+}
+check(
+	"computed patterns keep matching across many distinct constructions",
+	computedMatches &&
+		computedSurvivor.exec("keep-7")?.[1] === "7" &&
+		new RegExp(["keep", "(\\d)"].join("-"), "g").test("keep-8"),
+);
+
 const recompiled = /old/;
 recompiled.compile("new(\\d)", "g");
 check(
@@ -655,16 +713,6 @@ check(
 	"literal replacements of every result length keep the subject between matches",
 	JSON.stringify(literalReplacements) === '["",true,"aĀb","q[z]","%5d",""]',
 );
-
-let invalidCount = 0;
-for (let i = 0; i < 2; i++) {
-	try {
-		new RegExp("(");
-	} catch (error) {
-		if (error instanceof SyntaxError) invalidCount++;
-	}
-}
-check("invalid patterns still throw", invalidCount === 2);
 
 const originalPrototypeFlags = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags");
 let replacedPrototypeFlagsCalls = 0;

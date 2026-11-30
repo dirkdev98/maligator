@@ -497,6 +497,12 @@ static void regexp_initialize_state(
 }
 
 #define REGEXP_TEMPLATE_LIMIT 4096
+enum {
+    REGEXP_COMPUTED_TEMPLATE_LIMIT = 32,
+    REGEXP_COMPUTED_TEMPLATE_MISS_INDEX_BITS = 6,
+    REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN = 256,
+    REGEXP_COMPUTED_TEMPLATE_MAX_FLAGS = 7,
+};
 
 /**
  * The Latin-1 code units that can begin a match of a pattern anchored by `^` without
@@ -515,11 +521,28 @@ typedef struct RegexpTemplate {
     u32 bits;
 } RegexpTemplate;
 
+typedef struct RegexpComputedTemplate {
+    c16 *units;
+    void *matcher;
+    u64 hash;
+    u32 pattern_length;
+    u32 flags_length;
+    u32 bits;
+} RegexpComputedTemplate;
+
+typedef struct RegexpComputedTemplates {
+    usize count;
+    RegexpComputedTemplate entries[2 * REGEXP_COMPUTED_TEMPLATE_LIMIT];
+    u64 recent_miss_hashes[1u << REGEXP_COMPUTED_TEMPLATE_MISS_INDEX_BITS];
+    u64 recent_miss_bits;
+} RegexpComputedTemplates;
+
 /** Open addressing over (pattern, flags) identity; a null pattern marks a free entry. */
 struct MalRegExpTemplates {
     RegexpTemplate *entries;
     usize capacity;
     usize count;
+    RegexpComputedTemplates *computed;
 };
 
 static void regexp_templates_free(MalVm *vm) {
@@ -528,6 +551,14 @@ static void regexp_templates_free(MalVm *vm) {
     for (usize i = 0; i < templates->capacity; i++) {
         mal_gc_process_release(mal_regexp_release_matcher(templates->entries[i].matcher));
         free(templates->entries[i].first_units);
+    }
+    if (templates->computed != nullptr) {
+        RegexpComputedTemplates *computed = templates->computed;
+        for (usize i = 0; i < countof(computed->entries); i++) {
+            mal_gc_process_release(mal_regexp_release_matcher(computed->entries[i].matcher));
+            free(computed->entries[i].units);
+        }
+        free(computed);
     }
     free(templates->entries);
     free(templates);
@@ -559,20 +590,7 @@ static bool regexp_templates_grow(struct MalRegExpTemplates *templates) {
     return true;
 }
 
-// Every regex literal evaluation constructs from the same atom pair. Atoms and
-// image constants live as long as the VM, so their identity names one compiled
-// program for the VM's lifetime: re-evaluation borrows its matcher, skipping flag
-// parsing, the pattern copy, the engine's cache search, a matcher allocation, and
-// the object's reference. Entries are never evicted, since objects may still borrow
-// them, so pairs past the limit and any other string take the full path. Returns the
-// pair's entry, the free entry it would take, or null.
-static RegexpTemplate *regexp_template_slot(
-    MalVm *vm, const MalString *pattern, const MalString *flags
-) {
-    if ((!pattern->property_atom && pattern->header.storage != MAL_HEAP_STORAGE_IMMORTAL) ||
-        (!flags->property_atom && flags->header.storage != MAL_HEAP_STORAGE_IMMORTAL)) {
-        return nullptr;
-    }
+static struct MalRegExpTemplates *regexp_templates_get(MalVm *vm) {
     struct MalRegExpTemplates *templates = vm->regexp_templates;
     if (templates == nullptr) {
         templates = calloc(1, sizeof(*templates));
@@ -583,6 +601,21 @@ static RegexpTemplate *regexp_template_slot(
         }
         vm->regexp_templates = templates;
     }
+    return templates;
+}
+
+static bool regexp_template_has_identity(const MalString *pattern, const MalString *flags) {
+    return (pattern->property_atom || pattern->header.storage == MAL_HEAP_STORAGE_IMMORTAL) &&
+        (flags->property_atom || flags->header.storage == MAL_HEAP_STORAGE_IMMORTAL);
+}
+
+// Atoms and image constants live as long as the VM, so their identity names one
+// matcher that objects can borrow for the VM's lifetime.
+static RegexpTemplate *regexp_template_slot(
+    MalVm *vm, const MalString *pattern, const MalString *flags
+) {
+    struct MalRegExpTemplates *templates = regexp_templates_get(vm);
+    if (templates == nullptr) return nullptr;
     if (templates->count < REGEXP_TEMPLATE_LIMIT &&
         (templates->count + 1) * 2 > templates->capacity && !regexp_templates_grow(templates)) {
         return nullptr;
@@ -594,6 +627,81 @@ static RegexpTemplate *regexp_template_slot(
         index = (index + 1) & (templates->capacity - 1);
     }
     return templates->count < REGEXP_TEMPLATE_LIMIT ? &templates->entries[index] : nullptr;
+}
+
+static u64 regexp_computed_template_hash(const MalString *pattern, const MalString *flags) {
+    return (mal_string_hash(pattern) ^ (mal_string_hash(flags) << 1)) * UINT64_C(0x9e3779b97f4a7c15);
+}
+
+static bool regexp_computed_template_units_equal(MalString *string, const c16 *units) {
+    for (usize i = 0; i < mal_string_length(string); i++) {
+        if (mal_string_code_unit_at(string, i) != units[i]) return false;
+    }
+    return true;
+}
+
+static RegexpComputedTemplate *regexp_computed_template_slot(
+    MalVm *vm, MalString *pattern, MalString *flags
+) {
+    usize pattern_length = mal_string_length(pattern);
+    usize flags_length = mal_string_length(flags);
+    if (pattern_length > REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN ||
+        flags_length > REGEXP_COMPUTED_TEMPLATE_MAX_FLAGS) return nullptr;
+    struct MalRegExpTemplates *templates = regexp_templates_get(vm);
+    if (templates == nullptr) return nullptr;
+    if (templates->computed == nullptr) {
+        templates->computed = calloc(1, sizeof(*templates->computed));
+        if (templates->computed == nullptr) return nullptr;
+    }
+    RegexpComputedTemplates *computed = templates->computed;
+    u64 hash = regexp_computed_template_hash(pattern, flags);
+    usize mask = countof(computed->entries) - 1;
+    usize index = (hash >> 32) & mask;
+    for (;;) {
+        RegexpComputedTemplate *entry = &computed->entries[index];
+        if (entry->units == nullptr) {
+            if (computed->count >= REGEXP_COMPUTED_TEMPLATE_LIMIT) return nullptr;
+            // Require recent reuse before reserving a slot for the VM's lifetime.
+            usize miss_index = hash >> (64 - REGEXP_COMPUTED_TEMPLATE_MISS_INDEX_BITS);
+            u64 miss_bit = UINT64_C(1) << miss_index;
+            if (computed->recent_miss_hashes[miss_index] == hash &&
+                (computed->recent_miss_bits & miss_bit) != 0) return entry;
+            computed->recent_miss_hashes[miss_index] = hash;
+            computed->recent_miss_bits |= miss_bit;
+            return nullptr;
+        }
+        if (entry->hash == hash &&
+            entry->pattern_length == pattern_length && entry->flags_length == flags_length &&
+            regexp_computed_template_units_equal(pattern, entry->units) &&
+            regexp_computed_template_units_equal(flags, entry->units + pattern_length)) {
+            return entry;
+        }
+        index = (index + 1) & mask;
+    }
+}
+
+static bool regexp_computed_template_fill(
+    MalVm *vm, RegexpComputedTemplate *entry, MalString *pattern, MalString *flags,
+    void *matcher, u32 bits
+) {
+    usize pattern_length = mal_string_length(pattern);
+    usize flags_length = mal_string_length(flags);
+    // Own only the key units. The original strings may be collected while other
+    // RegExps still borrow the matcher, so entries stay until VM teardown.
+    c16 *units = malloc(sizeof(*units) * (pattern_length + flags_length + 1));
+    if (units == nullptr) return false;
+    mal_string_copy_range_to(pattern, 0, pattern_length, units);
+    mal_string_copy_range_to(flags, 0, flags_length, units + pattern_length);
+    *entry = (RegexpComputedTemplate) {
+        .units = units,
+        .matcher = matcher,
+        .hash = regexp_computed_template_hash(pattern, flags),
+        .pattern_length = (u32) pattern_length,
+        .flags_length = (u32) flags_length,
+        .bits = bits,
+    };
+    vm->regexp_templates->computed->count++;
+    return true;
 }
 
 // Compiles a pattern under parsed flags; null for a pattern the engine rejects.
@@ -749,11 +857,20 @@ static void regexp_template_fill(
 }
 
 static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str) {
-    RegexpTemplate *template = regexp_template_slot(vm, pattern, flags_str);
-    if (template != nullptr && template->pattern == pattern && template->flags == flags_str) {
-        regexp_initialize_state(
-            vm, re, template->matcher, true, pattern, flags_str, template->bits);
-        return true;
+    RegexpTemplate *template = nullptr;
+    RegexpComputedTemplate *computed = nullptr;
+    if (regexp_template_has_identity(pattern, flags_str)) {
+        template = regexp_template_slot(vm, pattern, flags_str);
+        if (template != nullptr && template->matcher != nullptr) {
+            regexp_initialize_state(vm, re, template->matcher, true, pattern, flags_str, template->bits);
+            return true;
+        }
+    } else {
+        computed = regexp_computed_template_slot(vm, pattern, flags_str);
+        if (computed != nullptr && computed->matcher != nullptr) {
+            regexp_initialize_state(vm, re, computed->matcher, true, pattern, flags_str, computed->bits);
+            return true;
+        }
     }
     u32 bits;
     if (!regexp_parse_flags(flags_str, &bits)) {
@@ -767,10 +884,10 @@ static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern
     }
     if (template != nullptr) {
         regexp_template_fill(vm, template, pattern, flags_str, matcher, bits);
-        regexp_initialize_state(vm, re, matcher, true, pattern, flags_str, bits);
-        return true;
     }
-    regexp_initialize_state(vm, re, matcher, false, pattern, flags_str, bits);
+    bool borrowed = template != nullptr || (computed != nullptr &&
+        regexp_computed_template_fill(vm, computed, pattern, flags_str, matcher, bits));
+    regexp_initialize_state(vm, re, matcher, borrowed, pattern, flags_str, bits);
     return true;
 }
 
@@ -779,9 +896,10 @@ static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern
 static const RegexpTemplate *regexp_template_bind(
     MalVm *vm, MalString *pattern, MalString *flags
 ) {
+    if (!regexp_template_has_identity(pattern, flags)) return nullptr;
     RegexpTemplate *template = regexp_template_slot(vm, pattern, flags);
     if (template == nullptr) return nullptr;
-    if (template->pattern == pattern && template->flags == flags) return template;
+    if (template->matcher != nullptr) return template;
     u32 bits;
     if (!regexp_parse_flags(flags, &bits)) return nullptr;
     void *matcher = regexp_compile_pattern(pattern, bits);

@@ -601,10 +601,6 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Cache compiled RegExp matchers for runtime-created patterns. The template cache
-      only keys interned pattern strings, so `new RegExp(source)` with a computed
-      `source` recompiles on every call, even when the same text repeats.
-
 - [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,220
       instructions against Node's 740; `test()` and projected execs now run at or below
       Node. Inside the call (825): the C entry and RegExpBuiltinExec frame with its
