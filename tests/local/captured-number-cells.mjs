@@ -166,6 +166,28 @@ record(
 	compoundUpdates.map((update) => update()),
 );
 
+function makeDirectUpdates() {
+	let total = -0;
+	let mixed = 0;
+	const addNumber = (delta) => (total += +(delta * 0.5));
+	const addMixed = (delta) => (mixed += +(delta * 0.5));
+	const overwrite = () => {
+		total = 10;
+		mixed = "text";
+	};
+	return { addNumber, addMixed, overwrite };
+}
+const { addNumber, addMixed, overwrite } = makeDirectUpdates();
+const beforeOverwrite = [addNumber(-0), addNumber(1.5), addMixed(1.5)];
+overwrite();
+record("direct-updates", [
+	beforeOverwrite,
+	addNumber(3),
+	addNumber(1 / 0),
+	addNumber(0 / 0),
+	addMixed(3),
+]);
+
 function compoundCoercion() {
 	let text = "7";
 	let calls = 0;

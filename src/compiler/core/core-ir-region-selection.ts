@@ -1700,6 +1700,11 @@ function directEntryOpportunities(
 								undefined,
 								calls,
 								joinedFields,
+								undefined,
+								undefined,
+								undefined,
+								undefined,
+								analyses,
 							);
 							fieldParameters = joinedFields;
 							selectedCalls = calls;
@@ -1736,6 +1741,11 @@ function directEntryOpportunities(
 							undefined,
 							calls,
 							numericFields,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							analyses,
 						);
 						if (variant.resultRepresentation === "f64") {
 							fieldParameters = numericFields;
@@ -1851,6 +1861,10 @@ function directEntryOpportunities(
 							selectedCalls,
 							undefined,
 							exactOperationResultMasks,
+							undefined,
+							undefined,
+							undefined,
+							analyses,
 						);
 						valueRepresentations = variant.valueRepresentations;
 						instructionFacts = variant.instructionFacts;
@@ -2248,6 +2262,7 @@ class RecordPlanning {
 			undefined,
 			resultFields,
 			frozenParameters,
+			this.#analyses,
 		);
 		const generatedCode = Math.max(8, [...fn.instructionIds()].length);
 		// Each call also stops allocating and initializing the records it consumes.
@@ -2396,6 +2411,7 @@ function keepSuppliedRecordParameters(
 				undefined,
 				entry.resultFields,
 				supplies.length === 0 ? undefined : recordParameters,
+				analyses,
 			);
 			return Object.freeze({
 				...(supplies.length === 0 ? ordinary : entry),
@@ -2456,6 +2472,7 @@ function linkRecordForwards(
 			callOverrides,
 			resultFields,
 			entry.recordParameters,
+			analyses,
 		);
 		return Object.freeze({ ...entry, ...variant, callOverrides });
 	});

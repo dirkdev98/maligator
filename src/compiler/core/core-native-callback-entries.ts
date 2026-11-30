@@ -182,6 +182,12 @@ export function coreNativeCallbackEntryOpportunities(
 						parametersFor(seed.representations),
 						seed.exactArity ? seed.representations : undefined,
 						calls,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						analyses,
 					);
 					let representations = seed.representations,
 						callSites = calls,
@@ -198,6 +204,12 @@ export function coreNativeCallbackEntryOpportunities(
 							parametersFor(nominated),
 							seed.exactArity ? nominated : undefined,
 							guardedCalls,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							undefined,
+							analyses,
 						);
 						const baselineNumbers = new Set(
 							(baseline.instructionFacts ?? [])
@@ -240,6 +252,12 @@ export function coreNativeCallbackEntryOpportunities(
 											parametersFor(relaxed),
 											seed.exactArity ? relaxed : undefined,
 											guardedCalls,
+											undefined,
+											undefined,
+											undefined,
+											undefined,
+											undefined,
+											analyses,
 										);
 								const retained = numericGains(relaxedEntry);
 								if ([...gains].some((instruction) => !retained.has(instruction)))

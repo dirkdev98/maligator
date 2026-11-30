@@ -4,6 +4,7 @@ import {
 	COMPILER_VALUE_KIND_STRING,
 	COMPILER_VALUE_KIND_TOP,
 } from "../shared/compiler-value-kinds.ts";
+import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { CORE_BUILTIN_CALLBACK_EFFECT_FACT } from "./core-builtin-effects.ts";
 import { analyzeCoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
 import type { CoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
@@ -14,10 +15,14 @@ import type { CoreLoopInductionAnalysis } from "./core-ir-loops.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import type { CoreDirectEntryPlan, CorePlanRepresentation } from "./core-ir-regions.ts";
 import type {
+	CoreNumericCapturedCells,
 	CoreValueKindAnalysis,
 	CoreValueKindInputs,
 } from "./core-ir-value-kinds.ts";
-import { analyzeCoreValueKinds } from "./core-ir-value-kinds.ts";
+import {
+	analyzeCoreValueKinds,
+	CORE_NUMERIC_CAPTURED_CELL_ANALYSIS,
+} from "./core-ir-value-kinds.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { analyzeCoreNativeEntryControlFlow } from "./core-native-entry-reachability.ts";
@@ -37,6 +42,7 @@ const representationProofs = new WeakMap<
 		readonly fn: CoreFunctionStore;
 		readonly program: CoreProgram;
 		readonly programFlowRevision: number | undefined;
+		readonly capturedNumberVersions: { functions: number; body: number } | undefined;
 		readonly versions: CoreFunctionVersions;
 		readonly resultRepresentation: CorePlanRepresentation;
 		readonly controlFlow: CoreNativeEntryControlFlow | undefined;
@@ -63,6 +69,7 @@ export function analyzeCoreNativeEntry(
 	callOverrides?: CoreDirectEntryPlan["callOverrides"],
 	resultFields?: CoreDirectEntryPlan["resultFields"],
 	recordParameters?: CoreDirectEntryPlan["recordParameters"],
+	analyses?: CoreAnalysisManager,
 ): {
 	readonly valueRepresentations: ReadonlyArray<CorePlanRepresentation>;
 	readonly resultRepresentation: CorePlanRepresentation;
@@ -78,11 +85,25 @@ export function analyzeCoreNativeEntry(
 				: representation === "string"
 					? COMPILER_VALUE_KIND_STRING
 					: COMPILER_VALUE_KIND_TOP;
+	let numericCells: CoreNumericCapturedCells | undefined;
+	let usesCapturedNumberProof = false;
 	const kindInputs: CoreValueKindInputs = {
 		parameterMasks: parameters.map(mask),
 		operationResultMask(instruction, result) {
 			const exact = exactOperationResultMasks.get(instruction);
 			if (exact !== undefined) return exact;
+			const opcode = fn.instructionOpcodeName(instruction);
+			if (
+				opcode === "loadCaptured" &&
+				analyses !== undefined &&
+				program.editingFunctions.size === 0 &&
+				(numericCells ??= analyses.get(CORE_NUMERIC_CAPTURED_CELL_ANALYSIS, {
+					scope: "program",
+				})).loadIsNumber(fn, instruction)
+			) {
+				usesCapturedNumberProof = true;
+				return COMPILER_VALUE_KIND_NUMBER;
+			}
 			if (fields !== undefined) {
 				const field = fields.loads.find((load) => load.instruction === instruction);
 				if (field !== undefined) return mask(fields.representations[field.field]);
@@ -93,7 +114,6 @@ export function analyzeCoreNativeEntry(
 				result !== fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction))
 			)
 				return undefined;
-			const opcode = fn.instructionOpcodeName(instruction);
 			if (opcode === "loadArgument" || opcode === "loadStaticArgument")
 				return mask(arguments_[fn.instructionAttributes(instruction).index as number]);
 			return undefined;
@@ -246,6 +266,12 @@ export function analyzeCoreNativeEntry(
 		fn,
 		program,
 		programFlowRevision: callbackEffectRevision,
+		capturedNumberVersions: usesCapturedNumberProof
+			? {
+					functions: program.programVersion("functions"),
+					body: program.functionVersion("body"),
+				}
+			: undefined,
 		versions: fn.versions,
 		resultRepresentation,
 		controlFlow,
@@ -279,13 +305,30 @@ export function coreNativeEntryControlFlow(
 	fn: CoreFunctionStore,
 	entry: CoreDirectEntryPlan,
 ): CoreNativeEntryControlFlow | undefined {
+	return currentRepresentationProof(fn, entry)?.controlFlow;
+}
+
+function currentRepresentationProof(fn: CoreFunctionStore, entry: CoreDirectEntryPlan) {
 	const proof =
 		entry.valueRepresentations === undefined
 			? undefined
 			: representationProofs.get(entry.valueRepresentations);
-	return proof?.fn === fn && coreFunctionVersionsAreCurrent(fn, proof.versions)
-		? proof.controlFlow
-		: undefined;
+	if (proof?.fn !== fn || !coreFunctionVersionsAreCurrent(fn, proof.versions)) return;
+	const { program, programFlowRevision, capturedNumberVersions } = proof;
+	if (
+		programFlowRevision !== undefined &&
+		programFlowRevision !== program.programFlowRevision
+	)
+		return;
+	// A sibling closure can write to the same cell without changing this function's versions.
+	if (
+		capturedNumberVersions !== undefined &&
+		(program.editingFunctions.size !== 0 ||
+			capturedNumberVersions.functions !== program.programVersion("functions") ||
+			capturedNumberVersions.body !== program.functionVersion("body"))
+	)
+		return;
+	return proof;
 }
 
 // Compact only references to these same proven contracts; dead calls retain their semantic facts.
@@ -352,7 +395,7 @@ export function coreNativeEntryProofIsCurrent(
 			entry.instructionFacts === undefined &&
 			entry.callOverrides === undefined
 		);
-	const proof = representationProofs.get(entry.valueRepresentations);
+	const proof = currentRepresentationProof(fn, entry);
 	const same = <T>(
 		left: ReadonlyArray<T> | undefined,
 		right: ReadonlyArray<T> | undefined,
@@ -363,10 +406,7 @@ export function coreNativeEntryProofIsCurrent(
 				left.length === right.length &&
 				left.every((value, i) => value === right[i]);
 	return (
-		proof?.fn === fn &&
-		(proof.programFlowRevision === undefined ||
-			proof.programFlowRevision === proof.program.programFlowRevision) &&
-		coreFunctionVersionsAreCurrent(fn, proof.versions) &&
+		proof !== undefined &&
 		proof.resultRepresentation === entry.resultRepresentation &&
 		same(proof.parameters, entry.parameterRepresentations) &&
 		same(proof.arguments, entry.argumentRepresentations) &&

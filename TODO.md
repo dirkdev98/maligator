@@ -218,11 +218,6 @@ static generated-code size and helper counts do not establish runtime cost.
       element's number check: 15 ARM64 instructions per element in a summing loop, where
       the f64-counter path keeps them in registers and needs 14.
 
-- [ ] Give direct native entries the Number kind of captured cells. `analyzeCoreNativeEntry`
-      in `core-ir-region-selection.ts` builds its own kind inputs, so a closure with an
-      f64-parameter direct entry still reads and updates its Number-only cells through
-      the generic unary helper, while the same closure without one adds on the int32 tag.
-
 - [ ] Serve call sites with a different argument signature without boxing. Region
       selection gives each function one scalar entry, chosen by call weight, and counts
       a missing argument as boxed. For `function scale(values, k = 1)`, `scale(values, 2)`

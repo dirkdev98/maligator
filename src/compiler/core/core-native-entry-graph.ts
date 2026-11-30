@@ -204,7 +204,19 @@ export function connectCoreNativeEntries(
 			return undefined;
 		const variant =
 			prepared ??
-			analyzeCoreNativeEntry(program, cfg(target), parameters, arguments_, callSites);
+			analyzeCoreNativeEntry(
+				program,
+				cfg(target),
+				parameters,
+				arguments_,
+				callSites,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				analyses,
+			);
 		if (
 			resultOnly &&
 			(variant.resultRepresentation === "boxed" ||
@@ -329,6 +341,9 @@ export function connectCoreNativeEntries(
 			undefined,
 			masks,
 			callOverrides,
+			undefined,
+			undefined,
+			analyses,
 		);
 		node.entry = Object.freeze({ ...entry, ...variant, callOverrides });
 		for (const [instruction, mask] of masks) node.resultMasks.set(instruction, mask);

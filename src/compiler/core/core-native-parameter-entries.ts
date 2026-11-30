@@ -123,7 +123,19 @@ export function coreNumericParameterEntryOpportunities(
 										fn.kernel.valueDefinitionOwner(value) as CoreInstructionId,
 									),
 						);
-					const variant = analyzeCoreNativeEntry(program, cfg, nominated, undefined, []);
+					const variant = analyzeCoreNativeEntry(
+						program,
+						cfg,
+						nominated,
+						undefined,
+						[],
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						analyses,
+					);
 					// Loop values, recurrences included, that the canonical body keeps boxed.
 					if (
 						!variant.valueRepresentations.some(
