@@ -16,10 +16,9 @@ import ffiResourceArrayBuild from "../fixtures/ffi-resource-arrays/maligator.bui
 import { ffiResourceArrayCompilerEnvironment } from "../helpers/ffi-resource-array-compiler.ts";
 import {
 	defaultProductEvalConfig,
-	owningArgumentForwardingEvalConfig,
 	preparedNativeEvalConfig,
 } from "../helpers/native-eval-config.ts";
-import { nativePreparations } from "../helpers/native-preparations.ts";
+import { selectedNativePreparations } from "../helpers/native-preparations.ts";
 
 const compilerSourceDirectory = path.resolve("src");
 const compilerEntrypoint = path.resolve("src/compiler/pipeline/eval-compiler-entry.mts");
@@ -69,50 +68,45 @@ export function setup(project: TestProject): void {
 		config: preparedNativeEvalConfig(profile),
 	});
 	const statsEnvironment = { ...environment, MAL_PERF_STATS: "1" };
-	const variants: Array<Preparation> = [internal(environment, {})];
 	// Vitest records selected paths before global setup; collected files are still empty.
-	const required = new Set(
-		project.vitest.state
-			.getPaths()
-			.flatMap((file) => nativePreparations(process.cwd(), path.resolve(file))),
+	const required = selectedNativePreparations(
+		process.cwd(),
+		project.vitest.state.getPaths(),
 	);
-	if (required.has("realms-disabled")) {
-		variants.push(internal(environment, { realms: false }));
-	}
-	if (!perfStatsEnabled(environment) && required.has("perf-stats")) {
-		variants.push(internal(statsEnvironment, {}));
-	}
-	if (required.has("locked-perf-stats")) {
-		variants.push(
-			internal(statsEnvironment, {
-				primordials: "locked",
-			}),
-		);
-	}
-	if (required.has("product-eval-defaults")) {
-		variants.push({
-			environment,
-			label: "eval runtime (product defaults)",
-			config: defaultProductEvalConfig(),
-		});
-	}
-	if (required.has("owning-argument-forwarding")) {
-		for (const primordials of ["mutable", "locked"] as const) {
-			variants.push({
-				environment,
-				label: `owning argument forwarding runtime (${primordials} primordials)`,
-				config: owningArgumentForwardingEvalConfig(primordials),
-			});
+	const inheritedStats = perfStatsEnabled(environment);
+	const variants = required.flatMap((preparation): Array<Preparation> => {
+		switch (preparation) {
+			case "default-eval":
+				return [internal(environment, {})];
+			case "realms-disabled":
+				return [internal(environment, { realms: false })];
+			case "locked-realms":
+				return [internal(environment, { primordials: "locked" })];
+			case "perf-stats":
+				return inheritedStats ? [] : [internal(statsEnvironment, {})];
+			case "locked-perf-stats":
+				return inheritedStats && required.includes("locked-realms")
+					? []
+					: [internal(statsEnvironment, { primordials: "locked" })];
+			case "product-eval-defaults":
+				return [
+					{
+						environment,
+						label: "eval runtime (product defaults)",
+						config: defaultProductEvalConfig(),
+					},
+				];
+			case "ffi-resource-arrays":
+				return [
+					{
+						environment: ffiResourceArrayCompilerEnvironment(environment),
+						label: "FFI resource-array runtime",
+						config: resolveBuildConfig(ffiResourceArrayBuild),
+						production: true,
+					},
+				];
 		}
-	}
-	if (required.has("ffi-resource-arrays")) {
-		variants.push({
-			environment: ffiResourceArrayCompilerEnvironment(environment),
-			label: "FFI resource-array runtime",
-			config: resolveBuildConfig(ffiResourceArrayBuild),
-			production: true,
-		});
-	}
+	});
 	const progress = new CommandProgress("native-prepare", { cacheLease: false });
 	for (const [index, variant] of variants.entries()) {
 		progress.stage(index + 1, variants.length, variant.label);

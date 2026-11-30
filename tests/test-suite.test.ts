@@ -343,6 +343,31 @@ describe("test suite planner", () => {
 		expect(plan("--lane", "sanitizer", "--shard", "2/3")).toEqual(shards[1]);
 	});
 
+	it("reports the eval preparations for each native shard's selection", () => {
+		const stages = [1, 2, 3].flatMap((index) => {
+			const plan = JSON.parse(
+				runSuite(
+					"full",
+					"--native-remainder",
+					"--lane",
+					"native",
+					"--shard",
+					`${index}/3`,
+					"--plan=json",
+				),
+			) as { stages: Array<{ files: Array<string>; nativePreparations: Array<string> }> };
+			return plan.stages;
+		});
+		const primitiveNumeric = stages.find((stage) =>
+			stage.files.includes("tests/native/primitive-numeric.test.ts"),
+		);
+		const developmentFragments = stages.find((stage) =>
+			stage.files.includes("tests/native/development-fragments.test.ts"),
+		);
+		expect(primitiveNumeric?.nativePreparations).toContain("realms-disabled");
+		expect(developmentFragments?.nativePreparations).toContain("product-eval-defaults");
+	});
+
 	it("allocates sanitizer files and nested builds within the requested worker budget", () => {
 		const plan = JSON.parse(
 			runSuite(

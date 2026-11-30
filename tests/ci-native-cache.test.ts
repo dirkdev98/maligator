@@ -255,26 +255,29 @@ describe("CI native cache snapshots", () => {
 		expect(existsSync(path.join(shared, fixture))).toBe(false);
 	});
 
-	it("leaves what the restored shared snapshot holds out of a job line", () => {
+	it("shares eval components across jobs and retains each job's additional variants", () => {
 		const now = Date.now();
 		const owner = path.join(directory, "owner");
-		const common = publishAction(owner, "runtime-archive", "common", 10, now);
-		const commonBake = publishBake(owner, "a", now);
+		publishAction(owner, "runtime-archive", "common", 10, now);
+		const commonEval = publishAction(owner, "eval-component", "common-eval", 10, now);
+		publishBake(owner, "a", now);
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, owner, { part: "shared" });
 
 		const root = path.join(directory, "cache");
 		importSnapshot(shared, root, "shared");
+		expect(snapshotContents(root)).toContain(commonEval);
 		const variant = publishAction(root, "runtime-archive", "sanitized", 10, now);
+		const variantEval = publishAction(root, "eval-component", "variant-eval", 10, now);
 		const variantBake = publishBake(root, "b", now);
 		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
 
 		const line = path.join(directory, "line");
 		exportSnapshot(line, root, { withoutShared: snapshotContents(shared) });
 
-		expect(snapshotContents(line)).toEqual(new Set([variant, variantBake, fixture]));
-		expect(existsSync(path.join(line, common))).toBe(false);
-		expect(existsSync(path.join(line, commonBake))).toBe(false);
+		expect(snapshotContents(line)).toEqual(
+			new Set([variant, variantEval, variantBake, fixture]),
+		);
 	});
 
 	it("leaves every shared stage out of the line of the job that saves the shared snapshot", () => {

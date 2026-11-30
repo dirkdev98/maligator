@@ -26,7 +26,10 @@ import {
 	workerCount,
 	workerEnvironment,
 } from "../src/worker-budget.ts";
-import { nativePreparations } from "../tests/helpers/native-preparations.ts";
+import {
+	nativeShardPreparations,
+	selectedNativePreparations,
+} from "../tests/helpers/native-preparations.ts";
 import {
 	commandEnvironmentPlan,
 	mergeCommandRequirements,
@@ -818,7 +821,7 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 		return files.map((file) => ({
 			id: `${stage}:${file}`,
 			seconds: durations.files.get(file) ?? fallbackSeconds,
-			preparations: isNativeTest(file) ? nativePreparations(root, file) : [],
+			preparations: isNativeTest(file) ? nativeShardPreparations(root, file) : [],
 		}));
 	});
 	const selected = new Set(
@@ -916,6 +919,10 @@ if (jsonPlan) {
 					name: command.name,
 					parent: command.parent ?? command.name,
 					files: testFiles(command),
+					nativePreparations:
+						command.kind !== "native" || command.env?.MAL_NATIVE_PREWARM === "0"
+							? []
+							: selectedNativePreparations(root, testFiles(command)),
 					invocation: formatCommand(command),
 					requirements: command.requirements,
 					workers: stageWorkers(command),

@@ -3,11 +3,18 @@ import * as path from "node:path";
 import ts from "typescript-v6-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TestProject } from "vitest/node";
-import { perfStatsDefines } from "../src/build-flags.ts";
+import { buildDerivationFromConfig } from "../src/build-config.ts";
+import type { ResolvedBuildConfig } from "../src/build-config.ts";
+import { normalizeNativeFeatures, perfStatsDefines } from "../src/build-flags.ts";
 import { resolveNativeBuildContext } from "../src/native-build-context.ts";
 import type { NativeBuildContextOptions } from "../src/native-build-context.ts";
 import { ensureNativeArtifacts } from "../src/runtime-build.ts";
 import type { BuildOptions } from "../src/test-harness.ts";
+import {
+	defaultProductEvalConfig,
+	owningArgumentForwardingEvalConfig,
+	preparedNativeEvalConfig,
+} from "./helpers/native-eval-config.ts";
 import { setup } from "./native/setup.ts";
 
 vi.mock("../src/native-build-context.ts", () => ({
@@ -29,6 +36,21 @@ function selectedProject(...files: Array<string>): TestProject {
 function preparedContexts(): Array<NativeBuildContextOptions> {
 	return vi.mocked(resolveNativeBuildContext).mock.calls.map(([options]) => options!);
 }
+
+const nativeTestSources = readdirSync("tests/native", {
+	recursive: true,
+	encoding: "utf8",
+})
+	.filter((file) => file.endsWith(".test.ts"))
+	.sort()
+	.map((file) =>
+		ts.createSourceFile(
+			file,
+			readFileSync(path.join("tests/native", file), "utf8"),
+			ts.ScriptTarget.Latest,
+			true,
+		),
+	);
 
 function implicitInstrumentedConsumers(): Array<{ file: string }> {
 	const overrides = new Set<keyof BuildOptions>([
@@ -52,17 +74,7 @@ function implicitInstrumentedConsumers(): Array<{ file: string }> {
 		["buildBackendPairFromOneProgramImage", 0],
 	]);
 	const consumers: Array<{ file: string }> = [];
-	for (const file of readdirSync("tests/native", {
-		recursive: true,
-		encoding: "utf8",
-	}).sort()) {
-		if (!file.endsWith(".test.ts")) continue;
-		const source = ts.createSourceFile(
-			file,
-			readFileSync(path.join("tests/native", file), "utf8"),
-			ts.ScriptTarget.Latest,
-			true,
-		);
+	for (const source of nativeTestSources) {
 		const imported = new Map<string, number>();
 		for (const statement of source.statements) {
 			if (
@@ -124,9 +136,118 @@ function implicitInstrumentedConsumers(): Array<{ file: string }> {
 			ts.forEachChild(expression, visit);
 		};
 		visit(source);
-		if (usesInstrumentation) consumers.push({ file });
+		if (usesInstrumentation) consumers.push({ file: source.fileName });
 	}
 	return consumers;
+}
+
+function option(object: ts.Node | undefined, name: string): ts.Expression | undefined {
+	if (object === undefined || !ts.isObjectLiteralExpression(object)) return undefined;
+	const property = object.properties.findLast(
+		(property) =>
+			property.name !== undefined &&
+			ts.isIdentifier(property.name) &&
+			property.name.text === name,
+	);
+	if (property === undefined) return undefined;
+	if (ts.isPropertyAssignment(property)) return property.initializer;
+	if (ts.isShorthandPropertyAssignment(property)) return property.name;
+	return undefined;
+}
+
+function primordialsRequested(
+	value: ts.Expression | undefined,
+): Array<"mutable" | "locked"> {
+	if (value === undefined) return ["mutable"];
+	if (ts.isStringLiteral(value) && (value.text === "mutable" || value.text === "locked"))
+		return [value.text];
+	return ["mutable", "locked"];
+}
+
+function realmsRequested(value: ts.Expression | undefined): Array<boolean> {
+	if (value === undefined || value.kind === ts.SyntaxKind.TrueKeyword) return [true];
+	if (value.kind === ts.SyntaxKind.FalseKeyword) return [false];
+	return [false, true];
+}
+
+function enclosingBuildEnvironment(node: ts.Node): ts.Expression | undefined {
+	for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+		if (
+			ts.isPropertyAssignment(parent) &&
+			ts.isIdentifier(parent.name) &&
+			parent.name.text === "config"
+		)
+			return option(parent.parent, "environment");
+	}
+	return undefined;
+}
+
+function declaredEvalConsumers() {
+	const helpers = new Map<
+		string,
+		(call: ts.CallExpression) => Array<ResolvedBuildConfig>
+	>([
+		["defaultProductEvalConfig", () => [defaultProductEvalConfig()]],
+		[
+			"owningArgumentForwardingEvalConfig",
+			(call) =>
+				primordialsRequested(call.arguments[0]).map(owningArgumentForwardingEvalConfig),
+		],
+		[
+			"preparedNativeEvalConfig",
+			(call) => {
+				const profile = call.arguments[0];
+				return primordialsRequested(option(profile, "primordials")).flatMap(
+					(primordials) =>
+						realmsRequested(option(profile, "realms")).map((realms) =>
+							preparedNativeEvalConfig({ primordials, realms }),
+						),
+				);
+			},
+		],
+	]);
+	return nativeTestSources.flatMap((source) => {
+		const imported = new Map<
+			string,
+			(call: ts.CallExpression) => Array<ResolvedBuildConfig>
+		>();
+		for (const statement of source.statements) {
+			if (
+				!ts.isImportDeclaration(statement) ||
+				!ts.isStringLiteral(statement.moduleSpecifier) ||
+				!statement.moduleSpecifier.text.endsWith("/native-eval-config.ts")
+			)
+				continue;
+			const bindings = statement.importClause?.namedBindings;
+			if (bindings === undefined || !ts.isNamedImports(bindings)) continue;
+			for (const binding of bindings.elements) {
+				const helper = helpers.get((binding.propertyName ?? binding.name).text);
+				if (helper !== undefined) imported.set(binding.name.text, helper);
+			}
+		}
+		if (imported.size === 0) return [];
+		const expected = new Map<string, Array<string>>();
+		const visit = (node: ts.Node): void => {
+			if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+				const configs = imported.get(node.expression.text)?.(node) ?? [];
+				const stats = option(enclosingBuildEnvironment(node), "MAL_PERF_STATS");
+				for (const config of configs) {
+					const defines = [
+						...buildDerivationFromConfig(config).features.cDefines,
+						...(stats !== undefined && ts.isStringLiteral(stats) && stats.text === "1"
+							? ["-DMAL_PERF_STATS=1"]
+							: []),
+					];
+					expected.set(defines.join(" "), defines);
+				}
+			}
+			ts.forEachChild(node, visit);
+		};
+		visit(source);
+		return expected.size === 0
+			? []
+			: [{ file: source.fileName, expected: [...expected.values()] }];
+	});
 }
 
 describe("native runtime preparation", () => {
@@ -145,7 +266,11 @@ describe("native runtime preparation", () => {
 		"prepares the selected instrumented profile for $file before hooks",
 		({ file }) => {
 			setup(selectedProject(file));
-			const contexts = preparedContexts();
+			const contexts = preparedContexts().filter(
+				(context) =>
+					context.features?.primordialsLocked === false &&
+					context.features.realmsEnabled === true,
+			);
 			expect(contexts).toHaveLength(2);
 			expect(contexts.map((context) => perfStatsDefines(context.environment))).toEqual([
 				[],
@@ -169,6 +294,24 @@ describe("native runtime preparation", () => {
 		},
 	);
 
+	it.each(declaredEvalConsumers())(
+		"prepares the declared eval flavors for $file",
+		({ file, expected }) => {
+			setup(selectedProject(file));
+			const prepared = preparedContexts().flatMap((context) =>
+				context.features?.evalEnabled === true && !context.production
+					? [
+							[
+								...normalizeNativeFeatures(context.features).cDefines,
+								...perfStatsDefines(context.environment),
+							],
+						]
+					: [],
+			);
+			for (const defines of expected) expect(prepared).toContainEqual(defines);
+		},
+	);
+
 	it("prepares the instrumented archive once for multiple selected consumers", () => {
 		setup(selectedProject("map-get-set-cache.test.ts", "collection-direct.test.ts"));
 		expect(ensureNativeArtifacts).toHaveBeenCalledTimes(2);
@@ -187,22 +330,44 @@ describe("native runtime preparation", () => {
 		expect(ensureNativeArtifacts).toHaveBeenCalledWith(contexts.at(-1));
 	});
 
-	it("prepares both owning argument forwarding runtimes before the timed tests", () => {
-		setup(selectedProject("owning-argument-forwarding.test.ts"));
-		const contexts = preparedContexts().filter(
-			(context) => context.features?.realmsEnabled === false,
+	it.each([
+		{ file: "primitive-numeric.test.ts", locked: false, realms: false },
+		{ file: "shadow-realm.test.ts", locked: false, realms: false },
+		{ file: "development-fragments.test.ts", locked: true, realms: false },
+		{ file: "regexp-normalize-retention.test.ts", locked: true, realms: false },
+		{ file: "static-values-baseline.test.ts", locked: true, realms: true },
+	])(
+		"prepares the requested development eval archive for $file",
+		({ file, locked, realms }) => {
+			setup(selectedProject(file));
+			expect(preparedContexts().map((context) => context.features)).toContainEqual(
+				expect.objectContaining({
+					evalEnabled: true,
+					realmsEnabled: realms,
+					primordialsLocked: locked,
+				}),
+			);
+		},
+	);
+
+	it("prepares each realms-off eval archive once for fixtures with the same native inputs", () => {
+		setup(
+			selectedProject(
+				"primitive-numeric.test.ts",
+				"development-fragments.test.ts",
+				"regexp-normalize-retention.test.ts",
+				"owning-argument-forwarding.test.ts",
+			),
 		);
-		expect(contexts.map((context) => context.features?.primordialsLocked)).toEqual([
+		const realmsOff = preparedContexts().filter(
+			(context) =>
+				context.features?.evalEnabled === true &&
+				context.features.realmsEnabled === false,
+		);
+		expect(realmsOff.map((context) => context.features?.primordialsLocked)).toEqual([
 			false,
 			true,
 		]);
-		for (const context of contexts) {
-			expect(context.features).toMatchObject({
-				evalEnabled: true,
-				intlEnabled: false,
-			});
-			expect(ensureNativeArtifacts).toHaveBeenCalledWith(context);
-		}
 	});
 
 	it.each(["arguments-forwarding.test.ts", "arguments-alias.test.ts"])(

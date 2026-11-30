@@ -21,7 +21,7 @@ const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared
        node scripts/ci-native-cache.ts export DIRECTORY --shared
        node scripts/ci-native-cache.ts export DIRECTORY [--without-shared | --without SHARED]
 
-Moves completed Rust library, compiler overlay, runtime C objects and archives,
+Moves completed Rust library, compiler overlay, eval components, runtime C objects and archives,
 generated C and Wasm actions, eval-compiler bakes, then ThinLTO cache entries,
 between the Maligator cache and a GitHub Actions cache directory. All of them are
 content-addressed: a restored entry whose inputs no longer match is never read, so a
@@ -31,9 +31,9 @@ what was read within 14 days of the most recent use: first the bakes and then th
 actions this job read, then ThinLTO entries, then older actions, each in stage order
 and newest first. It reports a digest so unchanged snapshots are not saved again.
 
-The Rust libraries, runtime objects and archives, compiler overlay objects and bakes
-of a lane are the same in all of its jobs, so they travel in one shared snapshot per
-lane. --shared exports only those for the job that owns the lane's shared snapshot;
+The lane owner publishes Rust libraries, runtime objects and archives, eval
+components, compiler overlay objects and bakes in one shared snapshot.
+--shared exports only those stages and bakes;
 a job line leaves out everything the restored shared snapshot holds (--without), or
 every shared stage when its job owns the shared snapshot (--without-shared).`;
 
@@ -42,6 +42,7 @@ every shared stage when its job owns the shared snapshot (--without-shared).`;
 const STAGES = [
 	"rust-library",
 	"wasm-rust",
+	"eval-component",
 	"compiler-overlay-object",
 	"runtime-object",
 	"runtime-archive",
@@ -79,9 +80,9 @@ interface ThinLtoEntry {
 	size: number;
 	mtimeMs: number;
 }
-// The stages every job of a lane reads alike; see the usage text.
 const SHARED_STAGES = new Set([
 	"rust-library",
+	"eval-component",
 	"compiler-overlay-object",
 	"runtime-object",
 	"runtime-archive",
