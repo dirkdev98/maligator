@@ -3242,6 +3242,7 @@ function netSocketMethods(kind: "NetSocket" | "TlsSocket") {
 			],
 			[returned(BOOLEAN), "write"],
 			[mutableDispatch, "destroy", "pause", "resume"],
+			[callback, "_destroy"],
 		),
 	]);
 }
