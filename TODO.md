@@ -178,10 +178,11 @@ static generated-code size and helper counts do not establish runtime cost.
       `preserve_none` code. Left: `preserve_most` on more runtime helpers that never call
       user code, and fewer values live across calls in call-heavy bodies.
 
-- [ ] Extend the String method chain's guarded direct form to `re.test` on a
-      const-bound regexp and to the guarded String sites it still misses (43 of 287 on
-      Express: span exclusions, method loads in another block, and loads with several
-      uses).
+- [ ] Extend the String method chain's guarded direct form to the guarded String sites
+      it still misses (43 of 287 on Express: span exclusions, method loads in another
+      block, and loads with several uses). `re.test` on a const-bound regexp already
+      reaches the guarded matcher call; also capturing its method lookup saved 0.04% of
+      Express instructions, too little for its planning and wire cost.
 
 - [ ] Order program-wide specialization discovery by hotness or cost. The discovery
       budget skips about half of Express's functions for every local specialization,
