@@ -63,8 +63,6 @@ export interface CoreTransformCandidate {
 	readonly factoryProjection?: CoreFactoryProjection;
 	readonly generatorFusion?: CoreGeneratorFusion;
 	readonly readAccessorLoopEligible?: true;
-	/** The call ran in the recorded run, so its inline may copy the callee's loops. */
-	readonly copiesLoops?: true;
 	readonly generatedCodeCost: number;
 	readonly compilerWorkCost: number;
 	readonly expansive: boolean;
@@ -125,58 +123,6 @@ export function coreProgramTransformBudgets(
 }
 
 export const CORE_SPECIALIZATION_EXPANSIONS_PER_FUNCTION = 4;
-
-/**
- * The retired instructions a candidate would have saved over a recorded
- * development run: 0 when the work it removes never ran, undefined when unknown.
- */
-export type CoreTransformRecordedSaving = (
-	candidate: CoreTransformCandidate,
-) => number | undefined;
-
-/** Applied transforms by whether their work ran, while candidates are ordered by it. */
-export interface CoreTransformSiteCountApplications {
-	readonly ran: number;
-	readonly unknown: number;
-	readonly neverRan: number;
-}
-
-const UNKNOWN_HEAT = 0;
-const NEVER_RAN_HEAT = -1;
-
-/**
- * Work that ran comes first, by recorded saving; unknown work next; work that never
- * ran last. Code only breaks ties, through the static order: dividing the saving by
- * the generated code buys many small inlines over the callback and construct inlines
- * that save more per execution, which made a self-compile slower.
- */
-function recordedHeat(saving: number | undefined): number {
-	if (saving === undefined) return UNKNOWN_HEAT;
-	if (saving <= 0) return NEVER_RAN_HEAT;
-	return saving;
-}
-
-/**
- * A stable order by priority class, then by heat, so the static order breaks
- * ties. Heat never crosses a class: classes rank transform families by cost and
- * risk, which a recorded saving doesn't capture. Nor does it move the transforms
- * inside a target ahead of a candidate that copies the target: inlining into the
- * target first can take it past the inliner's limits, so the copy then fails.
- */
-function orderWithinClassesByHeat(
-	candidates: ReadonlyArray<CoreTransformCandidate>,
-	heat: (candidate: CoreTransformCandidate) => number,
-): Array<CoreTransformCandidate> {
-	return candidates
-		.map((candidate, index) => ({ candidate, index, heat: heat(candidate) }))
-		.sort(
-			(left, right) =>
-				left.candidate.priorityClass - right.candidate.priorityClass ||
-				right.heat - left.heat ||
-				left.index - right.index,
-		)
-		.map(({ candidate }) => candidate);
-}
 
 export interface CoreTransformBudgetStatistics {
 	readonly considered: number;
@@ -357,10 +303,6 @@ export class CoreTransformCandidateService {
 	readonly #retirableEntries = new WeakSet<CoreTransformCandidate>();
 	readonly #siteExpansions = new Map<CoreFunctionId, Map<CoreInstructionId, number>>();
 	readonly #caller = new Map<CoreFunctionId, CallerConsumption>();
-	#recordedSaving: CoreTransformRecordedSaving | undefined;
-	// Read when a candidate is offered, while its site is still in its caller.
-	readonly #heat = new WeakMap<CoreTransformCandidate, number>();
-	readonly #siteCountApplications = { ran: 0, unknown: 0, neverRan: 0 };
 	#considered = 0;
 	#applied = 0;
 	#declined = 0;
@@ -382,28 +324,8 @@ export class CoreTransformCandidateService {
 		return this.#fairScheduling ? roundRobinByCaller(opportunities) : opportunities;
 	}
 
-	/**
-	 * Order queued candidates within each priority class by what they would have
-	 * saved in a recorded run, until called again without an estimate. Applies to
-	 * the fair schedule, from the next candidate offered on.
-	 */
-	orderByRecordedSaving(saving: CoreTransformRecordedSaving | undefined): void {
-		this.#recordedSaving = saving;
-	}
-
-	siteCountApplications(): CoreTransformSiteCountApplications {
-		return Object.freeze({ ...this.#siteCountApplications });
-	}
-
 	offer(candidate: CoreTransformCandidate): boolean {
 		if (!this.consider(candidate)) return false;
-		if (this.#recordedSaving !== undefined)
-			this.#heat.set(
-				candidate,
-				recordedHeat(
-					hasCallerSite(candidate) ? this.#recordedSaving(candidate) : undefined,
-				),
-			);
 		pushCandidate(this.#queue, candidate);
 		return true;
 	}
@@ -441,11 +363,6 @@ export class CoreTransformCandidateService {
 				candidatePrecedes(left, right) ? -1 : candidatePrecedes(right, left) ? 1 : 0,
 			);
 		this.#fairQueue = roundRobinByCaller(candidates);
-		if (this.#recordedSaving !== undefined)
-			this.#fairQueue = orderWithinClassesByHeat(
-				this.#fairQueue,
-				(candidate) => this.#heat.get(candidate) ?? UNKNOWN_HEAT,
-			);
 		this.#fairCursor = 0;
 		const next = this.#fairQueue[0];
 		if (next !== undefined) this.#fairCursor = 1;
@@ -603,13 +520,6 @@ export class CoreTransformCandidateService {
 		this.#compilerWork += candidate.compilerWorkCost;
 		this.#applied++;
 		this.#appliedByKind[candidate.kind]++;
-		const heat =
-			this.#recordedSaving === undefined ? undefined : this.#heat.get(candidate);
-		if (heat !== undefined) {
-			if (heat === NEVER_RAN_HEAT) this.#siteCountApplications.neverRan++;
-			else if (heat === UNKNOWN_HEAT) this.#siteCountApplications.unknown++;
-			else this.#siteCountApplications.ran++;
-		}
 		if (
 			candidate.kind === "direct-entry" &&
 			!candidate.expansive &&

@@ -1,5 +1,3 @@
-import { formatCoreFeedbackReport } from "./core-feedback.ts";
-import type { CoreFeedbackReport } from "./core-feedback.ts";
 import type {
 	CoreOptimizationPlan,
 	CoreOptimizationPlanStatistics,
@@ -16,7 +14,6 @@ import type {
 	CoreOptimizationRuntimeCounterReaders,
 } from "./core-optimization-owners.ts";
 import type { CoreConstructionStatistics, CoreProgram } from "./core-store.ts";
-import type { CoreTransformSiteCountApplications } from "./core-transform-candidates.ts";
 
 export type CoreInstrumentationMode = "off" | "phases" | "counters" | "full";
 
@@ -109,8 +106,6 @@ export interface CoreOptimizationReport {
 	readonly queue: CoreQueueWorkReport;
 	readonly budget: CoreBudgetWorkReport;
 	readonly counters: CoreCompilerWorkCounters;
-	/** Present when the compilation was given development-run feedback and collects counters. */
-	readonly feedback?: CoreFeedbackReport;
 }
 
 export interface CoreCompilerWorkCounters {
@@ -249,8 +244,6 @@ export interface CoreTransformWorkReport {
 	readonly wildcardAggregateRecomputations: number;
 	readonly exactReverseCallerVisits: number;
 	readonly wildcardReverseCallerVisits: number;
-	/** Applied cross-call transforms by how often their sites ran, when feedback ordered them. */
-	readonly siteCountApplications?: CoreTransformSiteCountApplications;
 }
 
 export interface CoreProgramWorkReport {
@@ -1437,8 +1430,5 @@ export function formatCoreOptimizationReport(
 			label: "Core optimizer budget",
 			value: `${report.budget.workItems} work items, ${report.budget.edits} edits, exhausted ${report.budget.exhaustedPasses.join(", ") || "none"}`,
 		},
-		...(report.feedback === undefined
-			? []
-			: [{ label: "Core feedback", value: formatCoreFeedbackReport(report.feedback) }]),
 	];
 }

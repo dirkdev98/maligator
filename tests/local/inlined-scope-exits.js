@@ -25,23 +25,6 @@ function main() {
 		return -1;
 	}
 
-	function scan(text, stop) {
-		let count = 0;
-		for (let index = 0; index < text.length; index++) {
-			if (index === stop) throw new RangeError("scan");
-			count += text.charCodeAt(index);
-		}
-		return count;
-	}
-
-	function scanScoped(text, stop) {
-		for (let index = 0; index < text.length; index++) {
-			pending.push(() => index);
-			if (index === stop) throw new RangeError("scanScoped");
-		}
-		return text.length;
-	}
-
 	function rounds(later) {
 		return later.map((read) => read()).join(",");
 	}
@@ -159,27 +142,6 @@ function main() {
 		return `${rounds(later)};${found}`;
 	}
 
-	// A call the recording saw run may carry the callee's loop into the caller.
-	function recordedCalls(stop) {
-		const later = [];
-		let caught = 0;
-		for (let round = 0; round < 3; round++) {
-			later.push(() => round);
-			try {
-				caught += scan("abc", stop);
-			} catch {
-				caught += 1;
-			}
-			try {
-				caught += scanScoped("abc", stop);
-			} catch {
-				caught += 10;
-			}
-			later.push(() => round + caught * 10);
-		}
-		return `${rounds(later)};${caught}`;
-	}
-
 	for (let pass = 0; pass < 3; pass++) {
 		pending.length = 0;
 		console.log(caughtInCaller(8));
@@ -197,7 +159,6 @@ function main() {
 		console.log(attempts.join(" "));
 		console.log(consumerCaught(1));
 		console.log(consumerReturned(5 + pass));
-		console.log(recordedCalls(1));
 		console.log(rounds(pending));
 	}
 }

@@ -17,7 +17,6 @@
 #include "bound_function_object.h"
 #include "builtin_object.h"
 #include "checked_size.h"
-#include "feedback.h"
 #include "fiber.h"
 #include "function_object.h"
 #include "gc.h"
@@ -136,7 +135,6 @@ static void mal_vm_seed_function_known_own_slot_ics(
         MalValue key = mal_value_from_string(vm->string_constant_atoms[string_index]);
         mal_vm_seed_known_own_slot_ic(
             vm, &pool->sites[ic_index], key, candidate_count, &data[offset]);
-        MAL_FEEDBACK_OBSERVE_SEED(&pool->sites[ic_index]);
         offset += candidate_count * 3;
     }
 }
@@ -1016,7 +1014,6 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
 	MalFiber *main_fiber = malloc(sizeof(MalFiber));
 	mal_fiber_init_main(main_fiber, vm);
 	mal_profile_init(vm);
-	mal_feedback_init(vm);
 }
 
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
@@ -1147,7 +1144,6 @@ void mal_vm_free(MalVm *vm) {
         free(entry);
     }
 	mal_profile_finish(vm);
-	mal_feedback_finish(vm);
     mal_vm_run_runtime_cleanups(vm);
     // Tear down fibers. Spawned fibers own their stack + exec buffers (freed by
     // mal_fiber_destroy); the main fiber adopted vm->value_stack / vm->frames, so
@@ -2432,7 +2428,6 @@ static inline void mal_vm_init_function_frame(
 #if MAL_REALMS
     frame->realm = vm->current_realm;
 #endif
-    MAL_FEEDBACK_OBSERVE_ENTRY(function_index, registers, function->parameter_count);
 }
 
 bool mal_vm_push_function_frame(
@@ -3504,38 +3499,27 @@ void mal_vm_interpret(
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_to_property_key(frame, instruction));
                 break;
             MAL_VM_CASE(CALL_SPREAD) {
-                MAL_FEEDBACK_OBSERVE_CALL(
-                    instruction, mal_op_value_operand(frame, instruction->as.call_spread.callee),
-                    mal_op_value_operand(frame, instruction->as.call_spread.this_value));
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_spread(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CALL_REST_ARGUMENTS) {
-                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, false);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_REST_ARGUMENTS) {
-                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_rest_arguments(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CALL_SPREAD_ITERABLE) {
-                MAL_FEEDBACK_OBSERVE_CALL(
-                    instruction,
-                    mal_op_value_operand(frame, instruction->as.call_spread_iterable.callee),
-                    mal_op_value_operand(frame, instruction->as.call_spread_iterable.this_value));
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
                     mal_op_call_spread_iterable(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_SPREAD) {
-                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct_spread(frame, instruction));
                 break;
             }
             MAL_VM_CASE(CONSTRUCT_SPREAD_ITERABLE) {
-                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(
                     mal_op_construct_spread_iterable(frame, instruction));
                 break;
@@ -3993,11 +3977,6 @@ void mal_vm_interpret(
                 break;
 
             MAL_VM_CASE(CALL) {
-                // Before the guarded builtin paths, so a builtin called through a
-                // variable is recorded too.
-                MAL_FEEDBACK_OBSERVE_CALL(
-                    instruction, mal_op_value_operand(frame, instruction->as.call.callee),
-                    mal_op_value_operand(frame, instruction->as.call.this_value));
                 const i32 *call_data = frame->function->instruction_data +
                     instruction->as.call.data_offset;
                 i32 guarded_tag = call_data[3 + call_data[2] + call_data[0]];
@@ -4122,7 +4101,6 @@ void mal_vm_interpret(
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_call_known(frame, instruction));
                 break;
             MAL_VM_CASE(CONSTRUCT) {
-                MAL_FEEDBACK_OBSERVE_INVOCATION(instruction, true);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_CALL(mal_op_construct(frame, instruction));
                 break;
             }

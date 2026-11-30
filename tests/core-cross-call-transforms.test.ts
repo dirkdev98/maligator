@@ -1,19 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { ESTree } from "meriyah";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { CoreAnalysisManager } from "../src/compiler/core/core-analysis-manager.ts";
 import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
 import { runCoreCrossCallTransforms } from "../src/compiler/core/core-cross-call-transforms.ts";
 import { CoreEditor } from "../src/compiler/core/core-editor.ts";
-import {
-	CoreFeedbackCalls,
-	CoreFeedbackEntries,
-	CoreFeedbackTargets,
-} from "../src/compiler/core/core-feedback.ts";
-import type { CoreFeedbackSource } from "../src/compiler/core/core-feedback.ts";
 import { lowerSemanticProgramToCore } from "../src/compiler/core/core-frontend.ts";
 import {
 	CoreFunctionOptimizationResources,
@@ -44,7 +37,6 @@ import type {
 	CoreTransformCandidate,
 } from "../src/compiler/core/core-transform-candidates.ts";
 import { optimizeCore } from "../src/compiler/core/optimize.ts";
-import { forEachEstreeChild } from "../src/compiler/frontend/estree-traversal.ts";
 import { parseModule } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
@@ -705,168 +697,6 @@ describe("bounded Core cross-call transforms", () => {
 		).toEqual([1, 2, 3, 4]);
 	});
 
-	describe("ordered by recorded savings", () => {
-		const candidate = (site: number, priorityClass: number): CoreTransformCandidate => ({
-			kind: "inline",
-			caller: site as never,
-			site: site as never,
-			revision: 0,
-			priorityClass,
-			priorityScore: site,
-			targets: [],
-			generatedCodeCost: 1,
-			compilerWorkCost: 1,
-			expansive: false,
-		});
-		// Site to what it would have saved: 0 never ran, undefined unknown.
-		const savings = new Map<number, number | undefined>([
-			[1, 0],
-			[2, undefined],
-			[3, 16],
-			[4, 512],
-			[5, 16],
-			[6, 512],
-			[7, 4_096],
-			[8, 2_048],
-		]);
-		const classes: ReadonlyArray<[number, number]> = [
-			[1, 2],
-			[2, 2],
-			[3, 2],
-			[4, 2],
-			[5, 2],
-			[8, 2],
-			[6, 3],
-			[7, 3],
-		];
-		const orderedService = () => {
-			const service = new CoreTransformCandidateService();
-			service.orderByRecordedSaving((offered) => savings.get(offered.site));
-			for (const [site, priorityClass] of classes)
-				service.offer(candidate(site, priorityClass));
-			return service;
-		};
-
-		it("takes work that ran first, biggest saving first, then unknown work, then work that never ran, within each class", () => {
-			const service = orderedService();
-			expect(Array.from({ length: classes.length }, () => service.next()?.site)).toEqual([
-				8, 4, 3, 5, 2, 1, 7, 6,
-			]);
-		});
-
-		it("counts applied transforms by whether their work ran", () => {
-			const service = orderedService();
-			for (let next = service.next(); next !== undefined; next = service.next())
-				service.recordApplied(next);
-			expect(service.siteCountApplications()).toEqual({
-				ran: 6,
-				unknown: 1,
-				neverRan: 1,
-			});
-		});
-	});
-
-	describe("with recorded counts", () => {
-		// The callback and five helper inlines compete for one caller's code budget, which
-		// holds all but one of them.
-		const helpers = Array.from({ length: 5 }, (_, helper) => `h${helper}`);
-		const steps = 8;
-		const source = [
-			...helpers.flatMap((name, helper) => [
-				`const ${name} = (seed) => {`,
-				"\tlet x = seed | 0;",
-				...Array.from(
-					{ length: steps },
-					(_, step) => `\tx = (x * 31 + ${step + helper}) ^ (x >>> 3);`,
-				),
-				"\treturn x;",
-				"};",
-			]),
-			"function run(values, seeds) {",
-			"\tlet total = 0;",
-			"\tfor (let index = 0; index < seeds.length; index++) {",
-			"\t\tconst seed = seeds[index];",
-			"\t\ttotal += values.reduce((sum, value) => sum + value * 3, 0);",
-			...helpers.map((name) => `\t\ttotal += ${name}(seed);`),
-			"\t}",
-			"\treturn total;",
-			"}",
-			"globalThis.result = run([1, 2, 3], [4, 5]);",
-		].join("\n");
-		const file = "/virtual/recorded-callback.mjs";
-		const position = (text: string) => {
-			const offset = source.indexOf(text);
-			return {
-				line: source.slice(0, offset).split("\n").length,
-				column: offset - (source.lastIndexOf("\n", offset - 1) + 1),
-			};
-		};
-
-		/** Feedback with execution buckets at the calls in `run` and for the callback. */
-		const recorded = (callback: number): CoreFeedbackSource => ({
-			resolve(semantic) {
-				const calls = new CoreFeedbackCalls();
-				for (const [text, bucket] of [
-					["values.reduce(", 2],
-					...helpers.map((name) => [`${name}(seed)`, 10] as const),
-				] as const) {
-					const { line, column } = position(text);
-					calls.setCount(semantic.files[0]!.path, line, column, "call", bucket);
-				}
-				let arrow: object | undefined;
-				const visit = (node: ESTree.Node) => {
-					if (
-						node.type === "ArrowFunctionExpression" &&
-						node.params[0]?.type === "Identifier" &&
-						node.params[0].name === "sum"
-					)
-						arrow = node;
-					forEachEstreeChild(node, visit);
-				};
-				visit(semantic.files[0]!.ast);
-				return {
-					projection: {
-						hash: "recorded",
-						functions: new Map(),
-						matched: 1,
-						stale: 0,
-						absent: 0,
-					},
-					identities: new Map(),
-					sites: new Map(),
-					recordedSites: 0,
-					calls,
-					targets: new CoreFeedbackTargets(new Map()),
-					entries: new CoreFeedbackEntries(new Map([[arrow!, callback]])),
-				};
-			},
-		});
-
-		/** Helper bodies inlined into `run`, each the only source of its `>>>` steps. */
-		const inlinedHelpers = (feedback: CoreFeedbackSource) => {
-			let optimized: CoreProgram | undefined;
-			compileSemanticProgramToProgramImage(
-				analyzeSourceAndRunSemanticAnalysis(source, file, parseModule(source)),
-				{
-					feedback,
-					afterCoreOptimization(program) {
-						optimized = program;
-					},
-				},
-			);
-			const shifts = coreOperations(coreFunctionNamed(optimized!, "run")!).filter(
-				(op) => op.opcode === "binary" && op.attributes.operator === ">>>",
-			).length;
-			return shifts / steps;
-		};
-
-		it("spends the budget on a callback that ran per element before busier calls", () => {
-			// Its passing call ran less often than any helper call either way.
-			expect(inlinedHelpers(recorded(20))).toBe(helpers.length - 1);
-			expect(inlinedHelpers(recorded(2))).toBe(helpers.length);
-		});
-	});
-
 	it("discovers inline candidates without mutating analysis metadata into Core", () => {
 		const program = analysisProgram();
 		appendCaller(program, 1);
@@ -1454,81 +1284,6 @@ describe("bounded Core cross-call transforms", () => {
 			optimized!.sourcePositions[outer.instructionSourcePosition(binary.id)!];
 		expect(source?.inlinedFunctionIndex).toBe(addOne.id);
 		expect(typeof source?.callerPosId).toBe("number");
-	});
-
-	describe("loops in copies", () => {
-		const source = [
-			`"use strict";`,
-			"function load() {",
-			"\tfunction count(text) {",
-			"\t\tlet spaces = 0;",
-			"\t\tfor (let index = 0; index < text.length; index++)",
-			"\t\t\tif (text.charCodeAt(index) === 32) spaces++;",
-			"\t\treturn spaces;",
-			"\t}",
-			'\tfunction counts(text) { return count(text) + count(text + " "); }',
-			"\treturn { counts };",
-			"}",
-			"globalThis.api = load();",
-		].join("\n");
-		const file = "/virtual/loop-copies.js";
-		/** Feedback that saw both calls to `count` run, or none. */
-		const recorded = (bucket: number): CoreFeedbackSource => ({
-			resolve(semantic) {
-				const calls = new CoreFeedbackCalls();
-				for (const text of ["count(text) +", 'count(text + " ")']) {
-					const offset = source.indexOf(text);
-					calls.setCount(
-						semantic.files[0]!.path,
-						source.slice(0, offset).split("\n").length,
-						offset - (source.lastIndexOf("\n", offset - 1) + 1),
-						"call",
-						bucket,
-					);
-				}
-				return {
-					projection: {
-						hash: "recorded",
-						functions: new Map(),
-						matched: 1,
-						stale: 0,
-						absent: 0,
-					},
-					identities: new Map(),
-					sites: new Map(),
-					recordedSites: 0,
-					calls,
-					targets: new CoreFeedbackTargets(new Map()),
-					entries: new CoreFeedbackEntries(new Map()),
-				};
-			},
-		});
-		/** Copies of `count`'s loop in `counts`. */
-		const copiedLoops = (feedback?: CoreFeedbackSource): number => {
-			let optimized: CoreProgram | undefined;
-			compileSemanticProgramToProgramImage(
-				analyzeSourceAndRunSemanticAnalysis(source, file),
-				{
-					coreVerification: "per-pass",
-					...(feedback === undefined ? {} : { feedback }),
-					afterCoreOptimization(program) {
-						optimized = program;
-					},
-				},
-			);
-			const counts = coreFunctionNamed(optimized!, "counts")!;
-			return buildCoreControlFlow(optimized!, counts.id, { exceptions: true }).loops
-				.length;
-		};
-
-		it("copies a module helper's loop into calls that ran", () => {
-			expect(copiedLoops(recorded(10))).toBe(2);
-		});
-
-		it("keeps a loop helper a call where nothing recorded it running", () => {
-			expect(copiedLoops(recorded(0))).toBe(0);
-			expect(copiedLoops()).toBe(0);
-		});
 	});
 
 	describe("copies whose loops push scopes", () => {

@@ -151,71 +151,20 @@ static generated-code size and helper counts do not establish runtime cost.
       accessor (an int32-key variant would save both), and a macro for the per-site
       guard and call would shorten the generated C the splitter parses.
 
-- [ ] Cut the compile cost of `build --production --feedback`. With feedback,
-      self-compile's frontend retires about 3% more instructions than without, even when
-      no pass uses the counts. The feedback code itself is under 1 s; the rest is GC:
-      60 to 80 MB more long-lived data entering optimization (the parsed file, the
-      resolved indexes and something feedback-dependent not yet named) costs two extra
-      major collections and about 1.3 s more pause.
-
-- [ ] Let recorded call targets reach more calls. A generic call that ran with one
-      recorded source function enters that function behind a function-index guard,
-      through its body entry or else its ordinary entry, and drops the builtin guess a
-      method name would get (`req.get` as `Map.prototype.get`). Express's remaining
-      ordinary-entry targets are mostly `debug`'s rest parameter, targets with typed
-      direct entries and functions with more than four parameters. Callback and
-      closure-factory specialization clone functions, and closures of a clone carry the
-      clone's index, so a guard naming the original misses there (self-compile: 0.34M
-      misses against 8.4M hits, too few to pay for provenance yet). Sites with two to
-      four recorded targets stay generic: Express has none and self-compile about 1% of
-      the recorded call volume. A method call whose property load the recorder didn't key, such as
-      one that ran once after a loop over the same method, gets no target. Next:
-      versions of the hottest targets that take their recorded parameter kinds unboxed.
-
-- [ ] Make typed function versions pay before using recorded parameter kinds.
-      Number variants of self-compile's 200 most-entered functions, chosen from kinds
-      recorded at function entry and run through the existing canonical-dispatch typed
-      entries, made it 0.63% slower: compiled frames can't tail-call, so each variant
-      hit sets up a second frame, only 1.9M of about 52M variant entries came from call
-      sites already holding unboxed arguments, and the hot Number parameters are int32
-      ids used as keys, which gain little as f64. M6 bounds all feedback-only Number
-      checks on parameters at 0.39%. A frameless dispatcher in front of the body and an
-      int32 parameter ABI come first; object and `this` kinds (one class 69% of the time
-      on self-compile) are where the remaining volume is.
-
-- [ ] Revisit field kinds only as "instance of class C with this shape" kinds. Recorded
-      int32, Number and boolean kinds on self-compile's class-layout slots, enforced on
-      stores with a one-way per-cell generalization, measured +0.02% (no generalizations
-      happened): only 27% of field loads are class-slot hits, and most of the Number
-      checks M6 priced follow loads from object literals, records and arrays instead.
-      A plain "object" kind removes only the tag test, not the class receiver check
-      (0.47%); that needs a class-and-shape kind with shape-stability tracking, used only
-      on the value after a passing class guard, with every store path checked and a
-      correct continuation on a miss.
-
-- [ ] Count calls that development builds move into their caller. Their call sites
-      leave no interpreted CALL to count, so production builds see them as unknown
-      hotness (40 of 1,453 cross-call transforms on self-compile).
-
-- [ ] Let the inliner take the callees Express runs most. With feedback, calls that
-      ran copy their callee's loops; the budget ranks by recorded saving and declines
-      only cold candidates on Express. Still refused, in executions of a measured
-      20k-request run: callees that read or write their closure environment (433k:
-      `parseurl` 135k guarded, the `done` closure in `processParams` 126k), callees over
-      the 16-block or 48-instruction limit (`trimPrefix` 102k), try/catch (`getPathname`
-      129k; copied into the router's `next()` it gained 0.1% parsed and cost 0.45% to
-      0.9% raw, cause unknown) and closures over the callee's own locals (30k). A
+- [ ] Let the inliner take the callees Express runs most. Refused, in executions of a
+      measured 20k-request run: callees that read or write their closure environment
+      (433k: `parseurl` 135k guarded, the `done` closure in `processParams` 126k),
+      callees over the 16-block or 48-instruction limit (`trimPrefix` 102k), callees
+      with loops outside callback consumers and closures created in the caller (351k),
+      try/catch (`getPathname` 129k; copied into the router's `next()` it gained 0.1%
+      parsed and cost 0.45% to 0.9% raw, cause unknown) and closures over the callee's
+      own locals (30k). Copying loops into every call that ran saved 0.57% on Express,
+      but nothing static shows which larger callers pay for the copy. A
       closure-environment prototype read through the admitted closure's `creation_env`
       and lost 1.14%: it missed the capture-values display the callee's own body reads
       in one load and kept closures allocated, so a repeat should read at the capture
-      index or resolve module scopes statically. On self-compile the biggest declined
-      volume is hinted guarded calls and accessors, which need their own measured
-      saving to compete; callbacks a development build inlines everywhere have no
-      entry count. Inlining a constructor call drops the number fact of a field read
-      after it. Other consumers measured not worth building: guards per property site
-      from recorded shapes (ceiling under 0.7%), and moving never-run regions out of
-      hot functions from recorded coverage (-0.73% on self-compile; a training run
-      picks 92% of the same regions).
+      index or resolve module scopes statically. Inlining a constructor call drops the
+      number fact of a field read after it.
 
 - [ ] Cut the callee-saved register saves of compiled entries, the largest part of call
       entry and exit (1.6% of self-compile's retired instructions, 2.3% of Express's).
@@ -239,8 +188,8 @@ static generated-code size and helper counts do not establish runtime cost.
       and 27,922 of self-compile's 51,021 candidates, among them the cursor plans of
       Array, Set and Map loops and most sort comparators (4.3M calls of `sortedIds`'s
       `(l, r) => l - r` alone). A 16x budget removes 58% of the iterator objects but
-      measures -0.35% on self-compile (+12% binary) and +0.45% on Express, and ordering
-      by recorded counts reaches no more, so the cost model has to pick the sites.
+      measures -0.35% on self-compile (+12% binary) and +0.45% on Express, so the cost
+      model has to pick the sites.
 
 - [ ] Port the callee-summary refinement of direct calls into Core. The pass that
       applied a known callee's effect summary to its call (`refine-direct-call-effects`)
@@ -475,17 +424,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       guesses an array otherwise; when the guess fails every step calls the runtime.
       Retry with the collection cursor once, as the String cursor already does.
 
-- [ ] Call a `for...of` site's recorded `next` directly. A custom iterator runs the
-      full protocol even for `for (const v of new Cursor(data))`: self-compile makes
-      16.4M runtime steps into the four `next` methods of `core-id-cursors.ts`, and
-      javascript-v2 1.08M into `range`. A recording that names the `next` target per
-      site (99.3% the same single target between a training and a measured input) lets
-      production check the iterator's `next` once at loop entry, which is exact since
-      `next` is read once per iterator, then call it directly (about 182 instructions
-      saved per step) or inline it (240): self-compile -1.0% to -1.4%, javascript-v2
-      about -3%, Express nothing. Removing the `{done, value}` result object would save
-      up to 280 more per step.
-
 - [ ] Bound one typed-store side-exit experiment to core-to-execution or optimizer-queue
       and the corresponding compiler loop. First establish removable executed cost; then
       preserve already-committed stores and continuation state without generic OSR.
@@ -522,16 +460,16 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       empty, yet allocate and free storage (about 0.31%). Object literals with
       conditional spreads start with one slot though their maximum size is known, and
       some array literals grow past their length while being built. Sizing objects
-      per allocation site from recordings or slack tracking is stable (p95 equals max
-      at nearly every growing site) but pays little on real code: 98% of Express's
+      per allocation site is stable (p95 equals max at nearly every growing site) but
+      pays little on real code: 98% of Express's
       grows come from the in-process benchmark harness's fake request and response
       objects, which a real `http` server builds natively (reserve slots there
       instead), and self-compile would gain about 0.18%; array, Map and Set sizes
       depend on the input. 98% of card-barrier calls see a young owner (up to 0.3% and
       0.8%). Arrays have no element kinds, so major marking scans 110M element slots on
       self-compile, 92% of them numbers; and the tracer marks shape keys once per
-      object rather than once per shape. Recorded types for pretenuring, pointer-free
-      layouts or barrier elision were each priced under 0.3%.
+      object rather than once per shape. Type-driven pretenuring, pointer-free layouts
+      or barrier elision were each priced under 0.3%.
 
 ## Compiler infrastructure
 

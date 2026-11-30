@@ -22,7 +22,6 @@ export interface BuildCommand {
 	compileConcurrency?: number;
 	profile: boolean;
 	profileCompiler?: boolean;
-	feedback?: string;
 	internal: InternalBuildOptions;
 }
 
@@ -33,7 +32,6 @@ export interface RunCommand {
 	verbose: boolean;
 	profile: boolean;
 	profileCompiler?: boolean;
-	feedback?: string;
 	programArgs: Array<string>;
 }
 
@@ -45,7 +43,6 @@ export interface DevCommand {
 	status?: boolean;
 	profile: boolean;
 	profileCompiler?: boolean;
-	feedback?: string;
 	programArgs: Array<string>;
 }
 
@@ -67,7 +64,6 @@ export interface TestCommand {
 	verbose?: boolean;
 	profile: boolean;
 	profileCompiler?: boolean;
-	feedback?: string;
 }
 
 export interface CacheCommand {
@@ -224,13 +220,6 @@ const profile = flag(
 	{ alias: "--profile=compiler", label: "--profile[=compiler]" },
 );
 
-const feedback = value(
-	"--feedback",
-	"file",
-	"Record what property sites saw into a feedback file",
-	(command: { feedback?: string }, file) => (command.feedback = file),
-);
-
 type DoctorCommand = Extract<CliCommand, { kind: "doctor" }>;
 type CacheOptions = CacheCommand & { all?: true };
 type RunOptions = Omit<DevCommand, "kind">;
@@ -269,7 +258,6 @@ const ffiJson = flag(
 const runOptions: ReadonlyArray<CliOption<RunOptions>> = [
 	config,
 	profile,
-	feedback,
 	flag("--verbose", "Show compiler diagnostics", (command) => (command.verbose = true)),
 ];
 
@@ -455,12 +443,6 @@ const COMMAND_HELP = {
 				},
 			),
 			profile,
-			value(
-				"--feedback",
-				"file",
-				"Read what property sites saw from a feedback file (requires --production)",
-				(command, file) => (command.feedback = file),
-			),
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.internal.verbose = true;
 			}),
@@ -588,7 +570,6 @@ const COMMAND_HELP = {
 				command.bail = true;
 			}),
 			profile,
-			feedback,
 			flag("--verbose", "Show compiler diagnostics (requires --profile)", (command) => {
 				command.verbose = true;
 			}),
@@ -727,8 +708,6 @@ function parseBuild(args: Array<string>): CliCommand {
 
 	if (command.compileConcurrency !== undefined && !command.production)
 		throw new CliUsageError("build --compile-concurrency requires --production");
-	if (command.feedback !== undefined && !command.production)
-		throw new CliUsageError("build --feedback requires --production");
 	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))
 		throw new CliUsageError(
 			"parallel build compilation requires --production without --profile",
@@ -764,8 +743,6 @@ function parseRun(args: Array<string>, kind: "run" | "dev"): CliCommand {
 		command.entry = argument;
 	}
 
-	if (command.feedback !== undefined && command.profile)
-		throw new CliUsageError("--feedback cannot be combined with --profile");
 	return command;
 }
 
@@ -896,14 +873,6 @@ function parseTest(args: Array<string>): CliCommand {
 		throw new CliUsageError("--watch-failed requires --watch");
 	if (command.status && !command.watch)
 		throw new CliUsageError("test --status requires --watch");
-	if (command.feedback !== undefined) {
-		if (command.profile)
-			throw new CliUsageError("--feedback cannot be combined with --profile");
-		if (command.watch)
-			throw new CliUsageError("--feedback cannot be combined with --watch");
-		if (command.isolation !== undefined)
-			throw new CliUsageError("--feedback cannot be combined with --isolate");
-	}
 	return command;
 }
 

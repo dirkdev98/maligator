@@ -373,42 +373,14 @@ export function selectReleaseTargetTriples(args: Array<string>): Array<string> {
 	return selectedTargets(args).map((target) => target.rust);
 }
 
-/** Split `release:build`'s optional `--feedback <file>` from its target selection. */
-export function parseReleaseBuildArguments(args: Array<string>): {
-	selection: Array<string>;
-	feedback: string | undefined;
-} {
-	const index = args.indexOf("--feedback");
-	if (index === -1) return { selection: args, feedback: undefined };
-	const file = args[index + 1];
-	if (
-		file === undefined ||
-		file.startsWith("--") ||
-		args.indexOf("--feedback", index + 1) !== -1
-	)
-		throw new Error(
-			"usage: npm run release:build -- [target options] [--feedback <file>]",
-		);
-	return {
-		selection: [...args.slice(0, index), ...args.slice(index + 2)],
-		feedback: path.resolve(file),
-	};
-}
-
 function buildRelease(args: Array<string>): void {
 	const version = packageVersion();
 	assertVersionSynchronized(version);
-	const { selection, feedback } = parseReleaseBuildArguments(args);
-	const selected = selectedTargets(selection);
+	const selected = selectedTargets(args);
 	rmSync(releaseRoot, { recursive: true, force: true });
 	mkdirSync(path.join(releaseRoot, "artifacts"), { recursive: true });
 	releaseLog(
 		`building ${version} for ${selected.length} target${selected.length === 1 ? "" : "s"}: ${selected.map((target) => target.rust).join(", ")}`,
-	);
-	releaseLog(
-		feedback === undefined
-			? "no CLI feedback file: building the CLI without feedback"
-			: `building the CLI with feedback ${feedback} (sha256 ${hash("sha256", readFileSync(feedback), "hex")})`,
 	);
 	for (const [index, target] of selected.entries()) {
 		const targetStartedAt = performance.now();
@@ -427,7 +399,6 @@ function buildRelease(args: Array<string>): void {
 				target: target.rust,
 				production: true,
 				artifactDirectory,
-				...(feedback === undefined ? {} : { feedback }),
 				onProgress: (message) => releaseLog(`${prefix} ${message}`),
 			});
 		} finally {

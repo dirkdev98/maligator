@@ -40,7 +40,6 @@ import {
 } from "./core-conditional-value-kinds.ts";
 import type { CoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
 import { CoreEditor } from "./core-editor.ts";
-import { coreCallSiteTarget } from "./core-feedback.ts";
 import { foldFiniteStringConstruction } from "./core-finite-string-construction.ts";
 import { coreFunctionIsCloneable } from "./core-function-clone.ts";
 import { CORE_FUNCTION_HAS_EDGE_ARGUMENTS } from "./core-function-features.ts";
@@ -1323,17 +1322,6 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 						: identity,
 				...(site === undefined ? {} : { sourceSite: site }),
 			};
-			// The guess only selects which builtin the call site tests for. A site the
-			// development run saw calling one source function would fail that test on
-			// every call; target lowering guards on the recorded function instead.
-			if (
-				numericRewrite === undefined &&
-				exactRewrite === undefined &&
-				compilationContext.feedback !== undefined &&
-				coreCallSiteTarget(compilationContext.feedback, program, fn, instruction) !==
-					undefined
-			)
-				continue;
 			if (
 				numericRewrite === undefined &&
 				exactRewrite === undefined &&

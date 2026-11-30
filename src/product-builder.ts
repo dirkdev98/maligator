@@ -15,7 +15,6 @@ import { workerRootEntries } from "./compiler/pipeline/compile-worker-images.ts"
 import { compilerProgramFactsFromConfig } from "./compiler/shared/compiler-facts.ts";
 import { emitProgramTranslationUnits } from "./compiler/target/emit-program-image.ts";
 import { emitWorkerRegistryTranslationUnit } from "./compiler/target/emit-worker-images.ts";
-import { ProductionFeedback } from "./feedback/production.ts";
 import { buildLocalBinary } from "./local-build.ts";
 import { resolveNativeBuildContext } from "./native-build-context.ts";
 import { nativeSourcePath } from "./native-source-path.ts";
@@ -62,12 +61,6 @@ export interface BuildProductCliOptions {
 	 * its runs. Sampling records stacks; compiler mode records exact site counters.
 	 */
 	profile?: PreparedProfile["mode"];
-	/**
-	 * A feedback file recorded from development runs of the compiler, as
-	 * `npm run release:train-feedback` writes it. Its module keys are relative to
-	 * `repositoryRoot`.
-	 */
-	feedback?: string;
 	onProgress?: (message: string) => void;
 }
 
@@ -103,17 +96,11 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 	});
 	const plan = selectNativeBuildPlan(toolchain, production);
 	const compilerBake = { kind: "prebuilt" as const, path: compilerWirePath };
-	let feedback: ProductionFeedback | undefined;
-	if (options.feedback !== undefined) {
-		progress(`reading feedback ${options.feedback}`);
-		feedback = ProductionFeedback.read(options.feedback, repositoryRoot);
-	}
 	const { units: cSource, definition } = emitProductCliTranslationUnits(
 		repositoryRoot,
 		config,
 		compilerWirePath,
 		options.profile !== undefined,
-		feedback,
 		progress,
 	);
 	progress("product CLI translation units ready");
@@ -176,7 +163,6 @@ function emitProductCliTranslationUnits(
 	config: ResolvedBuildConfig,
 	compilerWirePath: string,
 	profile: boolean,
-	feedback: ProductionFeedback | undefined,
 	progress: (message: string) => void,
 ): {
 	units: ReturnType<typeof emitProgramTranslationUnits>;
@@ -190,7 +176,6 @@ function emitProductCliTranslationUnits(
 	const definition = compileSemanticProgramToProgramImage(semanticProgram, {
 		facts: compilerProgramFactsFromConfig(config),
 		profile,
-		...(feedback === undefined ? {} : { feedback }),
 		runPhase: (phase, run) => {
 			progress(`product CLI ${phase}`);
 			const result = run();

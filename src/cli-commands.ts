@@ -81,7 +81,6 @@ import {
 } from "./compiler/frontend/compact-type-strip.ts";
 import type { EmbedDeclaration } from "./compiler/frontend/embed-declarations.ts";
 import { imageNeedsHostEventLoop } from "./compiler/frontend/host-modules.ts";
-import { buildModuleGraph } from "./compiler/frontend/module-graph.ts";
 import {
 	formatSyntaxDiagnostic,
 	SyntaxDiagnostic,
@@ -100,9 +99,6 @@ import {
 	developmentFragmentUnits,
 } from "./development-fragments.ts";
 import { createDevelopmentSession } from "./development-session.ts";
-import { FeedbackFileError, ProductionFeedback } from "./feedback/production.ts";
-import { feedbackModuleKey, feedbackProjectRoot } from "./feedback/project.ts";
-import { feedbackDumpPath, recordFeedbackCapture } from "./feedback/record.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
 import { declarationsCurrent, generateDeclarations } from "./ffi/declarations.ts";
 import {
@@ -143,7 +139,6 @@ import {
 	hostExecutionTarget,
 	resolveExecution,
 } from "./platform/execution.ts";
-import type { Execution } from "./platform/execution.ts";
 import type { DevelopmentRunnerSourceDigests } from "./prebuilt-runtime.ts";
 import {
 	createProfileCapture,
@@ -382,17 +377,6 @@ export interface BuildCommandResult {
 	/** The `maligator:assets` declarations the prepared images reach. */
 	embedDeclarations?: Array<EmbedDeclaration>;
 	profile?: PreparedProfile;
-	/** How to attribute a `--feedback` recording of the development images. */
-	feedback?: FeedbackSources;
-}
-
-/** Plain data, so a result prepared by a compiler service can carry it. */
-interface FeedbackSources {
-	unit: string;
-	root: string;
-	entry: string;
-	execution: Execution;
-	wires: Array<string>;
 }
 
 class CommandError extends Error {
@@ -720,19 +704,6 @@ function prepareCommandState(
 	);
 	reporter.detail("Entrypoint", entrypointPath);
 	reporter.detail("Config", command.configPath ?? "automatic/default");
-	let productionFeedback: ProductionFeedback | undefined;
-	if (command.kind === "build" && command.feedback !== undefined) {
-		reporter.detail("Feedback", command.feedback);
-		try {
-			productionFeedback = ProductionFeedback.read(
-				command.feedback,
-				feedbackProjectRoot(entrypointPath, command.configPath),
-			);
-		} catch (error) {
-			if (error instanceof FeedbackFileError) commandError(`error: ${error.message}`);
-			throw error;
-		}
-	}
 	if (
 		command.kind === "build" &&
 		command.internal.serializePath !== undefined &&
@@ -866,19 +837,6 @@ function prepareCommandState(
 				? executionTarget(command.target)
 				: hostExecutionTarget(process.platform, process.arch),
 	});
-	const feedbackSources = (wires: Array<string>): { feedback?: FeedbackSources } => {
-		if (command.kind === "build" || command.feedback === undefined) return {};
-		const root = feedbackProjectRoot(entrypointPath, command.configPath);
-		return {
-			feedback: {
-				unit: `${command.kind}:${feedbackModuleKey(root, entrypointPath)}`,
-				root,
-				entry: entrypointPath,
-				execution,
-				wires,
-			},
-		};
-	};
 	const compilerDiagnostics = command.kind === "build" && command.internal.dumpCore;
 	const relocatable =
 		interpreted ||
@@ -898,7 +856,6 @@ function prepareCommandState(
 		// names its own pass instead of surfacing at a later boundary.
 		...(debugEnabled ? { coreVerification: "per-pass" as const } : {}),
 		profile: command.profile,
-		...(productionFeedback === undefined ? {} : { feedback: productionFeedback }),
 		coreInstrumentation:
 			command.kind === "build" ? command.internal.coreReport : undefined,
 		enforcePolicies: !(
@@ -1116,8 +1073,7 @@ function prepareCommandState(
 			reporter.detail("Development images", wirePaths.join(", "));
 			reporter.complete("Ready", prebuiltExecutable, false);
 			return {
-				// Feedback is dumped by a runner process as it exits.
-				...(embeddedRunner?.inProcess && command.feedback === undefined
+				...(embeddedRunner?.inProcess
 					? {
 							applicationImage: {
 								schema: 2 as const,
@@ -1145,7 +1101,6 @@ function prepareCommandState(
 				dependencies,
 				dependencyIdentities,
 				...declared,
-				...feedbackSources(wirePaths),
 			};
 		}
 		if (packagedRunner !== undefined) ({ toolchain, plan } = resolveLocalTools());
@@ -1302,7 +1257,6 @@ function prepareCommandState(
 				dependencies,
 				dependencyIdentities,
 				...declared,
-				...feedbackSources(wirePaths),
 			};
 		}
 
@@ -1591,14 +1545,11 @@ async function runPreparedCommand(
 			? createProfileCapture("run", result.profile)
 			: undefined;
 	if (gmallocEnabled()) log.info("Running under Guard Malloc (MAL_GMALLOC).");
-	const feedback = feedbackCapture(command, context, result);
 	const outcome = executeBinary(binaryPath, result.runArguments ?? command.programArgs, {
 		...runEnv(),
 		...(capture === undefined ? {} : capture.environment),
 		...compilerProfileRuntimeEnvironment(command),
-		...feedback?.environment,
 	});
-	feedback?.record();
 	if (capture !== undefined && result.profile !== undefined) {
 		if (existsSync(capture.capturePath)) {
 			try {
@@ -1623,45 +1574,6 @@ async function runPreparedCommand(
 	}
 	reportRunOutcome(outcome);
 	return outcome;
-}
-
-/** Where the runner dumps its caches for `--feedback`, and how to translate the dump. */
-function feedbackCapture(
-	command: RunCommand | DevCommand,
-	context: CommandContext,
-	result: BuildCommandResult,
-): { environment: { MAL_FEEDBACK_CAPTURE: string }; record(): void } | undefined {
-	const sources = result.feedback;
-	if (command.feedback === undefined) return undefined;
-	if (sources === undefined) {
-		writeStderr("warning: --feedback records only interpreted development images");
-		return undefined;
-	}
-	const output = path.resolve(command.feedback);
-	const dumpPath = feedbackDumpPath(output);
-	return {
-		environment: { MAL_FEEDBACK_CAPTURE: dumpPath },
-		record: () =>
-			recordFeedbackCapture(
-				{
-					dumpPath,
-					output,
-					unit: sources.unit,
-					root: sources.root,
-					wires: sources.wires,
-					sources: () =>
-						buildModuleGraph(sources.entry, {
-							buildConfig: loadCommandConfig(command, context.stripTypes),
-							execution: sources.execution,
-							stripTypes: context.stripTypes,
-							platformSourceRoot: path.resolve(
-								context.installation.platformSourceRoot ?? import.meta.dirname,
-							),
-						}),
-				},
-				writeStderr,
-			),
-	};
 }
 
 interface LaunchedApplication {
@@ -1947,22 +1859,19 @@ export async function devCommand(
 	let activeGeneration = 0;
 	let verifiedDependencies = new Map<string, FrontendDependencyIdentity>();
 	const applicationEvaluationFailed = new Error("Application evaluation failed");
-	let activeFeedback: ReturnType<typeof feedbackCapture>;
 	const spawnApplication = (build: BuildCommandResult, generation: number) => {
 		activeProfile = nextProfile(build);
-		activeFeedback = feedbackCapture(command, context, build);
 		// The next generation adopts the listening sockets this one leaves, so a
 		// request during the restart waits instead of being refused.
 		const launched = launchApplication(
 			build,
 			command.programArgs,
 			context,
-			activeProfile === undefined && activeFeedback === undefined
+			activeProfile === undefined
 				? undefined
 				: {
-						...activeProfile?.environment,
+						...activeProfile.environment,
 						...compilerProfileRuntimeEnvironment(command),
-						...activeFeedback?.environment,
 					},
 			true,
 		);
@@ -2011,9 +1920,6 @@ export async function devCommand(
 		}
 		child = undefined;
 		finalizeActiveProfile();
-		// Each generation re-records the same unit, so the last one stopped wins.
-		activeFeedback?.record();
-		activeFeedback = undefined;
 	};
 	const restoreActiveApplication = () => {
 		if (!stopping && activeBuild !== undefined) {
@@ -2562,46 +2468,20 @@ async function executeIsolatedTests(
 	});
 	const producers = new CommandProducers("test", writeStderr);
 	const executionStartedAt = Date.now();
-	const feedbackOutput =
-		command.feedback === undefined ? undefined : path.resolve(command.feedback);
-	const feedbackDump =
-		feedbackOutput === undefined ? undefined : feedbackDumpPath(feedbackOutput);
 	let outcome: Awaited<ReturnType<typeof executeBinaryReported>>;
 	try {
 		await producers.prepare(
 			embedDeclarationsOfWires(wirePaths.map((wire) => readFileSync(wire))),
 		);
-		outcome = await executeBinaryReported(
-			runner,
-			args,
-			{
-				...runEnv(environment),
-				...(feedbackDump === undefined ? {} : { MAL_FEEDBACK_CAPTURE: feedbackDump }),
-			},
-			{
-				timeoutMs: options.timeoutMs,
-				resultPrefix: ISOLATED_TEST_RESULT_PREFIX,
-				stdout: options.stdout,
-				stderr: options.stderr,
-			},
-		);
+		outcome = await executeBinaryReported(runner, args, runEnv(environment), {
+			timeoutMs: options.timeoutMs,
+			resultPrefix: ISOLATED_TEST_RESULT_PREFIX,
+			stdout: options.stdout,
+			stderr: options.stderr,
+		});
 	} finally {
 		await producers.close();
 	}
-	if (feedbackOutput !== undefined && feedbackDump !== undefined)
-		recordFeedbackCapture(
-			{
-				dumpPath: feedbackDump,
-				output: feedbackOutput,
-				// One unit per invocation until tests attribute sites to their files.
-				unit: "test:*",
-				root: feedbackProjectRoot(compiled.files[0]!, command.configPath),
-				wires: wirePaths,
-				sources: compiled.sourceGraph,
-				transformed: new Set(compiled.files),
-			},
-			writeStderr,
-		);
 	const executionMs = Date.now() - executionStartedAt;
 	options.onExecution?.(outcome, executionMs);
 	if (outcome.timedOut || outcome.status !== 0 || outcome.result === undefined) {
@@ -2997,10 +2877,9 @@ export async function runCli(
 						"error: this runtime policy requires a shared test subprocess; isolated or concurrent test sessions are unavailable",
 					);
 				}
-				// A feedback dump comes from a runner process as it exits.
 				result = command.profile
 					? await executeProfiledTests(command, context, config)
-					: developmentRunner?.inProcess === true && command.feedback === undefined
+					: developmentRunner?.inProcess === true
 						? await executeTestCommand(command, context, config)
 						: await executeIsolatedTests(command, context, config, developmentRunner);
 			} catch (error) {

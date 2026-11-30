@@ -120,7 +120,6 @@ import {
 import { planCoreClassLayouts } from "./lower-class-layouts.ts";
 import { planCoreExactArrayAccesses } from "./lower-exact-arrays.ts";
 import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
-import { planRecordedCallTargets } from "./lower-recorded-calls.ts";
 import type { mappedFunctionArrayCallHints } from "./mapped-function-array-hints.ts";
 import { planCoreDirectClosures } from "./plan-direct-closures.ts";
 import type { CoreDirectClosurePlan } from "./plan-direct-closures.ts";
@@ -222,22 +221,6 @@ export function coreSupportsDirectEntries(fn: CoreFunctionStore): boolean {
 				fn.instructionKind(instruction) === "operation" &&
 				RAW_ARGUMENT_OPCODES.has(fn.instructionOpcodeName(instruction)),
 		)
-	);
-}
-
-/**
- * Whether a recorded call can enter `fn` behind a function-index guard: through its
- * register body entry where native planning gives it one, otherwise through its
- * ordinary entry, which reads the argument array but still skips the generic
- * dispatch. Class constructors must throw when called, and generators and async
- * functions start through their own entries.
- */
-function coreTakesRecordedGuard(fn: CoreFunctionStore): boolean {
-	return (
-		!fn.isGenerator &&
-		!fn.isAsync &&
-		!fn.metadata.isClassConstructor &&
-		!fn.metadata.isDerivedConstructor
 	);
 }
 
@@ -1860,7 +1843,6 @@ function prepareFunctionForTargets(
 	instructionSites: WeakMap<object, CompilerSiteFacts>,
 	classLayoutSites: ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite> | undefined,
 	classLayoutCalls: ReadonlyMap<CoreInstructionId, ReadonlyArray<number>> | undefined,
-	recordedCalls: ReadonlyMap<CoreInstructionId, number> | undefined,
 	receiverReserve: number | undefined,
 	exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>,
 	foreignCalls: ReadonlyMap<CoreInstructionId, FfiDirectEntry>,
@@ -2121,7 +2103,6 @@ function prepareFunctionForTargets(
 		instructionSites,
 		classLayoutSites,
 		classLayoutCalls,
-		recordedCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2226,7 +2207,6 @@ function lowerFunctionToTarget(
 		instructionSites,
 		classLayoutSites,
 		classLayoutCalls,
-		recordedCalls,
 		receiverReserve,
 		exactArrayAccesses,
 		privatePackedRestElements,
@@ -2564,14 +2544,6 @@ function lowerFunctionToTarget(
 				callHasNoTargetPlan(rebuilt)
 			)
 				rebuilt.guardedFunctionIndices = methodTargets;
-			const recordedTarget = recordedCalls?.get(instruction);
-			if (
-				recordedTarget !== undefined &&
-				rebuilt.type === "call" &&
-				rebuilt.classLayout === undefined &&
-				callHasNoTargetPlan(rebuilt)
-			)
-				rebuilt.guardedFunctionIndices = [recordedTarget];
 			if (directClosures?.creations.has(instruction) && rebuilt.type === "createFunction")
 				rebuilt.directClosure = true;
 			const materialization = directClosures?.materializations.get(instruction);
@@ -3698,22 +3670,6 @@ export function prepareCoreCompilationToTargets(
 		options.excludeClassAccessorSites === true,
 	);
 	const foreignSlots = coreForeignSlots(compilation.context.data.hostInstallCandidates);
-	// A specialized-only function has no canonical entry to enter, and run-once or
-	// module code would carry a guard for a call that happens once.
-	const unguardedTargets = new Set<CoreFunctionId>([
-		...specializedOnly,
-		...(compilation.plan.runOnceFunctions ?? []),
-		...(compilation.plan.commonJsInitializers ?? []),
-		...(compilation.context.data
-			.cjsModuleFunctionIndices as ReadonlyArray<CoreFunctionId>),
-	]);
-	const recordedCalls = planRecordedCallTargets(
-		compilation,
-		functionMap,
-		(id) =>
-			!unguardedTargets.has(id) &&
-			coreTakesRecordedGuard(compilation.program.function(id)),
-	);
 	const functions = functionMap.executionToCore.map((core, execution) => {
 		if (!hasBody(core)) return undefined;
 		return prepareFunctionForTargets(
@@ -3747,7 +3703,6 @@ export function prepareCoreCompilationToTargets(
 			compilation.context.facts.instructionSites,
 			classLayouts.sites.get(core),
 			classLayouts.methodCalls.get(core),
-			recordedCalls.get(core),
 			classLayouts.receiverReserves.get(core),
 			planCoreExactArrayAccesses(compilation, core),
 			coreForeignCalls(compilation.program.function(core), foreignSlots),

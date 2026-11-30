@@ -53,7 +53,6 @@
 		"release:prebuild-runtime": "node ./scripts/prebuild-runtime.ts",
 		"release:publish": "node ./scripts/release.ts publish",
 		"release:smoke": "node ./scripts/release.ts smoke",
-		"release:train-feedback": "node ./scripts/train-cli-feedback.ts",
 		"release:verify-tag": "node ./scripts/release.ts verify-tag",
 		"selfhost:cli": "node ./scripts/selfhost-cli-check.ts",
 		"selfhost:frontend": "node ./scripts/selfhost-frontend-check.ts",

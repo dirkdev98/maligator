@@ -24,7 +24,7 @@ Reports the compiler, planned Zig download, and packaged Rust archive availabili
 maligator build [entry] [--config path] [--name name]
   [--production] [--compile-concurrency 1..3]
   [--artifact directory] [--target rust-triple]
-  [--profile[=compiler]] [--feedback file] [--verbose] [--core-report mode]
+  [--profile[=compiler]] [--verbose] [--core-report mode]
 ```
 
 Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. See [toolchain setup](/guides/native-toolchain) for how builds find their compiler and runtime archives.
@@ -35,7 +35,6 @@ Compiles a native executable. Stdout contains the executable path, or the artifa
 | `--compile-concurrency` | Production total job limit, integer 1..3. Default is at most 3, bounded by host CPU capacity. Profiling is serial. |
 | `--artifact`            | Write a deployable directory; requires production and an absent or empty destination.                              |
 | `--target`              | Select a cross-build target in Rust triple syntax. Uses Zig for C compilation and linking.                         |
-| `--feedback`            | Read a [feedback file](#feedback) recorded by `run`, `dev`, or `test`; requires production.                        |
 | `--core-report`         | `phases`, `counters`, or `full` compiler diagnostics.                                                              |
 | `--verbose`             | Print build diagnostics.                                                                                           |
 
@@ -44,8 +43,8 @@ Artifacts include the executable in `bin/`, a manifest, checksums, and license f
 ## run {#run}
 
 ```shell
-maligator run [entry] [--config path] [--profile[=compiler]] [--feedback file]
-  [--verbose] [-- args...]
+maligator run [entry] [--config path] [--profile[=compiler]] [--verbose]
+  [-- args...]
 ```
 
 Compiles a development image and runs it in a fresh VM. The npm platform package supplies a toolchain-free runner for matching configurations without C bindings. `run` forwards arguments after `--` and propagates the application's exit status or terminating signal. It reports unsuccessful exits on stderr. A config is optional when you pass the entry explicitly.
@@ -54,7 +53,7 @@ Compiles a development image and runs it in a fresh VM. The npm platform package
 
 ```shell
 maligator dev [entry] [--config path] [--status]
-  [--profile[=compiler]] [--feedback file] [--verbose] [-- args...]
+  [--profile[=compiler]] [--verbose] [-- args...]
 ```
 
 Watches dependencies and replaces the application after successful rebuilds. A compile error preserves the watcher and last good application. Every replacement has fresh module instances. `--status` streams generations and resource states. Ctrl+C joins active work. See [Develop an application](/guides/development).
@@ -66,7 +65,7 @@ maligator test [path ...] [--config path] [--run name]
   [--shuffle [seed]] [--repeat count] [--timeout milliseconds] [--bail]
   [--isolate] [--compile-concurrency count] [--concurrency count]
   [--watch] [--watch-failed] [--status] [--profile[=compiler]]
-  [--feedback file] [--verbose]
+  [--verbose]
 ```
 
 Discovers `*.test.{js,mjs,ts,mts}` and `*.spec.{js,mjs,ts,mts}`. Ordinary runs interpret a development image and can use the packaged runner. Selected files share one application isolate by default. Every selected test runs on each invocation. A failing test produces a nonzero exit status.
@@ -86,14 +85,6 @@ Discovers `*.test.{js,mjs,ts,mts}` and `*.spec.{js,mjs,ts,mts}`. Ordinary runs i
 | `--status`              | Off. Requires watch; stream generation and resource states.                          |
 
 `--verbose` shows compiler diagnostics during profiling. `--isolate` cannot combine with profiling. See [Test an application](/guides/testing) for a complete suite.
-
-## --feedback {#feedback}
-
-Available on `run`, `dev`, and `test`, and read by `build --production`. Records what each executed property access saw into a JSON feedback file: the receivers' shapes and heap kind, an inline cache mode such as `inherited`, `dictionary` for receivers that keep their properties in a table, or `megamorphic` once a site saw more than four shapes. Every shape a site saw counts, not only the ones its cache still holds when the program ends. A site also records the functions its loads produced, and a plain call of a variable, parameter or closure records the functions it called: up to four `targets`, named `builtin:<name>` for a built-in such as `builtin:String.prototype.indexOf` or `fn:<origin>:<revision>` for a source function, else `targetsMegamorphic`, also for bound functions and other functions without a portable name. Primitive receivers record their `kind`, such as `string`. Every call and `new` records how often it ran as a log2 `count`: `floor(log2(executions)) + 1`, so 1 for once and 10 for 512 to 1,023 times. Each function that ran records an `entry` site with how often it was entered, as the same log2 `count`, and per declared parameter the `parameters` kinds it held: `int32` (integral, in range and not -0), `double`, `boolean`, `string`, `undefined`, `null`, `object` or `other`. Sites are keyed by their source function, callbacks and module top-level code included, and their offset, so a later build can match them while the source is unchanged. Property sites that never ran are absent; a call or `new` that never ran in a function that did records `count` 0.
-
-Each command records one unit: `run:<entry>`, `dev:<entry>`, or `test:*` for a whole test invocation. Entries and modules are named relative to the project root, the directory of the build config, else the entry's nearest directory with a `package.json`, so a run from a subdirectory records the same unit. Recording a unit replaces its earlier entries and keeps every other unit's, so one file can collect several workloads. The file is deterministic: an identical run writes identical bytes. `dev` re-records its unit when each generation stops. `--feedback` cannot combine with `--profile`, and on `test` not with `--watch` or `--isolate`.
-
-A production build matches the file's functions to the program by source identity and revision, and combines every unit's entries for a site, taking the largest count. A function edited since the recording, and every function around it, is skipped, so stale feedback costs speed but never changes behavior. Counts order the inlining budget: among candidates of the same kind and risk, the inlines that would have saved the most go first, estimated from how often the call ran or, for a callback passed to an array method, how often the callback ran; candidates without a count come next, and those that never ran last. A call that ran and whose targets name one source function, unedited since the recording, checks the callee it gets: when that is the recorded function, any closure of it, the call enters the function directly, with its arguments in registers where the function can take them that way, and any other callee is called as before. Such a call also skips the built-in a method name suggests, such as `Map.prototype.get` for `settings.get(name)`. Only the matched entries enter the build's cache identity: a file that matches nothing builds the same program as no file. Targets enter it only where they name exactly one unedited source function, and an `entry` site's parameter kinds don't enter it. `--core-report counters` reports the matched and stale functions, the sites the compiler found, and how many inlines went to calls that ran, had no count, or never ran.
 
 ## --profile {#profile}
 

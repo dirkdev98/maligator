@@ -13,14 +13,8 @@ const gcEnvironment =
 	process.env.MAL_ASAN === "1" || process.env.MAL_UBSAN === "1"
 		? { MAL_GC_VERIFY: "1" }
 		: STRESS_ENV;
-const builds = [
-	"plain compiled",
-	"plain interpreted",
-	"recorded compiled",
-	"recorded interpreted",
-] as const;
+const builds = ["compiled", "interpreted"] as const;
 
-// Recorded builds also copy loops into the calls the recording saw run.
 describe("callees inlined with the scopes their loops push", () => {
 	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 	let directory: string;
@@ -40,15 +34,13 @@ describe("callees inlined with the scopes their loops push", () => {
 		directory = mkdtempSync(join(tmpdir(), "mal-inlined-scope-exits-"));
 		writeFileSync(join(directory, "package.json"), '{ "private": true }\n');
 		copyFileSync(fixture, join(directory, "main.js"));
-		cli(["run", "main.js", "--feedback", "app.feedback.json"]);
 		for (const build of builds) {
-			const artifact = join(directory, build.replace(" ", "-"));
+			const artifact = join(directory, build);
 			cli([
 				"build",
 				"main.js",
 				"--production",
-				...(build.startsWith("recorded") ? ["--feedback", "app.feedback.json"] : []),
-				...(build.endsWith("interpreted") ? ["--no-compiled"] : []),
+				...(build === "interpreted" ? ["--no-compiled"] : []),
 				"--artifact",
 				artifact,
 			]);
