@@ -1,3 +1,4 @@
+import { coreConstructorSlotReserve } from "./core-constructor-layout.ts";
 import { literalTemplateKeys } from "./core-instance-method-hints.ts";
 import { coreDirectCreatedFunction } from "./core-ir-call-targets.ts";
 import { coreInstructionId } from "./core-ir.ts";
@@ -28,10 +29,11 @@ export interface CoreClassLayoutMethod {
 export interface CoreClassLayout {
 	readonly constructor: CoreFunctionId;
 	readonly parent: CoreFunctionId | undefined;
-	/** Keys in slot order: the straight-line prefix every construction installs. */
+	/** Keys in slot order: the predicted prefix shared by the paths that return a receiver. */
 	readonly keys: ReadonlyArray<CoreClassLayoutKey>;
-	/** Whether every construction installs exactly `keys`, so subclasses extend them. */
+	/** Whether the prediction covers all receiver paths, so subclasses can extend it. */
 	readonly complete: boolean;
+	readonly slotReserve: number;
 	readonly methods: ReadonlyArray<CoreClassLayoutMethod>;
 	/** Names an instance resolves to an accessor on its prototype chain. */
 	readonly accessors: ReadonlySet<number>;
@@ -303,71 +305,197 @@ const SUPER_CONSTRUCTS: ReadonlySet<string> = new Set([
 	"constructSuperExplicit",
 ]);
 
-interface ConstructorWalk {
-	readonly parentBinding: string | undefined;
+interface ConstructorPath {
 	readonly keys: ReadonlyArray<CoreClassLayoutKey>;
 	readonly complete: boolean;
+	readonly hasSuper: boolean;
 }
 
-/** Keys the constructor adds to `this` along its single-successor entry path. */
-function walkConstructor(fn: CoreFunctionStore): ConstructorWalk {
-	const keys: Array<CoreClassLayoutKey> = [];
-	const seen = new Set<string>();
+function mergeConstructorPaths(
+	first: ConstructorPath | undefined,
+	second: ConstructorPath,
+): ConstructorPath {
+	if (first === undefined || first === second) return second;
+	let length = 0;
+	while (length < first.keys.length && length < second.keys.length) {
+		const left = first.keys[length]!;
+		const right = second.keys[length]!;
+		if (left.private !== right.private || left.index !== right.index) break;
+		length++;
+	}
+	return {
+		keys: length === first.keys.length ? first.keys : first.keys.slice(0, length),
+		complete:
+			first.complete &&
+			second.complete &&
+			length === first.keys.length &&
+			length === second.keys.length,
+		hasSuper: first.hasSuper && second.hasSuper,
+	};
+}
+
+function scanConstructorBlock(
+	fn: CoreFunctionStore,
+	block: CoreBlockId,
+	input: ConstructorPath,
+): ConstructorPath {
+	if (!input.complete) return input;
+	// A handler may observe a throw between any two key installs in this block.
+	if (fn.kernel.blockHandlerBlock(block) !== undefined)
+		return { ...input, complete: false };
+	let keys: Array<CoreClassLayoutKey> | undefined;
+	let seen: Set<string> | undefined;
 	const add = (key: CoreClassLayoutKey) => {
+		seen ??= new Set(input.keys.map(coreClassLayoutKeyId));
 		const id = coreClassLayoutKeyId(key);
 		if (seen.has(id)) return;
 		seen.add(id);
-		keys.push(key);
+		(keys ??= [...input.keys]).push(key);
 	};
-	let parentBinding: string | undefined;
-	const visited = new Set<number>();
-	let block = fn.entry;
-	for (;;) {
-		visited.add(block);
-		for (const instruction of fn.bodyInstructionIds(block)) {
-			const opcode = fn.instructionOpcodeName(instruction);
-			const args = operands(fn, instruction);
-			if (SUPER_CONSTRUCTS.has(opcode)) {
-				parentBinding = args[0] === undefined ? undefined : bindingOf(fn, args[0]);
-				continue;
-			}
-			if (args[0] === undefined || !isThis(fn, args[0])) continue;
-			if (opcode === "definePrivate") {
-				const slot = args[1] === undefined ? undefined : globalSlotOf(fn, args[1]);
-				if (slot === undefined) return { parentBinding, keys, complete: false };
+	let hasSuper = input.hasSuper;
+	const stop = () => ({ keys: keys ?? input.keys, complete: false, hasSuper });
+	for (const instruction of fn.bodyInstructionIds(block)) {
+		const opcode = fn.instructionOpcodeName(instruction);
+		if (SUPER_CONSTRUCTS.has(opcode)) {
+			if (hasSuper || opcode === "constructSuperExplicit") return stop();
+			hasSuper = true;
+			continue;
+		}
+		if (opcode === "setThis") return { keys: [], complete: false, hasSuper };
+		const start = fn.kernel.instructionOperandStart(instruction);
+		const count = fn.kernel.instructionOperandCount(instruction);
+		if (count === 0 || !isThis(fn, fn.kernel.operandAt(start))) continue;
+		if (opcode === "definePrivate" || opcode === "initPrivateFields") {
+			const end = opcode === "definePrivate" ? 2 : count;
+			for (let index = 1; index < end; index++) {
+				const slot = globalSlotOf(fn, fn.kernel.operandAt(start + index));
+				if (slot === undefined) return stop();
 				add({ private: true, index: slot });
-			} else if (opcode === "initPrivateFields") {
-				for (const name of args.slice(1)) {
-					const slot = globalSlotOf(fn, name);
-					if (slot === undefined) return { parentBinding, keys, complete: false };
-					add({ private: true, index: slot });
-				}
-			} else if (opcode === "storePropertyStatic") {
-				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
-				if (typeof stringIndex !== "number")
-					return { parentBinding, keys, complete: false };
-				add({ private: false, index: stringIndex });
-			} else if (opcode === "defineProperty" || opcode === "storeProperty") {
-				const stringIndex =
-					args[1] === undefined ? undefined : stringIndexOf(fn, args[1]);
-				if (stringIndex === undefined) return { parentBinding, keys, complete: false };
-				add({ private: false, index: stringIndex });
+			}
+		} else if (opcode === "storePropertyStatic") {
+			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+			if (typeof stringIndex !== "number") return stop();
+			add({ private: false, index: stringIndex });
+		} else if (opcode === "defineProperty" || opcode === "storeProperty") {
+			const stringIndex = stringIndexOf(fn, fn.kernel.operandAt(start + 1));
+			if (stringIndex === undefined) return stop();
+			add({ private: false, index: stringIndex });
+		} else if (opcode === "defineAccessor" || opcode === "copyDataProperties") {
+			return stop();
+		} else if (opcode === "deleteProperty") {
+			return { keys: [], complete: false, hasSuper };
+		}
+	}
+	return keys === undefined && hasSuper === input.hasSuper
+		? input
+		: { keys: keys ?? input.keys, complete: true, hasSuper };
+}
+
+interface ConstructorBlock {
+	readonly id: CoreBlockId;
+	readonly successors: Array<ConstructorBlock>;
+	pending: number;
+	input: ConstructorPath | undefined;
+}
+
+interface ConstructorControl {
+	readonly entry: ConstructorBlock;
+	readonly blocks: ReadonlyMap<CoreBlockId, ConstructorBlock>;
+	readonly parentBinding: string | undefined;
+}
+
+function constructorControl(fn: CoreFunctionStore): ConstructorControl {
+	const blocks = new Map<CoreBlockId, ConstructorBlock>();
+	const get = (id: CoreBlockId): ConstructorBlock => {
+		let block = blocks.get(id);
+		if (block === undefined) {
+			block = { id, successors: [], pending: 0, input: undefined };
+			blocks.set(id, block);
+		}
+		return block;
+	};
+	const entry = get(fn.entry);
+	const parents = new Set<string | undefined>();
+	for (const block of blocks.values()) {
+		if (fn.metadata.isDerivedConstructor) {
+			for (const instruction of fn.bodyInstructionIds(block.id)) {
+				if (!SUPER_CONSTRUCTS.has(fn.instructionOpcodeName(instruction))) continue;
+				parents.add(
+					bindingOf(
+						fn,
+						fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
+					),
+				);
 			}
 		}
-		const terminator = fn.blockTerminator(block);
-		const kind = fn.instructionKind(terminator);
-		if (kind === "return") return { parentBinding, keys, complete: true };
+		const terminator = fn.blockTerminator(block.id);
 		const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
-		const next =
-			kind === "jump"
-				? fn.kernel.terminatorEdgeBlock(edgeStart)
-				: kind === "branch"
-					? capturedSuperEdge(fn, edgeStart)
-					: undefined;
-		if (next === undefined || visited.has(next))
-			return { parentBinding, keys, complete: false };
-		block = next;
+		const captured =
+			fn.metadata.isDerivedConstructor && fn.instructionKind(terminator) === "branch"
+				? capturedSuperEdge(fn, edgeStart)
+				: undefined;
+		const count = fn.kernel.terminatorEdgeCount(terminator);
+		for (let edge = 0; edge < count; edge++) {
+			const target = fn.kernel.terminatorEdgeBlock(edgeStart + edge);
+			if (captured !== undefined && target !== captured) continue;
+			const successor = get(target);
+			successor.pending++;
+			block.successors.push(successor);
+		}
 	}
+	return {
+		entry,
+		blocks,
+		parentBinding: parents.size === 1 ? parents.values().next().value : undefined,
+	};
+}
+
+function walkConstructor(
+	fn: CoreFunctionStore,
+	{ entry, blocks }: ConstructorControl,
+	parent: CoreClassLayout | undefined,
+): ConstructorPath {
+	entry.input = {
+		keys: parent?.keys ?? [],
+		complete: parent?.complete ?? true,
+		hasSuper: false,
+	};
+	const ready = entry.pending === 0 ? [entry] : [];
+	let result: ConstructorPath | undefined;
+	for (const block of ready) {
+		const output = scanConstructorBlock(fn, block.id, block.input!);
+		block.input = undefined;
+		for (const successor of block.successors) {
+			successor.input = mergeConstructorPaths(successor.input, output);
+			if (--successor.pending === 0) ready.push(successor);
+		}
+		const terminator = fn.blockTerminator(block.id);
+		if (fn.instructionKind(terminator) === "return") {
+			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
+			const definition = definitionOf(fn, value);
+			const opcode =
+				definition === undefined ? undefined : fn.instructionOpcodeName(definition);
+			const keepsReceiver = opcode === "createUndefined" || opcode === "loadThis";
+			result = mergeConstructorPaths(
+				result,
+				keepsReceiver
+					? {
+							...output,
+							complete:
+								output.complete && (!fn.metadata.isDerivedConstructor || output.hasSuper),
+						}
+					: { keys: [], complete: false, hasSuper: output.hasSuper },
+			);
+		} else if (fn.kernel.blockHandlerBlock(block.id) !== undefined) {
+			result = mergeConstructorPaths(result, output);
+		}
+	}
+	// Pending inputs are the entries to cycles. Stop before the first repeat.
+	for (const block of blocks.values()) {
+		if (block.input !== undefined)
+			result = mergeConstructorPaths(result, { ...block.input, complete: false });
+	}
+	return result ?? { keys: [], complete: false, hasSuper: false };
 }
 
 /*
@@ -441,39 +569,31 @@ export function coreClassLayouts(program: CoreProgram): CoreClassLayoutIndex {
 	const definitions = findClassDefinitions(program);
 	const bindings = classBindings(program);
 	const members = new Map<CoreFunctionId, OwnMembers>();
-	const walks = new Map<CoreFunctionId, ConstructorWalk>();
 	const methodClass = new Map<CoreFunctionId, CoreFunctionId>();
 	for (const [constructor, definition] of definitions) {
 		const own = prototypeMembers(definition);
 		members.set(constructor, own);
 		for (const method of own.methodFunctions) methodClass.set(method, constructor);
-		walks.set(constructor, walkConstructor(program.function(constructor)));
 	}
 	const layouts = new Map<CoreFunctionId, CoreClassLayout>();
 	const building = new Set<CoreFunctionId>();
 	const build = (constructor: CoreFunctionId): CoreClassLayout | undefined => {
 		const known = layouts.get(constructor);
 		if (known !== undefined || building.has(constructor)) return known;
-		const walk = walks.get(constructor);
 		const own = members.get(constructor);
-		if (walk === undefined || own === undefined) return undefined;
+		if (own === undefined) return undefined;
 		building.add(constructor);
-		const derived = program.function(constructor).metadata.isDerivedConstructor;
+		const fn = program.function(constructor);
+		const control = constructorControl(fn);
 		const parentConstructor =
-			derived && walk.parentBinding !== undefined
-				? bindings.get(walk.parentBinding)
-				: undefined;
+			control.parentBinding === undefined
+				? undefined
+				: bindings.get(control.parentBinding);
 		const parent = parentConstructor === undefined ? undefined : build(parentConstructor);
 		building.delete(constructor);
 		// An unresolved heritage leaves the inherited slots and methods unknown.
-		if (derived && parent === undefined) return undefined;
-		const keys = [...(parent?.keys ?? [])];
-		const complete = (parent?.complete ?? true) && walk.complete;
-		if (parent === undefined || parent.complete) {
-			const inherited = new Set(keys.map(coreClassLayoutKeyId));
-			for (const key of walk.keys)
-				if (!inherited.has(coreClassLayoutKeyId(key))) keys.push(key);
-		}
+		if (fn.metadata.isDerivedConstructor && parent === undefined) return undefined;
+		const { keys, complete } = walkConstructor(fn, control, parent);
 		const accessors = new Set([...(parent?.accessors ?? []), ...own.accessors]);
 		const methods = new Map<number, CoreFunctionId>();
 		for (const method of parent?.methods ?? [])
@@ -488,6 +608,7 @@ export function coreClassLayouts(program: CoreProgram): CoreClassLayoutIndex {
 			parent: parentConstructor,
 			keys: Object.freeze(keys),
 			complete,
+			slotReserve: coreConstructorSlotReserve(fn, parent),
 			methods: Object.freeze(
 				[...methods].map(([stringIndex, target]) =>
 					Object.freeze({ stringIndex, target }),

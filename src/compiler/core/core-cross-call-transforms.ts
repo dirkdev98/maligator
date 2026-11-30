@@ -1711,11 +1711,11 @@ function constructorConsumerPlan(
 function appendConstructReceiver(
 	editor: CoreEditor,
 	block: CoreBlockId,
-	callee: CoreValueId,
+	newTarget: CoreValueId,
 	slotReserve: number,
 	position: number | undefined,
 ): CoreValueId {
-	return editor.appendInstruction(block, "createBaseConstructReceiver", [callee], {
+	return editor.appendInstruction(block, "createBaseConstructReceiver", [newTarget], {
 		attributes: { constructorSlotReserve: slotReserve },
 		sourcePosition: position,
 	}).outputs[0]!;
@@ -4312,6 +4312,7 @@ function applyGuardedInline(
 		introduced++;
 	}
 	if (inline.construction && !receiverStoresElided && !scalarizedReceiver) {
+		// A guarded ordinary `new` makes the matched base constructor its own new.target.
 		receiver = appendConstructReceiver(
 			editor,
 			fast,

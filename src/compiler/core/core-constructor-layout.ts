@@ -1,3 +1,4 @@
+import type { CoreClassLayout } from "./core-class-layouts.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
@@ -21,10 +22,12 @@ function rootDefinition(
 	return undefined;
 }
 
-/** Capacity only: these properties are not considered present until their stores execute. */
-export function coreConstructorSlotReserve(fn: CoreFunctionStore): number {
+/** The allocation capacity for this body and any statically known heritage. */
+export function coreConstructorSlotReserve(
+	fn: CoreFunctionStore,
+	parent?: CoreClassLayout,
+): number {
 	if (
-		fn.metadata.isDerivedConstructor ||
 		fn.isGenerator ||
 		fn.isAsync ||
 		(!fn.metadata.isClassConstructor && !fn.metadata.hasPrototype)
@@ -39,6 +42,7 @@ export function coreConstructorSlotReserve(fn: CoreFunctionStore): number {
 		const opcode = header.opcode;
 		if (
 			opcode !== "storePropertyStatic" &&
+			opcode !== "storeProperty" &&
 			opcode !== "defineProperty" &&
 			opcode !== "definePrivate" &&
 			opcode !== "initPrivateFields"
@@ -75,5 +79,11 @@ export function coreConstructorSlotReserve(fn: CoreFunctionStore): number {
 		const stringIndex = fn.instructionAttributes(definition).stringIndex;
 		if (typeof stringIndex === "number") keys.add(stringIndex);
 	}
-	return Math.min(keys.size + privateElements, CORE_MAX_SHAPED_OBJECT_SLOTS);
+	for (const key of parent?.keys ?? []) {
+		if (!key.private) keys.delete(key.index);
+	}
+	return Math.min(
+		(parent?.slotReserve ?? 0) + keys.size + privateElements,
+		CORE_MAX_SHAPED_OBJECT_SLOTS,
+	);
 }

@@ -57,10 +57,19 @@ const source = `
 		constructor(flag) { this.a = 1; if (flag) this.b = 2; this.c = 3; }
 		sum() { return this.a + this.c; }
 	}
+	class Validated {
+		constructor(value) {
+			if (value < 0) throw new RangeError();
+			if (value > 0) this.first = value;
+			else this.first = 0;
+			this.last = value;
+		}
+	}
 	const points = [new Point(1, 2), new Point3(1, 2, 3), new Partial(true)];
 	let total = 0;
 	for (const point of points) total += point.norm?.() ?? point.sum();
 	globalThis.total = total + points[0].tag();
+	globalThis.validated = new Validated(1);
 `;
 
 test("class layouts follow constructor key order and stop at conditional keys", () => {
@@ -71,6 +80,7 @@ test("class layouts follow constructor key order and stop at conditional keys", 
 			["#", "#", "x", "y"],
 			["#", "#", "x", "y", "z"],
 			["a"],
+			["first", "last"],
 		]),
 	);
 });
@@ -204,22 +214,45 @@ test("a method that writes or calls on its common path keeps a plain call", () =
 	expect(functionSites(image, "read")).toEqual([]);
 });
 
-test("classes in a function scope extend their parent's layout and reserve it in the base receiver", () => {
+test("class reserves cover the current constructor and its captured heritage", () => {
 	const image = compile(`
 		function make(value) {
-			class Base { constructor(x) { this.x = x; } }
-			class Derived extends Base { constructor(x) { super(x); this.y = x + 1; } }
-			return new Derived(value);
+			class Base {
+				constructor(x) { if (x < 0) throw new Error(); this.x = x; }
+			}
+			class Middle extends Base {
+				constructor(x) {
+					if (x === 0) super(1); else super(x);
+					if (x > 0) this.x = x + 1;
+					this.y = x;
+				}
+			}
+			class Derived extends Middle {
+				constructor(x) { super(x); if (x > 1) this.optional = x; this.z = x; }
+			}
+			class Grandchild extends Middle {
+				constructor(x) { super(x); this.w = x; }
+			}
+			return [new Base(value), new Middle(value), new Derived(value), new Grandchild(value)];
 		}
 		globalThis.made = make(1);
 	`);
-	expect(layoutNames(image)).toEqual(expect.arrayContaining([["x"], ["x", "y"]]));
+	expect(layoutNames(image)).toEqual(
+		expect.arrayContaining([["x"], ["x", "y"], ["x", "y", "w"]]),
+	);
 	const name = (index: number) =>
 		String.fromCharCode(...(image.runtime.stringConstants[index] ?? []));
-	const base = image.native.functions.find(
-		(fn) => name(fn.body.nameStringIndex) === "Base",
-	)!;
-	expect(base.body.constructorSlotReserve).toBe(2);
+	const reserves = image.runtime.functions
+		.filter((fn) => fn.isClassConstructor)
+		.map((fn) => [name(fn.nameStringIndex), fn.constructorSlotReserve]);
+	expect(reserves).toEqual(
+		expect.arrayContaining([
+			["Base", 1],
+			["Middle", 2],
+			["Derived", 4],
+			["Grandchild", 3],
+		]),
+	);
 });
 
 test("a name-guessed method site skips receivers Core proves are Arrays or collections", () => {

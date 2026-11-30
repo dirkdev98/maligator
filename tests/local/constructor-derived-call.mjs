@@ -113,3 +113,114 @@ ok("proxy construction", new ProxiedService().run(5) === 605);
 ok("check count", checks === 10);
 
 console.log("constructor-derived-call PASS");
+
+class Fields {
+	base = 1;
+	#seed = 3;
+	constructor(value) {
+		if (value < 0) throw new RangeError("negative field");
+		if (value === 0) value = 1;
+		this.first = value;
+		this.last = value + 1;
+		this.target = new.target.name;
+	}
+	seed() {
+		return this.#seed;
+	}
+}
+
+class MiddleFields extends Fields {
+	middle = Fields.prototype.seed.call(this) + 1;
+	#increment = 5;
+	constructor(value) {
+		if (value === 0) {
+			super(2);
+		} else {
+			const adjusted = value + 1;
+			super(adjusted);
+		}
+		this.midLast = this.#increment;
+	}
+}
+
+class OptionalFields extends MiddleFields {
+	leaf = this.middle + 1;
+	#result = 6;
+	constructor(value, optional) {
+		super(value);
+		if (optional) {
+			this.optional = this.#result;
+			this[10] = "ten";
+		}
+		this[2] = "two";
+		this.leafLast = this.#result;
+	}
+}
+
+class ReplacementFields extends MiddleFields {
+	constructor(value) {
+		if (value === 0) return { early: true, value };
+		super(value);
+		if (value === 1) return { late: true, value };
+		this.kept = true;
+	}
+}
+
+class AlternateTarget {
+	skipped = 10;
+}
+
+function fieldResult(name, construct, prototype) {
+	try {
+		const value = construct();
+		const keys = Object.keys(value);
+		console.log(
+			JSON.stringify([
+				name,
+				keys,
+				keys.map((key) => value[key]),
+				Object.getPrototypeOf(value) === prototype,
+				Fields.prototype.seed.call(value),
+			]),
+		);
+	} catch (error) {
+		console.log(JSON.stringify([name, error.name, error.message]));
+	}
+}
+
+function plainResult(name, value) {
+	const keys = Object.keys(value);
+	console.log(JSON.stringify([name, keys, keys.map((key) => value[key])]));
+}
+
+fieldResult("base", () => new Fields(0), Fields.prototype);
+fieldResult("throw", () => new Fields(-1), Fields.prototype);
+fieldResult("middle first branch", () => new MiddleFields(0), MiddleFields.prototype);
+fieldResult("middle second branch", () => new MiddleFields(5), MiddleFields.prototype);
+fieldResult(
+	"leaf without optional fields",
+	() => new OptionalFields(0, false),
+	OptionalFields.prototype,
+);
+fieldResult(
+	"leaf with optional fields",
+	() => new OptionalFields(5, true),
+	OptionalFields.prototype,
+);
+plainResult("before super replacement", new ReplacementFields(0));
+plainResult("after super replacement", new ReplacementFields(1));
+fieldResult(
+	"retained receiver",
+	() => new ReplacementFields(2),
+	ReplacementFields.prototype,
+);
+fieldResult(
+	"Reflect.construct uses alternate new.target",
+	() => Reflect.construct(OptionalFields, [5, true], AlternateTarget),
+	AlternateTarget.prototype,
+);
+fieldResult(
+	"Reflect.construct only runs the requested base body",
+	() => Reflect.construct(Fields, [5], OptionalFields),
+	OptionalFields.prototype,
+);

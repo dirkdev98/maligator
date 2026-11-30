@@ -6162,6 +6162,17 @@ MalCompletion mal_vm_construct_value(MalVm *vm, MalValue callee, const MalValue 
     return mal_vm_construct_value_with_target(vm, callee, args, arg_count, callee);
 }
 
+static inline u8 construct_receiver_capacity(
+    const MalVm *vm, MalValue callee, MalValue new_target, u8 capacity
+) {
+    // super() forwards the most derived constructor. Reflect.construct can instead
+    // supply an unrelated target, so the base constructor's own reserve still matters.
+    if (new_target == callee || !mal_value_is_function_object(new_target)) return capacity;
+    i32 index = mal_function_object_function_index(mal_value_to_function_object(new_target));
+    u8 target_capacity = vm->runtime_image->functions[index].constructor_slot_reserve;
+    return target_capacity > capacity ? target_capacity : capacity;
+}
+
 MalCompletion mal_vm_construct_direct_with_target(
     MalVm *vm,
     i32 expected_function_index,
@@ -6199,17 +6210,15 @@ MalCompletion mal_vm_construct_direct_with_target(
     if (function->is_derived_constructor) {
         this_value = mal_value_new_empty();
     } else {
-        MalObject *prototype;
-        if (!mal_vm_try_constructor_prototype_object(vm, new_target, &prototype) &&
-            !mal_vm_get_prototype_from_constructor(
-                vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
+        u8 capacity = construct_receiver_capacity(vm, callee, new_target,
+                                                  function->constructor_slot_reserve);
+        this_value = mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
             return vm->completion;
         }
-        this_value = mal_value_from_object(mal_object_new_reserved(
-            &vm->heap, prototype, function->constructor_slot_reserve));
     }
 
     MalEnv *env = function_object->creation_env;
@@ -6457,9 +6466,11 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             } else {
                 // OrdinaryCreateFromConstructor: allocate `this` from new.target's
                 // `.prototype`, with the fallback taken from new.target's realm.
-                MalObject *prototype;
-                if (!mal_vm_get_prototype_from_constructor(
-                        vm, effective_new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
+                u8 capacity = construct_receiver_capacity(vm, resolution.callee,
+                    effective_new_target, function->constructor_slot_reserve);
+                this_value = mal_vm_op_create_base_construct_receiver(
+                    vm, effective_new_target, capacity);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) {
 #if MAL_REALMS
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -6469,8 +6480,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 #endif
                     return vm->completion;
                 }
-                this_value = mal_value_from_object(mal_object_new_reserved(
-                    &vm->heap, prototype, function->constructor_slot_reserve));
             }
 
             if (function->compiled != nullptr) {

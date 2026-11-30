@@ -3108,10 +3108,7 @@ function lowerFunctionToTarget(
 		registerRepresentations: physicalRepresentations,
 		directEntries: [],
 		...(literalSwitches.length === 0 ? {} : { literalSwitches }),
-		constructorSlotReserve: Math.max(
-			coreConstructorSlotReserve(coreFunction),
-			receiverReserve ?? 0,
-		),
+		constructorSlotReserve: receiverReserve ?? coreConstructorSlotReserve(coreFunction),
 		parallelCopies,
 		temporaryRegisters: [...new Set(temporaryRegisters)],
 	};

@@ -1,7 +1,6 @@
 import { coreClassLayoutKeyId, coreClassLayouts } from "../core/core-class-layouts.ts";
 import type { CoreClassLayout } from "../core/core-class-layouts.ts";
 import type { CoreCompilation } from "../core/core-compilation.ts";
-import { CORE_MAX_SHAPED_OBJECT_SLOTS } from "../core/core-constructor-layout.ts";
 import {
 	coreGuardedReadAccessorSummary,
 	guardedReadChain,
@@ -78,10 +77,7 @@ const HEAP_BRAND_PRODUCERS: ReadonlySet<string> = new Set([
 
 export interface CoreClassLayoutPlan {
 	readonly layouts: ReadonlyArray<CoreTargetClassLayout>;
-	/**
-	 * Slots a base class constructor reserves for `this`: its largest subclass's
-	 * layout, so instances a subclass constructs keep their fields inline.
-	 */
+	/** Allocation capacity for each class and its statically known parents. */
 	readonly receiverReserves: ReadonlyMap<CoreFunctionId, number>;
 	readonly sites: ReadonlyMap<
 		CoreFunctionId,
@@ -448,17 +444,8 @@ export function planCoreClassLayouts(
 	for (const layout of planned.values())
 		if (layout.accessors.size > 0) accessorLayouts.set(layout.ordinal, layout);
 	const receiverReserves = new Map<CoreFunctionId, number>();
-	for (const layout of index.layouts.values()) {
-		if (layout.parent !== undefined) continue;
-		let reserve = 0;
-		for (const member of index.family.get(layout.constructor) ?? [])
-			reserve = Math.max(reserve, index.layouts.get(member)?.keys.length ?? 0);
-		if (reserve > 0)
-			receiverReserves.set(
-				layout.constructor,
-				Math.min(reserve, CORE_MAX_SHAPED_OBJECT_SLOTS),
-			);
-	}
+	for (const layout of index.layouts.values())
+		receiverReserves.set(layout.constructor, layout.slotReserve);
 	const sites = new Map<
 		CoreFunctionId,
 		Map<CoreInstructionId, CompilerClassLayoutSite>

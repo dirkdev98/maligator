@@ -292,12 +292,6 @@ static generated-code size and helper counts do not establish runtime cost.
       per request) gets no inline offer, and `layer.handleRequest` in `trim_prefix`
       has no loop weight.
 
-- [ ] Reserve class layout slots past a constructor's first branch and in derived
-      constructors. The predicted layout stops at the constructor's first branch, so
-      keys stored unconditionally after an `if` are missing from it, and derived
-      constructors reserve no slots, so their own fields grow storage one transition at
-      a time.
-
 - [ ] Keep keys that straight-line code adds after an object literal in the literal's
       allocation layout. Provenance marks any access to a key outside the literal
       as an escape, which drops the object's exact-slot and scalar-replacement proofs,

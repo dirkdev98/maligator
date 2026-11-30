@@ -2491,10 +2491,9 @@ export function validateRuntimeImageMetadata(definition: RuntimeImage): void {
 			!isNonnegativeSafeInteger(fn.constructorSlotReserve) ||
 			fn.constructorSlotReserve > CORE_MAX_SHAPED_OBJECT_SLOTS ||
 			(fn.constructorSlotReserve !== 0 &&
-				(fn.isDerivedConstructor ||
-					fn.isGenerator ||
+				(fn.isGenerator ||
 					fn.isAsync ||
-					(!fn.isClassConstructor && !fn.hasPrototype)))
+					(!fn.isClassConstructor && (fn.isDerivedConstructor || !fn.hasPrototype))))
 		)
 			throw new RangeError("invalid constructor slot reserve");
 		for (const instruction of fn.instructions) {

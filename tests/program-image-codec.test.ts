@@ -1730,6 +1730,11 @@ describe("program-image-codec", () => {
 			deserializeCompilerArtifact(serializeCompilerArtifact(valid)).runtime.functions[0]!
 				.constructorSlotReserve,
 		).toBe(CORE_MAX_SHAPED_OBJECT_SLOTS);
+		const derived = withReserve(7, true);
+		expect(
+			deserializeCompilerArtifact(serializeCompilerArtifact(derived)).runtime
+				.functions[0]!.constructorSlotReserve,
+		).toBe(7);
 		const ordinary = withReserve(2, false, {
 			isClassConstructor: false,
 			hasPrototype: true,
@@ -1740,7 +1745,7 @@ describe("program-image-codec", () => {
 		).toBe(2);
 		for (const invalid of [
 			withReserve(CORE_MAX_SHAPED_OBJECT_SLOTS + 1),
-			withReserve(1, true),
+			withReserve(1, true, { isClassConstructor: false, hasPrototype: true }),
 			withReserve(1, false, { isClassConstructor: false, hasPrototype: false }),
 			withReserve(1, false, { isGenerator: true }),
 			withReserve(1, false, { isAsync: true }),

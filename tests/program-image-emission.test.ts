@@ -520,7 +520,7 @@ describe("emit-program-image instruction packing", () => {
 		}
 	});
 
-	it("reserves slots for base constructor own-property writes", () => {
+	it("reserves slots for constructor own-property writes with or without known heritage", () => {
 		expect(
 			classConstructorSlotReserve(`
 				class Record {
@@ -552,7 +552,7 @@ describe("emit-program-image instruction packing", () => {
 				}
 				globalThis.Record = Record;
 			`),
-		).toBe(0);
+		).toBe(1);
 	});
 
 	it.each([
