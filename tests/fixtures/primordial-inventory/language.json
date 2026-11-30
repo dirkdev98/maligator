@@ -171,11 +171,11 @@
 		[
 			"%MAL_INTRINSIC_CJS_REQUIRE%",
 			282,
-			3,
+			2,
 			"%MAL_INTRINSIC_CJS_REQUIRE%",
 			[
-				["length", 0, ["bits", "fff8000000000001"], -1, -1],
-				["name", 0, ["string", "require"], -1, -1]
+				["length", 4, ["bits", "fff8000000000001"], -1, -1],
+				["name", 4, ["string", "require"], -1, -1]
 			],
 			["MAL_INTRINSIC_CJS_REQUIRE"]
 		],

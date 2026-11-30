@@ -7,7 +7,6 @@ MalValue mal_known_native_mal_agen_function_constructor(MalVm *vm, MalValue rece
 MalValue mal_known_native_mal_agen_next(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_agen_return(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_agen_throw(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
-MalValue mal_known_native_mal_intrinsic_cjs_require_callback(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_configure_deferred_namespace(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_direct_eval(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_dispose_resources(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
