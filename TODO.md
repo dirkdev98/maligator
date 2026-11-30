@@ -1094,10 +1094,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `reusedSocket` on its first request and `agent.destroy()` closes every idle
       connection; it tries one address per request where Node falls back and
       reports an AggregateError (`localhost` with nothing listening); https agents
-      reject pooling options. Add ServerResponse.appendHeader. ServerResponse sends
-      header names lowercased and lets
-      getHeader see headers passed only to writeHead. Stream destroy() emits 'error'
-      and 'close' synchronously where Node defers them a tick.
+      reject pooling options. Stream destroy() emits 'error' and 'close' synchronously
+      where Node defers them a tick.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

@@ -181,7 +181,7 @@ describe("node:http request bridge", () => {
 		>;
 		expect(explicitText.before).toBeNull();
 		expect(explicitText.header).toBe(explicitHead.head);
-		expect(explicitHead.head).toContain("x-head: explicit\r\n");
+		expect(explicitHead.head).toContain("X-Head: explicit\r\n");
 
 		const implicitHead = await rawExchange(port, "/head-implicit-text");
 		expect(dechunk(implicitHead.body)).toBe("x");
