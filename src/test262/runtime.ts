@@ -25,7 +25,7 @@ import {
 import { stripCompactTypes } from "../compiler/frontend/compact-type-strip.ts";
 import { languageComponentAnchorSource } from "../compiler/frontend/engine-components.ts";
 import {
-	compileEntrypoint,
+	compileEntrypointForNativeOverlay,
 	compileEntrypointToBuffer,
 } from "../compiler/pipeline/compile-program.ts";
 import { embeddedCompilerOptions } from "../compiler/pipeline/embedded-compiler-options.ts";
@@ -440,7 +440,7 @@ export function test262PrepareBuild() {
 					stripTypes: stripCompactTypes,
 				}),
 			bakeProgram: () =>
-				compileEntrypoint(compilerEntrypoint, {
+				compileEntrypointForNativeOverlay(compilerEntrypoint, {
 					...embeddedCompilerOptions(compilerSourceDirectory),
 					stripTypes: stripCompactTypes,
 				}),

@@ -4,9 +4,10 @@ import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-c
 import type { ResolvedBuildConfig } from "../../src/build-config.ts";
 import { perfStatsEnabled } from "../../src/build-flags.ts";
 import { CommandProgress } from "../../src/command-progress.ts";
+import type { CompilerBakeInput } from "../../src/compiler-bake.ts";
 import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
 import {
-	compileEntrypoint,
+	compileEntrypointForNativeOverlay,
 	compileEntrypointToBuffer,
 } from "../../src/compiler/pipeline/compile-program.ts";
 import { embeddedCompilerOptions } from "../../src/compiler/pipeline/embedded-compiler-options.ts";
@@ -32,7 +33,7 @@ const compilerBake = {
 			stripTypes: stripCompactTypes,
 		}),
 	bakeProgram: () =>
-		compileEntrypoint(compilerEntrypoint, {
+		compileEntrypointForNativeOverlay(compilerEntrypoint, {
 			...embeddedCompilerOptions(compilerSourceDirectory),
 			stripTypes: stripCompactTypes,
 		}),

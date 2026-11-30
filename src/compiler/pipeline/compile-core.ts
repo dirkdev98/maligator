@@ -8,6 +8,7 @@ import { lowerExecutionToProgramImage } from "../target/lower-native-program-ima
 import { lowerCoreCompilationToNativeProgram } from "../target/lower-native.ts";
 import { mappedFunctionArrayCallHints } from "../target/mapped-function-array-hints.ts";
 import type { ProgramImage } from "../target/program-image.ts";
+import type { RuntimeImageSource } from "../target/runtime-image.ts";
 import type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common.ts";
 import {
 	optimizeConstructedCore,
@@ -47,15 +48,73 @@ export function compileConstructedCoreToProgramImage(
 	return lowerOptimizedCoreToProgramImage(optimized, options, runPhase);
 }
 
+/** Verify both targets and carry only the Core tables their wire overlay uses. */
+export function compileConstructedCoreToOverlayTargets(
+	core: ConstructedCoreCompilation,
+	options: CompileCoreOptions,
+	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
+): { execution: RuntimeImageSource; native: RuntimeImageSource } {
+	const optimized = optimizeConstructedCore(
+		core,
+		options,
+		runPhase,
+		options.privateRestIteration ?? lowerPrivateRestIteration,
+	);
+	const { execution, native } = lowerOptimizedCoreToTargets(optimized, options, runPhase);
+	const {
+		stringConstants,
+		bigintConstants,
+		literalTemplateData,
+		sourcePositions,
+		globalCount,
+	} = optimized.program;
+	const tables = {
+		stringConstants,
+		bigintConstants,
+		literalTemplateData,
+		sourcePositions,
+		globalCount,
+	};
+	// These certificates are consumed by target verification. Their entry plans
+	// are keys of proofs that otherwise keep the entire Core program alive.
+	const functions = native.functions.map((fn) =>
+		fn.directEntries.some((entry) => entry.unreachableCopies !== undefined)
+			? {
+					...fn,
+					directEntries: fn.directEntries.map(
+						({ unreachableCopies: _proof, ...entry }) => entry,
+					),
+				}
+			: fn,
+	);
+	return {
+		execution: { ...execution, core: tables },
+		native: { ...native, core: tables, functions },
+	};
+}
+
 function lowerOptimizedCoreToProgramImage(
 	optimized: ReturnType<typeof optimizeConstructedCore>,
 	options: CompileCoreOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 ): ProgramImage {
+	const { execution, native } = lowerOptimizedCoreToTargets(optimized, options, runPhase);
+	const image = runPhase("execution to image", () =>
+		lowerExecutionToProgramImage(execution, native, options.profile === true),
+	);
+	const interfaces = optimized.context.data.moduleLinks?.interfaces;
+	return interfaces === undefined ? image : { ...image, moduleInterfaces: interfaces };
+}
+
+function lowerOptimizedCoreToTargets(
+	optimized: ReturnType<typeof optimizeConstructedCore>,
+	options: CompileCoreOptions,
+	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
+) {
 	const excludeGuardedDirectCalls =
 		options.coreOptimizationBenchmarkAblation?.family === "guarded-direct-call";
 	let preparation: CoreTargetPreparation | undefined;
-	const lowered = runPhase("core to execution", () => {
+	const execution = runPhase("core to execution", () => {
 		preparation = prepareCoreCompilationToTargets(optimized, {
 			excludeGuardedDirectCalls,
 			excludeClassAccessorSites:
@@ -74,9 +133,5 @@ function lowerOptimizedCoreToProgramImage(
 			excludeGuardedDirectCalls,
 		}),
 	);
-	const image = runPhase("execution to image", () =>
-		lowerExecutionToProgramImage(lowered, native, options.profile === true),
-	);
-	const interfaces = optimized.context.data.moduleLinks?.interfaces;
-	return interfaces === undefined ? image : { ...image, moduleInterfaces: interfaces };
+	return { execution, native };
 }

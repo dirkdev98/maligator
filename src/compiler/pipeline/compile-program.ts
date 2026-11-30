@@ -1,6 +1,12 @@
+import type { ConstructedCoreCompilation } from "../core/core-compilation.ts";
 import { lowerSemanticProgramToCore } from "../core/core-frontend.ts";
+import { lowerPortableOverlayToProgramImage } from "../target/lower-native-program-image.ts";
 import type { ProgramImage } from "../target/program-image.ts";
-import { compileConstructedCoreToProgramImage } from "./compile-core.ts";
+import type { CompileCoreOptions, CompileCorePhase } from "./compile-core.ts";
+import {
+	compileConstructedCoreToOverlayTargets,
+	compileConstructedCoreToProgramImage,
+} from "./compile-core.ts";
 import type {
 	CompileEntrypointOptions,
 	CompileEntrypointPhase,
@@ -22,6 +28,42 @@ export function compileEntrypoint(
 ): ProgramImage {
 	const runPhase =
 		options.runPhase ?? (<T>(_phase: CompileEntrypointPhase, run: () => T): T => run());
+	return compileEntrypointCore(
+		entrypointPath,
+		options,
+		runPhase,
+		compileConstructedCoreToProgramImage,
+	);
+}
+
+/** Compile the wire overlay image, leaving native storage planning to the bake. */
+export function compileEntrypointForNativeOverlay(
+	entrypointPath: string,
+	options: CompileEntrypointOptions = {},
+): ProgramImage {
+	const runPhase =
+		options.runPhase ?? (<T>(_phase: CompileEntrypointPhase, run: () => T): T => run());
+	const { execution, native } = compileEntrypointCore(
+		entrypointPath,
+		options,
+		runPhase,
+		compileConstructedCoreToOverlayTargets,
+	);
+	return runPhase("execution to image", () =>
+		lowerPortableOverlayToProgramImage(execution, native),
+	);
+}
+
+function compileEntrypointCore<Product>(
+	entrypointPath: string,
+	options: CompileEntrypointOptions,
+	runPhase: <T>(phase: CompileEntrypointPhase, run: () => T) => T,
+	compile: (
+		core: ConstructedCoreCompilation,
+		options: CompileCoreOptions,
+		runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
+	) => Product,
+): Product {
 	let analysis: ReturnType<typeof analyzeEntrypoint> | undefined = analyzeEntrypoint(
 		entrypointPath,
 		options,
@@ -36,7 +78,7 @@ export function compileEntrypoint(
 	});
 	// The module graph and AST must not share the Core optimizer's peak lifetime.
 	analysis = undefined;
-	return compileConstructedCoreToProgramImage(
+	return compile(
 		core,
 		{
 			facts,

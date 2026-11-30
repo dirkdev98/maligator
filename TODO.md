@@ -431,12 +431,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
 
 ## Compiler infrastructure
 
-- [ ] Give LibMaligator's embedded eval-compiler build headroom. It compiles the eval
-      compiler from src/ and keeps about 1.73 GB live in the roughly 2 GB default heap
-      of macOS CI runners, so about 15% more compiler source runs it out of memory
-      again (as an accidental renderer import did in fce176479). Lower its peak (drop
-      per-phase data earlier, stream the generated C) rather than raising the limit.
-
 - [ ] Shorten cold eval builds and cover the remaining runtime variants in native CI.
       Measure eval component preparation separately from fixture compilation. Extend
       declarations to CLI subprocesses, including the shared `maligator run` runtime,

@@ -1773,8 +1773,11 @@ export function lowerNativeOverlayStorage(image: ProgramImage): ProgramImage {
 			(fn) =>
 				fn.closureCaptureOwners === undefined && fn.closureCaptureValues === undefined,
 		)
-	)
-		return image;
+	) {
+		return image.native.functions.every((fn) => fn.storage !== undefined)
+			? image
+			: lowerNativeStorage(image, "conservative");
+	}
 	const functions = image.runtime.functions.map((fn) =>
 		withClosureCaptureValues(withClosureCaptureOwners(fn, undefined), undefined),
 	);

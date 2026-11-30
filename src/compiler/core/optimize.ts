@@ -558,6 +558,8 @@ export function optimizeCore(
 			},
 		},
 	);
+	// The sealed plan carries the proofs needed by verification and lowering.
+	analyses.releaseCachedResults();
 	reportBuilder.recordCheckpoint("before-sealing", compilation.program);
 	const program = measurePhase("sealing", () => compilation.program.seal());
 	reportBuilder.recordCheckpoint("after-sealing", program);

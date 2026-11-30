@@ -16,7 +16,11 @@ export function lowerExecutionFixtureToProgramImage(
 		analyzeClosureCaptures(
 			compactCaptureStorage(
 				analyzeClosureCaptureValues(
-					lowerVerifiedExecutionToProgramImage(program, program, profile),
+					lowerVerifiedExecutionToProgramImage(
+						program,
+						program,
+						profile ? program.core : undefined,
+					),
 					program,
 				),
 				program.context,

@@ -122,7 +122,7 @@ export class CoreAnalysisManager {
 	readonly #getDependency: CoreAnalysisComputation["get"] = (definition, request) =>
 		this.get(definition, request);
 	readonly #scratch: CoreAnalysisScratchPool;
-	readonly #cache = new WeakMap<CoreAnalysisDefinition<unknown>, DefinitionCache>();
+	#cache = new WeakMap<CoreAnalysisDefinition<unknown>, DefinitionCache>();
 	readonly #contextIdentities = new WeakMap<CoreAnalysisDefinition<unknown>, unknown>();
 	readonly #registered = new Map<string, RegisteredAnalysis>();
 	readonly #validatedDefinitions = new WeakSet<CoreAnalysisDefinition<unknown>>();
@@ -145,6 +145,11 @@ export class CoreAnalysisManager {
 
 	get compilationContext(): CoreCompilationContext {
 		return this.#context;
+	}
+
+	releaseCachedResults(): void {
+		this.#cache = new WeakMap();
+		this.#programFlow = undefined;
 	}
 
 	get<Result>(

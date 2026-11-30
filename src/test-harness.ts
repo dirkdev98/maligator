@@ -26,7 +26,7 @@ import type { ModuleGoal } from "./compiler/frontend/module-graph.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "./compiler/frontend/semantic-program.ts";
 import { compileSemanticProgramToProgramImage } from "./compiler/pipeline/compile-core.ts";
 import {
-	compileEntrypoint,
+	compileEntrypointForNativeOverlay,
 	compileEntrypointToBuffer,
 } from "./compiler/pipeline/compile-program.ts";
 import { compileWorkerImages } from "./compiler/pipeline/compile-worker-images.ts";
@@ -105,7 +105,7 @@ function defaultCompilerBake(): CompilerBakeInput {
 				stripTypes: stripCompactTypes,
 			}),
 		bakeProgram: () =>
-			compileEntrypoint(compilerEntrypoint, {
+			compileEntrypointForNativeOverlay(compilerEntrypoint, {
 				...embeddedCompilerOptions(compilerSourceDirectory),
 				stripTypes: stripCompactTypes,
 			}),

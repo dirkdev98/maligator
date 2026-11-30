@@ -7,6 +7,7 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
 import {
 	compileEntrypoint,
+	compileEntrypointForNativeOverlay,
 	compileEntrypointToBuffer,
 } from "../../src/compiler/pipeline/compile-program.ts";
 import { embeddedCompilerOptions } from "../../src/compiler/pipeline/embedded-compiler-options.ts";
@@ -103,7 +104,7 @@ describe("wire loader side-data validation", () => {
 					stripTypes: stripCompactTypes,
 				}),
 			bakeProgram: () =>
-				compileEntrypoint(entrypoint, {
+				compileEntrypointForNativeOverlay(entrypoint, {
 					...embeddedCompilerOptions(sourceDirectory),
 					stripTypes: stripCompactTypes,
 				}),

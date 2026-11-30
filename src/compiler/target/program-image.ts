@@ -9,6 +9,7 @@ import type {
 	CoreStringSpanRangeOperation,
 	CoreRegExpProjectionSelector,
 } from "../core/core-ir-regions.ts";
+import type { SealedCoreProgram } from "../core/core-ir.ts";
 import type { HostExportSelection } from "../frontend/host-export-uses.ts";
 import type {
 	SourceFunctionOrigin,
@@ -59,11 +60,7 @@ import type {
 	CoreTargetRecordUses,
 	CoreTargetRecordStorageField,
 } from "./core-target-ir.ts";
-import type {
-	ExecutionFunction,
-	ExecutionProgram,
-	ExecutionSafepointRoots,
-} from "./execution-ir.ts";
+import type { ExecutionFunction, ExecutionSafepointRoots } from "./execution-ir.ts";
 import { collectCompilerFactFlowReport } from "./fact-flow-report.ts";
 import { lowerNativeFunctionStorage } from "./lower-native-storage.ts";
 import type { NativeStoragePlan } from "./lower-native-storage.ts";
@@ -92,6 +89,7 @@ import type {
 	BytecodeInstruction,
 	RuntimeFunctionLoweringPlan,
 	RuntimeImage,
+	RuntimeImageSource,
 	RuntimeConstantRelocation,
 	RuntimeImageConstantRetentionReport,
 } from "./runtime-image.ts";
@@ -3419,11 +3417,12 @@ function remapNativeConstants(
 
 /** Materialize the native product after its terminal has verified every ABI variant. */
 export function lowerVerifiedExecutionToProgramImage(
-	program: ExecutionProgram,
-	nativeProgram: ExecutionProgram,
-	profile = false,
+	program: RuntimeImageSource,
+	nativeProgram: RuntimeImageSource,
+	profileCore?: SealedCoreProgram,
 ): ProgramImage {
 	const context = program.context;
+	const profile = profileCore !== undefined;
 	const { runtime, relocation, nativeFunctions, instructionIps } =
 		buildVerifiedRuntimeProducts(
 			program,
@@ -3478,12 +3477,12 @@ export function lowerVerifiedExecutionToProgramImage(
 		),
 		diagnostics: {},
 	};
-	if (profile) {
+	if (profileCore !== undefined) {
 		definition.diagnostics.sourceCallSites = context.data.sourceCallSites;
 		definition.diagnostics.profileFunctions = program.functionMap.executionToCore.map(
-			(id) => program.core.function(id).metadata.sourceOrigin,
+			(id) => profileCore.function(id).metadata.sourceOrigin,
 		);
-		definition = buildProfileMetadata(program.core, context, definition);
+		definition = buildProfileMetadata(profileCore, context, definition);
 	}
 	if (profile) {
 		definition.diagnostics.factFlow = collectCompilerFactFlowReport(

@@ -3433,7 +3433,7 @@ export function compactRuntimeImageConstants(
 	return { runtime, report, ...relocation };
 }
 
-function buildPropertyCacheLayout(programs: ReadonlyArray<ExecutionProgram>) {
+function buildPropertyCacheLayout(programs: ReadonlyArray<RuntimeImageSource>) {
 	const origins: Array<Set<number>> = [];
 	const meanings: Array<Map<number, string>> = [];
 	const sites: Array<{
@@ -3522,7 +3522,7 @@ interface VmKnownShapeLayout {
 }
 
 function buildKnownShapeLayout(
-	programs: ReadonlyArray<ExecutionProgram>,
+	programs: ReadonlyArray<RuntimeImageSource>,
 ): VmKnownShapeLayout {
 	const functions = programs.flatMap((program) => program.functions);
 	const origins: Array<Map<number, VmKnownShapeOrigin>> = [];
@@ -3661,7 +3661,7 @@ export interface RuntimeFunctionLoweringPlan {
 }
 
 function retainExecutionSourcePositions(
-	program: ExecutionProgram,
+	program: RuntimeImageSource,
 	functions: ReadonlyArray<BytecodeFunction>,
 ): RuntimeImage["sourcePositions"] {
 	const retained = new Set<number>();
@@ -3725,15 +3725,26 @@ function retainExecutionSourcePositions(
 	});
 }
 
+export type RuntimeImageSource = Omit<ExecutionProgram, "core"> & {
+	readonly core: Pick<
+		ExecutionProgram["core"],
+		| "stringConstants"
+		| "bigintConstants"
+		| "literalTemplateData"
+		| "sourcePositions"
+		| "globalCount"
+	>;
+};
+
 /**
  * Build the native plan while its function's IP index and original constant IDs
  * are available. The callback borrows the index and returns a product referring
  * to the body, which this builder relocates before publication.
  */
 export function buildVerifiedRuntimeProducts<T>(
-	program: ExecutionProgram,
+	program: RuntimeImageSource,
 	native?: {
-		readonly program: ExecutionProgram;
+		readonly program: RuntimeImageSource;
 		readonly lower: (fn: ExecutionFunction, plan: RuntimeFunctionLoweringPlan) => T;
 	},
 	trackInstructions = false,

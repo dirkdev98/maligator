@@ -86,7 +86,7 @@ import {
 	SyntaxDiagnostic,
 } from "./compiler/frontend/syntax-diagnostic.ts";
 import {
-	compileEntrypoint,
+	compileEntrypointForNativeOverlay,
 	compileEntrypointToBuffer,
 } from "./compiler/pipeline/compile-program.ts";
 import { embeddedCompilerOptions } from "./compiler/pipeline/embedded-compiler-options.ts";
@@ -550,7 +550,7 @@ function compilerBakeInput(context: CommandContext): CompilerBakeInput {
 				stripTypes: context.stripTypes,
 			}),
 		bakeProgram: () =>
-			compileEntrypoint(compiler.entrypoint, {
+			compileEntrypointForNativeOverlay(compiler.entrypoint, {
 				...embeddedCompilerOptions(compiler.sourceDirectory),
 				stripTypes: context.stripTypes,
 			}),
