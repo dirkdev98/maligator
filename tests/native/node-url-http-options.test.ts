@@ -13,7 +13,7 @@ import {
 type FixtureResult = { httpOptions: unknown; formatted: unknown };
 
 let expected: FixtureResult;
-const results: FixtureResult[] = [];
+const results: Array<FixtureResult> = [];
 
 beforeAll(() => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-url-http-options-"));
