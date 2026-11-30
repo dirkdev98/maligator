@@ -14855,22 +14855,10 @@ function compileMemberKeyOnce(
 	cursor: CoreFrontendCursor,
 	member: CompiledMemberReference,
 ): number {
-	let coercibleBase = member.object;
-	if (member.receiver !== undefined) {
-		// TO_PROPERTY_KEY also checks its ordinary member base. A super reference
-		// checks its (possibly null) base only when GetValue runs, after key
-		// conversion, so use an inert coercible value for this conversion step.
-		coercibleBase = nextCoreVariable(fn);
-		cursor.block.emitter.emit({
-			type: "createBoolean",
-			registers: [coercibleBase],
-			value: true,
-		});
-	}
 	const key = nextCoreVariable(fn);
 	cursor.block.emitter.emit({
 		type: "toPropertyKey",
-		registers: [key, coercibleBase, member.key],
+		registers: [key, member.object, member.key],
 	});
 	return key;
 }

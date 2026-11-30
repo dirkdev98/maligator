@@ -9606,12 +9606,12 @@ void mal_op_store_property_static_known_own_slot_fallback(
 void mal_vm_op_store_super_property(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalValue receiver, bool strict
 ) {
-    MalKey key;
-    if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
-        return;
-    }
     if (mal_value_is_nil(object_value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set properties of null or undefined");
+        return;
+    }
+    MalKey key;
+    if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
         return;
     }
 
@@ -9625,6 +9625,12 @@ void mal_vm_op_store_super_property(
 MalValue mal_vm_op_load_super_property(
     MalVm *vm, MalValue base, MalValue key_value, MalValue receiver
 ) {
+    if (mal_value_is_nil(base)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Cannot read properties of null or undefined");
+        return MAL_VALUE_UNDEFINED;
+    }
+
     MalValue roots[] = {base, key_value, receiver};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
@@ -9632,13 +9638,7 @@ MalValue mal_vm_op_load_super_property(
     MalValue out = MAL_VALUE_UNDEFINED;
     if (mal_vm_to_property_query(vm, key_value, &key)) {
         roots[1] = key.value;
-        // SuperProperty converts its key before checking the possibly-null base.
-        if (mal_value_is_nil(base)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "Cannot read properties of null or undefined");
-        } else {
-            mal_vm_get_property_with_receiver(vm, base, key, receiver, &out);
-        }
+        mal_vm_get_property_with_receiver(vm, base, key, receiver, &out);
     }
     mal_gc_unroot(&span);
     return out;
