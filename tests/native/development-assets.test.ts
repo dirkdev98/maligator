@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	renameSync,
+	rmSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,15 +19,49 @@ import type { CompiledBuildFrontend } from "../../src/build-frontend-cache.ts";
 import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
 import { buildDevelopmentRunner } from "../../src/local-build.ts";
 import { resolveNativeBuildContext } from "../../src/native-build-context.ts";
+import { assetPatternCases } from "../fixtures/asset-pattern-cases.ts";
+import type { AssetPatternCase } from "../fixtures/asset-pattern-cases.ts";
 
 const root = mkdtempSync(path.join(os.tmpdir(), "mal-development-assets-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+const rawPatternPaths: Array<Buffer> = [];
+afterAll(() => {
+	for (const file of rawPatternPaths) unlinkSync(file);
+	rmSync(root, { recursive: true, force: true });
+});
 const tree = path.join(root, "tree");
 const entry = path.join(root, "entry.mjs");
 
 describe("maligator:assets outside a build", () => {
+	const patternCases: Array<AssetPatternCase> = [];
 	let frontend: CompiledBuildFrontend;
 	let runner: string;
+
+	function patternListings(): string {
+		const listings: Array<string> = [];
+		for (const [index, testCase] of assetPatternCases.entries()) {
+			const { pattern, name } = testCase;
+			const relative = `patterns/${index}`;
+			const directory = path.join(root, relative);
+			mkdirSync(directory, { recursive: true });
+			if (typeof name === "string") {
+				writeFileSync(path.join(directory, name), "");
+			} else {
+				const file = Buffer.concat([Buffer.from(`${directory}/`), Buffer.from(name)]);
+				try {
+					writeFileSync(file, "");
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === "EILSEQ") continue;
+					throw error;
+				}
+				rawPatternPaths.push(file);
+			}
+			patternCases.push(testCase);
+			listings.push(
+				`embedDirectory("./${relative}", { include: [${JSON.stringify(pattern)}] }).files().length === 1`,
+			);
+		}
+		return listings.join(",\n");
+	}
 
 	beforeAll(() => {
 		mkdirSync(path.join(tree, "empty"), { recursive: true });
@@ -35,6 +76,7 @@ const listing = content.files().map((file) => file.path + ":" + file.text()).joi
 let missing = "present";
 try { embedFile("./tree/missing.txt").text(); } catch (error) { missing = error.message; }
 console.log([listing, keep.size, keep.materialize(), content.materialize(), missing].join("\\n"));
+console.log(JSON.stringify([${patternListings()}]));
 `,
 		);
 		const config = resolveBuildConfig({
@@ -99,5 +141,12 @@ console.log([listing, keep.size, keep.materialize(), content.materialize(), miss
 		expect(observe()[0]).toBe(
 			"empty/renamed.txt:renamed|keep.txt:edited|new/child.txt:child",
 		);
+	});
+
+	it("matches Unicode code points within a live directory member name", () => {
+		const matches = JSON.parse(observe()[5]!) as Array<boolean>;
+		for (const [index, { pattern, name, matches: expected }] of patternCases.entries()) {
+			expect(matches[index], `${pattern} against ${JSON.stringify(name)}`).toBe(expected);
+		}
 	});
 });

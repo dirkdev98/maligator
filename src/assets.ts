@@ -115,28 +115,36 @@ function assetError(declaration: EmbeddedAsset, message: string): never {
 /*
  * The pattern dialect the runtime matches live directories with
  * (runtime/src/runtime/maligator_assets.c): `*` and `?` within a segment and `**`
- * for whole segments. Without `dot`, a wildcard never matches a segment starting
- * with a dot, while a pattern segment that spells the dot does.
+ * for whole segments, both counting Unicode code points. Without `dot`, a wildcard
+ * never matches a segment starting with a dot, while a pattern segment that spells
+ * the dot does.
  */
 function matchSegment(pattern: string, value: string, dot: boolean): boolean {
 	if (!dot && value.startsWith(".") && !pattern.startsWith(".")) return false;
+	// Match the replacement characters produced when live patterns cross into UTF-8.
+	pattern = pattern.toWellFormed();
+	value = value.toWellFormed();
 	let p = 0;
 	let v = 0;
 	let star = -1;
 	let retry = -1;
 	while (v < value.length) {
-		if (p < pattern.length && (pattern[p] === "?" || pattern[p] === value[v])) {
-			p++;
-			v++;
-		} else if (p < pattern.length && pattern[p] === "*") {
+		if (pattern[p] === "*") {
 			star = p++;
 			retry = v;
-		} else if (star !== -1) {
-			p = star + 1;
-			v = ++retry;
-		} else {
-			return false;
+			continue;
 		}
+		const expected = pattern.codePointAt(p);
+		const actual = value.codePointAt(v)!;
+		if (expected !== undefined && (pattern[p] === "?" || expected === actual)) {
+			p += expected > 0xffff ? 2 : 1;
+			v += actual > 0xffff ? 2 : 1;
+			continue;
+		}
+		if (star === -1) return false;
+		p = star + 1;
+		retry += value.codePointAt(retry)! > 0xffff ? 2 : 1;
+		v = retry;
 	}
 	while (p < pattern.length && pattern[p] === "*") p++;
 	return p === pattern.length;

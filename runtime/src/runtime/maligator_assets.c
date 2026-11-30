@@ -185,11 +185,33 @@ const char *mal_asset_media_type(const char *path) {
     return "application/octet-stream";
 }
 
+/* Consume malformed subparts as replacements, like the build host's directory-name decoding. */
+static u32 asset_read_code_point(const char *text, usize length, usize *offset) {
+    u8 lead = (u8) text[(*offset)++];
+    if (lead < 0x80) return lead;
+    if (lead < 0xC2 || lead > 0xF4) return 0xFFFD;
+
+    usize width = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    u32 scalar = lead & (0x7Fu >> width);
+    u8 minimum = lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
+    u8 maximum = lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
+    for (usize i = 1; i < width; i++) {
+        if (*offset == length) return 0xFFFD;
+        u8 continuation = (u8) text[*offset];
+        if (continuation < minimum || continuation > maximum) return 0xFFFD;
+        scalar = (scalar << 6) | (continuation & 0x3Fu);
+        (*offset)++;
+        minimum = 0x80;
+        maximum = 0xBF;
+    }
+    return scalar;
+}
+
 /*
  * The pattern dialect shared with the build-time collector (src/assets.ts): `*` and
- * `?` within one segment and `**` for any number of whole segments. Unless `dot` is
- * set, a wildcard never matches a segment that starts with a dot; a pattern segment
- * that spells the dot itself does.
+ * `?` within one segment and `**` for any number of whole segments, both counting
+ * Unicode code points. Unless `dot` is set, a wildcard never matches a segment that
+ * starts with a dot; a pattern segment that spells the dot itself does.
  */
 static bool asset_segment_match(
     const char *pattern, usize pattern_length, const char *value, usize value_length, bool dot) {
@@ -200,18 +222,26 @@ static bool asset_segment_match(
     usize star = SIZE_MAX;
     usize retry = 0;
     while (v < value_length) {
-        if (p < pattern_length && (pattern[p] == '?' || pattern[p] == value[v])) {
-            p++;
-            v++;
-        } else if (p < pattern_length && pattern[p] == '*') {
+        if (p < pattern_length && pattern[p] == '*') {
             star = p++;
             retry = v;
-        } else if (star != SIZE_MAX) {
-            p = star + 1;
-            v = ++retry;
-        } else {
-            return false;
+            continue;
         }
+        if (p < pattern_length) {
+            usize next_p = p;
+            usize next_v = v;
+            u32 expected = asset_read_code_point(pattern, pattern_length, &next_p);
+            u32 actual = asset_read_code_point(value, value_length, &next_v);
+            if (expected == '?' || expected == actual) {
+                p = next_p;
+                v = next_v;
+                continue;
+            }
+        }
+        if (star == SIZE_MAX) return false;
+        p = star + 1;
+        asset_read_code_point(value, value_length, &retry);
+        v = retry;
     }
     while (p < pattern_length && pattern[p] == '*') p++;
     return p == pattern_length;

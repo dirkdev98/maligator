@@ -8,7 +8,11 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { ASSET_FORMAT_VERSION, collectEmbeddedAssets } from "../src/assets.ts";
+import {
+	ASSET_FORMAT_VERSION,
+	collectEmbeddedAssets,
+	matchAssetPath,
+} from "../src/assets.ts";
 import { BuildConfigError } from "../src/build-config.ts";
 import { canonicalEmbedDeclaration } from "../src/compiler/frontend/embed-declarations.ts";
 import type {
@@ -16,6 +20,7 @@ import type {
 	EmbedRequest,
 } from "../src/compiler/frontend/embed-declarations.ts";
 import { FrontendCompilationSession } from "../src/frontend-cache.ts";
+import { assetPatternCases } from "./fixtures/asset-pattern-cases.ts";
 
 function fixture(): string {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-assets-unit-"));
@@ -75,6 +80,17 @@ describe("embedded asset collection", () => {
 		expect(paths(directory(root, { include: [".config/*.txt"] }))).toEqual([
 			".config/app.txt",
 		]);
+	});
+
+	it("matches Unicode code points within a directory member name", () => {
+		for (const { pattern, name, matches } of assetPatternCases) {
+			const decoded =
+				typeof name === "string" ? name : Buffer.from(name).toString("utf8");
+			expect(
+				matchAssetPath([pattern], [decoded], false),
+				`${pattern} against ${JSON.stringify(name)}`,
+			).toBe(matches);
+		}
 	});
 
 	it("fails when an include pattern matches no files", () => {

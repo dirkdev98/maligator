@@ -100,7 +100,7 @@ for (const report of await reports.files({ include: ["**/*.txt"] })) {
 
 `files()` returns regular file handles throughout the tree. Use `entries()` for direct children of any kind, including empty directories. Each entry gives its `name`, its slash-separated `path` relative to the listed directory and its `kind`. Both methods order results by the code points of the relative paths. Set `recursive` to override either default. Recursive walks report symbolic links in `entries()` and skip their targets.
 
-Filter either listing with `include` and `exclude` patterns relative to the directory. Patterns use `/`, `*` and `?` within a path segment, and `**` for zero or more whole segments. Excludes win over includes. A pattern segment can start with a literal dot to match a hidden name. Pass `dot: true` to let wildcards match those names too.
+Filter either listing with `include` and `exclude` patterns relative to the directory. Use `/` to separate segments, `*` for zero or more Unicode code points in a segment, `?` for one, and `**` for zero or more whole segments. Excludes win over includes. A pattern segment can start with a literal dot to match a hidden name. Pass `dot: true` to let wildcards match those names too.
 
 ## Create or remove a directory
 

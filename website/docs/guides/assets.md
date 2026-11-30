@@ -33,7 +33,7 @@ Specifiers resolve like imports from the declaring module. A relative or absolut
 
 ## Choose directory members
 
-`include` and `exclude` take patterns relative to the directory, with `*` and `?` inside one path segment and `**` for any number of segments. Without `include`, every file belongs to the directory. Wildcards skip names that start with a dot unless you pass `dot: true`; a pattern segment that spells the dot, such as `.well-known/*`, still matches.
+`include` and `exclude` take patterns relative to the directory. Use `*` for zero or more Unicode code points in a path segment, `?` for one, and `**` for zero or more whole segments. Without `include`, every file belongs to the directory. Wildcards skip names that start with a dot unless you pass `dot: true`. A pattern segment that spells the dot, such as `.well-known/*`, still matches.
 
 ```typescript src/migrations.ts
 import { embedDirectory } from "maligator:assets";
