@@ -1700,16 +1700,6 @@ function constructedCollectionReceiver(
 	);
 }
 
-function unitNumberStep(
-	operator: CoreAttributeValue,
-	constant: LocalConstant | undefined,
-): "increment" | "decrement" | undefined {
-	if ((operator !== "+" && operator !== "-") || constant?.kind !== "number")
-		return undefined;
-	if (constant.value === 1) return operator === "+" ? "increment" : "decrement";
-	if (constant.value === -1) return operator === "+" ? "decrement" : "increment";
-}
-
 function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (fn.instructionKind(instruction) !== "operation") continue;
@@ -1727,8 +1717,6 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 		const leftConstant = constantForValue(fn, left);
 		const rightConstant = constantForValue(fn, right);
 		if (
-			unitNumberStep(operator, rightConstant) !== undefined ||
-			(operator === "+" && unitNumberStep(operator, leftConstant) !== undefined) ||
 			(operator === "+" &&
 				rightConstant?.kind === "number" &&
 				Object.is(rightConstant.value, -0)) ||
@@ -1797,23 +1785,6 @@ const rewriteNumericIdentities: CoreFunctionPass = {
 			if (right === undefined || !numeric(right)) continue;
 			const leftConstant = constantForValue(fn, left);
 			const rightConstant = constantForValue(fn, right);
-			const rightStep = unitNumberStep(operator, rightConstant);
-			const step =
-				rightStep ??
-				(operator === "+" ? unitNumberStep(operator, leftConstant) : undefined);
-			if (step !== undefined) {
-				editor ??= CoreEditor.open(program, item.function);
-				editor.replaceInstruction(
-					instruction,
-					"unary",
-					[rightStep === undefined ? right : left],
-					{
-						attributes: { operator: step },
-						sourcePosition: fn.instructionSourcePosition(instruction),
-					},
-				);
-				continue;
-			}
 			let replacement: CoreValueId | undefined;
 			if (
 				operator === "+" &&

@@ -4,6 +4,11 @@ import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/se
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
 import {
+	COMPILER_VALUE_KIND_BOOLEAN,
+	COMPILER_VALUE_KIND_NUMBER,
+} from "../src/compiler/shared/compiler-value-kinds.ts";
+import { instructionResultKind } from "../src/compiler/shared/instruction-facts.ts";
+import {
 	deserializeCompilerArtifact,
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
@@ -11,7 +16,10 @@ import { emitProgramImage } from "../src/compiler/target/emit-program-image.ts";
 import { validateNativeStorage } from "../src/compiler/target/lower-native-storage.ts";
 import { selectNativeArrayInitializations } from "../src/compiler/target/native-array-initialization.ts";
 import type { NativeArrayInitialization } from "../src/compiler/target/native-array-initialization.ts";
-import { analyzeNativeBodyFacts } from "../src/compiler/target/native-body-facts.ts";
+import {
+	analyzeNativeBodyFacts,
+	singleWriters,
+} from "../src/compiler/target/native-body-facts.ts";
 import type { NativeFunctionPlan } from "../src/compiler/target/program-image.ts";
 import { decodeVmValueOperand } from "../src/compiler/target/runtime-image.ts";
 import type { BytecodeInstruction } from "../src/compiler/target/runtime-image.ts";
@@ -362,12 +370,20 @@ describe("fresh Array initialization regions", () => {
 			);
 			const native = classify(image);
 			const [plan] = native.storage!.arrayInitializations;
-			expect(plan?.values).toHaveLength(4);
-			const arithmetic = native.body.instructions.flatMap((op, ip) =>
-				op.opcode === "BINARY" ? [ip] : [],
-			);
-			expect(arithmetic).toHaveLength(3);
-			expect(arithmetic.every((ip) => ip < plan!.allocationIp)).toBe(true);
+			expect(plan?.mode).toBe("prepared");
+			expect(plan!.values).toHaveLength(4);
+			const writers = singleWriters(analyzeNativeBodyFacts(native.body));
+			const preparedKinds = plan!.values.slice(0, 3).map((register) => {
+				const ip = writers.get(register);
+				if (ip === undefined) throw new Error("Missing prepared value producer");
+				expect(ip).toBeLessThan(plan!.allocationIp);
+				return instructionResultKind(native.facts?.[ip], register);
+			});
+			expect(preparedKinds).toEqual([
+				COMPILER_VALUE_KIND_NUMBER,
+				COMPILER_VALUE_KIND_NUMBER,
+				COMPILER_VALUE_KIND_BOOLEAN,
+			]);
 			expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(
 				image,
 			);

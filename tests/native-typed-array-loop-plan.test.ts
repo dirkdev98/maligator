@@ -14,6 +14,7 @@ import type { BytecodeInstruction } from "../src/compiler/target/runtime-image.t
 import {
 	decodeVmValueOperand,
 	VM_MATH_UNARY_NUMBER_OPERATIONS,
+	vmInstructionWriteRegisters,
 } from "../src/compiler/target/runtime-image.ts";
 
 function compile(
@@ -557,12 +558,15 @@ describe("fixed TypedArray loop storage", () => {
 	});
 
 	it("checks indices when a memory result overwrites a hoisted offset", () => {
-		const image = compile("for(let i=0;i<count;i++){output[i+1]=left[i]+right[i];}");
+		const image = compile("for(let i=0;i<count;i++){output[i+2]=left[i]+right[i];}");
 		const native = image.native.functions[1]!;
-		const constant = native.body.instructions.find(
-			(op) => op.opcode === "CREATE_NUMBER" && op.value === 1,
-		)!;
-		if (constant.opcode !== "CREATE_NUMBER") throw new Error("Missing constant");
+		const [unchecked] = native.storage!.numericLoopRegions;
+		if (unchecked?.kind !== "fixed-numeric" || unchecked.counter === undefined)
+			throw new Error("Missing unchecked storage region");
+		const constant = native.body.instructions
+			.slice(0, unchecked.id)
+			.find((op) => op.opcode === "CREATE_NUMBER" && op.value === 2);
+		if (constant?.opcode !== "CREATE_NUMBER") throw new Error("Missing offset constant");
 		const loadIp = native.body.instructions.findIndex(
 			(op) => op.opcode === "LOAD_PROPERTY",
 		);
@@ -595,28 +599,36 @@ describe("fixed TypedArray loop storage", () => {
 		const firstMemory = original.findIndex((op) => op.opcode === "LOAD_PROPERTY");
 		const load = original[firstMemory]!;
 		if (load.opcode !== "LOAD_PROPERTY") throw new Error("Missing load");
-		const keyIp = original.findIndex(
-			(op) => op.opcode === "BINARY" && op.dst === load.key,
+		const keyIp = original.findLastIndex(
+			(op, ip) => ip < firstMemory && vmInstructionWriteRegisters(op).includes(load.key),
 		);
-		const incrementIp = original.findIndex(
-			(op) => op.opcode === "UNARY" && op.operator === "increment",
+		const updateIp = original.findIndex(
+			(op, ip) => ip > firstMemory && op.opcode === "MOVE" && op.dst === index,
 		);
-		const update: BytecodeInstruction = { opcode: "MOVE", dst: index, src: 4 };
+		const update = original[updateIp];
+		if (keyIp < 0 || update?.opcode !== "MOVE") throw new Error("Missing key or update");
+		const incrementIp = original.findLastIndex(
+			(op, ip) =>
+				ip < updateIp &&
+				ip > firstMemory &&
+				vmInstructionWriteRegisters(op).includes(update.src),
+		);
+		if (incrementIp < 0) throw new Error("Missing increment producer");
 		for (const earlyUpdate of [false, true]) {
 			const instructions: Array<BytecodeInstruction> = [
 				...original.slice(0, keyIp),
 				{ opcode: "MOVE", dst: load.key, src: index },
 				...(earlyUpdate ? [update] : []),
 				...original.slice(firstMemory, incrementIp),
-				{ opcode: "UNARY", operator: "increment", dst: 4, src: load.key },
+				{ opcode: "UNARY", operator: "increment", dst: update.src, src: load.key },
 				...(earlyUpdate ? [] : [update]),
 				{ opcode: "JUMP", targetIp: plan.id },
 			];
 			const selected = analyzeNativeFastPaths({
 				...native,
-				registerRepresentations: native.registerRepresentations.with(4, "number"),
 				body: { ...native.body, instructions },
 				instructions: instructions.map(() => undefined),
+				facts: undefined,
 				gc: {
 					safepoints: [
 						{ ...native.gc.safepoints.at(-1)!, instructionIp: instructions.length - 1 },

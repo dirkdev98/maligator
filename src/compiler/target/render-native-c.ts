@@ -13441,6 +13441,30 @@ class NativeInstructionEmission {
 				return [this.storeNumber(dst, expression)];
 			}
 		}
+		const fusion = this.context.numericFusionAction;
+		// Keep the binary operation through range inference and fusion selection.
+		if (
+			fusion === undefined &&
+			this.reps[dst] === "boxed" &&
+			leftIsNum &&
+			rightIsNum &&
+			(operator === "+" || operator === "-")
+		) {
+			if (this.reps[left] === "boxed") {
+				const step = this.numberUnitConstant(right);
+				if (step !== undefined)
+					return this.emitBoxedNumberStep(
+						dst,
+						left,
+						(operator === "+") === (step === 1) ? "+" : "-",
+					);
+			}
+			if (operator === "+" && this.reps[right] === "boxed") {
+				const step = this.numberUnitConstant(left);
+				if (step !== undefined)
+					return this.emitBoxedNumberStep(dst, right, step === 1 ? "+" : "-");
+			}
+		}
 		const numbersPossible =
 			((this.operandKind(left) ?? COMPILER_VALUE_KIND_TOP) &
 				COMPILER_VALUE_KIND_NUMBER) !==
@@ -13470,7 +13494,6 @@ class NativeInstructionEmission {
 				if (expression !== null) return [this.storeNumber(dst, expression)];
 			}
 		}
-		const fusion = this.context.numericFusionAction;
 		if (
 			inputKinds !== undefined &&
 			(!leftIsNum || !rightIsNum || operator === "**") &&
@@ -17346,6 +17369,27 @@ class NativeInstructionEmission {
 			),
 		];
 	}
+	numberUnitConstant(register: number): 1 | -1 | undefined {
+		const range = instructionInputIntegerRange(this.context.facts, register);
+		if (
+			range !== undefined &&
+			range.minimum === range.maximum &&
+			(range.minimum === 1 || range.minimum === -1)
+		)
+			return range.minimum;
+	}
+	emitBoxedNumberStep(dst: number, src: number, sign: "+" | "-"): Array<string> {
+		this.elideFramePosition();
+		const value = this.boxed(src);
+		const limit = sign === "+" ? "INT32_MAX" : "INT32_MIN";
+		const fallback = this.profileCall(
+			"boxing",
+			`mal_ops_number_value(mal_ops_number_as_f64(${value}) ${sign} 1.0)`,
+		);
+		return [
+			`r${dst} = mal_value_is_int32(${value}) && mal_value_to_i32(${value}) != ${limit} ? mal_value_from_i32(mal_value_to_i32(${value}) ${sign} 1) : ${fallback};`,
+		];
+	}
 	emitUnary(
 		instruction: Extract<BytecodeInstruction, { opcode: "UNARY" }>,
 	): Array<string> | null {
@@ -17405,19 +17449,10 @@ class NativeInstructionEmission {
 			this.context.facts?.inputKindMasks?.length === 1 &&
 			this.context.facts.inputKindMasks[0] === COMPILER_VALUE_KIND_NUMBER
 		) {
-			const value = this.boxed(src);
-			if (operator === "+" || operator === "tonumeric") return [`r${dst} = ${value};`];
-			if (operator === "increment" || operator === "decrement") {
-				const [sign, limit] =
-					operator === "increment" ? ["+", "INT32_MAX"] : ["-", "INT32_MIN"];
-				const step = this.profileCall(
-					"boxing",
-					`mal_ops_number_value(mal_ops_number_as_f64(${value}) ${sign} 1.0)`,
-				);
-				return [
-					`r${dst} = mal_value_is_int32(${value}) && mal_value_to_i32(${value}) != ${limit} ? mal_value_from_i32(mal_value_to_i32(${value}) ${sign} 1) : ${step};`,
-				];
-			}
+			if (operator === "+" || operator === "tonumeric")
+				return [`r${dst} = ${this.boxed(src)};`];
+			if (operator === "increment" || operator === "decrement")
+				return this.emitBoxedNumberStep(dst, src, operator === "increment" ? "+" : "-");
 		}
 		if (
 			this.context.facts?.inputKindMasks !== undefined &&

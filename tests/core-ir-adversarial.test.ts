@@ -260,13 +260,14 @@ describe("adversarial Core graphs", () => {
 			fn,
 			fn.blockTerminator(finalBody),
 		);
-		const finalNext = coreOperations(fn).find(
-			({ opcode, attributes }) => opcode === "binary" && attributes.operator === "+",
-		)!.outputs[0]!;
-		expect(bodyTerminator).toMatchObject({
-			kind: "jump",
-			edge: { block: finalHeader, arguments: [finalNext] },
-		});
+		if (bodyTerminator.kind !== "jump") throw new Error("Missing loop backedge");
+		expect(bodyTerminator.edge.block).toBe(finalHeader);
+		expect(bodyTerminator.edge.arguments).toHaveLength(1);
+		const carriedOnBackedge = bodyTerminator.edge.arguments[0]!;
+		const update = coreOperations(fn).find(
+			({ block, outputs }) => block === finalBody && outputs.includes(carriedOnBackedge),
+		);
+		expect(update?.inputs).toContain(finalCarried);
 		expect(opcodesOf(fn)).not.toContain("move");
 		expect(
 			coreOperations(fn).some(

@@ -3045,6 +3045,34 @@ export function coreExactOperatorInputKindMasks(
 		: undefined;
 }
 
+export function coreBoxedNumberUnitOperand(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): { input: CoreValueId; literal: 1 | -1; literalIndex: 0 | 1 } | undefined {
+	const operator = fn.instructionAttributes(instruction).operator;
+	if (operator !== "+" && operator !== "-") return undefined;
+	const masks = coreExactOperatorInputKindMasks(fn, instruction);
+	if (
+		masks?.length !== 2 ||
+		masks[0] !== COMPILER_VALUE_KIND_NUMBER ||
+		masks[1] !== COMPILER_VALUE_KIND_NUMBER
+	)
+		return undefined;
+	const start = fn.kernel.instructionOperandStart(instruction);
+	const withLiteral = (literalIndex: 0 | 1) => {
+		const input = fn.kernel.operandAt(start + 1 - literalIndex);
+		if (fn.valueRepresentation(input) !== "boxed") return undefined;
+		const value = fn.kernel.operandAt(start + literalIndex);
+		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		const opcode = fn.instructionOpcodeName(definition);
+		if (opcode !== "createNumber" && opcode !== "createF64") return undefined;
+		const literal = fn.instructionAttributes(definition).value;
+		if (literal === 1 || literal === -1) return { input, literal, literalIndex } as const;
+	};
+	return withLiteral(1) ?? (operator === "+" ? withLiteral(0) : undefined);
+}
+
 export function corePrimitiveEffectRefinement(
 	program: CoreProgram,
 	fn: CoreFunctionStore,

@@ -35,6 +35,7 @@ import {
 	inspectCoreValueDefinition,
 } from "./helpers/core-inspection.ts";
 import { coreFunctionNamed } from "./helpers/core-inspection.ts";
+import { inspectStaticValueFunctions } from "./helpers/static-values.ts";
 
 const context: CoreCompilationContext = {
 	facts: conservativeCompilerProgramFacts(),
@@ -308,39 +309,56 @@ describe("Core local canonicalization", () => {
 		).toBe("f64");
 	});
 
-	it("uses the same unary step for exact boxed Number updates", () => {
+	it("drops ToNumeric from an update of a boxed Number", () => {
 		const program = optimizedClosedModule(
+			`function makeCounter() {
+				let value = 0;
+				return { increment() { return ++value; } };
+			}
+			globalThis.counter = makeCounter();`,
+			"boxed-number-tonumeric.js",
+		);
+		const fn = coreFunctionNamed(program, "increment")!;
+		const unaryOperators = [...fn.instructionIds()]
+			.filter(
+				(instruction) =>
+					fn.instructionKind(instruction) === "operation" &&
+					fn.instructionOpcodeName(instruction) === "unary",
+			)
+			.map((instruction) => fn.instructionAttributes(instruction).operator);
+		expect(unaryOperators).toContain("increment");
+		expect(unaryOperators).not.toContain("tonumeric");
+	});
+
+	it("uses the int32 tag with an overflow fallback for boxed Number updates", () => {
+		const limits = {
+			add: "INT32_MAX",
+			subtract: "INT32_MIN",
+			addFromLeft: "INT32_MAX",
+			subtractNegative: "INT32_MAX",
+			increment: "INT32_MAX",
+		} as const;
+		const compiled = inspectStaticValueFunctions(
 			`function makeCounter() {
 				let value = 0;
 				return {
 					add() { return value += 1; },
 					subtract() { return value -= 1; },
-					addFromLeft() { return 1 + value; },
-					subtractNegative() { return value - (-1); },
+					addFromLeft() { return value = 1 + value; },
+					subtractNegative() { return value = value - (-1); },
 					increment() { return ++value; },
 				};
 			}
 			globalThis.counter = makeCounter();`,
-			"boxed-number-steps.js",
+			Object.keys(limits),
+			{ closed: true, realms: false },
 		);
-		for (const [name, operator] of Object.entries({
-			add: "increment",
-			subtract: "decrement",
-			addFromLeft: "increment",
-			subtractNegative: "increment",
-			increment: "increment",
-		})) {
-			const fn = coreFunctionNamed(program, name)!;
-			const update = returnedOperation(fn);
-			expect(fn.instructionOpcodeName(update)).toBe("unary");
-			expect(fn.instructionAttributes(update).operator).toBe(operator);
-			const [input] = inspectCoreInstructionOperands(fn, update);
-			const definition = inspectCoreValueDefinition(fn, input!);
-			if (definition.kind !== "instruction") throw new Error("Expected captured input");
-			expect(fn.instructionOpcodeName(definition.instruction)).toBe("loadCaptured");
-			expect(fn.valueRepresentation(input!)).toBe("boxed");
-			expect(fn.valueRepresentation(inspectCoreInstructionResults(fn, update)[0]!)).toBe(
-				"boxed",
+		for (const [name, limit] of Object.entries(limits)) {
+			const source = compiled.get(name)!.c.source;
+			expect(source).toMatch(
+				new RegExp(
+					`mal_value_is_int32\\([^\\n]+ != ${limit} \\? mal_value_from_i32\\([^\\n]+ : mal_ops_number_value\\(mal_ops_number_as_f64\\(`,
+				),
 			);
 		}
 	});

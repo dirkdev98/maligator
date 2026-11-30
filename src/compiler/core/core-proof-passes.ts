@@ -29,6 +29,7 @@ import { CORE_EXACT_COLLECTION_BUILTIN_EFFECT_FACT } from "./core-ir-value-class
 import {
 	CORE_LOCAL_VALUE_KIND_ANALYSIS,
 	CORE_PRIMITIVE_EFFECT_FACT,
+	coreBoxedNumberUnitOperand,
 	corePrimitiveEffectRefinement,
 	coreExactOperatorInputKindMasks,
 } from "./core-ir-value-kinds.ts";
@@ -951,15 +952,17 @@ const NUMBER_UPDATE_OPERATORS: ReadonlySet<unknown> = new Set([
 	"decrement",
 ]);
 
-/** The boxed input of a `+`, ToNumeric, `++` or `--` with exact Number semantics. */
+/** The boxed input of an exact Number update: `x ± 1`, ToNumeric, `++` or `--`. */
 function boxedNumberUpdateInput(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
 ): CoreValueId | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+	const opcode = fn.instructionOpcodeName(definition);
+	if (opcode === "binary") return coreBoxedNumberUnitOperand(fn, definition)?.input;
 	if (
-		fn.instructionOpcodeName(definition) !== "unary" ||
+		opcode !== "unary" ||
 		!NUMBER_UPDATE_OPERATORS.has(fn.instructionAttributes(definition).operator)
 	)
 		return undefined;
@@ -1016,7 +1019,6 @@ function boxedNumberUpdates(
 				fn.instructionKind(instruction) === "operation" &&
 				!scalarBoundaryConsumer(fn, instruction, fn.kernel.useOperand(use)) &&
 				!(
-					fn.instructionOpcodeName(instruction) === "unary" &&
 					fn.kernel.instructionResultCount(instruction) === 1 &&
 					updates.has(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)))
 				)

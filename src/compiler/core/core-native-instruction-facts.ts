@@ -13,6 +13,7 @@ import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import {
 	COMPILER_INT32_RANGE,
 	COMPILER_UINT32_RANGE,
+	compilerIntegerRange,
 	compilerIntegerRangesEqual,
 } from "../shared/integer-range.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
@@ -23,6 +24,7 @@ import { CORE_LOOP_INDUCTION_ANALYSIS } from "./core-ir-loops.ts";
 import type { CoreLoopInductionAnalysis } from "./core-ir-loops.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import {
+	coreBoxedNumberUnitOperand,
 	corePrimitiveEffectRefinement,
 	coreInstructionResultIntegerRange,
 	coreInstructionLengthIntegerRange,
@@ -162,6 +164,8 @@ const pairInt32Inputs = Object.freeze([
 	Object.freeze([undefined, COMPILER_INT32_RANGE]),
 	Object.freeze([COMPILER_INT32_RANGE, COMPILER_INT32_RANGE]),
 ]);
+const POSITIVE_UNIT_RANGE = Object.freeze(compilerIntegerRange(1, 1));
+const NEGATIVE_UNIT_RANGE = Object.freeze(compilerIntegerRange(-1, -1));
 const boundBinaryConsumers: ReadonlySet<string> = new Set([
 	"*",
 	"%",
@@ -229,14 +233,19 @@ function instructionIntegerRanges(
 			(boundBuiltinConsumers.has(builtinOperation as string) ||
 				(typeof builtinOperation === "string" &&
 					builtinPreservesIntegerInput(builtinOperation))));
-	const integerResult =
-		fn.kernel.instructionResultCount(instruction) === 1 &&
-		fn.valueRepresentation(
-			fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
-		) === "i32";
+	const resultRepresentation =
+		fn.kernel.instructionResultCount(instruction) === 1
+			? fn.valueRepresentation(
+					fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
+				)
+			: undefined;
+	const boxedUnit =
+		opcode === "binary" && resultRepresentation === "boxed"
+			? coreBoxedNumberUnitOperand(fn, instruction)
+			: undefined;
 	const integer =
 		bounds ||
-		(integerResult && (opcode === "unary" || opcode === "binary")) ||
+		(resultRepresentation === "i32" && (opcode === "unary" || opcode === "binary")) ||
 		opcode === "call" ||
 		opcode === "callForeign" ||
 		(opcode === "unary" && operator === "~") ||
@@ -246,6 +255,8 @@ function instructionIntegerRanges(
 	// Branch refinements belong to the observation, not to every later use of the value.
 	const block = fn.instructionBlock(instruction);
 	const inputRange = (index: number): CompilerIntegerRange | undefined => {
+		if (boxedUnit?.literalIndex === index)
+			return boxedUnit.literal === 1 ? POSITIVE_UNIT_RANGE : NEGATIVE_UNIT_RANGE;
 		const value = fn.kernel.operandAt(start + index);
 		const scalar = kinds.exactScalar(value);
 		if (scalar !== "number" && scalar !== "int32") return undefined;
