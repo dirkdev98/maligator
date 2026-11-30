@@ -11,10 +11,12 @@
 #include "perf_stats.h"
 #include "profile.h"
 
-// Largest gap (new index minus the current dense_count) the dense vector will span
-// with holes. A store beyond this is treated as sparse: the array deoptimizes to
-// table storage rather than allocate a mostly-hole vector.
+// A store this far past the dense region is sparse and deoptimizes the array to
+// table storage rather than allocate a mostly-hole vector, unless it lands below
+// the array's declared length (an out-of-order fill of `new Array(n)`) and the
+// vector stays within the byte cap.
 #define MAL_ARRAY_DENSE_MAX_GAP 1024u
+#define MAL_ARRAY_DENSE_PREALLOCATED_MAX_BYTES (512u * 1024u)
 
 #if MAL_PERF_STATS
 static usize mal_array_object_perf_value_kind(MalValue value) {
@@ -622,9 +624,9 @@ bool mal_array_object_dense_splice(
 }
 
 MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u32 index, MalValue value) {
-    // Overwrite within the existing dense region (shade the replaced reference).
     if (array->elements != nullptr && index < array->dense_count) {
-        mal_gc_write_barrier(array->elements[index]);
+        MalValue old = array->elements[index];
+        if (mal_value_is_heap(old)) mal_gc_write_barrier(old);
         array->elements[index] = value;
         mal_array_object_perf_observe_value(array, value);
         mal_array_object_card(array, index, value);
@@ -632,20 +634,38 @@ MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u
         return MAL_ARRAY_DENSE_APPLIED;
     }
 
-    // Extending (or lazily creating) the vector: reject a gap large enough that the
-    // hole fill would waste memory — the caller deoptimizes to table storage.
-    if (index >= array->dense_count + MAL_ARRAY_DENSE_MAX_GAP) {
-        return MAL_ARRAY_DENSE_NEEDS_TABLE;
+    // A declared length can span a larger gap during an out-of-order fill.
+    // Reserve exactly through the new index to bound the cost of a lone write.
+    u32 start = array->dense_count;
+    u32 gap = index - start;
+    if (gap >= MAL_ARRAY_DENSE_MAX_GAP) {
+        if (index >= array->length ||
+            index >= MAL_ARRAY_DENSE_PREALLOCATED_MAX_BYTES / sizeof(MalValue) ||
+            !mal_array_object_dense_reserve_exact(array, index + 1)) {
+            return MAL_ARRAY_DENSE_NEEDS_TABLE;
+        }
+        // The hole sentinel spans a word. A fixed block lets the compiler
+        // issue wide stores even when it leaves the gap loop scalar.
+        static const MalValue hole_block[] = {
+            MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE,
+            MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE, MAL_VALUE_ARRAY_HOLE,
+        };
+        MalValue *holes = array->elements + start;
+        u32 i = 0;
+        for (; gap - i >= countof(hole_block); i += countof(hole_block)) {
+            memcpy(holes + i, hole_block, sizeof(hole_block));
+        }
+        for (; i < gap; i++) holes[i] = mal_value_new_array_hole();
+    } else {
+        if (!mal_array_object_dense_reserve(array, index + 1)) {
+            return MAL_ARRAY_DENSE_NEEDS_TABLE;
+        }
+        for (u32 i = start; i < index; i++) {
+            array->elements[i] = mal_value_new_array_hole();
+        }
     }
-    if (!mal_array_object_dense_reserve(array, index + 1)) {
-        return MAL_ARRAY_DENSE_NEEDS_TABLE;
-    }
-    // Fill the gap [dense_count, index) with holes, then place the value.
-    if (index > array->dense_count) {
+    if (gap != 0) {
         array->dense_maybe_holey = true;
-    }
-    for (u32 i = array->dense_count; i < index; i++) {
-        array->elements[i] = mal_value_new_array_hole();
     }
     array->elements[index] = value;
     mal_array_object_perf_observe_value(array, value);

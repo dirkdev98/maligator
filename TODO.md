@@ -569,11 +569,6 @@ the program observes; each rule's native example proves its cost.
 
 # Runtime safety and allocation
 
-- [ ] Return an array to dense storage once its holes are filled. Filling a 2,048-element
-      array backwards crosses the dense-storage gap limit, and the array keeps its
-      sparse storage after every index holds a value: indexed reads, `forEach`, `map`
-      and `for...of` then retire 6.5x to 18.7x the instructions of an ascending fill.
-
 - [ ] Complete recoverable allocation failure for CELL, RAW, LOS, GC-internal,
       runtime-helper, and direct-native allocations. OOM must remain catchable without
       corruption, lost roots, recursive failure, or partial observable objects.

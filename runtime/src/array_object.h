@@ -322,7 +322,8 @@ static inline MalArrayDenseStore mal_array_object_dense_store(
 ) {
 #if !MAL_PERF_STATS
     if (array->elements != nullptr && index < array->dense_count) {
-        mal_gc_write_barrier(array->elements[index]);
+        MalValue old = array->elements[index];
+        if (mal_value_is_heap(old)) mal_gc_write_barrier(old);
         array->elements[index] = value;
         mal_array_object_card(array, index, value);
         return MAL_ARRAY_DENSE_APPLIED;
