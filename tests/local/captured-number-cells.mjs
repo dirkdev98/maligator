@@ -153,6 +153,43 @@ for (let round = 0; round < 3; round++)
 	updateResults.push(Object.values(updates.post()), Object.values(updates.pre()));
 record("update-inputs", [updateResults, updates.read()]);
 
+function makeCompoundUpdates(input) {
+	let up = +input;
+	let down = up;
+	return () => [(up += 1), (down -= 1)];
+}
+const compoundUpdates = [7, 2147483647, -2147483648, -0, NaN, Infinity, -1.5].map(
+	makeCompoundUpdates,
+);
+record(
+	"compound-number-updates",
+	compoundUpdates.map((update) => update()),
+);
+
+function compoundCoercion() {
+	let text = "7";
+	let calls = 0;
+	const object = {
+		valueOf() {
+			calls++;
+			return "7";
+		},
+	};
+	let up = object;
+	let down = object;
+	let big = 7n;
+	const errors = [];
+	for (const update of [() => (big += 1), () => (big -= 1)]) {
+		try {
+			update();
+		} catch (error) {
+			errors.push(error.name);
+		}
+	}
+	return [(text += 1), (text -= 1), (up += 1), calls, (down -= 1), calls, errors, big];
+}
+record("compound-coercion", compoundCoercion());
+
 function loopCells() {
 	const counters = [];
 	for (let i = 0; i < 3; i++) counters.push(() => i++);

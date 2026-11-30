@@ -1700,13 +1700,26 @@ function constructedCollectionReceiver(
 	);
 }
 
+function unitNumberStep(
+	operator: CoreAttributeValue,
+	constant: LocalConstant | undefined,
+): "increment" | "decrement" | undefined {
+	if ((operator !== "+" && operator !== "-") || constant?.kind !== "number")
+		return undefined;
+	if (constant.value === 1) return operator === "+" ? "increment" : "decrement";
+	if (constant.value === -1) return operator === "+" ? "decrement" : "increment";
+}
+
 function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
+		if (fn.instructionKind(instruction) !== "operation") continue;
+		const opcode = fn.instructionOpcodeName(instruction);
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "binary"
+			opcode === "unary" &&
+			fn.instructionAttributes(instruction).operator === "tonumeric"
 		)
-			continue;
+			return true;
+		if (opcode !== "binary") continue;
 		const left = instructionOperand(fn, instruction, 0);
 		const right = instructionOperand(fn, instruction, 1);
 		if (left === undefined || right === undefined) continue;
@@ -1714,6 +1727,8 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 		const leftConstant = constantForValue(fn, left);
 		const rightConstant = constantForValue(fn, right);
 		if (
+			unitNumberStep(operator, rightConstant) !== undefined ||
+			(operator === "+" && unitNumberStep(operator, leftConstant) !== undefined) ||
 			(operator === "+" &&
 				rightConstant?.kind === "number" &&
 				Object.is(rightConstant.value, -0)) ||
@@ -1734,9 +1749,9 @@ function hasNumericAlgebraicOpportunity(fn: CoreFunctionStore): boolean {
 const rewriteNumericIdentities: CoreFunctionPass = {
 	name: "numeric-algebraic-simplification",
 	stage: "canonicalize",
-	requiredFunctionOpcodesAny: ["binary"],
+	requiredFunctionOpcodesAny: ["binary", "unary"],
 	admission: {
-		predicate: "binary operator with a supported algebraic identity or normalization",
+		predicate: "operator with a supported numeric identity or normalization",
 		hasOpportunity({ program, function: functionId }) {
 			return hasNumericAlgebraicOpportunity(program.function(functionId));
 		},
@@ -1749,34 +1764,56 @@ const rewriteNumericIdentities: CoreFunctionPass = {
 		const { program, item } = context;
 		const fn = program.function(item.function);
 		const kinds = context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
-		const numeric = (value: CoreValueId): boolean => {
-			const kind = kinds.scalarKind(value);
-			return kind === "number";
-		};
+		const numeric = (value: CoreValueId): boolean => kinds.scalarKind(value) === "number";
 		let editor: CoreEditor | undefined;
 		const instructionCapacity = fn.instructionCapacity;
 		for (let id = 0; id < instructionCapacity; id++) {
 			const instruction = coreInstructionId(id);
 			if (
 				!fn.isInstructionLive(instruction) ||
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "binary"
+				fn.instructionKind(instruction) !== "operation"
 			)
 				continue;
-			const left = instructionOperand(fn, instruction, 0);
-			const right = instructionOperand(fn, instruction, 1);
-			const result = instructionResult(fn, instruction, 0);
-			if (
-				left === undefined ||
-				right === undefined ||
-				result === undefined ||
-				!numeric(left) ||
-				!numeric(right)
-			)
-				continue;
+			const opcode = fn.instructionOpcodeName(instruction);
+			if (opcode !== "binary" && opcode !== "unary") continue;
 			const operator = fn.instructionAttributes(instruction).operator;
+			if (opcode === "unary" && operator !== "tonumeric") continue;
+			const left = instructionOperand(fn, instruction, 0);
+			const result = instructionResult(fn, instruction, 0);
+			if (left === undefined || result === undefined || !numeric(left)) continue;
+			if (opcode === "unary") {
+				// ToNumeric preserves the boxed Number, including its int32 tag.
+				if (
+					fn.valueRepresentation(left) !== "boxed" ||
+					fn.valueRepresentation(result) !== "boxed"
+				)
+					continue;
+				editor ??= CoreEditor.open(program, item.function);
+				editor.replaceValueUses(result, left);
+				editor.removeInstruction(instruction);
+				continue;
+			}
+			const right = instructionOperand(fn, instruction, 1);
+			if (right === undefined || !numeric(right)) continue;
 			const leftConstant = constantForValue(fn, left);
 			const rightConstant = constantForValue(fn, right);
+			const rightStep = unitNumberStep(operator, rightConstant);
+			const step =
+				rightStep ??
+				(operator === "+" ? unitNumberStep(operator, leftConstant) : undefined);
+			if (step !== undefined) {
+				editor ??= CoreEditor.open(program, item.function);
+				editor.replaceInstruction(
+					instruction,
+					"unary",
+					[rightStep === undefined ? right : left],
+					{
+						attributes: { operator: step },
+						sourcePosition: fn.instructionSourcePosition(instruction),
+					},
+				);
+				continue;
+			}
 			let replacement: CoreValueId | undefined;
 			if (
 				operator === "+" &&

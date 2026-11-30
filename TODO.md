@@ -223,11 +223,6 @@ static generated-code size and helper counts do not establish runtime cost.
       f64-parameter direct entry still reads and updates its Number-only cells through
       the generic unary helper, while the same closure without one adds on the int32 tag.
 
-- [ ] Give `x += 1` and `x -= 1` on a boxed Number the int32-tag path that `++` and `--`
-      take. The small constant gets a scalar representation, so the existing boxed
-      `mal_ops_add_numbers` path does not apply and the update unboxes to f64 and
-      re-canonicalizes at every boxed use.
-
 - [ ] Serve call sites with a different argument signature without boxing. Region
       selection gives each function one scalar entry, chosen by call weight, and counts
       a missing argument as boxed. For `function scale(values, k = 1)`, `scale(values, 2)`

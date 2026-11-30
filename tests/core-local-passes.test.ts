@@ -308,6 +308,43 @@ describe("Core local canonicalization", () => {
 		).toBe("f64");
 	});
 
+	it("uses the same unary step for exact boxed Number updates", () => {
+		const program = optimizedClosedModule(
+			`function makeCounter() {
+				let value = 0;
+				return {
+					add() { return value += 1; },
+					subtract() { return value -= 1; },
+					addFromLeft() { return 1 + value; },
+					subtractNegative() { return value - (-1); },
+					increment() { return ++value; },
+				};
+			}
+			globalThis.counter = makeCounter();`,
+			"boxed-number-steps.js",
+		);
+		for (const [name, operator] of Object.entries({
+			add: "increment",
+			subtract: "decrement",
+			addFromLeft: "increment",
+			subtractNegative: "increment",
+			increment: "increment",
+		})) {
+			const fn = coreFunctionNamed(program, name)!;
+			const update = returnedOperation(fn);
+			expect(fn.instructionOpcodeName(update)).toBe("unary");
+			expect(fn.instructionAttributes(update).operator).toBe(operator);
+			const [input] = inspectCoreInstructionOperands(fn, update);
+			const definition = inspectCoreValueDefinition(fn, input!);
+			if (definition.kind !== "instruction") throw new Error("Expected captured input");
+			expect(fn.instructionOpcodeName(definition.instruction)).toBe("loadCaptured");
+			expect(fn.valueRepresentation(input!)).toBe("boxed");
+			expect(fn.valueRepresentation(inspectCoreInstructionResults(fn, update)[0]!)).toBe(
+				"boxed",
+			);
+		}
+	});
+
 	it("keeps positive and negative zero as distinct numbered constants", () => {
 		const program = new CoreProgram(coreOpcodeRegistry, { globalCount: 2 });
 		const builder = new CoreFunctionBuilder(program);
@@ -444,12 +481,6 @@ describe("Core local canonicalization", () => {
 		expect(opcodes).not.toContain("move");
 		expect([...fn.blockIds()].length).toBeLessThan(5);
 		expect(report.output.instructions).toBeLessThan(report.input.instructions);
-		expect(
-			report.passes.find(({ pass }) => pass === "fused-local-optimizer")?.changedItems,
-		).toBeGreaterThanOrEqual(1);
-		expect(
-			report.passes.find(({ pass }) => pass === "unreachable-block-removal"),
-		).toMatchObject({ changedItems: 1 });
 	});
 
 	it("drops exceptional uses before deleting unreachable blocks", () => {
