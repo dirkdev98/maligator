@@ -936,10 +936,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       boxed fallback; accept on complete task throughput after dispatch, both-host
       compilation and generated-size costs.
 
-- [ ] Replace periodic child-exit polling with a host completion source while preserving
-      exit/reap ordering, ref/unref and VM teardown. Keep exec/execFile stream data and
-      fork IPC support. Validate Linux teardown and platform event ownership, and compare
-      exit latency and idle CPU separately from API correctness.
+- [ ] Support subprocess IPC in `child_process.fork` and verify message delivery before
+      the child closes.
 
 - [ ] fs: use FSEvents to reduce file-descriptor use for large macOS watch sets, Linux
       recursive-watch symlink entries (Node reports their events and link-target

@@ -99,8 +99,10 @@ typedef struct MalProcChild {
 } MalProcChild;
 
 int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child);
-/* Polls only this child's PID; never consumes another host consumer's status. */
-bool mal_proc_poll(MalProcChild *child, MalProcResult *out);
+/* Consume exec success or a launch errno from the child's close-on-exec pipe.
+ * Returns 0 while the read is pending, 1 on completion, or -1 with errno set. */
+int mal_proc_read_launch(MalProcChild *child);
+MalProcResult mal_proc_child_result(const MalProcChild *child, int status, int error);
 bool mal_proc_kill(const MalProcChild *child, int signal);
 void mal_proc_detach(MalProcChild *child);
 

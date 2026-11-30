@@ -439,60 +439,42 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
     return 0;
 }
 
-bool mal_proc_poll(MalProcChild *child, MalProcResult *out) {
-    *out = (MalProcResult) {0};
-    if (child->pid == 0) {
-        out->launch_errno = child->launch_errno;
-        return true;
-    }
-    if (child->launch_fd >= 0) {
-        ssize_t count;
-        do {
-            count = read(child->launch_fd, (byte *) &child->launch_errno + child->launch_bytes,
-                sizeof(child->launch_errno) - child->launch_bytes);
-        } while (count < 0 && errno == EINTR);
-        if (count > 0) child->launch_bytes += (usize) count;
-        if (count == 0 || child->launch_bytes == sizeof(child->launch_errno)) {
-            close(child->launch_fd);
-            child->launch_fd = -1;
-            child->launched = child->launch_bytes == 0;
-        } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            out->io_errno = errno;
+int mal_proc_read_launch(MalProcChild *child) {
+    while (child->launch_fd >= 0) {
+        ssize_t count = read(child->launch_fd, (byte *) &child->launch_errno + child->launch_bytes,
+            sizeof(child->launch_errno) - child->launch_bytes);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (count > 0) {
+            child->launch_bytes += (usize) count;
+            if (child->launch_bytes < sizeof(child->launch_errno)) continue;
         }
-    }
-    int status;
-    pid_t waited;
-    do { waited = waitpid((pid_t) child->pid, &status, WNOHANG); }
-    while (waited < 0 && errno == EINTR);
-    if (waited == 0) return false;
-    int wait_errno = errno;
-    child->reaped = true;
-    // Exec or launch failure can race the first nonblocking pipe read and reap.
-    if (child->launch_fd >= 0) {
-        ssize_t count;
-        do {
-            count = read(child->launch_fd, (byte *) &child->launch_errno + child->launch_bytes,
-                sizeof(child->launch_errno) - child->launch_bytes);
-        } while (count < 0 && errno == EINTR);
-        if (count > 0) child->launch_bytes += (usize) count;
-        child->launched = child->launch_bytes == 0 && count == 0;
-        if (count < 0) out->io_errno = errno;
-    }
-    out->launched = child->launched;
-    out->launch_errno = child->launch_errno;
-    if (waited < 0) out->io_errno = wait_errno;
-    else if (WIFEXITED(status)) {
-        out->exited = true;
-        out->exit_status = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        out->signaled = true;
-        out->term_signal = WTERMSIG(status);
-    }
-    if (child->launch_fd >= 0) {
+        int error = count < 0 ? errno : count == 0 && child->launch_bytes != 0 ? EIO : 0;
         close(child->launch_fd);
         child->launch_fd = -1;
+        if (error != 0) {
+            child->launch_errno = 0;
+            errno = error;
+            return -1;
+        }
+        child->launched = child->launch_bytes == 0;
     }
-    return true;
+    return 1;
+}
+
+MalProcResult mal_proc_child_result(const MalProcChild *child, int status, int error) {
+    MalProcResult result = {.pid = child->pid, .launched = child->launched,
+        .launch_errno = child->launch_errno, .io_errno = error};
+    if (error == 0 && child->pid > 0) {
+        if (WIFEXITED(status)) {
+            result.exited = true;
+            result.exit_status = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+            result.signaled = true;
+            result.term_signal = WTERMSIG(status);
+        }
+    }
+    return result;
 }
 
 static void *mal_proc_reap_detached(void *data) {

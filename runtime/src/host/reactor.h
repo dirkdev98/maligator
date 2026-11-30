@@ -38,6 +38,7 @@ typedef enum MalIoInterest {
 typedef struct MalReactor MalReactor;
 typedef struct MalReactorFd MalReactorFd;
 typedef struct MalReactorToken MalReactorToken;
+typedef struct MalReactorProcess MalReactorProcess;
 
 /* A pending readiness op. One-shot: fires its waker once the fd is ready, then is
  * removed. Storage is caller-owned (typically a stack local on the waiting fiber,
@@ -53,6 +54,22 @@ typedef struct MalOp {
 } MalOp;
 
 static_assert(sizeof(MalOp) <= 48, "MalOp outgrew its 48-byte layout");
+
+/* One-shot exit notification for a child owned by the caller. The waker runs
+ * after the reactor has reaped the PID and stored either its wait status or errno.
+ * Wakers schedule later work and leave other process watches untouched. */
+struct MalReactorProcess {
+    int pid;
+    int status;
+    int error;
+    bool referenced;
+    MalWaker waker;
+    MalReactor *_reactor;
+    MalReactorProcess *_previous;
+    MalReactorProcess *_next;
+    MalReactorToken *_token;
+    MalOp _op;
+};
 
 /* A pending timer. One-shot: fires its waker once CLOCK_MONOTONIC passes the
  * deadline. Storage is caller-owned; `heap_index` is the reactor's, -1 when not
@@ -96,6 +113,12 @@ struct MalReactor {
     i32 pending_ops;
     /* Registered ops their owners marked as not keeping the event loop alive. */
     i32 unreferenced_ops;
+
+    MalReactorProcess *processes;
+    MalReactorToken *invalid_process_tokens;
+    // Linux reactors with pending children using the shared SIGCHLD source.
+    MalReactor *child_signal_next;
+    usize child_signal_count;
 
     /* Ops queued to run before the next backend wait. */
     MalOp *ready_ops;
@@ -149,6 +172,13 @@ bool mal_reactor_add_op(MalReactor *r, MalOp *op);
  * EAGAIN can re-register the op through mal_reactor_add_op. */
 bool mal_reactor_defer_op(MalReactor *r, MalOp *op);
 bool mal_reactor_cancel_op(MalReactor *r, MalOp *op);
+
+/* Register a positive, unreaped child PID. Returns 0 or an errno. A successful
+ * add may call the waker immediately if the child has already exited. Cancelling
+ * an active watch leaves the child and its wait status with the caller. */
+int mal_reactor_add_process(MalReactor *r, MalReactorProcess *process);
+void mal_reactor_cancel_process(MalReactorProcess *process);
+void mal_reactor_process_set_referenced(MalReactorProcess *process, bool referenced);
 
 /* Register / cancel a one-shot timer. */
 void mal_reactor_add_timer(MalReactor *r, MalTimer *t);

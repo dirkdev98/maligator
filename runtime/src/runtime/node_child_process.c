@@ -969,12 +969,15 @@ typedef struct MalNodeChild {
     MalValue encoding;
     MalProcChild process;
     MalProcResult result;
+    MalOp launch_op;
+    MalReactorProcess exit_watch;
     MalNodeChildPipe pipes[3];
     char *file;
     char *command;
     usize max_buffer;
     int kill_signal;
     int open_readables;
+    int launch_io_error;
     bool spawn_emitted;
     bool exited;
     bool closing;
@@ -983,24 +986,79 @@ typedef struct MalNodeChild {
     bool exec;
     bool timed_out;
     bool buffer_exceeded;
-    /* An unreferenced child's poll timer does not keep the event loop alive. */
-    bool referenced;
-    i64 poll_timer;
+    bool queued;
     i64 timeout_timer;
     struct MalNodeChild *next;
+    struct MalNodeChild *ready_previous;
+    struct MalNodeChild *ready_next;
 } MalNodeChild;
-
-static void mal_node_child_arm(MalVm *vm, MalNodeChild *child, MalValue poll, i64 delay_ms) {
-    child->poll_timer = mal_host_set_timeout(vm, poll, delay_ms, nullptr, 0);
-    if (!child->referenced) mal_host_timer_set_referenced(vm, child->poll_timer, false);
-}
 
 // Child handles hold JS objects and are drained by the spawning isolate's mutator.
 static MAL_ISOLATE_LOCAL MalNodeChild *mal_node_children;
+static MAL_ISOLATE_LOCAL MalNodeChild *mal_node_ready_children;
+static MAL_ISOLATE_LOCAL MalNodeChild *mal_node_ready_children_tail;
 static MAL_ISOLATE_LOCAL MalNodeChildPipe *mal_node_ready_pipes;
 static MAL_ISOLATE_LOCAL MalNodeChildPipe *mal_node_ready_pipes_tail;
 static MAL_ISOLATE_LOCAL MalValue mal_node_child_prototype;
 static MAL_ISOLATE_LOCAL bool mal_node_child_roots_installed;
+
+static void mal_node_child_queue(MalNodeChild *child) {
+    if (child->queued) return;
+    child->queued = true;
+    child->ready_previous = mal_node_ready_children_tail;
+    if (mal_node_ready_children_tail != nullptr) mal_node_ready_children_tail->ready_next = child;
+    else mal_node_ready_children = child;
+    mal_node_ready_children_tail = child;
+}
+
+static void mal_node_child_unqueue(MalNodeChild *child) {
+    if (!child->queued) return;
+    if (child->ready_previous != nullptr) child->ready_previous->ready_next = child->ready_next;
+    else mal_node_ready_children = child->ready_next;
+    if (child->ready_next != nullptr) child->ready_next->ready_previous = child->ready_previous;
+    else mal_node_ready_children_tail = child->ready_previous;
+    child->queued = false;
+    child->ready_previous = nullptr;
+    child->ready_next = nullptr;
+}
+
+static void mal_node_child_launch_waker(void *data) {
+    MalNodeChild *child = data;
+    if (!child->exit_watch.referenced) mal_host(child->vm)->reactor.unreferenced_ops--;
+    mal_node_child_queue(child);
+}
+
+static void mal_node_child_exit_waker(void *data) {
+    MalNodeChild *child = data;
+    child->process.reaped = true;
+    mal_node_child_queue(child);
+}
+
+static bool mal_node_child_arm_launch(MalNodeChild *child) {
+    MalReactor *reactor = &mal_host(child->vm)->reactor;
+    child->launch_op = (MalOp) {.fd = child->process.launch_fd, .interest = MAL_IO_READ,
+        .waker = {.fn = mal_node_child_launch_waker, .data = child}};
+    if (!mal_reactor_add_op(reactor, &child->launch_op)) return false;
+    if (!child->exit_watch.referenced) reactor->unreferenced_ops++;
+    return true;
+}
+
+static void mal_node_child_cancel_launch(MalNodeChild *child) {
+    if (!child->launch_op.active) return;
+    MalReactor *reactor = &mal_host(child->vm)->reactor;
+    if (!child->exit_watch.referenced) reactor->unreferenced_ops--;
+    (void) mal_reactor_cancel_op(reactor, &child->launch_op);
+}
+
+static void mal_node_child_fail_start(MalNodeChild *child, int error) {
+    child->launch_io_error = error;
+    mal_node_child_cancel_launch(child);
+    mal_reactor_cancel_process(&child->exit_watch);
+    (void) mal_proc_kill(&child->process, SIGKILL);
+    mal_proc_detach(&child->process);
+    child->process.reaped = true;
+    mal_node_child_queue(child);
+}
 
 static void mal_node_pipe_unqueue(MalNodeChildPipe *pipe) {
     if (!pipe->queued) return;
@@ -1026,7 +1084,12 @@ static void mal_node_pipe_close_fd(MalVm *vm, MalNodeChildPipe *pipe) {
 }
 
 static void mal_node_child_free(MalVm *vm, MalNodeChild *child) {
+    mal_node_child_unqueue(child);
+    mal_node_child_cancel_launch(child);
+    mal_reactor_cancel_process(&child->exit_watch);
+    mal_proc_detach(&child->process);
     for (int i = 0; i < 3; i++) {
+        if (child->process.stdio[i] >= 0) close(child->process.stdio[i]);
         mal_node_pipe_close_fd(vm, &child->pipes[i]);
         free(child->pipes[i].captured);
     }
@@ -1048,7 +1111,6 @@ static void mal_node_child_cleanup(MalVm *vm) {
         MalNodeChild *child = *link;
         if (child->vm != vm) { link = &child->next; continue; }
         *link = child->next;
-        mal_proc_detach(&child->process);
         mal_node_child_free(vm, child);
     }
 }
@@ -1132,7 +1194,7 @@ static MalValue mal_node_child_error_with(MalVm *vm, MalIntrinsic proto, const b
 }
 
 static void mal_node_child_maybe_close(MalVm *vm, MalNodeChild *child);
-static bool mal_node_child_observe_exit(MalVm *vm, MalNodeChild *child);
+static void mal_node_child_dispatch_state(MalVm *vm, MalNodeChild *child);
 static MalValue mal_node_exec_output(MalVm *vm, MalNodeChildPipe *pipe, MalValue encoding);
 
 static void mal_node_pipe_read(MalVm *vm, MalNodeChildPipe *pipe) {
@@ -1189,17 +1251,9 @@ static void mal_node_pipe_read(MalVm *vm, MalNodeChildPipe *pipe) {
             }
         }
     } else {
-        bool observe_exit = count == 0 && !child->exited;
         if (!child->exec) free(bytes);
         mal_node_pipe_close_fd(vm, pipe);
         mal_node_stream_push_chunk(vm, roots[0], mal_value_new_null());
-        // EOF already woke the reactor. Stream callbacks can release the child,
-        // so reacquire it before observing exit instead of waiting for a timer.
-        if (observe_exit && vm->completion.kind != MAL_COMPLETION_THROW) {
-            child = mal_node_child_find(vm, roots[2]);
-            if (child != nullptr && !child->exited)
-                mal_node_child_observe_exit(vm, child);
-        }
     }
     mal_gc_unroot(&root);
 }
@@ -1262,6 +1316,13 @@ static void mal_node_pipe_complete_write(MalVm *vm, MalNodeChildPipe *pipe, int 
 }
 
 bool mal_node_child_process_drain(MalVm *vm) {
+    MalNodeChild *child = mal_node_ready_children;
+    while (child != nullptr && child->vm != vm) child = child->ready_next;
+    if (child != nullptr) {
+        mal_node_child_unqueue(child);
+        mal_node_child_dispatch_state(vm, child);
+        return true;
+    }
     MalNodeChildPipe *pipe = mal_node_ready_pipes;
     while (pipe != nullptr && pipe->child->vm != vm) pipe = pipe->ready_next;
     if (pipe == nullptr) return false;
@@ -1569,21 +1630,12 @@ static void mal_node_child_flush_stdio(MalVm *vm, MalNodeChild *child) {
     }
 }
 
-static bool mal_node_child_observe_exit(MalVm *vm, MalNodeChild *child) {
+static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
     MalValue object = child->object;
-    bool finished = mal_proc_poll(&child->process, &child->result);
-    if (child->process.launched && !child->spawn_emitted) {
-        child->spawn_emitted = true;
-        mal_node_child_emit(vm, object, "spawn", nullptr, 0);
-    }
-    bool listener_threw = vm->completion.kind == MAL_COMPLETION_THROW;
-    if (!finished) return false;
+    int error = child->launch_io_error != 0 ? child->launch_io_error : child->exit_watch.error;
+    child->result = mal_proc_child_result(&child->process, child->exit_watch.status, error);
     child->exited = true;
     child->dispatching_exit = true;
-    if (child->poll_timer != 0) {
-        mal_host_clear_timeout(vm, child->poll_timer);
-        child->poll_timer = 0;
-    }
     if (child->timeout_timer != 0) {
         mal_host_clear_timeout(vm, child->timeout_timer);
         child->timeout_timer = 0;
@@ -1591,9 +1643,8 @@ static bool mal_node_child_observe_exit(MalVm *vm, MalNodeChild *child) {
     MalValue roots[] = {object, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (listener_threw) goto child_done;
     if (!child->result.launched || child->result.io_errno != 0) {
-        int error = child->result.launch_errno != 0 ? child->result.launch_errno : child->result.io_errno;
+        error = child->result.launch_errno != 0 ? child->result.launch_errno : child->result.io_errno;
         roots[1] = mal_ncp_spawn_error(vm, error, child->file, nullptr, true);
         mal_object_set(mal_value_to_object(object), mal_ncp_name_key(vm, "pid"), mal_value_new_undefined());
         if (child->exec && mal_value_is_callable(child->callback)) {
@@ -1624,23 +1675,30 @@ static bool mal_node_child_observe_exit(MalVm *vm, MalNodeChild *child) {
         mal_node_child_emit(vm, object, "exit", roots + 1, 2);
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_flush_stdio(vm, child);
     }
-child_done:
     child->dispatching_exit = false;
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_maybe_close(vm, child);
     mal_gc_unroot(&root);
-    return true;
 }
 
-static MalValue mal_node_child_poll_task(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) args; (void) argc; (void) nt;
-    MalValue object = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    MalNodeChild *child = mal_node_child_find(vm, object);
-    if (child == nullptr || child->exited) return mal_value_new_undefined();
-    child->poll_timer = 0;
-    if (!mal_node_child_observe_exit(vm, child) && vm->completion.kind != MAL_COMPLETION_THROW)
-        mal_node_child_arm(vm, child, callee, 5);
-    return mal_value_new_undefined();
+static void mal_node_child_dispatch_state(MalVm *vm, MalNodeChild *child) {
+    if (child->launch_op.active) return;
+    if (child->process.launch_fd >= 0) {
+        int launched = mal_proc_read_launch(&child->process);
+        if (launched == 0) {
+            if (!mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
+            return;
+        }
+        if (launched < 0) child->launch_io_error = errno;
+    }
+    bool finished = child->process.reaped || child->process.pid == 0;
+    if (child->process.launched && !child->spawn_emitted) {
+        child->spawn_emitted = true;
+        // Both sources can become ready in one wait. Give spawn listeners their own checkpoint.
+        if (finished) mal_node_child_queue(child);
+        mal_node_child_emit(vm, child->object, "spawn", nullptr, 0);
+    } else if (finished) {
+        mal_node_child_emit_exit(vm, child);
+    }
 }
 
 static MalValue mal_node_child_timeout_task(
@@ -1650,6 +1708,7 @@ static MalValue mal_node_child_timeout_task(
         mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
     if (child == nullptr || child->exited) return mal_value_new_undefined();
     child->timeout_timer = 0;
+    if (child->process.reaped) return mal_value_new_undefined();
     child->timed_out = true;
     if (mal_proc_kill(&child->process, child->kill_signal)) {
         mal_object_set(mal_value_to_object(child->object), mal_ncp_name_key(vm, "killed"), mal_value_new_boolean(true));
@@ -1735,9 +1794,9 @@ static MalValue mal_node_child_kill(
 
 static MalValue mal_node_child_set_referenced(MalVm *vm, MalValue self, bool referenced) {
     MalNodeChild *child = mal_node_child_find(vm, self);
-    if (child != nullptr) {
-        child->referenced = referenced;
-        if (child->poll_timer != 0) mal_host_timer_set_referenced(vm, child->poll_timer, referenced);
+    if (child != nullptr && child->exit_watch.referenced != referenced) {
+        mal_reactor_process_set_referenced(&child->exit_watch, referenced);
+        if (child->launch_op.active) mal_host(vm)->reactor.unreferenced_ops += referenced ? -1 : 1;
         if (child->timeout_timer != 0) mal_host_timer_set_referenced(vm, child->timeout_timer, referenced);
     }
     return mal_value_new_undefined();
@@ -1824,7 +1883,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     child->exec = async->exec;
     child->max_buffer = async->max_buffer;
     child->kill_signal = async->kill_signal;
-    child->referenced = true;
+    child->exit_watch.referenced = true;
     for (int i = 0; i < 3; i++) {
         child->pipes[i] = (MalNodeChildPipe) {.child = child, .fd = -1, .index = i, .readable = i != 0,
             .stream = mal_value_new_undefined(), .write_callback = mal_value_new_undefined(),
@@ -1833,7 +1892,6 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     mal_proc_spawn(request, &child->process);
     child->next = mal_node_children;
     mal_node_children = child;
-    MalObject *object = mal_value_to_object(roots[0]);
     mal_ncp_define(vm, roots[0], "pid",
         child->process.pid > 0 ? mal_value_from_i32(child->process.pid) : mal_value_new_undefined());
     mal_ncp_define(vm, roots[0], "exitCode", mal_value_new_null());
@@ -1849,17 +1907,28 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     for (int i = 0; i < 3; i++) {
         child->pipes[i].fd = child->process.stdio[i];
         child->process.stdio[i] = -1;
-        if (child->pipes[i].fd >= 0 && !mal_node_pipe_stream(vm, child, i)) goto done;
+        if (child->pipes[i].fd >= 0 && !mal_node_pipe_stream(vm, child, i)) {
+            if (vm->completion.kind != MAL_COMPLETION_THROW) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Could not watch child stdio");
+            }
+            goto done;
+        }
         stdio[i] = mal_value_is_undefined(child->pipes[i].stream) ? mal_value_new_null() : child->pipes[i].stream;
         mal_ncp_define(vm, roots[0], names[i], stdio[i]);
     }
     roots[1] = mal_value_from_array_object(mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), stdio, 3));
     mal_ncp_define(vm, roots[0], "stdio", roots[1]);
-    (void) object;
-    roots[1] = mal_ncp_slot_function(vm, "childProcessPoll", 0, mal_node_child_poll_task, roots, 1);
-    mal_node_child_arm(vm, child, roots[1], 0);
-    if (async->timeout_ms > 0 && child->process.pid > 0) {
+    if (child->process.pid > 0) {
+        child->exit_watch = (MalReactorProcess) {.pid = child->process.pid, .referenced = true,
+            .waker = {.fn = mal_node_child_exit_waker, .data = child}};
+        int error = mal_reactor_add_process(&mal_host(vm)->reactor, &child->exit_watch);
+        if (error != 0) mal_node_child_fail_start(child, error);
+        else if (!mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
+    } else {
+        mal_node_child_queue(child);
+    }
+    if (async->timeout_ms > 0 && child->process.pid > 0 && !child->process.reaped) {
         roots[2] = mal_ncp_slot_function(vm, "childProcessTimeout", 0, mal_node_child_timeout_task, roots, 1);
         child->timeout_timer = mal_host_set_timeout(vm, roots[2], async->timeout_ms, nullptr, 0);
     }
@@ -1882,6 +1951,10 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
         }
     }
 done:
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_node_child_unlink(child);
+        mal_node_child_free(vm, child);
+    }
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }

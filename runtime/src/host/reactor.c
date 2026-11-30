@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -16,7 +17,10 @@
 #include <sys/types.h>
 #elif defined(__linux__)
 #define MAL_REACTOR_EPOLL 1
+#include <pthread.h>
+#include <signal.h>
 #include <sys/epoll.h>
+#include <sys/syscall.h>
 #else
 #error "mal_reactor: no backend for this platform (need kqueue or epoll)"
 #endif
@@ -46,11 +50,20 @@ struct MalReactorFd {
 };
 
 struct MalReactorToken {
-    MalReactorFd *fd_state;
+    union {
+        MalReactorFd *fd_state;
+        MalReactorProcess *process;
+    };
     u64 read_generation;
     u64 write_generation;
     MalReactorToken *next;
 };
+
+static void mal_reactor_reap_process(MalReactorProcess *process, int options);
+
+#if MAL_REACTOR_EPOLL
+static void mal_reactor_reap_signalled_children(MalReactor *r);
+#endif
 
 i64 mal_reactor_now_ns(void) {
     return (i64) mal_monotonic_now_ns();
@@ -266,6 +279,9 @@ static void mal_reactor_dispatch_wake(MalReactor *r) {
     /* Clear before invoking the consumer. A producer racing the batch drain then
      * writes a fresh byte; one racing earlier is included in this callback. */
     atomic_store_explicit(&r->wake_pending, false, memory_order_release);
+#if MAL_REACTOR_EPOLL
+    if (r->child_signal_count != 0) mal_reactor_reap_signalled_children(r);
+#endif
     MalWaker waker = r->wake_waker;
     if (waker.fn != nullptr) {
         waker.fn(waker.data);
@@ -383,16 +399,19 @@ static void mal_reactor_free_fd_list(MalReactorFd *state) {
     }
 }
 
-static MalReactorToken *mal_reactor_token(MalReactor *r, MalReactorFd *state) {
+static MalReactorToken *mal_reactor_alloc_token(MalReactor *r) {
     MalReactorToken *token = r->free_tokens;
     if (token != nullptr) {
         r->free_tokens = token->next;
     } else {
         token = malloc(sizeof(MalReactorToken));
     }
-    if (token == nullptr) {
-        return nullptr;
-    }
+    return token;
+}
+
+static MalReactorToken *mal_reactor_token(MalReactor *r, MalReactorFd *state) {
+    MalReactorToken *token = mal_reactor_alloc_token(r);
+    if (token == nullptr) return nullptr;
     token->fd_state = state;
     token->read_generation = state->read_generation;
     token->write_generation = state->write_generation;
@@ -583,6 +602,17 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
         if (token == nullptr) {
             continue;
         }
+        if (evs[i].filter == EVFILT_PROC) {
+            MalReactorProcess *process = token->process;
+            if (process != nullptr) {
+                process->_token = nullptr;
+                token->process = nullptr;
+                mal_reactor_retire_token(r, token);
+                // NOTE_EXIT can precede the kernel making the status waitable.
+                mal_reactor_reap_process(process, 0);
+            }
+            continue;
+        }
         MalReactorFd *state = token->fd_state;
         if (evs[i].filter == EVFILT_READ && state->read_token == token) {
             state->read_token = nullptr;
@@ -663,6 +693,10 @@ void mal_reactor_init(MalReactor *r) {
     r->next_timer_sequence = 0;
     r->pending_ops = 0;
     r->unreferenced_ops = 0;
+    r->processes = nullptr;
+    r->invalid_process_tokens = nullptr;
+    r->child_signal_next = nullptr;
+    r->child_signal_count = 0;
     r->ready_ops = nullptr;
     r->ready_ops_tail = nullptr;
     r->ready_op_count = 0;
@@ -681,6 +715,7 @@ void mal_reactor_init(MalReactor *r) {
 }
 
 void mal_reactor_free(MalReactor *r) {
+    while (r->processes != nullptr) mal_reactor_cancel_process(r->processes);
     if (r->wake_read_fd >= 0) {
         close(r->wake_read_fd);
         r->wake_read_fd = -1;
@@ -700,6 +735,8 @@ void mal_reactor_free(MalReactor *r) {
     r->timer_cap = 0;
     mal_reactor_free_token_list(r->retired_tokens);
     r->retired_tokens = nullptr;
+    mal_reactor_free_token_list(r->invalid_process_tokens);
+    r->invalid_process_tokens = nullptr;
     mal_reactor_free_token_list(r->free_tokens);
     r->free_tokens = nullptr;
     while (r->ready_ops != nullptr) {
@@ -917,6 +954,245 @@ bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
     r->pending_ops--;
     mal_reactor_retire_fd(r, state);
     return cancelled;
+}
+
+#if MAL_REACTOR_EPOLL
+static pthread_mutex_t mal_child_signal_lock = PTHREAD_MUTEX_INITIALIZER;
+static MalReactor *mal_child_signal_reactors;
+static _Atomic(int) mal_child_signal_write_fd = -1;
+
+static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal pipe descriptor must be lock-free");
+
+static void mal_child_signal_handler(int signal) {
+    (void) signal;
+    int saved_errno = errno;
+    int fd = atomic_load_explicit(&mal_child_signal_write_fd, memory_order_acquire);
+    unsigned char byte = 1;
+    while (write(fd, &byte, 1) < 0 && errno == EINTR) {}
+    errno = saved_errno;
+}
+
+// A single self-pipe receives process-wide signals. Each subscribed reactor gets
+// its own wake, so one isolate draining the pipe cannot consume another's exit.
+static void *mal_child_signal_dispatch(void *data) {
+    int fd = (int) (intptr_t) data;
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGCHLD);
+    pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
+    unsigned char bytes[64];
+    for (;;) {
+        ssize_t count = read(fd, bytes, sizeof(bytes));
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        pthread_mutex_lock(&mal_child_signal_lock);
+        for (MalReactor *r = mal_child_signal_reactors; r != nullptr; r = r->child_signal_next) {
+            (void) mal_reactor_wake(r);
+        }
+        pthread_mutex_unlock(&mal_child_signal_lock);
+    }
+    close(fd);
+    return nullptr;
+}
+
+static int mal_reactor_move_above_stdio(int fd) {
+    if (fd < 0 || fd > STDERR_FILENO) return fd;
+    int moved = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    int error = errno;
+    close(fd);
+    errno = error;
+    return moved;
+}
+
+// Once installed, the pipe belongs to the process. Closing a signal handler's
+// descriptor would let an in-flight handler write to a later owner's fd.
+static int mal_child_signal_start(void) {
+    struct sigaction current;
+    if (sigaction(SIGCHLD, nullptr, &current) < 0) return errno;
+    if (current.sa_handler != SIG_DFL || (current.sa_flags & SA_NOCLDWAIT) != 0) return EBUSY;
+
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) < 0) return errno;
+    fds[0] = mal_reactor_move_above_stdio(fds[0]);
+    fds[1] = mal_reactor_move_above_stdio(fds[1]);
+    int error = 0;
+    if (fds[0] < 0 || fds[1] < 0 || fcntl(fds[1], F_SETFL, O_NONBLOCK) < 0) {
+        error = errno;
+    } else {
+        pthread_t thread;
+        error = pthread_create(&thread, nullptr, mal_child_signal_dispatch, (void *) (intptr_t) fds[0]);
+        if (error == 0) {
+            pthread_detach(thread);
+            fds[0] = -1;
+            struct sigaction action = {.sa_handler = mal_child_signal_handler,
+                .sa_flags = SA_NOCLDSTOP | SA_RESTART};
+            sigemptyset(&action.sa_mask);
+            atomic_store_explicit(&mal_child_signal_write_fd, fds[1], memory_order_release);
+            if (sigaction(SIGCHLD, &action, nullptr) == 0) return 0;
+            error = errno;
+            atomic_store_explicit(&mal_child_signal_write_fd, -1, memory_order_relaxed);
+        }
+    }
+    if (fds[0] >= 0) close(fds[0]);
+    if (fds[1] >= 0) close(fds[1]);
+    return error;
+}
+
+static int mal_child_signal_subscribe(MalReactor *r) {
+    if (!r->wake_ready) return EIO;
+    if (r->child_signal_count != 0) {
+        r->child_signal_count++;
+        return 0;
+    }
+    pthread_mutex_lock(&mal_child_signal_lock);
+    int error = atomic_load_explicit(&mal_child_signal_write_fd, memory_order_relaxed) < 0
+        ? mal_child_signal_start() : 0;
+    if (error == 0) {
+        r->child_signal_count = 1;
+        r->child_signal_next = mal_child_signal_reactors;
+        mal_child_signal_reactors = r;
+    }
+    pthread_mutex_unlock(&mal_child_signal_lock);
+    return error;
+}
+
+static void mal_child_signal_unsubscribe(MalReactor *r) {
+    if (--r->child_signal_count != 0) return;
+    pthread_mutex_lock(&mal_child_signal_lock);
+    MalReactor **link = &mal_child_signal_reactors;
+    while (*link != r) link = &(*link)->child_signal_next;
+    *link = r->child_signal_next;
+    r->child_signal_next = nullptr;
+    pthread_mutex_unlock(&mal_child_signal_lock);
+}
+
+static void mal_reactor_reap_signalled_children(MalReactor *r) {
+    for (MalReactorProcess *process = r->processes; process != nullptr;) {
+        MalReactorProcess *next = process->_next;
+        if (process->_op.fd < 0) mal_reactor_reap_process(process, WNOHANG);
+        process = next;
+    }
+}
+
+static void mal_reactor_pidfd_ready(void *data) {
+    mal_reactor_reap_process(data, 0);
+}
+#endif
+
+static void mal_reactor_link_process(MalReactor *r, MalReactorProcess *process) {
+    process->_reactor = r;
+    process->_next = r->processes;
+    if (r->processes != nullptr) r->processes->_previous = process;
+    r->processes = process;
+    if (!process->referenced) r->unreferenced_ops++;
+}
+
+int mal_reactor_add_process(MalReactor *r, MalReactorProcess *process) {
+    if (r->backend_fd < 0) return EBADF;
+    if (process->pid <= 0 || process->waker.fn == nullptr || process->_reactor != nullptr) return EINVAL;
+#if MAL_REACTOR_KQUEUE
+    MalReactorToken *token = mal_reactor_alloc_token(r);
+    if (token == nullptr) return ENOMEM;
+    token->process = process;
+    struct kevent event;
+    EV_SET(&event, (uintptr_t) process->pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, token);
+    int added;
+    do { added = kevent(r->backend_fd, &event, 1, nullptr, 0, nullptr); }
+    while (added < 0 && errno == EINTR);
+    int error = added == 0 ? 0 : errno;
+    if (error != 0) free(token);
+    if (error != 0 && error != ESRCH) return error;
+
+    process->_token = error == 0 ? token : nullptr;
+    r->pending_ops++;
+    mal_reactor_link_process(r, process);
+    // Registration can miss a fast exit. An unreaped child retains its PID, so
+    // ESRCH here means the process is already in exit and safe to wait for.
+    if (error == ESRCH) mal_reactor_reap_process(process, 0);
+#else
+    int fd = -1;
+#ifdef SYS_pidfd_open
+    fd = mal_reactor_move_above_stdio((int) syscall(SYS_pidfd_open, process->pid, 0u));
+#endif
+    if (fd >= 0) {
+        process->_op = (MalOp) {.fd = fd, .interest = MAL_IO_READ,
+            .waker = {.fn = mal_reactor_pidfd_ready, .data = process}};
+        if (mal_reactor_add_op(r, &process->_op)) {
+            mal_reactor_link_process(r, process);
+            return 0;
+        }
+        close(fd);
+    }
+    process->_op.fd = -1;
+    int error = mal_child_signal_subscribe(r);
+    if (error != 0) return error;
+    r->pending_ops++;
+    mal_reactor_link_process(r, process);
+    // SIGCHLD might already have been delivered before this reactor subscribed.
+    mal_reactor_reap_process(process, WNOHANG);
+#endif
+    return 0;
+}
+
+void mal_reactor_cancel_process(MalReactorProcess *process) {
+    MalReactor *r = process->_reactor;
+    if (r == nullptr) return;
+#if MAL_REACTOR_KQUEUE
+    if (process->_token != nullptr) {
+        struct kevent event;
+        EV_SET(&event, (uintptr_t) process->pid, EVFILT_PROC, EV_DELETE, 0, 0, nullptr);
+        int removed;
+        do { removed = kevent(r->backend_fd, &event, 1, nullptr, 0, nullptr); }
+        while (removed < 0 && errno == EINTR);
+        MalReactorToken *token = process->_token;
+        token->process = nullptr;
+        if (removed == 0 || errno == ENOENT || errno == EBADF) {
+            mal_reactor_retire_token(r, token);
+        } else {
+            // An event still owned by the kernel must keep an inert token.
+            token->next = r->invalid_process_tokens;
+            r->invalid_process_tokens = token;
+        }
+        process->_token = nullptr;
+    }
+    r->pending_ops--;
+#else
+    if (process->_op.fd >= 0) {
+        (void) mal_reactor_cancel_op(r, &process->_op);
+        close(process->_op.fd);
+        process->_op.fd = -1;
+    } else {
+        mal_child_signal_unsubscribe(r);
+        r->pending_ops--;
+    }
+#endif
+    if (!process->referenced) r->unreferenced_ops--;
+    if (process->_previous != nullptr) process->_previous->_next = process->_next;
+    else r->processes = process->_next;
+    if (process->_next != nullptr) process->_next->_previous = process->_previous;
+    process->_reactor = nullptr;
+    process->_previous = nullptr;
+    process->_next = nullptr;
+}
+
+void mal_reactor_process_set_referenced(MalReactorProcess *process, bool referenced) {
+    MalReactor *r = process->_reactor;
+    if (r != nullptr && process->referenced != referenced) {
+        r->unreferenced_ops += referenced ? -1 : 1;
+    }
+    process->referenced = referenced;
+}
+
+static void mal_reactor_reap_process(MalReactorProcess *process, int options) {
+    int status = 0;
+    pid_t waited;
+    do { waited = waitpid((pid_t) process->pid, &status, options); }
+    while (waited < 0 && errno == EINTR);
+    if (waited == 0) return;
+    process->status = status;
+    process->error = waited < 0 ? errno : 0;
+    mal_reactor_cancel_process(process);
+    process->waker.fn(process->waker.data);
 }
 
 static void mal_reactor_pump(MalReactor *r, bool blocking) {
