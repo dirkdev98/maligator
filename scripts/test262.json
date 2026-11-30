@@ -1,14 +1,14 @@
 {
   "sha": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
   "summary": {
-    "FAILED": 604,
-    "PASSED": 53172
+    "FAILED": 603,
+    "PASSED": 53173
   },
   "skips": {},
   "code": {
     "compiledFiles": 94561,
-    "functionCount": 3004852,
-    "instructionCount": 109475671
+    "functionCount": 3016512,
+    "instructionCount": 118666643
   },
   "results": {
     "test/annexB/built-ins/Array/from/iterator-method-emulates-undefined.js": "FAILED",
@@ -13148,7 +13148,7 @@
     "test/staging/sm/Function/function-name-class.js": "PASSED",
     "test/staging/sm/Function/function-name-method.js": "FAILED",
     "test/staging/sm/Function/function-toString-builtin.js": "PASSED",
-    "test/staging/sm/Function/invalid-parameter-list.js": "FAILED",
+    "test/staging/sm/Function/invalid-parameter-list.js": "PASSED",
     "test/staging/sm/Function/redefine-arguments-length.js": "PASSED",
     "test/staging/sm/Function/regress-533254.js": "PASSED",
     "test/staging/sm/Function/return-finally.js": "PASSED",
