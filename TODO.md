@@ -288,11 +288,14 @@ static generated-code size and helper counts do not establish runtime cost.
       has no loop weight.
 
 - [ ] Keep keys that straight-line code adds after an object literal in the literal's
-      allocation layout. Provenance marks any access to a key outside the literal
-      as an escape, which drops the object's exact-slot and scalar-replacement proofs,
-      and the object then grows one shape transition at a time.
-      `maligator/monomorphic-objects` leaves this case to the compiler and only reports
-      keys added on some paths.
+      allocation layout when a hot consumer pays for it. A Core census found no
+      qualifying source stores across 9,025 named allocations in self-compile and
+      314 in Express. The four self-compile matches initialize `import.meta` at
+      module startup. Both 100,000-request Express batches ran zero eligible stores,
+      leaving 0% of retired instructions attributable to this change against a 0.5%
+      gate. `parseurl` ran 330,024 straight-line stores per batch including warmup,
+      all on `new Url()`. Revisit when a representative workload adds constant keys
+      to a literal before it escapes.
 
 ## Interpreted development images
 
