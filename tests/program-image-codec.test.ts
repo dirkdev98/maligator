@@ -2599,6 +2599,28 @@ describe("program-image-codec", () => {
 		expect(Array.from(buf2)).toEqual(Array.from(buf1));
 	});
 
+	it("round-trips effect-only instruction facts at the end of a compiler artifact", () => {
+		const image = withBytecodeFunctions(definition, [
+			{
+				...mainFn,
+				registerCount: 3,
+				propertyIcCount: 0,
+				literalShapeCount: 0,
+				instructions: [
+					{ opcode: "MOVE", dst: 1, src: 0 },
+					{ opcode: "MOVE", dst: 2, src: 1 },
+					{ opcode: "RETURN", value: 2 },
+				],
+				handlers: [],
+				positions: [],
+			},
+		]);
+		const facts = [{ effectMask: 0 }, { effectMask: 0 }, undefined];
+		const withFacts = withNativeFunctionPlan(image, 0, (plan) => ({ ...plan, facts }));
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(withFacts));
+		expect(restored.native.functions[0]?.facts).toEqual(facts);
+	});
+
 	it("round-trips a RegExp.exec projection that only checks for null", () => {
 		const source = `
 			function matches(str) { return /b+c/.exec(str) !== null; }
@@ -2859,6 +2881,16 @@ describe("program-image-codec", () => {
 			serializeCompilerArtifact(hostDefinition, { debugInfo: false }),
 		);
 		expect(restored.runtime.hostInstalls).toEqual(hostDefinition.runtime.hostInstalls);
+	});
+
+	it("round-trips a compact module export at the end of a runtime image", () => {
+		const moduleLinks = {
+			imports: [],
+			exports: [{ kind: "binding" as const, module: "/a.js", name: "x", slot: 0 }],
+		};
+		const runtime = { ...definition.runtime, entrypointPath: "/a.js", moduleLinks };
+		const restored = deserializeRuntimeImage(serializeRuntimeImage(runtime));
+		expect(restored.moduleLinks).toEqual(moduleLinks);
 	});
 
 	it("rejects a truncated host-install manifest", () => {

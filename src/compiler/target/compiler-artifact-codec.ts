@@ -1514,7 +1514,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 					pollingIps: r.i32Array(),
 				};
 	const propertyProjections: Array<NativePropertyProjectionPlan> = [];
-	const count = r.count(11);
+	const count = r.count(10);
 	for (let index = 0; index < count; index++) {
 		const id = r.i32();
 		const object = r.i32();
@@ -1653,11 +1653,11 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		});
 	}
 	const numberRecordRegions: Array<NativeNumberRecordRegionPlan> = [];
-	for (let i = 0, count = r.count(17); i < count; i++) {
+	for (let i = 0, count = r.count(9); i < count; i++) {
 		const id = r.i32(),
 			object = r.i32(),
 			exitIp = r.i32();
-		const fields = Array.from({ length: r.count(9) }, () => {
+		const fields = Array.from({ length: r.count(3) }, () => {
 			const stringIndex = r.i32(),
 				icIndex = r.i32(),
 				stored = r.u8();
@@ -1682,7 +1682,8 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		});
 	}
 	const numericLoopRegions: Array<NativeNumericLoopRegionPlan> = [];
-	for (let i = 0, count = r.count(29); i < count; i++) {
+	// The integer variant carries only the kind tag before the shared fields.
+	for (let i = 0, count = r.count(13); i < count; i++) {
 		const kindTag = r.u8();
 		if (kindTag > 2) throw new RangeError("Invalid native numeric loop kind");
 		const storage =
@@ -1710,7 +1711,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 								graphTag === 0
 									? undefined
 									: {
-											references: Array.from({ length: r.count(9) }, () => {
+											references: Array.from({ length: r.count(3) }, () => {
 												const register = r.i32(),
 													field = r.i32(),
 													nullable = r.u8();
@@ -1718,7 +1719,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 													throw new RangeError("Invalid record iteration reference");
 												return { register, field, nullable: nullable === 1 };
 											}),
-											fields: Array.from({ length: r.count(10) }, () => {
+											fields: Array.from({ length: r.count(4) }, () => {
 												const object = r.i32(),
 													instructionIp = r.i32(),
 													kind = r.u8(),
@@ -1772,7 +1773,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 								kind: "fixed-numeric" as const,
 								...(counter === undefined ? {} : { counter }),
 								...(records.length === 0 ? {} : { records }),
-								views: Array.from({ length: r.count(7) }, () => {
+								views: Array.from({ length: r.count(10) }, () => {
 									const object = r.i32(),
 										writable = r.u8();
 									if (writable > 1) throw new RangeError("Invalid numeric loop view");
@@ -1829,7 +1830,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			entryIp = r.i32(),
 			inputs = r.i32Array(),
 			carried = r.i32Array();
-		const exits = Array.from({ length: r.count(8) }, () => {
+		const exits = Array.from({ length: r.count(2) }, () => {
 			const targetIp = r.i32();
 			return { targetIp, outputs: r.i32Array() };
 		});
@@ -1944,7 +1945,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 					arguments: arguments_,
 					resultRepresentation,
 					result: readConversion(),
-					fields: Array.from({ length: r.count(5) }, () => ({
+					fields: Array.from({ length: r.count(2) }, () => ({
 						slot: r.i32(),
 						conversion: readConversion(),
 					})),
@@ -1959,7 +1960,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		return rep;
 	};
 	const callbackTransports: Array<NativeCallbackTransportPlan> = Array.from(
-		{ length: r.count(6) },
+		{ length: r.count(7) },
 		() => {
 			const instructionIp = r.i32(),
 				functionIndex = r.i32(),
@@ -1983,7 +1984,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		},
 	);
 	const arrayPresence: Array<NativeArrayPresencePlan> = Array.from(
-		{ length: r.count(28) },
+		{ length: r.count(7) },
 		() => ({
 			regionIndex: r.i32(),
 			siteIndex: r.i32(),
@@ -1996,7 +1997,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		}),
 	);
 	const arrayPairDestructure: Array<NativeArrayPairDestructurePlan> = Array.from(
-		{ length: r.count(32) },
+		{ length: r.count(8) },
 		() => ({
 			regionIndex: r.i32(),
 			initializeIp: r.i32(),
@@ -2010,11 +2011,11 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		}),
 	);
 	const literalPropertyDefinitions: Array<NativeLiteralPropertyDefinitionPlan> =
-		Array.from({ length: r.count(8) }, () => ({
+		Array.from({ length: r.count(2) }, () => ({
 			instructionIp: r.i32(),
 			stringIndex: r.i32(),
 		}));
-	const mathCalls: Array<NativeMathCallPlan> = Array.from({ length: r.count(6) }, () => {
+	const mathCalls: Array<NativeMathCallPlan> = Array.from({ length: r.count(3) }, () => {
 		const instructionIp = r.i32(),
 			operation = VM_GUARDED_BUILTIN_OPERATIONS[r.u8()],
 			arity = r.u8();
@@ -2027,7 +2028,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		};
 	});
 	const numberPredicates: Array<NativeNumberPredicatePlan> = Array.from(
-		{ length: r.count(5) },
+		{ length: r.count(2) },
 		() => {
 			const instructionIp = r.i32();
 			const mode = NATIVE_NUMBER_PREDICATE_MODES[r.u8()];
@@ -2036,7 +2037,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			return { instructionIp, mode };
 		},
 	);
-	const spanContinuations = Array.from({ length: r.count(22) }, () => {
+	const spanContinuations = Array.from({ length: r.count(7) }, () => {
 		const producerIp = r.i32();
 		const sourceKind = (["split", "regexp", "range"] as const)[r.u8()];
 		const rangeKind = r.u8();
@@ -2053,7 +2054,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			sourceCallIp: r.i32(),
 			claimedIps: r.i32Array(),
 			borrowedRegisters: r.i32Array(),
-			consumers: Array.from({ length: r.count(9) }, () => {
+			consumers: Array.from({ length: r.count(3) }, () => {
 				const ip = r.i32(),
 					value = r.i32(),
 					kind = (
@@ -2123,7 +2124,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			}),
 		};
 	});
-	const arrayInitializations = Array.from({ length: r.count(21) }, () => {
+	const arrayInitializations = Array.from({ length: r.count(6) }, () => {
 		const allocationIp = r.i32();
 		const mode = (["prepared", "incremental"] as const)[r.u8()];
 		if (mode === undefined) throw new RangeError("Invalid Array initialization mode");
@@ -2136,25 +2137,25 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			borrowedRegisters: r.i32Array(),
 		};
 	});
-	const mapEntries = Array.from({ length: r.count(16) }, () => ({
+	const mapEntries = Array.from({ length: r.count(4) }, () => ({
 		getIp: r.i32(),
 		setIp: r.i32(),
 		claimedIps: r.i32Array(),
 		borrowedRegisters: r.i32Array(),
 	}));
-	const objectEnumerationSnapshots = Array.from({ length: r.count(25) }, () => {
+	const objectEnumerationSnapshots = Array.from({ length: r.count(7) }, () => {
 		const callIp = r.i32();
 		const kind = NATIVE_ENUMERATION_SNAPSHOT_KINDS[r.u8()];
 		if (kind === undefined)
 			throw new RangeError("Invalid native Object enumeration snapshot kind");
 		const lengthIps = r.i32Array(),
 			elementIps = r.i32Array(),
-			projectionCount = r.count(8);
+			projectionCount = r.count(4);
 		if (projectionCount > 1)
 			throw new RangeError("Invalid native enumeration pair projection count");
 		const entryProjections = Array.from({ length: projectionCount }, () => {
 			const elementIp = r.i32(),
-				fieldCount = r.count(5);
+				fieldCount = r.count(2);
 			if (fieldCount === 0 || fieldCount > NATIVE_ENUMERATION_ENTRY_FIELD_CAPACITY)
 				throw new RangeError("Invalid native enumeration pair field count");
 			const fields = Array.from({ length: fieldCount }, () => {
@@ -2177,7 +2178,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		};
 	});
 	const stringTransforms: Array<NativeStringTransformPlan> = Array.from(
-		{ length: r.count(6) },
+		{ length: r.count(3) },
 		() => {
 			const instructionIp = r.i32(),
 				kind = NATIVE_STRING_TRANSFORM_KINDS[r.u8()],
@@ -2591,14 +2592,14 @@ function writeNativeRecordUses(w: Writer, uses: NativeRecordUses): void {
 
 function readNativeRecordUses(r: Reader): NativeRecordUses {
 	const accesses = () =>
-		Array.from({ length: r.count(8) }, () => ({
+		Array.from({ length: r.count(2) }, () => ({
 			instructionIp: r.u32(),
 			field: r.u32(),
 		}));
 	const loads = accesses();
 	const stores = accesses();
-	const observerIps = Array.from({ length: r.count(4) }, () => r.u32());
-	const passes = Array.from({ length: r.count(8) }, () => ({
+	const observerIps = Array.from({ length: r.count(1) }, () => r.u32());
+	const passes = Array.from({ length: r.count(2) }, () => ({
 		callIp: r.u32(),
 		argument: r.u32(),
 	}));
@@ -5285,7 +5286,7 @@ function readCompilerArtifact(
 		builtinMemberNames!.push(name);
 	}
 	const hostExports: Array<HostExportSelection> = [];
-	const hostExportCount = r.count(2);
+	const hostExportCount = r.count(1);
 	for (let index = 0; index < hostExportCount; index++) {
 		const [id, ...names] = Array.from({ length: r.count(1) }, () =>
 			Array.from({ length: r.count(2) }, () => String.fromCharCode(r.u16())).join(""),
@@ -5343,7 +5344,7 @@ function readCompilerArtifact(
 	}
 
 	const classLayouts: Array<CoreTargetClassLayout> = [];
-	const classLayoutCount = r.count(12);
+	const classLayoutCount = r.count(4);
 	for (let index = 0; index < classLayoutCount; index++) {
 		const constructor = r.i32(),
 			keys = r.i32Array(),
@@ -5487,22 +5488,22 @@ function readCompilerArtifact(
 			if (tag === 4) return "string";
 			throw new Error("program-image-codec: invalid direct-entry representation tag");
 		};
-		const fieldCallCount = r.count(12);
+		const fieldCallCount = r.count(4);
 		const fieldCalls = Array.from({ length: fieldCallCount }, () => ({
 			allocationIp: r.u32(),
 			callIp: r.u32(),
 			valueRepresentations: Array.from({ length: r.count(1) }, readRepresentation),
-			entries: Array.from({ length: r.count(8) }, () => ({
+			entries: Array.from({ length: r.count(2) }, () => ({
 				functionIndex: r.u32(),
 				entryId: r.u32(),
 			})),
 		}));
-		const recordCallCount = r.count(8);
+		const recordCallCount = r.count(5);
 		const recordCalls = Array.from({ length: recordCallCount }, () => ({
 			callIp: r.u32(),
 			...readNativeRecordUses(r),
 		}));
-		const recordObjects = Array.from({ length: r.count(8) }, () => ({
+		const recordObjects = Array.from({ length: r.count(6) }, () => ({
 			allocationIp: r.u32(),
 			storage: readNativeRecordStorage(r),
 			...readNativeRecordUses(r),
@@ -5539,7 +5540,8 @@ function readCompilerArtifact(
 			const dispatchTag = r.u8();
 			if (dispatchTag > 1) throw new Error("program-image-codec: invalid entry dispatch");
 			const canonicalDispatch = dispatchTag === 1;
-			const fieldKeyCount = r.count(8);
+			// Each field includes a representation tag in the separate representation list.
+			const fieldKeyCount = r.count(3);
 			if (fieldKeyCount > 8) throw new Error("program-image-codec: invalid field count");
 			const fieldSources = Array.from({ length: fieldKeyCount }, () => ({
 				parameter: r.u32(),
@@ -5549,7 +5551,7 @@ function readCompilerArtifact(
 				{ length: fieldKeyCount },
 				readRepresentation,
 			);
-			const fieldLoads = Array.from({ length: r.count(8) }, () => ({
+			const fieldLoads = Array.from({ length: r.count(2) }, () => ({
 				instructionIp: r.u32(),
 				field: r.u32(),
 			}));
@@ -5563,28 +5565,28 @@ function readCompilerArtifact(
 							representations: fieldRepresentations,
 							loads: fieldLoads,
 						};
-			const resultKeys = Array.from({ length: r.count(4) }, () => r.u32());
+			const resultKeys = Array.from({ length: r.count(1) }, () => r.u32());
 			const resultStorage = readNativeRecordStorage(r);
 			if (resultKeys.length === 0 && resultStorage.length !== 0)
 				throw new RangeError("Native record storage lacks result fields");
-			const resultAllocationIps = Array.from({ length: r.count(4) }, () => r.u32());
+			const resultAllocationIps = Array.from({ length: r.count(1) }, () => r.u32());
 			const resultEscapes = r.u8();
 			if (resultEscapes > 1)
 				throw new RangeError("program-image-codec: invalid record escapes");
-			const resultShapes = Array.from({ length: r.count(4) }, () =>
-				Array.from({ length: r.count(4) }, () => r.u32()),
+			const resultShapes = Array.from({ length: r.count(1) }, () =>
+				Array.from({ length: r.count(1) }, () => r.u32()),
 			);
-			const resultForwards = Array.from({ length: r.count(8) }, () => ({
+			const resultForwards = Array.from({ length: r.count(2) }, () => ({
 				callIp: r.u32(),
 				functionIndex: r.u32(),
 			}));
-			const recordParameters = Array.from({ length: r.count(12) }, () => ({
+			const recordParameters = Array.from({ length: r.count(8) }, () => ({
 				index: r.u32(),
 				storage: readNativeRecordStorage(r),
-				keys: Array.from({ length: r.count(4) }, () => r.u32()),
+				keys: Array.from({ length: r.count(1) }, () => r.u32()),
 				...((shapes: Array<Array<number>>) => (shapes.length === 0 ? {} : { shapes }))(
-					Array.from({ length: r.count(4) }, () =>
-						Array.from({ length: r.count(4) }, () => r.u32()),
+					Array.from({ length: r.count(1) }, () =>
+						Array.from({ length: r.count(1) }, () => r.u32()),
 					),
 				),
 				...readNativeRecordUses(r),
@@ -5602,7 +5604,7 @@ function readCompilerArtifact(
 							...(resultEscapes === 1 ? { escapes: true as const } : {}),
 							...(resultForwards.length === 0 ? {} : { forwards: resultForwards }),
 						};
-			const constantCount = r.count(5);
+			const constantCount = r.count(2);
 			const constantBooleans = Array.from({ length: constantCount }, () => {
 				const instructionIp = r.i32();
 				const value = r.u8();
@@ -5610,7 +5612,7 @@ function readCompilerArtifact(
 					throw new Error("program-image-codec: invalid direct-entry comparison");
 				return { instructionIp, value: value === 1 };
 			});
-			const instructionFacts = Array.from({ length: r.count(24) }, () => {
+			const instructionFacts = Array.from({ length: r.count(6) }, () => {
 				const instructionIp = r.u32();
 				const masks = Array.from({ length: r.count(2) }, () => r.u16());
 				const results = Array.from({ length: r.count(2) }, () => r.u16());
@@ -5712,7 +5714,7 @@ function readCompilerArtifact(
 				: new Array<InstructionFacts | undefined>(fn.instructions.length).fill(undefined);
 		if (facts !== undefined) {
 			let previousIp = -1;
-			for (let count = r.count(10); count > 0; count--) {
+			for (let count = r.count(7); count > 0; count--) {
 				const ip = r.u32();
 				if (ip <= previousIp || ip >= facts.length)
 					throw new RangeError("program-image-codec: invalid facts index");
@@ -6375,7 +6377,7 @@ function readCompilerArtifact(
 							"program-image-codec: invalid String.split identity decision",
 						);
 					}
-					const loadCount = r.count(4);
+					const loadCount = r.count(5);
 					const loads: Array<
 						Extract<VmRegion, { kind: "string-split-projection" }>["loads"][number]
 					> = [];
@@ -6459,7 +6461,7 @@ function readCompilerArtifact(
 						nullIp: r.i32(),
 					}));
 					const lastIndexEffect = r.u8();
-					const loadCount = r.count(4);
+					const loadCount = r.count(6);
 					const loads: Array<
 						Extract<VmRegion, { kind: "regexp-exec-projection" }>["loads"][number]
 					> = [];
@@ -6615,7 +6617,7 @@ function readCompilerArtifact(
 					const resultRegisters = r.i32Array();
 					const statefulEffect = r.u8();
 					const runtimeGuard = r.u8();
-					const loadCount = r.count(4);
+					const loadCount = r.count(6);
 					const loads: Array<
 						Extract<VmRegion, { kind: "regexp-iterator-projection" }>["loads"][number]
 					> = [];
@@ -6781,7 +6783,7 @@ function readCompilerArtifact(
 						consumers,
 					};
 				} else if (kindTag === 11) {
-					const siteCount = r.count(5);
+					const siteCount = r.count(7);
 					if (siteCount === 0 || siteCount > 8) {
 						throw new RangeError("program-image-codec: invalid stack-object site count");
 					}
@@ -6864,7 +6866,7 @@ function readCompilerArtifact(
 					};
 				} else if (kindTag === 14) {
 					const runtimeGuardTag = r.u8();
-					const pairCount = r.count(2);
+					const pairCount = r.count(3);
 					const pairs: Array<
 						Extract<VmRegion, { kind: "numeric-fusion" }>["pairs"][number]
 					> = [];
@@ -6902,7 +6904,7 @@ function readCompilerArtifact(
 					};
 				} else if (kindTag === 15) {
 					const runtimeGuardTag = r.u8();
-					const siteCount = r.count(2);
+					const siteCount = r.count(5);
 					const sites: Array<
 						Extract<VmRegion, { kind: "indexed-length-loop" }>["sites"][number]
 					> = [];
@@ -6918,7 +6920,7 @@ function readCompilerArtifact(
 						}
 						const reverseInduction =
 							reverseTag === 0 ? undefined : { coercionIp: r.i32(), updateIp: r.i32() };
-						const elementCount = r.count(2);
+						const elementCount = r.count(4);
 						const elements: Array<{
 							ip: number;
 							kind: "load" | "store";
@@ -7358,7 +7360,7 @@ function writeNativeRecordStorage(
 		);
 }
 function readNativeRecordStorage(r: Reader) {
-	const fields = Array.from({ length: r.count(5) }, () => ({
+	const fields = Array.from({ length: r.count(2) }, () => ({
 		kindMask: r.u32(),
 		representation: readRecordStorageRepresentation(r.u8()),
 	}));

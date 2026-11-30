@@ -474,6 +474,7 @@ export class Reader {
 		}
 		return out;
 	}
+	// The bound must hold for the shortest encoding of an item.
 	count(minimumBytesPerItem: number): number {
 		const count = this.u32();
 		if (
@@ -1627,7 +1628,7 @@ export function readRuntimeImage(
 		bigintConstants.push(negative === 0 ? magnitude : -magnitude);
 	}
 
-	const literalTemplateWordCount = r.count(1);
+	const literalTemplateWordCount = r.count(4);
 	const literalTemplateData = new Array<number>(literalTemplateWordCount);
 	for (let i = 0; i < literalTemplateWordCount; ++i) {
 		literalTemplateData[i] = r.fixedU32();
@@ -1635,7 +1636,7 @@ export function readRuntimeImage(
 
 	const cjsModuleFunctionIndices = r.i32Array();
 	const sourceBuiltinProviders: RuntimeImage["sourceBuiltinProviders"] = [];
-	const providerCount = r.count(3);
+	const providerCount = r.count(4);
 	for (let provider = 0; provider < providerCount; provider++) {
 		const length = r.count(1),
 			bytes = new Array<number>(length);
@@ -1714,7 +1715,7 @@ export function readRuntimeImage(
 			installerBytes[byte] = r.u8();
 		}
 		const hostExports: RuntimeImage["hostInstalls"][number]["exports"] = [];
-		const exportCount = r.count(1);
+		const exportCount = r.count(4);
 		for (let exportIndex = 0; exportIndex < exportCount; exportIndex++) {
 			const nameLength = r.count(1);
 			const nameBytes = new Array<number>(nameLength);
@@ -1745,7 +1746,7 @@ export function readRuntimeImage(
 
 	const [moduleImports, moduleExports] = [0, 1].map(() => {
 		const links: Array<RuntimeModuleLink> = [];
-		const count = r.count(13);
+		const count = r.count(4);
 		for (let index = 0; index < count; index++) {
 			const kind = MODULE_LINK_KINDS[r.u8()];
 			if (kind === undefined) throw new Error("invalid module link kind");
@@ -1817,7 +1818,7 @@ export function readRuntimeFunction(r: Reader): BytecodeFunction {
 		instructions.push(instruction);
 	}
 
-	const safepointCount = r.count(2);
+	const safepointCount = r.count(3);
 	const gcSafepoints: NonNullable<BytecodeFunction["gcSafepoints"]> = [];
 	for (let i = 0; i < safepointCount; i++) {
 		const instructionIp = r.i32();
@@ -2339,7 +2340,7 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 			const object = r.i32();
 			const shapeCase = r.i32();
 			const stringIndex = r.i32();
-			const slotCount = r.count(2);
+			const slotCount = r.count(1);
 			const slots = Array.from({ length: slotCount }, () => r.i32());
 			return {
 				opcode,
