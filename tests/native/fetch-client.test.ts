@@ -115,6 +115,8 @@ case "unread-collected":
 	for (let i = 0; i < 3; i++) {
 		await dropUnreadResponse();
 	}
+	// The last response can still be a conservative stack root in this turn.
+	await new Promise((resolve) => setTimeout(resolve, 0));
 	collectGarbage();
 	console.log(await (await fetch(base + "/unread-closed")).text());
 	break;
