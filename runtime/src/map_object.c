@@ -369,15 +369,38 @@ static bool mal_map_should_compact(const MalMapStorage *storage) {
                         (storage->count == storage->capacity && dead >= storage->size / 4))));
 }
 
-MalMapStorage *mal_map_object_storage(MalMapObject *map) {
+/*
+ * A young empty Map that no cursor pins owns no storage: the first insertion allocates
+ * the descriptor and the deletion or clear that empties it frees it, so the many Maps
+ * that die empty skip the finalizer. An old Map keeps its emptied descriptor, since a
+ * long-lived Map that cycles through empty, such as a worklist, would otherwise free
+ * and allocate one per cycle.
+ */
+static MalMapStorage *mal_map_object_storage(MalMapObject *map) {
     if (map->entries == nullptr) {
         MAL_PERF_COUNT(map_storage_descriptors);
         MalMapStorage *storage = mal_heap_alloc_raw_profiled(
             mal_gc_current_heap(), sizeof(MalMapStorage), MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
         *storage = (MalMapStorage) {.capacity = MAL_MAP_SMALL_CAPACITY};
         map->entries = storage;
+        mal_heap_cell_needs_finalizer(&map->object.header);
     }
     return map->entries;
+}
+
+// Pinned storage stays, since a cursor's position indexes it.
+static bool mal_map_object_release_empty(MalMapObject *map) {
+    MalMapStorage *storage = map->entries;
+    if (storage == nullptr || storage->size != 0 || storage->pins != 0 ||
+        mal_heap_mark_is_old(mal_heap_mark_load(&map->object.header))) {
+        return false;
+    }
+    mal_map_free(storage);
+    map->entries = nullptr;
+    if (!mal_heap_type_finalizes_at_birth(MAL_HEAP_MAP_OBJECT) && !mal_object_finalizes(&map->object)) {
+        mal_heap_cell_owns_nothing(&map->object.header);
+    }
+    return true;
 }
 
 void mal_map_object_init(MalHeap *heap, MalMapObject *map, MalObject *prototype) {
@@ -932,7 +955,7 @@ bool mal_map_object_delete_canonical(MalMapObject *map, MalValue key) {
     *value_slot = MAL_VALUE_EMPTY;
     storage->size--;
     mal_perf_collection_mutation(map, storage->size);
-    if (mal_map_should_compact(storage)) mal_map_compact(storage);
+    if (!mal_map_object_release_empty(map) && mal_map_should_compact(storage)) mal_map_compact(storage);
     return true;
 }
 
@@ -959,9 +982,9 @@ void mal_map_object_clear(MalMapObject *map) {
         }
     }
     storage->size = 0;
-    if (storage->pins == 0 && storage->count != 0) {
+    if (storage->pins == 0) {
         // Unpinned clear discards every row, so no cursor needs tombstone writes or index reset.
-        mal_map_compact(storage);
+        if (!mal_map_object_release_empty(map) && storage->count != 0) mal_map_compact(storage);
     } else {
         if (storage->payload == nullptr) {
             for (u32 i = 0; i < storage->count; i++) {
@@ -1056,6 +1079,7 @@ void mal_map_storage_unpin(MalMapStorage *storage) {
 }
 
 void mal_map_object_compact(MalMapObject *map) {
+    if (mal_map_object_release_empty(map)) return;
     if (map->entries != nullptr && mal_map_should_compact(map->entries)) mal_map_compact(map->entries);
 }
 

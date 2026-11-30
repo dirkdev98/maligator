@@ -1322,7 +1322,7 @@ static bool util_fmt_collection_entries(
     bool ok = true;
     ctx->indentation += 2;
     if (map) {
-        MalMapStorage *storage = mal_map_object_storage(mal_value_to_map_object(value));
+        MalMapStorage *storage = mal_value_to_map_object(value)->entries;
         mal_map_storage_pin(storage);
         MalMapIter iter;
         mal_map_iter_init(&iter, storage);
@@ -1337,7 +1337,7 @@ static bool util_fmt_collection_entries(
         }
         mal_map_storage_unpin(storage);
     } else {
-        MalSetStorage *storage = mal_set_object_storage(mal_value_to_set_object(value));
+        MalSetStorage *storage = mal_value_to_set_object(value)->entries;
         mal_set_storage_pin(storage);
         MalSetIter iter;
         mal_set_iter_init(&iter, storage);

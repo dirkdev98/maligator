@@ -4347,6 +4347,7 @@ static inline bool mal_vm_iterator_try_step_in_place(
             iter.index = (usize) iterator->index;
             if (!mal_set_iter_next(&iter, value_out)) return false;
             iterator->index = (u64) iter.index;
+            mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(set);
             *done_out = false;
             return true;
@@ -4361,6 +4362,7 @@ static inline bool mal_vm_iterator_try_step_in_place(
             MalValue mapped;
             if (!mal_map_iter_next(&iter, &key, &mapped)) return false;
             iterator->index = (u64) iter.index;
+            mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(map);
             *value_out = iterator->kind == MAL_ITERATOR_MAP_KEYS ? key : mapped;
             *done_out = false;

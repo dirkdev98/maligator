@@ -52,7 +52,11 @@ typedef struct MalIteratorObject {
      * afterwards.
      */
     bool done;
-    /** Map/Set storage cannot be renumbered while this iterator is live. */
+    /**
+     * Holds a pin on the Map/Set storage, which cannot be renumbered meanwhile. A cursor
+     * created over a collection without storage pins at its first yield: compaction keeps
+     * live entries in order, so it cannot move one past a cursor still at the start.
+     */
     bool collection_pinned;
 } MalIteratorObject;
 
@@ -83,3 +87,9 @@ MalIteratorObject *mal_iterator_object_new(
 // Normal exhaustion may compact the live owner; finalization may only drop its pin.
 void mal_iterator_object_release_collection_pin(MalIteratorObject *iterator);
 void mal_iterator_object_finalize_collection_pin(MalIteratorObject *iterator);
+void mal_iterator_object_pin_collection_slow(MalIteratorObject *iterator);
+
+// Every Map/Set cursor step that yields calls this before the next step can run user code.
+static inline void mal_iterator_object_pin_collection(MalIteratorObject *iterator) {
+    if (!iterator->collection_pinned) mal_iterator_object_pin_collection_slow(iterator);
+}

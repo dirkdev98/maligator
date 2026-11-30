@@ -374,13 +374,43 @@ static int check_borrowed_keys(MalVm *vm) {
     return 0;
 }
 
+static int check_empty_release(MalVm *vm) {
+    MalMapObject *map = mal_map_object_new(&vm->heap, nullptr);
+    mal_map_object_set(map, MAL_VALUE_TRUE, MAL_VALUE_NULL);
+    CHECK(map->entries != nullptr);
+    CHECK(mal_map_object_delete(map, MAL_VALUE_TRUE));
+    CHECK(map->entries == nullptr);
+    mal_map_object_set(map, MAL_VALUE_TRUE, MAL_VALUE_NULL);
+    MalMapStorage *pinned = map->entries;
+    mal_map_storage_pin(pinned);
+    CHECK(mal_map_object_delete(map, MAL_VALUE_TRUE));
+    mal_map_object_clear(map);
+    CHECK(map->entries == pinned && mal_map_object_size(map) == 0);
+    mal_map_storage_unpin(pinned);
+    mal_map_object_compact(map);
+    CHECK(map->entries == nullptr);
+    mal_map_object_set(map, MAL_VALUE_FALSE, MAL_VALUE_NULL);
+    mal_map_object_clear(map);
+    CHECK(map->entries == nullptr);
+
+    MalValue root = mal_value_from_map_object(map);
+    MalRootSpan span;
+    mal_gc_root(&span, &root, 1);
+    mal_gc_collect(vm);
+    mal_map_object_set(map, MAL_VALUE_TRUE, MAL_VALUE_NULL);
+    CHECK(mal_map_object_delete(map, MAL_VALUE_TRUE));
+    CHECK(map->entries != nullptr && mal_map_object_size(map) == 0);
+    mal_gc_unroot(&span);
+    return 0;
+}
+
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     vm.heap.next_gc_at = SIZE_MAX;
-    if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm)) return 1;
+    if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm) || check_empty_release(&vm)) return 1;
     mal_vm_free(&vm);
     puts("map-storage ABI PASS");
     return 0;

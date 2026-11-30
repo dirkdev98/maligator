@@ -247,4 +247,53 @@ for (let i = 0; i < 64; i++) {
 	if (i % 2 === 0) source.clear();
 	collect();
 }
+const regrown = new Set();
+const unstarted = regrown.values();
+const entriesUnstarted = regrown.entries();
+regrown.add("dropped");
+regrown.delete("dropped");
+collect();
+check(regrown.size === 0, "emptied Set has no members");
+regrown.add("kept").add("next");
+regrown.delete("kept");
+regrown.add("last");
+collect();
+check(
+	Array.from(unstarted).join(",") === "next,last" &&
+		entriesUnstarted.next().value.join(",") === "next,next",
+	"unstarted cursors follow storage created after them",
+);
+check(unstarted.next().done, "cursor over regrown Set stays exhausted");
+const exhaustedEmpty = new Set().values();
+check(exhaustedEmpty.next().done, "empty cursor finishes");
+const visitedEmpty = [];
+new Set().forEach((member) => visitedEmpty.push(member));
+check(visitedEmpty.length === 0, "forEach over an empty Set calls nothing");
+const started = new Set(["a", "b"]);
+const startedCursor = started.values();
+check(startedCursor.next().value === "a", "started cursor reads its first member");
+started.delete("a");
+started.delete("b");
+collect();
+started.add("c");
+check(
+	startedCursor.next().value === "c" && startedCursor.next().done,
+	"started cursor keeps its position across emptying",
+);
+started.clear();
+started.add("d");
+check(Array.from(started).join(",") === "d" && started.has("d"), "cleared Set refills");
+for (let i = 0; i < 64; i++) {
+	const guard = new Set();
+	guard.add({ depth: i });
+	for (const member of guard) guard.delete(member);
+	if (i % 4 === 1) guard.extra = { depth: i };
+	if (i % 4 === 2)
+		for (const member of guard) throw new Error("emptied guard yielded " + member);
+	collect();
+	check(
+		guard.size === 0 && (i % 4 !== 1 || guard.extra.depth === i),
+		"emptied guard Set",
+	);
+}
 console.log("set-storage PASS " + checks + "/" + checks);

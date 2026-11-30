@@ -280,4 +280,15 @@ for (const input of ["no match", "route=123", "no match", "field=234", "no match
 	}
 	collect();
 }
+const transientPatterns = [/(?<key>[a-z]+)=(\d+)/, /([a-z]+)=(\d+)/d, /x/g];
+for (let round = 0; round < 32; round++) {
+	for (const pattern of transientPatterns) pattern.exec("route=" + round);
+	"route=1 field=2".replace(/(?<key>[a-z]+)=(\d+)/g, (...args) => args[3] + args[1]);
+	const inherited = Object.create(/(?<key>[a-z]+)/.exec("birch"));
+	assert(
+		inherited.index === 0 && inherited.groups.key === "birch",
+		"result as a prototype",
+	);
+	collect();
+}
 console.log("PASS");

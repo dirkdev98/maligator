@@ -17,9 +17,11 @@
 #include "./function_object.h"
 #include "./heap_string.h"
 #include "./iterator_object.h"
+#include "./map_object.h"
 #include "./object.h"
 #include "./promise_object.h"
 #include "./generator_object.h"
+#include "./set_object.h"
 #include "./perf_stats.h"
 #include "./profile.h"
 #include "./shape.h"
@@ -405,10 +407,15 @@ static bool mal_heap_dead_cell_finalizes(const MalHeap *heap, const MalHeapHeade
         case MAL_HEAP_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
             return mal_object_finalizes((const MalObject *) cell);
-        case MAL_HEAP_ARRAY_OBJECT: {
-            const MalArrayObject *array = (const MalArrayObject *) cell;
-            return (array->elements != nullptr && !mal_array_object_elements_inline(array)) ||
-                mal_object_finalizes(&array->object);
+        case MAL_HEAP_ARRAY_OBJECT:
+            return mal_array_object_finalizes((const MalArrayObject *) cell);
+        case MAL_HEAP_MAP_OBJECT: {
+            const MalMapObject *map = (const MalMapObject *) cell;
+            return map->entries != nullptr || mal_object_finalizes(&map->object);
+        }
+        case MAL_HEAP_SET_OBJECT: {
+            const MalSetObject *set = (const MalSetObject *) cell;
+            return set->entries != nullptr || mal_object_finalizes(&set->object);
         }
         case MAL_HEAP_STRING: {
             MalStringStorage storage = ((const MalString *) cell)->storage;

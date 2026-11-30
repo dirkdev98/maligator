@@ -215,4 +215,48 @@ for (let trial = 0; trial < 64; trial++) {
 	if (trial % 2 === 0) abandoned.clear();
 	collect();
 }
+const regrown = new Map();
+const unstartedKeys = regrown.keys();
+const unstartedEntries = regrown.entries();
+regrown.set("dropped", 1);
+regrown.delete("dropped");
+collect();
+check(regrown.size === 0 && !regrown.has("dropped"), "emptied Map has no entries");
+regrown.set("kept", 1).set("next", 2);
+regrown.delete("kept");
+regrown.set("last", { value: 3 });
+collect();
+check(
+	Array.from(unstartedKeys).join(",") === "next,last" &&
+		unstartedEntries.next().value.join(",") === "next,2",
+	"unstarted cursors follow storage created after them",
+);
+check(unstartedKeys.next().done, "cursor over regrown Map stays exhausted");
+let emptyVisits = 0;
+new Map().forEach(() => emptyVisits++);
+check(emptyVisits === 0 && new Map().values().next().done, "empty Map consumers");
+const startedMap = new Map([
+	["a", 1],
+	["b", 2],
+]);
+const startedValues = startedMap.values();
+check(startedValues.next().value === 1, "started cursor reads its first entry");
+startedMap.clear();
+collect();
+startedMap.set("c", { value: 3 });
+check(
+	startedValues.next().value.value === 3 && startedValues.next().done,
+	"started cursor keeps its position across clear",
+);
+for (let trial = 0; trial < 64; trial++) {
+	const scratch = new Map([[{ trial }, trial]]);
+	for (const key of scratch.keys()) scratch.delete(key);
+	if (trial % 4 === 1) scratch.extra = { trial };
+	if (trial % 4 === 2) scratch.set("again", { trial }).clear();
+	collect();
+	check(
+		scratch.size === 0 && (trial % 4 !== 1 || scratch.extra.trial === trial),
+		"emptied scratch Map",
+	);
+}
 console.log("map-storage PASS " + checks + "/" + checks);

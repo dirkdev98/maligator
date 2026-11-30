@@ -217,11 +217,11 @@ static i32 deep_partial_set(DeepCtx *ctx, MalSetObject *set_a, MalSetObject *set
     mal_gc_root(&root, &item, 1);
     i32 result = DEEP_TRUE;
     MalSetIter iter;
-    mal_set_iter_init(&iter, mal_set_object_storage(set_a));
+    mal_set_iter_init(&iter, set_a->entries);
     while (mal_set_iter_next(&iter, &item)) {
         if (deep_is_object(item)) deep_keys_push(&candidates, item);
     }
-    mal_set_iter_init(&iter, mal_set_object_storage(set_b));
+    mal_set_iter_init(&iter, set_b->entries);
     while (result == DEEP_TRUE && mal_set_iter_next(&iter, &item)) {
         if (mal_set_object_has(set_a, item)) continue;
         if (!deep_is_object(item)) {
@@ -254,7 +254,7 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
     mal_gc_root(&root, &item, 1);
     i32 result = DEEP_TRUE;
     MalSetIter iter;
-    mal_set_iter_init(&iter, mal_set_object_storage(set_a));
+    mal_set_iter_init(&iter, set_a->entries);
     while (mal_set_iter_next(&iter, &item)) {
         if (deep_is_object(item)) {
             if (!mal_set_object_has(set_b, item)) deep_keys_push(&pending, item);
@@ -266,7 +266,7 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
             deep_keys_push(&pending, item);
         }
     }
-    mal_set_iter_init(&iter, mal_set_object_storage(set_b));
+    mal_set_iter_init(&iter, set_b->entries);
     while (mal_set_iter_next(&iter, &item)) {
         if (mal_set_object_has(set_a, item)) continue;
         if (!deep_is_object(item) && ctx->mode != MAL_NODE_DEEP_EQUAL_LOOSE) continue;
@@ -301,7 +301,7 @@ static i32 deep_partial_map(DeepCtx *ctx, MalMapObject *map_a, MalMapObject *map
     mal_gc_root(&root, pair, 2);
     i32 result = DEEP_TRUE;
     MalMapIter iter;
-    mal_map_iter_init(&iter, mal_map_object_storage(map_b));
+    mal_map_iter_init(&iter, map_b->entries);
     while (result == DEEP_TRUE && mal_map_iter_next(&iter, &pair[0], &pair[1])) {
         if (!mal_map_object_has(map_a, pair[0])) {
             result = DEEP_FALSE;
@@ -323,7 +323,7 @@ static i32 deep_map_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
     mal_gc_root(&root, pair, 3);
     i32 result = DEEP_TRUE;
     MalMapIter iter;
-    mal_map_iter_init(&iter, mal_map_object_storage(map_a));
+    mal_map_iter_init(&iter, map_a->entries);
     while (mal_map_iter_next(&iter, &pair[0], &pair[1])) {
         if (deep_is_object(pair[0])) {
             deep_keys_push(&pending, pair[0]);
@@ -343,7 +343,7 @@ static i32 deep_map_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
             deep_keys_push(&pending, pair[0]);
         }
     }
-    mal_map_iter_init(&iter, mal_map_object_storage(map_b));
+    mal_map_iter_init(&iter, map_b->entries);
     while (mal_map_iter_next(&iter, &pair[0], &pair[1])) {
         if (!deep_is_object(pair[0])) {
             if (ctx->mode != MAL_NODE_DEEP_EQUAL_LOOSE) continue;

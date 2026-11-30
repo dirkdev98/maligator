@@ -39,7 +39,6 @@ void mal_set_object_compact(MalSetObject *set);
 
 // Empty/small storage realizes this capacity hint when it first needs a hash index.
 bool mal_set_object_reserve(MalSetObject *set, usize desired_size);
-MalSetStorage *mal_set_object_storage(MalSetObject *set);
 
 void mal_set_iter_init(MalSetIter *iter, MalSetStorage *storage);
 bool mal_set_iter_next(MalSetIter *iter, MalValue *key);

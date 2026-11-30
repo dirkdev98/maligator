@@ -108,6 +108,17 @@ static inline bool mal_array_object_storage_inline(const MalArrayObject *array) 
             (mal_array_object_inline_elements(array) + array->inline_capacity);
 }
 
+/** Whether a dead Array has finalizer work. A known-shape constructor's sidecar lives
+ * in the cell, so it is not owned storage; its fields, an overflow table and an
+ * element vector that outgrow the cell are. */
+static inline bool mal_array_object_finalizes(const MalArrayObject *array) {
+    const MalObject *object = &array->object;
+    return (array->elements != nullptr && !mal_array_object_elements_inline(array)) ||
+        object->has_captured_stack || object->is_prototype || object->slots_owned ||
+        (object->storage_kind == MAL_OBJECT_EXTERNAL && !mal_array_object_storage_inline(array)) ||
+        mal_object_overflow(object) != nullptr;
+}
+
 /** Whether the array uses the dense element fast path (vs. legacy table storage). */
 static inline bool mal_array_object_is_dense(const MalArrayObject *array) {
     return array->elements != nullptr;

@@ -60,7 +60,6 @@ void mal_map_object_set_borrowed(MalMapObject *map, MalValue key, MalValue value
 
 // Empty/small storage realizes the hint on its first spill.
 bool mal_map_object_reserve(MalMapObject *map, usize desired_size);
-MalMapStorage *mal_map_object_storage(MalMapObject *map);
 void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage);
 bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value);
 void mal_map_storage_pin(MalMapStorage *storage);

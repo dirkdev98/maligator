@@ -678,7 +678,6 @@ MalArrayObject *mal_array_object_new_shaped_reserved(
     array->object.slot_capacity = (u8) count;
     memcpy(storage->fields, values, sizeof(MalValue) * count);
     array->object.shape = shape;
-    mal_heap_cell_needs_finalizer(&array->object.header);
     for (u32 i = 0; i < count; ++i) mal_gc_card(&array->object.header, values[i]);
     if (capacity > 0 && !mal_array_object_fresh_dense_reserve_exact(array, capacity)) abort();
     return array;
@@ -722,9 +721,6 @@ MalArrayObject *mal_array_object_new_shaped_from_values(
         for (u32 i = 0; i < named_count; i++) storage->fields[i] = named[i];
         for (u32 i = 0; i < count; i++) dense[i] = elements[i];
         mal_object_mark_as_prototype(prototype);
-        // External storage marks its cell finalizable even in place, as the generic
-        // constructor does, so later field growth needs no extra bookkeeping.
-        mal_heap_cell_needs_finalizer(&array->object.header);
         // Incremental major marking allocates black/old cells; those still need cards.
         if (mal_heap_mark_is_old(header.mark)) {
             for (u32 i = 0; i < named_count; i++) mal_gc_card(&array->object.header, named[i]);

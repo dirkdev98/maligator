@@ -209,7 +209,7 @@ static void mime_append_value(MalTextBuffer *out, MalString *value) {
 
 static void mime_append_params(MalTextBuffer *out, MalMapObject *map) {
     MalMapIter iter;
-    mal_map_iter_init(&iter, mal_map_object_storage(map));
+    mal_map_iter_init(&iter, map->entries);
     MalValue key;
     MalValue value;
     bool first = true;

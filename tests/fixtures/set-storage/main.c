@@ -322,6 +322,36 @@ static int check_bytes(MalVm *vm) {
     return 0;
 }
 
+static int check_empty_release(MalVm *vm) {
+    MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
+    mal_set_object_add(set, MAL_VALUE_TRUE);
+    CHECK(set->entries != nullptr);
+    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
+    CHECK(set->entries == nullptr);
+    mal_set_object_add(set, MAL_VALUE_TRUE);
+    MalSetStorage *pinned = set->entries;
+    mal_set_storage_pin(pinned);
+    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
+    mal_set_object_clear(set);
+    CHECK(set->entries == pinned && mal_set_object_size(set) == 0);
+    mal_set_storage_unpin(pinned);
+    mal_set_object_compact(set);
+    CHECK(set->entries == nullptr);
+    mal_set_object_add(set, MAL_VALUE_FALSE);
+    mal_set_object_clear(set);
+    CHECK(set->entries == nullptr);
+
+    MalValue root = mal_value_from_set_object(set);
+    MalRootSpan span;
+    mal_gc_root(&span, &root, 1);
+    mal_gc_collect(vm);
+    mal_set_object_add(set, MAL_VALUE_TRUE);
+    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
+    CHECK(set->entries != nullptr && mal_set_object_size(set) == 0);
+    mal_gc_unroot(&span);
+    return 0;
+}
+
 int main(void) {
     MalVm vm;
     // Every value here is rooted explicitly; stale C locals must not retain cells.
@@ -329,7 +359,7 @@ int main(void) {
     mal_vm_init(&vm, &mal_runtime_image);
     vm.heap.next_gc_at = (usize) -1;
     if (check_storage(&vm) || check_clusters(&vm) || check_tagged_tombstones(&vm) ||
-        check_bytes(&vm) || check_gc(&vm)) return 1;
+        check_bytes(&vm) || check_gc(&vm) || check_empty_release(&vm)) return 1;
     mal_vm_free(&vm);
     puts("set-storage ABI PASS");
     return 0;

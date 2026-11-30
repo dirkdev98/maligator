@@ -703,7 +703,7 @@ MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValue properties) {
         MalRootSpan pair_root;
         mal_gc_root(&pair_root, pair, 2);
         if (map) {
-            MalMapStorage *storage = mal_map_object_storage(mal_value_to_map_object(data));
+            MalMapStorage *storage = mal_value_to_map_object(data)->entries;
             MalMapIter iter;
             mal_map_iter_init(&iter, storage);
             while (ok && mal_map_iter_next(&iter, &pair[0], &pair[1])) {
@@ -712,7 +712,7 @@ MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValue properties) {
             }
         } else {
             MalSetIter iter;
-            mal_set_iter_init(&iter, mal_set_object_storage(mal_value_to_set_object(data)));
+            mal_set_iter_init(&iter, mal_value_to_set_object(data)->entries);
             while (mal_set_iter_next(&iter, &pair[0])) console_list_push(&scratch, pair[0]);
         }
         mal_gc_unroot(&pair_root);

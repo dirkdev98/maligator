@@ -816,10 +816,9 @@ static inline u8 mal_heap_mark_load(const MalHeapHeader *header) {
 }
 
 /**
- * Whether a dead cell of this type may own storage outside its cell. Ordinary objects,
- * arrays, ArrayBuffers, native functions, strings, iterators, promises and generators
- * start owning nothing and report it through mal_heap_cell_needs_finalizer; the other
- * non-owning types never do. Mirrors the
+ * Whether a dead cell of this type may own storage outside its cell. Types whose cells
+ * start owning nothing report storage they gain through mal_heap_cell_needs_finalizer;
+ * the other non-owning types never own any. Mirrors the
  * collector's finalizer, so a type that gains owned state there must either return
  * true here or report it.
  */
@@ -843,8 +842,10 @@ static inline bool mal_heap_type_finalizes_at_birth(MalHeapType type) {
         case MAL_HEAP_GENERATOR_OBJECT:
         case MAL_HEAP_ASYNC_FUNCTION_STATE:
 #if !MAL_PERF_STATS
-        // Stats builds count every Array finalization.
+        // Stats builds count every Array, Map and Set finalization.
         case MAL_HEAP_ARRAY_OBJECT:
+        case MAL_HEAP_MAP_OBJECT:
+        case MAL_HEAP_SET_OBJECT:
 #endif
             return false;
         default:

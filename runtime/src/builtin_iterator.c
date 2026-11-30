@@ -104,6 +104,7 @@ static void mal_builtin_iterator_set_take_entry(
         return;
     }
     iterator->index = (u64) iter.index;
+    mal_iterator_object_pin_collection(iterator);
     mal_perf_collection_iteration_step(set);
     *done_out = false;
 }
@@ -129,6 +130,7 @@ static inline __attribute__((always_inline)) void mal_builtin_iterator_map_take_
     }
 
     iterator->index = (u64) map_iter.index;
+    mal_iterator_object_pin_collection(iterator);
     mal_perf_collection_iteration_step(map);
     *done_out = false;
 }

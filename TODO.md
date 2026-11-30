@@ -454,19 +454,19 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       of Express's. Freeing the side buffers dead cells own costs 151 to 210
       instructions each inside the sweeps (0.9% of self-compile, mostly Sets, Maps and
       iterators; 2.2% of Express, objects and arrays with out-of-line storage); inline
-      small storage or let the sweep free buffers with their owner. RegExp `exec`
-      results create a named-property buffer at birth for `index`, `input` and
-      `groups` (about 0.43% of Express). 43% to 54% of self-compile's Maps and Sets die
-      empty, yet allocate and free storage (about 0.31%). Object literals with
-      conditional spreads start with one slot though their maximum size is known, and
-      some array literals grow past their length while being built. Sizing objects
-      per allocation site is stable (p95 equals max at nearly every growing site) but
-      pays little on real code: 98% of Express's
-      grows come from the in-process benchmark harness's fake request and response
-      objects, which a real `http` server builds natively (reserve slots there
-      instead), and self-compile would gain about 0.18%; array, Map and Set sizes
-      depend on the input. 98% of card-barrier calls see a young owner (up to 0.3% and
-      0.8%). Arrays have no element kinds, so major marking scans 110M element slots on
+      small storage or let the sweep free buffers with their owner. A young empty Map
+      or Set owns no storage and a finished iterator no pin, but a non-empty or old
+      Map or Set keeps its entries in a separate descriptor even when it holds one to
+      four, and an iterator abandoned before it finishes keeps its pin and finalizer.
+      Object literals with conditional spreads start with one slot though their
+      maximum size is known, and some array literals grow past their length while
+      being built. Sizing objects per allocation site is stable (p95 equals max at
+      nearly every growing site) but pays little on real code: 98% of Express's grows
+      come from the in-process benchmark harness's fake request and response objects,
+      which a real `http` server builds natively (reserve slots there instead), and
+      self-compile would gain about 0.18%; array, Map and Set sizes depend on the
+      input. 98% of card-barrier calls see a young owner (up to 0.3% and 0.8%). Arrays
+      have no element kinds, so major marking scans 110M element slots on
       self-compile, 92% of them numbers; and the tracer marks shape keys once per
       object rather than once per shape. Type-driven pretenuring, pointer-free layouts
       or barrier elision were each priced under 0.3%.

@@ -361,15 +361,38 @@ static bool mal_set_should_compact(const MalSetStorage *storage) {
                         (storage->count == storage->capacity && dead >= storage->size / 4))));
 }
 
-MalSetStorage *mal_set_object_storage(MalSetObject *set) {
+/*
+ * A young empty Set that no cursor pins owns no storage: the first insertion allocates
+ * the descriptor and the deletion or clear that empties it frees it, so the many Sets
+ * that die empty skip the finalizer. An old Set keeps its emptied descriptor, since a
+ * long-lived Set that cycles through empty, such as a worklist, would otherwise free
+ * and allocate one per cycle.
+ */
+static MalSetStorage *mal_set_object_storage(MalSetObject *set) {
     if (set->entries == nullptr) {
         MAL_PERF_COUNT(set_storage_descriptors);
         MalSetStorage *storage = mal_heap_alloc_raw_profiled(
             mal_gc_current_heap(), sizeof(MalSetStorage), MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
         *storage = (MalSetStorage) {.capacity = MAL_SET_SMALL_CAPACITY};
         set->entries = storage;
+        mal_heap_cell_needs_finalizer(&set->object.header);
     }
     return set->entries;
+}
+
+// Pinned storage stays, since a cursor's position indexes it.
+static bool mal_set_object_release_empty(MalSetObject *set) {
+    MalSetStorage *storage = set->entries;
+    if (storage == nullptr || storage->size != 0 || storage->pins != 0 ||
+        mal_heap_mark_is_old(mal_heap_mark_load(&set->object.header))) {
+        return false;
+    }
+    mal_set_free(storage);
+    set->entries = nullptr;
+    if (!mal_heap_type_finalizes_at_birth(MAL_HEAP_SET_OBJECT) && !mal_object_finalizes(&set->object)) {
+        mal_heap_cell_owns_nothing(&set->object.header);
+    }
+    return true;
 }
 
 MalSetObject *mal_set_object_new(MalHeap *heap, MalObject *prototype) {
@@ -644,7 +667,7 @@ bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
     mal_set_mark_deleted(storage, index);
     storage->size--;
     mal_perf_collection_mutation(set, storage->size);
-    if (mal_set_should_compact(storage)) mal_set_compact(storage);
+    if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
     return true;
 }
 
@@ -675,7 +698,7 @@ void mal_set_object_clear(MalSetObject *set) {
     storage->size = 0;
     if (storage->slot_capacity != 0) mal_hash_index_reset(storage->slots, storage->slot_capacity);
     storage->deleted_slots = 0;
-    if (mal_set_should_compact(storage)) mal_set_compact(storage);
+    if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
     if (mutated) mal_perf_collection_mutation(set, 0);
 }
 
@@ -740,6 +763,7 @@ void mal_set_storage_unpin(MalSetStorage *storage) {
 }
 
 void mal_set_object_compact(MalSetObject *set) {
+    if (mal_set_object_release_empty(set)) return;
     if (set->entries != nullptr && mal_set_should_compact(set->entries)) mal_set_compact(set->entries);
 }
 

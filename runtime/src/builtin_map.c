@@ -866,7 +866,7 @@ MalValue mal_builtin_map_prototype_for_each(MalVm *vm, MalValue this_value, cons
 
     MalValue this_arg = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    MalMapStorage *storage = mal_map_object_storage(map);
+    MalMapStorage *storage = map->entries;
     mal_map_storage_pin(storage);
     MalMapIter iter;
     mal_map_iter_init(&iter, storage);
