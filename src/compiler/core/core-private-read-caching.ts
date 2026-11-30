@@ -27,6 +27,7 @@ const NAME_SLOT_WRITERS: ReadonlySet<string> = new Set([
 	"envCopy",
 	"envPop",
 	"envPush",
+	"envRestore",
 ]);
 
 const THIS_WRITERS: ReadonlySet<string> = new Set([

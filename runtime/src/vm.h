@@ -440,6 +440,11 @@ typedef struct MalInstruction {
             i32 scope_id, slot_count;
         } env_scope;
 
+        // ENV_SAVE boxes the activation's env into dst before a protected range;
+        // ENV_RESTORE reinstates it at handler entry.
+        struct { i32 dst; } env_save;
+        struct { i32 src; } env_restore;
+
         struct {
             i32 src, index;
         } store_global;
@@ -1506,6 +1511,17 @@ static_assert(sizeof(_Atomic(MalValue)) == sizeof(MalValue),
 static_assert(alignof(_Atomic(MalValue)) == alignof(MalValue),
     "captured slots must retain the MalValue alignment");
 #endif
+
+// ENV_SAVE keeps a handler's env in a register: boxed as a heap value, undefined for
+// an activation without one. While its protected range runs the env stays on the
+// activation's chain, so the register adds no reachability of its own.
+static inline MalValue mal_vm_env_save(MalEnv *env) {
+    return env == nullptr ? mal_value_new_undefined() : mal_value_from_heap(&env->header);
+}
+
+static inline MalEnv *mal_vm_env_restored(MalValue saved) {
+    return mal_value_is_undefined(saved) ? nullptr : (MalEnv *) mal_value_to_heap(saved);
+}
 
 // function_index sentinel marking an object environment record: a `with` scope.
 // slots[0] holds the with-object. Distinct from any function index (>= 0) and any

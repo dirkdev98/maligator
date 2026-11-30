@@ -528,7 +528,22 @@ function immutableCaptureValue(
 	return caller.kernel.operandAt(caller.kernel.instructionOperandStart(store));
 }
 
-const CAPTURE_ENVIRONMENT_REBINDS = new Set(["envPush", "envCopy", "envPop"]);
+const CAPTURE_ENVIRONMENT_REBINDS = new Set([
+	"envPush",
+	"envCopy",
+	"envPop",
+	"envRestore",
+]);
+
+/** Whether a throw caught by `handler` resumes in its try statement's environment. */
+function handlerRestoresEnvironment(
+	fn: CoreFunctionStore,
+	handler: CoreBlockId | undefined,
+): boolean {
+	if (handler === undefined) return true;
+	const [first] = fn.bodyInstructionIds(handler);
+	return first !== undefined && fn.instructionOpcodeName(first) === "envRestore";
+}
 
 interface CapturedCellWrites {
 	readonly sourceClosed: boolean;
@@ -1134,15 +1149,18 @@ function inlineTarget(
 	};
 	if (!visit(fn.entry) || returns.length === 0) return undefined;
 	// A scope the copy pushes lands on the caller's environment chain. Returns pop it, but
-	// a throw skips the pops, as the callee's frame drops its chain on any exit. Caught by
-	// the caller, it would leave the scope under the handler, whose scoped loops then copy
-	// and pop the wrong environment.
+	// a throw skips the pops, as the callee's frame drops its chain on any exit. A caller
+	// handler that catches it must restore its try statement's environment; the frontend
+	// emits that restore only where the try body edits the environment itself.
 	if (
 		scopedEnvironments &&
 		(captureContext === undefined ||
-			captureContext.caller.kernel.blockHandlerBlock(
-				captureContext.caller.instructionBlock(captureContext.site),
-			) !== undefined)
+			!handlerRestoresEnvironment(
+				captureContext.caller,
+				captureContext.caller.kernel.blockHandlerBlock(
+					captureContext.caller.instructionBlock(captureContext.site),
+				),
+			))
 	)
 		return undefined;
 	// Loops that push scopes stay with the contexts that admitted loops before copies did;

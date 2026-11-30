@@ -1191,6 +1191,14 @@ export type BytecodeInstruction =
 			opcode: "ENV_POP";
 	  }
 	| {
+			opcode: "ENV_SAVE";
+			dst: number;
+	  }
+	| {
+			opcode: "ENV_RESTORE";
+			src: number;
+	  }
+	| {
 			opcode: "STORE_GLOBAL";
 			src: number;
 			index: number;
@@ -1762,6 +1770,7 @@ function simpleRegisterOperand(
 		case "LOAD_GLOBAL_INDEX":
 		case "LOAD_INTRINSIC":
 		case "LOAD_THIS":
+		case "ENV_SAVE":
 			return null satisfies CompleteVmReadShape<typeof instruction, null>;
 		case "JUMP_IF":
 			return instruction[
@@ -1786,6 +1795,7 @@ function simpleRegisterOperand(
 				"source" satisfies CompleteVmReadShape<typeof instruction, "source">
 			];
 		case "CREATE_ARRAY_FROM_ITERABLE":
+		case "ENV_RESTORE":
 		case "MOVE":
 		case "REQUIRE_COERCIBLE":
 		case "STORE_CAPTURED":
@@ -4937,6 +4947,10 @@ function lowerInstructionToBytecodeInstruction(
 			};
 		case "envPop":
 			return { opcode: "ENV_POP" };
+		case "envSave":
+			return { opcode: "ENV_SAVE", dst: instruction.registers[0] };
+		case "envRestore":
+			return { opcode: "ENV_RESTORE", src: instruction.registers[0] };
 		case "loadGlobalIndex":
 			return {
 				opcode: "LOAD_GLOBAL_INDEX",

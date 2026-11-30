@@ -1532,7 +1532,7 @@ describe("bounded Core cross-call transforms", () => {
 	});
 
 	describe("copies whose loops push scopes", () => {
-		/** Loops in `run`: its own, plus the closure's when the closure is copied in. */
+		/** Loops in `run`: its own and the call's, plus the closure's when it is copied in. */
 		const loopsInCaller = (call: string): number => {
 			const source = [
 				`"use strict";`,
@@ -1572,6 +1572,14 @@ describe("bounded Core cross-call transforms", () => {
 
 		it("keeps the closure a call where the caller catches its throw", () => {
 			expect(loopsInCaller("try { collect(stop); } catch {}")).toBe(1);
+		});
+
+		it("copies the loop where the catching handler restores the try's scope", () => {
+			expect(
+				loopsInCaller(
+					"try { collect(stop); for (let lane = 0; lane < 1; lane++) later.push(() => lane); } catch {}",
+				),
+			).toBe(3);
 		});
 	});
 

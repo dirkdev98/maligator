@@ -303,6 +303,15 @@ class BlockEmitter implements CoreInstructionEmitter {
 	}
 }
 
+const ENVIRONMENT_EDITS: ReadonlySet<CompilerInstruction["type"]> = new Set([
+	"envPush",
+	"envCopy",
+	"envPop",
+	"envRestore",
+	"withEnter",
+	"withExit",
+]);
+
 class ConstructionBlockList extends Array<CoreConstructionBlock> {
 	readonly #construction: DirectCoreFunctionConstruction;
 
@@ -341,6 +350,7 @@ export class DirectCoreFunctionConstruction {
 	#maximumUnresolvedPhiDepth = 0;
 	#sourcePosition: number | undefined;
 	#entryReadEpoch = 0;
+	#environmentEdits = 0;
 
 	constructor(program: CoreProgram, fn: CoreConstructionFunction) {
 		this.#fn = fn;
@@ -427,6 +437,7 @@ export class DirectCoreFunctionConstruction {
 		if (emitter.pendingConditional !== undefined && instruction.type !== "jump") {
 			this.#flushConditional(emitter);
 		}
+		if (ENVIRONMENT_EDITS.has(instruction.type)) this.#environmentEdits++;
 		if (instruction.type === "sourcePos") {
 			this.#sourcePosition = instruction.pos;
 			return;
@@ -512,6 +523,10 @@ export class DirectCoreFunctionConstruction {
 			return;
 		}
 		this.#emitOrdinary(emitter, instruction);
+	}
+
+	get environmentEdits(): number {
+		return this.#environmentEdits;
 	}
 
 	finish(): CoreFunctionId {
@@ -1245,6 +1260,18 @@ export function emitCoreEntryInstructions(
 	if (construction === undefined)
 		throw new Error("Core function construction is not initialized");
 	construction.emitEntryInstructions(...instructions);
+}
+
+/**
+ * How many instructions that change the activation's environment `fn` has emitted so
+ * far. A handler compares counts across its protected range to learn whether the
+ * range can leave other scopes on the chain.
+ */
+export function directCoreEnvironmentEdits(fn: CoreConstructionFunction): number {
+	const construction = constructions.get(fn);
+	if (construction === undefined)
+		throw new Error("Core function construction is not initialized");
+	return construction.environmentEdits;
 }
 
 export function finishDirectCoreFunction(fn: CoreConstructionFunction): CoreFunctionId {

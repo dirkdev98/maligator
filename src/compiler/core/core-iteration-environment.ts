@@ -150,6 +150,8 @@ function scopePaths(
 	const creations = new Set<CoreInstructionId>();
 	const current = new Set<CoreInstructionId>();
 	const other = new Set<CoreInstructionId>();
+	// A handler's envRestore returns to the depth its try statement saved.
+	const savedDepths = new Map<CoreValueId, number>();
 	let work = 0;
 	const visit = (block: CoreBlockId, depth: number) => {
 		let depths = paths.get(block);
@@ -192,6 +194,20 @@ function scopePaths(
 					(depth === 0 ? pops : otherPops).add(instruction);
 					if (depth >= 0) depth--;
 					break;
+				case "envSave": {
+					const saved = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
+					if ((savedDepths.get(saved) ?? depth) !== depth) return undefined;
+					savedDepths.set(saved, depth);
+					break;
+				}
+				case "envRestore": {
+					const saved = savedDepths.get(
+						fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
+					);
+					if (saved === undefined) return undefined;
+					depth = saved;
+					break;
+				}
 				case "createFunction":
 					if (depth >= 0) creations.add(instruction);
 					(depth === 0 ? current : other).add(instruction);
@@ -254,7 +270,12 @@ function sameCaptureLifetime(
 				break;
 			}
 			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode === "envPush" || opcode === "envPop" || opcode === "envCopy")
+			if (
+				opcode === "envPush" ||
+				opcode === "envPop" ||
+				opcode === "envCopy" ||
+				opcode === "envRestore"
+			)
 				return false;
 		}
 		if (reached) continue;

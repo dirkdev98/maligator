@@ -69,6 +69,31 @@ function main() {
 		return `${rounds(later)};${caught}`;
 	}
 
+	// The try body pushes a scope of its own, so the handler restores the try statement's
+	// environment and drops the copy's scope with the inner one.
+	function caughtWhereTryScopes(stop) {
+		const later = [];
+		let caught = 0;
+		for (let round = 0; round < 3; round++) {
+			const collect = (limit) => {
+				for (let step = 7; step < 10; step++) {
+					later.push(() => round * 100 + step);
+					if (step === limit) throw step;
+				}
+				return -1;
+			};
+			later.push(() => round);
+			try {
+				collect(round === 1 ? -1 : stop);
+				for (let lane = 0; lane < 2; lane++) later.push(() => round * 10 + lane);
+			} catch (step) {
+				caught += step;
+			}
+			later.push(() => round + caught * 1000);
+		}
+		return `${rounds(later)};${caught}`;
+	}
+
 	function returnedFromLoop(stop) {
 		const later = [];
 		let total = 0;
@@ -158,6 +183,7 @@ function main() {
 	for (let pass = 0; pass < 3; pass++) {
 		pending.length = 0;
 		console.log(caughtInCaller(8));
+		console.log(caughtWhereTryScopes(8));
 		console.log(returnedFromLoop(8));
 		const attempts = [];
 		for (let attempt = 0; attempt < 2; attempt++) {

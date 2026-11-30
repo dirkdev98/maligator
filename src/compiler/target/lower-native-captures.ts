@@ -42,9 +42,14 @@ export function selectNativeCaptureAccess(
 		)
 			owners.add(instruction.ownerFunctionIndex);
 		if (
-			["ENV_PUSH", "ENV_COPY", "ENV_POP", "WITH_ENTER", "WITH_EXIT"].includes(
-				instruction.opcode,
-			)
+			[
+				"ENV_PUSH",
+				"ENV_COPY",
+				"ENV_POP",
+				"ENV_RESTORE",
+				"WITH_ENTER",
+				"WITH_EXIT",
+			].includes(instruction.opcode)
 		)
 			ownsEnvironment = false;
 	}

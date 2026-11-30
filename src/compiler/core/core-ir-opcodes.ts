@@ -84,6 +84,8 @@ export const CORE_OPCODES = [
 	"envCopy",
 	"envPop",
 	"envPush",
+	"envRestore",
+	"envSave",
 	"forInHas",
 	"forInKeys",
 	"generatorStart",
@@ -173,6 +175,7 @@ const NO_OUTPUT = new Set<CoreOpcode>([
 	"envCopy",
 	"envPop",
 	"envPush",
+	"envRestore",
 	"generatorStart",
 	"initGlobalVars",
 	"initPrivateFields",
@@ -247,6 +250,8 @@ const GC_FREE = new Set<CoreOpcode>([
 	"typeofCompare",
 	"withExit",
 	"withCaptureObject",
+	"envRestore",
+	"envSave",
 ]);
 
 const NO_THROW = new Set<CoreOpcode>([
@@ -333,6 +338,7 @@ const CALLS_USER_CODE = new Set<CoreOpcode>([
 
 const DISCARDABLE = new Set<CoreOpcode>([
 	"awaitFulfilled",
+	"envSave",
 	"guardSemanticEpoch",
 	"guardServiceEpoch",
 	"readServiceEpoch",
@@ -419,6 +425,8 @@ const OPCODE_ACCESSES = {
 	envPush: [write("captured-slot")],
 	envCopy: [write("captured-slot")],
 	envPop: [write("captured-slot")],
+	envRestore: [write("captured-slot")],
+	envSave: [read("captured-slot")],
 	createPrivateNames: [write("captured-slot")],
 	loadThis: [read("activation-this")],
 	setThis: [write("activation-this", { valueOperand: 0 })],
@@ -762,6 +770,8 @@ const INPUT_ARITIES = {
 	envCopy: [0, 0],
 	envPop: [0, 0],
 	envPush: [0, 0],
+	envRestore: [1, 1],
+	envSave: [0, 0],
 	forInHas: [3, 3],
 	forInKeys: [1, 1],
 	generatorStart: [0, 0],

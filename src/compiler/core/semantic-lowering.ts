@@ -136,6 +136,7 @@ import { CoreEditor } from "./core-editor.ts";
 import type { CoreFeedback, CoreFeedbackSource } from "./core-feedback.ts";
 import { formatCoreProgram } from "./core-format.ts";
 import {
+	directCoreEnvironmentEdits,
 	emitCoreEntryInstructions,
 	finishDirectCoreFunction,
 	initializeDirectCoreFunction,
@@ -5200,6 +5201,7 @@ function compileClass(
 		completionValueReg: valueReg,
 		finalizerArms: new Map(),
 	};
+	const environment = saveHandlerEnvironment(fn, body);
 	body.emitter.emit(protectedRange);
 	fn.loops.push(cleanup);
 	let constructor: number;
@@ -5208,6 +5210,7 @@ function compileClass(
 	} finally {
 		fn.loops.pop();
 	}
+	const editsInRange = directCoreEnvironmentEdits(fn);
 	const result: BindingLocation = { type: "local", index: fn.nextLocalIndex++ };
 	if (constructor !== -1) storeRegisterAtLocation(cursor.block, result, constructor);
 	const exit: CoreFrontendBlock = { emitter: unboundCoreEmitter };
@@ -5220,6 +5223,7 @@ function compileClass(
 	protectedRange.blocks[0] = fn.blocks.push(handler) - 1;
 	const error = nextCoreVariable(fn);
 	handler.emitter.emit({ type: "catch", registers: [error] });
+	restoreHandlerEnvironment(fn, handler, environment, editsInRange);
 	routeThroughFinalizer(
 		handler,
 		cleanup,
@@ -8300,6 +8304,7 @@ function compileDisposableRegion(
 		type: "tryBegin",
 		blocks: [-1, -1],
 	};
+	const environment = saveHandlerEnvironment(fn, entry);
 	entry.emitter.emit(tryBegin);
 
 	fn.loops ??= [];
@@ -8313,11 +8318,13 @@ function compileDisposableRegion(
 	tryBegin.blocks[1] = normalExitIdx;
 	bodyLast.emitter.emit({ type: "jump", blocks: [normalExitIdx] });
 	routeThroughFinalizer(normalExit, finallyCtx, "normal", null);
+	const editsInRange = directCoreEnvironmentEdits(fn);
 
 	const handler: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	tryBegin.blocks[0] = fn.blocks.push(handler) - 1;
 	const caught = nextCoreVariable(fn);
 	handler.emitter.emit({ type: "catch", registers: [caught] });
+	restoreHandlerEnvironment(fn, handler, environment, editsInRange);
 	routeThroughFinalizer(
 		handler,
 		finallyCtx,
@@ -10017,6 +10024,39 @@ function compileThrowStatement(
 }
 
 /**
+ * The environment a protected range starts in. A throw can leave scopes the range
+ * pushed on the chain, or come after an abrupt exit already popped one the range started
+ * in; the handler must run in this environment instead (ECMAScript restores the running
+ * context's LexicalEnvironment after every block and loop body, whatever the completion).
+ * The save precedes the range; when the range turns out not to edit the environment,
+ * nothing reads it and Core drops it.
+ */
+interface HandlerEnvironment {
+	readonly register: number;
+	readonly edits: number;
+}
+
+function saveHandlerEnvironment(
+	fn: CoreFrontendFunction,
+	block: CoreFrontendBlock,
+): HandlerEnvironment {
+	const register = nextCoreVariable(fn);
+	block.emitter.emit({ type: "envSave", registers: [register] });
+	return { register, edits: directCoreEnvironmentEdits(fn) };
+}
+
+/** Follows a handler's `catch`, once its protected range has been emitted. */
+function restoreHandlerEnvironment(
+	fn: CoreFrontendFunction,
+	handler: CoreFrontendBlock,
+	saved: HandlerEnvironment,
+	editsInRange: number,
+) {
+	if (editsInRange !== saved.edits)
+		handler.emitter.emit({ type: "envRestore", registers: [saved.register] });
+}
+
+/**
  * Compile a try statement. try/catch without a finalizer keeps the simple
  * marker-delimited handler shape; a finalizer switches to the completion-record
  * model in compileTryFinally.
@@ -10049,6 +10089,7 @@ function compileTryCatch(
 	statement: ESTree.TryStatement,
 ) {
 	resetEvalCompletion(fn, block);
+	const environment = saveHandlerEnvironment(fn, block);
 	const tryBegin: Extract<CompilerInstruction, { type: "tryBegin" }> = {
 		type: "tryBegin",
 		// Patched below, once the handler and exit blocks exist.
@@ -10073,6 +10114,7 @@ function compileTryCatch(
 		type: "jump",
 		blocks: [tryExitIdx],
 	});
+	const editsInRange = directCoreEnvironmentEdits(fn);
 
 	// The handler block must start with the catch instruction, which consumes
 	// the throw completion the unwinder left in place.
@@ -10084,6 +10126,7 @@ function compileTryCatch(
 		type: "catch",
 		registers: [caughtRegister],
 	});
+	restoreHandlerEnvironment(fn, handlerBlock, environment, editsInRange);
 
 	if (statement.handler) {
 		// Catch parameter destructuring can branch; throws inside it happen
@@ -10162,6 +10205,7 @@ function compileTryFinally(
 
 	// --- protected try body ---
 	resetEvalCompletion(fn, block);
+	const environment = saveHandlerEnvironment(fn, block);
 	const tryBegin: Extract<CompilerInstruction, { type: "tryBegin" }> = {
 		type: "tryBegin",
 		blocks: [-1, -1],
@@ -10183,12 +10227,14 @@ function compileTryFinally(
 	tryBegin.blocks[1] = tryNormalExitIdx;
 	tryBodyLastBlock.emitter.emit({ type: "jump", blocks: [tryNormalExitIdx] });
 	routeNormal(tryNormalExit);
+	const editsInTry = directCoreEnvironmentEdits(fn);
 
 	// --- handler for the try body ---
 	const handlerBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	tryBegin.blocks[0] = fn.blocks.push(handlerBlock) - 1;
 	const caughtRegister = nextCoreVariable(fn);
 	handlerBlock.emitter.emit({ type: "catch", registers: [caughtRegister] });
+	restoreHandlerEnvironment(fn, handlerBlock, environment, editsInTry);
 
 	if (statement.handler) {
 		// Bind the catch parameter, then run the catch body in its own protected
@@ -10223,11 +10269,13 @@ function compileTryFinally(
 		catchTryBegin.blocks[1] = catchNormalExitIdx;
 		catchBodyLastBlock.emitter.emit({ type: "jump", blocks: [catchNormalExitIdx] });
 		routeNormal(catchNormalExit);
+		const editsInCatch = directCoreEnvironmentEdits(fn);
 
 		const catchHandler: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 		catchTryBegin.blocks[0] = fn.blocks.push(catchHandler) - 1;
 		const caught2 = nextCoreVariable(fn);
 		catchHandler.emitter.emit({ type: "catch", registers: [caught2] });
+		restoreHandlerEnvironment(fn, catchHandler, environment, editsInCatch);
 		routeThrow(catchHandler, caught2);
 	} else {
 		// No catch clause: an exception in the body runs the finalizer then
@@ -10558,6 +10606,9 @@ function emitAsyncIteratorClose(
 	const tryBegin: Extract<CompilerInstruction, { type: "tryBegin" }> | undefined = normal
 		? undefined
 		: { type: "tryBegin", blocks: [-1, -1] };
+	// The handler continues after the close, so it must not keep scopes an abrupt path
+	// in this range left.
+	const environment = tryBegin && saveHandlerEnvironment(fn, block);
 	if (tryBegin) block.emitter.emit(tryBegin);
 
 	const returnKey = nextCoreVariable(fn);
@@ -10626,11 +10677,13 @@ function emitAsyncIteratorClose(
 	tryBegin!.blocks[1] = tryExitIdx;
 	noReturnJump.blocks[0] = tryExitIdx;
 	closeCursor.block.emitter.emit({ type: "jump", blocks: [tryExitIdx] });
+	const editsInRange = directCoreEnvironmentEdits(fn);
 
 	const handler: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	tryBegin!.blocks[0] = fn.blocks.push(handler) - 1;
 	const ignored = nextCoreVariable(fn);
 	handler.emitter.emit({ type: "catch", registers: [ignored] });
+	restoreHandlerEnvironment(fn, handler, environment!, editsInRange);
 
 	const continuation: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	const continuationIdx = fn.blocks.push(continuation) - 1;

@@ -815,14 +815,12 @@ distinct when measuring text work.
 
 ## Active correctness clusters
 
-- [ ] Restore the try statement's environment when a handler catches. A throw out of
-      a `for (let ...)` loop whose bindings a closure captures, caught inside an
-      enclosing loop of the same kind, leaves the inner loop's per-iteration scope on
-      the chain: the outer loop's next copy takes the inner scope's bindings, so
-      `for (let i...) { try { for (let j...) { capture; throw } } catch {} }` stops
-      after one outer round, compiled and interpreted. The VM unwinder and native
-      handler entry keep the environment the throw left. Inlining refuses copies with
-      scope operations at protected sites for the same reason.
+- [ ] Close outer iterators outside the try a `break` or `continue` leaves. The close
+      runs in blocks inside the try's protected range, so the try's own catch takes a
+      `return()` failure that should propagate from the `for...of`: with
+      `outer: for (const x of it) { try { break outer } catch {} }` and a throwing
+      `return()`, the catch runs once per element instead of the error leaving the
+      loop, and an unbounded iterator never stops.
 
 - [ ] Reject a null super base before converting a computed `super[k]` key. Current
       ECMAScript keeps the raw key in the super reference and converts it in

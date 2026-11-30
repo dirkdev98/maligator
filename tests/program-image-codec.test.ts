@@ -224,7 +224,9 @@ const instructions: Array<BytecodeInstruction> = [
 	},
 	{ opcode: "TRY_END" },
 	{ opcode: "ENV_PUSH", scopeId: -2, slotCount: 1 },
+	{ opcode: "ENV_SAVE", dst: 15 },
 	{ opcode: "ENV_POP" },
+	{ opcode: "ENV_RESTORE", src: 15 },
 	{
 		opcode: "INIT_GLOBAL_VARS",
 		nameStringIndices: [0, 1],
@@ -1172,6 +1174,8 @@ describe("program-image-codec", () => {
 			"CONSTRUCT_SPREAD_ITERABLE",
 			"CONSTRUCT_REST_ARGUMENTS",
 			"UNREACHABLE_METHOD",
+			"ENV_SAVE",
+			"ENV_RESTORE",
 		];
 		expect(WIRE_OPCODES.slice(-appended.length)).toEqual(appended);
 	});

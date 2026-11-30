@@ -34,6 +34,7 @@ const SCOPE_CHANGING_OPCODES: ReadonlySet<string> = new Set([
 	"envPush",
 	"envCopy",
 	"envPop",
+	"envRestore",
 	"withEnter",
 	"withCaptureObject",
 	"withExit",

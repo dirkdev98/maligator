@@ -142,7 +142,9 @@ function reachesWithoutEnvironmentRebind(
 				break;
 			}
 			if (
-				["envPush", "envCopy", "envPop"].includes(fn.instructionOpcodeName(instruction))
+				["envPush", "envCopy", "envPop", "envRestore"].includes(
+					fn.instructionOpcodeName(instruction),
+				)
 			)
 				return false;
 		}

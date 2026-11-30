@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 108u
+#define WIRE_VERSION 109u
 #define WIRE_FLAG_HAS_DEBUG 1u
 
 static const MalBuiltinMemberList *const wire_builtin_members[MAL_BUILTIN_MEMBER_GROUP_COUNT] = {
@@ -1038,6 +1038,14 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
         case WIRE_ENV_POP:
             o->opcode = MAL_OP_ENV_POP;
             return;
+        case WIRE_ENV_SAVE:
+            o->opcode = MAL_OP_ENV_SAVE;
+            o->as.env_save.dst = rd_i32(r);
+            return;
+        case WIRE_ENV_RESTORE:
+            o->opcode = MAL_OP_ENV_RESTORE;
+            o->as.env_restore.src = rd_i32(r);
+            return;
         case WIRE_LOAD_GLOBAL_INDEX:
             o->opcode = MAL_OP_LOAD_GLOBAL_INDEX;
             o->as.load_global_index.dst = rd_i32(r);
@@ -1757,6 +1765,7 @@ static bool mal_loaded_instruction_writes_register(
         MAL_WRITES_DST(MAL_OP_PREPARED_STRING_COMPARE, prepared_string_compare);
         MAL_WRITES_DST(MAL_OP_CONSTRUCT, construct);
         MAL_WRITES_DST(MAL_OP_CATCH, caught);
+        MAL_WRITES_DST(MAL_OP_ENV_SAVE, env_save);
         MAL_WRITES_DST(MAL_OP_LOAD_INTRINSIC, load_intrinsic);
         MAL_WRITES_DST(MAL_OP_LOAD_PRIMORDIAL, load_intrinsic);
         MAL_WRITES_DST(MAL_OP_LOAD_CAPTURED, load_captured);

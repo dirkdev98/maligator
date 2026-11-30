@@ -617,6 +617,8 @@ function cloneInstruction(
 		case "ENV_PUSH":
 		case "ENV_COPY":
 		case "ENV_POP":
+		case "ENV_SAVE":
+		case "ENV_RESTORE":
 		case "LOAD_SUPER_PROPERTY":
 		case "TO_PROPERTY_KEY":
 		case "STORE_SUPER_PROPERTY":

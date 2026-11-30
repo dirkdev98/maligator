@@ -1254,6 +1254,7 @@ void mal_op_store_captured(MalCallable *callable, const MalInstruction *instruct
 void mal_op_env_push(MalCallable *callable, const MalInstruction *instruction);
 void mal_op_env_copy(MalCallable *callable, const MalInstruction *instruction);
 void mal_op_env_pop(MalCallable *callable);
+void mal_op_env_restore(MalCallable *callable, const MalInstruction *instruction);
 
 /**
  * Read/write a captured binding by walking the environment chain to the owning

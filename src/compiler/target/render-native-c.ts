@@ -18157,6 +18157,12 @@ class NativeInstructionEmission {
 					`{ MalEnv *__old_env = env; env = mal_env_new(vm, __old_env->parent, ${instruction.scopeId}, ${instruction.slotCount}); for (i32 __i = 0; __i < ${instruction.slotCount}; __i++) env->slots[__i] = __old_env->slots[__i]; }${frameUpdate}`,
 				];
 			}
+			case "ENV_SAVE":
+				return [`r${instruction.dst} = mal_vm_env_save(env);`];
+			case "ENV_RESTORE":
+				return [
+					`env = mal_vm_env_restored(${this.boxed(instruction.src)});${rootFrameEnvUpdate(this.gcUnlink)}`,
+				];
 			case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT": {
 				if (this.context.stackObjectAccess !== undefined) {
 					const { site, slot } = this.context.stackObjectAccess;

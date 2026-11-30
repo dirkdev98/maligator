@@ -4229,6 +4229,10 @@ function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) 
 			return `{ .opcode = MAL_OP_ENV_COPY, .as.env_scope = { .scope_id = ${instruction.scopeId}, .slot_count = ${instruction.slotCount} } }`;
 		case "ENV_POP":
 			return `{ .opcode = MAL_OP_ENV_POP }`;
+		case "ENV_SAVE":
+			return `{ .opcode = MAL_OP_ENV_SAVE, .as.env_save = { .dst = ${instruction.dst} } }`;
+		case "ENV_RESTORE":
+			return `{ .opcode = MAL_OP_ENV_RESTORE, .as.env_restore = { .src = ${instruction.src} } }`;
 		case "STORE_GLOBAL":
 			return `{ .opcode = MAL_OP_STORE_GLOBAL, .as.store_global = { .src = ${instruction.src}, .index = ${instruction.index} } }`;
 		case "LOAD_PROPERTY":

@@ -147,6 +147,8 @@ export const BYTECODE_OPERATIONS = [
 	"CONSTRUCT_SPREAD_ITERABLE",
 	"CONSTRUCT_REST_ARGUMENTS",
 	"UNREACHABLE_METHOD",
+	"ENV_SAVE",
+	"ENV_RESTORE",
 ] as const;
 
 export function generateBytecodeOperationInclude(): string {

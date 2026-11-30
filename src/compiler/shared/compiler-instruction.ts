@@ -615,6 +615,19 @@ type CompilerOperation =
 			type: "envPop";
 	  }
 	| {
+			// A handler runs in the environment its try statement had, whatever scopes
+			// the throw left on the chain. envSave reads the activation's environment
+			// before the protected range; envRestore reinstates it after `catch`.
+			type: "envSave";
+			// [destination]
+			registers: [number];
+	  }
+	| {
+			type: "envRestore";
+			// [saved environment]
+			registers: [number];
+	  }
+	| {
 			/**
 			 * A static C binding whose conversions and callbacks cannot enter JavaScript.
 			 * Arguments exclude the callee and receiver; late lowering supplies the import.

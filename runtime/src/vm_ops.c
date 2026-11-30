@@ -2804,6 +2804,10 @@ void mal_op_env_pop(MalCallable *callable) {
     callable->env = callable->env->parent;
 }
 
+void mal_op_env_restore(MalCallable *callable, const MalInstruction *instruction) {
+    callable->env = mal_vm_env_restored(callable->registers[instruction->as.env_restore.src]);
+}
+
 MalValue mal_create_arguments_object(
     MalVm *vm, const MalValue *args, i32 arg_count, MalValue callee, MalEnv *env,
     i32 owner_function_index, bool mapped, i32 mapped_argument_count,

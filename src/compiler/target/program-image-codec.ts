@@ -50,7 +50,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 108;
+export const WIRE_VERSION = 109;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -885,6 +885,9 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "THROW":
 			w.i32(i.value);
 			return;
+		case "ENV_RESTORE":
+			w.i32(i.src);
+			return;
 		case "JUMP_IF":
 			w.i32(i.cond);
 			w.i32(i.targetIp);
@@ -927,6 +930,7 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "LOAD_CALLEE":
 		case "CATCH":
 		case "CREATE_PRIVATE_NAME":
+		case "ENV_SAVE":
 			w.i32(i.dst);
 			return;
 		case "CREATE_BASE_CONSTRUCT_RECEIVER":
@@ -1987,6 +1991,10 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 			return { opcode, dst: r.i32() };
 		case "CATCH":
 			return { opcode, dst: r.i32() };
+		case "ENV_SAVE":
+			return { opcode, dst: r.i32() };
+		case "ENV_RESTORE":
+			return { opcode, src: r.i32() };
 		case "CREATE_PRIVATE_NAME":
 			return { opcode, dst: r.i32() };
 		case "CREATE_PRIVATE_NAMES": {

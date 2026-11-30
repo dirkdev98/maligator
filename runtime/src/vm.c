@@ -3984,6 +3984,13 @@ void mal_vm_interpret(
             MAL_VM_CASE(ENV_POP)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_pop(frame));
                 break;
+            MAL_VM_CASE(ENV_SAVE)
+                registers[instruction->as.env_save.dst] = mal_vm_env_save(frame->env);
+                MAL_VM_INTERPRETER_DIRECT_LEAF();
+                continue;
+            MAL_VM_CASE(ENV_RESTORE)
+                MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_restore(frame, instruction));
+                break;
 
             MAL_VM_CASE(CALL) {
                 // Before the guarded builtin paths, so a builtin called through a
