@@ -414,11 +414,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       reads, about 0.02% of its instructions at best, and Express runs about 0.4 such
       iterations per request.
 
-- [ ] Iterate a Map or Set held in a field or parameter with its cursor. The compiler
-      picks the Map or Set cursor only for collections built in the same function and
-      guesses an array otherwise; when the guess fails every step calls the runtime.
-      Retry with the collection cursor once, as the String cursor already does.
-
 - [ ] Bound one typed-store side-exit experiment to core-to-execution or optimizer-queue
       and the corresponding compiler loop. First establish removable executed cost; then
       preserve already-committed stores and continuation state without generic OSR.

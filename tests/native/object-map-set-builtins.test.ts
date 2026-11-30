@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,6 +8,7 @@ import {
 	assertResultPass,
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -34,6 +36,7 @@ describe("Object Map and Set builtins", () => {
 			outDir,
 			compiled: true,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	}, 600_000);
 
@@ -45,10 +48,28 @@ describe("Object Map and Set builtins", () => {
 		}
 	});
 
-	it("retains mutable primordial fallbacks", () => {
-		const output = runToStdout(mutableCompiled, { env: { MAL_HOST_GC: "1" } });
-		assertResultPass(output);
-		expect(output).toContain("MODE mutable");
+	it("matches Node for live collection cursors and mutable iterator fallbacks", () => {
+		const expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+			timeout: 10_000,
+		});
+		const { executable, args } = resolveHarnessExecutionInvocation(mutableCompiled);
+		const result = spawnSync(executable, args, {
+			encoding: "utf8",
+			timeout: 60_000,
+			env: { ...process.env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
+		});
+		expect(result.status, String(result.error ?? result.stderr)).toBe(0);
+		assertResultPass(result.stdout);
+		expect(result.stdout).toBe(expected);
+		for (const counter of [
+			"retained_map_cursors",
+			"retained_set_cursors",
+			"entry_pair_hits",
+		]) {
+			const count = new RegExp(`\\b${counter}=(\\d+)`).exec(result.stderr)?.[1];
+			expect(Number(count ?? 0), counter).toBeGreaterThan(0);
+		}
 	});
 
 	it("keeps reflection grouping and collection values live under GC stress", () => {

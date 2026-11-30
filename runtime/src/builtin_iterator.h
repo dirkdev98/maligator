@@ -29,6 +29,7 @@ typedef enum MalIteratorCursorProtocol : u8 {
     MAL_ITERATOR_CURSOR_TYPED_ARRAY_VALUES,
     MAL_ITERATOR_CURSOR_MAP,
     MAL_ITERATOR_CURSOR_SET,
+    MAL_ITERATOR_CURSOR_MAP_OR_SET,
 } MalIteratorCursorProtocol;
 
 MalIteratorObject *mal_vm_iterator_protocol_cursor(
@@ -42,7 +43,6 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
 typedef struct MalDeferredValuesCursor {
     /** The next element index, or the next UTF-16 unit index of a String source. */
     u64 index;
-    bool active;
     bool done;
     bool string;
 } MalDeferredValuesCursor;
@@ -113,12 +113,14 @@ bool mal_vm_iterator_step_collection_entry_pair(
 
 /**
  * The `[first, second]` destructuring of one for-of step: collection entries, or
- * an Array element that destructures as a dense pair. False leaves the iterator
- * where an ordinary step resumes, unless a collection step threw.
+ * an Array element that destructures as a dense pair. A retained cursor belongs
+ * to the same iterator record. On a miss, the ordinary step resumes there
+ * unless a collection step threw.
  */
 bool mal_vm_iterator_step_entry_pair_protocol_cursor(
     MalVm *vm,
     const MalIteratorRecord *record,
+    MalIteratorObject *retained_cursor,
     MalValue *first_out,
     MalValue *second_out,
     bool *done_out);

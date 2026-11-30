@@ -2009,7 +2009,7 @@ function emitRecordIterationRegion(
 	// Loads precede checks, in iteration order so that a loaded receiver precedes its own loads.
 	const loads = order.filter((ip) => entryLoads.has(ip));
 	const guards: Array<string> = [
-		`${cursor}.active`,
+		`${cursor}_active`,
 		...loads.map(
 			(ip) =>
 				`!mal_value_is_empty(r${vmInstructionWriteRegisters(fn.instructions[ip]!)[0]})`,
@@ -3856,7 +3856,7 @@ function emitNumericLoopRegion(
 					? `  MalValue ${local(register)} = MAL_VALUE_UNDEFINED;`
 					: `  ${cType(register)} ${local(register)} = ${initial.get(register) ?? (kind === "boolean" ? "false" : "0")};`,
 			),
-			`  if (${[`${cursor}.active`, `mal_vm_dense_number_storage(r${plan.iterator}, false, &${id}_a)`, ...guards].join(" && ")}) {`,
+			`  if (${[`${cursor}_active`, `mal_vm_dense_number_storage(r${plan.iterator}, false, &${id}_a)`, ...guards].join(" && ")}) {`,
 			...arrayBody(),
 			"  }",
 			"}",
@@ -8019,6 +8019,20 @@ interface NativeIteratorEntryPairVirtualizationAction {
 	readonly index?: number;
 }
 
+function nativeIteratorCollectionCursor(
+	cursor: NativeIteratorCursor | undefined,
+): string | undefined {
+	switch (cursor?.protocol) {
+		case "array-values":
+			return `__iter_collection_cursor_${cursor.initializeIp}`;
+		case "map":
+		case "set":
+			return `__iter_cursor_${cursor.initializeIp}`;
+		default:
+			return undefined;
+	}
+}
+
 function nativeIteratorCursorProtocol(cursor: NativeIteratorCursor): string {
 	switch (cursor.protocol) {
 		case "array-values":
@@ -9383,11 +9397,14 @@ function emitBody(
 		if (action.cursor.protocol === "array-values") {
 			lines.push(
 				`MalIteratorObject *__iter_string_cursor_${action.cursor.initializeIp} = nullptr;`,
+				`MalIteratorObject *__iter_collection_cursor_${action.cursor.initializeIp} = nullptr;`,
 			);
 		}
 		if (deferredIteratorCursors.has(action.cursor.initializeIp)) {
+			// The admission result is loop-invariant while helpers advance the cursor.
 			lines.push(
-				`MalDeferredValuesCursor __iter_deferred_${action.cursor.initializeIp} = { .active = false };`,
+				`MalDeferredValuesCursor __iter_deferred_${action.cursor.initializeIp};`,
+				`bool __iter_deferred_${action.cursor.initializeIp}_active = false;`,
 			);
 		}
 	}
@@ -10492,7 +10509,8 @@ function emitBody(
 				iteratorCursorAction?.role === "step" &&
 				(iteratorCursorAction.cursor.protocol === "array-values" ||
 					iteratorCursorAction.cursor.protocol === "string" ||
-					iteratorCursorAction.cursor.protocol === "map") &&
+					iteratorCursorAction.cursor.protocol === "map" ||
+					iteratorCursorAction.cursor.protocol === "set") &&
 				!nativeArrayPairDestructureActionByIp.has(ip) &&
 				!nativeIteratorEntryPairVirtualizationActionByIp.has(ip) &&
 				!nativeRegExpIteratorProjectionActionByIp.has(ip);
@@ -17557,32 +17575,43 @@ class NativeInstructionEmission {
 	emitIteratorStep(
 		instruction: Extract<BytecodeInstruction, { opcode: "ITERATOR_STEP" }>,
 	): Array<string> | null {
+		const rec = `iter_rec_${this.ip}`;
+		const val = `iter_val_${this.ip}`;
+		const done = `iter_done_${this.ip}`;
+		const cursor =
+			this.context.nativeIteratorCursorAction?.role === "step"
+				? this.context.nativeIteratorCursorAction.cursor
+				: undefined;
+		const retained = nativeIteratorCollectionCursor(cursor);
+		const record = `MalIteratorRecord ${rec} = { .iterator = ${this.boxed(instruction.iterator)}, .next_method = ${this.boxed(instruction.next)} };`;
+		const ordinaryStep = `mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`;
+		const protocolStep = `mal_vm_iterator_step_protocol_cursor(vm, ${retained}, &${rec}, &${val}, &${done})`;
+		const retainedStep = `mal_vm_iterator_step_collection_cursor(vm, ${retained}, &${rec}, &${val}, &${done})`;
 		if (this.context.nativeIteratorEntryPairVirtualizationAction?.role === "outerStep") {
 			const { region } = this.context.nativeIteratorEntryPairVirtualizationAction;
-			const rec = `iter_rec_${this.ip}`;
-			const val = `iter_val_${this.ip}`;
-			const done = `iter_done_${this.ip}`;
-			const pairStep = `mal_vm_iterator_step_entry_pair_protocol_cursor(vm, &${rec}, &__iter_entry_pair_${this.ip}_first, &__iter_entry_pair_${this.ip}_second, &${done})`;
-			const ordinaryStep = `mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`;
+			const pairStep = `mal_vm_iterator_step_entry_pair_protocol_cursor(vm, &${rec}, ${retained ?? "nullptr"}, &__iter_entry_pair_${this.ip}_first, &__iter_entry_pair_${this.ip}_second, &${done})`;
+			const materializedStep =
+				retained === undefined
+					? ordinaryStep
+					: `(${retained} != nullptr ? ${retainedStep} : ${ordinaryStep})`;
 			const deferred =
-				this.context.deferredIteratorCursor &&
-				this.context.nativeIteratorCursorAction?.role === "step"
-					? `__iter_deferred_${this.context.nativeIteratorCursorAction.cursor.initializeIp}`
+				this.context.deferredIteratorCursor && cursor !== undefined
+					? `__iter_deferred_${cursor.initializeIp}`
 					: undefined;
 			return [
-				`MalIteratorRecord ${rec} = { .iterator = ${this.boxed(instruction.iterator)}, .next_method = ${this.boxed(instruction.next)} };`,
+				record,
 				`MalValue ${val} = MAL_VALUE_UNDEFINED; bool ${done};`,
 				`__iter_entry_pair_${this.ip}_fast = ${regionAdmissionGuard(region.license)} && ${
 					deferred === undefined
 						? pairStep
-						: `(${deferred}.active ? mal_vm_deferred_values_entry_pair_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &__iter_entry_pair_${this.ip}_first, &__iter_entry_pair_${this.ip}_second, &${done}) : ${pairStep})`
+						: `(${deferred}_active ? mal_vm_deferred_values_entry_pair_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &__iter_entry_pair_${this.ip}_first, &__iter_entry_pair_${this.ip}_second, &${done}) : ${pairStep})`
 				};`,
 				`if (!__iter_entry_pair_${this.ip}_fast && MAL_THREW()) ${this.onThrow()}`,
 				`if (__iter_entry_pair_${this.ip}_fast) { MAL_PERF_COUNT(iterator_entry_pair_hits); } else { MAL_PERF_COUNT(iterator_entry_pair_fallbacks); }`,
 				`if (!__iter_entry_pair_${this.ip}_fast && !${
 					deferred === undefined
-						? ordinaryStep
-						: `(${deferred}.active ? mal_vm_deferred_values_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &${val}, &${done}) : ${ordinaryStep})`
+						? materializedStep
+						: `(${deferred}_active ? mal_vm_deferred_values_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &${val}, &${done}) : ${materializedStep})`
 				}) ${this.onThrow()}`,
 				`r${instruction.valueDst} = __iter_entry_pair_${this.ip}_fast ? MAL_VALUE_UNDEFINED : ${val};`,
 				this.reps[instruction.doneDst] === "boolean"
@@ -17610,9 +17639,6 @@ class NativeInstructionEmission {
 				`}`,
 			];
 		}
-		const rec = `iter_rec_${this.ip}`;
-		const val = `iter_val_${this.ip}`;
-		const done = `iter_done_${this.ip}`;
 		// A failed Array cursor admission already ruled out the overlay's dense probe.
 		const virtualResult =
 			this.context.nativeRegExpIteratorProjectionAction?.role === "step" ||
@@ -17625,19 +17651,19 @@ class NativeInstructionEmission {
 		}
 		const genericStep = virtualResult
 			? `mal_vm_iterator_step_fast(vm, &${rec}, &${val}, &${done})`
-			: `mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`;
-		const cursorInitializeIp =
-			this.context.nativeIteratorCursorAction?.role === "step"
-				? this.context.nativeIteratorCursorAction.cursor.initializeIp
-				: undefined;
+			: ordinaryStep;
+		const cursorInitializeIp = cursor?.initializeIp;
+		const cursorPointer = `__iter_cursor_${cursorInitializeIp}`;
 		const cursorStep =
-			cursorInitializeIp === undefined
-				? undefined
-				: this.context.nativeIteratorCursorAction?.cursor.protocol === "array-values"
-					? `mal_vm_iterator_step_dense_array_cursor(vm, __iter_cursor_${cursorInitializeIp}, &${rec}, &${val}, &${done})`
-					: this.context.nativeIteratorCursorAction?.cursor.protocol === "map"
-						? `mal_vm_iterator_step_map_cursor(vm, __iter_cursor_${cursorInitializeIp}, &${rec}, &${val}, &${done})`
-						: `mal_vm_iterator_step_protocol_cursor(vm, __iter_cursor_${cursorInitializeIp}, &${rec}, &${val}, &${done})`;
+			cursor?.protocol === "array-values"
+				? `mal_vm_iterator_step_dense_array_cursor(vm, ${cursorPointer}, &${rec}, &${val}, &${done})`
+				: retained === cursorPointer
+					? retainedStep
+					: `mal_vm_iterator_step_protocol_cursor(vm, ${cursorPointer}, &${rec}, &${val}, &${done})`;
+		const cursorMiss =
+			cursor?.protocol === "array-values"
+				? `(${retained} != nullptr ? ${retainedStep} : ${genericStep})`
+				: genericStep;
 		const deferred =
 			this.context.deferredIteratorCursor && cursorInitializeIp !== undefined
 				? `__iter_deferred_${cursorInitializeIp}`
@@ -17645,12 +17671,12 @@ class NativeInstructionEmission {
 		const deferredOr = (call: string, otherwise: string): string =>
 			deferred === undefined
 				? otherwise
-				: `(${deferred}.active ? ${call} : ${otherwise})`;
+				: `(${deferred}_active ? ${call} : ${otherwise})`;
 		const deferredStep = `mal_vm_deferred_values_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &${val}, &${done})`;
 		const step = deferredOr(
 			deferredStep,
-			cursorStep !== undefined
-				? `(__iter_cursor_${cursorInitializeIp} != nullptr ? ${cursorStep} : ${genericStep})`
+			cursor !== undefined
+				? `(${cursorPointer} != nullptr ? ${cursorStep} : ${cursorMiss})`
 				: genericStep,
 		);
 		if (this.context.nativeRegExpIteratorProjectionAction?.role === "step") {
@@ -17662,7 +17688,7 @@ class NativeInstructionEmission {
 				.join(", ");
 			const status = `regexp_iter_status_${this.ip}`;
 			return [
-				`MalIteratorRecord ${rec} = { .iterator = ${this.boxed(instruction.iterator)}, .next_method = ${this.boxed(instruction.next)} };`,
+				record,
 				`MalValue ${val}; bool ${done};`,
 				`__regexp_iter_${site.projection.stepIp}_projected = false;`,
 				`int ${status} = ${admission} ? ${this.profileCall("regexp", `mal_regexp_try_exact_iterator_capture_projection(vm, ${this.boxed(instruction.iterator)}, ${this.boxed(instruction.next)}, (const u32[]){ ${indices} }, (MalValue *[]){ ${outputs} }, ${site.loads.length}, __regexp_iter_${site.projection.stepIp}_starts, __regexp_iter_${site.projection.stepIp}_ends, &__gc_slots[${site.subjectSlot}], &${val}, &${done})`)} : 0;`,
@@ -17676,35 +17702,39 @@ class NativeInstructionEmission {
 			];
 		}
 		const denseArrayProbe = `mal_vm_iterator_try_dense_array_step(&${rec}, &${val}, &${done})`;
-		const denseArrayCursorProbe = `mal_vm_iterator_try_dense_array_cursor_step(__iter_cursor_${cursorInitializeIp}, &${val}, &${done})`;
-		const mapCursorProbe = `mal_vm_iterator_try_step_in_place(__iter_cursor_${cursorInitializeIp}, &${val}, &${done})`;
-		const cursorProbe =
-			this.context.nativeIteratorCursorAction?.cursor.protocol === "map"
-				? mapCursorProbe
-				: denseArrayCursorProbe;
-		const denseProbe =
-			cursorInitializeIp === undefined
-				? denseArrayProbe
-				: `(__iter_cursor_${cursorInitializeIp} != nullptr ? ${cursorProbe} : ${denseArrayProbe})`;
+		const stringProbe = `mal_vm_iterator_try_string_step(vm, &${rec}, &${val}, &${done})`;
+		const ordinaryProbe = `(${denseArrayProbe} || ${stringProbe})`;
+		const denseArrayCursorProbe = `mal_vm_iterator_try_dense_array_cursor_step(${cursorPointer}, &${val}, &${done})`;
+		const stringCursorProbe = (pointer: string): string =>
+			`mal_vm_iterator_try_string_cursor_step(vm, ${pointer}, &${val}, &${done})`;
+		const stringCursor = `__iter_string_cursor_${cursorInitializeIp}`;
+		const collectionProbe = `mal_vm_iterator_try_step_in_place(${retained}, &${val}, &${done})`;
 		const iteratorProbe = deferredOr(
 			`mal_vm_deferred_values_try_step(vm, ${this.boxed(instruction.iterator)}, &${deferred}, &${val}, &${done})`,
-			this.context.nativeIteratorCursorAction?.cursor.protocol === "string"
-				? `(__iter_cursor_${cursorInitializeIp} != nullptr && mal_vm_iterator_try_string_cursor_step(vm, __iter_cursor_${cursorInitializeIp}, &${val}, &${done}))`
-				: this.context.nativeIteratorCursorAction?.cursor.protocol === "array-values" &&
-					  cursorInitializeIp !== undefined
-					? `(__iter_cursor_${cursorInitializeIp} != nullptr ? ${denseArrayCursorProbe} : (__iter_string_cursor_${cursorInitializeIp} != nullptr ? mal_vm_iterator_try_string_cursor_step(vm, __iter_string_cursor_${cursorInitializeIp}, &${val}, &${done}) : (${denseArrayProbe} || mal_vm_iterator_try_string_step(vm, &${rec}, &${val}, &${done}))))`
-					: `(${denseProbe} || mal_vm_iterator_try_string_step(vm, &${rec}, &${val}, &${done}))`,
+			cursor?.protocol === "array-values"
+				? `(${cursorPointer} != nullptr ? ${denseArrayCursorProbe} : (${stringCursor} != nullptr ? ${stringCursorProbe(stringCursor)} : (${retained} != nullptr && ${collectionProbe})))`
+				: cursor?.protocol === "string"
+					? `(${cursorPointer} != nullptr && ${stringCursorProbe(cursorPointer)})`
+					: retained !== undefined
+						? `(${retained} != nullptr ? ${collectionProbe} : ${ordinaryProbe})`
+						: ordinaryProbe,
 		);
 		const iteratorFallback =
-			this.context.nativeIteratorCursorAction?.cursor.protocol === "string"
+			cursor?.protocol === "string"
 				? step
 				: deferredOr(
 						deferredStep,
-						`mal_vm_iterator_step(vm, &${rec}, &${val}, &${done})`,
+						retained === undefined
+							? ordinaryStep
+							: `(${retained} != nullptr ? ${protocolStep} : ${ordinaryStep})`,
 					);
+		const deferRecord =
+			this.context.iteratorStepRootPublication &&
+			(cursor?.protocol === "array-values" || cursor?.protocol === "string");
 		const advance = this.context.iteratorStepRootPublication
 			? [
-					`if (!${iteratorProbe}) {`,
+					`if (__builtin_expect(!${iteratorProbe}, 0)) {`,
+					...(deferRecord ? [`  ${record}`] : []),
 					...(this.context.incomingRootPublication ?? []).map((line) => `  ${line}`),
 					...(this.context.iteratorStepInactiveRootMask === undefined
 						? []
@@ -17716,7 +17746,7 @@ class NativeInstructionEmission {
 				]
 			: [`if (!(${step})) ${this.onThrow()}`];
 		const lines = [
-			`MalIteratorRecord ${rec} = { .iterator = ${this.boxed(instruction.iterator)}, .next_method = ${this.boxed(instruction.next)} };`,
+			...(deferRecord ? [] : [record]),
 			`MalValue ${val}; bool ${done};`,
 			...advance,
 			`r${instruction.valueDst} = ${val};`,
@@ -19887,11 +19917,11 @@ class NativeInstructionEmission {
 			lines.push(
 				`__iter_cursor_${cursor.initializeIp} = mal_vm_iterator_protocol_cursor(&${rec}, ${nativeIteratorCursorProtocol(cursor)});`,
 			);
-			// The array speculation has no proof; a String source resolves its
-			// protocol once here instead of revalidating it on every step.
+			// The record has observed @@iterator and captured next for the cursor's lifetime.
 			if (cursor.protocol === "array-values") {
 				lines.push(
 					`__iter_string_cursor_${cursor.initializeIp} = __iter_cursor_${cursor.initializeIp} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_STRING_VALUES) : nullptr;`,
+					`__iter_collection_cursor_${cursor.initializeIp} = __iter_cursor_${cursor.initializeIp} == nullptr && __iter_string_cursor_${cursor.initializeIp} == nullptr ? mal_vm_iterator_protocol_cursor(&${rec}, MAL_ITERATOR_CURSOR_MAP_OR_SET) : nullptr;`,
 				);
 			}
 		}
@@ -19901,11 +19931,13 @@ class NativeInstructionEmission {
 		) {
 			const id = this.context.nativeIteratorCursorAction.cursor.initializeIp;
 			return [
-				`if (mal_vm_deferred_values_begin(vm, ${this.boxed(instruction.source)}, &__iter_deferred_${id})) {`,
+				`__iter_deferred_${id}_active = mal_vm_deferred_values_begin(vm, ${this.boxed(instruction.source)}, &__iter_deferred_${id});`,
+				`if (__iter_deferred_${id}_active) {`,
 				`  r${instruction.iteratorDst} = ${this.boxed(instruction.source)};`,
 				`  r${instruction.nextDst} = MAL_VALUE_UNDEFINED;`,
 				`  __iter_cursor_${id} = nullptr;`,
 				`  __iter_string_cursor_${id} = nullptr;`,
+				`  __iter_collection_cursor_${id} = nullptr;`,
 				`} else {`,
 				...lines.map((line) => `  ${line}`),
 				`}`,
@@ -19921,7 +19953,10 @@ class NativeInstructionEmission {
 				`  __iter_cursor_${id} = nullptr;`,
 				...(this.context.nativeIteratorCursorAction?.role === "initialize" &&
 				this.context.nativeIteratorCursorAction.cursor.protocol === "array-values"
-					? [`  __iter_string_cursor_${id} = nullptr;`]
+					? [
+							`  __iter_string_cursor_${id} = nullptr;`,
+							`  __iter_collection_cursor_${id} = nullptr;`,
+						]
 					: []),
 				`} else {`,
 				...lines.map((line) => `  ${line}`),
@@ -19969,11 +20004,11 @@ class NativeInstructionEmission {
 			return instruction.normal
 				? [
 						record,
-						`if (${deferred}.active ? !${close} : !mal_vm_iterator_close_normal(vm, &${rec})) ${this.onThrow()}`,
+						`if (${deferred}_active ? !${close} : !mal_vm_iterator_close_normal(vm, &${rec})) ${this.onThrow()}`,
 					]
 				: [
 						record,
-						`if (${deferred}.active) ${close}; else mal_vm_iterator_close(vm, &${rec});`,
+						`if (${deferred}_active) ${close}; else mal_vm_iterator_close(vm, &${rec});`,
 						this.throwCheck(),
 					];
 		}

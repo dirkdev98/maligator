@@ -526,17 +526,27 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
                 ? iterator
                 : nullptr;
         case MAL_ITERATOR_CURSOR_MAP:
-            return iterator->kind >= MAL_ITERATOR_MAP_KEYS &&
-                    iterator->kind <= MAL_ITERATOR_MAP_ENTRIES &&
-                    mal_value_is_map_object(iterator->target)
-                ? iterator
-                : nullptr;
         case MAL_ITERATOR_CURSOR_SET:
-            return iterator->kind >= MAL_ITERATOR_SET_VALUES &&
-                    iterator->kind <= MAL_ITERATOR_SET_ENTRIES &&
-                    mal_value_is_set_object(iterator->target)
-                ? iterator
-                : nullptr;
+        case MAL_ITERATOR_CURSOR_MAP_OR_SET:
+            if (protocol != MAL_ITERATOR_CURSOR_SET &&
+                iterator->kind >= MAL_ITERATOR_MAP_KEYS &&
+                iterator->kind <= MAL_ITERATOR_MAP_ENTRIES &&
+                mal_value_is_map_object(iterator->target)) {
+                if (protocol == MAL_ITERATOR_CURSOR_MAP_OR_SET) {
+                    MAL_PERF_COUNT(iterator_retained_map_cursors);
+                }
+                return iterator;
+            }
+            if (protocol != MAL_ITERATOR_CURSOR_MAP &&
+                iterator->kind >= MAL_ITERATOR_SET_VALUES &&
+                iterator->kind <= MAL_ITERATOR_SET_ENTRIES &&
+                mal_value_is_set_object(iterator->target)) {
+                if (protocol == MAL_ITERATOR_CURSOR_MAP_OR_SET) {
+                    MAL_PERF_COUNT(iterator_retained_set_cursors);
+                }
+                return iterator;
+            }
+            return nullptr;
     }
     return nullptr;
 }
@@ -544,7 +554,6 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
 bool mal_vm_deferred_array_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
-    cursor->active = false;
     if (!mal_value_is_array_object(source)) return false;
     MalObject *object = mal_value_to_object(source);
     // The protector covers Array.prototype @@iterator and ArrayIterator next/return.
@@ -560,7 +569,6 @@ bool mal_vm_deferred_array_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = false;
-    cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_array_begins);
     mal_perf_collection_iteration_start(mal_value_to_array_object(source));
     return true;
@@ -570,7 +578,6 @@ bool mal_vm_deferred_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
     if (!mal_value_is_string(source)) return mal_vm_deferred_array_values_begin(vm, source, cursor);
-    cursor->active = false;
     // A rope keeps the ordinary iterator, whose leaf cursor avoids rescanning its spine.
     if (!mal_vm_string_iteration_intact(vm) ||
         mal_value_to_string(source)->storage == MAL_STRING_STORAGE_CONS) {
@@ -579,7 +586,6 @@ bool mal_vm_deferred_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = true;
-    cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_string_begins);
     return true;
 }
@@ -815,11 +821,14 @@ static inline __attribute__((always_inline)) bool mal_vm_array_take_element_pair
 bool mal_vm_iterator_step_entry_pair_protocol_cursor(
     MalVm *vm,
     const MalIteratorRecord *record,
+    MalIteratorObject *retained_cursor,
     MalValue *first_out,
     MalValue *second_out,
     bool *done_out
 ) {
-    MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
+    MalIteratorObject *cursor = retained_cursor != nullptr
+        ? retained_cursor
+        : mal_vm_iterator_exact_cursor(record);
     if (cursor == nullptr) return false;
     if (cursor->kind != MAL_ITERATOR_ARRAY_VALUES) {
         return mal_vm_iterator_cursor_entry_pair(

@@ -3790,7 +3790,6 @@ describe("native update-expression representation", () => {
 		expect(output).toContain("MalIteratorObject *__iter_cursor_");
 		expect(output).toContain("mal_vm_iterator_protocol_cursor(");
 		expect(output).toContain("mal_vm_iterator_try_dense_array_cursor_step(");
-		expect(output).not.toContain("mal_vm_iterator_step_protocol_cursor(vm,");
 		expect(output).toContain("mal_vm_iterator_step(vm,");
 		const ownerOutput = emitCompiledFunction(owner, ownerIndex, "", false)!.source;
 		const step = owner.body.instructions[stepIp];
@@ -3807,9 +3806,16 @@ describe("native update-expression representation", () => {
 		const stepStart = ownerOutput.lastIndexOf("\nL", cursorCall);
 		expect(stepStart).toBeGreaterThan(0);
 		expect(ownerOutput.slice(stepStart, cursorCall)).not.toContain("MAL_ROOT_MASK(");
-		const fallback = ownerOutput.indexOf("mal_vm_iterator_step(vm,", cursorCall);
-		expect(fallback).toBeGreaterThan(cursorCall);
-		expect(ownerOutput.slice(cursorCall, fallback)).toContain("MAL_ROOT_MASK(");
+		const collectionFallback = ownerOutput.indexOf(
+			"mal_vm_iterator_step_protocol_cursor(vm,",
+			cursorCall,
+		);
+		expect(collectionFallback).toBeGreaterThan(cursorCall);
+		const fallback = ownerOutput.indexOf("mal_vm_iterator_step(vm,", collectionFallback);
+		expect(fallback).toBeGreaterThan(collectionFallback);
+		const beforeFallback = ownerOutput.slice(cursorCall, collectionFallback);
+		expect(beforeFallback).toContain("MAL_ROOT_MASK(");
+		expect(beforeFallback).toMatch(/__iter_collection_cursor_\d+ != nullptr \? $/);
 
 		const retainedGeneric = withSpecializations(
 			definition,

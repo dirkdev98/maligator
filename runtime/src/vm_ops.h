@@ -4397,13 +4397,13 @@ static inline bool mal_vm_iterator_step_dense_array_cursor(
     return mal_vm_iterator_step(vm, record, value_out, done_out);
 }
 
-/** Step a retained Map cursor without publishing a frame on its nonterminal leaf. */
-static inline bool mal_vm_iterator_step_map_cursor(
+/** Step a retained Map or Set cursor using its captured next and live storage. */
+static inline bool mal_vm_iterator_step_collection_cursor(
     MalVm *vm, MalIteratorObject *cursor, const MalIteratorRecord *record,
     MalValue *value_out, bool *done_out
 ) {
     if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return true;
-    return mal_vm_iterator_step(vm, record, value_out, done_out);
+    return mal_vm_iterator_step_protocol_cursor(vm, cursor, record, value_out, done_out);
 }
 
 // Admission has checked the String iterator protector and excluded ropes. The

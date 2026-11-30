@@ -18,6 +18,103 @@ function collect() {
 	if (typeof hostGc === "function") hostGc();
 }
 
+function cursorValues(iterable, visit) {
+	const results = [];
+	for (const value of iterable) {
+		results.push(value);
+		if (visit) visit(value);
+	}
+	return results;
+}
+
+function cursorPairs(iterable) {
+	const results = [];
+	for (const [key, value] of iterable) results.push([key, value]);
+	return results;
+}
+
+class CollectionField {
+	constructor(items) {
+		this.items = items;
+	}
+	values() {
+		const results = [];
+		for (const value of this.items) results.push(value);
+		return results;
+	}
+	pairs(visit) {
+		const results = [];
+		for (const [key, value] of this.items) {
+			results.push([key, value]);
+			if (visit) visit(key);
+		}
+		return results;
+	}
+}
+
+function exitCollectionLoop(iterable, exit) {
+	for (const value of iterable) {
+		if (exit === "return") return value;
+		if (exit === "throw") throw "loop body";
+		break;
+	}
+	return "break";
+}
+
+const cursorMap = new Map([
+	[1, 10],
+	[2, 20],
+	[3, 30],
+]);
+const cursorSet = new Set([1, 2, 3]);
+// Run the live cursor cases before the fixture changes watched primordials.
+const cursorResults = [
+	cursorValues(cursorMap),
+	cursorValues(cursorMap.keys()),
+	cursorValues(cursorMap.values()),
+	cursorPairs(cursorMap.entries()),
+	new CollectionField(cursorSet).values(),
+	cursorValues(cursorSet.keys()),
+	cursorValues(cursorSet.values()),
+	new CollectionField(cursorSet.entries()).pairs(),
+	new CollectionField(cursorMap).pairs((key) => {
+		if (key === 1) {
+			cursorMap.delete(2);
+			cursorMap.set(4, 40);
+		}
+		if (key === 4) {
+			cursorMap.set(5, 50);
+			cursorMap.clear();
+			cursorMap.set(6, 60);
+		}
+	}),
+	cursorValues(cursorSet, (value) => {
+		if (value === 1) {
+			cursorSet.delete(2);
+			cursorSet.add(4);
+		}
+		if (value === 4) {
+			cursorSet.add(5);
+			cursorSet.clear();
+			cursorSet.add(6);
+		}
+	}),
+	cursorValues([7, 8]),
+	cursorValues("a\u{1f642}"),
+	cursorValues({
+		*[Symbol.iterator]() {
+			yield "plain";
+		},
+	}),
+];
+
+class CustomIteratorMap extends Map {
+	*[Symbol.iterator]() {
+		yield "subclass";
+	}
+}
+cursorResults.push(cursorValues(new CustomIteratorMap()));
+
 function makeNewTarget(marker, onGet) {
 	return new Proxy(function () {}, {
 		get(target, key, receiver) {
@@ -1238,5 +1335,55 @@ check(
 		[...subclassResult].join(",") === "1,2",
 );
 
+if (mutablePrimordials) {
+	const mapIterator = Map.prototype[Symbol.iterator];
+	const iteratorPrototype = Object.getPrototypeOf(cursorMap.entries());
+	const next = iteratorPrototype.next;
+	try {
+		Map.prototype[Symbol.iterator] = function* () {
+			yield "replacement";
+		};
+		cursorResults.push(cursorValues(cursorMap));
+	} finally {
+		Map.prototype[Symbol.iterator] = mapIterator;
+	}
+	try {
+		let steps = 0;
+		const replacement = () => ({ value: "replacement next", done: steps++ > 0 });
+		cursorResults.push(
+			cursorValues(cursorMap, () => {
+				iteratorPrototype.next = replacement;
+			}),
+		);
+		cursorResults.push(cursorValues(cursorMap));
+	} finally {
+		iteratorPrototype.next = next;
+	}
+	const closeMap = new Map([
+		[1, 10],
+		[2, 20],
+	]);
+	const closed = [];
+	try {
+		iteratorPrototype.return = function () {
+			closed.push(this.next().value);
+			return { done: true };
+		};
+		cursorResults.push(
+			exitCollectionLoop(closeMap, "break"),
+			exitCollectionLoop(closeMap, "return"),
+		);
+		try {
+			exitCollectionLoop(closeMap, "throw");
+		} catch (error) {
+			cursorResults.push(error);
+		}
+		cursorResults.push(closed);
+	} finally {
+		delete iteratorPrototype.return;
+	}
+}
+
+console.log("CURSORS " + JSON.stringify(cursorResults));
 console.log("MODE " + (mutablePrimordials ? "mutable" : "locked"));
 console.log("RESULT " + passed + "/" + total);
