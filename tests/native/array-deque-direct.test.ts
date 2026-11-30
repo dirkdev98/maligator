@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,6 +11,7 @@ import {
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-array-deque-direct-"));
+const fixture = "tests/local/array-deque-direct.js";
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function field(line: string, name: string): number {
@@ -20,9 +21,12 @@ function field(line: string, name: string): number {
 describe("direct Array pop, shift and unshift", () => {
 	let compiled: string;
 	let interpreted: string;
+	let nodeOutput: string;
 	beforeAll(() => {
+		nodeOutput = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
+		assertResultPass(nodeOutput);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/array-deque-direct.js",
+			fixture,
 			name: "array-deque-direct",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
@@ -32,8 +36,8 @@ describe("direct Array pop, shift and unshift", () => {
 	for (const mode of ["compiled", "interpreted"] as const) {
 		it(`preserves Array semantics in ${mode} mode`, () => {
 			const binary = mode === "compiled" ? compiled : interpreted;
-			assertResultPass(runToStdout(binary));
-			assertResultPass(runToStdout(binary, { env: STRESS_ENV }));
+			expect(runToStdout(binary)).toBe(nodeOutput);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(nodeOutput);
 		});
 	}
 
@@ -43,7 +47,6 @@ describe("direct Array pop, shift and unshift", () => {
 			encoding: "utf-8",
 		});
 		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertResultPass(result.stdout);
 		const line = result.stderr
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-array-stats]"));

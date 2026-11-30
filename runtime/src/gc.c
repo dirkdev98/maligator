@@ -2550,10 +2550,11 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
                 array->dense_deopted);
 #endif
             if (array->elements != nullptr && !mal_array_object_elements_inline(array)) {
-                gc_free_raw(&g_gc_vm->heap, array->elements); // RAW-space dense vector
+                gc_free_raw(&g_gc_vm->heap, mal_array_object_elements_base(array));
                 array->elements = nullptr;
                 array->capacity = 0;
                 array->dense_count = 0;
+                array->dense_has_head = false;
             }
             break;
         }

@@ -684,6 +684,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
         return;
     }
     MalValue *buffer = array->elements;
+    MalValue *base = mal_array_object_elements_base(array);
     bool inline_buffer = mal_array_object_elements_inline(array);
     u32 count = array->dense_count;
     // Switch to table mode FIRST so the mal_object_define_own calls below take the
@@ -691,6 +692,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     array->elements = nullptr;
     array->capacity = 0;
     array->dense_count = 0;
+    array->dense_has_head = false;
     array->dense_deopted = true;
     array->dense_maybe_holey = false;
     MalPropertyFlags element_flags =
@@ -719,7 +721,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     }
     array->object.extensible = extensible;
     mal_gc_unroot(&span);
-    if (!inline_buffer) gc_free_raw(mal_gc_current_heap(), buffer); // dense vector lives in the RAW space
+    if (!inline_buffer) gc_free_raw(mal_gc_current_heap(), base);
 }
 
 MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {

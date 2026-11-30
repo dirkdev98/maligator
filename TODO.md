@@ -569,10 +569,6 @@ the program observes; each rule's native example proves its cost.
 
 # Runtime safety and allocation
 
-- [ ] Make `Array.prototype.shift` constant-time on dense arrays. It moves every
-      remaining element down, so a queue drained with `shift()` costs quadratic time; a
-      head offset in dense storage would keep the observable array unchanged.
-
 - [ ] Return an array to dense storage once its holes are filled. Filling a 2,048-element
       array backwards crosses the dense-storage gap limit, and the array keeps its
       sparse storage after every index holds a value: indexed reads, `forEach`, `map`

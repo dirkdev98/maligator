@@ -44,6 +44,80 @@ check(
 );
 
 check(
+	"a shifted inline queue can prepend, drain, and refill",
+	(() => {
+		const queue = [0, 1, 2, 3];
+		for (let index = 0; index < 3; index++) {
+			if (queue.shift() !== index) return false;
+		}
+		if (queue.unshift(10, 20) !== 3 || queue.join() !== "10,20,3") return false;
+		if (queue.shift() !== 10 || queue.shift() !== 20 || queue.shift() !== 3) return false;
+		if (queue.length !== 0 || queue.shift() !== undefined) return false;
+		return queue.push(40, 50) === 2 && queue.join() === "40,50";
+	})(),
+);
+
+check(
+	"a heap-backed queue retains every entry through interleaved growth and shifts",
+	(() => {
+		const size = 513;
+		const queue = Array.from({ length: size }, (_, index) => ({ index }));
+		const rounds = 2 * size;
+		for (let index = 0; index < rounds; index++) {
+			if (queue.shift()?.index !== index) return false;
+			queue.push({ index: index + size });
+		}
+		if (queue.shift()?.index !== rounds || queue.length !== size - 1) return false;
+		for (let index = 0; index < queue.length; index++) {
+			if (queue[index]?.index !== rounds + index + 1) return false;
+		}
+		return true;
+	})(),
+);
+
+check(
+	"indexed access and array copies use the shifted contents",
+	(() => {
+		const values = ["discard", "first", "middle", "last"];
+		if (values.shift() !== "discard" || values[0] !== "first") return false;
+		values[0] = "updated";
+		delete values[1];
+		if (1 in values || values[1] !== undefined || values.length !== 3) return false;
+		const sliced = values.slice();
+		const concatenated = values.concat(["end"]);
+		const spread = [...values];
+		const iterated = [];
+		for (const value of values) iterated.push(value);
+		return (
+			sliced.join() === "updated,,last" &&
+			!(1 in sliced) &&
+			concatenated.join() === "updated,,last,end" &&
+			!(1 in concatenated) &&
+			spread.join() === "updated,,last" &&
+			1 in spread &&
+			iterated.join() === "updated,,last" &&
+			1 in iterated
+		);
+	})(),
+);
+
+check(
+	"a sparse write preserves shifted own elements",
+	(() => {
+		const values = Array.from({ length: 513 }, (_, index) => index);
+		values.shift();
+		values[4096] = "sparse";
+		return (
+			values[0] === 1 &&
+			values[511] === 512 &&
+			!(512 in values) &&
+			values[4096] === "sparse" &&
+			values.length === 4097
+		);
+	})(),
+);
+
+check(
 	"unshift with several arguments keeps their order",
 	(() => {
 		const values = [5];
@@ -68,7 +142,9 @@ check(
 check(
 	"frozen and fixed-length Arrays reject mutation",
 	(() => {
-		const frozen = Object.freeze([1, 2]);
+		const frozen = [0, 1, 2];
+		frozen.shift();
+		Object.freeze(frozen);
 		const fixed = [1, 2];
 		Object.defineProperty(fixed, "length", { writable: false });
 		return (
@@ -76,6 +152,7 @@ check(
 			expectTypeError(() => frozen.shift()) &&
 			expectTypeError(() => frozen.unshift(0)) &&
 			expectTypeError(() => fixed.pop()) &&
+			expectTypeError(() => fixed.shift()) &&
 			expectTypeError(() => fixed.unshift(0)) &&
 			frozen.length === 2 &&
 			fixed.length === 2

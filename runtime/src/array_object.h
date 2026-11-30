@@ -29,7 +29,7 @@ typedef struct MalArrayObject {
      */
     MalValue *elements;
     u32 length;
-    u32 capacity;    // allocated slots in `elements`
+    u32 capacity;    // slots available from `elements` to the end of the vector
     u32 dense_count; // number of leading slots that are part of the dense region
 
     /**
@@ -68,11 +68,13 @@ typedef struct MalArrayObject {
      * dense reserve that fits uses them, so small arrays own no separate vector.
      */
     u32 inline_capacity : 4;
+    // A shifted vector keeps its offset in elements[-1], outside the traced region.
+    u32 dense_has_head : 1;
     // Earlier elements contain no young edges; unindexed cards clear this frontier.
-    u32 minor_scan_start : 22;
+    u32 minor_scan_start : 21;
 } MalArrayObject;
 
-#define MAL_ARRAY_MINOR_SCAN_MAX ((u32) ((1u << 22) - 1))
+#define MAL_ARRAY_MINOR_SCAN_MAX ((u32) ((1u << 21) - 1))
 
 /* Indexed card barrier for an element store. Primitive elements, young arrays and stores
  * at or above a remembered array's scan frontier never reach the out-of-line update. */
@@ -93,10 +95,19 @@ static inline MalValue *mal_array_object_inline_elements(const MalArrayObject *a
     return (MalValue *) (array + 1);
 }
 
+static inline u32 mal_array_object_dense_head(const MalArrayObject *array) {
+    return array->dense_has_head ? (u32) array->elements[-1] : 0;
+}
+
+static inline MalValue *mal_array_object_elements_base(const MalArrayObject *array) {
+    u32 head = mal_array_object_dense_head(array);
+    return head == 0 ? array->elements : array->elements - head;
+}
+
 /** Whether the dense vector is the array cell's own inline slots, which are never freed. */
 static inline bool mal_array_object_elements_inline(const MalArrayObject *array) {
     return array->inline_capacity != 0 &&
-        array->elements == mal_array_object_inline_elements(array);
+        mal_array_object_elements_base(array) == mal_array_object_inline_elements(array);
 }
 
 /** A known-shape constructor places its sidecar after the original element reserve.

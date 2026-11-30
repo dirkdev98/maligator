@@ -764,7 +764,7 @@ static bool mal_builtin_array_dense_range_present(
 static bool mal_builtin_array_dense_shift_compatible(
     const MalArrayObject *array
 ) {
-    if (array->object.extensible) {
+    if (array->object.extensible || !array->dense_maybe_holey) {
         return true;
     }
     for (u32 index = 1; index < array->dense_count; index++) {

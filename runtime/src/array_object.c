@@ -54,6 +54,7 @@ void mal_array_object_init(MalHeap *heap, MalArrayObject *array, MalObject *prot
     array->elements = nullptr;
     array->capacity = 0;
     array->dense_count = 0;
+    array->dense_has_head = false;
     array->minor_scan_start = 0;
     array->inline_capacity = 0;
     array->dense_deopted = false;
@@ -70,10 +71,17 @@ bool mal_array_object_dense_pair(
         mal_array_object_dense_get(array, 1, second_out);
 }
 
-bool mal_array_object_dense_reserve_exact(MalArrayObject *array, u32 needed) {
-    if (needed <= array->capacity) {
-        return true;
+static void mal_array_object_dense_compact(MalArrayObject *array, u32 head) {
+    MalValue *base = array->elements - head;
+    if (array->dense_count != 0) {
+        memmove(base, array->elements, sizeof(MalValue) * (usize) array->dense_count);
     }
+    array->elements = base;
+    array->capacity += head;
+    array->dense_has_head = false;
+}
+
+static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 head) {
     if (array->elements == nullptr && needed <= array->inline_capacity) {
         array->elements = mal_array_object_inline_elements(array);
         array->capacity = array->inline_capacity;
@@ -89,16 +97,34 @@ bool mal_array_object_dense_reserve_exact(MalArrayObject *array, u32 needed) {
     // collector.
     bool was_inline = mal_array_object_elements_inline(array);
     MalValue *grown = gc_realloc_raw_profiled(
-        mal_gc_current_heap(), was_inline ? nullptr : array->elements,
+        mal_gc_current_heap(), was_inline ? nullptr : mal_array_object_elements_base(array),
         sizeof(MalValue) * (usize) needed, MAL_PROFILE_ALLOCATION_FAMILY_ARRAY);
     if (grown == nullptr) {
         return false;
     }
-    if (was_inline) memcpy(grown, array->elements, sizeof(MalValue) * array->capacity);
+    usize live_bytes = sizeof(MalValue) * (usize) array->dense_count;
+    if (was_inline) {
+        memcpy(grown, array->elements, live_bytes);
+    } else if (head != 0) {
+        memmove(grown, grown + head, live_bytes);
+    }
     array->elements = grown;
+    array->dense_has_head = false;
     mal_heap_cell_needs_finalizer(&array->object.header);
     array->capacity = needed;
     return true;
+}
+
+bool mal_array_object_dense_reserve_exact(MalArrayObject *array, u32 needed) {
+    if (needed <= array->capacity) {
+        return true;
+    }
+    u32 head = mal_array_object_dense_head(array);
+    if (needed <= array->capacity + head) {
+        mal_array_object_dense_compact(array, head);
+        return true;
+    }
+    return mal_array_object_dense_grow(array, needed, head);
 }
 
 /** Ensure `elements` has room for at least `needed` slots (geometric growth). */
@@ -106,11 +132,24 @@ bool mal_array_object_dense_reserve(MalArrayObject *array, u32 needed) {
     if (needed <= array->capacity) {
         return true;
     }
-    u32 capacity = array->capacity == 0 ? 4 : array->capacity;
-    while (capacity < needed) {
-        capacity *= 2;
+    const u32 max_capacity = SIZE_MAX / sizeof(MalValue) < UINT32_MAX
+        ? (u32) (SIZE_MAX / sizeof(MalValue)) : UINT32_MAX;
+    if (needed > max_capacity) {
+        return false;
     }
-    return mal_array_object_dense_reserve_exact(array, capacity);
+    u32 head = mal_array_object_dense_head(array);
+    u32 capacity = array->capacity + head;
+    // A steady queue pays for compaction only after consuming at least half the
+    // buffer. Below that threshold, grow to leave room for subsequent appends.
+    if (needed <= capacity && (head >= array->capacity || capacity == max_capacity)) {
+        mal_array_object_dense_compact(array, head);
+        return true;
+    }
+    do {
+        capacity = capacity == 0 ? 4 :
+            (capacity > max_capacity / 2 ? max_capacity : capacity * 2);
+    } while (capacity < needed);
+    return mal_array_object_dense_grow(array, capacity, head);
 }
 
 bool mal_array_object_fresh_dense_reserve_exact(MalArrayObject *array, u32 needed) {
@@ -437,13 +476,20 @@ static void mal_array_object_dense_card_range(
 void mal_array_object_dense_shift(MalArrayObject *array) {
     u32 count = array->dense_count;
     if (count > 0) {
-        mal_array_object_dense_barrier_range(array, 0, count);
-        if (count > 1) {
-            memmove(array->elements, array->elements + 1,
-                sizeof(MalValue) * (usize) (count - 1));
-        }
+        u32 head = mal_array_object_dense_head(array);
+        mal_gc_write_barrier(array->elements[0]);
         array->dense_count = count - 1;
-        mal_array_object_dense_card_range(array, 0, count - 1);
+        if (count > 1) {
+            array->elements[0] = head + 1;
+            array->elements++;
+            array->capacity--;
+            array->dense_has_head = true;
+            // The remembered prefix loses its first slot along with the vector.
+            if (array->minor_scan_start != 0) array->minor_scan_start--;
+        } else {
+            if (head != 0) mal_array_object_dense_compact(array, head);
+            array->minor_scan_start = 0;
+        }
     }
     array->length--;
     mal_perf_collection_mutation(array, array->length);
@@ -461,14 +507,29 @@ bool mal_array_object_dense_unshift_many(
     }
     u32 old_count = array->dense_count;
     u32 new_count = old_count + count;
-    if (!mal_array_object_dense_reserve(array, new_count)) {
-        return false;
-    }
+    u32 head = mal_array_object_dense_head(array);
+    u32 card_count = new_count;
+    if (count <= head) {
+        head -= count;
+        array->elements -= count;
+        array->capacity += count;
+        array->dense_has_head = head != 0;
+        if (head != 0) array->elements[-1] = head;
+        if (array->minor_scan_start != 0) {
+            u64 frontier = (u64) array->minor_scan_start + count;
+            array->minor_scan_start = frontier <= MAL_ARRAY_MINOR_SCAN_MAX ? (u32) frontier : 0;
+        }
+        card_count = count;
+    } else {
+        if (!mal_array_object_dense_reserve(array, new_count)) {
+            return false;
+        }
 
-    mal_array_object_dense_barrier_range(array, 0, old_count);
-    if (old_count > 0) {
-        memmove(array->elements + count, array->elements,
-            sizeof(MalValue) * (usize) old_count);
+        mal_array_object_dense_barrier_range(array, 0, old_count);
+        if (old_count > 0) {
+            memmove(array->elements + count, array->elements,
+                sizeof(MalValue) * (usize) old_count);
+        }
     }
     memcpy(array->elements, values, sizeof(MalValue) * (usize) count);
     for (u32 index = 0; index < count; index++) {
@@ -476,7 +537,7 @@ bool mal_array_object_dense_unshift_many(
     }
     array->dense_count = new_count;
     array->length += count;
-    mal_array_object_dense_card_range(array, 0, new_count);
+    mal_array_object_dense_card_range(array, 0, card_count);
     mal_perf_collection_mutation(array, array->length);
     return true;
 }
@@ -551,6 +612,10 @@ bool mal_array_object_dense_splice(
     }
     array->dense_count = new_length;
     array->length = new_length;
+    if (new_length == 0 && array->dense_has_head) {
+        mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
+        array->minor_scan_start = 0;
+    }
     mal_array_object_dense_card_range(array, 0, new_length);
     mal_perf_collection_mutation(array, array->length);
     return true;
@@ -859,6 +924,10 @@ void mal_array_object_set_length(MalArrayObject *array, u32 length) {
                 mal_gc_write_barrier(array->elements[i]);
             }
             array->dense_count = length;
+            if (length == 0 && array->dense_has_head) {
+                mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
+                array->minor_scan_start = 0;
+            }
         }
     }
 
