@@ -1,4 +1,12 @@
-import { PassThrough, Readable, Writable, pipeline } from "node:stream";
+import {
+	compose,
+	Duplex,
+	PassThrough,
+	Readable,
+	Transform,
+	Writable,
+	pipeline,
+} from "node:stream";
 import { pipeline as pipelinePromise } from "node:stream/promises";
 
 function collector(sink) {
@@ -173,15 +181,19 @@ await pipelinePromise(
 );
 console.log("web stages", webOut.join(","));
 const nodeToWeb = [];
+let webSinkClosed = false;
 await pipelinePromise(
 	Readable.from(["n1", "n2"]),
 	new WritableStream({
 		write(chunk) {
 			nodeToWeb.push(String(chunk));
 		},
+		close() {
+			webSinkClosed = true;
+		},
 	}),
 );
-console.log("node to web", nodeToWeb.join(","));
+console.log("node to web", nodeToWeb.join(","), webSinkClosed);
 const webToNode = [];
 await pipelinePromise(
 	new ReadableStream({
@@ -190,6 +202,105 @@ await pipelinePromise(
 			controller.close();
 		},
 	}),
+	new Transform({
+		objectMode: true,
+		transform(chunk, encoding, callback) {
+			callback(null, String(chunk).toUpperCase());
+		},
+	}),
 	collector(webToNode),
 );
 console.log("web to node", webToNode.join(","));
+
+function webUpper() {
+	return new TransformStream({
+		transform(chunk, controller) {
+			controller.enqueue(String(chunk).toUpperCase());
+		},
+	});
+}
+
+const transformed = [];
+await new Promise((resolve, reject) => {
+	pipeline(Readable.from(["one", "two"]), webUpper(), collector(transformed), (error) => {
+		if (error) reject(error);
+		else resolve();
+	});
+});
+console.log("web transform callback", transformed.join(","));
+
+const keptOpen = [];
+await pipelinePromise(
+	Readable.from(["keep"]),
+	webUpper(),
+	new WritableStream({
+		write(chunk) {
+			keptOpen.push(chunk);
+		},
+		close() {
+			keptOpen.push("closed");
+		},
+	}),
+	{ end: false },
+);
+console.log("web end false", keptOpen.join(","));
+
+const transformError = new Error("transform failed");
+const errorSource = new PassThrough({ objectMode: true });
+const errorSink = collector([]);
+const rejected = pipelinePromise(
+	errorSource,
+	new TransformStream({
+		transform() {
+			throw transformError;
+		},
+	}),
+	errorSink,
+).catch((error) => error === transformError);
+errorSource.write("bad");
+console.log(
+	"web transform error",
+	await rejected,
+	errorSource.destroyed,
+	errorSink.destroyed,
+);
+
+const webAbortController = new AbortController();
+const abortReason = new Error("stop after the first chunk");
+const abortSource = new PassThrough({ objectMode: true });
+const abortChunks = [];
+const abortSink = new Writable({
+	objectMode: true,
+	write(chunk, encoding, callback) {
+		abortChunks.push(String(chunk));
+		callback();
+		webAbortController.abort(abortReason);
+	},
+});
+const webAborted = pipelinePromise(abortSource, webUpper(), abortSink, {
+	signal: webAbortController.signal,
+}).catch((error) => [error.name, error.code, error.cause === abortReason]);
+abortSource.write("first");
+console.log(
+	"web transform abort",
+	JSON.stringify(await webAborted),
+	abortChunks.join(","),
+	abortSource.destroyed,
+	abortSink.destroyed,
+);
+
+const composed = [];
+await new Promise((resolve, reject) => {
+	const stream = compose(Readable.from(["compose"]), webUpper(), collector(composed));
+	stream.on("error", reject);
+	stream.on("close", resolve);
+});
+console.log("compose web transform", composed.join(","));
+
+const duplexed = [];
+await pipelinePromise(
+	Readable.from(["duplex"]),
+	Duplex.from(webUpper()),
+	collector(duplexed),
+);
+console.log("duplex from web transform", duplexed.join(","));

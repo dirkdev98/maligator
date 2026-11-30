@@ -12,7 +12,7 @@ import {
 const FIXTURE = "tests/local/node-stream-pipeline/main.mjs";
 
 for (const compiled of [true, false]) {
-	describe(`node:stream pipeline with function stages (compiled=${compiled})`, () => {
+	describe(`node:stream pipeline (compiled=${compiled})`, () => {
 		let outDir: string | undefined;
 		let binary: string;
 		beforeAll(() => {
@@ -27,7 +27,7 @@ for (const compiled of [true, false]) {
 		afterAll(() => {
 			if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
 		});
-		test(`runs generator, iterable and consumer stages with the output Node prints (compiled=${compiled})`, () => {
+		test(`matches Node for function, iterable and Web Stream stages (compiled=${compiled})`, () => {
 			const expected = execFileSync(process.execPath, ["--no-deprecation", FIXTURE], {
 				encoding: "utf8",
 			});

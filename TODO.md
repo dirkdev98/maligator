@@ -1065,9 +1065,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       Middle generator stages in pipeline receive the previous Readable itself, where
       Node wraps it with fromReadable.
 
-- [ ] node:stream: a pipeline stage that pumps into a web TransformStream rejects with
-      "Value is not a function" (Readable → TransformStream → Writable), although the
-      TransformStream's writer and async iteration work on their own.
+- [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
+      a TransformStream in the middle already works.
 
 - [ ] node:url: `url.format` should `querystring.stringify` an object `query` when
       `search` is absent, and format WHATWG URL objects with its options argument.
