@@ -18,12 +18,21 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 // The product default: locked primordials and one realm, with the run-time compiler.
 const config = resolveBuildConfig({ engine: { eval: true } });
 
-function expectNodeOutput(fixture: string, name: string): ProgramImage {
+function expectNodeOutput(
+	fixture: string,
+	name: string,
+	env: NodeJS.ProcessEnv = {},
+): ProgramImage {
 	const pair = buildBackendPairFromOneProgramImage({ fixture, name, outDir, config });
-	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const expected = execFileSync(process.execPath, [fixture], {
+		encoding: "utf8",
+		env: { ...process.env, ...env },
+	});
 	for (const binary of [pair.compiled, pair.interpreted]) {
-		expect(runToStdout(binary)).toBe(expected);
-		expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 180_000 })).toBe(expected);
+		expect(runToStdout(binary, { env })).toBe(expected);
+		expect(
+			runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 180_000 }),
+		).toBe(expected);
 	}
 	return pair.programImage;
 }
@@ -70,6 +79,19 @@ describe("run-time code and compiled source scopes", () => {
 			// The lowered private rest loop shows the build kept its closed-world passes.
 			expect(opcodes(image, "privateRest").has("GET_ITERATOR")).toBe(false);
 		},
+		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
+	);
+
+	it(
+		"requires function constructor parameters and bodies to be valid on their own",
+		() =>
+			expectNodeOutput(
+				"tests/local/global-dynamic-code.mjs",
+				"dynamic-function-boundaries",
+				{
+					MAL_FIXTURE_DYNAMIC_FUNCTION_BOUNDARIES: "1",
+				},
+			),
 		scaledNativeRunTimeoutMs(600_000, STRESS_ENV),
 	);
 

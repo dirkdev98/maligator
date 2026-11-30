@@ -325,19 +325,59 @@ function capturedState() {
 	];
 }
 
-const sections = {
-	unexpectedArguments,
-	globalFunctions,
-	reassignedGlobals,
-	mutatedObjects,
-	dynamicFunctions,
-	generators,
-	restArguments,
-	capturedState,
-};
-for (const [name, run] of Object.entries(sections))
-	console.log(`${name}: ${show(run())}`);
-
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const doubled = new AsyncFunction("value", "return (await value) * 2;");
-console.log(`async: ${show(await doubled(Promise.resolve(21)))}`);
+
+async function dynamicFunctionBoundaries() {
+	const constructors = [
+		[Function, "return", false],
+		[AsyncFunction, "return await", false],
+		[Object.getPrototypeOf(function* () {}).constructor, "yield", true],
+		[Object.getPrototypeOf(async function* () {}).constructor, "yield await", true],
+	];
+	for (const [Constructor, operation, yields] of constructors) {
+		const created = new Constructor(
+			"pattern = /[)}]/ /* 🐊 */ <!-- param comment\n--> param comment",
+			`--> body comment\n${operation} [pattern.test("}"), "}"];`,
+		);
+		const result = created();
+		const value = yields ? (await result.next()).value : await result;
+
+		// This valid split warms the cache with the same source as the last invalid split.
+		new Constructor("/*\n) {\n*/", "return 1;");
+		const errors = [
+			["/*", "*/){"],
+			["a = `", "`"],
+			["a = `", "` ) {"],
+			["", "}, function () {"],
+			["-->", ""],
+			["/*", "*/\n) {\nreturn 1;"],
+		].map(([params, body]) => {
+			try {
+				new Constructor(params, body);
+				return "accepted";
+			} catch (error) {
+				return error.name;
+			}
+		});
+		console.log(`${Constructor.name}: ${show([value, ...errors])}`);
+	}
+}
+
+if (process.env.MAL_FIXTURE_DYNAMIC_FUNCTION_BOUNDARIES === "1") {
+	await dynamicFunctionBoundaries();
+} else {
+	const sections = {
+		unexpectedArguments,
+		globalFunctions,
+		reassignedGlobals,
+		mutatedObjects,
+		dynamicFunctions,
+		generators,
+		restArguments,
+		capturedState,
+	};
+	for (const [name, run] of Object.entries(sections))
+		console.log(`${name}: ${show(run())}`);
+	const doubled = new AsyncFunction("value", "return (await value) * 2;");
+	console.log(`async: ${show(await doubled(Promise.resolve(21)))}`);
+}

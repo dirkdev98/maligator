@@ -108,16 +108,24 @@ static bool ensure_compiler(MalVm *vm) {
 // failure.
 static i32 compile_source(MalVm *vm, MalValue source, bool direct, bool caller_strict,
                           bool in_param_expr, bool in_field_initializer,
-                          MalValue direct_eval_context, bool script, bool *splice_failed) {
-    MalValue roots[8] = {source, mal_value_new_boolean(direct),
-                          mal_value_new_boolean(caller_strict),
-                          mal_value_new_boolean(in_param_expr),
-                          mal_value_new_boolean(in_field_initializer),
-                          direct_eval_context,
-                          mal_value_new_boolean(script),
-                          mal_value_new_undefined()};
+                          MalValue direct_eval_context, bool script,
+                          MalValue dynamic_function_body_start, bool *splice_failed) {
+    enum { EVAL_ARG_COUNT = 7, DYNAMIC_FUNCTION_ARG_COUNT = 9,
+           COMPILED = DYNAMIC_FUNCTION_ARG_COUNT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {
+        source,
+        mal_value_new_boolean(direct),
+        mal_value_new_boolean(caller_strict),
+        mal_value_new_boolean(in_param_expr),
+        mal_value_new_boolean(in_field_initializer),
+        direct_eval_context,
+        mal_value_new_boolean(script),
+        mal_value_new_undefined(), // builtin-namespace query
+        dynamic_function_body_start,
+        [COMPILED] = mal_value_new_undefined(),
+    };
     MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 8);
+    mal_gc_root(&root_span, roots, ROOT_COUNT);
     i32 entry = -1;
     if (splice_failed != nullptr) {
         *splice_failed = false;
@@ -133,28 +141,30 @@ static i32 compile_source(MalVm *vm, MalValue source, bool direct, bool caller_s
         }
         goto done;
     }
-    MalCompletion compiled =
-        mal_vm_call_value(vm, vm->compiler_fn, mal_value_new_undefined(), roots, 7);
+    i32 compiler_arg_count = mal_value_is_undefined(dynamic_function_body_start)
+        ? EVAL_ARG_COUNT : DYNAMIC_FUNCTION_ARG_COUNT;
+    MalCompletion compiled = mal_vm_call_value(
+        vm, vm->compiler_fn, mal_value_new_undefined(), roots, compiler_arg_count);
     if (previous_stress_interval != 0) {
         mal_gc_swap_stress_interval(previous_stress_interval);
     }
-    roots[7] = compiled.value;
+    roots[COMPILED] = compiled.value;
     if (compiled.kind == MAL_COMPLETION_THROW) {
         vm->completion = compiled;
         goto done;
     }
-    if (!mal_value_is_typed_array_object(roots[7])) {
+    if (!mal_value_is_typed_array_object(roots[COMPILED])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
                             "eval: compiler did not return a byte buffer");
         goto done;
     }
-    MalTypedArrayObject *buffer = mal_value_to_typed_array_object(roots[7]);
+    MalTypedArrayObject *buffer = mal_value_to_typed_array_object(roots[COMPILED]);
     if (buffer->runtime_image_entry >= 0) {
         entry = buffer->runtime_image_entry;
         goto done;
     }
     MalBufferSourceSpan span;
-    if (mal_buffer_source_span(roots[7], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+    if (mal_buffer_source_span(roots[COMPILED], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_EVAL_ERROR_PROTOTYPE,
                             "eval: compiler returned a detached byte buffer");
         goto done;
@@ -228,7 +238,8 @@ static MalValue eval_source(MalVm *vm, MalValue source, bool script) {
     // Indirect eval: always sloppy (no containing strict context), never a
     // parameter-expression or field-initializer context.
     i32 entry = compile_source(
-        vm, roots[0], false, false, false, false, mal_value_new_undefined(), script, nullptr);
+        vm, roots[0], false, false, false, false, mal_value_new_undefined(), script,
+        mal_value_new_undefined(), nullptr);
     if (entry < 0) {
         goto done;
     }
@@ -245,7 +256,8 @@ MalValue mal_vm_eval_source(MalVm *vm, MalValue source) {
 
 i32 mal_vm_compile_script(MalVm *vm, MalValue source) {
     return compile_source(
-        vm, source, false, false, false, false, mal_value_new_undefined(), true, nullptr);
+        vm, source, false, false, false, false, mal_value_new_undefined(), true,
+        mal_value_new_undefined(), nullptr);
 }
 
 MalValue mal_vm_run_script_entry(MalVm *vm, i32 entry) {
@@ -295,7 +307,8 @@ MalCompletion mal_shadow_realm_eval_script(MalVm *vm, MalRealm *caller_realm,
 
     bool splice_failed;
     i32 entry = compile_source(
-        vm, source, false, false, false, false, mal_value_new_undefined(), false, &splice_failed);
+        vm, source, false, false, false, false, mal_value_new_undefined(), false,
+        mal_value_new_undefined(), &splice_failed);
     if (entry < 0) {
         if (splice_failed) {
             *failure_out = MAL_SHADOW_REALM_EVAL_FAILURE_SANITIZE;
@@ -342,7 +355,7 @@ MalValue mal_vm_eval_direct(MalVm *vm, MalValue source, MalValue context, MalVal
     MalValue result = mal_value_new_undefined();
     if (eval_try_regexp_literal(vm, roots[0], &result)) goto done;
     i32 entry = compile_source(vm, roots[0], true, caller_strict, false,
-        in_field_initializer, roots[5], false, nullptr);
+        in_field_initializer, roots[5], false, mal_value_new_undefined(), nullptr);
     if (entry >= 0) {
         result = mal_vm_run_entry_with_scope(vm, entry, roots[1], roots[2], roots[3], roots[4]);
     }
@@ -433,6 +446,7 @@ MalValue mal_vm_construct_function(MalVm *vm, const MalValue *args, i32 arg_coun
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         goto done;
     }
+    const usize body_start = mal_string_length(mal_value_to_string(roots[2])) + sizeof("\n) ") - 1;
     roots[3] = eval_ascii(vm, "\n) {\n");
     roots[2] = mal_vm_binary_op(vm, MAL_BIN_ADD, roots[2], roots[3]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -450,7 +464,8 @@ MalValue mal_vm_construct_function(MalVm *vm, const MalValue *args, i32 arg_coun
 
     bool splice_failed;
     i32 entry = compile_source(
-        vm, roots[2], false, false, false, false, mal_value_new_undefined(), false, &splice_failed);
+        vm, roots[2], false, false, false, false, mal_value_new_undefined(), false,
+        mal_value_from_i32((i32) body_start), &splice_failed);
     if (entry < 0) {
         if (splice_failed) {
             goto done;

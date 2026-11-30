@@ -222,9 +222,11 @@ export function parseScript(
 	{
 		strict = true,
 		directEvalContext,
+		dynamicFunctionBodyStart,
 	}: {
 		strict?: boolean;
 		directEvalContext?: DirectEvalContext;
+		dynamicFunctionBodyStart?: number;
 	},
 ): Pick<SemanticFile, "type" | "strict" | "ast"> {
 	const contextual =
@@ -238,6 +240,8 @@ export function parseScript(
 		: meriyahParse(txt, {
 				...MERIYAH_OPTIONS,
 				impliedStrict: strict,
+				ranges:
+					dynamicFunctionBodyStart === undefined ? undefined : { start: true, end: true },
 				// Enforce static-semantic early errors so invalid source is rejected
 				// with a SyntaxError at compile: lexical catches duplicate/redeclared
 				// bindings, illegal continue/break, duplicate switch defaults, etc.;
@@ -248,6 +252,23 @@ export function parseScript(
 				// destructuring target `[f() = 1] = x` — but breaking real AnnexB code
 				// is worse than missing that one early error.)
 			});
+	if (dynamicFunctionBodyStart !== undefined) {
+		const statement = ast.body[0];
+		const expression =
+			statement?.type === "ExpressionStatement" ? statement.expression : undefined;
+		// The opening brace immediately follows the inserted parameter-list close.
+		// The closing brace precedes the outer wrapper's final parenthesis. Requiring
+		// both keeps each fragment in its own grammar goal, with this function kind's
+		// yield/await context and the combined early errors from the same parse.
+		if (
+			ast.body.length !== 1 ||
+			expression?.type !== "FunctionExpression" ||
+			expression.body?.start !== dynamicFunctionBodyStart ||
+			expression.body.end !== txt.length - 1
+		) {
+			throw new SyntaxError("Invalid dynamic function parameter list or body");
+		}
+	}
 	if (!strict) normalizeAnnexBFunctions(ast);
 	return {
 		type: "script",

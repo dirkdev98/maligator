@@ -124,6 +124,8 @@ export interface CompileSourceOptions {
 	directEvalContext?: string;
 	/** Evaluate as a Script: non-configurable declarations and global lexical checks. */
 	evalScript?: boolean;
+	/** UTF-16 offset of the body brace in the runtime's dynamic function expression. */
+	dynamicFunctionBodyStart?: number;
 }
 
 // Keep larger sources fully optimized so compile-latency savings cannot create unbounded
@@ -157,7 +159,12 @@ export function prepareSourceForCompilation(
 					},
 				},
 			}
-		: parseEvalSource(source, callerStrict, directEvalContext);
+		: parseEvalSource(
+				source,
+				callerStrict,
+				directEvalContext,
+				options.dynamicFunctionBodyStart,
+			);
 	const semanticallyEmpty = hasOnlyEmptyStatements(parsed.ast.body);
 	const semantic = analyzeSourceAndRunSemanticAnalysis(
 		semanticallyEmpty ? "" : source,

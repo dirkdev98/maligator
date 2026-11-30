@@ -231,10 +231,12 @@ export function parseEvalSource(
 	contents: string,
 	callerStrict: boolean,
 	directEvalContext?: DirectEvalContext,
+	dynamicFunctionBodyStart?: number,
 ): Pick<SemanticFile, "type" | "strict" | "ast"> {
 	const result = parseScript(contents, {
 		strict: callerStrict,
 		directEvalContext,
+		dynamicFunctionBodyStart,
 	});
 	return !callerStrict && hasUseStrictDirective(result.ast)
 		? { ...result, strict: true }

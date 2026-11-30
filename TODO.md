@@ -748,11 +748,6 @@ distinct when measuring text work.
       `ITERATOR_STEP` needs a fifth register in the 20-byte `MalInstruction`. Either
       teach those candidates the guarded shape or tie the done input to the done output.
 
-- [ ] Parse CreateDynamicFunction parameters and body separately. `new Function("/*", "*/){")`
-      compiles because the joined source is valid; the spec parses each part on
-      its own. Check that the function's parameter list and body close at the
-      delimiters the runtime inserts.
-
 - [ ] Decide whether a sloppy function's `caller` reports its active caller. Own
       `caller` and `arguments` hold null; V8 returns the calling sloppy function, which
       `arguments-object/10.6-13-a-2` and `-3` call through.

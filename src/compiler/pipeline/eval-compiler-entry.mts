@@ -19,6 +19,7 @@ interface EvalCompilerCacheEntry {
 	inFieldInitializer: boolean | undefined;
 	directEvalContext: string | undefined;
 	script: boolean | undefined;
+	dynamicFunctionBodyStart: number | undefined;
 	buffer: Uint8Array;
 	retainedBytes: number;
 	semanticallyEmpty: boolean;
@@ -37,6 +38,7 @@ function cachedCompilation(
 	inFieldInitializer: boolean | undefined,
 	directEvalContext: string | undefined,
 	script: boolean | undefined,
+	dynamicFunctionBodyStart: number | undefined,
 	semanticallyEmpty: boolean,
 ): Uint8Array | undefined {
 	for (let index = 0; index < cache.length; index++) {
@@ -49,7 +51,8 @@ function cachedCompilation(
 			entry.inParamExpr !== inParamExpr ||
 			entry.inFieldInitializer !== inFieldInitializer ||
 			entry.directEvalContext !== directEvalContext ||
-			entry.script !== script
+			entry.script !== script ||
+			entry.dynamicFunctionBodyStart !== dynamicFunctionBodyStart
 		) {
 			continue;
 		}
@@ -68,6 +71,7 @@ function retainCompilation(
 	inFieldInitializer: boolean | undefined,
 	directEvalContext: string | undefined,
 	script: boolean | undefined,
+	dynamicFunctionBodyStart: number | undefined,
 	buffer: Uint8Array,
 	semanticallyEmpty: boolean,
 ) {
@@ -94,6 +98,7 @@ function retainCompilation(
 		inFieldInitializer,
 		directEvalContext,
 		script,
+		dynamicFunctionBodyStart,
 		buffer,
 		retainedBytes,
 		semanticallyEmpty,
@@ -112,6 +117,7 @@ export function __compile(
 	directEvalContext?: string,
 	script?: boolean,
 	builtinNamespace?: boolean,
+	dynamicFunctionBodyStart?: number,
 ): Uint8Array | [string, Array<string> | undefined] | undefined {
 	// The runtime uses the same export surface as the static linker.
 	if (builtinNamespace) {
@@ -124,6 +130,7 @@ export function __compile(
 	try {
 		// Wire images are immutable compiler output; execution still creates fresh
 		// functions, bindings, environments, and completion state after every hit.
+		// The same wrapper text can come from different parameter/body splits.
 		const cached = cachedCompilation(
 			source,
 			direct,
@@ -132,6 +139,7 @@ export function __compile(
 			inFieldInitializer,
 			directEvalContext,
 			script,
+			dynamicFunctionBodyStart,
 			false,
 		);
 		if (cached !== undefined) return cached;
@@ -150,6 +158,7 @@ export function __compile(
 			inParamExpr,
 			inFieldInitializer,
 			directEvalContext,
+			dynamicFunctionBodyStart,
 			// script: the source is a Script ($262.evalScript, vm.runInThisContext).
 			evalScript: script,
 		};
@@ -163,6 +172,7 @@ export function __compile(
 				inFieldInitializer,
 				directEvalContext,
 				script,
+				dynamicFunctionBodyStart,
 				true,
 			);
 			if (empty !== undefined) return empty;
@@ -176,6 +186,7 @@ export function __compile(
 			inFieldInitializer,
 			directEvalContext,
 			script,
+			dynamicFunctionBodyStart,
 			buffer,
 			prepared.semanticallyEmpty,
 		);
