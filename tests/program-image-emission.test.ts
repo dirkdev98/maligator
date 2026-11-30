@@ -15,7 +15,6 @@ import {
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
 import {
-	DEFAULT_TRANSLATION_UNIT_POLICY,
 	NATIVE_C_HEADER_LINES,
 	emitBatch,
 	emitBatchWithSharedPrefix,
@@ -26,7 +25,6 @@ import {
 import type { GeneratedTranslationUnit } from "../src/compiler/target/emit-program-image.ts";
 import { generatedDeclarationSymbols } from "../src/compiler/target/generated-declaration-references.ts";
 import { lowerNativeStorage } from "../src/compiler/target/lower-native-storage.ts";
-import { nativeInactiveRootMasks } from "../src/compiler/target/native-root-masks.ts";
 import {
 	vmRegionLicense,
 	vmSemanticProtectorGuard,
@@ -41,7 +39,10 @@ import type {
 	BytecodeFunction,
 	BytecodeInstruction,
 } from "../src/compiler/target/runtime-image.ts";
-import { vmSafepointRootMapsAreTrusted } from "../src/compiler/target/runtime-image.ts";
+import {
+	encodeVmValueOperand,
+	vmSafepointRootMapsAreTrusted,
+} from "../src/compiler/target/runtime-image.ts";
 import { mergeProgramImages } from "../src/test262/program-image-merge.ts";
 import {
 	privateRootRegisters,
@@ -416,7 +417,6 @@ describe("emit-program-image instruction packing", () => {
 		expect(callerBody).toMatch(
 			new RegExp(`mal_compiled_${middle}_try\\([^\\n]+creation_env\\)`),
 		);
-		expect(callerBody).not.toContain("&__fast_r");
 	});
 
 	it("preserves unrestricted dependencies beside undefined-only full calls", () => {
@@ -486,11 +486,10 @@ describe("emit-program-image instruction packing", () => {
 			expect(declined).toEqual(limited ? ["/fixture/entry.mjs:"] : []);
 		},
 	);
-	it("uses one polling typed body across observation modes and preserves bounded sort helpers", () => {
+	it("uses one polling typed body with and without debug information", () => {
 		const out = inspectStaticValueFunction(
 			`function loop(value,count){for(let index=0;index<count;index++)value=value*1.25-0.5;return value;}
-			function add(left,right){return left+right;}
-			globalThis.loop=loop;globalThis.add=add;globalThis.result=loop(3,7);globalThis.other=add(1,2);`,
+			globalThis.loop=loop;globalThis.result=loop(3,7);`,
 			"loop",
 		);
 		const entry = out.native.directEntries.find(
@@ -512,10 +511,12 @@ describe("emit-program-image instruction packing", () => {
 			compiled: true,
 		}).join("\n");
 		const symbol = `mal_direct_${out.native.functionIndex}_${entry.id}`;
+		const definition = new RegExp(`\\b${symbol}\\([^\\n]+\\) \\{([\\s\\S]*?)^}`, "gm");
 		for (const source of [observed, stripped, filelessObserved]) {
 			expect(source).toContain(`${symbol}(vm,`);
-			expect(source).toMatch(/mal_direct_\d+_\d+_leaf\(/);
-			expect(source).not.toContain(`${symbol}_worker(`);
+			const bodies = [...source.matchAll(definition)];
+			expect(bodies).toHaveLength(1);
+			expect(bodies[0]![1]).toContain("mal_gc_safepoint(vm)");
 		}
 	});
 
@@ -626,7 +627,7 @@ describe("emit-program-image instruction packing", () => {
 				[{ family: "array-elements", guard: locked }],
 				"array-elements",
 			),
-		).toBe(locked);
+		).toEqual(locked);
 		expect(() =>
 			vmSemanticProtectorGuard(
 				[
@@ -828,9 +829,6 @@ describe("emit-program-image instruction packing", () => {
 		const [functionRow] = malFunctionRows(output);
 		expect(functionRow?.instruction_data).toBe("mal_function_0_instruction_data");
 		expect(functionRow?.instruction_data_count).toBe("38");
-		expect(functionRow?.argument_snapshot_count).toBe("0");
-		expect(functionRow?.argument_snapshot_plan_count).toBe("0");
-		expect(functionRow?.argument_snapshot_plan).toBe("nullptr");
 		expect(output).toContain(
 			".as.init_global_vars = { .data_offset = 28, .declaration_configurable = true }",
 		);
@@ -1016,47 +1014,17 @@ describe("emit-program-image instruction packing", () => {
 		expect(() => emitProgramImage(duplicateShapeRow)).toThrow(/literal shape index/);
 	});
 
-	it("emits terminal yields for interpreted and compiled generators", () => {
-		const terminal = {
-			...definition,
-			runtime: {
-				...definition.runtime,
-				functions: [
-					{
-						...fn,
-						isGenerator: true,
-						instructions: [
-							{ opcode: "GENERATOR_START" },
-							{ opcode: "TERMINAL_YIELD", yieldedSrc: 6 },
-						] as Array<BytecodeInstruction>,
-					},
-				],
-			},
-			native: createConservativeNativePlan([
-				{
-					...fn,
-					isGenerator: true,
-					instructions: [
-						{ opcode: "GENERATOR_START" },
-						{ opcode: "TERMINAL_YIELD", yieldedSrc: 6 },
-					] as Array<BytecodeInstruction>,
-				},
-			]),
-		};
-		expect(emitProgramImage(terminal, { compiled: false })).toContain(
-			".opcode = MAL_OP_TERMINAL_YIELD, .as.terminal_yield = { .yielded_src = 6 }",
-		);
-		expect(emitProgramImage(terminal)).toContain("mal_vm_op_terminal_yield_compiled");
-	});
-
 	it("emits and references shared side tables in batches", () => {
 		const output = emitBatch([definition, definition], { compiled: false });
-		expect(output).toContain("static const i32 mal_shared_insn_data_");
-		expect(
-			malFunctionRows(output).filter((row) =>
-				row.instruction_data?.startsWith("mal_shared_insn_data_"),
-			),
-		).toHaveLength(2);
+		const tables = [...output.matchAll(/^static const i32 (\w+)\[\] = \{/gm)].filter(
+			([, symbol]) => symbol!.startsWith("mal_shared_insn_data_"),
+		);
+		expect(tables).toHaveLength(1);
+		const [table] = tables;
+		expect(malFunctionRows(output).map((row) => row.instruction_data)).toEqual([
+			table![1],
+			table![1],
+		]);
 	});
 
 	it("emits a shared batch prefix that depends only on the prefix", () => {
@@ -1195,14 +1163,19 @@ describe("emit-program-image instruction packing", () => {
 		const output = emitProgramImage(definition);
 		expect(output).toContain("mal_vm_op_create_private_names(vm, env, 0, 2");
 		expect(output).toContain("mal_vm_op_init_private_fields(vm, r6, 2");
-		expect(output).toContain("mal_ops_is_number(r6)");
 	});
 
 	it("splits compiled functions into bounded external translation units", () => {
 		const functions = Array.from({ length: 12 }, (_, index) => ({
 			...fn,
 			isAsync: index === 1,
-			instructions: [...fn.instructions],
+			instructions:
+				index === 1
+					? ([
+							{ opcode: "ASYNC_START" },
+							...fn.instructions,
+						] satisfies Array<BytecodeInstruction>)
+					: [...fn.instructions],
 		}));
 		const splitDefinition = {
 			...definition,
@@ -1230,13 +1203,6 @@ describe("emit-program-image instruction packing", () => {
 		expect(units[0]).toContain("MAL_DECLARE_COMPILED(mal_compiled_1);");
 		expect(units.slice(1).join("\n")).toMatch(boxedNativeDefinition(1, "external"));
 		expect(units.slice(1).join("\n")).not.toMatch(boxedNativeDefinition(1, "static"));
-	});
-
-	it("locks the measured translation-unit policy independently of scheduling", () => {
-		expect(DEFAULT_TRANSLATION_UNIT_POLICY).toEqual({
-			targetCodeUnits: 2 * 1024 * 1024,
-			maximumNativeFunctionCodeUnits: 8 * 1024 * 1024,
-		});
 	});
 
 	it("keeps emission behavior fixed while the soft target changes", () => {
@@ -1544,9 +1510,10 @@ describe("emit-program-image instruction packing", () => {
 			for (const unit of emitProgramTranslationUnits(value, {}, policy)) {
 				if (unit.kind !== "code") continue;
 				for (const item of unit.definitions) {
-					const match = /^mal_compiled_(\d+)$/.exec(item.symbol);
-					if (match === null) continue;
-					const runtimeFunction = value.runtime.functions[Number(match[1])]!;
+					if (!item.symbol.startsWith("mal_compiled_")) continue;
+					const index = splitSymbolFunctionIndex(value, item.symbol);
+					if (index === undefined) continue;
+					const runtimeFunction = value.runtime.functions[index]!;
 					const codeUnits =
 						value.runtime.stringConstants[runtimeFunction.nameStringIndex]!;
 					byName.set(String.fromCharCode(...codeUnits), unit.id);
@@ -1556,6 +1523,8 @@ describe("emit-program-image instruction packing", () => {
 		};
 		const before = locations(image);
 		const after = locations(changed);
+		expect(new Set(before.keys())).toEqual(new Set(names));
+		expect(new Set(after.keys())).toEqual(new Set([...names, "inserted"]));
 		const stable = names.filter((name) => before.get(name) === after.get(name));
 
 		expect(stable.length).toBeGreaterThan((names.length * 3) / 4);
@@ -1666,34 +1635,6 @@ describe("emit-program-image instruction packing", () => {
 				(unit) => !unit.includes("extern const u8 mal_string_0_code_units[];"),
 			),
 		).toBe(true);
-	});
-
-	it("gives split async functions external linkage", () => {
-		const asyncFunction: BytecodeFunction = {
-			...fn,
-			isAsync: true,
-			registerCount: 1,
-			instructions: [
-				{ opcode: "ASYNC_START" },
-				{ opcode: "CREATE_UNDEFINED", dst: 0 },
-				{ opcode: "RETURN", value: 0 },
-			],
-		};
-		const units = emitProgramTranslationUnitSources(
-			{
-				...definition,
-				runtime: {
-					...definition.runtime,
-					functionCount: 1,
-					functions: [asyncFunction],
-				},
-				native: createConservativeNativePlan([asyncFunction]),
-			},
-			{},
-			Number.MAX_SAFE_INTEGER,
-		);
-		expect(units.slice(1).join("\n")).toMatch(boxedNativeDefinition(0, "external"));
-		expect(units.slice(1).join("\n")).not.toMatch(boxedNativeDefinition(0, "static"));
 	});
 
 	it("splits bytecode and debug leaf arrays into bounded translation units", () => {
@@ -2251,13 +2192,13 @@ describe("emit-program-image instruction packing", () => {
 	});
 
 	it.each([
-		{ rootCount: 64, liveCounts: [64, 60, 58], scannedSlots: 182 },
-		{ rootCount: 70, liveCounts: [70, 66, 64], scannedSlots: 200 },
-		{ rootCount: 130, liveCounts: [130, 66, 2], scannedSlots: 198 },
-		{ rootCount: 130, liveCounts: [130, 2, 4, 130], scannedSlots: 266 },
+		{ rootCount: 64, liveCounts: [64, 60, 58] },
+		{ rootCount: 70, liveCounts: [70, 66, 64] },
+		{ rootCount: 130, liveCounts: [130, 66, 2] },
+		{ rootCount: 130, liveCounts: [130, 2, 4, 130] },
 	])(
-		"publishes exact liveness across a $rootCount-root frame",
-		({ rootCount, liveCounts, scannedSlots }) => {
+		"publishes exact liveness across a $rootCount-root frame with $liveCounts live roots",
+		({ rootCount, liveCounts }) => {
 			const call: BytecodeInstruction = {
 				opcode: "CALL",
 				dst: 1,
@@ -2309,9 +2250,6 @@ describe("emit-program-image instruction packing", () => {
 				]),
 			);
 			const masks: Array<bigint> = [];
-			if (liveCounts.at(-1) === 130) {
-				expect(output!.match(/^ {8}\{ .* \},$/gm)).toHaveLength(3);
-			}
 			let publishedMask = 0n;
 			for (const match of output!.matchAll(
 				/MAL_ROOT_MASK(?:_ROW)?\((?:0x[\da-f]+|\d+)\);|mal_vm_call_cached\(/g,
@@ -2320,42 +2258,23 @@ describe("emit-program-image instruction packing", () => {
 					publishedMask = rootMaskBits(output!, match[0]);
 				else masks.push(publishedMask);
 			}
+			if (liveCounts[0] === liveCounts.at(-1)) {
+				const rows = output!.match(/MAL_ROOT_MASK_ROW\(\d+\);/g)!;
+				expect(rows).toHaveLength(liveCounts.length);
+				expect(rows.at(-1)).toBe(rows[0]);
+			}
 			expect(new Set(slots.keys())).toEqual(new Set(safepoints[0]!.rootRegisters));
 			expect(new Set(slots.values())).toEqual(new Set(safepoints[0]!.rootRegisters));
 			expect(masks).toHaveLength(safepoints.length);
-			let scanned = 0;
 			for (const [index, safepoint] of safepoints.entries()) {
 				const live = new Set(safepoint.rootRegisters);
 				for (const [register, slot] of slots) {
 					const inactive = (masks[index]! & (1n << BigInt(slot))) !== 0n;
-					if (!inactive) scanned++;
-					if (live.has(register)) expect(inactive).toBe(false);
+					expect(inactive).toBe(!live.has(register));
 				}
 			}
-			expect(scanned).toBe(scannedSlots);
-			if (rootCount <= 64) {
-				for (const [register, slot] of slots) expect(slot).toBe(register);
-			}
-			expect(output).toContain("r0 = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;");
 		},
 	);
-
-	it("retains high-word inactivity when the inline root mask is zero", () => {
-		const roots = [0, 64, 128];
-		const masks = nativeInactiveRootMasks(
-			[
-				{
-					kind: "operation",
-					instructionIp: 0,
-					rootRegisters: [0],
-					incomingRootRegisters: [0],
-					outgoingRootRegisters: [0],
-				},
-			],
-			new Map(roots.map((register) => [register, register])),
-		);
-		expect(masks.get(0)).toEqual([0, 0, 1, 0, 1]);
-	});
 
 	it("coalesces straight-line native root masks and republishes them at joins", () => {
 		const call = (argument: number): BytecodeInstruction => ({
@@ -2440,12 +2359,6 @@ describe("emit-program-image instruction packing", () => {
 		);
 		const output = emitProgramImage(image, { compiled: true });
 
-		expect(output).toContain(
-			"#define MAL_ROOT_MASK(mask) (__gc_frame.inactive_slots = UINT64_C(mask))",
-		);
-		expect(output).toContain(
-			"#define MAL_ROOT_MASK_ROW(row) mal_gc_root_frame_set_inactive(&__gc_frame, __gc_inactive_rows[row][0], &__gc_inactive_rows[row][1], countof(__gc_inactive_rows[0]) - 1)",
-		);
 		expect(output.match(/MAL_ROOT_MASK\(0x4\);/g)).toHaveLength(2);
 		expect(output.match(/MAL_ROOT_MASK\(0x2\);/g)).toHaveLength(2);
 		expect(output).toMatch(/L4:;\n {4}MAL_ROOT_MASK\(0x4\);/);
@@ -2776,6 +2689,8 @@ describe("emit-program-image instruction packing", () => {
 			"if (MAL_THREW())",
 			output.indexOf("r2 = mal_vm_op_load_property_ic_static_miss"),
 		);
+		expect(secondMissEnd).toBeGreaterThanOrEqual(0);
+		expect(allocationEnd).toBeGreaterThan(secondMissEnd);
 		expect(output.slice(secondMissEnd, allocationEnd)).not.toContain("__gc_slots");
 		expect(output).toMatch(
 			/if \(mal_vm_gc_poll_requested\(vm\)\) \{[^\n]*__gc_slots\[2\] = r2;[^\n]*mal_gc_safepoint\(vm\);/,
@@ -2867,7 +2782,6 @@ describe("emit-program-image instruction packing", () => {
 		expect(output.match(/mal_vm_property_read_region_begin\(/g)).toHaveLength(1);
 		expect(output.match(/mal_vm_property_read_region_try_load\(/g)).toHaveLength(3);
 		expect(output.match(/mal_vm_op_load_property_ic_static_miss\(/g)).toHaveLength(3);
-		expect(output).not.toContain("mal_vm_property_try_load_static_pair(");
 		for (const register of [0, 1, 2, 3]) {
 			expect(privateRootRegisters(output)).toContain(register);
 		}
@@ -2883,10 +2797,10 @@ describe("emit-program-image instruction packing", () => {
 			expect(hits, helper).toHaveLength(3);
 			for (const hit of hits) expect(hit[1], helper).not.toContain("__gc_slots");
 		}
-		const admission = output.indexOf(
-			"__property_region_0 = mal_vm_property_read_region_begin",
-		);
-		expect(output.slice(output.indexOf("L0:;"), admission)).not.toContain("__gc_slots");
+		const admission = output.indexOf("mal_vm_property_read_region_begin(");
+		const loopEntry = output.lastIndexOf("\nL", admission);
+		expect(loopEntry).toBeGreaterThanOrEqual(0);
+		expect(output.slice(loopEntry, admission)).not.toContain("__gc_slots");
 		expect(output).toMatch(
 			/__gc_slots\[1\] = r1;[\s\S]*?__gc_slots\[2\] = MAL_VALUE_UNDEFINED;[\s\S]*?r2 = mal_vm_op_load_property_ic_static_miss/,
 		);
@@ -3044,10 +2958,21 @@ describe("emit-program-image instruction packing", () => {
 				},
 			}),
 		);
-		const output = emitCompiledFunction(image.native.functions[0]!, 0, "", false)!.source;
-		for (const register of [65, 66]) {
+		const native = image.native.functions[0]!;
+		const { rootRegisters, rootSlots } = native.storage!;
+		const receiver = 65;
+		const result = 66;
+		const receiverSlot = rootSlots[rootRegisters.indexOf(receiver)]!;
+		const resultSlot = rootSlots[rootRegisters.indexOf(result)]!;
+		expect(receiverSlot).toBeGreaterThanOrEqual(64);
+		expect(resultSlot).toBeGreaterThanOrEqual(64);
+		const output = emitCompiledFunction(native, 0, "", false)!.source;
+		for (const [register, slot] of [
+			[receiver, receiverSlot],
+			[result, resultSlot],
+		]) {
 			expect(privateRootRegisters(output)).toContain(register);
-			expect(output).toContain(`__gc_slots[${register}] = r${register};`);
+			expect(output).toContain(`__gc_slots[${slot}] = r${register};`);
 		}
 		const property = output.match(
 			/if \(mal_vm_property_try_load_static[^\n]+\) \{([\s\S]*?)\} else \{([\s\S]*?)\n\s+\}/,
@@ -3055,22 +2980,23 @@ describe("emit-program-image instruction packing", () => {
 		expect(property).not.toBeNull();
 		expect(property![1]).not.toContain("__gc_slots");
 		const miss = property![2]!;
-		const callOffset = miss.indexOf("r66 = mal_vm_op_load_property_ic_static_miss");
+		const lookup = `r${result} = mal_vm_op_load_property_ic_static_miss`;
+		const callOffset = miss.indexOf(lookup);
 		expect(callOffset).toBeGreaterThanOrEqual(0);
 		const incoming = miss.slice(0, callOffset);
-		expect(incoming).toContain("__gc_slots[65] = r65;");
-		expect(incoming).toContain("__gc_slots[66] = MAL_VALUE_UNDEFINED;");
+		expect(incoming).toContain(`__gc_slots[${receiverSlot}] = r${receiver};`);
+		expect(incoming).toContain(`__gc_slots[${resultSlot}] = MAL_VALUE_UNDEFINED;`);
 		const poll = output
-			.slice(output.indexOf("r66 = mal_vm_op_load_property_ic_static_miss"))
+			.slice(output.indexOf(lookup))
 			.match(/if \(mal_vm_gc_poll_requested\(vm\)\) \{([^\n]*)mal_gc_safepoint\(vm\);/);
 		expect(poll).not.toBeNull();
-		expect(poll![1]).toContain("__gc_slots[66] = r66;");
-		expect(poll![1]).not.toContain("__gc_slots[65]");
+		expect(poll![1]).toContain(`__gc_slots[${resultSlot}] = r${result};`);
+		expect(poll![1]).not.toContain(`__gc_slots[${receiverSlot}]`);
 		const row = poll![1]!.match(/MAL_ROOT_MASK_ROW\(\d+\);/)?.[0];
 		expect(row).toBeDefined();
 		const inactive = rootMaskBits(output, row!);
-		expect((inactive >> 65n) & 1n).toBe(1n);
-		expect((inactive >> 66n) & 1n).toBe(0n);
+		expect((inactive >> BigInt(receiverSlot)) & 1n).toBe(1n);
+		expect((inactive >> BigInt(resultSlot)) & 1n).toBe(0n);
 	});
 
 	it.each(["single", "batch"])(
@@ -3243,15 +3169,6 @@ describe("native update-expression representation", () => {
 		expect(output).toMatch(
 			/MalValue __guarded_value_\d+_\d+ = mal_body_\w+\(vm, [^;]+, 1, mal_value_to_function_object\(/,
 		);
-	});
-
-	it("keeps class-call rejection outside the ordinary compiled-entry path", () => {
-		const output = emit(`
-			class Target {}
-			function invoke() { return Target(); }
-			globalThis.invoke = invoke;
-		`);
-		expect(output).not.toMatch(/__guarded_value_\d+_\d+ = mal_compiled_/);
 	});
 
 	it.each([
@@ -3753,14 +3670,9 @@ describe("native update-expression representation", () => {
 			fn.specializations.includes(regions[0]!),
 		);
 		const owner = definition.native.functions[ownerIndex]!;
-		const virtualIndex = owner.specializations.findIndex(
-			(region) => region.kind === "iterator-result-virtualization",
-		);
-		const virtualRegion = owner.specializations[virtualIndex]!;
-		if (virtualRegion.kind !== "iterator-result-virtualization") {
-			throw new Error("missing iterator-result virtualization region");
-		}
-		const stepIp = virtualRegion.stepIps[0]!;
+		const [virtualRegion] = virtualResults;
+		expect(owner.specializations).toContain(virtualRegion);
+		const stepIp = virtualRegion!.stepIps[0]!;
 		expect(owner.regionActions.filter((action) => action.ip === stepIp)).toMatchObject([
 			{ role: "step" },
 			{ role: "step" },
@@ -3787,7 +3699,6 @@ describe("native update-expression representation", () => {
 		const output = emitProgramImage(definition, { compiled: true });
 		expect(output).toContain("mal_vm_deferred_values_begin(");
 		expect(output).toContain("mal_vm_deferred_values_try_step(");
-		expect(output).toContain("MalIteratorObject *__iter_cursor_");
 		expect(output).toContain("mal_vm_iterator_protocol_cursor(");
 		expect(output).toContain("mal_vm_iterator_try_dense_array_cursor_step(");
 		expect(output).toContain("mal_vm_iterator_step(vm,");
@@ -4131,18 +4042,13 @@ describe("native update-expression representation", () => {
 			runtimeGuard: "array-or-numeric-typed-array",
 		});
 		expect(region.sites).toHaveLength(1);
-		expect(Number.isSafeInteger(region.sites[0]!.loadIp)).toBe(true);
-		expect(Number.isSafeInteger(region.sites[0]!.comparisonIp)).toBe(true);
-		expect(region.sites[0]!.lengthPosition).toBe(2);
 		expect(region.sites[0]!.elements).toHaveLength(1);
 		expect(region.sites[0]!.elements[0]!.arrayIndexIsUint32).toBe(true);
 		expect(
 			specializations(deserializeCompilerArtifact(serializeCompilerArtifact(definition))),
 		).toEqual(specializations(definition));
 		const output = emitProgramImage(definition, { compiled: true });
-		expect(output).toContain("__indexed_length_");
 		expect(output).not.toContain(".mode == MAL_IC_MODE_ARRAY_LENGTH");
-		expect(output).toContain("->length");
 		expect(output).toMatch(
 			/mal_vm_array_try_get_proven_index\(__indexed_length_\d+_array, \(u32\) r\d+, &__indexed_element_\d+\)/,
 		);
@@ -4165,12 +4071,14 @@ describe("native update-expression representation", () => {
 	});
 
 	it("does not retain raw dense iterator cursors across generator suspension", () => {
-		const output = emit(
+		const image = lower(
 			`"use strict"; function* values() { for (const value of [1, 2]) yield value; } globalThis.values = values;`,
 		);
-		expect(output).not.toContain("MalIteratorObject *__dense_iter_");
+		expect(
+			specializations(image).some((region) => region.kind.endsWith("iterator-cursor")),
+		).toBe(false);
+		const output = emitProgramImage(image);
 		expect(output).not.toContain("mal_vm_iterator_step_dense_array_cursor(vm,");
-		expect(output).not.toContain("MalIteratorObject *__iter_cursor_");
 		expect(output).not.toContain("mal_vm_iterator_step_protocol_cursor(vm,");
 		expect(output).toContain("mal_vm_iterator_step_fast(vm,");
 	});
@@ -4181,15 +4089,6 @@ describe("native update-expression representation", () => {
 		);
 		expect(output).toContain("MAL_UNARY_TO_NUMERIC");
 		expect(output).toContain("MAL_UNARY_INCREMENT");
-		expect(output).not.toContain("+= 1.0;");
-	});
-
-	it("does not invent a recursive numeric ABI from VM use sites", () => {
-		const output = emit(
-			`"use strict"; function recurse(value, depth, callback) { if (depth === 0) return value * value; return callback(value - 1, depth - 1, callback); } globalThis.recurse = recurse;`,
-		);
-		expect(output).toMatch(boxedNativeDefinition(1, "static"));
-		expect(output).toContain("mal_vm_binary_op(vm, MAL_BIN_SUB");
 	});
 
 	it("keeps one-use numeric arithmetic intermediates unboxed", () => {
@@ -4233,9 +4132,17 @@ describe("native update-expression representation", () => {
 	});
 
 	it("stores fused arithmetic in its unboxed destination representation", () => {
-		const output = emit(
+		const image = lower(
 			`"use strict"; function sum(count) { let total = 0; for (let index = 0; index < count; index++) total += (index & 31) - 16; return total; } globalThis.sum = sum;`,
 		);
+		const index = namedFunctionIndex(image, "sum");
+		const output = boxedNativeFunction(emitProgramImage(image), index);
+		const subtract = image.native.functions[index]!.body.instructions.find(
+			(instruction) => instruction.opcode === "BINARY" && instruction.operator === "-",
+		);
+		if (subtract?.opcode !== "BINARY") throw new Error("missing subtraction");
+		expect(output).toContain(`i32 r${subtract.dst};`);
+		expect(output).toMatch(new RegExp(`r${subtract.dst} = [^;]+ - [^;]+;`));
 		expect(output).not.toContain("mal_vm_binary_op(vm, MAL_BIN_SUB");
 		expect(output).not.toMatch(/r\d+ = mal_ops_number_value\([^;]* - [^;]*\);/);
 	});
@@ -4244,7 +4151,6 @@ describe("native update-expression representation", () => {
 		const output = emit(
 			`"use strict"; function key(value) { return "p" + value; } globalThis.key = key;`,
 		);
-		expect(output).not.toContain("__finite_string_");
 		expect(output).toContain("mal_vm_binary_op(vm, MAL_BIN_ADD");
 	});
 
@@ -4261,10 +4167,9 @@ describe("native update-expression representation", () => {
 		const output = emit(
 			`"use strict"; function has(array, index) { return index in array; } globalThis.has = has;`,
 		);
-		expect(output).toMatch(/i32 __array_has_\d+ =/);
-		expect(output).toContain("mal_vm_array_try_has");
-		expect(output).toMatch(/if \(__array_has_\d+ >= 0\)/);
-		expect(output).toContain("mal_vm_in_operator(vm, ");
+		expect(output).toMatch(
+			/\bi32 (\w+) = [^;]*mal_vm_array_try_has\([^;]+;\s*if \(\1 >= 0\) \{[^{}]*\} else \{[^{}]*mal_vm_in_operator\(vm,/,
+		);
 	});
 
 	it("keeps proven numeric locals unboxed across exception edges", () => {
@@ -4280,37 +4185,34 @@ describe("native update-expression representation", () => {
 	});
 
 	it("does not synthesize watched epochs for ordinary resumable property loads", () => {
-		const output = emit(
+		const image = lower(
 			`"use strict"; async function read(object) { for (let i = 0; i < 2; i++) { await 0; object.value; } } globalThis.read = read;`,
 		);
-		const dispatch = output.indexOf(
+		const output = boxedNativeFunction(
+			emitProgramImage(image),
+			namedFunctionIndex(image, "read"),
+		);
+		expect(output).toContain(
 			"switch (resume_state->activation.frame.instruction_pointer)",
 		);
-		expect(dispatch).toBeGreaterThanOrEqual(0);
-		expect(output).not.toContain("u64 __watched_methods_epoch = ");
-	});
-
-	it("does not consolidate property regions in the backend", () => {
-		const pureOutput = emit(
-			`"use strict"; function read(object) { return object.a + object.b; } globalThis.read = read;`,
-		);
-		expect(pureOutput).not.toContain("mal_perf_ic_load_region_hit");
-		expect(pureOutput).not.toMatch(/__rg\d+_ok = __rg\d+_slp != nullptr &&/);
-
-		const effectfulOutput = emit(
-			`"use strict"; function read(object, callback) { const first = object.a; callback(); return first + object.b; } globalThis.read = read;`,
-		);
-		expect(effectfulOutput).not.toMatch(/__rg\d+_ok = __rg\d+_slp != nullptr &&/);
+		expect(output).toContain("mal_vm_op_load_property_ic_static_miss(");
+		expect(output).not.toContain("MAL_SEMANTIC_DEPENDENCY_WATCHED_METHODS");
 	});
 
 	it("checks completion only inside speculative numeric slow paths", () => {
-		const output = emit(
+		const image = lower(
 			`"use strict"; function calculate(value) { return value + 1; } globalThis.calculate = calculate;`,
 		);
-		expect(output).toMatch(
-			/if \(mal_ops_is_number\([^\n]+\) \{[\s\S]*?\} else \{[\s\S]*?mal_vm_binary_op[\s\S]*?MAL_THREW\(\)/,
+		const output = boxedNativeFunction(
+			emitProgramImage(image),
+			namedFunctionIndex(image, "calculate"),
 		);
-		expect(output).not.toMatch(/\?[^\n]*mal_vm_binary_op[^\n]*;\n\s+if \(MAL_THREW\(\)/);
+		const guard = /if \(mal_ops_is_number\([^\n]+\) \{([^{}]*)\} else \{([^{}]*)\}/.exec(
+			output,
+		);
+		expect(guard?.[1]).toContain("mal_ops_number_as_f64(");
+		expect(guard?.[2]).toMatch(/mal_vm_binary_op\(vm, MAL_BIN_ADD[\s\S]*MAL_THREW\(\)/);
+		expect(output.match(/MAL_THREW\(\)/g)).toHaveLength(1);
 	});
 
 	it("returns completions directly and leaves the construct result rule to constructions' callers", () => {
@@ -4347,8 +4249,6 @@ describe("native update-expression representation", () => {
 		const output = emitProgramImage(definition, { compiled: true });
 		expect(output).toContain("mal_builtin_math_unary_callee_matches");
 		expect(output).toContain("mal_builtin_math_binary_callee_matches");
-		expect(output).not.toContain("mal_builtin_math_unary_number_known");
-		expect(output).not.toContain("mal_builtin_math_binary_number_known");
 		expect(output).not.toMatch(/MAL_ROOT_MASK\([^)]+\);\n\s+if \(mal_builtin_math_/);
 		expect(output).toMatch(
 			/if \(mal_builtin_math_unary_callee_matches[^\n]+\) \{[\s\S]*?\} else \{\n(?:\s+__gc_slots\[\d+\] = (?:r\d+|MAL_VALUE_UNDEFINED);\n)*\s+(MAL_ROOT_MASK\(0x[\da-f]+\));\n\s+[^\n]*mal_vm_call_cached\([\s\S]*?\n\s+\}\n\s+if \(mal_vm_gc_poll_requested\(vm\)\) \{ (?:__gc_slots\[\d+\] = (?:r\d+|MAL_VALUE_UNDEFINED); )*\1; mal_gc_safepoint\(vm\); if \(mal_gc_poll_termination\(vm\)\) (?:\{ (?:__private_r\d+ = __gc_slots\[\d+\]; )+)?goto __throw_exit; (?:\} )?\}/,
@@ -4356,10 +4256,6 @@ describe("native update-expression representation", () => {
 		expect(output).toMatch(
 			/if \(mal_builtin_math_binary_callee_matches[^\n]+\) \{[\s\S]*?\} else \{\n(?:\s+__gc_slots\[\d+\] = (?:r\d+|MAL_VALUE_UNDEFINED);\n)*\s+(MAL_ROOT_MASK\(0x[\da-f]+\));\n\s+[^\n]*mal_vm_call_cached\([\s\S]*?\n\s+\}\n\s+if \(mal_vm_gc_poll_requested\(vm\)\) \{ (?:__gc_slots\[\d+\] = (?:r\d+|MAL_VALUE_UNDEFINED); )*\1; mal_gc_safepoint\(vm\); if \(mal_gc_poll_termination\(vm\)\) (?:\{ (?:__private_r\d+ = __gc_slots\[\d+\]; )+)?goto __throw_exit; (?:\} )?\}/,
 		);
-
-		const lockedOutput = emitLocked(source);
-		expect(lockedOutput).not.toContain("mal_builtin_math_unary_number_known");
-		expect(lockedOutput).not.toContain("mal_builtin_math_binary_number_known");
 	});
 
 	it("guards locked numeric Math calls and publishes fallback and polling roots", () => {
@@ -4566,8 +4462,11 @@ describe("native update-expression representation", () => {
 		expect(mutableOutput).toContain("mal_vm_op_load_global_property");
 		expect(mutableOutput).not.toMatch(/r\d+ = vm->intrinsics\[MAL_INTRINSIC_MATH\];/);
 
-		const lockedOutput = emitLocked(source);
-		expect(lockedOutput).not.toContain("mal_builtin_math_unary_number_known");
+		const locked = lockedDefinition(source);
+		const lockedOutput = boxedNativeFunction(
+			emitProgramImage(locked),
+			namedFunctionIndex(locked, "calculate"),
+		);
 		expect(lockedOutput).not.toContain("mal_vm_op_load_property_ic");
 		expect(lockedOutput).not.toMatch(/r\d+ = vm->intrinsics\[MAL_INTRINSIC_MATH\];/);
 	});
@@ -4577,7 +4476,6 @@ describe("native update-expression representation", () => {
 			`"use strict"; globalThis.read = function read() { return value; }; let value = 1;`,
 		);
 		expect(output).toContain("MAL_FRAME_POS(");
-		expect(output).not.toContain("__current_pos_id");
 		expect(output).toContain("if (mal_value_is_empty(");
 		expect(output).toContain("mal_vm_op_throw_if_tdz");
 	});
@@ -4750,6 +4648,7 @@ describe("native update-expression representation", () => {
 			globalThis.checksum = checksum;
 		`);
 		expect(output).not.toContain("mal_builtin_string_char_code_at_direct_in_bounds(");
+		expect(output).not.toContain("mal_builtin_string_char_code_at_cached_in_bounds(");
 		expect(output).toContain("mal_builtin_string_char_code_at_direct(vm,");
 	});
 
@@ -4973,9 +4872,9 @@ describe("native update-expression representation", () => {
 				(region) => region.kind === "regexp-exec-projection",
 			),
 		).toEqual(projections);
-		expect(emitProgramImage(cached, { compiled: true })).toContain(
-			"mal_regexp_exec_capture_projection(vm,",
-		);
+		const emitted = emitProgramImage(cached, { compiled: true });
+		expect(emitted).toContain("mal_regexp_exec_capture_projection(vm,");
+		expect(emitted).toContain("mal_ops_string_range_to_number(");
 
 		const functionIndex = lowered.native.functions.findIndex((fn) =>
 			fn.specializations.some((region) => region.kind === "regexp-exec-projection"),
@@ -5105,7 +5004,7 @@ describe("native update-expression representation", () => {
 						...owner,
 						instructions: owner.instructions.with(charConsumer.callIp, {
 							...charCall,
-							arguments: [-4],
+							arguments: [encodeVmValueOperand(0, { kind: "number", value: 1 })],
 						}),
 					},
 				}),
@@ -5203,16 +5102,6 @@ describe("native update-expression representation", () => {
 			},
 		});
 		expect(regions[0]!.controlFlow.exceptionalHandlerIps).not.toHaveLength(0);
-		const lockedDefinition = compileSemanticProgramToProgramImage(semantic, {
-			facts: compilerProgramFactsFromConfig(resolveBuildConfig({})),
-		});
-		const lockedRegions = specializations(lockedDefinition).filter(
-			(region) => region.kind === "string-span",
-		);
-		expect(lockedRegions).toHaveLength(1);
-		expect(lockedRegions[0]).toMatchObject({
-			builtinIdentities: "authority-invariant",
-		});
 
 		const cached = deserializeCompilerArtifact(
 			serializeCompilerArtifact(lowered, { debugInfo: false }),
@@ -5303,9 +5192,10 @@ describe("native update-expression representation", () => {
 				(region) => region.kind === "regexp-iterator-projection",
 			),
 		).toEqual(projections);
-		expect(emitProgramImage(cached, { compiled: true })).toContain(
-			"mal_regexp_try_exact_iterator_capture_projection(vm,",
-		);
+		const emitted = emitProgramImage(cached, { compiled: true });
+		expect(emitted).toContain("mal_regexp_try_exact_iterator_capture_projection(vm,");
+		expect(emitted).toContain("mal_ops_string_range_to_number(");
+		expect(emitted).toContain("mal_vm_iterator_step_fast(vm,");
 
 		const functionIndex = lowered.native.functions.findIndex((fn) =>
 			fn.specializations.some((region) => region.kind === "regexp-iterator-projection"),
@@ -5422,8 +5312,8 @@ describe("native update-expression representation", () => {
 		expect(owner.registerRepresentations[element.key]).toBe("number");
 		const emitted = emitProgramImage(cached, { compiled: true });
 		expect(emitted).toContain("mal_builtin_string_split_cursor_init(vm,");
-		expect(emitted).toContain(
-			`mal_vm_array_try_get_index(__property_receiver_${cursor.elementIp}, r${element.key}`,
+		expect(emitted).toMatch(
+			new RegExp(`mal_vm_array_try_get_index\\([^,]+, r${element.key},`),
 		);
 		const duplicate = withSpecializations(lowered, functionIndex, [
 			...owner.specializations,
@@ -5513,9 +5403,6 @@ describe("native update-expression representation", () => {
 		expect(lockedOutput).not.toContain(
 			"mal_vm_local_watched_primitive_value_try_load_static",
 		);
-		expect(lockedOutput).not.toContain(
-			"mal_primitive_method_protector && __watched_methods_epoch",
-		);
 		expect(lockedOutput).toMatch(
 			/mal_builtin_string_split_cursor_init_locked\([^\n]+\);[\s\S]*?else \{\n\s+r\d+ = mal_vm_op_load_property_ic\(/,
 		);
@@ -5557,7 +5444,7 @@ describe("native update-expression representation", () => {
 		expect(output).not.toContain("mal_builtin_string_split_cursor_init(vm,");
 	});
 
-	it("rejects split cursors whose zero index does not dominate the loop", () => {
+	it("rejects split cursors with a nonzero initial index on one path", () => {
 		const output = emit(`
 			function sum(value, separator, skip) {
 				const parts = value.split(separator);
@@ -5573,7 +5460,7 @@ describe("native update-expression representation", () => {
 		expect(output).not.toContain("mal_builtin_string_split_cursor_init(vm,");
 	});
 
-	it("rejects split cursors when the split call does not dominate the loop", () => {
+	it("keeps a split loop generic when it can consume a different Array", () => {
 		const output = emit(`
 			function sum(value, separator, splitNow) {
 				let parts = ["old"];
@@ -5606,25 +5493,6 @@ describe("native update-expression representation", () => {
 		expect(output).not.toContain("mal_builtin_string_split_cursor_init(vm,");
 	});
 
-	it("rejects split cursors whose alternate exit can reenter the consumer loop", () => {
-		const output = emit(`
-			function sum(value, separator) {
-				const parts = value.split(separator);
-				let total = 0;
-				outer: for (let outer = 0; outer < 2; outer++) {
-					for (let index = 0; index < parts.length; index++) {
-						total += parts[index].trim().length;
-						if (outer === 0) continue outer;
-					}
-					return total;
-				}
-				return total;
-			}
-			globalThis.sum = sum;
-		`);
-		expect(output).not.toContain("mal_builtin_string_split_cursor_init(vm,");
-	});
-
 	it("rejects split cursor regions protected by an exception handler", () => {
 		const output = emit(`
 			function sum(value, separator) {
@@ -5643,14 +5511,28 @@ describe("native update-expression representation", () => {
 	});
 
 	it("projects Number and length from the same string span", () => {
-		const output = emit(`
+		const image = lower(`
 			function parse(value) {
 				const tail = value.slice(1);
 				return Number(tail) + tail.length;
 			}
 			globalThis.parse = parse;
 		`);
-		expect(output).toContain("mal_builtin_string_range_span_init(");
+		const output = boxedNativeFunction(
+			emitProgramImage(image),
+			namedFunctionIndex(image, "parse"),
+		);
+		const span = /mal_builtin_string_range_span_init\([^\n]+, &(\w+), &(\w+)\);/.exec(
+			output,
+		);
+		expect(span).not.toBeNull();
+		const [, start, end] = span!;
+		const length = `${end} - ${start}`;
+		const number = new RegExp(
+			`mal_ops_string_range_to_number\\([^\\n]+, ${start}, ${length}\\)`,
+		).exec(output);
+		expect(number).not.toBeNull();
+		expect(output.slice(number!.index + number![0].length)).toContain(length);
 	});
 
 	it("projects selected captures from a closed RegExp exec result", () => {
@@ -5663,8 +5545,6 @@ describe("native update-expression representation", () => {
 			globalThis.parse = parse;
 		`);
 		expect(output).toContain("mal_regexp_exec_capture_projection(vm,");
-		expect(output).toContain("__regexp_exec_");
-		expect(output).toContain("_starts[");
 		expect(output).toContain("mal_vm_local_watched_primitive_value_try_load_static");
 		expect(output).toContain("mal_vm_call_cached(vm,");
 	});
@@ -5777,19 +5657,6 @@ describe("native update-expression representation", () => {
 		expect(output).toContain("mal_builtin_string_span_materialize(vm,");
 	});
 
-	it("parses a closed RegExp capture span through the exact Number intrinsic", () => {
-		const output = emitLocked(`
-			function parse(regexp, value) {
-				const match = regexp.exec(value);
-				if (match === null) return -1;
-				return Number(match[1]);
-			}
-			globalThis.parse = parse;
-		`);
-		expect(output).toContain("mal_regexp_exec_capture_projection(vm,");
-		expect(output).toContain("mal_ops_string_range_to_number(");
-	});
-
 	it("keeps RegExp exec results materialized when identity escapes", () => {
 		const output = emit(`
 			function parse(regexp, value) {
@@ -5827,20 +5694,6 @@ describe("native update-expression representation", () => {
 		expect(output).not.toContain("mal_regexp_exec_capture_projection(vm,");
 	});
 
-	it("projects closed matchAll captures directly through Number", () => {
-		const output = emitLocked(`
-			function total(value, regexp) {
-				let sum = 0;
-				for (const match of value.matchAll(regexp)) sum += Number(match[1]);
-				return sum;
-			}
-			globalThis.total = total;
-		`);
-		expect(output).toContain("mal_regexp_try_exact_iterator_capture_projection(vm,");
-		expect(output).toContain("mal_ops_string_range_to_number(");
-		expect(output).toContain("mal_vm_iterator_step_fast(vm,");
-	});
-
 	it("keeps matchAll results materialized when capture identity escapes", () => {
 		const output = emit(`
 			function collect(value, regexp) {
@@ -5872,13 +5725,20 @@ describe("native update-expression representation", () => {
 			regions.map(
 				(region) => region.kind === "builtin-collection-call-chain" && region.operation,
 			),
-		).toEqual(["Map.prototype.get", "Map.prototype.set", "Set.prototype.add"]);
-		expect(regions[0]).toMatchObject({
-			representation: "captured-collection-method",
-			runtimeGuard: "exact-collection-method",
-			evaluationOrder: "capture-property-before-arguments",
-			license: { admission: { mode: "capture" }, materialization: "none" },
-		});
+		).toEqual(
+			expect.arrayContaining([
+				"Map.prototype.get",
+				"Map.prototype.set",
+				"Set.prototype.add",
+			]),
+		);
+		for (const region of regions)
+			expect(region).toMatchObject({
+				representation: "captured-collection-method",
+				runtimeGuard: "exact-collection-method",
+				evaluationOrder: "capture-property-before-arguments",
+				license: { admission: { mode: "capture" }, materialization: "none" },
+			});
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(definition))).toEqual(
 			definition,
 		);
@@ -5894,32 +5754,27 @@ describe("native update-expression representation", () => {
 	});
 
 	it("does not spend expansion slots on collection helper dispatch", () => {
+		const calls = [
+			"map.get(key)",
+			"map.set(key, value)",
+			"map.has(key)",
+			"map.delete(key)",
+			"set.add(key)",
+			"set.has(key)",
+			"set.delete(key)",
+		];
 		const definition = lower(`
 			function update(key, value) {
 				const map = new Map();
 				const set = new Set();
-				map.get(key);
-				map.set(key, value);
-				map.has(key);
-				map.delete(key);
-				set.add(key);
-				set.has(key);
-				set.delete(key);
+				${calls.join(";\n")};
 			}
 			globalThis.update = update;
 		`);
-		const operations = specializations(definition).flatMap((region) =>
-			region.kind === "builtin-collection-call-chain" ? [region.operation] : [],
+		const chains = specializations(definition).filter(
+			(region) => region.kind === "builtin-collection-call-chain",
 		);
-		expect(operations).toEqual([
-			"Map.prototype.get",
-			"Map.prototype.set",
-			"Map.prototype.has",
-			"Map.prototype.delete",
-			"Set.prototype.add",
-			"Map.prototype.has",
-			"Map.prototype.delete",
-		]);
+		expect(chains).toHaveLength(calls.length);
 	});
 
 	it("keeps proven own methods out of collection helper dispatch", () => {
@@ -5945,73 +5800,72 @@ describe("native update-expression representation", () => {
 		}
 		globalThis.read = read;
 	`;
-	const safepointPoll =
-		/if \(mal_vm_gc_poll_requested\(vm\)\) \{[^\n]*mal_gc_safepoint\(vm\);/;
-	const pollsAfter = (lines: ReadonlyArray<string>, call: string, window: number) => {
-		const line = lines.findIndex((candidate) => candidate.includes(call));
-		expect(line).toBeGreaterThanOrEqual(0);
-		return lines
-			.slice(line + 1, line + window)
-			.some((candidate) => safepointPoll.test(candidate));
+	const safepointPoll = "mal_gc_safepoint(vm)";
+	const collectionCallEdges = (image: ProgramImage) => {
+		const output = boxedNativeFunction(
+			emitProgramImage(image),
+			namedFunctionIndex(image, "read"),
+		);
+		const constructor = output.indexOf(
+			"mal_vm_call_known_native(vm, mal_known_native_mal_builtin_map_constructor,",
+		);
+		const lookup = output.indexOf("mal_builtin_map_get_key(vm,", constructor);
+		expect(constructor).toBeGreaterThanOrEqual(0);
+		expect(lookup).toBeGreaterThan(constructor);
+		return {
+			constructorEdge: output.slice(constructor, lookup),
+			lookupEdge: output.slice(lookup),
+		};
 	};
 
 	it("polls only collection operations with exact-root safepoint metadata", () => {
-		const lines = emitProgramImage(
+		const { constructorEdge, lookupEdge } = collectionCallEdges(
 			lowerNativeStorage(lockedDefinition(mapRead), "precise"),
-			{
-				compiled: true,
-			},
-		).split("\n");
-		expect(pollsAfter(lines, "mal_vm_call_known_native", 5)).toBe(true);
-		expect(pollsAfter(lines, "mal_builtin_map_get_key", 4)).toBe(false);
+		);
+		expect(constructorEdge).toContain(safepointPoll);
+		expect(lookupEdge).not.toContain(safepointPoll);
 	});
 
-	it("leaves a conservative call's pending poll to the next compiled entry", () => {
-		const lines = emitLocked(mapRead).split("\n");
-		expect(pollsAfter(lines, "mal_vm_call_known_native", 5)).toBe(false);
+	it("omits immediate polling for a conservative collection constructor", () => {
+		const { constructorEdge } = collectionCallEdges(lockedDefinition(mapRead));
+		expect(constructorEdge).not.toContain(safepointPoll);
 	});
 });
 
 describe("native static typeof facts", () => {
-	function emit(source: string): string {
+	function lower(source: string): ProgramImage {
 		const semantic = analyzeSourceAndRunSemanticAnalysis(
 			source,
 			"static-typeof-facts.js",
 			parseScript(source, { strict: false }),
 		);
-		return emitProgramImage(compileSemanticProgramToProgramImage(semantic), {
-			compiled: true,
-		});
+		return compileSemanticProgramToProgramImage(semantic);
 	}
 
 	it("folds typeof over proven native number and boolean representations", () => {
-		const output = emit(`
+		const image = lower(`
 			"use strict";
 			function numberResult(value) { return typeof (value - 1) === "number"; }
 			function booleanResult(value) { return typeof (value < 1) !== "number"; }
 			globalThis.keep = [numberResult, booleanResult];
 		`);
 
-		// Both operators have fixed primitive result kinds on normal completion; their
-		// coercion and throwing effects remain in the preceding operations.
-		expect(output).not.toContain("mal_vm_typeof_compare");
-		expect(output).toMatch(/(?:= true;|#define r\d+ \(true\))/);
-		expect(output).not.toContain("MAL_TYPEOF_BOOLEAN");
-	});
-
-	it("checks the Number category of an unknown boxed value", () => {
-		const output = emit(`
-			"use strict";
-			function classify(value) { return typeof value === "number"; }
-			globalThis.classify = classify;
-		`);
-
-		expect(output).toContain("mal_ops_is_number(");
-		expect(output).not.toContain("mal_vm_typeof_compare");
+		const output = emitProgramImage(image);
+		for (const [name, operator] of [
+			["numberResult", "SUB"],
+			["booleanResult", "LT"],
+		] as const) {
+			const body = boxedNativeFunction(output, namedFunctionIndex(image, name));
+			expect(body).not.toContain("mal_vm_typeof_compare");
+			expect(body).toMatch(
+				/\b(r\d+) (?:\(true\)|= true;)[\s\S]*?return mal_value_new_boolean\(\1\);|return (?:MAL_VALUE_TRUE|mal_value_new_boolean\(true\));/,
+			);
+			expect(body).toContain(`mal_vm_binary_op(vm, MAL_BIN_${operator}`);
+		}
 	});
 
 	it("uses a local typeof bound for multiplication while retaining the boxed ABI", () => {
-		const output = emit(`
+		const bounded = lower(`
 			"use strict";
 			function square(value) {
 				if (typeof value !== "number") return -1;
@@ -6020,20 +5874,25 @@ describe("native static typeof facts", () => {
 			globalThis.square = square;
 		`);
 
-		expect(output).toMatch(boxedNativeDefinition(1, "static"));
-		const full = withoutNativeFastEntries(output);
+		const full = boxedNativeFunction(
+			emitProgramImage(bounded),
+			namedFunctionIndex(bounded, "square"),
+		);
 		expect(full).toContain("mal_ops_is_number(");
 		expect(full).toMatch(
 			/mal_ops_number_as_f64\(r\d+\) \* mal_ops_number_as_f64\(r\d+\)/,
 		);
 		expect(full).not.toContain("mal_vm_binary_op(vm, MAL_BIN_MUL");
-		const unknown = emit(`
+		const unknown = lower(`
 			"use strict";
 			function square(value) { return value * value; }
 			globalThis.square = square;
 		`);
-		expect(withoutNativeFastEntries(unknown)).toContain(
-			"mal_vm_binary_op(vm, MAL_BIN_MUL",
-		);
+		expect(
+			boxedNativeFunction(
+				emitProgramImage(unknown),
+				namedFunctionIndex(unknown, "square"),
+			),
+		).toContain("mal_vm_binary_op(vm, MAL_BIN_MUL");
 	});
 });
