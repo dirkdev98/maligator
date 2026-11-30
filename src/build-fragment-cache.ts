@@ -90,6 +90,46 @@ export function dependencyTargets(graph: ModuleGraph): Array<string> {
 	return [...targets].sort();
 }
 
+function commonJsDependencyRoots(
+	graph: ModuleGraph,
+	targets: ReadonlyArray<string>,
+): ReadonlySet<string> {
+	const roots = new Set(targets);
+	const pending: Array<string> = [];
+	for (const record of graph.modules.values()) {
+		if (record.host || record.external || isExternalModule(record.path)) continue;
+		for (const { kind, resolvedPath } of record.dependencies) {
+			if (
+				resolvedPath !== null &&
+				roots.has(resolvedPath) &&
+				(kind === "import" || kind === "export")
+			) {
+				pending.push(resolvedPath);
+			}
+		}
+	}
+	// Imported roots run before the application's entry wrapper. Their bodies can
+	// also load CommonJS through createRequire, deferred imports or import().
+	const visited = new Set<string>();
+	while (pending.length > 0) {
+		const modulePath = pending.pop()!;
+		if (visited.has(modulePath)) continue;
+		visited.add(modulePath);
+		const record = graph.modules.get(modulePath);
+		if (record?.goal === "cjs") {
+			throw new UnsupportedLinkedImagesError(
+				"a dependency image can evaluate CommonJS before the application sets require.main",
+			);
+		}
+		for (const { kind, resolvedPath } of record?.dependencies ?? []) {
+			if (kind !== "worker" && resolvedPath !== null && isExternalModule(resolvedPath)) {
+				pending.push(resolvedPath);
+			}
+		}
+	}
+	return new Set(targets.filter((target) => graph.modules.get(target)?.goal === "cjs"));
+}
+
 /** Dependency images evaluate before the modules that import them, so they may not import those back. */
 export function assertDependenciesPrecedeImporters(graph: ModuleGraph): void {
 	for (const record of graph.modules.values()) {
@@ -222,10 +262,19 @@ function combinedStats(images: ReadonlyArray<LinkedImageArtifact>): ProgramImage
 export function compileBuildFragments(
 	options: CompileBuildFragmentsOptions,
 ): CompiledBuildFragments {
-	assertDependenciesPrecedeImporters(options.graph);
-	assertStaticImageBoundary(options.graph, (modulePath) => !isExternalModule(modulePath));
-	const targets = dependencyTargets(options.graph);
-	const groups = applicationImageGroups(options.graph);
+	const { graph } = options;
+	assertDependenciesPrecedeImporters(graph);
+	const targets = dependencyTargets(graph);
+	const requiredRoots =
+		graph.modules.get(graph.entry)?.goal === "cjs"
+			? commonJsDependencyRoots(graph, targets)
+			: undefined;
+	assertStaticImageBoundary(
+		graph,
+		(modulePath) => !isExternalModule(modulePath),
+		requiredRoots,
+	);
+	const groups = applicationImageGroups(graph);
 	if (targets.length === 0 && (groups === undefined || groups.length < 2)) {
 		throw new UnsupportedLinkedImagesError("the graph has no image boundary");
 	}
@@ -247,6 +296,7 @@ export function compileBuildFragments(
 					target: options.target,
 					graph: options.graph,
 					targets,
+					requiredRoots,
 					config: options.config,
 					execution: options.execution,
 					platformSourceRoot: options.platformSourceRoot,

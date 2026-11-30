@@ -18,6 +18,11 @@ show("commonjs", [
 show("json", require("./commonjs-data.json"));
 const esm = require("./commonjs-esm.mjs");
 show("esm", [esm.named, esm.default.value]);
+show("no CommonJS main", [
+	require.main === undefined,
+	target.main === undefined,
+	esm.dependencyMain === undefined,
+]);
 
 const load = (id) => require(id);
 show("forwarder", [

@@ -2532,7 +2532,6 @@ function registerCoreFunction(
 function compileMergedModuleInit(
 	program: CoreFrontendContext,
 	evaluationOrder: Array<string>,
-	cjsEntryId?: number,
 ) {
 	const fileByPath = program.filesByPath;
 
@@ -2640,18 +2639,17 @@ function compileMergedModuleInit(
 		emitModuleEvaluationState(program, fn, tail, file.path, 2);
 	}
 
-	if (cjsEntryId !== undefined) {
+	if (program.cjsEsmNamespaceSlot.size > 0) {
 		const entryBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 		const entryBlockIndex = fn.blocks.push(entryBlock) - 1;
 		if (tail) {
 			tail.emitter.emit({ type: "jump", blocks: [entryBlockIndex] });
 		}
-		const cursor: CoreFrontendCursor = { block: entryBlock };
 		emitRequiredEsmNamespaceInits(program, fn, entryBlock);
-		emitCjsRequire(program, fn, cursor, cjsEntryId);
 	}
 
 	endFunction(program, fn);
+	return fn;
 }
 
 /** Materialize each synchronously-required ESM namespace after ESM evaluation. */
@@ -3348,20 +3346,18 @@ function emitDirectEvalContextBindings(
  */
 function compileCjsProgram(program: CoreFrontendContext, initFile: SemanticFile) {
 	assignCjsModuleIds(program);
-	classifyPureDataCjsModules(program);
+	classifyPureDataCjsModules(program, initFile);
 	classifyCommonJsHostModules(program);
 	classifyCommonJsEsmModules(program);
 	validateSynchronousCommonJsEsm(program);
 
-	// Function 0 is the program entry: build pure-data modules, then require() the
-	// entrypoint module.
 	const entryId = program.cjsModuleId.get(initFile.path)!;
-	if (program.cjsEsmNamespaceSlot.size > 0) {
-		compileMergedModuleInit(program, program.semantic.graph!.evaluationOrder, entryId);
-	} else {
-		compileCjsEntryDriver(program, entryId);
-	}
-	compileCjsWrappers(program);
+	compileCjsEntryDriver(program, entryId);
+	const mergedInit =
+		program.cjsEsmNamespaceSlot.size > 0
+			? compileMergedModuleInit(program, program.semantic.graph!.evaluationOrder)
+			: undefined;
+	compileCjsWrappers(program, initFile, mergedInit);
 }
 
 /** Allocate one stable namespace slot for every ESM target of CommonJS require. */
@@ -3459,10 +3455,11 @@ function assignCjsModuleIds(program: CoreFrontendContext) {
 }
 
 /** Give each side-effect-free pure-data CommonJS module an eager exports slot. */
-function classifyPureDataCjsModules(program: CoreFrontendContext) {
+function classifyPureDataCjsModules(program: CoreFrontendContext, entry?: SemanticFile) {
 	for (const file of program.semantic.files) {
 		if (
 			file.commonjs &&
+			file !== entry &&
 			!program.cjsEagerSlot.has(file.path) &&
 			isPureDataCjsModule(file.ast)
 		) {
@@ -3602,11 +3599,20 @@ function emitCjsEagerInits(
 }
 
 /** Compile every CommonJS module's wrapper, recording its index by id. */
-function compileCjsWrappers(program: CoreFrontendContext) {
+function compileCjsWrappers(
+	program: CoreFrontendContext,
+	entry?: SemanticFile,
+	mergedInit?: CoreFrontendFunction,
+) {
 	for (const file of program.semantic.files) {
 		if (file.commonjs) {
 			const id = program.cjsModuleId.get(file.path)!;
-			program.cjsWrapperFunctionIndex[id] = compileCjsModuleWrapper(program, file);
+			program.cjsWrapperFunctionIndex[id] = compileCjsModuleWrapper(
+				program,
+				file,
+				file === entry,
+				mergedInit,
+			);
 		}
 	}
 }
@@ -3706,10 +3712,7 @@ function compileCjsEntryDriver(program: CoreFrontendContext, entryId: number) {
 
 	const block: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(block);
-	const cursor: CoreFrontendCursor = { block };
-	emitCommonJsHostInits(program, fn, cursor);
-	emitCjsEagerInits(program, fn, cursor);
-	emitCjsRequire(program, fn, cursor, entryId);
+	emitCjsRequire(program, fn, { block }, entryId);
 
 	endFunction(program, fn);
 }
@@ -3723,6 +3726,8 @@ function compileCjsEntryDriver(program: CoreFrontendContext, entryId: number) {
 function compileCjsModuleWrapper(
 	program: CoreFrontendContext,
 	file: SemanticFile,
+	isEntry: boolean,
+	mergedInit: CoreFrontendFunction | undefined,
 ): number {
 	program.compiledModuleInitForPaths.set(file.path, null);
 
@@ -3742,41 +3747,69 @@ function compileCjsModuleWrapper(
 
 	const paramsBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	fn.blocks.push(paramsBlock);
+	const cursor = { block: paramsBlock };
 
-	// Bind the wrapper parameters to the incoming argument registers [0..5), in
-	// the order mal_vm_cjs_require passes them.
-	const programScope = file.scopes[0];
-	for (const name of COMMONJS_BINDINGS) {
-		const register = nextCoreVariable(fn);
-		const binding = programScope?.bindings.find(
-			(candidate) => candidate.name === name && !candidate.undeclared,
-		);
-		if (binding) {
-			const location = getOrCreateBindingLocation(program, fn, binding);
-			storeRegisterAtLocation(paramsBlock, location, register);
+	const incoming = COMMONJS_BINDINGS.map(() => nextCoreVariable(fn));
+	const moduleRegister = incoming[0]!;
+	const requireRegister = incoming[2]!;
+	const filename = compileModulePath(program, fn, cursor, file.path, "path");
+	const id = isEntry ? compileStaticString(program, fn, cursor, ".") : filename;
+	const properties: Array<[number, string, number]> = [
+		[moduleRegister, "filename", filename],
+		[moduleRegister, "id", id],
+	];
+	if (isEntry) properties.push([requireRegister, "main", moduleRegister]);
+	for (const [target, name, value] of properties) {
+		const key = compileStaticString(program, fn, cursor, name);
+		paramsBlock.emitter.emit({
+			type: "defineProperty",
+			registers: [target, key, value],
+			enumerable: true,
+		});
+	}
+
+	// A synchronously required ES module can load CommonJS before the entry body.
+	// Its imports must see the entry identity even during that eager evaluation.
+	if (isEntry) {
+		if (mergedInit === undefined) {
+			emitCommonJsHostInits(program, fn, cursor);
+			emitCjsEagerInits(program, fn, cursor);
+		} else {
+			// Only synchronously required ES modules enter the merged init of a
+			// CommonJS entry. Dynamic imports are evaluated by their own thunks.
+			if (mergedInit.isAsync) {
+				throw new Error(
+					"CommonJS entry requires a synchronous merged module initializer",
+				);
+			}
+			const initialize = nextCoreVariable(fn);
+			paramsBlock.emitter.emit({
+				type: "createFunction",
+				registers: [initialize],
+				functionIndex: mergedInit.functionIndex,
+			});
+			const result = nextCoreVariable(fn);
+			paramsBlock.emitter.emit({
+				type: "call",
+				registers: [result, initialize, compileUndefined(fn, cursor)],
+			});
 		}
 	}
-	for (const [name, value] of [
-		["__filename", file.path],
-		["__dirname", moduleDirname(file.path)],
-	] as const) {
+
+	const programScope = file.scopes[0];
+	for (const [index, name] of COMMONJS_BINDINGS.entries()) {
 		const binding = programScope?.bindings.find(
 			(candidate) => candidate.name === name && !candidate.undeclared,
 		);
-		if (binding) {
-			const register = compileModulePath(
-				program,
-				fn,
-				{ block: paramsBlock },
-				value,
-				"path",
-			);
-			storeRegisterAtLocation(
-				paramsBlock,
-				getOrCreateBindingLocation(program, fn, binding),
-				register,
-			);
-		}
+		if (!binding) continue;
+		const register =
+			name === "__filename"
+				? filename
+				: name === "__dirname"
+					? compileModulePath(program, fn, cursor, moduleDirname(file.path), "path")
+					: incoming[index]!;
+		const location = getOrCreateBindingLocation(program, fn, binding);
+		storeRegisterAtLocation(paramsBlock, location, register);
 	}
 
 	if (programScope && file.directEvalVariableEnvironments.has(programScope.node)) {

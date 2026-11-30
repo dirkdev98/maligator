@@ -14,7 +14,7 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** An ESM project with one dependency package, so it always compiles linked images. */
+/** An ESM project with a dependency package and a relocatable build. */
 function project(files: Record<string, string>) {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-application-images-"));
 	roots.push(root);
@@ -37,7 +37,10 @@ function project(files: Record<string, string>) {
 			}),
 		compile: (
 			overrides: Partial<
-				Pick<CompileBuildFrontendOptions, "session" | "config" | "stripperIdentity">
+				Pick<
+					CompileBuildFrontendOptions,
+					"session" | "config" | "stripperIdentity" | "entrypoint"
+				>
 			> = {},
 		) =>
 			compileBuildFrontend({
@@ -195,6 +198,33 @@ describe("interpreted application images", () => {
 		expect(joined.fragmentFallback).toBeUndefined();
 		expect(joined.runtimeArtifacts.length).toBeLessThan(split.runtimeArtifacts.length);
 		expect(joined.fragmentArtifacts?.misses).toBe(joined.runtimeArtifacts.length);
+	});
+
+	it("keeps eager CommonJS package loads in the image that initializes require.main", () => {
+		const { write, compile } = project({
+			"bridge.mjs": `import main from "answer";\nexport default main;\n`,
+			"node_modules/answer/index.cjs": `module.exports = require.main;\n`,
+			"node_modules/answer/package.json": `{"exports":"./index.cjs"}\n`,
+		});
+		const entrypoint = write(
+			"entry.cjs",
+			`console.log(require("./bridge.mjs").default === module);\n`,
+		);
+
+		expect(compile({ entrypoint }).runtimeArtifacts).toHaveLength(1);
+	});
+
+	it("reuses the dependency images of a CommonJS application on an entry edit", () => {
+		const { write, compile } = project({
+			"node_modules/answer/index.cjs": `module.exports = require.main;\n`,
+			"node_modules/answer/package.json": `{"exports":"./index.cjs"}\n`,
+		});
+		const entrypoint = write("entry.cjs", `console.log(require("answer") === module);\n`);
+		compile({ entrypoint });
+
+		write("entry.cjs", `console.log(require("answer") !== module);\n`);
+
+		expect(compile({ entrypoint }).fragmentArtifacts?.misses).toBe(1);
 	});
 
 	it("compiles the modules from the first top-level await on as one image", () => {

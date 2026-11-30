@@ -353,6 +353,8 @@ export const primordialObjectPolicy = {
 		"MAL_INTRINSIC_GLOBAL_THIS",
 		"MAL_INTRINSIC_CONSOLE",
 		"MAL_INTRINSIC_REGEXP_LEGACY_STATE",
+		// The module loader publishes the entry module on this function.
+		"MAL_INTRINSIC_CJS_REQUIRE",
 	] as const,
 };
 

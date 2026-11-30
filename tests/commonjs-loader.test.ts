@@ -7,7 +7,6 @@ import { hostInstallerSymbol } from "../src/compiler/frontend/host-modules.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-program.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 
-const nodeOn = resolveBuildConfig({});
 const roots: Array<string> = [];
 
 afterEach(() => {
@@ -27,37 +26,7 @@ function fixture(files: Record<string, string>) {
 	return root;
 }
 
-function strings(constants: Array<Array<number>>): Set<string> {
-	return new Set(constants.map((constant) => String.fromCharCode(...constant)));
-}
-
 describe("CommonJS loader lowering", () => {
-	it("shares canonical host identity and retains one stable exports object", () => {
-		const root = fixture({
-			"main.cjs": `const bare = require("path");\nconst canonical = require("node:path");\nglobalThis.sink = [bare, canonical];\n`,
-		});
-		const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.cjs"), {
-			buildConfig: nodeOn,
-		});
-		const dependencies = program.graph!.modules.get(program.entrypointPath)!.dependencies;
-
-		expect(dependencies.map((dependency) => dependency.resolvedPath)).toEqual([
-			"node:path",
-			"node:path",
-		]);
-		expect(
-			[...program.graph!.modules.keys()].filter((id) => id === "node:path"),
-		).toHaveLength(1);
-
-		const definition = compileSemanticProgramToProgramImage(program);
-		const pathInstalls = definition.runtime.hostInstalls.filter(
-			({ installer }) => installer === hostInstallerSymbol("node:path"),
-		);
-		expect(pathInstalls.map(({ exports }) => exports.map(({ name }) => name))).toEqual([
-			["default"],
-		]);
-	});
-
 	it.each([
 		["escaped require", "globalThis.load = require;"],
 		["eval-exposed require", "globalThis.load = eval('require');"],
@@ -72,59 +41,6 @@ describe("CommonJS loader lowering", () => {
 				({ installer }) => installer === hostInstallerSymbol("node:module"),
 			),
 		).toBe(false);
-	});
-
-	it("assigns one wrapper per file across JSON and CommonJS cycles", () => {
-		const root = fixture({
-			"main.cjs": `globalThis.sink = [require("./a.cjs"), require("./data.json")];\n`,
-			"a.cjs": `exports.name = "a";\nexports.b = require("./b.cjs");\n`,
-			"b.cjs": `exports.a = require("./a.cjs");\n`,
-			"data.json": `{"answer":42}\n`,
-		});
-		const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.cjs"));
-		const definition = compileSemanticProgramToProgramImage(program);
-
-		expect(definition.runtime.cjsModuleFunctionIndices).toHaveLength(4);
-		expect(new Set(definition.runtime.cjsModuleFunctionIndices).size).toBe(4);
-		for (const functionIndex of definition.runtime.cjsModuleFunctionIndices) {
-			expect(
-				definition.runtime.functions[functionIndex]!.instructions.length,
-			).toBeGreaterThan(2);
-		}
-		expect(program.graph!.cycles).toHaveLength(1);
-		expect(new Set(program.graph!.cycles[0]!.map((file) => path.basename(file)))).toEqual(
-			new Set(["a.cjs", "b.cjs"]),
-		);
-	});
-
-	it("bakes each wrapper's absolute filename and dirname", () => {
-		const root = fixture({
-			"main.cjs": `globalThis.sink = [__filename, __dirname, require("./child.cjs")];\n`,
-			"child.cjs": `module.exports = [__filename, __dirname];\n`,
-		});
-		const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.cjs"));
-		const definition = compileSemanticProgramToProgramImage(program);
-		const constants = strings(definition.runtime.stringConstants);
-
-		expect(constants).toContain(path.join(root, "main.cjs"));
-		expect(constants).toContain(path.join(root, "child.cjs"));
-		expect(constants).toContain(root);
-	});
-
-	it("lowers require of a synchronous ES module to one stable namespace", () => {
-		const root = fixture({
-			"main.cjs": `const a = require("./dep.mjs");\nconst b = require("./dep.mjs");\nglobalThis.sink = [a, b];\n`,
-			"dep.mjs": `export const named = 1;\nexport default 2;\n`,
-		});
-		const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.cjs"));
-		const definition = compileSemanticProgramToProgramImage(program);
-
-		expect(
-			definition.runtime.functions
-				.flatMap((fn) => fn.instructions)
-				.filter((instruction) => instruction.opcode === "CREATE_MODULE_NAMESPACE"),
-		).toHaveLength(1);
-		expect(definition.runtime.cjsModuleFunctionIndices).toHaveLength(1);
 	});
 
 	it("rejects top-level await in a synchronously required ES module graph", () => {

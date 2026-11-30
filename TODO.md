@@ -717,12 +717,6 @@ distinct when measuring text work.
 
 ## Modules and agents
 
-- [ ] Give the CommonJS `module` and wrapper `require` their entry identity. `module`
-      is only `{ exports }` and `require` has no `main`, so `require.main === module` is
-      never true and an entry guard such as the one in
-      `tests/fixtures/express-5/app.js` never runs. The compiler knows the entry, so
-      `require.main`, `module.filename` and `module.id` can be supplied.
-
 - [ ] Finish dynamic-import resolution, import attributes and evaluation order across
       compiled, interpreted and runtime-loading paths. `text` and `bytes` imports
       resolve when the specifier and options are literals; computed options still load

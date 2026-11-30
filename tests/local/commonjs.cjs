@@ -70,9 +70,27 @@ check(
 
 const filenames = require("./commonjs-filenames.cjs");
 check(__filename === __dirname + "/commonjs.cjs");
+check(barePath.isAbsolute(__filename));
 check(filenames.filename === __dirname + "/commonjs-filenames.cjs");
 check(filenames.dirname === __dirname);
 check(this === exports);
+console.log(
+	"entry",
+	require.main === module,
+	module.id,
+	module.filename === __filename,
+	barePath.basename(require.main?.filename ?? ""),
+);
+console.log(
+	"dependency",
+	filenames.isMain,
+	filenames.id === filenames.filename
+		? barePath.basename(filenames.id)
+		: "wrong module id",
+	filenames.moduleFilename === filenames.filename,
+	barePath.basename(filenames.main?.filename ?? ""),
+);
+check(filenames.main === module);
 
 const esmA = require("./commonjs-esm.mjs");
 const esmB = require("./commonjs-esm.mjs");

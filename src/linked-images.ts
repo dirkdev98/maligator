@@ -221,18 +221,24 @@ export function externalModulesOf(
 }
 
 /**
- * Reject edges from `owned` modules into other images that a loaded image cannot
- * follow: only static imports and re-exports resolve through link tables.
+ * Reject edges from `owned` modules that cannot resolve through link tables.
+ * A require of an explicitly allowed CommonJS root uses the shared registry.
  */
 export function assertStaticImageBoundary(
 	graph: ModuleGraph,
 	owned: (modulePath: string) => boolean,
+	commonJsRequireTargets?: ReadonlySet<string>,
 ): void {
 	for (const record of graph.modules.values()) {
 		if (record.external !== undefined || record.host || !owned(record.path)) continue;
 		for (const dependency of record.dependencies) {
 			if (dependency.resolvedPath === null || owned(dependency.resolvedPath)) continue;
 			if (graph.modules.get(dependency.resolvedPath)?.host) continue;
+			if (
+				dependency.kind === "require" &&
+				commonJsRequireTargets?.has(dependency.resolvedPath)
+			)
+				continue;
 			if (dependency.kind !== "import" && dependency.kind !== "export") {
 				throw new UnsupportedLinkedImagesError(
 					`${dependency.kind} of '${dependency.specifier}' across an image boundary requires the whole-image fallback`,

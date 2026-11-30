@@ -347,6 +347,20 @@ function accessesExports(
 	);
 }
 
+function definesCommonJsModuleMetadata(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): boolean {
+	if (fn.instructionOpcodeName(instruction) !== "defineProperty") return false;
+	const key = movedValueDefinition(fn, instructionOperand(fn, instruction, 1));
+	if (key === undefined || fn.instructionOpcodeName(key) !== "createString") return false;
+	const index = fn.instructionAttributes(key).stringIndex;
+	return (
+		stringConstantIs(program, index, "filename") || stringConstantIs(program, index, "id")
+	);
+}
+
 // The value operand of a root write that `accessesExports` admitted.
 function exportedValue(
 	fn: CoreFunctionStore,
@@ -361,9 +375,9 @@ function exportedValue(
 
 /**
  * The runtime hands a CommonJS wrapper a fresh `module` object as its first
- * argument and keeps no other reference user code can reach, so while the wrapper
- * only reads and writes that object's own `exports` data property, its root writes
+ * argument. While it stays local to the wrapper, its writes to `module.exports`
  * are the only values `require` can return besides the initial exports object.
+ * Publishing the entry module on `require.main` escapes that object.
  */
 function scanCommonJsModuleExports(
 	program: CoreProgram,
@@ -419,7 +433,8 @@ function analyzeCommonJsModuleExports(
 				pending.push(kernel.resultAt(kernel.instructionResultStart(instruction)));
 			} else if (
 				kernel.useOperand(use) === 0 &&
-				accessesExports(program, wrapper, instruction)
+				(accessesExports(program, wrapper, instruction) ||
+					definesCommonJsModuleMetadata(program, wrapper, instruction))
 			) {
 				if (opcode === "storePropertyStatic" || opcode === "storeProperty")
 					writes.add(instruction);
@@ -472,11 +487,12 @@ function initialExportsObservable(
 			}
 			if (wrapper.kernel.instructionOpcode(instruction) < 0) continue;
 			const effects = coreInstructionEffects(wrapper, instruction);
-			// The module object's own `exports` is a data property: reading it runs no code.
-			const ownExportsRead =
+			// The loader supplies an ordinary object with its own `exports` data property.
+			const ownDataAccess =
 				moduleValues.has(instructionOperand(wrapper, instruction, 0)!) &&
-				accessesExports(program, wrapper, instruction);
-			if ((effects.callsUserCode || effects.maySuspend) && !ownExportsRead) return true;
+				(accessesExports(program, wrapper, instruction) ||
+					definesCommonJsModuleMetadata(program, wrapper, instruction));
+			if ((effects.callsUserCode || effects.maySuspend) && !ownDataAccess) return true;
 		}
 		// A handler of the writing block may run after an exception from before the write.
 		if (written && wrapper.kernel.blockHandlerBlock(block) !== undefined) return true;

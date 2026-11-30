@@ -86,6 +86,77 @@ describe("relocatable build CommonJS boundary", () => {
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("function function true");
 	}, 120_000);
+
+	it("loads a linked CommonJS package once on demand with the entry module as require.main", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "mal-build-cjs-entry-"));
+		roots.push(root);
+		const packageRoot = path.join(root, "node_modules/entry-identity");
+		const entrypoint = path.join(root, "entry.cjs");
+		write(path.join(packageRoot, "package.json"), `{"exports":"./index.cjs"}\n`);
+		write(
+			path.join(packageRoot, "index.cjs"),
+			`console.log("package", require.main.filename.endsWith("/entry.cjs"), module.id === module.filename, module.filename.endsWith("/index.cjs"));
+module.exports = { main: require.main, value: require("./value.cjs") };
+`,
+		);
+		write(
+			path.join(packageRoot, "value.cjs"),
+			`console.log("nested");\nmodule.exports = "nested value";\n`,
+		);
+		write(
+			entrypoint,
+			`console.log("entry", require.main === module, module.id);
+const dependency = require("entry-identity");
+console.log("required", dependency.main === module, dependency.value);
+console.log("cached", dependency === require("entry-identity"));
+`,
+		);
+
+		const config = resolveBuildConfig({
+			engine: { realms: false, intl: { enabled: false } },
+		});
+		const frontend = compileBuildFrontend({
+			entrypoint,
+			config,
+			stripTypes: stripCompactTypes,
+			stripperIdentity: "build-cjs-fragment-regression",
+			cacheDirectory: path.join(root, "cache"),
+			optimization: "development",
+			relocatable: true,
+		});
+		expect(frontend.wires?.length, frontend.fragmentFallback).toBeGreaterThan(1);
+		const wirePaths = frontend.wires!.map((wire, index) => {
+			const wirePath = path.join(root, `${index}.malw`);
+			writeFileSync(wirePath, wire);
+			return wirePath;
+		});
+
+		const derivation = buildDerivationFromConfig(config);
+		const runner = buildDevelopmentRunner(
+			resolveNativeBuildContext({ features: derivation.features }),
+			false,
+			derivation.cacheSuffix,
+		).binaryPath;
+		const result = spawnSync(
+			runner,
+			[
+				"--maligator-internal-run-wires",
+				String(wirePaths.length),
+				entrypoint,
+				...wirePaths,
+			],
+			{ encoding: "utf-8" },
+		);
+
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout.trim().split("\n")).toEqual([
+			"entry true .",
+			"package true true true",
+			"nested",
+			"required true nested value",
+			"cached true",
+		]);
+	}, 120_000);
 });
 
 /** A project whose CommonJS and ES packages report where they are installed. */

@@ -82,6 +82,8 @@ export interface CompileDependencyFragmentsOptions {
 	graph: ModuleGraph;
 	/** Dependency modules imported from outside `node_modules`. */
 	targets: ReadonlyArray<string>;
+	/** CommonJS targets whose wrappers run on demand through the registry. */
+	requiredRoots?: ReadonlySet<string>;
 	config: ResolvedBuildConfig;
 	execution?: Execution;
 	platformSourceRoot?: string;
@@ -100,9 +102,10 @@ export interface CompileDependencyFragmentsOptions {
 }
 
 interface DependencyFragmentRequest {
-	schema: 5;
+	schema: 6;
 	target: LinkedImageTarget;
 	targets: Array<string>;
+	requiredRoots: Array<string>;
 	config: ResolvedBuildConfig;
 	execution?: Execution;
 	platformSourceRoot?: string;
@@ -205,6 +208,9 @@ function dependencyImageSetPath(
 			JSON.stringify({
 				environment: environment.identity,
 				targets: options.targets,
+				requiredRoots: options.targets.filter((target) =>
+					options.requiredRoots?.has(target),
+				),
 				chunking,
 				config: options.config,
 				execution: executionIdentity(options.execution),
@@ -363,31 +369,34 @@ function dependencyIslands(
 }
 
 /**
- * An island image evaluates its roots and publishes them to the images after it.
- * Its entry names the roots relative to itself, so the same packages at another
- * location produce the same entry.
+ * An island publishes all its roots, including CommonJS wrappers that evaluate
+ * on demand. The roots are relative to its entry to keep the image relocatable.
  */
 function islandGraph(
 	targets: ReadonlyArray<string>,
+	requiredRoots: ReadonlyArray<string>,
 	options: Pick<
 		CompileDependencyFragmentsOptions,
 		"config" | "execution" | "platformSourceRoot" | "stripTypes" | "session"
 	>,
 ): ModuleGraph {
 	const directory = path.dirname(targets[0]!);
-	const specifiers = targets.map((target) => {
-		const relative = path.relative(directory, target).split(path.sep).join("/");
-		return relative.startsWith("../") ? relative : `./${relative}`;
-	});
+	const relative = (target: string) => {
+		const specifier = path.relative(directory, target).split(path.sep).join("/");
+		return specifier.startsWith("../") ? specifier : `./${specifier}`;
+	};
+	const required = new Set(requiredRoots);
+	const specifiers = targets.filter((target) => !required.has(target)).map(relative);
 	const entry = path.join(
 		directory,
-		`.maligator-dependency-island-${frontendDigest(JSON.stringify(specifiers)).slice(0, 24)}.mts`,
+		`.maligator-dependency-island-${frontendDigest(JSON.stringify([specifiers, requiredRoots.map(relative)])).slice(0, 24)}.mts`,
 	);
 	return buildModuleGraph(entry, {
 		entryGoal: "module",
 		entrySource: specifiers
 			.map((specifier) => `import ${JSON.stringify(specifier)};\n`)
 			.join(""),
+		requiredRoots,
 		stripTypes: options.stripTypes,
 		buildConfig: options.config,
 		execution: options.execution,
@@ -599,9 +608,10 @@ export function compileDependencyFragmentRequest(
 		| DependencyFragmentRequest
 		| undefined;
 	if (
-		request?.schema !== 5 ||
+		request?.schema !== 6 ||
 		!Array.isArray(request.targets) ||
-		request.targets.length === 0
+		request.targets.length === 0 ||
+		!Array.isArray(request.requiredRoots)
 	) {
 		throw new Error("invalid dependency fragment worker request");
 	}
@@ -623,7 +633,7 @@ export function compileDependencyFragmentRequest(
 		session,
 	};
 	if (request.chunk === undefined) {
-		const graph = islandGraph(request.targets, graphOptions);
+		const graph = islandGraph(request.targets, request.requiredRoots, graphOptions);
 		compileLinkedImage(
 			environment,
 			ISLAND_KIND,
@@ -671,7 +681,10 @@ export function compileDependencyFragments(
 	}
 	const islands = dependencyIslands(options.graph, options.targets).map(
 		({ targets }): Island => {
-			const graph = islandGraph(targets, options);
+			const requiredRoots = targets.filter((target) =>
+				options.requiredRoots?.has(target),
+			);
+			const graph = islandGraph(targets, requiredRoots, options);
 			return { targets, graph, packageRoot: islandPackageRoot(options.target, graph) };
 		},
 	);
@@ -754,9 +767,12 @@ export function compileDependencyFragments(
 		options.phases.workerMs += compileWithWorkers(
 			environment.root,
 			queued.map((unit) => ({
-				schema: 5,
+				schema: 6,
 				target: options.target,
 				targets: unit.islandTargets,
+				requiredRoots: unit.islandTargets.filter((target) =>
+					options.requiredRoots?.has(target),
+				),
 				config: options.config,
 				execution: options.execution,
 				platformSourceRoot: options.platformSourceRoot,
