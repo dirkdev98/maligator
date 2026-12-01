@@ -644,6 +644,13 @@ distinct when measuring text work.
       `type-is` alongside `qs`: together the first two took 8% of main-thread
       samples, and `qs` took 10.5%.
 
+- [ ] Measure media-type parsing on both sides of the Express JSON handler.
+      `type-is` and `content-type` took 8.0% of running main-thread samples across
+      the request and response, versus 1.5% for JSON.parse and JSON.stringify together.
+      Isolate the repeated parses with the route's actual headers. Sending a small
+      head and body from one buffer gained 1.6% over eight fixed-count JSON pairs
+      and lost 4.3% over four timed pairs.
+
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
       With eight POSTs in flight, raw-body takes about 32.8k instructions above
       an empty handler that also drains the body (Node 13.3k, Bun 10.6k).
