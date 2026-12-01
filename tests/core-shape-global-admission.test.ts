@@ -9,6 +9,7 @@ import {
 	CORE_SHAPE_CANDIDATES_OPAQUE,
 } from "../src/compiler/core/core-ir-shape-provenance.ts";
 import type { CoreFunctionId, CoreValueId } from "../src/compiler/core/core-ir.ts";
+import * as Op from "../src/compiler/core/core-opcode-ids.ts";
 import type { CoreProgram } from "../src/compiler/core/core-store.ts";
 
 const value = (index: number) => index as CoreValueId;
@@ -26,10 +27,13 @@ function fixture(count: number, slots: Set<number>) {
 	rows.set(100, { opcode: "loadGlobal", index: 9 });
 	rows.set(101, { opcode: "move", operand: 100 });
 	rows.set(102, { opcode: "move", operand: 102 });
+	const opcodeName = (id: number) => rows.get(id)?.opcode ?? "createObjectShaped";
 	const fn = {
 		instructionIds: () => rows.keys(),
 		instructionKind: () => "operation",
-		instructionOpcodeName: (id: number) => rows.get(id)?.opcode ?? "createObjectShaped",
+		instructionOpcodeName: opcodeName,
+		instructionCode: (id: number) => Op[opcodeName(id) as keyof typeof Op],
+		instructionOpcode: (id: number) => Op[opcodeName(id) as keyof typeof Op],
 		instructionAttributes: (id: number) => ({ index: rows.get(id)?.index }),
 		kernel: {
 			instructionOperandCount: (id: number) =>
