@@ -2277,19 +2277,24 @@ static bool net_listen_port(MalVm *vm, MalValue value, u16 *port) {
     return true;
 }
 
-static bool net_server_bind(MalVm *vm, MalValue receiver, struct sockaddr_storage *address, socklen_t length,
-    int backlog, bool ipv6_only, bool default_host, const char *host, i32 port, char **path) {
+bool mal_node_net_listen_wildcard(MalNodeNetAddress *address, u16 port, int ipv6_error) {
+    if (ipv6_error != 0 && ipv6_error != EAFNOSUPPORT && ipv6_error != EPROTONOSUPPORT
+        && ipv6_error != EADDRNOTAVAIL && ipv6_error != EACCES && ipv6_error != EPERM) return false;
+    strcpy(address->text, ipv6_error == 0 ? "::" : "0.0.0.0");
+    return mal_net_parse_ip(address->text, port, &address->storage, &address->length);
+}
+
+static bool net_server_bind(MalVm *vm, MalValue receiver, MalNodeNetAddress *address,
+    int backlog, bool ipv6_only, bool default_host, i32 port, char **path) {
     MalHostHandle operation = 0;
-    int error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) address, length, backlog,
-        ipv6_only, &operation);
-    if (error == EAFNOSUPPORT && default_host) {
-        // No IPv6 on this host: Node falls back to the IPv4 wildcard.
-        (void) mal_net_parse_ip("0.0.0.0", (u16) port, address, &length);
-        error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) address, length, backlog, false,
-            &operation);
+    int error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) &address->storage,
+        address->length, backlog, ipv6_only, &operation);
+    if (error != 0 && default_host && mal_node_net_listen_wildcard(address, (u16) port, error)) {
+        error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) &address->storage,
+            address->length, backlog, false, &operation);
     }
     if (error != 0) {
-        MalValue failure = mal_node_net_listen_error(vm, error, host, port);
+        MalValue failure = mal_node_net_listen_error(vm, error, *path != nullptr ? *path : address->text, port);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
         MalRootSpan root;
         mal_gc_root(&root, &failure, 1);
@@ -2417,8 +2422,8 @@ static MalValue net_server_lookup_done(
     MalNodeNetAddress address;
     if (mal_node_net_read_listen_lookup(vm, callee, args, argc, &listen, &address)
         && net_server_state(listen.server) == nullptr) {
-        (void) net_server_bind(vm, listen.server, &address.storage, address.length, listen.backlog,
-            listen.ipv6_only, false, address.text, listen.port, &(char *) {nullptr});
+        (void) net_server_bind(vm, listen.server, &address, listen.backlog,
+            listen.ipv6_only, false, listen.port, &(char *) {nullptr});
     }
     return mal_value_new_undefined();
 }
@@ -2450,7 +2455,7 @@ static MalValue net_server_listen(
             || !net_get(vm, roots[2], "backlog", &backlog_value)) goto done;
         MalValue only;
         if (!net_get(vm, roots[2], "ipv6Only", &only) || !net_get(vm, roots[2], "path", &roots[5])) goto done;
-        ipv6_only = mal_value_is_truthy(only);
+        ipv6_only = mal_value_is_boolean(only) && mal_value_is_truthy(only);
         if (!mal_value_is_truthy(roots[5])) roots[5] = undefined;
         port_value = roots[3];
         host_value = roots[4];
@@ -2472,14 +2477,13 @@ static MalValue net_server_listen(
     bool default_host = false;
     MalValue id;
     if (!mal_node_net_advance_listening_id(vm, receiver, &id)) goto done;
-    struct sockaddr_storage address;
-    socklen_t length;
+    MalNodeNetAddress address;
     if (!mal_value_is_undefined(roots[5])) {
-        if (!net_pipe_address(vm, roots[5], &address, &length, &path)) goto done;
+        if (!net_pipe_address(vm, roots[5], &address.storage, &address.length, &path)) goto done;
     } else {
         if (!net_listen_port(vm, port_value, &port)) goto done;
         default_host = !mal_value_is_truthy(host_value);
-        if (default_host) (void) mal_net_parse_ip("::", port, &address, &length);
+        if (default_host) (void) mal_node_net_listen_wildcard(&address, port, 0);
     }
     int backlog = mal_ops_is_number(backlog_value) ? (int) mal_ops_number_as_f64(backlog_value) : 511;
     if (!mal_value_is_undefined(roots[1])) {
@@ -2493,8 +2497,8 @@ static MalValue net_server_listen(
         if (vm->completion.kind != MAL_COMPLETION_THROW) result = receiver;
         goto done;
     }
-    if (net_server_bind(vm, receiver, &address, length, backlog, ipv6_only, default_host,
-            path != nullptr ? path : "::", path != nullptr ? -1 : port, &path)) {
+    if (net_server_bind(vm, receiver, &address, backlog, ipv6_only, default_host,
+            path != nullptr ? -1 : port, &path)) {
         result = receiver;
     }
 done:

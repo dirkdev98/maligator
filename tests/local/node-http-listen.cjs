@@ -20,18 +20,10 @@ server.on("listening", () => {
 		order.push("close-callback");
 		checks.push(server.address() === null);
 
-		const defaultHostServer = app.listen(0, () => {
-			const address = defaultHostServer.address();
-			checks.push(address.address === "0.0.0.0");
-			checks.push(address.family === "IPv4" && address.port > 0);
-			defaultHostServer.close(() => {
-				checks.push(
-					order.join(",") ===
-						"listen-callback,listening-event,close-event,close-callback",
-				);
-				console.log("RESULT " + checks.filter(Boolean).length + "/" + checks.length);
-			});
-		});
+		checks.push(
+			order.join(",") === "listen-callback,listening-event,close-event,close-callback",
+		);
+		console.log("RESULT " + checks.filter(Boolean).length + "/" + checks.length);
 	});
 	checks.push(closeResult === server);
 	checks.push(server.address() === null);

@@ -5823,8 +5823,18 @@ static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const Ma
 #if MAL_REALMS
     state->realm = vm->current_realm;
 #endif
+    MalNodeNetAddress wildcard;
+    if (address == nullptr) {
+        (void) mal_node_net_listen_wildcard(&wildcard, listen->port, 0);
+        address = &wildcard;
+    }
     state->native = mal_http_server_start_address(vm, (const struct sockaddr *) &address->storage,
         address->length, listen->backlog, listen->ipv6_only, http_queue_request, state);
+    if (state->native == nullptr && address == &wildcard && errno != 0
+        && mal_node_net_listen_wildcard(&wildcard, listen->port, errno)) {
+        state->native = mal_http_server_start_address(vm, (const struct sockaddr *) &wildcard.storage,
+            wildcard.length, listen->backlog, false, http_queue_request, state);
+    }
     if (state->native == nullptr) {
         MalValue error = mal_node_net_listen_error(vm, errno, address->text, listen->port);
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_server_queue_event(vm, listen->server, error);
@@ -5999,9 +6009,7 @@ static MalValue http_server_start_listen(MalVm *vm, MalValue receiver, const Mal
     if (mal_value_is_truthy(options.host)) {
         mal_node_net_lookup_and_listen(vm, options.host, &options.listen, lookup_done);
     } else {
-        MalNodeNetAddress address = {.text = "0.0.0.0"};
-        (void) mal_net_parse_ip(address.text, options.listen.port, &address.storage, &address.length);
-        http_server_bind(vm, &options.listen, &address, tls);
+        http_server_bind(vm, &options.listen, nullptr, tls);
     }
 done:
     mal_gc_unroot(&root);

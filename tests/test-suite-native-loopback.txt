@@ -29,7 +29,9 @@ tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-socket-identity.test.ts
 tests/native/node-http-split-response.test.ts
 tests/native/node-http.test.ts
+tests/native/node-net-server.test.ts
 tests/native/node-net.test.ts
+tests/native/node-server-wildcard.test.ts
 tests/native/node-socket-resolver.test.ts
 tests/native/node-stream-finished-legacy.test.ts
 tests/native/node-process-events.test.ts

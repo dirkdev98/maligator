@@ -38,6 +38,9 @@ bool mal_node_net_tls_config(
 MalValue mal_node_net_listen_error(MalVm *vm, int error, const char *host, i32 port);
 
 typedef struct MalNodeNetAddress MalNodeNetAddress;
+/* Start with the IPv6 wildcard. After a failed attempt, select IPv4 only when
+ * the host cannot bind IPv6; a port conflict belongs to the attempted family. */
+bool mal_node_net_listen_wildcard(MalNodeNetAddress *address, u16 port, int ipv6_error);
 typedef struct MalNodeNetListen {
     MalValue server;
     MalValue id;

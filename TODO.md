@@ -1053,8 +1053,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       are module state only today. util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
-- [ ] Match Node's tick ordering for dgram sends and literal DNS lookups. For
-      `fs.Dir.read(callback)`, distinguish an entry already in Node's directory
+- [ ] Run dgram send callbacks and literal `dns.lookup` callbacks on the Node
+      next-tick queue. Cover their ordering against promise reactions.
+      For `fs.Dir.read(callback)`, distinguish an entry already in Node's directory
       buffer (next tick) from a read that refills the buffer (I/O completion).
 
 - [ ] Carry the resolved Node entry module format into the runtime image. ES module
