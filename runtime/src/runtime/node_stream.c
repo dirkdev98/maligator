@@ -3048,6 +3048,14 @@ static void pl_finish_impl(MalVm *vm, MalValue state, MalValue error, bool final
     }
     if (final) {
         stream_set(vm, roots[0], "called", mal_value_new_boolean(true));
+        MalValue cleanup = stream_own(vm, roots[0], "proxyCleanup");
+        if (!mal_value_is_truthy(roots[2]) && mal_value_is_callable(cleanup)) {
+            mal_vm_call_value(vm, cleanup, mal_value_new_undefined(), nullptr, 0);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) {
+                mal_gc_unroot(&root);
+                return;
+            }
+        }
         MalValue task = stream_slot_function(vm, "pipelineCallback", 0, pl_invoke_callback, &roots[0], 1);
         mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(), mal_value_new_undefined(),
             mal_value_new_undefined());
@@ -3556,9 +3564,16 @@ static MalValue pl_pipeline(MalVm *vm, MalValue stages, MalValue callback, bool 
                 MalValue destroys = stream_own(vm, roots[2], "destroys");
                 mal_array_object_store(mal_value_to_array_object(destroys),
                     mal_key_index(mal_array_object_length(mal_value_to_array_object(destroys))), roots[8]);
-                MalValue then = mal_value_new_undefined();
-                if (mal_value_is_object(roots[7])) stream_get(vm, roots[7], "then", &then);
-                if (mal_value_is_callable(then)) {
+                roots[4] = mal_value_new_undefined();
+                if (mal_value_is_object(roots[7]) && !stream_get(vm, roots[7], "then", &roots[4])) break;
+                if (mal_value_is_callable(roots[4])) {
+                    // The proxy emits the consumer's rejection as a stream error as well.
+                    // Its writable lifecycle stays observed until the pipeline succeeds.
+                    roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
+                    stream_set(vm, roots[5], "readable", mal_value_new_boolean(false));
+                    roots[6] = stream_function(vm, "", 1, pl_noop);
+                    if (!stream_finished_common(vm, roots[8], roots[5], roots[6], &roots[5])) break;
+                    stream_set(vm, roots[2], "proxyCleanup", roots[5]);
                     roots[6] = pl_finish_function(vm, roots[2]);
                     MalValue slots[] = {roots[2], roots[8], roots[6], mal_value_new_boolean(end)};
                     MalValue handlers[] = {
@@ -3566,7 +3581,7 @@ static MalValue pl_pipeline(MalVm *vm, MalValue stages, MalValue callback, bool 
                     MalRootSpan handler_root;
                     mal_gc_root(&handler_root, handlers, countof(handlers));
                     handlers[1] = stream_slot_function(vm, "", 1, pl_consumer_rejected, slots, 4);
-                    mal_vm_call_value(vm, then, roots[7], handlers, 2);
+                    mal_vm_call_value(vm, roots[4], roots[7], handlers, 2);
                     mal_gc_unroot(&handler_root);
                     if (vm->completion.kind == MAL_COMPLETION_THROW) break;
                 } else if (pl_is_iterable(vm, roots[7], 1)) {
