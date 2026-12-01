@@ -268,15 +268,20 @@ static generated-code size and helper counts do not establish runtime cost.
       loops (capped at 128 iterations) made the header scanners succeed but cost about
       2,400 instructions per request, so loops stay out.
 
-- [ ] Find why a guarded hit saves so little in Express. Static hints now guard
-      prototype methods, sibling methods of mixin objects such as `app` and `res`
-      (over the Map/Set guess), required module functions and open target sets at
-      any loop depth, outside the plan budget, when every guess takes a body entry.
-      Generic calls fell from 122.3 to 61.0 per request in the raw in-process census,
-      but instructions only 0.67%, about 14 per converted call. Measure a guarded
-      body-entry hit against `mal_vm_call_cached` before widening hints further.
-      Still guessed wrong: `app.handle` (1.0 per request); adding functions stored by
-      `obj.name = function` to name guesses fixes it but grew self-compile's
+- [ ] Cut what Express pays around a guarded method call. The hit itself is within
+      its guard (about 10 instructions) of an exact body-entry call. Over
+      `mal_vm_call_cached` it saves about 16 instructions into a strict callee, as all
+      of Express's hot hinted targets are, and about 39 into a sloppy one, which is why
+      recorded targets saved twice as much per call. The method load costs more:
+      prototype methods load through the out-of-line
+      `mal_vm_property_try_load_static_after_own_slot`, the hottest runtime symbol in
+      raw in-process Express (about 3% of samples; property loads take 18%). A sloppy
+      target's hit calls `mal_vm_callee_this` out of line, 14 instructions more than a
+      strict hit, although the target is known to be sloppy. `debug(...)` through
+      `require('debug')('router')` cells makes about 7 generic calls per request into
+      a sloppy closure; a guess for the closure a required factory returns would guard
+      them. `app.handle` is still guessed wrong (1.0 per request); adding functions
+      stored by `obj.name = function` to name guesses fixes it but grew self-compile's
       generated C by 0.5%. Class-method guesses stay limited to loops and small
       methods: admitting them everywhere grew it by 2.6%. A 2x cross-call budget
       inlined the two busiest misses with no Express gain and cost 7.6% more code.
