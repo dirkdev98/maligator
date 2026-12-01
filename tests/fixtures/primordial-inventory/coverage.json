@@ -47666,6 +47666,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent\",\"symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent",
+				"mal_host_install_node_http:globalAgent"
+			],
+			"key": "symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent.options\",\"keepAlive\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent.options",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.globalAgent.options"],
@@ -144293,6 +144306,20 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.process.[[Prototype]]\",\"symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]\"]",
+			"owner": "globalThis.process.[[Prototype]]",
+			"ownerPaths": [
+				"MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE",
+				"globalThis.process.[[Prototype]]",
+				"globalThis.process.[[Prototype]].constructor.prototype"
+			],
+			"key": "symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]",
+			"kind": "data",
+			"operations": [],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.process.[[Prototype]].addListener\",\"length\"]",
 			"owner": "globalThis.process.[[Prototype]].addListener",
 			"ownerPaths": [
@@ -144591,8 +144618,11 @@
 				"mal_host_install_node_events:default"
 			],
 			"key": "captureRejections",
-			"kind": "data",
-			"operations": [],
+			"kind": "accessor",
+			"operations": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -144898,6 +144928,54 @@
 			"ownerPaths": [
 				"globalThis.process.[[Prototype]].constructor.addAbortListener",
 				"mal_host_install_node_events:addAbortListener"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<get>\",\"length\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<get>\",\"name\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<set>\",\"length\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<set>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<set>\",\"name\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<set>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -289778,6 +289856,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<get>\",\"<call>\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<get>\",\"<construct>\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<set>\",\"<call>\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<set>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process.[[Prototype]].constructor.captureRejections<set>\",\"<construct>\"]",
+			"owner": "globalThis.process.[[Prototype]].constructor.captureRejections<set>",
+			"ownerPaths": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.process.[[Prototype]].constructor.defaultMaxListeners<get>\",\"<call>\"]",
 			"owner": "globalThis.process.[[Prototype]].constructor.defaultMaxListeners<get>",
 			"ownerPaths": [
@@ -316617,6 +316751,18 @@
 		{
 			"id": "globalThis.process.[[Prototype]].constructor.addAbortListener",
 			"identities": ["globalThis.process.[[Prototype]].constructor.addAbortListener"]
+		},
+		{
+			"id": "globalThis.process.[[Prototype]].constructor.captureRejections<get>",
+			"identities": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<get>"
+			]
+		},
+		{
+			"id": "globalThis.process.[[Prototype]].constructor.captureRejections<set>",
+			"identities": [
+				"globalThis.process.[[Prototype]].constructor.captureRejections<set>"
+			]
 		},
 		{
 			"id": "globalThis.process.[[Prototype]].constructor.defaultMaxListeners<get>",
