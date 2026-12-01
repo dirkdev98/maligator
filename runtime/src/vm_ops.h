@@ -1381,6 +1381,7 @@ typedef struct MalInlineCache {
     // object->slots).
     union {
         MalValue value;
+        const struct MalShape *alternate_missing_shape;
         // MAL_IC_MODE_INHERITED_TABLE: generation of the holder's entry handle.
         u64 table_handle_epoch;
     };
@@ -1422,6 +1423,12 @@ typedef struct MalInlineCache {
     union {
         const struct MalShape *poly_shape[MAL_IC_POLY_EXTRA];
         const struct MalObject *proto_object[MAL_IC_POLY_EXTRA];
+        // An exact missing chain retains only its first prototype. The other
+        // words can remember additional receiver shapes that lack the same key.
+        struct {
+            const struct MalObject *prototype;
+            const struct MalShape *shapes[MAL_IC_POLY_EXTRA - 1];
+        } exact_missing;
         u32 watched_epoch;
     };
     u8 slot;

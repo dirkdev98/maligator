@@ -3414,11 +3414,17 @@ static inline bool mal_vm_missing_row_needs_epoch(const MalInlineCache *ic) {
 static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
     const MalObject *object, const MalInlineCache *ic
 ) {
-    if (object->shape != ic->shape || mal_object_overflow_may_hold(object, ic->key)) {
+    const MalShape *shape = object->shape;
+    if (shape != ic->shape && shape != ic->alternate_missing_shape &&
+        (ic->receiver_type != MAL_IC_MISSING_EXACT_CHAIN ||
+         (shape != ic->exact_missing.shapes[0] && shape != ic->exact_missing.shapes[1]))) {
+        return false;
+    }
+    if (mal_object_overflow_may_hold(object, ic->key)) {
         return false;
     }
     if (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
-        if (mal_object_prototype(object) != ic->proto_object[0]) return false;
+        if (mal_object_prototype(object) != ic->exact_missing.prototype) return false;
     } else {
         const MalObject *cursor = object;
         for (u8 depth = 0; depth < ic->poly_count; depth++) {
@@ -8058,7 +8064,7 @@ bool mal_vm_probe_named_read_miss(
 }
 
 static bool mal_ic_try_record_missing(
-    MalValue receiver, MalValue key_value, MalInlineCache *ic, bool count_fill
+    MalValue receiver, MalValue key_value, MalInlineCache *ic, bool site_row
 ) {
     if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
         return false;
@@ -8094,11 +8100,19 @@ static bool mal_ic_try_record_missing(
         return false;
     }
 
-    mal_perf_ic_note_replacement(ic, MAL_IC_MODE_MISSING);
-    ic->shape = object->shape;
-    ic->key = key_value;
-    ic->slot = MAL_IC_VALUE_SLOT;
-    ic->prim_kind = 0;
+    // A receiver shape proves only own absence. Every hit still checks its
+    // overflow and the entire prototype proof selected for the new row.
+    const MalShape *alternate[MAL_IC_POLY_EXTRA] = {0};
+    if (site_row && ic->mode == MAL_IC_MODE_MISSING && ic->key == key_value) {
+        const bool exact = ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN;
+        const MalShape *prior[] = {ic->shape, ic->alternate_missing_shape,
+            exact ? ic->exact_missing.shapes[0] : nullptr,
+            exact ? ic->exact_missing.shapes[1] : nullptr};
+        u32 count = 0;
+        for (u32 i = 0; i < sizeof(prior) / sizeof(prior[0]) && count < MAL_IC_POLY_EXTRA; i++) {
+            if (prior[i] != nullptr && prior[i] != object->shape) alternate[count++] = prior[i];
+        }
+    }
     if (shape_chain) {
         for (u32 i = 0; i < depth; i++) {
             ic->poly_shape[i] = prototype_shapes[i];
@@ -8115,11 +8129,19 @@ static bool mal_ic_try_record_missing(
             mal_ic_set_recorded_prototype_epoch(ic, mal_prototype_chain_epoch);
             ic->poly_count = 0;
         }
+        ic->exact_missing.shapes[0] = alternate[1];
+        ic->exact_missing.shapes[1] = alternate[2];
         ic->receiver_type = MAL_IC_MISSING_EXACT_CHAIN;
     }
+    mal_perf_ic_note_replacement(ic, MAL_IC_MODE_MISSING);
+    ic->shape = object->shape;
+    ic->key = key_value;
+    ic->slot = MAL_IC_VALUE_SLOT;
+    ic->prim_kind = 0;
+    ic->alternate_missing_shape = alternate[0];
     ic->megamorphic = false;
     ic->mode = MAL_IC_MODE_MISSING;
-    if (count_fill) MAL_PERF_COUNT(ic_load_missing_fills);
+    if (site_row) MAL_PERF_COUNT(ic_load_missing_fills);
     return true;
 }
 

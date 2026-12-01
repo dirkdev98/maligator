@@ -26,4 +26,19 @@ log.push(kinds(plain));
 
 const indexed = "abc";
 log.push(indexed.length, indexed[1], [1, 2].length);
+
+const ancestor = Object.create(Object.create(Object.create({})));
+const records = [{ a: 1 }, { b: 2 }, { c: 3 }, { d: 4 }];
+for (const record of records) Object.setPrototypeOf(record, ancestor);
+for (let round = 0; round < 4; round++) {
+	if (round === 2) {
+		Object.setPrototypeOf(records[0], {
+			get label() {
+				return this.a;
+			},
+		});
+	}
+	if (round === 3) ancestor.label = "shared";
+	for (const record of records) log.push(record.label);
+}
 console.log(log.join("\n"));

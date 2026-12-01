@@ -301,11 +301,17 @@ compilation both contribute to developer-loop latency.
       compiled javascript-v2 records phase five-fold; find the lost native specialization
       before retrying.
 
-- [ ] Reduce the cost of own-table reads on the Express application object. About
-      20 reads per raw in-process request look up properties such as `app.settings`
-      in the overflow table. Check which application properties could keep shape
-      slots before changing the shared property cache. A previous own-slot check
-      raised compiled javascript-v2 text and number phase costs by about 0.3%.
+- [ ] Reduce the cost of own-table reads on the Express application object. The
+      app holds 80 table entries and no shape slots. It accounts for 16.2 reads
+      per raw request, including 4.4 each for `settings` and `set`; Buffer
+      accounts for the other 4.1 callable table reads. Trace the first callable
+      dictionary transition during descriptor copying. Test retaining early
+      method slots, then check whether a larger slot capacity also reaches
+      `settings`, which Express adds after the copy. Preserve descriptor order
+      and accessor shadowing. Moving all 16.2 reads from the 54-instruction table
+      path to the 27-instruction callable shape path would save about 440
+      instructions per request. A previous shared own-slot check raised
+      javascript-v2 text and number phase costs by about 0.3%.
 
 ## World-knowledge ladder
 
@@ -588,15 +594,16 @@ distinct when measuring text work.
       repeated record/list/query routes with matched layout before changing admission.
 
 - [ ] Close the in-process Express gap. `bench/http/express-in-process.cjs` in raw mode
-      retires about 127k instructions per request against Node's 88-90k and Bun's
-      110k, although sockets and parsing put Maligator ahead in the HTTP benchmark.
-      About 185 static loads per request still leave the inline probe. Besides
-      own-table hits, the largest groups are inherited values (about 45), missing rows
-      (about 25, 32 instructions more than an own-slot hit), shape rows on function
-      receivers (about 20) and polymorphic own rows (about 17), which enter
-      `mal_vm_property_try_load_static_rows` and pay its full register frame on every
-      hit; own getters such as `debug.enabled` call their getter about 9 times per
-      request. Generated code
+      retires about 125.4k instructions per request on the shared laptop, against
+      Node's 93.0k and Bun's 91.1k. Missing rows now cover the receiver shapes
+      that alternate under one prototype proof. This removed 9.9 shared fallback
+      lookups per request and cut raw Express instructions by 0.80% across three
+      images per side. Of the 180 static loads that leave the inline probe,
+      about 27 reach `mal_vm_property_try_load_static_rows`, including 16.9
+      polymorphic own rows and 5.4 function metadata reads. Size a frameless
+      path for those hits. The 20.5 callable shape hits already use a dedicated
+      tier. Own getters such as `debug.enabled` still call their getter about
+      9 times per request. Generated code
       takes about 37k, spread thinly over more than 40 functions: cached property
       hits are a fifth of it (19 instructions per hit), function entry and exit
       another fifth (about 50 per call, 146 calls per request), call sites a sixth.
