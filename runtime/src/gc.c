@@ -324,6 +324,7 @@ typedef enum MalGcPauseReason {
 typedef struct MalGcLatency {
     u64 bins[10];
     u64 max_ns;
+    u64 total_ns;
 } MalGcLatency;
 
 /* Pause durations in log-spaced bins, sixteen per power of two (within 4.5%), so the
@@ -575,6 +576,15 @@ struct MalGcState {
     u64 remark_join_ns;
     u64 worker_cpu_ns;
     u64 concurrent_worker_cpu_ns;
+    u64 inline_worker_cpu_ns; // helper slices the owning mutator traced itself
+    u64 init_mark_total_ns;
+    u64 remark_total_ns;
+    u64 remarks;
+    u64 sweep_step_total_ns;
+    u64 sweep_steps;
+    u64 opening_minor_total_ns; // the minor that opens each cycle, before its init mark
+    u64 remark_minor_total_ns;
+    u64 remark_weak_total_ns;
     u64 mutator_assist_traces;
     u64 weak_entry_visits;
     u64 weak_cleanup_visits;
@@ -767,6 +777,7 @@ static void mal_gc_record_latency(MalGcLatency *latency, u64 elapsed_ns) {
         bin++;
     }
     latency->bins[bin]++;
+    latency->total_ns += elapsed_ns;
     if (elapsed_ns > latency->max_ns) latency->max_ns = elapsed_ns;
 }
 
@@ -775,7 +786,8 @@ static void mal_gc_print_latency(const char *name, const MalGcLatency *latency) 
         fprintf(stderr, " %s_%s=%llu", name, mal_gc_latency_bin_names[i],
             (unsigned long long) latency->bins[i]);
     }
-    fprintf(stderr, " %s_max_ns=%llu", name, (unsigned long long) latency->max_ns);
+    fprintf(stderr, " %s_max_ns=%llu %s_total_ms=%.3f", name,
+        (unsigned long long) latency->max_ns, name, (double) latency->total_ns / 1.0e6);
 }
 
 static void mal_gc_print_stats_now(void) {
@@ -954,6 +966,25 @@ static void mal_gc_print_stats_now(void) {
     fprintf(stderr, " deferred_sweep_p50_ms=%.3f deferred_sweep_p99_ms=%.3f",
         mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.5),
         mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.99));
+    fprintf(stderr,
+        " init_mark_total_ms=%.3f remark_total_ms=%.3f remarks=%llu "
+        "sweep_step_total_ms=%.3f sweep_steps=%llu inline_worker_cpu_ms=%.3f "
+        "opening_minor_total_ms=%.3f remark_minor_total_ms=%.3f remark_weak_total_ms=%.3f",
+        (double) g->init_mark_total_ns / 1.0e6, (double) g->remark_total_ns / 1.0e6,
+        (unsigned long long) g->remarks, (double) g->sweep_step_total_ns / 1.0e6,
+        (unsigned long long) g->sweep_steps, (double) g->inline_worker_cpu_ns / 1.0e6,
+        (double) g->opening_minor_total_ns / 1.0e6, (double) g->remark_minor_total_ns / 1.0e6,
+        (double) g->remark_weak_total_ns / 1.0e6);
+#if !defined(__wasi__)
+    struct timespec thread_cpu;
+    struct timespec process_cpu;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &thread_cpu) == 0 &&
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &process_cpu) == 0) {
+        fprintf(stderr, " printing_thread_cpu_ms=%.3f process_cpu_ms=%.3f",
+            (double) thread_cpu.tv_sec * 1.0e3 + (double) thread_cpu.tv_nsec / 1.0e6,
+            (double) process_cpu.tv_sec * 1.0e3 + (double) process_cpu.tv_nsec / 1.0e6);
+    }
+#endif
     fprintf(stderr, "\n");
     if (getenv("MAL_PROMISE_STATS") != nullptr) {
         fprintf(
@@ -2989,6 +3020,7 @@ static void mal_gc_helper_run_inline(MalGcWorker *worker) {
     worker->owner_inline = true;
     mal_gc_helper_trace_slice(worker);
     worker->owner_inline = false;
+    if (worker->gc->stats_enabled) worker->gc->inline_worker_cpu_ns += worker->batch_cpu_ns;
     g_trace_worker = nullptr;
     mal_gc_helper_acknowledge(worker, true);
 }
@@ -3924,9 +3956,13 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
 
 /* Flipping the major color makes old marks stale without a heap-wide reset. */
 static void mal_gc_cycle_begin(MalVm *vm) {
+    u64 opening_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     // The snapshot then holds old cells only, so a minor during marking never
     // reclaims a cell the major has queued.
     mal_gc_collect_sync(vm, false);
+    if (g_gc->stats_enabled) {
+        g_gc->opening_minor_total_ns += mal_monotonic_now_ns() - opening_start_ns;
+    }
     // The opening minor establishes the nursery deadline. Keep another nursery's
     // allocation headroom beyond it, so a marking minor can run before the backstop.
     usize grow = vm->heap.next_gc_at - vm->heap.bytes_allocated;
@@ -3964,6 +4000,7 @@ static void mal_gc_cycle_begin(MalVm *vm) {
         u64 elapsed = mal_monotonic_now_ns() - start_ns;
         g_gc->cycles++;
         g_gc->init_mark_ns = elapsed;
+        g_gc->init_mark_total_ns += elapsed;
     }
 }
 
@@ -3995,8 +4032,14 @@ static void mal_gc_cycle_remark(MalVm *vm) {
 
     // The last minor settles the cells born since the previous one before the major
     // weak pass and sweep, which then see only marked or old cells.
+    u64 remark_minor_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     mal_gc_minor_during_cycle(vm);
+    u64 remark_weak_start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     mal_gc_weak_pass();
+    if (g_gc->stats_enabled) {
+        g_gc->remark_minor_total_ns += remark_weak_start_ns - remark_minor_start_ns;
+        g_gc->remark_weak_total_ns += mal_monotonic_now_ns() - remark_weak_start_ns;
+    }
 
     // Marking is complete: stop the barrier (further stores need no snapshot) and
     // hand off to the sweep. Allocation is black through the sweep so a cell born
@@ -4014,6 +4057,8 @@ static void mal_gc_cycle_remark(MalVm *vm) {
     if (g_gc->stats_enabled) {
         u64 elapsed = mal_monotonic_now_ns() - start_ns;
         g_gc->remark_ns = elapsed;
+        g_gc->remark_total_ns += elapsed;
+        g_gc->remarks++;
     }
 }
 
@@ -4108,6 +4153,8 @@ static bool mal_gc_sweep_step(MalVm *vm) {
     bool done = mal_heap_sweep_step(&vm->heap, mal_gc_finalize_cell, MAL_GC_SWEEP_BLOCKS_PER_STEP);
     if (g_gc->stats_enabled) {
         u64 elapsed = mal_monotonic_now_ns() - start_ns;
+        g_gc->sweep_step_total_ns += elapsed;
+        g_gc->sweep_steps++;
         if (elapsed > g_gc->max_sweep_step_ns) {
             g_gc->max_sweep_step_ns = elapsed;
         }
