@@ -521,15 +521,38 @@ static void stream_enqueue_task(
     mal_gc_unroot(&root);
 }
 
+static void stream_clear_completion(MalVm *vm);
+static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream);
+
+#if !MAL_REALMS
+static void stream_run_receiver_job(MalVm *vm, void *data, MalValue stream, bool is_reject) {
+    (void) is_reject;
+    stream_clear_completion(vm);
+    // A listener can re-enter JS while the stream code holds native temporaries.
+    vm->gc_native_frames++;
+    stream_run_receiver_task(vm, (i32) (uptr) data, stream);
+    vm->gc_native_frames--;
+}
+#endif
+
+static void stream_enqueue_receiver_task(MalVm *vm, i32 action, MalValue receiver) {
+    // A native function also captures its creation realm. In single-realm images
+    // the job's traced argument alone keeps the stream alive until dispatch.
+#if MAL_REALMS
+    stream_enqueue_task(vm, action, receiver, mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+#else
+    mal_vm_enqueue_host_job(vm, stream_run_receiver_job, (void *) (uptr) action, false, receiver);
+#endif
+}
+
 static void stream_schedule_readable_end(MalVm *vm, MalValue receiver) {
     if (stream_truthy_own(vm, receiver, "_malEndScheduled")
         || stream_truthy_own(vm, receiver, "readableEnded")) {
         return;
     }
     stream_set(vm, receiver, "_malEndScheduled", mal_value_new_boolean(true));
-    stream_enqueue_task(
-        vm, STREAM_TASK_END_READABLE, receiver, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_END_READABLE, receiver);
 }
 
 static void stream_schedule_pull(MalVm *vm, MalValue receiver) {
@@ -545,9 +568,7 @@ static void stream_schedule_pull(MalVm *vm, MalValue receiver) {
         return;
     }
     stream_set(vm, receiver, "_malReadScheduled", mal_value_new_boolean(true));
-    stream_enqueue_task(
-        vm, STREAM_TASK_PULL, receiver, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_PULL, receiver);
 }
 
 static void stream_resume_core(MalVm *vm, MalValue receiver) {
@@ -589,8 +610,7 @@ static void stream_update_readable_listening(MalVm *vm, MalValue receiver) {
 
 static void stream_schedule_readable_listening_update(MalVm *vm, MalValue receiver) {
     // A once('readable') handler can install its replacement before flowing mode resumes.
-    stream_enqueue_task(vm, STREAM_TASK_UPDATE_READABLE_LISTENING, receiver,
-        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_UPDATE_READABLE_LISTENING, receiver);
 }
 
 // Node's pause() state: flowing stops, isPaused() reports it, and a later 'data' listener
@@ -1033,8 +1053,7 @@ static MalValue stream_on(
                 stream_emit_readable(vm, receiver);
             } else if (!stream_truthy_own(vm, receiver, "_malReading")) {
                 // nReadingNextTick: one read(0) on the next tick.
-                stream_enqueue_task(vm, STREAM_TASK_READ_ZERO, receiver, mal_value_new_undefined(),
-                    mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+                stream_enqueue_receiver_task(vm, STREAM_TASK_READ_ZERO, receiver);
             }
         }
     }
@@ -1163,8 +1182,6 @@ static MalValue stream_unpipe(
     mal_gc_unroot(&root);
     return receiver;
 }
-
-static void stream_clear_completion(MalVm *vm);
 
 static void stream_record_destroy_error(MalVm *vm, MalValue stream, MalValue error) {
     if (!mal_value_is_truthy(error) || mal_value_is_truthy(stream_own(vm, stream, "_malStreamError"))) return;
@@ -1771,9 +1788,7 @@ static void stream_schedule_finish(MalVm *vm, MalValue receiver) {
         return;
     }
     stream_set(vm, receiver, "_malFinishScheduled", mal_value_new_boolean(true));
-    stream_enqueue_task(
-        vm, STREAM_TASK_FINISH, receiver, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_FINISH, receiver);
 }
 
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver) {
@@ -1933,23 +1948,13 @@ static u32 stream_queue_start(MalVm *vm, MalValue receiver) {
     return index > 0 ? (u32) index : 0;
 }
 
-static u32 stream_queue_count(MalVm *vm, MalValue receiver) {
+static bool stream_queue_shift(MalVm *vm, MalValue receiver, MalValue *chunk) {
     MalValue queue = stream_own(vm, receiver, "_malReadableQueue");
-    if (!mal_value_is_array_object(queue)) return 0;
-    u32 length = mal_array_object_length(mal_value_to_array_object(queue));
-    u32 start = stream_queue_start(vm, receiver);
-    return length > start ? length - start : 0;
-}
-
-static MalValue stream_queue_shift(MalVm *vm, MalValue receiver) {
-    MalValue queue = stream_own(vm, receiver, "_malReadableQueue");
-    if (!mal_value_is_array_object(queue)) return mal_value_new_undefined();
+    if (!mal_value_is_array_object(queue)) return false;
     MalArrayObject *array = mal_value_to_array_object(queue);
     u32 start = stream_queue_start(vm, receiver);
-    if (start >= mal_array_object_length(array)) return mal_value_new_undefined();
-    MalValue chunk = stream_array_at(array, start);
-    MalRootSpan root;
-    mal_gc_root(&root, &chunk, 1);
+    if (start >= mal_array_object_length(array)) return false;
+    *chunk = stream_array_at(array, start);
     mal_array_object_store(array, mal_key_index(start), mal_value_new_undefined());
     if (start + 1 >= mal_array_object_length(array)) {
         stream_set(vm, receiver, "_malReadableQueue", stream_new_array(vm));
@@ -1957,8 +1962,7 @@ static MalValue stream_queue_shift(MalVm *vm, MalValue receiver) {
     } else {
         stream_set(vm, receiver, "_malReadableIndex", mal_value_from_i32((i32) start + 1));
     }
-    mal_gc_unroot(&root);
-    return chunk;
+    return true;
 }
 
 static void stream_queue_unshift(MalVm *vm, MalValue receiver, MalValue chunk) {
@@ -2001,8 +2005,7 @@ static void stream_emit_readable(MalVm *vm, MalValue receiver) {
     stream_state_flag(vm, receiver, "needReadable", false);
     if (stream_state_truthy(vm, receiver, "emittedReadable")) return;
     stream_state_flag(vm, receiver, "emittedReadable", true);
-    stream_enqueue_task(vm, STREAM_TASK_EMIT_READABLE, receiver, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_EMIT_READABLE, receiver);
 }
 
 static void stream_emit_readable_now(MalVm *vm, MalValue receiver) {
@@ -2026,14 +2029,14 @@ static void stream_emit_readable_now(MalVm *vm, MalValue receiver) {
 static void stream_maybe_read_more(MalVm *vm, MalValue receiver) {
     if (!stream_state_truthy(vm, receiver, "readableListening") || stream_state_truthy(vm, receiver, "readingMore")) return;
     stream_state_flag(vm, receiver, "readingMore", true);
-    stream_enqueue_task(vm, STREAM_TASK_READ_MORE, receiver, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), 0, 0);
+    stream_enqueue_receiver_task(vm, STREAM_TASK_READ_MORE, receiver);
 }
 
 static i32 stream_how_much_to_read(MalVm *vm, MalValue receiver, f64 n) {
+    if (n <= 0) return 0;
     i32 length = stream_state_i32(vm, receiver, "length", 0);
     bool ended = stream_state_truthy(vm, receiver, "ended");
-    if (n <= 0 || (length == 0 && ended)) return 0;
+    if (length == 0 && ended) return 0;
     if (stream_state_truthy(vm, receiver, "objectMode")) return 1;
     if (isnan(n)) {
         bool decoder = mal_value_is_object(stream_own(vm, stream_own(vm, receiver, "_readableState"), "decoder"));
@@ -2055,18 +2058,21 @@ static MalValue stream_buffer_call(MalVm *vm, MalValue target, const char *name,
 
 /* fromList: n bytes (or characters with a decoder), or one object in objectMode. */
 static MalValue stream_from_list(MalVm *vm, MalValue receiver, i32 n) {
-    if (stream_state_i32(vm, receiver, "length", 0) == 0 || stream_queue_count(vm, receiver) == 0) {
-        return mal_value_new_null();
-    }
-    if (stream_state_truthy(vm, receiver, "objectMode")) return stream_queue_shift(vm, receiver);
-    bool strings = mal_value_is_object(stream_own(vm, stream_own(vm, receiver, "_readableState"), "decoder"));
-    MalValue roots[] = {receiver, stream_new_array(vm), mal_value_new_undefined(), mal_value_new_undefined()};
+    if (stream_state_i32(vm, receiver, "length", 0) == 0) return mal_value_new_null();
+    MalValue roots[] = {receiver, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_null();
+    if (!stream_queue_shift(vm, receiver, &roots[2])) goto done;
+    if (stream_state_truthy(vm, receiver, "objectMode")) {
+        result = roots[2];
+        goto done;
+    }
+
+    bool strings = mal_value_is_object(stream_own(vm, stream_own(vm, receiver, "_readableState"), "decoder"));
     i32 remaining = n;
     u32 parts = 0;
-    while (remaining > 0 && stream_queue_count(vm, roots[0]) > 0) {
-        roots[2] = stream_queue_shift(vm, roots[0]);
+    do {
         i32 size = stream_readable_bytes(vm, roots[0], roots[2]);
         if (size > remaining) {
             MalValue split[] = {mal_value_from_i32(0), mal_value_from_i32(remaining)};
@@ -2084,11 +2090,16 @@ static MalValue stream_from_list(MalVm *vm, MalValue receiver, i32 n) {
             }
             size = remaining;
         }
-        mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(parts++), roots[2]);
         remaining -= size;
-        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
-    }
-    MalValue result = mal_value_new_null();
+        if (parts == 0 && remaining == 0) {
+            result = roots[2];
+            goto done;
+        }
+        if (parts == 0) roots[1] = stream_new_array(vm);
+        mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(parts), roots[2]);
+        parts++;
+    } while (vm->completion.kind != MAL_COMPLETION_THROW && remaining > 0
+             && stream_queue_shift(vm, roots[0], &roots[2]));
     if (parts == 1) {
         result = stream_array_at(mal_value_to_array_object(roots[1]), 0);
     } else if (parts > 1 && strings) {
@@ -2102,6 +2113,7 @@ static MalValue stream_from_list(MalVm *vm, MalValue receiver, i32 n) {
         MalValue args[] = {roots[1], mal_value_from_i32(n - remaining)};
         result = stream_buffer_call(vm, vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR], "concat", args, 2);
     }
+done:
     mal_gc_unroot(&root);
     return result;
 }
@@ -2255,7 +2267,16 @@ static MalValue stream_run_task(
             mal_native_function_object_get_slot(task, 4),
             mal_value_to_i32(mal_native_function_object_get_slot(task, 5)),
             mal_value_to_i32(mal_native_function_object_get_slot(task, 6)));
-    } else if (action == STREAM_TASK_FINISH) {
+    } else if (action == STREAM_TASK_DESTROY_EVENTS) {
+        stream_emit_destroy_events(vm, stream, mal_native_function_object_get_slot(task, 3));
+    } else {
+        stream_run_receiver_task(vm, action, stream);
+    }
+    return mal_value_new_undefined();
+}
+
+static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
+    if (action == STREAM_TASK_FINISH) {
         stream_set(vm, stream, "_malFinishScheduled", mal_value_new_boolean(false));
         if (!stream_truthy_own(vm, stream, "destroyed")) {
             stream_emit_finish(vm, stream);
@@ -2277,8 +2298,6 @@ static MalValue stream_run_task(
         stream_read_core(vm, stream, mal_value_from_i32(0));
     } else if (action == STREAM_TASK_UPDATE_READABLE_LISTENING) {
         stream_update_readable_listening(vm, stream);
-    } else if (action == STREAM_TASK_DESTROY_EVENTS) {
-        stream_emit_destroy_events(vm, stream, mal_native_function_object_get_slot(task, 3));
     } else if (action == STREAM_TASK_READ_MORE) {
         while (vm->completion.kind != MAL_COMPLETION_THROW && !stream_truthy_own(vm, stream, "_malReading")
             && !stream_state_truthy(vm, stream, "ended")
@@ -2289,7 +2308,6 @@ static MalValue stream_run_task(
         }
         stream_state_flag(vm, stream, "readingMore", false);
     }
-    return mal_value_new_undefined();
 }
 
 typedef struct StreamMethod {
@@ -3847,10 +3865,10 @@ static MalValue stream_iterator_result(MalVm *vm, MalValue value, bool done) {
 }
 
 static void stream_iterator_drain(MalVm *vm, MalValue receiver) {
-    MalValue roots[6] = {receiver, stream_own(vm, receiver, "_malAsyncReads"),
-        stream_own(vm, receiver, "_malReadableQueue"), stream_own(vm, receiver, "_malStreamError"),
-        mal_value_new_undefined(), mal_value_new_undefined()};
-    if (!mal_value_is_array_object(roots[1])) return;
+    MalValue reads = stream_own(vm, receiver, "_malAsyncReads");
+    if (!mal_value_is_array_object(reads)) return;
+    MalValue roots[6] = {receiver, reads, stream_own(vm, receiver, "_malReadableQueue"),
+        stream_own(vm, receiver, "_malStreamError"), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalArrayObject *pending = mal_value_to_array_object(roots[1]);

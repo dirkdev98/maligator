@@ -595,6 +595,19 @@ distinct when measuring text work.
       bodies, which also grew Express generated code and added about three
       instructions per short call.
 
+- [ ] Attribute the form parser's two object merges and its option normalization.
+      The two-field Express form takes about 31.9k instructions in `qs.parse`
+      against Node's 13.8k. In isolation the two merges take 6.5k against 1.9k,
+      and normalizing the options takes 3.0k against 0.34k. Check which property
+      reads, enumeration and allocations survive in the full parse before changing
+      them. The fixture's unescaped keys and values skip URI decoding.
+
+- [ ] Bound the remaining one-chunk stream cost in Express POST bodies. The
+      `raw-body` read takes about 54.5k instructions against Node's 20.9k. A
+      Readable drained without the decoder or parser takes 29.7k against 11.2k.
+      Trace the state updates in that drain on a real IncomingMessage, which has
+      its own construction path, before changing stream storage.
+
 - [ ] Bound remaining String and traversal costs before extending specialization:
       the reused-RegExp receiver check and matcher call, trimmed slices, numeric
       template-string conversion and joining, escaping loop-capture owners, and
