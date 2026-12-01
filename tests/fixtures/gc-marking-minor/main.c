@@ -28,13 +28,22 @@ static usize worker_limit(void) {
     return forced_workers;
 }
 
-static void pause_worker(MalEnv *env) {
-    (void) env;
+static void pause_worker(void) {
     pthread_mutex_lock(&gate_mutex);
     worker_entered = true;
     pthread_cond_broadcast(&gate_changed);
     while (!release_worker) pthread_cond_wait(&gate_changed, &gate_mutex);
     pthread_mutex_unlock(&gate_mutex);
+}
+
+static void pause_at_env(MalEnv *env) {
+    (void) env;
+    pause_worker();
+}
+
+static void pause_at_object(MalHeapHeader *cell) {
+    (void) cell;
+    pause_worker();
 }
 
 static void count_finalized(MalHeapHeader *cell) {
@@ -69,6 +78,8 @@ int main(int argc, char **argv) {
     MalEnv *envs[GRAPH_WIDTH];
     for (usize i = 0; i < countof(envs); i++) {
         envs[i] = mal_env_new(&vm, nullptr, 0, 1);
+        // Old plain objects a helper reaches through the envs and reads.
+        envs[i]->slots[0] = mal_value_from_object(mal_object_new(&vm.heap, nullptr));
         roots[i] = mal_value_from_heap(&envs[i]->header);
     }
     roots[countof(envs)] = MAL_VALUE_UNDEFINED;
@@ -91,15 +102,27 @@ int main(int argc, char **argv) {
     mal_gc_card(&envs[0]->header, envs[0]->slots[0]);
 
     if (forced_workers != 0) {
-        mal_gc_test_trace_env_hook = pause_worker;
-        mal_gc_safepoint(&vm);
+        // A helper that reads objects concurrently waits inside the read of an env's
+        // object; otherwise inside the env's own trace.
+        if (vm.heap.concurrent_objects) mal_gc_test_trace_object_hook = pause_at_object;
+        else mal_gc_test_trace_env_hook = pause_at_env;
+        // Each mark step collects a finished batch and dispatches the next, until the
+        // helper waits inside one.
+        time_t deadline = time(nullptr) + 10;
         pthread_mutex_lock(&gate_mutex);
-        struct timespec deadline;
-        timespec_get(&deadline, TIME_UTC);
-        deadline.tv_sec += 10;
         while (!worker_entered) {
-            int waited = pthread_cond_timedwait(&gate_changed, &gate_mutex, &deadline);
-            CHECK(waited == 0);
+            CHECK(time(nullptr) < deadline && mal_gc_marking_active);
+            pthread_mutex_unlock(&gate_mutex);
+            mal_gc_safepoint(&vm);
+            pthread_mutex_lock(&gate_mutex);
+            struct timespec step;
+            timespec_get(&step, TIME_UTC);
+            step.tv_nsec += 10 * 1000 * 1000;
+            if (step.tv_nsec >= 1000 * 1000 * 1000) {
+                step.tv_sec++;
+                step.tv_nsec -= 1000 * 1000 * 1000;
+            }
+            if (!worker_entered) pthread_cond_timedwait(&gate_changed, &gate_mutex, &step);
         }
         pthread_mutex_unlock(&gate_mutex);
     }
@@ -147,6 +170,7 @@ int main(int argc, char **argv) {
     mal_gc_collect(&vm);
     CHECK(finalized[1] == 1 && finalized[2] == 1 && finalized[3] == 1);
     mal_gc_test_trace_env_hook = nullptr;
+    mal_gc_test_trace_object_hook = nullptr;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_vm_free(&vm);
     mal_gc_test_worker_limit_hook = nullptr;

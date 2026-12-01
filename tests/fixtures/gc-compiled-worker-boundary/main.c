@@ -34,7 +34,8 @@ static MalValue global_property(MalVm *vm, const byte *name) {
     return found.present ? found.desc.value : mal_value_new_undefined();
 }
 
-static void pause_worker_snapshot(MalHeapHeader *cell) {
+// Holds the first helper that traces an object, as a copied snapshot or a direct read.
+static void pause_worker(MalHeapHeader *cell) {
     (void) cell;
     pthread_mutex_lock(&gate_mutex);
     worker_entered = true;
@@ -133,7 +134,8 @@ int main(void) {
     if (!first.present || !mal_value_is_object(first.desc.value)) return 4;
     old_first = mal_value_to_object(first.desc.value);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
-    mal_gc_test_trace_snapshot_hook = pause_worker_snapshot;
+    mal_gc_test_trace_snapshot_hook = pause_worker;
+    mal_gc_test_trace_object_hook = pause_worker;
 
     vm.heap.next_gc_at = 1;
     mal_gc_poll = true;
@@ -169,6 +171,7 @@ int main(void) {
 
     mal_gc_unroot(&span);
     mal_gc_test_trace_snapshot_hook = nullptr;
+    mal_gc_test_trace_object_hook = nullptr;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_vm_free(&vm);
     puts("gc-compiled-worker-boundary PASS");

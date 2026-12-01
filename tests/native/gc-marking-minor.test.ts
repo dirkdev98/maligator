@@ -28,8 +28,22 @@ beforeAll(() => {
 
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-for (const workers of [0, 1]) {
-	it(`reclaims young garbage before remark and retains SATB, weak and atom roots with ${workers} workers`, () => {
+// Helpers reach objects as copied edge snapshots or read them directly; without
+// workers there is no helper, so the setting cannot matter.
+for (const { workers, objectTracing, env } of [
+	{ workers: 0, objectTracing: "", env: {} },
+	{
+		workers: 1,
+		objectTracing: " and edge snapshots",
+		env: { MAL_GC_CONCURRENT_OBJECTS: "0" },
+	},
+	{
+		workers: 1,
+		objectTracing: " and concurrent reads",
+		env: { MAL_GC_CONCURRENT_OBJECTS: "1" },
+	},
+]) {
+	it(`reclaims young garbage before remark and retains SATB, weak and atom roots with ${workers} workers${objectTracing}`, () => {
 		const invocation = resolveHarnessExecutionInvocation(binary);
 		const result = spawnSync(
 			invocation.executable,
@@ -37,6 +51,7 @@ for (const workers of [0, 1]) {
 			{
 				env: {
 					...process.env,
+					...env,
 					MAL_GC_STRESS: "0",
 					MAL_GC_MAJOR_EVERY: "1",
 					MAL_GC_VERIFY: "1",
@@ -52,5 +67,10 @@ for (const workers of [0, 1]) {
 		expect(
 			Number(result.stderr.match(/\bmarking_minors=(\d+)/)?.[1] ?? 0),
 		).toBeGreaterThan(0);
+		if (env.MAL_GC_CONCURRENT_OBJECTS === "1") {
+			expect(
+				Number(result.stderr.match(/\bconcurrent_object_traces=(\d+)/)?.[1] ?? 0),
+			).toBeGreaterThan(0);
+		}
 	});
 }

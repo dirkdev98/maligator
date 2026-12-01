@@ -313,6 +313,7 @@ typedef struct MalGcWorker {
 } MalGcWorker;
 void (*mal_gc_test_trace_env_hook)(MalEnv *env) = nullptr;
 void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell) = nullptr;
+void (*mal_gc_test_trace_object_hook)(MalHeapHeader *cell) = nullptr;
 void (*mal_gc_test_before_worker_join_hook)(void) = nullptr;
 #endif
 
@@ -2022,6 +2023,7 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
         default:
             return false;
     }
+    if (mal_gc_test_trace_object_hook != nullptr) mal_gc_test_trace_object_hook(cell);
     if (prototype != nullptr) mal_gc_shade_racy(ctx, mal_value_from_heap(&prototype->header));
     if (shape != nullptr && fields != nullptr) {
         u32 count = shape->inline_count < field_slots ? shape->inline_count : field_slots;

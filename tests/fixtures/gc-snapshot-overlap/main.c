@@ -18,7 +18,9 @@ static MalArrayObject *target_array;
 static MalObject *targets[128];
 static u32 finalized[128];
 
-static void pause_snapshot_trace(MalHeapHeader *cell) {
+// A helper reaches the array as a copied edge snapshot, or reads it directly while
+// helpers trace objects concurrently; either way it waits here before any slot.
+static void pause_target_trace(MalHeapHeader *cell) {
     if (cell != &target_array->object.header) return;
     pthread_mutex_lock(&gate_mutex);
     worker_entered = true;
@@ -53,7 +55,8 @@ int main(void) {
         if (!mal_array_object_fresh_dense_append(target_array,
             mal_value_from_object(targets[i]))) return 1;
     }
-    mal_gc_test_trace_snapshot_hook = pause_snapshot_trace;
+    mal_gc_test_trace_snapshot_hook = pause_target_trace;
+    mal_gc_test_trace_object_hook = pause_target_trace;
 
     vm.heap.next_gc_at = 1;
     mal_gc_poll = true;
@@ -109,6 +112,7 @@ int main(void) {
 
     mal_gc_unroot(&span);
     mal_gc_test_trace_snapshot_hook = nullptr;
+    mal_gc_test_trace_object_hook = nullptr;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_vm_free(&vm);
     puts("gc-snapshot-overlap PASS");

@@ -22,7 +22,9 @@ static MalObject *untouched_target;
 static u32 overwritten_finalized;
 static u32 untouched_finalized;
 
-static void pause_snapshot_trace(MalHeapHeader *cell) {
+// A helper reaches the owner as a copied edge snapshot, or reads it directly while
+// helpers trace objects concurrently; either way it waits here before any field.
+static void pause_owner_trace(MalHeapHeader *cell) {
     if ((void *) cell != (void *) paused_owner) return;
     pthread_mutex_lock(&gate_mutex);
     worker_entered = true;
@@ -84,7 +86,8 @@ int main(int argc, char **argv) {
     }
     MalRootSpan span;
     mal_gc_root(&span, roots, (i32) countof(roots));
-    mal_gc_test_trace_snapshot_hook = pause_snapshot_trace;
+    mal_gc_test_trace_snapshot_hook = pause_owner_trace;
+    mal_gc_test_trace_object_hook = pause_owner_trace;
 
     vm.heap.next_gc_at = 1;
     mal_gc_poll = true;
@@ -141,6 +144,7 @@ int main(int argc, char **argv) {
 
     mal_gc_unroot(&span);
     mal_gc_test_trace_snapshot_hook = nullptr;
+    mal_gc_test_trace_object_hook = nullptr;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_vm_free(&vm);
     puts("gc-snapshot-object PASS");

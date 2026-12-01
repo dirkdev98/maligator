@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
 	nativePrivateCallResultIps,
 	nativePrivateRootRegisters,
@@ -15,201 +15,224 @@ import {
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
 
-describe("concurrent object edge snapshots", () => {
-	for (const spec of [
-		{
-			name: "gc-snapshot-overlap",
-			mainFile: "tests/fixtures/gc-snapshot-overlap/main.c",
-			intent: "retains copied dense edges across overwrite, delete, and resize",
-			args: [],
-			pointerValues: false,
-		},
-		{
-			name: "gc-snapshot-object",
-			mainFile: "tests/fixtures/gc-snapshot-object/main.c",
-			intent: "filters primitive values from shaped snapshots while retaining edges",
-			args: [],
-			pointerValues: false,
-		},
-		{
-			name: "gc-snapshot-object",
-			mainFile: "tests/fixtures/gc-snapshot-object/main.c",
-			intent: "copies pointer-heavy shaped records with shared values",
-			args: ["pointer"],
-			pointerValues: true,
-		},
-	])
-		it(spec.intent, (ctx) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-snapshot-overlap-"));
-			try {
-				const binary = buildNativeBinary({
-					fixture: "tests/local/fibertest_stub.js",
-					name: spec.name,
-					mainFile: spec.mainFile,
-					outDir,
-				});
-				const invocation = resolveHarnessExecutionInvocation(binary);
-				const result = spawnSync(
-					invocation.executable,
-					[...invocation.args, ...spec.args],
-					{
-						env: {
-							...process.env,
-							MAL_GC_STRESS: "0",
-							MAL_GC_VERIFY: "1",
-							MAL_GC_STATS: "1",
-						},
-						encoding: "utf8",
-						timeout: scaledNativeRunTimeoutMs(120_000),
-					},
-				);
-				if (result.error !== undefined) throw result.error;
-				expect(result.status, result.stderr || result.stdout).toBe(0);
-				if (result.stdout === `${spec.name} SKIP\n`) {
-					expect(result.stderr).toMatch(/\bworker_limit=0\b/);
-					ctx.skip("GC workers unavailable at this CPU capacity");
-				}
-				expect(result.stdout).toBe(`${spec.name} PASS\n`);
-				expect(
-					Number(result.stderr.match(/\bsnapshot_discoveries=(\d+)/)?.[1] ?? 0),
-				).toBeGreaterThan(0);
-				if (spec.name === "gc-snapshot-object") {
-					const examined = Number(
-						result.stderr.match(/\bsnapshot_examined_values=(\d+)/)?.[1] ?? 0,
-					);
-					const copied = Number(result.stderr.match(/\bsnapshot_values=(\d+)/)?.[1] ?? 0);
-					expect(copied).toBeLessThanOrEqual(examined);
-					if (spec.pointerValues) {
-						expect(examined).toBeGreaterThan(0);
-						expect(copied / examined).toBeGreaterThan(0.9);
-					} else {
-						expect(examined).toBeGreaterThan(copied);
-					}
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
+const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-snapshot-overlap-"));
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+/** Helpers reach objects and arrays as copied edge snapshots, or read them directly. */
+const OBJECT_TRACING = [
+	{ name: "edge snapshots", env: { MAL_GC_CONCURRENT_OBJECTS: "0" } },
+	{ name: "concurrent reads", env: { MAL_GC_CONCURRENT_OBJECTS: "1" } },
+] as const;
+
+const builtFixtures = new Map<string, string>();
+function fixtureBinary(name: string, mainFile: string): string {
+	let binary = builtFixtures.get(name);
+	if (binary === undefined) {
+		binary = buildNativeBinary({
+			fixture: "tests/local/fibertest_stub.js",
+			name,
+			mainFile,
+			outDir,
 		});
+		builtFixtures.set(name, binary);
+	}
+	return binary;
+}
+
+/** Runs a paused-helper fixture; returns its statistics, or nothing when it skipped. */
+function runPausedHelper(
+	binary: string,
+	name: string,
+	args: Array<string>,
+	env: NodeJS.ProcessEnv,
+): ((counter: string) => number) | undefined {
+	const invocation = resolveHarnessExecutionInvocation(binary);
+	const result = spawnSync(invocation.executable, [...invocation.args, ...args], {
+		env: {
+			...process.env,
+			...env,
+			MAL_GC_STRESS: "0",
+			MAL_GC_VERIFY: "1",
+			MAL_GC_STATS: "1",
+		},
+		encoding: "utf8",
+		timeout: scaledNativeRunTimeoutMs(120_000),
+	});
+	if (result.error !== undefined) throw result.error;
+	expect(result.status, result.stderr || result.stdout).toBe(0);
+	if (result.stdout === `${name} SKIP\n`) {
+		expect(result.stderr).toMatch(/\bworker_limit=0\b/);
+		return undefined;
+	}
+	expect(result.stdout).toBe(`${name} PASS\n`);
+	return (counter) =>
+		Number(result.stderr.match(new RegExp(`\\b${counter}=([\\d.]+)`))?.[1] ?? 0);
+}
+
+describe("objects and arrays a paused helper traces", () => {
+	for (const tracing of OBJECT_TRACING) {
+		describe(tracing.name, () => {
+			it("retains dense edges across overwrite, delete, reverse and resize", (ctx) => {
+				const name = "gc-snapshot-overlap";
+				const stats = runPausedHelper(
+					fixtureBinary(name, "tests/fixtures/gc-snapshot-overlap/main.c"),
+					name,
+					[],
+					tracing.env,
+				);
+				if (stats === undefined)
+					return ctx.skip("GC workers unavailable at this CPU capacity");
+				if (tracing.env.MAL_GC_CONCURRENT_OBJECTS === "0") {
+					expect(stats("snapshot_discoveries")).toBeGreaterThan(0);
+				} else {
+					// The reversal during the read hands the array back to the mutator.
+					expect(stats("concurrent_handbacks")).toBeGreaterThan(0);
+				}
+			});
+
+			it("retains a record's edges across an overwrite and new properties", (ctx) => {
+				const name = "gc-snapshot-object";
+				const stats = runPausedHelper(
+					fixtureBinary(name, "tests/fixtures/gc-snapshot-object/main.c"),
+					name,
+					[],
+					tracing.env,
+				);
+				if (stats === undefined)
+					return ctx.skip("GC workers unavailable at this CPU capacity");
+				if (tracing.env.MAL_GC_CONCURRENT_OBJECTS === "0") {
+					// Snapshots copy only the heap values among the fields they examine.
+					expect(stats("snapshot_discoveries")).toBeGreaterThan(0);
+					expect(stats("snapshot_examined_values")).toBeGreaterThan(
+						stats("snapshot_values"),
+					);
+				} else {
+					expect(stats("concurrent_handbacks")).toBeGreaterThan(0);
+				}
+			});
+		});
+	}
+
+	it("copies pointer-heavy shaped records with shared values into edge snapshots", (ctx) => {
+		const name = "gc-snapshot-object";
+		const stats = runPausedHelper(
+			fixtureBinary(name, "tests/fixtures/gc-snapshot-object/main.c"),
+			name,
+			["pointer"],
+			OBJECT_TRACING[0].env,
+		);
+		if (stats === undefined)
+			return ctx.skip("GC workers unavailable at this CPU capacity");
+		const examined = stats("snapshot_examined_values");
+		expect(examined).toBeGreaterThan(0);
+		expect(stats("snapshot_values")).toBeLessThanOrEqual(examined);
+		expect(stats("snapshot_values") / examined).toBeGreaterThan(0.9);
+	});
 });
 
 describe("dense array fill barriers", () => {
 	it("remembers one young value across a filled range in an old array", () => {
-		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-dense-fill-card-"));
-		try {
-			const binary = buildNativeBinary({
-				fixture: "tests/local/fibertest_stub.js",
-				name: "gc-dense-fill-card",
-				mainFile: "tests/fixtures/gc-dense-fill-card/main.c",
-				outDir,
-			});
-			const invocation = resolveHarnessExecutionInvocation(binary);
-			const result = spawnSync(invocation.executable, invocation.args, {
-				env: {
-					...process.env,
-					MAL_GC_STRESS: "0",
-					MAL_GC_MAJOR_EVERY: "8",
-					MAL_GC_VERIFY: "1",
-					MAL_GC_STATS: "1",
-				},
-				encoding: "utf8",
-				timeout: scaledNativeRunTimeoutMs(120_000),
-			});
-			if (result.error !== undefined) throw result.error;
-			expect(result.status, result.stderr || result.stdout).toBe(0);
-			expect(result.stdout).toBe("gc-dense-fill-card PASS\n");
-			expect(Number(result.stderr.match(/\bminor=(\d+)/)?.[1] ?? 0)).toBeGreaterThan(0);
-		} finally {
-			rmSync(outDir, { recursive: true, force: true });
-		}
+		const binary = fixtureBinary(
+			"gc-dense-fill-card",
+			"tests/fixtures/gc-dense-fill-card/main.c",
+		);
+		const invocation = resolveHarnessExecutionInvocation(binary);
+		const result = spawnSync(invocation.executable, invocation.args, {
+			env: {
+				...process.env,
+				MAL_GC_STRESS: "0",
+				MAL_GC_MAJOR_EVERY: "8",
+				MAL_GC_VERIFY: "1",
+				MAL_GC_STATS: "1",
+			},
+			encoding: "utf8",
+			timeout: scaledNativeRunTimeoutMs(120_000),
+		});
+		if (result.error !== undefined) throw result.error;
+		expect(result.status, result.stderr || result.stdout).toBe(0);
+		expect(result.stdout).toBe("gc-dense-fill-card PASS\n");
+		expect(Number(result.stderr.match(/\bminor=(\d+)/)?.[1] ?? 0)).toBeGreaterThan(0);
 	});
 });
 
-describe("compiled roots during a concurrent object snapshot", () => {
-	it("preserves property-region fallback and publishes a private native call result at the worker poll", (ctx) => {
-		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-gc-compiled-worker-"));
-		try {
-			const build = buildNativeBinaryResult({
-				fixture: "tests/local/gc-compiled-worker-boundary.js",
-				name: "gc-compiled-worker-boundary",
-				mainFile: "tests/fixtures/gc-compiled-worker-boundary/main.c",
-				outDir,
-				nativeStackRoots: "precise",
-			});
-			const image = build.programImage;
-			const regionIndex = image.runtime.functions.findIndex(
+describe("compiled roots while a helper traces objects", () => {
+	let build: ReturnType<typeof buildNativeBinaryResult> | undefined;
+	function compiledBoundary(): ReturnType<typeof buildNativeBinaryResult> {
+		build ??= buildNativeBinaryResult({
+			fixture: "tests/local/gc-compiled-worker-boundary.js",
+			name: "gc-compiled-worker-boundary",
+			mainFile: "tests/fixtures/gc-compiled-worker-boundary/main.c",
+			outDir,
+			nativeStackRoots: "precise",
+		});
+		return build;
+	}
+
+	it("keeps the property-region fallback and publishes a private native call result", () => {
+		const image = compiledBoundary().programImage;
+		const functionIndex = (name: string): number =>
+			image.runtime.functions.findIndex(
 				(fn) =>
 					String.fromCharCode(
 						...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
-					) === "readRegion",
+					) === name,
 			);
-			expect(regionIndex).toBeGreaterThanOrEqual(0);
-			const regionSource = emitCompiledFunction(
-				image.native.functions[regionIndex]!,
-				regionIndex,
-				"",
-				false,
-			)?.source;
-			expect(regionSource).toContain("mal_vm_property_read_region_begin(");
-			expect(regionSource?.match(/mal_vm_property_read_region_try_load\(/g)).toHaveLength(
-				3,
-			);
-			const getterIndex = image.runtime.functions.findIndex(
-				(fn) =>
-					String.fromCharCode(
-						...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
-					) === "readReturnedToken",
-			);
-			expect(getterIndex).toBeGreaterThanOrEqual(0);
-			const native = image.native.functions[getterIndex]!;
-			const fn = native.body;
-			const privateCalls = nativePrivateCallResultIps(
-				fn,
-				native,
-				native.storage!.callTransports,
-			);
-			const frameRegisters = new Set(
-				native.gc.safepoints.flatMap((point) => point.rootRegisters),
-			);
-			const privateRegisters = nativePrivateRootRegisters(
-				fn,
-				native,
-				frameRegisters,
-				privateCalls,
-			);
-			const calls = fn.instructions.flatMap((instruction, ip) =>
-				instruction.opcode === "CALL" ? [{ instruction, ip }] : [],
-			);
-			expect(calls).toHaveLength(1);
-			const call = calls[0]!;
-			expect(privateCalls.has(call.ip)).toBe(true);
-			expect(privateRegisters.has(call.instruction.dst)).toBe(true);
-			expect(
-				native.gc.safepoints.find((point) => point.instructionIp === call.ip)
-					?.outgoingRootRegisters,
-			).toContain(call.instruction.dst);
-			const invocation = resolveHarnessExecutionInvocation(build.binaryPath);
-			const result = spawnSync(invocation.executable, invocation.args, {
-				env: {
-					...process.env,
-					MAL_GC_STRESS: "0",
-					MAL_GC_VERIFY: "1",
-					MAL_GC_STATS: "1",
-				},
-				encoding: "utf8",
-				timeout: scaledNativeRunTimeoutMs(120_000),
-			});
-			if (result.error !== undefined) throw result.error;
-			expect(result.status, result.stderr || result.stdout).toBe(0);
-			if (result.stdout === "gc-compiled-worker-boundary SKIP\n") {
-				expect(result.stderr).toMatch(/\bworker_limit=0\b/);
-				ctx.skip("GC workers unavailable at this CPU capacity");
-			}
-			expect(result.stdout).toBe("gc-compiled-worker-boundary PASS\n");
-			expect(
-				Number(result.stderr.match(/\bsnapshot_discoveries=(\d+)/)?.[1] ?? 0),
-			).toBeGreaterThan(0);
-		} finally {
-			rmSync(outDir, { recursive: true, force: true });
-		}
+		const regionIndex = functionIndex("readRegion");
+		expect(regionIndex).toBeGreaterThanOrEqual(0);
+		const regionSource = emitCompiledFunction(
+			image.native.functions[regionIndex]!,
+			regionIndex,
+			"",
+			false,
+		)?.source;
+		expect(regionSource).toContain("mal_vm_property_read_region_begin(");
+		expect(regionSource?.match(/mal_vm_property_read_region_try_load\(/g)).toHaveLength(
+			3,
+		);
+		const getterIndex = functionIndex("readReturnedToken");
+		expect(getterIndex).toBeGreaterThanOrEqual(0);
+		const native = image.native.functions[getterIndex]!;
+		const fn = native.body;
+		const privateCalls = nativePrivateCallResultIps(
+			fn,
+			native,
+			native.storage!.callTransports,
+		);
+		const frameRegisters = new Set(
+			native.gc.safepoints.flatMap((point) => point.rootRegisters),
+		);
+		const privateRegisters = nativePrivateRootRegisters(
+			fn,
+			native,
+			frameRegisters,
+			privateCalls,
+		);
+		const calls = fn.instructions.flatMap((instruction, ip) =>
+			instruction.opcode === "CALL" ? [{ instruction, ip }] : [],
+		);
+		expect(calls).toHaveLength(1);
+		const call = calls[0]!;
+		expect(privateCalls.has(call.ip)).toBe(true);
+		expect(privateRegisters.has(call.instruction.dst)).toBe(true);
+		expect(
+			native.gc.safepoints.find((point) => point.instructionIp === call.ip)
+				?.outgoingRootRegisters,
+		).toContain(call.instruction.dst);
 	}, 600_000);
+
+	for (const tracing of OBJECT_TRACING) {
+		it(`retains the returned token across the helper's poll with ${tracing.name}`, (ctx) => {
+			const name = "gc-compiled-worker-boundary";
+			const stats = runPausedHelper(compiledBoundary().binaryPath, name, [], tracing.env);
+			if (stats === undefined)
+				return ctx.skip("GC workers unavailable at this CPU capacity");
+			expect(
+				stats(
+					tracing.env.MAL_GC_CONCURRENT_OBJECTS === "0"
+						? "snapshot_discoveries"
+						: "concurrent_object_traces",
+				),
+			).toBeGreaterThan(0);
+		}, 600_000);
+	}
 });

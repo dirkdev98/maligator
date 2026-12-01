@@ -15,6 +15,8 @@ struct MalEnv;
 /* Native tests can pause workers at a controlled edge-read boundary. */
 extern void (*mal_gc_test_trace_env_hook)(struct MalEnv *env);
 extern void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell);
+/* Runs in a helper between reading an object's or array's layout and its slots. */
+extern void (*mal_gc_test_trace_object_hook)(MalHeapHeader *cell);
 /* Allows a paused test tracer to finish after teardown has stopped the pool. */
 extern void (*mal_gc_test_before_worker_join_hook)(void);
 /* Tests can select a scheduler capacity before VM initialization. */
