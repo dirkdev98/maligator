@@ -1143,6 +1143,39 @@ function omitUnreachableCanonicalBodies(
 	});
 }
 
+/** Function indices in depth-first postorder of the call graph, callees before callers. */
+function calleeFirstOrder(
+	references: ReadonlyArray<NativeFunctionEmissionReferences>,
+): Array<number> {
+	const order: Array<number> = [];
+	const visited = new Uint8Array(references.length);
+	const stack: Array<number> = [];
+	const nextTarget: Array<number> = [];
+	for (let root = 0; root < references.length; root++) {
+		if (visited[root] === 1) continue;
+		visited[root] = 1;
+		stack.push(root);
+		nextTarget.push(0);
+		while (stack.length > 0) {
+			const top = stack.length - 1;
+			const targets = references[stack[top]!]!.targets;
+			const position = nextTarget[top]!;
+			if (position < targets.length) {
+				nextTarget[top] = position + 1;
+				const target = targets[position]!;
+				if (visited[target] === 1) continue;
+				visited[target] = 1;
+				stack.push(target);
+				nextTarget.push(0);
+			} else {
+				order.push(stack.pop()!);
+				nextTarget.pop();
+			}
+		}
+	}
+	return order;
+}
+
 function compiledAvailabilityMatches(
 	left: ReadonlyArray<CompiledFunction | null>,
 	right: ReadonlyArray<CompiledFunction | null>,
@@ -1514,10 +1547,11 @@ function prepareNativeFunctionEmission(
 			fn.body.instructions[0]?.opcode !== "UNREACHABLE_METHOD" &&
 			(fn.unreachable !== true || closureParticipation[index] !== undefined),
 	);
+	const calleesFirst = calleeFirstOrder(references);
 	return (excludedSymbols) => {
 		const onBailout = options.onRendererBailout;
 		const bailouts = onBailout === undefined ? undefined : new Set<number>();
-		const emit = (
+		const renderCached = (
 			functionIndex: number,
 			availability: NativeCompilationAvailability,
 		): CompiledFunction | null => {
@@ -1539,6 +1573,11 @@ function prepareNativeFunctionEmission(
 				record.excludedSymbols = excludedSymbols;
 				record.emitted = fitVariants(record.raw, excludedSymbols);
 			}
+			return record.emitted;
+		};
+		const reported = (functionIndex: number): CompiledFunction | null => {
+			const record = cached[functionIndex];
+			if (record === undefined) return null;
 			if (record.raw === null && bailouts?.has(functionIndex) === false) {
 				bailouts.add(functionIndex);
 				const fn = image.runtime.functions[functionIndex]!;
@@ -1551,16 +1590,37 @@ function prepareNativeFunctionEmission(
 			}
 			return record.emitted;
 		};
-		let compiled = image.runtime.functions.map((_fn, index) => emit(index, candidates));
+		// Rendering callees first lets the first pass admit each fast entry as soon as its
+		// render proves it, so most callers see their callees' fast paths on their first
+		// render. Otherwise every caller of a fast entry renders again in the next pass,
+		// and a large split caller once more for each pass in which another entry appears.
+		// An entry is still admitted only from a finished render, so a recursive cycle
+		// cannot certify itself, and the passes below re-render every function whose key
+		// no longer matches the availability its callees produced.
+		const proven = new Map<number, NativeFastTryAbi>();
+		const initial: NativeCompilationAvailability = {
+			...candidates,
+			fastTryTargets: proven,
+		};
+		for (const index of calleesFirst) {
+			const emitted = renderCached(index, initial);
+			if (emitted?.trySymbol !== undefined && candidateTargets.has(index))
+				proven.set(index, emitted.tryAbi!);
+		}
+		let compiled = image.runtime.functions.map((_fn, index) =>
+			shouldRender[index] ? reported(index) : null,
+		);
 		for (
 			let iteration = 0;
 			iteration <= image.runtime.functions.length + 1;
 			iteration++
 		) {
 			const availability = nativeCompilationAvailability(image, compiled, plan);
-			const next = image.runtime.functions.map((_fn, index) =>
-				compiled[index] === null ? null : emit(index, availability),
-			);
+			const next = image.runtime.functions.map((_fn, index) => {
+				if (compiled[index] === null) return null;
+				renderCached(index, availability);
+				return reported(index);
+			});
 			if (compiledAvailabilityMatches(next, compiled)) {
 				const stripped = omitUnreachableCanonicalBodies(next, plan);
 				return {
