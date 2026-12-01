@@ -146,10 +146,12 @@ static generated-code size and helper counts do not establish runtime cost.
       the caller's class-cell proof into a second entry, or a summary of what callees
       can change, would remove that.
 
-- [ ] Widen the guarded accessor reads: typed-array element reads still fall back to
-      the call, number arguments are boxed at the site and decoded again in the
-      accessor (an int32-key variant would save both), and a macro for the per-site
-      guard and call would shorten the generated C the splitter parses.
+- [ ] Widen the guarded accessor reads. Trace where hot element keys lose their
+      int32 representation before adding a typed entry. In the frozen one-file
+      self-compile, 286.5M of 293.1M argument-key hits carried an int32 tag, but
+      no caller had a proven int32 key. Typed-array element reads still fall back
+      to the call. A macro for the per-site guard and call would shorten the C
+      the splitter parses.
 
 - [ ] Let the inliner take the callees Express runs most. Refused, in executions of a
       measured 20k-request run: callees that read or write their closure environment
