@@ -58,6 +58,7 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
     MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED,
+    MAL_HTTP_CLIENT_PROGRESS_TLS_SESSION,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA,
 } MalHttpClientProgressKind;
@@ -65,6 +66,8 @@ typedef enum MalHttpClientProgressKind {
 typedef struct MalHttpClientProgress {
     MalHttpClientProgressKind kind;
     MalHttpCodecHead *head;
+    const struct MalTlsTicket *ticket;
+    void (*release_ticket)(const struct MalTlsTicket *);
     byte *bytes;
     usize length;
     u64 token;

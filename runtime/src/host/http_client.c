@@ -117,6 +117,7 @@ typedef struct MalHttpClientTls {
     typeof(mal_tls_client_free) *free;
     typeof(mal_tls_client_can_reuse) *can_reuse;
     typeof(mal_tls_client_is_handshaking) *is_handshaking;
+    void (*pending_session)(MalHttpClient *, MalHttpClientProgress *);
     bool (*clean)(MalHttpClient *);
     int (*flush)(MalHttpClient *);
     ssize_t (*read)(MalHttpClient *, byte *, usize);
@@ -316,6 +317,7 @@ void mal_http_client_result_free(void *data) {
 void mal_http_client_progress_free(void *data) {
     MalHttpClientProgress *progress = data;
     if (progress == nullptr) return;
+    if (progress->ticket != nullptr) progress->release_ticket(progress->ticket);
     mal_http_codec_head_free(progress->head);
     free(progress->bytes);
     free(progress);
@@ -869,6 +871,16 @@ static int client_flush_tls(MalHttpClient *client) {
     return 0;
 }
 
+static void client_tls_pending_session(MalHttpClient *client, MalHttpClientProgress *progress) {
+    // Node holds the last pre-verification session and emits it directly after secureConnect.
+    const MalTlsTicket *ticket;
+    while ((ticket = mal_tls_client_next_ticket(client->tls)) != nullptr) {
+        mal_tls_ticket_free(progress->ticket);
+        progress->ticket = ticket;
+    }
+    progress->release_ticket = mal_tls_ticket_free;
+}
+
 static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length) {
     usize turn = 0;
     while (turn < MAL_HTTP_CLIENT_IO_TURN) {
@@ -876,6 +888,17 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
             client->tls_read_retry = true;
             errno = EAGAIN;
             return -1;
+        }
+        if (client->agent_managed && !client->awaiting_identity) {
+            const MalTlsTicket *ticket;
+            while ((ticket = mal_tls_client_next_ticket(client->tls)) != nullptr) {
+                MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+                if (progress == nullptr) { mal_tls_ticket_free(ticket); errno = ENOMEM; return -1; }
+                progress->kind = MAL_HTTP_CLIENT_PROGRESS_TLS_SESSION;
+                progress->ticket = ticket;
+                progress->release_ticket = mal_tls_ticket_free;
+                if (!client_progress(client, progress)) { errno = ENOMEM; return -1; }
+            }
         }
         usize produced = 0;
         if (mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes,
@@ -1223,7 +1246,10 @@ static void client_write_ready(void *data) {
         if (client->notify_secure) {
             client->notify_secure = false;
             MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
-            if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED;
+            if (progress != nullptr) {
+                progress->kind = MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED;
+                client->tls_operations->pending_session(client, progress);
+            }
             if (progress == nullptr || !client_progress(client, progress)) {
                 client_fail(client, "Failed to notify TLS connection");
                 return;
@@ -1482,6 +1508,7 @@ static const MalHttpClientTls client_tls_operations = {
     .free = mal_tls_client_free,
     .can_reuse = mal_tls_client_can_reuse,
     .is_handshaking = mal_tls_client_is_handshaking,
+    .pending_session = client_tls_pending_session,
     .clean = client_tls_clean,
     .flush = client_flush_tls,
     .read = client_read_tls,

@@ -317,7 +317,7 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, true};
+    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, false, nullptr};
     bool started = false;
     if (direct) {
         MalTlsClientConfig *config = nullptr;
@@ -832,7 +832,7 @@ static const char *node_tls_verify_reason(const char *code) {
 }
 
 MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalValue socket,
-    MalValue options, MalValue hostname) {
+    MalValue options, MalValue hostname, bool verified_identity) {
     MalValue undefined = mal_value_new_undefined();
     MalValue roots[] = {hostname, undefined, undefined, undefined, undefined};
     MalRootSpan root;
@@ -847,7 +847,7 @@ MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalVal
         code[length] = 0;
         roots[3] = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             node_tls_verify_reason(code), code);
-    } else {
+    } else if (!verified_identity) {
         roots[1] = mal_node_tls_peer_certificate(vm, session);
         if (vm->completion.kind == MAL_COMPLETION_THROW
             || !node_tls_get(vm, options, "checkServerIdentity", &roots[2])) goto done;

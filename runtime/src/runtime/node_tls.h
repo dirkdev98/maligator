@@ -21,4 +21,4 @@ MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session);
 bool mal_node_tls_identity_options(MalVm *vm, MalValue options);
 /* Sets the socket's authorization state. A truthy result is the error to destroy it with. */
 MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalValue socket,
-    MalValue options, MalValue hostname);
+    MalValue options, MalValue hostname, bool verified_identity);

@@ -70,7 +70,8 @@ typedef struct MalTlsClientOptions {
     usize key_pem_length;
     bool omit_sni;
     bool node_identity;
-    bool single_use;
+    bool agent_sessions;
+    const struct MalTlsTicket *previous;
 } MalTlsClientOptions;
 
 /* Borrowed until the connection closes. */

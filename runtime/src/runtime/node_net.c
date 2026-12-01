@@ -1651,7 +1651,7 @@ static void net_tls_describe(MalVm *vm, MalNodeNetSocketState *state) {
         net_set(vm, state->receiver, "authorizationError", mal_value_is_undefined(value) ? mal_value_new_null() : value);
     } else {
         value = mal_node_tls_verify_peer(vm, mal_tcp_tls_session(mal_host(vm), state->operation),
-            state->receiver, state->tls_options, state->tls_hostname);
+            state->receiver, state->tls_options, state->tls_hostname, false);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             MalCompletion exception = vm->completion;
             value = exception.value;

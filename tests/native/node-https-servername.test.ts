@@ -28,6 +28,11 @@ it.each([
 	["verification", "checks the override or fallback host against the certificate"],
 	["identity", "checks trusted peers with the effective TLS, request or Agent callback"],
 	["pool", "reuses connections only within the effective SNI name"],
+	[
+		"sessions12",
+		"admits TLS 1.2 sessions on the socket event and evicts Agent names in FIFO order",
+	],
+	["sessions13", "resumes a verified TLS 1.3 session only within its Agent"],
 ])("%s %s", async (scenario) => {
 	const helloNames: Array<string> = [];
 	const requestPaths: Array<string | undefined> = [];
@@ -35,6 +40,7 @@ it.each([
 	const server = createServer(
 		{
 			cert,
+			maxVersion: scenario === "sessions12" ? "TLSv1.2" : "TLSv1.3",
 			key: readFileSync("tests/fixtures/tls/localhost-server-key.pem"),
 			SNICallback(name, callback) {
 				helloNames.push(name);
@@ -44,7 +50,11 @@ it.each([
 		(req, res) => {
 			requestPaths.push(req.url);
 			res.end(
-				JSON.stringify([(req.socket as TLSSocket).servername, req.socket.remotePort]),
+				JSON.stringify([
+					(req.socket as TLSSocket).servername,
+					req.socket.remotePort,
+					(req.socket as TLSSocket).isSessionReused(),
+				]),
 			);
 		},
 	);

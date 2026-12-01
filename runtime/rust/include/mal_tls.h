@@ -31,6 +31,7 @@ extern "C" {
 #define MAL_TLS_INFO_AUTHORIZATION_ERROR 6
 
 typedef struct MalTlsClient MalTlsClient;
+typedef struct MalTlsTicket MalTlsTicket;
 typedef struct MalTlsClientConfig MalTlsClientConfig;
 typedef struct MalTlsServerConfig MalTlsServerConfig;
 typedef struct MalTlsAcceptor MalTlsAcceptor;
@@ -84,8 +85,13 @@ int32_t mal_tls_client_config_create(
     const uint8_t *alpn, size_t alpn_len,
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
-    int32_t insecure, int32_t enable_sni, int32_t node_identity, int32_t single_use, MalTlsClientConfig **out_config);
+    int32_t insecure, int32_t enable_sni, int32_t node_identity, int32_t agent_sessions,
+    const MalTlsTicket *previous, MalTlsClientConfig **out_config);
 int32_t mal_tls_client_from_config(const MalTlsClientConfig *config, MalTlsClient **out_handle);
+/* Each issued ticket is owned by its caller. The config borrows previous for one call. */
+const MalTlsTicket *mal_tls_client_next_ticket(const MalTlsClient *client);
+void mal_tls_ticket_free(const MalTlsTicket *ticket);
+int32_t mal_tls_session_reused(const MalTlsClient *client);
 void mal_tls_client_config_free(MalTlsClientConfig **config);
 int32_t mal_tls_client_read_ciphertext(
     MalTlsClient *handle, const uint8_t *input, size_t input_len,

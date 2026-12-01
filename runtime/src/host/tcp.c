@@ -680,7 +680,7 @@ int mal_tcp_tls_create_client_config(
             (const uint8_t *)ca_pem, ca_pem_length, (const uint8_t *)alpn, alpn_length,
             tls_options->cert_pem, tls_options->cert_pem_length,
             tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
-            tls_options->node_identity, tls_options->single_use, out);
+            tls_options->node_identity, tls_options->agent_sessions, tls_options->previous, out);
     }
     static const char *bundles[] = {
         "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
@@ -700,7 +700,7 @@ int mal_tcp_tls_create_client_config(
         }
         MalTlsClientConfig *validation = nullptr;
         int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
-            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, 0, 0, &validation);
+            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, 0, 0, nullptr, &validation);
         mal_tls_client_config_free(&validation);
         if (status != MAL_TLS_STATUS_OK || roots_length == SIZE_MAX || extra_length > SIZE_MAX - roots_length - 1) {
             free(extra); free(roots); return MAL_TLS_STATUS_ERROR;
@@ -717,7 +717,7 @@ int mal_tcp_tls_create_client_config(
         (const uint8_t *)roots, roots_length, (const uint8_t *)alpn, alpn_length,
         tls_options->cert_pem, tls_options->cert_pem_length,
         tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
-        tls_options->node_identity, tls_options->single_use, out);
+        tls_options->node_identity, tls_options->agent_sessions, tls_options->previous, out);
     free(roots);
     return status;
 }

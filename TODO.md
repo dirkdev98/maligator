@@ -1135,10 +1135,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       no loop idle time, since the reactor does not expose its wait time.
 
 - [ ] Extend HTTPS transport with protocol and cipher selection, IPv6 DNS address
-      selection and Agent-owned TLS sessions with bounded FIFO eviction. An Agent
-      with its own identity callback needs to resume its verified sessions.
-      Portable session Buffers for the `session` option and `getSession()`
-      need Rustls ticket import and export. Rustls trims trailing dots from wire SNI.
+      selection. Forward session events through wrappers that delegate to
+      `Agent.prototype.createConnection` and handle tickets arriving on idle sockets.
+      Portable Buffers for the `session` option and `getSession()` need Rustls ticket
+      import and export. Rustls consumes each TLS 1.3 ticket once, keeps TLS 1.2
+      ticket renewal metadata private and trims trailing dots from wire SNI.
 
 - [ ] Decide whether package resolution matches Node's `module-sync` condition, which
       Node enables alongside `import` and `require` now that `require()` loads ES

@@ -6,6 +6,10 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "node_buffer.h"
+#include "node_events.h"
+#include "value_ops.h"
 
 #include "function_object.h"
 #include "gc.h"
@@ -43,6 +47,171 @@ bool mal_node_https_validate_options(MalVm *vm, MalValue options) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
+typedef struct HttpsTicket {
+    MalVm *vm;
+    MalValue agent;
+    MalValue key;
+    MalValue checker;
+    MalValue token;
+    bool verified;
+    const MalTlsTicket *ticket;
+    struct HttpsTicket *next;
+} HttpsTicket;
+
+// The JS cache owns its Buffer. Sweep clears the weak association before any
+// address can be reused. Rust destruction runs on the mutator outside GC.
+static MAL_ISOLATE_LOCAL HttpsTicket *https_tickets;
+
+static void https_ticket_sweep(MalVm *vm, void *data, bool (*live)(MalValue)) {
+    (void)data;
+    for (HttpsTicket *t = https_tickets; t != nullptr; t = t->next) {
+        if (t->vm == vm && !mal_value_is_undefined(t->token)
+            && (!live(t->agent) || !live(t->token) || !live(t->key) || !live(t->checker)))
+            t->token = mal_value_new_undefined();
+    }
+}
+
+static void https_tickets_release(MalVm *vm, MalValue token, bool all) {
+    for (HttpsTicket **link = &https_tickets; *link != nullptr;) {
+        HttpsTicket *t = *link;
+        if (t->vm == vm && (all || t->token == token || mal_value_is_undefined(t->token))) {
+            *link = t->next;
+            mal_tls_ticket_free(t->ticket);
+            free(t);
+        } else link = &t->next;
+    }
+}
+
+static void https_cleanup(MalVm *vm) {
+    https_tickets_release(vm, mal_value_new_undefined(), true);
+}
+
+static MalValue https_data(MalVm *vm, MalValue object, const char *name) {
+    if (!mal_value_is_object(object)) return mal_value_new_undefined();
+    MalPropertyLookup field = mal_object_get_own(mal_value_to_object(object), mal_intrinsic_static_string_key(vm, name));
+    return field.present ? field.desc.value : mal_value_new_undefined();
+}
+
+static MalValue https_cached_buffer(MalVm *vm, MalValue agent, MalValue key) {
+    MalValue cache = https_data(vm, agent, "_sessionCache");
+    MalValue map = https_data(vm, cache, "map");
+    if (!mal_value_is_object(map) || !mal_value_is_string(key)) return mal_value_new_undefined();
+    MalPropertyLookup found = mal_object_get_own(mal_value_to_object(map), mal_key_from_value(key));
+    return found.present ? found.desc.value : mal_value_new_undefined();
+}
+
+static MalValue https_get_session(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void)nt; (void)callee;
+    return argc ? https_cached_buffer(vm, receiver, args[0]) : mal_value_new_undefined();
+}
+
+static const MalTlsTicket *https_lookup_ticket(MalVm *vm, MalValue agent, MalValue key, MalValue checker, bool *verified) {
+    if (mal_ops_to_number(https_data(vm, agent, "maxCachedSessions")) == 0) return nullptr;
+    MalValue token = https_cached_buffer(vm, agent, key);
+    if (mal_value_is_undefined(token)) return nullptr;
+    for (HttpsTicket *t = https_tickets; t != nullptr; t = t->next)
+        if (t->token == token && t->vm == vm && t->agent == agent && t->checker == checker
+            && mal_ops_same_value(t->key, key)) {
+            *verified = t->verified;
+            return t->ticket;
+        }
+    return nullptr;
+}
+
+static MalValue https_cache_event(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void)receiver; (void)nt;
+    MalNativeFunctionObject *listener = mal_value_to_native_function_object(callee);
+    MalValue agent = mal_native_function_object_get_slot(listener, 0);
+    MalValue key = mal_native_function_object_get_slot(listener, 1);
+    MalValue cache = https_data(vm, agent, "_sessionCache");
+    MalValue map = https_data(vm, cache, "map"), list = https_data(vm, cache, "list");
+    MalValue undefined = mal_value_new_undefined();
+    if (!mal_value_is_object(map) || !mal_value_is_array_object(list) || !argc) return undefined;
+    MalArrayObject *order = mal_value_to_array_object(list);
+    MalObject *entries = mal_value_to_object(map);
+    MalKey map_key = mal_key_from_value(key);
+    MalPropertyLookup old = mal_object_get_own(entries, map_key);
+    bool closing = mal_value_is_truthy(mal_native_function_object_get_slot(listener, 2));
+    double limit = mal_ops_to_number(https_data(vm, agent, "maxCachedSessions"));
+    if ((closing && (!mal_value_is_truthy(args[0]) || !old.present)) || (!closing && limit == 0))
+        return undefined;
+    if (old.present) {
+        for (u32 i = 0; i < mal_array_object_length(order); i++) {
+            MalValue item;
+            if (!mal_array_object_dense_get(order, i, &item) || !mal_ops_same_value(key, item)) continue;
+            if (closing) mal_array_object_dense_splice(order, i, 1, nullptr, 0);
+            // Keep the new ticket's exact key alive without advancing its FIFO position.
+            else if (item != key) mal_array_object_set(order, mal_key_index(i), key);
+            break;
+        }
+        if (closing || args[0] != old.desc.value) https_tickets_release(vm, old.desc.value, false);
+        if (closing) {
+            mal_object_delete_own(entries, map_key);
+            return undefined;
+        }
+    } else {
+        MalValue oldest;
+        if (mal_array_object_length(order) >= limit && mal_array_object_dense_get(order, 0, &oldest)
+            && mal_value_is_string(oldest)) {
+            MalKey first = mal_key_from_value(oldest);
+            MalPropertyLookup evicted = mal_object_get_own(entries, first);
+            if (evicted.present) https_tickets_release(vm, evicted.desc.value, false);
+            mal_object_delete_own(entries, first);
+            mal_array_object_dense_shift(order);
+        }
+        mal_array_object_set(order, mal_key_index(mal_array_object_length(order)), key);
+    }
+    mal_object_set(entries, map_key, args[0]);
+    return undefined;
+}
+
+static bool https_listen_session(MalVm *vm, MalValue socket, MalValue agent, MalValue key) {
+    MalValue roots[3] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (int close = 0; close <= 1; close++) {
+        const char *event = close ? "close" : "session";
+        MalValue slots[] = {agent, key, mal_value_new_boolean(close)};
+        roots[0] = mal_value_from_string(mal_intrinsic_static_ascii(vm, event));
+        roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_static_ascii(vm, event), 1, https_cache_event, slots, countof(slots)));
+        if (!mal_vm_get_static(vm, socket, close ? "once" : "on", &roots[2])
+            || mal_vm_call_value(vm, roots[2], socket, roots, 2).kind == MAL_COMPLETION_THROW) break;
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+static void https_emit_ticket(MalVm *vm, MalValue socket, MalValue agent, MalValue key, MalValue checker,
+    bool verified, MalHttpClientProgress *progress) {
+    // The Buffer identifies this native session in this isolate. Rustls does not export its PSK.
+    static MAL_ISOLATE_LOCAL u64 serial;
+    const u64 id = ++serial;
+    MalValue token = mal_node_buffer_encode_bytes(vm, (const byte *)&id, sizeof(id), mal_value_new_undefined(), true);
+    MalRootSpan root;
+    mal_gc_root(&root, &token, 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    https_tickets_release(vm, mal_value_new_undefined(), false);
+    if (!mal_value_is_undefined(checker)) {
+        HttpsTicket *entry = malloc(sizeof(*entry));
+        if (entry == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
+        *entry = (HttpsTicket){vm, agent, key, checker, token, verified, progress->ticket, https_tickets};
+        https_tickets = entry;
+        progress->ticket = nullptr;
+    }
+    mal_node_events_emit_named(vm, socket, "session", &token);
+    if (https_cached_buffer(vm, agent, key) != token) https_tickets_release(vm, token, false);
+done:
+    mal_gc_unroot(&root);
+}
+
+const MalNodeHttpsSessions mal_node_https_sessions = {
+    .lookup = https_lookup_ticket, .reused = mal_tls_session_reused, .listen = https_listen_session, .emit = https_emit_ticket,
+};
+
 static MalValue node_https_agent(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -55,12 +224,24 @@ static MalValue node_https_agent(
             return mal_value_new_undefined();
     }
     MalValue agent = mal_node_http_agent_constructor(vm, receiver, args, argc, new_target, callee);
-    if (mal_value_is_object(agent)) {
-        MalObject *object = mal_value_to_object(agent);
-        mal_intrinsic_define_data(vm, object, (const byte *) "defaultPort", mal_value_from_i32(443), HTTPS_VISIBLE);
-        mal_intrinsic_define_data(vm, object, (const byte *) "protocol",
-            mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "https:")), HTTPS_VISIBLE);
-    }
+    if (!mal_value_is_object(agent)) return agent;
+    MalValue roots[] = {agent, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *object = mal_value_to_object(agent);
+    mal_intrinsic_define_data(vm, object, "defaultPort", mal_value_from_i32(443), HTTPS_VISIBLE);
+    mal_intrinsic_define_data(vm, object, "protocol",
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, "https:")), HTTPS_VISIBLE);
+    MalValue limit = https_data(vm, https_data(vm, agent, "options"), "maxCachedSessions");
+    mal_intrinsic_define_data(vm, object, "maxCachedSessions", mal_value_is_undefined(limit)
+        ? mal_value_from_i32(100) : limit, HTTPS_VISIBLE);
+    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    roots[2] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), "map", roots[2], HTTPS_VISIBLE);
+    roots[2] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), "list", roots[2], HTTPS_VISIBLE);
+    mal_intrinsic_define_data(vm, object, "_sessionCache", roots[1], HTTPS_VISIBLE);
+    mal_gc_unroot(&root);
     return agent;
 }
 
@@ -132,6 +313,11 @@ void mal_host_install_node_https(
     const MalHostLaunchContext *launch) {
     (void) launch;
     if (mal_node_module_install_cached(vm, "node:https", slots, count)) return;
+    if (!mal_vm_register_runtime_cleanup(vm, https_cleanup)) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
+    mal_gc_register_weak_source(https_ticket_sweep, nullptr);
     mal_host_install_node_http(vm, nullptr, 0, launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     mal_host_install_node_tls(vm, nullptr, 0, launch);
@@ -158,6 +344,8 @@ void mal_host_install_node_https(
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTPS_AGENT_PROTOTYPE]),
         (const byte *) "getName", 1, mal_node_https_agent_name);
 
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTPS_AGENT_PROTOTYPE]),
+        "_getSession", 1, https_get_session);
     mal_node_http_install_connection_factory(vm, mal_value_to_object(roots[HTTPS_AGENT_PROTOTYPE]), true);
 
     MalNativeFunctionObject *agent = mal_native_function_object_new_arity(

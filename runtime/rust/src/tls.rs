@@ -1,6 +1,7 @@
 //! Bounded-buffer Rustls session primitives for both roles. Every input/output
 //! pointer is borrowed only for one call; persistent state owns only Rustls objects.
 
+use rustls::client::{ClientSessionStore, Tls12ClientSessionValue, Tls13ClientSessionValue};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
@@ -111,6 +112,7 @@ pub struct MalTlsClient {
     server_verdict: Option<Arc<ServerTrust>>,
     verdict: OnceLock<Option<&'static str>>,
     client_name: Option<ServerName<'static>>,
+    agent_store: Option<Arc<AgentConnectionStore>>,
     seen_ciphertext: bool,
     peer_closed: bool,
     config_id: u64,
@@ -187,21 +189,24 @@ struct ServerTrust {
     node_identity: bool,
 }
 
-struct CachedConfig {
+struct ClientPolicy {
     ca_pem: Vec<u8>,
     alpn: Vec<u8>,
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
     insecure: bool,
     node_identity: bool,
-    policy: ClientPolicy,
+    config: Arc<ClientConfig>,
+    /// Zero for native-only insecure connections. Node also partitions sockets by Agent policy.
+    id: u64,
+    deferred: Option<Arc<ServerTrust>>,
 }
 
-impl CachedConfig {
+impl ClientPolicy {
     fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool, node_identity: bool) -> bool {
         self.insecure == insecure
             && self.node_identity == node_identity
-            && self.policy.config.enable_sni == enable_sni
+            && self.config.enable_sni == enable_sni
             && self.ca_pem == ca_pem
             && self.alpn == alpn
             && self.cert_pem == cert_pem
@@ -209,13 +214,6 @@ impl CachedConfig {
     }
 }
 
-#[derive(Clone)]
-struct ClientPolicy {
-    config: Arc<ClientConfig>,
-    /// Zero for native-only insecure connections. Node also partitions sockets by Agent policy.
-    id: u64,
-    deferred: Option<Arc<ServerTrust>>,
-}
 
 type ClientIdentity = (Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>);
 
@@ -235,7 +233,7 @@ fn client_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<Option<ClientIdent
     Ok(Some((chain, key)))
 }
 
-static CONFIGS: OnceLock<Mutex<VecDeque<CachedConfig>>> = OnceLock::new();
+static CONFIGS: OnceLock<Mutex<VecDeque<Arc<ClientPolicy>>>> = OnceLock::new();
 static NEXT_CONFIG_ID: AtomicU64 = AtomicU64::new(1);
 
 fn client_config(
@@ -246,7 +244,13 @@ fn client_config(
     insecure: bool,
     enable_sni: bool,
     node_identity: bool,
-) -> Result<ClientPolicy, i32> {
+    previous: Option<&MalTlsTicket>,
+) -> Result<Arc<ClientPolicy>, i32> {
+    if let Some(ticket) = previous {
+        if ticket.config.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity) {
+            return Ok(ticket.config.clone());
+        }
+    }
     let cache = CONFIGS.get_or_init(|| Mutex::new(VecDeque::new()));
     {
         let entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
@@ -254,7 +258,7 @@ fn client_config(
             .iter()
             .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
         {
-            return Ok(entry.policy.clone());
+            return Ok(entry.clone());
         }
     }
     let identity = client_identity(cert_pem, key_pem)?;
@@ -303,7 +307,13 @@ fn client_config(
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| MAL_TLS_STATUS_ERROR)?
     };
-    let policy = ClientPolicy { config: Arc::new(config), id, deferred };
+    if node_identity {
+        config.resumption = rustls::client::Resumption::disabled();
+    }
+    let entry = Arc::new(ClientPolicy {
+        ca_pem: ca_pem.to_vec(), alpn: alpn.to_vec(), cert_pem: cert_pem.to_vec(),
+        key_pem: key_pem.to_vec(), insecure, node_identity, config: Arc::new(config), id, deferred,
+    });
     // Exact trust bytes prevent a changed CA file from borrowing an older connection policy.
     if ca_pem.len() <= 1024 * 1024 && alpn.len() <= 255 && cert_pem.len() + key_pem.len() <= 64 * 1024 {
         let mut entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
@@ -311,22 +321,112 @@ fn client_config(
             .iter()
             .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
         {
-            return Ok(entry.policy.clone());
+            return Ok(entry.clone());
         }
         if entries.len() == 4 {
             entries.pop_front();
         }
-        entries.push_back(CachedConfig {
-            ca_pem: ca_pem.to_vec(),
-            alpn: alpn.to_vec(),
-            cert_pem: cert_pem.to_vec(),
-            key_pem: key_pem.to_vec(),
-            insecure,
-            node_identity,
-            policy: policy.clone(),
-        });
+        entries.push_back(entry.clone());
     }
-    Ok(policy)
+    Ok(entry)
+}
+
+// A ticket becomes visible to another connection only when the Agent handles its
+// socket's session event. Rustls requires TLS 1.3 tickets to be consumed once.
+enum SessionValue {
+    Tls12(Tls12ClientSessionValue),
+    Tls13(Tls13ClientSessionValue),
+}
+
+pub struct MalTlsTicket {
+    config: Arc<ClientPolicy>,
+    name: ServerName<'static>,
+    value: Mutex<Option<SessionValue>>,
+}
+
+struct AgentConnectionStore {
+    config: Arc<ClientPolicy>,
+    offered: Option<Arc<MalTlsTicket>>,
+    issued: Mutex<VecDeque<Arc<MalTlsTicket>>>,
+}
+
+impl std::fmt::Debug for AgentConnectionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentConnectionStore")
+    }
+}
+
+impl AgentConnectionStore {
+    fn issue(&self, name: ServerName<'static>, value: SessionValue) {
+        let mut issued = self.issued.lock().unwrap();
+        // The Agent transport drains this queue after each bounded ciphertext read.
+        issued.push_back(Arc::new(MalTlsTicket {
+            config: self.config.clone(), name, value: Mutex::new(Some(value)),
+        }));
+    }
+
+    fn offered(&self, name: &ServerName<'_>) -> Option<&MalTlsTicket> {
+        self.offered.as_deref().filter(|ticket| &ticket.name == name)
+    }
+}
+
+impl ClientSessionStore for AgentConnectionStore {
+    fn set_kx_hint(&self, _: ServerName<'static>, _: rustls::NamedGroup) {}
+    fn kx_hint(&self, _: &ServerName<'_>) -> Option<rustls::NamedGroup> { None }
+
+    fn set_tls12_session(&self, name: ServerName<'static>, value: Tls12ClientSessionValue) {
+        self.issue(name, SessionValue::Tls12(value));
+    }
+    fn tls12_session(&self, name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
+        match self.offered(name)?.value.lock().unwrap().as_ref()? {
+            SessionValue::Tls12(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+    fn remove_tls12_session(&self, name: &ServerName<'static>) {
+        if let Some(ticket) = self.offered(name) {
+            let mut slot = ticket.value.lock().unwrap();
+            if matches!(slot.as_ref(), Some(SessionValue::Tls12(_))) { *slot = None; }
+        }
+    }
+    fn insert_tls13_ticket(&self, name: ServerName<'static>, value: Tls13ClientSessionValue) {
+        self.issue(name, SessionValue::Tls13(value));
+    }
+    fn take_tls13_ticket(&self, name: &ServerName<'static>) -> Option<Tls13ClientSessionValue> {
+        let mut slot = self.offered(name)?.value.lock().unwrap();
+        if !matches!(slot.as_ref(), Some(SessionValue::Tls13(_))) { return None; }
+        match slot.take() { Some(SessionValue::Tls13(value)) => Some(value), _ => None }
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// The session is live. Each returned reference must be released with `mal_tls_ticket_free`.
+pub unsafe extern "C" fn mal_tls_client_next_ticket(client: *const MalTlsClient) -> *const MalTlsTicket {
+    let Some(client) = (unsafe { client.as_ref() }) else { return core::ptr::null(); };
+    let Some(store) = client.agent_store.as_ref() else { return core::ptr::null(); };
+    let mut issued = store.issued.lock().unwrap();
+    // Rustls saves the previously offered TLS 1.2 session again after resumption.
+    if client.connection.protocol_version() == Some(ProtocolVersion::TLSv1_2)
+        && client.connection.handshake_kind() == Some(rustls::HandshakeKind::Resumed) {
+        issued.clear();
+    }
+    issued.pop_front().map_or(core::ptr::null(), Arc::into_raw)
+}
+
+#[no_mangle]
+/// # Safety
+/// The session is null or live for this call.
+pub unsafe extern "C" fn mal_tls_session_reused(client: *const MalTlsClient) -> i32 {
+    unsafe { client.as_ref() }.is_some_and(|c|
+        c.connection.handshake_kind() == Some(rustls::HandshakeKind::Resumed)) as i32
+}
+
+#[no_mangle]
+/// # Safety
+/// Releases one owned ticket reference.
+pub unsafe extern "C" fn mal_tls_ticket_free(ticket: *const MalTlsTicket) {
+    if !ticket.is_null() { drop(unsafe { Arc::from_raw(ticket) }); }
 }
 
 struct BoundedWriter<'a> {
@@ -388,7 +488,8 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     insecure: i32,
     enable_sni: i32,
     node_identity: i32,
-    single_use: i32,
+    agent_sessions: i32,
+    previous: *const MalTlsTicket,
     out_handle: *mut *mut MalTlsClientConfig,
 ) -> i32 {
     if out_handle.is_null() {
@@ -415,15 +516,20 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     else {
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
-    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0, node_identity != 0) {
+    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0, node_identity != 0, unsafe { previous.as_ref() }) {
         Ok(policy) => policy,
         Err(status) => return status,
     };
+    let offered = if unsafe { previous.as_ref() }.is_some_and(|ticket| Arc::ptr_eq(&policy, &ticket.config)) {
+        unsafe { Arc::increment_strong_count(previous) };
+        Some(unsafe { Arc::from_raw(previous) })
+    } else { None };
     unsafe {
         *out_handle = Box::into_raw(Box::new(MalTlsClientConfig {
             policy,
             server_name,
-            single_use: single_use != 0,
+            agent_sessions: agent_sessions != 0,
+            offered,
         }))
     };
     MAL_TLS_STATUS_OK
@@ -467,6 +573,7 @@ pub unsafe extern "C" fn mal_tls_client_create(
             1,
             0,
             0,
+            core::ptr::null(),
             &mut config,
         )
     };
@@ -479,9 +586,10 @@ pub unsafe extern "C" fn mal_tls_client_create(
 }
 
 pub struct MalTlsClientConfig {
-    policy: ClientPolicy,
+    policy: Arc<ClientPolicy>,
     server_name: ServerName<'static>,
-    single_use: bool,
+    agent_sessions: bool,
+    offered: Option<Arc<MalTlsTicket>>,
 }
 
 #[no_mangle]
@@ -500,19 +608,21 @@ pub unsafe extern "C" fn mal_tls_client_from_config(
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
     let policy = &config.policy;
-    let client = if config.single_use {
-        let mut single = (*policy.config).clone();
-        single.resumption = rustls::client::Resumption::disabled();
-        Arc::new(single)
-    } else {
-        policy.config.clone()
-    };
+    let agent_store = config.agent_sessions.then(|| Arc::new(AgentConnectionStore {
+        config: config.policy.clone(), offered: config.offered.clone(), issued: Mutex::default(),
+    }));
+    let client = if let Some(store) = &agent_store {
+        let mut client = (*policy.config).clone();
+        client.resumption = rustls::client::Resumption::store(store.clone());
+        Arc::new(client)
+    } else { policy.config.clone() };
     let Ok(connection) = ClientConnection::new(client, config.server_name.clone())
     else {
         return MAL_TLS_STATUS_ERROR;
     };
     let session = new_session(Connection::Client(connection), policy.id, None);
     unsafe {
+        (*session).agent_store = agent_store;
         (*session).server_verdict = policy.deferred.clone();
         (*session).client_name = Some(config.server_name.clone());
         *out_handle = session;
@@ -546,6 +656,7 @@ fn new_session(
         server_verdict: None,
         verdict: OnceLock::new(),
         client_name: None,
+        agent_store: None,
         seen_ciphertext: false,
         peer_closed: false,
         config_id,

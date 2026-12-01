@@ -207,7 +207,130 @@ async function identity() {
 	}
 	assert.equal(calls, 5);
 }
-const cases = { names, verification, pool, identity };
+async function sessions(tls12) {
+	const fresh = new https.Agent();
+	assert.equal(fresh.maxCachedSessions, 100);
+	let checks = 0;
+	const policy = {
+		keepAlive: false,
+		checkServerIdentity() {
+			checks++;
+		},
+	};
+	const agent = new https.Agent({ ...policy, maxCachedSessions: 2 });
+	const disabled = new https.Agent({ ...policy, maxCachedSessions: 0 });
+	const other = new https.Agent(policy);
+	async function connect(agent, servername, removeCacheListener = false, extra = {}) {
+		const events = [];
+		let secureTurnEnded = false;
+		const options = { host: "127.0.0.1", port, servername, agent, ...extra };
+		return new Promise((resolve, reject) => {
+			const req = https.get(options, (res) => {
+				let body = "";
+				res.on("data", (chunk) => {
+					body += chunk;
+				});
+				res.on("end", () => {
+					const resumed = JSON.parse(body)[2];
+					assert.equal(req.reusedSocket, false);
+					assert.equal(req.socket.isSessionReused(), resumed);
+					if (servername === "untrusted.test") {
+						assert.equal(req.socket.authorized, false);
+						assert.equal(
+							req.socket.authorizationError,
+							"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+						);
+					}
+					if (resumed) assert.equal(events[0], "secure");
+					else assert.deepEqual(events.slice(0, 2), ["secure", "session"]);
+					resolve(resumed);
+				});
+			});
+			req.on("error", reject);
+			req.on("socket", (socket) => {
+				if (removeCacheListener) socket.removeAllListeners("session");
+				socket.on("secureConnect", () => {
+					events.push("secure");
+					queueMicrotask(() => {
+						secureTurnEnded = true;
+					});
+				});
+				socket.on("session", (token) => {
+					assert.ok(Buffer.isBuffer(token));
+					assert.ok(token.length > 0);
+					if (tls12) assert.equal(secureTurnEnded, false);
+					events.push("session");
+				});
+			});
+		});
+	}
+	try {
+		assert.equal(await connect(agent, "one.test", true), false);
+		assert.equal(await connect(agent, "one.test"), false);
+		assert.equal(await connect(agent, "one.test"), true);
+		assert.equal(checks, 2);
+		assert.equal(await connect(other, "one.test"), false);
+		assert.equal(await connect(disabled, "one.test"), false);
+		assert.equal(await connect(disabled, "one.test"), false);
+		if (tls12) {
+			assert.equal(await connect(agent, "two.test"), false);
+			assert.equal(await connect(agent, "one.test"), true);
+			assert.equal(await connect(agent, "three.test"), false);
+			assert.equal(await connect(agent, "two.test"), true);
+			assert.equal(await connect(agent, "one.test"), false);
+		}
+		const relaxed = new https.Agent({
+			ca: readFileSync("tests/fixtures/tls/client-ca-cert.pem", "utf8"),
+			rejectUnauthorized: false,
+			checkServerIdentity() {
+				throw new Error("untrusted chain reached identity callback");
+			},
+		});
+		try {
+			assert.equal(await connect(relaxed, "untrusted.test"), false);
+			assert.equal(await connect(relaxed, "untrusted.test"), true);
+		} finally {
+			relaxed.destroy();
+		}
+		if (tls12) {
+			await connect(agent, "close.test");
+			const forced = new Error("close this socket");
+			await new Promise((resolve, reject) => {
+				const req = https.get({
+					host: "127.0.0.1",
+					port,
+					servername: "close.test",
+					agent,
+				});
+				req.on("error", (err) => {
+					if (err !== forced) reject(err);
+				});
+				req.on("socket", (socket) => {
+					socket.once("secureConnect", () => req.destroy(forced));
+					socket.once("close", resolve);
+				});
+			});
+			assert.equal(await connect(agent, "close.test"), false);
+		}
+		const perRequest = {
+			checkServerIdentity() {
+				checks++;
+			},
+		};
+		assert.equal(await connect(fresh, "one.test", false, perRequest), false);
+		assert.equal(await connect(fresh, "one.test", false, perRequest), false);
+	} finally {
+		for (const owner of [fresh, agent, disabled, other]) owner.destroy();
+	}
+}
+const cases = {
+	names,
+	verification,
+	pool,
+	identity,
+	sessions12: () => sessions(true),
+	sessions13: () => sessions(false),
+};
 cases[process.env.HTTPS_CASE]()
 	.then(() => console.log("PASS"))
 	.catch((error) => {
