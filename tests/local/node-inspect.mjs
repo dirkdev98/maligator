@@ -120,6 +120,18 @@ console.log(
 	util.format("%s"),
 	util.format(1, "a", { b: 2 }),
 );
+let depthReads = 0;
+const inspectOptions = {
+	get depth() {
+		depthReads++;
+		return 1;
+	},
+};
+console.log(util.formatWithOptions(inspectOptions, "%s %d", "status", 200), depthReads);
+console.log(
+	util.formatWithOptions(inspectOptions, "%O %O", { a: 1 }, { b: 2 }),
+	depthReads,
+);
 console.log(util.formatWithOptions({ colors: true }, "%O", 1));
 console.log("%s and %d", "format", 7, "extra", { e: 1 });
 console.dir(Buffer.from([1]));

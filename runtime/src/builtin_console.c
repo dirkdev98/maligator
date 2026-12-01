@@ -168,7 +168,11 @@ bool mal_console_node_format(MalVm *vm, FILE *stream, MalTextBuffer *out, const 
     if (mal_value_is_object(console_receiver)) {
         (void) console_state_value(vm, mal_value_to_object(console_receiver), "inspectOptions", &options);
     }
-    return vm->console_node_hooks->format_into(vm, out, options, console_colors(vm, stream), args, argc);
+    MalRootSpan root;
+    mal_gc_root(&root, &options, 1);
+    bool ok = vm->console_node_hooks->format_into(vm, out, options, console_colors(vm, stream), args, argc);
+    mal_gc_unroot(&root);
+    return ok;
 }
 
 static bool console_format(MalVm *vm, FILE *stream, MalTextBuffer *out, const MalValue *args, i32 argc) {

@@ -1,0 +1,18 @@
+{
+	"schema": 1,
+	"cases": [
+		{
+			"id": "node-util-format-log",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node:util",
+			"category": "host-apis",
+			"mechanisms": ["format-substitution", "object-inspection"],
+			"inputShape": "Format access lines, joined fields, JSON bodies and inspected response objects into a checksum.",
+			"unit": "format call",
+			"sourceSeam": "runtime/src/runtime/node_inspect.c",
+			"fixture": "cases/node-util-format-log.mjs",
+			"controls": []
+		}
+	]
+}

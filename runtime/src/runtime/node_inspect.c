@@ -1969,19 +1969,12 @@ bool mal_node_util_inspect_into(
     return ok;
 }
 
-static bool util_inspect_with(UtilCtx *parent, MalValue value, i32 mode) {
+static bool util_format_inspected(
+    MalVm *vm, MalTextBuffer *out, const MalNodeInspectOptions *options, MalValue value, c16 mode) {
     UtilCtx ctx;
-    util_ctx_init(&ctx, parent->vm, parent->out);
-    ctx.show_hidden = parent->show_hidden;
-    ctx.depth = parent->depth;
-    ctx.colors = parent->colors;
-    ctx.custom_inspect = parent->custom_inspect;
-    ctx.max_array_length = parent->max_array_length;
-    ctx.max_string_length = parent->max_string_length;
-    ctx.break_length = parent->break_length;
-    ctx.compact = parent->compact;
-    ctx.sorted = parent->sorted;
-    ctx.getters = parent->getters;
+    util_ctx_init(&ctx, vm, out);
+    if (options->colors) ctx.colors = true;
+    util_ctx_apply(&ctx, options->options);
     if (mode == 's') {
         ctx.depth = 0;
         ctx.colors = false;
@@ -1990,13 +1983,12 @@ static bool util_inspect_with(UtilCtx *parent, MalValue value, i32 mode) {
         ctx.show_hidden = true;
         ctx.depth = 4;
     }
-    bool ok = util_inspect_ctx(&ctx, value);
+    bool ok = !util_throwing(&ctx) && util_inspect_ctx(&ctx, value);
     util_ctx_dispose(&ctx);
     return ok;
 }
 
-static bool util_has_builtin_to_string(UtilCtx *ctx, MalValue value) {
-    MalVm *vm = ctx->vm;
+static bool util_has_builtin_to_string(MalVm *vm, MalValue value) {
     value = mal_proxy_unwrap_target(value);
     if (!mal_value_is_object(value)) return true;
     MalValue method;
@@ -2005,7 +1997,8 @@ static bool util_has_builtin_to_string(UtilCtx *ctx, MalValue value) {
         return false;
     }
     if (mal_value_is_callable(method)) return false;
-    if (!util_get(ctx, value, "toString", &method)) return false;
+    if (!mal_vm_get_property(vm, value, util_key(vm, "toString"), &method)
+        || vm->completion.kind == MAL_COMPLETION_THROW) return false;
     if (!mal_value_is_callable(method)) return true;
     MalKey key = util_key(vm, "toString");
     MalObject *pointer = mal_value_to_object(value);
@@ -2027,12 +2020,11 @@ static bool util_call_intrinsic(MalVm *vm, MalIntrinsic intrinsic, MalValue argu
     return true;
 }
 
-static bool util_format_json(UtilCtx *ctx, MalValue value) {
-    MalVm *vm = ctx->vm;
+static bool util_format_json(MalVm *vm, MalTextBuffer *out, MalValue value) {
     MalValue stringify;
-    if (!util_get(ctx, vm->intrinsics[MAL_INTRINSIC_JSON],
-            MAL_BUILTIN_MEMBER_DEPENDENCY(mal_host_install_node_console_hooks, "stringify"),
-            &stringify)) return false;
+    if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_JSON],
+            util_key(vm, MAL_BUILTIN_MEMBER_DEPENDENCY(mal_host_install_node_console_hooks, "stringify")),
+            &stringify) || vm->completion.kind == MAL_COMPLETION_THROW) return false;
     MalCompletion completion = mal_vm_call_value(
         vm, stringify, vm->intrinsics[MAL_INTRINSIC_JSON], &value, 1);
     if (completion.kind == MAL_COMPLETION_THROW) {
@@ -2043,29 +2035,32 @@ static bool util_format_json(UtilCtx *ctx, MalValue value) {
             MalString *text = mal_value_to_string(message);
             if (util_index_of_ascii(mal_string_code_units(text), mal_string_length(text), "ircular", 0) >= 0) {
                 vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-                util_ascii(ctx, "[Circular]");
+                mal_text_buffer_append_ascii(out, "[Circular]");
                 return true;
             }
         }
         return false;
     }
     if (mal_value_is_string(completion.value)) {
-        mal_text_buffer_append_string(ctx->out, mal_value_to_string(completion.value));
+        mal_text_buffer_append_string(out, mal_value_to_string(completion.value));
     } else {
-        util_ascii(ctx, "undefined");
+        mal_text_buffer_append_ascii(out, "undefined");
     }
     return true;
 }
 
-static bool util_format_number_arg(UtilCtx *ctx, MalValue value, c16 conversion) {
-    MalVm *vm = ctx->vm;
+static bool util_format_number_arg(MalVm *vm, MalTextBuffer *out, MalValue value, c16 conversion) {
     if (mal_value_is_symbol(value)) {
-        util_ascii(ctx, "NaN");
+        mal_text_buffer_append_ascii(out, "NaN");
         return true;
     }
-    if (mal_value_is_bigint(value) && conversion != 'f') return util_fmt_bigint(vm, ctx->out, value);
+    if (mal_value_is_bigint(value) && conversion != 'f') return util_fmt_bigint(vm, out, value);
     MalValue number;
     if (conversion == 'd') {
+        if (mal_ops_is_number(value)) {
+            util_fmt_number(out, value);
+            return true;
+        }
         f64 result;
         if (!mal_vm_to_number(vm, value, &result)) return false;
         number = mal_value_from_f64(result);
@@ -2073,24 +2068,27 @@ static bool util_format_number_arg(UtilCtx *ctx, MalValue value, c16 conversion)
             : MAL_INTRINSIC_PARSE_FLOAT, value, &number)) {
         return false;
     }
-    util_fmt_number(ctx->out, number);
+    util_fmt_number(out, number);
     return true;
 }
 
-static bool util_format_arg(UtilCtx *ctx, MalValue value) {
+static bool util_format_arg(
+    MalVm *vm, MalTextBuffer *out, const MalNodeInspectOptions *options, MalValue value) {
     if (mal_value_is_string(value)) {
-        mal_text_buffer_append_string(ctx->out, mal_value_to_string(value));
+        mal_text_buffer_append_string(out, mal_value_to_string(value));
         return true;
     }
-    return util_inspect_ctx(ctx, value);
+    return util_format_inspected(vm, out, options, value, 0);
 }
 
-static bool util_format_into(UtilCtx *ctx, const MalValue *args, i32 argc) {
-    MalVm *vm = ctx->vm;
+bool mal_node_util_format_into(
+    MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    MalNodeInspectOptions inspect = {.options = options, .colors = colors};
     i32 next = 0;
     bool join = false;
     if (argc == 1 && mal_value_is_string(args[0])) {
-        mal_text_buffer_append_string(ctx->out, mal_value_to_string(args[0]));
+        mal_text_buffer_append_string(out, mal_value_to_string(args[0]));
         return true;
     }
     if (argc > 0 && mal_value_is_string(args[0])) {
@@ -2104,7 +2102,7 @@ static bool util_format_into(UtilCtx *ctx, const MalValue *args, i32 argc) {
             c16 conversion = units[++i];
             if (next + 1 != argc) {
                 if (conversion == '%') {
-                    mal_text_buffer_append_units(ctx->out, units + last, i - last);
+                    mal_text_buffer_append_units(out, units + last, i - last);
                     last = i + 1;
                     consumed = true;
                     continue;
@@ -2113,38 +2111,38 @@ static bool util_format_into(UtilCtx *ctx, const MalValue *args, i32 argc) {
                     && conversion != 'o' && conversion != 'i' && conversion != 'f' && conversion != 'c') {
                     continue;
                 }
-                mal_text_buffer_append_units(ctx->out, units + last, i - 1 - last);
+                mal_text_buffer_append_units(out, units + last, i - 1 - last);
                 MalValue argument = args[++next];
                 bool ok = true;
                 switch (conversion) {
                     case 's':
                         if (mal_ops_is_number(argument)) {
-                            util_fmt_number(ctx->out, argument);
+                            util_fmt_number(out, argument);
                         } else if (mal_value_is_bigint(argument)) {
-                            ok = util_fmt_bigint(vm, ctx->out, argument);
+                            ok = util_fmt_bigint(vm, out, argument);
                         } else if (mal_value_is_symbol(argument)) {
-                            util_fmt_symbol(ctx->out, argument);
+                            util_fmt_symbol(out, argument);
                         } else if (!mal_value_is_object(argument)
-                            || !util_has_builtin_to_string(ctx, argument)) {
-                            if (util_throwing(ctx)) return false;
+                            || !util_has_builtin_to_string(vm, argument)) {
+                            if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
                             MalString *string;
                             ok = mal_vm_to_string(vm, argument, &string);
-                            if (ok) mal_text_buffer_append_string(ctx->out, string);
+                            if (ok) mal_text_buffer_append_string(out, string);
                         } else {
-                            ok = util_inspect_with(ctx, argument, 's');
+                            ok = util_format_inspected(vm, out, &inspect, argument, 's');
                         }
                         break;
-                    case 'j': ok = util_format_json(ctx, argument); break;
-                    case 'd': case 'i': case 'f': ok = util_format_number_arg(ctx, argument, conversion); break;
-                    case 'O': ok = util_inspect_with(ctx, argument, 'O'); break;
-                    case 'o': ok = util_inspect_with(ctx, argument, 'o'); break;
+                    case 'j': ok = util_format_json(vm, out, argument); break;
+                    case 'd': case 'i': case 'f': ok = util_format_number_arg(vm, out, argument, conversion); break;
+                    case 'O': ok = util_format_inspected(vm, out, &inspect, argument, 'O'); break;
+                    case 'o': ok = util_format_inspected(vm, out, &inspect, argument, 'o'); break;
                     default: break;
                 }
-                if (!ok || util_throwing(ctx)) return false;
+                if (!ok || vm->completion.kind == MAL_COMPLETION_THROW) return false;
                 last = i + 1;
                 consumed = true;
             } else if (conversion == '%') {
-                mal_text_buffer_append_units(ctx->out, units + last, i - last);
+                mal_text_buffer_append_units(out, units + last, i - last);
                 last = i + 1;
                 consumed = true;
             }
@@ -2152,40 +2150,23 @@ static bool util_format_into(UtilCtx *ctx, const MalValue *args, i32 argc) {
         if (consumed) {
             next++;
             join = true;
-            if (last < length) mal_text_buffer_append_units(ctx->out, units + last, length - last);
+            if (last < length) mal_text_buffer_append_units(out, units + last, length - last);
         }
     }
     for (; next < argc; next++) {
-        if (join) util_unit(ctx, ' ');
+        if (join) mal_text_buffer_push(out, ' ');
         join = true;
-        if (!util_format_arg(ctx, args[next])) return false;
+        if (!util_format_arg(vm, out, &inspect, args[next])) return false;
     }
     return true;
-}
-
-bool mal_node_util_format_into(
-    MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc) {
-    UtilCtx ctx;
-    util_ctx_init(&ctx, vm, out);
-    if (colors) ctx.colors = true;
-    util_ctx_apply(&ctx, options);
-    util_ctx_finish_options(&ctx);
-    bool ok = !util_throwing(&ctx) && util_format_into(&ctx, args, argc);
-    util_ctx_dispose(&ctx);
-    return ok;
 }
 
 bool mal_node_util_format_single_into(
     MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc) {
     assert(argc <= 1);
-    UtilCtx ctx;
-    util_ctx_init(&ctx, vm, out);
-    if (colors) ctx.colors = true;
-    util_ctx_apply(&ctx, options);
-    util_ctx_finish_options(&ctx);
-    bool ok = !util_throwing(&ctx) && (argc == 0 || util_format_arg(&ctx, args[0]));
-    util_ctx_dispose(&ctx);
-    return ok;
+    MalNodeInspectOptions inspect = {.options = options, .colors = colors};
+    return vm->completion.kind != MAL_COMPLETION_THROW
+        && (argc == 0 || util_format_arg(vm, out, &inspect, args[0]));
 }
 
 MalValue mal_node_util_inspect(
@@ -2218,6 +2199,7 @@ MalValue mal_node_util_inspect(
 
 static MalValue util_format_values(
     MalVm *vm, MalValue options, const MalValue *args, i32 argc) {
+    if (argc == 1 && mal_value_is_string(args[0])) return args[0];
     MalTextBuffer out = {0};
     if (!mal_node_util_format_into(vm, &out, options, false, args, argc)) {
         mal_text_buffer_dispose(&out);
