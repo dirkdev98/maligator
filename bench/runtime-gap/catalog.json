@@ -2617,6 +2617,19 @@
 			"controls": []
 		},
 		{
+			"id": "object-has-own-string",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "own string property queries",
+			"category": "api-builtins",
+			"mechanisms": ["own-property-query"],
+			"inputShape": "Sliced string names, half present on one-field ordinary and null-prototype records, checked with both ownership methods.",
+			"unit": "own property query",
+			"sourceSeam": "runtime/src/builtin_object.c",
+			"controls": ["property-query-repeated-missing"],
+			"fixture": "cases/object-has-own-string.mjs"
+		},
+		{
 			"id": "object-keys-count",
 			"group": "runtime",
 			"suite": "runtime",

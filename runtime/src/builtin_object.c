@@ -2072,12 +2072,26 @@ static MalValue mal_builtin_object_has_own_resolved(MalVm *vm, MalValue object, 
     return mal_value_new_boolean(present);
 }
 
+static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
+    MalKey key = {.kind = MAL_KEY_STRING, .value = name};
+    // Shapes compare names by content and never store array indices. Only an
+    // overflow lookup can need the indexed representation of a string key.
+    if (mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    if (mal_object_strings_shaped(object)) return MAL_VALUE_FALSE;
+    if (!mal_value_to_string(name)->array_index_impossible && !mal_vm_to_property_query(vm, name, &key))
+        return MAL_VALUE_UNDEFINED;
+    return mal_value_new_boolean(mal_table_lookup(mal_object_overflow(object), key).present);
+}
+
 static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
     (void) callee;
     // Object.hasOwn(O, P): ToObject(O) before ToPropertyKey(P).
     MalValue target = mal_builtin_object_arg(args, arg_count, 0);
+    MalValue name = mal_builtin_object_arg(args, arg_count, 1);
+    if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT) && mal_value_is_string(name))
+        return mal_builtin_object_has_own_string(vm, mal_value_to_object(target), name);
     if (!mal_value_is_object(target)) {
         if (mal_value_is_nil(target)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object");
@@ -2089,7 +2103,7 @@ static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     MalKey key;
-    if (!mal_vm_to_property_query(vm, mal_builtin_object_arg(args, arg_count, 1), &key)) {
+    if (!mal_vm_to_property_query(vm, name, &key)) {
         mal_gc_unroot(&span);
         return MAL_VALUE_UNDEFINED;
     }
@@ -2111,8 +2125,11 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
     (void) new_target;
     (void) callee;
     // Object.prototype.hasOwnProperty(V): ToPropertyKey(V) before ToObject(this).
+    MalValue name = mal_builtin_object_arg(args, arg_count, 0);
+    if (mal_value_is_heap_type(this_value, MAL_HEAP_OBJECT) && mal_value_is_string(name))
+        return mal_builtin_object_has_own_string(vm, mal_value_to_object(this_value), name);
     MalKey key;
-    if (!mal_vm_to_property_query(vm, mal_builtin_object_arg(args, arg_count, 0), &key)) {
+    if (!mal_vm_to_property_query(vm, name, &key)) {
         return mal_value_new_undefined();
     }
     MalRootSpan span;

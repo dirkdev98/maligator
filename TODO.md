@@ -601,12 +601,12 @@ distinct when measuring text work.
       bodies, which also grew Express generated code and added about three
       instructions per short call.
 
-- [ ] Attribute the form parser's two object merges and its option normalization.
-      The two-field Express form takes about 31.9k instructions in `qs.parse`
-      against Node's 13.8k. In isolation the two merges take 6.5k against 1.9k,
-      and normalizing the options takes 3.0k against 0.34k. Check which property
-      reads, enumeration and allocations survive in the full parse before changing
-      them. The fixture's unescaped keys and values skip URI decoding.
+- [ ] Reduce repeated option reads and callback dispatch in the two-field form
+      parser. `normalizeParseOptions` still takes about 3.0k instructions against
+      Node's 0.36k. Check whether a shared shape and prototype guard can cover
+      consecutive reads of missing options. In the two merges (5.3k against
+      2.1k), measure the reducer and empty side-channel calls in the full parse.
+      Borrowed own-property checks on ordinary records now do a presence lookup.
 
 - [ ] Bound the remaining one-chunk stream cost in Express POST bodies. The
       `raw-body` read takes about 54.5k instructions against Node's 20.9k. A
