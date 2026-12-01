@@ -1,4 +1,6 @@
+#include <sched.h>
 #include <stdio.h>
+#include <time.h>
 
 #include "builtin_weak_ref.h"
 #include "gc.h"
@@ -92,9 +94,12 @@ int main(void) {
     if (vm.completion.kind != MAL_COMPLETION_NORMAL ||
         mal_value_to_i32(vm.completion.value) != 17) return 5;
 
-    for (int steps = 0; steps < 1000 &&
-         (mal_gc_marking_active || vm.heap.sweeping); steps++) {
+    // GC helpers trace objects concurrently, and a mutator that no longer allocates
+    // does not assist, so wait for them rather than for a fixed number of safepoints.
+    time_t deadline = time(nullptr) + 30;
+    while ((mal_gc_marking_active || vm.heap.sweeping) && time(nullptr) < deadline) {
         mal_gc_safepoint(&vm);
+        sched_yield();
     }
     if (mal_gc_marking_active || vm.heap.sweeping) return 6;
     if (!mal_value_is_undefined(weak->target)) return 7;
