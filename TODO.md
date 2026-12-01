@@ -272,10 +272,12 @@ static generated-code size and helper counts do not establish runtime cost.
       its guard (about 10 instructions) of an exact body-entry call. Over
       `mal_vm_call_cached` it saves about 16 instructions into a strict callee, as all
       of Express's hot hinted targets are, and about 39 into a sloppy one, which is why
-      recorded targets saved twice as much per call. The method load costs more:
-      prototype methods load through the out-of-line
-      `mal_vm_property_try_load_static_after_own_slot`, the hottest runtime symbol in
-      raw in-process Express (about 3% of samples; property loads take 18%). A sloppy
+      recorded targets saved twice as much per call. The method load costs more: a
+      prototype-method hit at a compact site takes about 24 instructions more than an
+      own-slot hit, mostly the call into `mal_vm_property_try_load_static_after_own_slot`.
+      Raw in-process Express sends about 185 static loads per request out of line, but
+      only about 17 are inherited methods that feed a guarded call, so an inline
+      inherited check at guarded sites alone would save under 0.35%. A sloppy
       target's hit calls `mal_vm_callee_this` out of line, 14 instructions more than a
       strict hit, although the target is known to be sloppy. `debug(...)` through
       `require('debug')('router')` cells makes about 7 generic calls per request into
@@ -303,7 +305,13 @@ compilation both contribute to developer-loop latency.
       Express, `mal_vm_property_try_load_static_rows` and the property IC take 8-9% of
       samples, dominated by own-table hits with no polymorphic rows walked. A fast own-slot
       check lowered Express instructions but raised compiled javascript-v2 text and number
-      phases by about 0.3%; find a layout or emission change that helps both.
+      phases by about 0.3%; find a layout or emission change that helps both. Raw
+      in-process Express sends about 49 own-table hits per request out of line, each
+      44-52 instructions more than an own-slot hit: 22.5 are router's `shouldTrace`
+      reading the five channels of a TracingChannel, whose fields live in its overflow
+      table, and about 20 read `app`'s own properties such as `app.settings`. Defining
+      the TracingChannel fields into its shape would take the first group inline
+      without new emitted code.
 
 ## World-knowledge ladder
 
@@ -586,8 +594,15 @@ distinct when measuring text work.
       repeated record/list/query routes with matched layout before changing admission.
 
 - [ ] Close the in-process Express gap. `bench/http/express-in-process.cjs` in raw mode
-      retires about 132k instructions per request against Node's 87-91k, although
-      sockets and parsing put Maligator ahead in the HTTP benchmark. Generated code
+      retires about 127k instructions per request against Node's 88-90k and Bun's
+      110k, although sockets and parsing put Maligator ahead in the HTTP benchmark.
+      About 185 static loads per request still leave the inline probe. Besides
+      own-table hits, the largest groups are inherited values (about 45), missing rows
+      (about 25, 32 instructions more than an own-slot hit), shape rows on function
+      receivers (about 20) and polymorphic own rows (about 17), which enter
+      `mal_vm_property_try_load_static_rows` and pay its full register frame on every
+      hit; own getters such as `debug.enabled` call their getter about 9 times per
+      request. Generated code
       takes about 37k, spread thinly over more than 40 functions: cached property
       hits are a fifth of it (19 instructions per hit), function entry and exit
       another fifth (about 50 per call, 146 calls per request), call sites a sixth.

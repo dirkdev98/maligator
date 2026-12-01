@@ -20,7 +20,7 @@ describe("node:diagnostics_channel", () => {
 		});
 	});
 
-	it("runs tracing callbacks through the no-subscriber fast path", () => {
+	it("traces without subscribers and keeps warm hasSubscribers reads current", () => {
 		assertResultPass(runToStdout(bin));
 	});
 });

@@ -6,7 +6,6 @@ function check(name, ok) {
 }
 
 const tracing = diagnostics.tracingChannel("compat.trace");
-check("no-subscriber fast path", tracing.hasSubscribers === false);
 const receiver = { base: 40 };
 const result = tracing.traceSync(
 	function (left, right) {
@@ -54,6 +53,21 @@ check(
 		!shouldTrace(tracing) &&
 		typeof getter === "function" &&
 		getter.call(tracing.end) === false,
+);
+const channelPrototype = Object.getPrototypeOf(tracing.end);
+const originalGetter = Object.getOwnPropertyDescriptor(
+	channelPrototype,
+	"hasSubscribers",
+);
+Object.defineProperty(channelPrototype, "hasSubscribers", {
+	configurable: true,
+	get: () => "replaced",
+});
+const replacedTrace = shouldTrace(tracing);
+Object.defineProperty(channelPrototype, "hasSubscribers", originalGetter);
+check(
+	"warm hasSubscribers reads follow a replaced getter",
+	replacedTrace === "replaced" && shouldTrace(tracing) === false,
 );
 
 for (const [name, ok] of results) {

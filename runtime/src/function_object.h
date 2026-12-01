@@ -315,8 +315,9 @@ void mal_native_function_object_set_handles_new_target_prototype(
 
 /**
  * A getter callback whose result is its function's last internal slot. It runs no
- * code and cannot throw, so a property cache that resolved it reads the slot instead
- * of calling it.
+ * code and cannot throw, and the slot never changes after creation, so a property
+ * cache that resolved it keeps the slot's value instead of calling it. A getter whose
+ * answer changes needs its own callback.
  */
 MalValue mal_native_constant_getter(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,

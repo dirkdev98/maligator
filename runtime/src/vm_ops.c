@@ -3405,17 +3405,20 @@ static bool mal_ic_prototype_epoch_current(const MalInlineCache *ic) {
     return epoch != 0 && epoch == mal_ic_unpack_prototype_epoch(ic);
 }
 
-static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
+/** An exact-chain missing row without registered dependencies also needs the current epoch. */
+static inline bool mal_vm_missing_row_needs_epoch(const MalInlineCache *ic) {
+    return ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN && ic->poly_count == 0;
+}
+
+/** A missing row's receiver and chain checks, apart from the epoch some rows need. */
+static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
     const MalObject *object, const MalInlineCache *ic
 ) {
     if (object->shape != ic->shape || mal_object_overflow_may_hold(object, ic->key)) {
         return false;
     }
     if (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN) {
-        if (mal_object_prototype(object) != ic->proto_object[0] ||
-            (ic->poly_count == 0 && !mal_ic_prototype_epoch_current(ic))) {
-            return false;
-        }
+        if (mal_object_prototype(object) != ic->proto_object[0]) return false;
     } else {
         const MalObject *cursor = object;
         for (u8 depth = 0; depth < ic->poly_count; depth++) {
@@ -3431,6 +3434,13 @@ static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
         }
     }
     return true;
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_missing_row_holds(
+    const MalObject *object, const MalInlineCache *ic
+) {
+    return mal_vm_missing_row_matches(object, ic) &&
+        (!mal_vm_missing_row_needs_epoch(ic) || mal_ic_prototype_epoch_current(ic));
 }
 
 #if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
@@ -3455,10 +3465,29 @@ mal_vm_property_try_load_static_missing_fallback(
 }
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_missing_epoch(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    if (mal_ic_prototype_epoch_current(ic)) {
+        MAL_PERF_COUNT(ic_load_missing_hits);
+        return (MalStaticPropertyProbeResult) {.hit = true, .value = MAL_VALUE_UNDEFINED};
+    }
+    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing_fallback(
+        vm, receiver, object, ic);
+}
+
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_missing(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
 ) {
-    if (object != nullptr && mal_vm_missing_row_holds(object, ic)) {
+    // The epoch is isolate-local, and reading it calls out. A call here would make every
+    // entry save and restore the registers preserve_most keeps, so only rows that need
+    // the epoch continue to a tier of their own.
+    if (object != nullptr && mal_vm_missing_row_matches(object, ic)) {
+        if (mal_vm_missing_row_needs_epoch(ic)) {
+            MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing_epoch(
+                vm, receiver, object, ic);
+        }
         MAL_PERF_COUNT(ic_load_missing_hits);
         return (MalStaticPropertyProbeResult) {.hit = true, .value = MAL_VALUE_UNDEFINED};
     }
@@ -3624,7 +3653,12 @@ mal_vm_property_try_load_static_after_own_slot(
 ) {
     if (__builtin_expect(ic->mode == MAL_IC_MODE_INHERITED_VALUE, 1)) {
         MalValue value;
-        if (mal_vm_inherited_value_row_try_load(vm, receiver, ic, &value)) {
+        // The inline probe passes an ordinary receiver's object, so a row for ordinary
+        // receivers skips the type test the general row check repeats.
+        bool ordinary_row = object != nullptr && ic->poly_count > 0 &&
+            ic->receiver_type == MAL_HEAP_OBJECT;
+        if (ordinary_row ? mal_vm_local_inherited_value_try_load_static(object, ic, &value)
+                         : mal_vm_inherited_value_row_try_load(vm, receiver, ic, &value)) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
         }
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
@@ -8207,6 +8241,58 @@ static bool mal_ic_try_record_inherited_setter(
     return true;
 }
 
+/**
+ * Record an ordinary-chain constant getter as an inherited value row. Its callback runs
+ * no code and the slot it answers is fixed when the getter is created, so while the chain
+ * registration holds, every read returns that slot. As a value row it hits in the static
+ * probes' value tiers, inline in full and leaf probes, instead of re-proving an accessor
+ * row behind the out-of-line mode dispatch on every read.
+ */
+static bool mal_ic_try_record_inherited_constant_getter(
+    MalValue receiver, MalValue key_value, MalPropertyResolution resolution,
+    MalInlineCache *ic
+) {
+    MalValue getter = resolution.desc.getter;
+    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) ||
+        !mal_value_is_native_function_object(getter) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(getter)) !=
+            mal_native_constant_getter ||
+        resolution.holder == nullptr || resolution.holder->header.type != MAL_HEAP_OBJECT) {
+        return false;
+    }
+    MalObject *object = mal_value_to_object(receiver);
+    // Value rows prove the key's absence on the receiver by its shape alone.
+    if (mal_object_has_public_overflow(object)) return false;
+    bool found_holder = false;
+    for (MalObject *cursor = mal_object_prototype(object); cursor != nullptr;
+         cursor = mal_object_prototype(cursor)) {
+        if (cursor->header.type != MAL_HEAP_OBJECT) return false;
+        if (cursor == resolution.holder) {
+            found_holder = true;
+            break;
+        }
+    }
+    if (!found_holder) return false;
+    MalPropertyLookup own =
+        mal_object_get_own(resolution.holder, mal_key_from_value(key_value));
+    if (!own.present || !(own.desc.flags & MAL_PROPERTY_ACCESSOR) || own.desc.getter != getter ||
+        !mal_ic_record_local_prototype_chain(object, resolution.holder, ic, false)) {
+        return false;
+    }
+    const MalNativeFunctionObject *function = mal_value_to_native_function_object(getter);
+    mal_perf_ic_note_replacement(ic, MAL_IC_MODE_INHERITED_VALUE);
+    ic->shape = object->shape;
+    ic->key = key_value;
+    ic->value = mal_native_function_object_get_slot(function, function->slot_count - 1);
+    ic->slot = MAL_IC_VALUE_SLOT;
+    ic->prim_kind = 0;
+    ic->megamorphic = false;
+    ic->mode = MAL_IC_MODE_INHERITED_VALUE;
+    ic->receiver_type = MAL_HEAP_OBJECT;
+    MAL_PERF_COUNT(ic_inherited_fills);
+    return true;
+}
+
 static MalInlineCache *mal_vm_inherited_stub_for_fill(
     MalVm *vm, const MalObject *object, MalValue key, MalInlineCache *site
 ) {
@@ -8267,9 +8353,17 @@ static void mal_ic_try_record_inherited(
         MAL_PERF_COUNT(ic_inherited_reject_resolution);
         return;
     }
-    if (!resolution.own && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-        mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic)) {
-        return;
+    if (!resolution.own && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+        if (mal_ic_try_record_inherited_constant_getter(receiver, key_value, resolution, ic)) {
+            if (!fill_shared) return;
+            MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
+            if (stub != nullptr && stub != ic) {
+                (void) mal_ic_try_record_inherited_constant_getter(
+                    receiver, key_value, resolution, stub);
+            }
+            return;
+        }
+        if (mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic)) return;
     }
     if (resolution.own ||
         (resolution.desc.flags & MAL_PROPERTY_ACCESSOR) ||
