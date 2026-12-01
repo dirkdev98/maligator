@@ -206,9 +206,22 @@ export const coreOptimizationPolicy = Object.freeze({
 
 	// Lower classes precede higher ones, then lower scores break ties within each class.
 	transformCandidatePriority({
+		kind,
 		priorityClass,
 		priorityScore,
+		generatedCodeCost,
+		loopFrequency,
 	}: CoreTransformCandidateFeatures): CoreTransformPriority {
+		if (kind === "array-iteration-inline" && priorityClass === 2 && loopFrequency > 1) {
+			// Every array callback carries the same 32-unit iteration wrapper. Dividing by total
+			// cost ranks compact callbacks by size alone, so the smallest exhaust a caller's
+			// budget first; dividing by the larger of wrapper and body ranks them by benefit.
+			return {
+				priorityClass,
+				priorityScore:
+					(priorityScore * generatedCodeCost) / Math.max(32, generatedCodeCost - 32),
+			};
+		}
 		return { priorityClass, priorityScore };
 	},
 
