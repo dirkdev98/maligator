@@ -1252,6 +1252,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       difference. The managed heap and RAW accounting match at every cycle; the extra
       pages are libmalloc large regions holding the arrays, resident with helpers on and
       largely compressed or untouched with them off.
+- [ ] Keep pointer-free arrays (`dense_pointer_free`) only if the Linux full self-compile
+      shows lower main-thread GC time without higher process CPU or peak RSS; otherwise
+      remove the bit. Nothing outside the collector reads it yet, though a loop over a
+      pointer-free vector could skip per-element heap checks.
+- [ ] Take the next minor-pause lever from the full self-compile's split in
+      `MAL_GC_STATS` (roots, remembered owners by kind, survivor drain, weak pass,
+      survivors by type). On the frozen input most minor marking is per traced survivor,
+      not per element slot.
 - [ ] Decide whether to retain the existing ephemeron pending index using a representative
       weak-cache workload and a no-weak-entry control, recording scan work, total CPU,
       pause time and bounded index memory. Remove or simplify the optimization if it

@@ -71,16 +71,34 @@ typedef struct MalArrayObject {
     // A shifted vector keeps its offset in elements[-1], outside the traced region.
     u32 dense_has_head : 1;
     // Earlier elements contain no young edges; unindexed cards clear this frontier.
-    u32 minor_scan_start : 21;
+    u32 minor_scan_start : 20;
+    /**
+     * No write has put a heap value in the dense vector since the array was created,
+     * so the collector skips the vector. Every write that may store a heap value
+     * clears it, through mal_array_object_card or mal_array_object_note_element, before
+     * the next safepoint; clearing is always safe. GC helpers read it without
+     * synchronization: a vector that held no heap value when marking began holds
+     * nothing the marking snapshot needs.
+     */
+    u32 dense_pointer_free : 1;
 } MalArrayObject;
 
-#define MAL_ARRAY_MINOR_SCAN_MAX ((u32) ((1u << 21) - 1))
+#define MAL_ARRAY_MINOR_SCAN_MAX ((u32) ((1u << 20) - 1))
 
-/* Indexed card barrier for an element store. Primitive elements, young arrays and stores
- * at or above a remembered array's scan frontier never reach the out-of-line update. */
+/* Records a value written into the dense vector without the indexed card barrier. */
+static inline void mal_array_object_note_element(MalArrayObject *array, MalValue value) {
+    if (mal_value_is_heap(value) && array->dense_pointer_free) array->dense_pointer_free = false;
+}
+
+/* Indexed card barrier for an element store; every element store calls it, young arrays
+ * included, because it also ends the vector's pointer-free state. Primitive elements,
+ * young arrays and stores at or above a remembered array's scan frontier never reach
+ * the out-of-line update. */
 static inline void mal_array_object_card(MalArrayObject *array, u32 index, MalValue value) {
     MalHeapHeader *owner = &array->object.header;
-    if (!mal_value_is_heap(value) || !mal_heap_mark_is_old(owner->mark)) return;
+    if (!mal_value_is_heap(value)) return;
+    if (array->dense_pointer_free) array->dense_pointer_free = false;
+    if (!mal_heap_mark_is_old(owner->mark)) return;
     if (owner->dirty == MAL_REMEMBERED_FULL ||
         (owner->dirty == MAL_REMEMBERED_ARRAY_RANGE && index >= array->minor_scan_start)) {
         return;
@@ -402,7 +420,12 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         .inline_capacity = inline_capacity,
     };
     mal_object_mark_as_prototype(prototype);
-    for (u32 index = 0; index < count; index++) elements[index] = values[index];
+    bool pointer_free = true;
+    for (u32 index = 0; index < count; index++) {
+        elements[index] = values[index];
+        pointer_free = pointer_free && !mal_value_is_heap(values[index]);
+    }
+    array->dense_pointer_free = pointer_free;
     // Incremental major marking allocates black/old cells; those still need cards.
     if (mal_heap_mark_is_old(header.mark)) {
         for (u32 index = 0; index < count; index++) {
@@ -472,6 +495,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         .dense_elements_writable = true,
         .dense_elements_configurable = true,
         .inline_capacity = inline_capacity,
+        .dense_pointer_free = true,
     };
     mal_object_mark_as_prototype(prototype);
     return array;

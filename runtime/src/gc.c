@@ -312,6 +312,8 @@ typedef struct MalGcWorker {
     u64 batch_array_slots;
     // Element slots of arrays whose read found no heap value.
     u64 batch_primitive_array_slots;
+    // Element slots of pointer-free arrays, which helpers skip.
+    u64 batch_pointer_free_slots;
 } MalGcWorker;
 void (*mal_gc_test_trace_env_hook)(MalEnv *env) = nullptr;
 void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell) = nullptr;
@@ -666,6 +668,11 @@ struct MalGcState {
     u64 major_array_heap_slots;
     u64 major_primitive_array_slots;
     u64 concurrent_primitive_array_slots;
+    // Element slots that pointer-free arrays let each kind of trace skip.
+    u64 minor_survivor_pointer_free_arrays;
+    u64 minor_survivor_pointer_free_slots;
+    u64 major_pointer_free_slots;
+    u64 concurrent_pointer_free_slots;
 };
 
 #if !defined(__wasi__)
@@ -1345,14 +1352,20 @@ static void mal_gc_print_minor_phases(const MalGcState *g) {
         " minor_survivor_array_slots=%llu minor_survivor_array_heap_slots=%llu "
         "minor_survivor_primitive_arrays=%llu minor_survivor_primitive_array_slots=%llu "
         "major_array_heap_slots=%llu major_primitive_array_slots=%llu "
-        "concurrent_primitive_array_slots=%llu",
+        "concurrent_primitive_array_slots=%llu minor_survivor_pointer_free_arrays=%llu "
+        "minor_survivor_pointer_free_slots=%llu major_pointer_free_slots=%llu "
+        "concurrent_pointer_free_slots=%llu",
         (unsigned long long) g->minor_survivor_array_slots,
         (unsigned long long) g->minor_survivor_array_heap_slots,
         (unsigned long long) g->minor_survivor_primitive_arrays,
         (unsigned long long) g->minor_survivor_primitive_array_slots,
         (unsigned long long) g->major_array_heap_slots,
         (unsigned long long) g->major_primitive_array_slots,
-        (unsigned long long) g->concurrent_primitive_array_slots);
+        (unsigned long long) g->concurrent_primitive_array_slots,
+        (unsigned long long) g->minor_survivor_pointer_free_arrays,
+        (unsigned long long) g->minor_survivor_pointer_free_slots,
+        (unsigned long long) g->major_pointer_free_slots,
+        (unsigned long long) g->concurrent_pointer_free_slots);
     for (usize type = 0; type < MAL_HEAP_TYPE_COUNT; ++type) {
         if (g->minor_survivors[type] == 0) continue;
         char name[48];
@@ -2091,11 +2104,13 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
     uptr word = mal_gc_racy_pointer(object + 1);
     const MalValue *elements = nullptr;
     u32 element_count = 0;
+    bool pointer_free = false;
     if (is_array) {
         elements = (const MalValue *) mal_gc_racy_pointer(&array->elements);
         u32 capacity = *(const volatile u32 *) &array->capacity;
         u32 dense = *(const volatile u32 *) &array->dense_count;
         element_count = elements == nullptr ? 0 : dense < capacity ? dense : capacity;
+        pointer_free = ((const volatile MalArrayObject *) array)->dense_pointer_free;
     }
     if (!mal_gc_layout_read_valid(&read)) return false;
 
@@ -2136,7 +2151,10 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
         u32 count = shape->inline_count < field_slots ? shape->inline_count : field_slots;
         mal_gc_shade_racy_values(ctx, fields, count);
     }
-    if (is_array) {
+    if (is_array && pointer_free) {
+        ctx->trace_worker->batch_pointer_free_slots += element_count;
+        ctx->trace_worker->batch_array_traces++;
+    } else if (is_array) {
         u32 heap_values = 0;
         for (u32 start = 0; start < element_count; start += MAL_GC_CONCURRENT_ARRAY_STRIDE) {
             if (atomic_load_explicit(&ctx->gc->worker_stop, memory_order_relaxed)) return false;
@@ -2299,17 +2317,27 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
 #else
                 bool measure = true;
 #endif
-                measure = measure && ctx->gc->stats_enabled && ctx->gc->in_mark_step &&
-                    !ctx->verifying;
                 u32 slots = array->dense_count;
                 bool minor_trace = !ctx->gc->major_collection && !ctx->verifying;
+                // After a minor trace no element is young. A frontier capped below a
+                // longer vector still covers a prefix.
+                u32 frontier = slots <= MAL_ARRAY_MINOR_SCAN_MAX ? slots : MAL_ARRAY_MINOR_SCAN_MAX;
+                // Verification reads pointer-free vectors too, so a missed clear
+                // surfaces as an edge to a freed cell.
+                if (array->dense_pointer_free && !ctx->verifying) {
+                    if (minor_trace) array->minor_scan_start = frontier;
+                    if (measure && ctx->gc->stats_enabled && ctx->gc->major_collection) {
+                        ctx->gc->major_pointer_free_slots += slots;
+                    }
+                    break;
+                }
+                measure = measure && ctx->gc->stats_enabled && ctx->gc->in_mark_step &&
+                    !ctx->verifying;
                 u32 scan_start = minor_trace && array->minor_scan_start <= slots
                     ? array->minor_scan_start : 0;
                 u64 start_ns = measure ? mal_monotonic_now_ns() : 0;
                 mal_gc_mark_values_in(ctx, array->elements + scan_start, (i32) (slots - scan_start));
-                if (minor_trace) {
-                    array->minor_scan_start = slots <= MAL_ARRAY_MINOR_SCAN_MAX ? slots : 0;
-                }
+                if (minor_trace) array->minor_scan_start = frontier;
                 if (measure) {
                     u64 elapsed = mal_monotonic_now_ns() - start_ns;
                     u64 heap_slots = 0;
@@ -3308,8 +3336,22 @@ static void mal_gc_prefetch_owned(const MalHeapHeader *cell) {
 
 /** Verify visitor: re-trace a survivor's edges (in verify mode shading aborts on
  * a reclaimed target). */
+/* The collector skips a pointer-free vector, so a heap value in one means an element
+ * store skipped mal_array_object_card and mal_array_object_note_element. */
+static void mal_gc_verify_pointer_free(const MalArrayObject *array) {
+    if (!array->dense_pointer_free || array->elements == nullptr) return;
+    for (u32 i = 0; i < array->dense_count; ++i) {
+        if (!mal_value_is_heap(array->elements[i])) continue;
+        fprintf(stderr, "[gc verify] pointer-free Array holds a heap value (type=%d) at "
+            "index %u of %u: an element store did not clear dense_pointer_free\n",
+            mal_value_to_heap(array->elements[i])->type, i, array->dense_count);
+        abort();
+    }
+}
+
 static void mal_gc_verify_cell(MalHeapHeader *cell) {
     g_gc_verify_source = (i32) cell->type;
+    if (cell->type == MAL_HEAP_ARRAY_OBJECT) mal_gc_verify_pointer_free((MalArrayObject *) cell);
     mal_gc_trace_cell(cell);
     g_gc_verify_source = -1;
 }
@@ -3380,7 +3422,7 @@ static bool mal_gc_snapshot_edge_count(MalHeapHeader *cell, usize *count) {
         MalArrayObject *array = (MalArrayObject *) cell;
         if (array->dense_count > MAL_GC_SNAPSHOT_DENSE_LIMIT ||
             (array->dense_count > 0 && array->elements == nullptr)) return false;
-        edges += array->dense_count;
+        if (!array->dense_pointer_free) edges += array->dense_count;
     }
     *count = edges;
     return edges > 0;
@@ -3404,7 +3446,7 @@ static void mal_gc_snapshot_edges(MalGcState *g, MalHeapHeader *cell, usize inde
     for (u32 i = 0; i < shape->inline_count; ++i) {
         mal_gc_snapshot_append_heap_edge(g, fields[i]);
     }
-    if (cell->type == MAL_HEAP_ARRAY_OBJECT) {
+    if (cell->type == MAL_HEAP_ARRAY_OBJECT && !((MalArrayObject *) cell)->dense_pointer_free) {
         MalArrayObject *array = (MalArrayObject *) cell;
         for (u32 i = 0; i < array->dense_count; ++i) {
             mal_gc_snapshot_append_heap_edge(g, array->elements[i]);
@@ -3582,6 +3624,7 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
         g->workers[i].batch_array_traces = 0;
         g->workers[i].batch_array_slots = 0;
         g->workers[i].batch_primitive_array_slots = 0;
+        g->workers[i].batch_pointer_free_slots = 0;
     }
     atomic_store_explicit(&g->worker_stop, false, memory_order_relaxed);
     if (concurrent && g->concurrent_objects) {
@@ -3692,6 +3735,7 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
         g->concurrent_array_traces += worker->batch_array_traces;
         g->concurrent_array_slots += worker->batch_array_slots;
         g->concurrent_primitive_array_slots += worker->batch_primitive_array_slots;
+        g->concurrent_pointer_free_slots += worker->batch_pointer_free_slots;
         if (worker->discovered_count > 0) {
             // Every worker has acknowledged this batch; their private queues
             // cannot change until the next dispatch.
@@ -3771,6 +3815,10 @@ static void mal_gc_count_minor_survivors(usize count) {
         if (heap_slots == 0 && slots != 0) {
             g_gc->minor_survivor_primitive_arrays++;
             g_gc->minor_survivor_primitive_array_slots += slots;
+        }
+        if (array->dense_pointer_free && slots != 0) {
+            g_gc->minor_survivor_pointer_free_arrays++;
+            g_gc->minor_survivor_pointer_free_slots += slots;
         }
     }
     g_gc->minor_census_ns += mal_monotonic_now_ns() - start_ns;
@@ -4365,7 +4413,8 @@ static u64 mal_gc_trace_remembered_counted(MalHeapHeader *owner, u64 start_ns) {
                 ? array->minor_scan_start : 0;
             kind = MAL_GC_REMEMBERED_ARRAY;
             slots = mal_gc_remembered_object_slots(&array->object) +
-                (array->elements == nullptr ? 0 : array->dense_count - scan_start);
+                (array->elements == nullptr || array->dense_pointer_free
+                    ? 0 : array->dense_count - scan_start);
             break;
         }
         case MAL_HEAP_MAP_OBJECT: {

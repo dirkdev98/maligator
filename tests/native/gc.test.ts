@@ -123,6 +123,17 @@ const FIXTURES: Array<GcFixture> = [
 		env: { MAL_GC_THRESHOLD: "1048576", MAL_GC_VERIFY: "1" },
 		stressEnv: { MAL_GC_STRESS: "100", MAL_GC_VERIFY: "1" },
 	},
+	// Collections skip the element vectors of arrays that held only numbers, so every
+	// element store path must end that state before a collection runs.
+	{
+		fixture: "tests/local/gc-pointer-free-arrays.js",
+		name: "gc-pointer-free-arrays",
+		tag: "gc-pointer-free-arrays",
+		env: { MAL_GC_THRESHOLD: "1048576", MAL_GC_VERIFY: "1" },
+		// Verification walks the heap at every stress collection; a sparser cadence keeps
+		// the interpreter and sanitizer lanes in budget.
+		stressEnv: { MAL_GC_STRESS: "5000", MAL_GC_VERIFY: "1" },
+	},
 ];
 
 describe("targeted GC unit tests", () => {
@@ -244,6 +255,25 @@ describe("targeted GC unit tests", () => {
 						const value = result.stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
 						expect(Number(value ?? 0), counter).toBeGreaterThan(0);
 					}
+				});
+			}
+
+			if (spec.tag === "gc-pointer-free-arrays") {
+				it("keeps arrays that held only numbers pointer-free across collections", () => {
+					const invocation = resolveHarnessExecutionInvocation(compiled);
+					const result = spawnSync(invocation.executable, invocation.args, {
+						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
+						encoding: "utf8",
+						timeout: scaledNativeRunTimeoutMs(120_000),
+					});
+					if (result.error !== undefined) throw result.error;
+					expect(result.status, result.stderr || result.stdout).toBe(0);
+					assertPassLine(result.stdout, spec.tag);
+					expect(
+						Number(
+							result.stderr.match(/\bminor_survivor_pointer_free_slots=(\d+)/)?.[1] ?? 0,
+						),
+					).toBeGreaterThan(0);
 				});
 			}
 

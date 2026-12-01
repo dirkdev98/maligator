@@ -63,6 +63,7 @@ void mal_array_object_init(MalHeap *heap, MalArrayObject *array, MalObject *prot
     array->dense_maybe_holey = false;
     array->dense_elements_writable = true;
     array->dense_elements_configurable = true;
+    array->dense_pointer_free = true;
     mal_perf_collection_new(array, MAL_PERF_COLLECTION_ARRAY, heap->epoch);
 }
 
@@ -415,6 +416,7 @@ static void mal_array_object_dense_build_values_reserved(
         MalValue value = values[index];
         array->elements[start + index] = value;
         mal_array_object_perf_observe_value(array, value);
+        mal_array_object_note_element(array, value);
         mal_gc_card(&array->object.header, value);
     }
     array->dense_count = start + count;
@@ -444,7 +446,10 @@ bool mal_array_object_dense_build_fill(
         array->elements[start + index] = value;
         mal_array_object_perf_observe_value(array, value);
     }
-    if (count > 0) mal_gc_card(&array->object.header, value);
+    if (count > 0) {
+        mal_array_object_note_element(array, value);
+        mal_gc_card(&array->object.header, value);
+    }
     array->dense_count = start + count;
     if (array->length < array->dense_count) {
         array->length = array->dense_count;
@@ -478,6 +483,7 @@ bool mal_array_object_dense_build_range(
         mal_array_object_perf_observe_value(array, value);
         array->dense_maybe_holey =
             array->dense_maybe_holey || mal_value_is_array_hole(value);
+        mal_array_object_note_element(array, value);
         mal_gc_card(&array->object.header, value);
     }
     array->dense_count = start + count;
@@ -496,10 +502,12 @@ static void mal_array_object_dense_barrier_range(
     }
 }
 
+/* Cards and notes the elements a raw copy published in [start, end). */
 static void mal_array_object_dense_card_range(
     MalArrayObject *array, u32 start, u32 end
 ) {
     for (u32 index = start; index < end; index++) {
+        mal_array_object_note_element(array, array->elements[index]);
         mal_gc_card(&array->object.header, array->elements[index]);
     }
 }
@@ -604,7 +612,10 @@ void mal_array_object_dense_fill(
         array->elements[index] = value;
         mal_array_object_perf_observe_value(array, value);
     }
-    if (start < end) mal_gc_card(&array->object.header, value);
+    if (start < end) {
+        mal_array_object_note_element(array, value);
+        mal_gc_card(&array->object.header, value);
+    }
     mal_perf_collection_mutation(array, array->length);
 }
 
@@ -849,7 +860,12 @@ MalArrayObject *mal_array_object_new_shaped_from_values(
         };
         storage->storage = (MalObjectStorage) {.prototype = prototype, .fields = storage->fields};
         for (u32 i = 0; i < named_count; i++) storage->fields[i] = named[i];
-        for (u32 i = 0; i < count; i++) dense[i] = elements[i];
+        bool pointer_free = true;
+        for (u32 i = 0; i < count; i++) {
+            dense[i] = elements[i];
+            pointer_free = pointer_free && !mal_value_is_heap(elements[i]);
+        }
+        array->dense_pointer_free = pointer_free;
         mal_object_mark_as_prototype(prototype);
         // Incremental major marking allocates black/old cells; those still need cards.
         if (mal_heap_mark_is_old(header.mark)) {

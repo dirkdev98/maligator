@@ -2855,6 +2855,7 @@ static bool mal_builtin_array_concat_dense(
 #else
         for (u32 index = 0; index < length; index++) {
             result->elements[offset + index] = values[index];
+            mal_array_object_note_element(result, values[index]);
             mal_gc_card(&result->object.header, values[index]);
         }
 #endif
