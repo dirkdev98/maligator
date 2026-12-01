@@ -22,6 +22,7 @@
 #include "net.h"
 #include "node_buffer.h"
 #include "node_dns.h"
+#include "node_dns_address.h"
 #include "node_http.h"
 #include "node_module.h"
 #include "node_net_blocklist.h"
@@ -55,12 +56,6 @@ typedef struct MalNodeNetWrite {
     MalAsyncContext *async_context;
     struct MalNodeNetWrite *next;
 } MalNodeNetWrite;
-
-typedef struct MalNodeNetAddress {
-    struct sockaddr_storage storage;
-    socklen_t length;
-    char text[MAL_NET_ADDRESS_MAX];
-} MalNodeNetAddress;
 
 typedef struct MalNodeNetSocketState {
     MalVm *vm;
@@ -433,80 +428,10 @@ static bool net_pipe_address(
     return true;
 }
 
-static bool net_matches_ipv4_text(const char *text) {
-    for (u32 segment = 0; segment < 4; segment++) {
-        const char *start = text;
-        u32 number = 0;
-        while (*text >= '0' && *text <= '9') {
-            number = number * 10 + (u32) (*text++ - '0');
-            if (text - start > 3) return false;
-        }
-        if (text == start || number > 255 || (*start == '0' && text - start > 1)) {
-            return false;
-        }
-        if (segment == 3) return *text == '\0';
-        if (*text++ != '.') return false;
-    }
-    return false;
-}
-
 static bool net_matches_ip(MalVm *vm, MalValue value, int family, bool *matches) {
     MalString *string;
     if (!mal_vm_to_string(vm, value, &string)) return false;
-    usize length = mal_string_length(string);
-    if (family == AF_INET && length >= INET_ADDRSTRLEN) {
-        *matches = false;
-        return true;
-    }
-    const c16 *units = mal_string_code_units(string);
-    usize address_length = length;
-    if (family == AF_INET6) {
-        for (usize index = 0; index < length; index++) {
-            if (units[index] != '%') continue;
-            address_length = index;
-            if (index + 1 == length) {
-                *matches = false;
-                return true;
-            }
-            for (usize zone = index + 1; zone < length; zone++) {
-                c16 unit = units[zone];
-                if (!((unit >= '0' && unit <= '9')
-                    || (unit >= 'a' && unit <= 'z')
-                    || (unit >= 'A' && unit <= 'Z')
-                    || unit == '-' || unit == '.' || unit == ':')) {
-                    *matches = false;
-                    return true;
-                }
-            }
-            break;
-        }
-    }
-    if (address_length == 0 || address_length >= INET6_ADDRSTRLEN) {
-        *matches = false;
-        return true;
-    }
-    char address[INET6_ADDRSTRLEN];
-    for (usize index = 0; index < address_length; index++) {
-        if (units[index] == 0 || units[index] > 0x7f) {
-            *matches = false;
-            return true;
-        }
-        address[index] = (char) units[index];
-    }
-    address[address_length] = '\0';
-    if (family == AF_INET) {
-        *matches = net_matches_ipv4_text(address);
-        return true;
-    }
-    if (strchr(address, '.') != nullptr) {
-        const char *suffix = strrchr(address, ':');
-        if (suffix == nullptr || !net_matches_ipv4_text(suffix + 1)) {
-            *matches = false;
-            return true;
-        }
-    }
-    struct in6_addr parsed;
-    *matches = inet_pton(family, address, &parsed) == 1;
+    *matches = mal_node_dns_ip_literal(mal_value_from_string(string), family, 0, nullptr) != 0;
     return true;
 }
 
@@ -662,38 +587,6 @@ static MalValue net_socket_constructor(
         ? mal_value_new_undefined() : instance;
 }
 
-// `subject` names the value in Node's error for a host holding U+0000, which a C string would
-// silently cut short.
-static bool net_ascii_string(
-    MalVm *vm, MalValue value, const char *subject, char **out) {
-    MalString *string;
-    if (!mal_vm_to_string(vm, value, &string)) return false;
-    usize length = mal_string_length(string);
-    char *text = malloc(length + 1);
-    if (text == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    const c16 *units = mal_string_code_units(string);
-    for (usize i = 0; i < length; i++) {
-        if (units[i] == 0) {
-            free(text);
-            mal_node_dns_throw_null_bytes(vm, subject, value);
-            return false;
-        }
-        if (units[i] > 0x7f) {
-            free(text);
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "Socket host must be ASCII");
-            return false;
-        }
-        text[i] = (char) units[i];
-    }
-    text[length] = '\0';
-    *out = text;
-    return true;
-}
-
 static bool net_start_address(
     MalNodeNetSocketState *state, const struct sockaddr *address, socklen_t length) {
     MalHost *host = mal_host(state->vm);
@@ -735,24 +628,6 @@ static MalValue net_destroy_task(
 
 static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallback callback, MalValue *slots, i32 count);
 static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
-
-static bool net_lookup_address(MalValue address, MalValue family, u16 port,
-    MalNodeNetAddress *out) {
-    if (!mal_value_is_string(address) || !mal_ops_is_number(family)) return false;
-    f64 number = mal_ops_number_as_f64(family);
-    if (number != 4 && number != 6) return false;
-    MalString *string = mal_value_to_string(address);
-    usize count = mal_string_length(string);
-    if (count >= sizeof out->text) return false;
-    const c16 *units = mal_string_code_units(string);
-    for (usize i = 0; i < count; i++) {
-        if (units[i] == 0 || units[i] > 0x7f) return false;
-        out->text[i] = (char) units[i];
-    }
-    out->text[count] = '\0';
-    return mal_net_parse_ip(out->text, port, &out->storage, &out->length)
-        && out->storage.ss_family == (number == 4 ? AF_INET : AF_INET6);
-}
 
 /* Slots: [socket, host, single]; lib/net.js emitLookup for lookupAndConnect and lookupAndConnectMultiple. */
 static MalValue net_lookup_done(
@@ -811,7 +686,8 @@ static MalValue net_lookup_done(
             state = net_state(roots[0]);
             if (state == nullptr || state->destroyed || !state->resolving) goto done;
         }
-        if (net_lookup_address(roots[5], roots[6], state->port, &addresses[count])) count++;
+        if (mal_node_dns_ip_literal(roots[5], AF_UNSPEC, state->port, &addresses[count]) && mal_ops_is_number(roots[6])
+            && mal_ops_number_as_f64(roots[6]) == (addresses[count].storage.ss_family == AF_INET ? 4 : 6)) count++;
     }
     if (count == 0) goto invalid;
     state->resolving = false;
@@ -840,33 +716,30 @@ done:
 
 /* lib/net.js lookupAndConnect: `lookup(host, { family, hints[, all] }, emitLookup)`, dns.lookup by default. */
 static bool net_socket_lookup(
-    MalVm *vm, MalValue socket, MalValue host, MalValue lookup, MalValue family, MalValue hints) {
+    MalVm *vm, MalValue socket, MalValue host, MalValue lookup, MalValue family, MalValue hints, bool auto_family) {
     MalValue undefined = mal_value_new_undefined();
-    // [socket, host, lookup, family, options, callback, slots...]
-    MalValue roots[] = {socket, host, lookup, family, undefined, undefined, undefined};
+    MalValue roots[] = {socket, host, lookup, family, undefined, undefined};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_string(family)) {
         if (mal_string_equals_ascii(mal_value_to_string(family), "IPv4")) roots[3] = mal_value_from_i32(4);
         else if (mal_string_equals_ascii(mal_value_to_string(family), "IPv6")) roots[3] = mal_value_from_i32(6);
     }
-    bool single = mal_ops_is_number(roots[3])
+    bool fixed_family = mal_ops_is_number(roots[3])
         && (mal_ops_number_as_f64(roots[3]) == 4 || mal_ops_number_as_f64(roots[3]) == 6);
     MalObject *options = mal_intrinsic_new_object(vm);
     roots[4] = mal_value_from_object(options);
     mal_intrinsic_define_data(vm, options, (const byte *) "family", roots[3], NET_VISIBLE);
     MalValue hint_value = mal_value_is_truthy(hints) ? hints : mal_value_from_i32(0);
-    if (!single && !mal_value_is_truthy(hints)) hint_value = mal_value_from_i32(AI_ADDRCONFIG);
+    if (!fixed_family && !mal_value_is_truthy(hints)) hint_value = mal_value_from_i32(AI_ADDRCONFIG);
     mal_intrinsic_define_data(vm, options, (const byte *) "hints", hint_value, NET_VISIBLE);
-    // Node's default autoSelectFamily asks for every address when no family is pinned.
+    bool single = fixed_family || !auto_family;
     if (!single) mal_intrinsic_define_data(vm, options, (const byte *) "all", mal_value_new_boolean(true), NET_VISIBLE);
     MalValue slots[] = {socket, host, mal_value_new_boolean(single)};
     roots[5] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "emitLookup"), net_lookup_done, slots, countof(slots)));
-    MalValue call_args[] = {roots[1], roots[4], roots[5]};
-    if (mal_value_is_nil(roots[2])) mal_node_dns_lookup(vm, call_args, 3);
-    else mal_vm_call_value(vm, roots[2], undefined, call_args, 3);
+    mal_node_dns_call_lookup(vm, roots[2], false, roots[1], roots[4], roots[5]);
     mal_gc_unroot(&root);
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
@@ -886,18 +759,14 @@ static MalValue net_socket_connect_config(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = undefined;
-    char *host = nullptr;
     char *path = nullptr;
+    MalNodeNetAddress numeric;
+    bool is_numeric = false, auto_family = true;
     // lib/net.js normalizeArgs: an options object, a pipe name, or port[, host].
     if (mal_value_is_object(args[0])) {
         if (!net_get(vm, roots[0], "path", &roots[3]) || !net_get(vm, roots[0], "port", &roots[1])
-            || !net_get(vm, roots[0], "host", &roots[2]) || !net_get(vm, roots[0], "lookup", &roots[4])
-            || !net_get(vm, roots[0], "family", &roots[5]) || !net_get(vm, roots[0], "hints", &roots[6])) goto done;
+            || !net_get(vm, roots[0], "host", &roots[2])) goto done;
         if (!mal_value_is_truthy(roots[3])) roots[3] = undefined;
-        if (!mal_value_is_nil(roots[4]) && !mal_value_is_callable(roots[4])) {
-            mal_node_throw_invalid_arg_type(vm, "options.lookup", "of type function", roots[4]);
-            goto done;
-        }
     } else {
         bool is_pipe;
         if (!net_is_pipe_name(vm, args[0], &is_pipe)) goto done;
@@ -926,7 +795,40 @@ static MalValue net_socket_connect_config(
         if (!mal_value_is_truthy(roots[2])) {
             roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "localhost"));
         }
-        if (!net_ascii_string(vm, roots[2], "The property 'options.host'", &host)) goto done;
+        if (!mal_value_is_string(roots[2])) {
+            mal_node_throw_invalid_arg_type(vm, "options.host", "of type string", roots[2]);
+            goto done;
+        }
+        MalString *hostname = mal_value_to_string(roots[2]);
+        const c16 *units = mal_string_code_units(hostname);
+        for (usize i = 0; i < mal_string_length(hostname); i++) {
+            if (units[i] == 0) {
+                mal_node_dns_throw_null_bytes(vm, "The property 'options.host'", roots[2]);
+                goto done;
+            }
+        }
+        is_numeric = mal_node_dns_ip_literal(roots[2], AF_UNSPEC, (u16) port_number, &numeric);
+        if (mal_value_is_object(roots[0])) {
+            MalValue option;
+            if (!net_get(vm, roots[0], "autoSelectFamily", &option)) goto done;
+            if (!mal_value_is_nil(option)) {
+                if (!mal_value_is_boolean(option)) {
+                    mal_node_throw_invalid_arg_type(vm, "options.autoSelectFamily", "of type boolean", option);
+                    goto done;
+                }
+                auto_family = mal_value_is_truthy(option);
+            }
+            if (!is_numeric) {
+                if (!net_get(vm, roots[0], "lookup", &roots[4])) goto done;
+                if (!mal_value_is_nil(roots[4]) && !mal_value_is_callable(roots[4])) {
+                    mal_node_throw_invalid_arg_type(vm, "options.lookup", "of type function", roots[4]);
+                    goto done;
+                }
+                if (!net_get(vm, roots[0], "family", &roots[5]) || !net_get(vm, roots[0], "hints", &roots[6])
+                    || !net_get(vm, roots[0], "localAddress", &option)) goto done;
+                if (mal_value_is_truthy(option)) auto_family = false;
+            }
+        }
     }
     MalNodeNetSocketState *state = calloc(1, sizeof(MalNodeNetSocketState));
     if (state == nullptr) {
@@ -954,10 +856,7 @@ static MalValue net_socket_connect_config(
         started = net_start_address(state, (const struct sockaddr *) &pipe_address, pipe_length);
     } else {
         state->port = (u16) port_number;
-        MalNodeNetAddress numeric;
-        // lib/net.js lookupAndConnect: an IP host connects without any lookup.
-        if (mal_net_parse_ip(host, state->port, &numeric.storage, &numeric.length)) {
-            snprintf(numeric.text, sizeof numeric.text, "%s", host);
+        if (is_numeric) {
             state->addresses = malloc(sizeof numeric);
             if (state->addresses != nullptr) {
                 state->addresses[0] = numeric;
@@ -991,11 +890,17 @@ static MalValue net_socket_connect_config(
         net_call_method(vm, receiver, "once", once_args, 2);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
-    if (lookup && !net_socket_lookup(vm, receiver, roots[2], roots[4], roots[5], roots[6])) goto done;
+    if (lookup && !net_socket_lookup(vm, receiver, roots[2], roots[4], roots[5], roots[6], auto_family)) {
+        // A resolver can throw before handing its callback to any host operation.
+        if (net_state(receiver) == state && state->resolving) {
+            *net_state_link(state) = state->next;
+            net_state_free(state);
+        }
+        goto done;
+    }
     result = receiver;
 done:
     net_release_client_config(vm, &config);
-    free(host);
     free(path);
     mal_gc_unroot(&root);
     return result;
@@ -2374,9 +2279,8 @@ static bool net_listen_port(MalVm *vm, MalValue value, u16 *port) {
     return true;
 }
 
-/* lib/net.js setupListenHandle; a numeric host keeps `listening` false until the event, as after Node's lookup. */
 static bool net_server_bind(MalVm *vm, MalValue receiver, struct sockaddr_storage *address, socklen_t length,
-    int backlog, bool ipv6_only, bool default_host, bool listening, const char *host, i32 port, char **path) {
+    int backlog, bool ipv6_only, bool default_host, const char *host, i32 port, char **path) {
     MalHostHandle operation = 0;
     int error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) address, length, backlog,
         ipv6_only, &operation);
@@ -2417,7 +2321,7 @@ static bool net_server_bind(MalVm *vm, MalValue receiver, struct sockaddr_storag
         free(state);
         return false;
     }
-    state->listening = listening;
+    state->listening = true;
     state->handle_open = true;
     state->listener_live = true;
     state->next = net_servers;
@@ -2430,34 +2334,60 @@ static bool net_server_bind(MalVm *vm, MalValue receiver, struct sockaddr_storag
     return true;
 }
 
-/* Slots: [server, port, backlog, ipv6Only]; lib/net.js lookupAndListen's doListen. */
+static bool net_advance_listening_id(MalVm *vm, MalValue server, MalValue *id) {
+    MalValue previous;
+    if (!net_get(vm, server, "_listeningId", &previous)) return false;
+    f64 number;
+    if (!mal_vm_to_number(vm, previous, &number)) return false;
+    *id = mal_value_from_f64(number + 1);
+    net_set(vm, server, "_listeningId", *id);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* A later listen or close supersedes this lookup before a listener owns a handle. */
 static MalValue net_server_lookup_done(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target;
     MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
     MalValue server = mal_native_function_object_get_slot(self, 0);
-    MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalRootSpan root;
-    mal_gc_root(&root, &server, 1);
-    if (!mal_value_is_nil(error)) {
+    MalValue id;
+    if (!net_get(vm, server, "_listeningId", &id)
+        || id != mal_native_function_object_get_slot(self, 4)) return mal_value_new_undefined();
+    if (argc > 0 && mal_value_is_truthy(args[0])) {
+        MalValue error = args[0];
         net_emit(vm, server, "error", &error, 1);
-        mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
     u16 port = (u16) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 1));
     int backlog = (int) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 2));
     bool ipv6_only = mal_value_is_truthy(mal_native_function_object_get_slot(self, 3));
-    char *ip = nullptr;
-    struct sockaddr_storage address;
-    socklen_t length;
-    if (argc > 1 && net_ascii_string(vm, args[1], "The argument 'hostname'", &ip)) {
-        if (mal_net_parse_ip(ip, port, &address, &length)) {
-            (void) net_server_bind(vm, server, &address, length, backlog, ipv6_only, false, true, ip, port, &(char *) {nullptr});
-        } else {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid IP address from lookup");
+    MalValue entry = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &entry, 1);
+    MalNodeNetAddress selected;
+    bool found = false;
+    if (argc > 1 && mal_value_is_array_object(args[1])) {
+        u32 count = mal_array_object_length(mal_value_to_array_object(args[1]));
+        for (u32 i = 0; i < count; i++) {
+            MalValue ip;
+            if (!mal_vm_get_property(vm, args[1], mal_key_index(i), &entry)
+                || !net_get(vm, entry, "address", &ip)) goto done;
+            MalNodeNetAddress candidate;
+            if (!mal_node_dns_ip_literal(ip, AF_UNSPEC, port, &candidate)) break;
+            bool link_local = candidate.storage.ss_family == AF_INET6
+                && IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6 *) &candidate.storage)->sin6_addr);
+            if (!found || !link_local) selected = candidate;
+            found = true;
+            if (!link_local) break;
         }
     }
-    free(ip);
+    if (!found) mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid IP address from lookup");
+    else if (net_get(vm, server, "_listeningId", &id) && id == mal_native_function_object_get_slot(self, 4)
+        && net_server_state(server) == nullptr) {
+        (void) net_server_bind(vm, server, &selected.storage, selected.length, backlog, ipv6_only, false,
+            selected.text, port, &(char *) {nullptr});
+    }
+done:
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
@@ -2471,7 +2401,6 @@ static MalValue net_server_listen(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = undefined;
-    char *host = nullptr;
     char *path = nullptr;
     if (net_server_state(receiver) != nullptr) {
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
@@ -2511,21 +2440,16 @@ static MalValue net_server_listen(
     }
     u16 port = 0;
     bool default_host = false;
-    bool lookup = false;
+    MalValue id;
+    if (!net_advance_listening_id(vm, receiver, &id)) goto done;
     struct sockaddr_storage address;
     socklen_t length;
     if (!mal_value_is_undefined(roots[5])) {
         if (!net_pipe_address(vm, roots[5], &address, &length, &path)) goto done;
     } else {
         if (!net_listen_port(vm, port_value, &port)) goto done;
-        default_host = mal_value_is_nil(host_value);
-        if (default_host) {
-            host = strdup("::");
-        } else if (!net_ascii_string(vm, host_value, "The argument 'hostname'", &host)) {
-            goto done;
-        }
-        if (host == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
-        lookup = !mal_net_parse_ip(host, port, &address, &length);
+        default_host = !mal_value_is_truthy(host_value);
+        if (default_host) (void) mal_net_parse_ip("::", port, &address, &length);
     }
     int backlog = mal_ops_is_number(backlog_value) ? (int) mal_ops_number_as_f64(backlog_value) : 511;
     if (!mal_value_is_undefined(roots[1])) {
@@ -2533,23 +2457,23 @@ static MalValue net_server_listen(
         net_call_method(vm, receiver, "once", once_args, 2);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
-    if (lookup) {
+    if (!default_host && path == nullptr) {
         MalValue slots[] = {receiver, mal_value_from_i32(port), mal_value_from_i32(backlog),
-            mal_value_new_boolean(ipv6_only)};
+            mal_value_new_boolean(ipv6_only), id};
         roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
             mal_intrinsic_ascii(vm, (const byte *) "doListen"), net_server_lookup_done, slots, countof(slots)));
-        MalValue lookup_args[] = {roots[4], roots[2]};
-        mal_node_dns_lookup(vm, lookup_args, 2);
+        roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        net_set(vm, roots[3], "all", mal_value_new_boolean(true));
+        mal_node_dns_call_lookup(vm, undefined, true, roots[4], roots[3], roots[2]);
         if (vm->completion.kind != MAL_COMPLETION_THROW) result = receiver;
         goto done;
     }
     if (net_server_bind(vm, receiver, &address, length, backlog, ipv6_only, default_host,
-            default_host || path != nullptr, path != nullptr ? path : host, path != nullptr ? -1 : port, &path)) {
+            path != nullptr ? path : "::", path != nullptr ? -1 : port, &path)) {
         result = receiver;
     }
 done:
-    free(host);
     free(path);
     mal_gc_unroot(&root);
     return result;
@@ -2594,6 +2518,8 @@ static MalValue net_server_not_running_task(
 static MalValue net_server_close(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) new_target; (void) callee;
+    MalValue id;
+    if (!net_advance_listening_id(vm, receiver, &id)) return mal_value_new_undefined();
     MalValue callback = argc > 0 && mal_value_is_callable(args[0]) ? args[0] : mal_value_new_undefined();
     MalNodeNetServerState *state = net_server_state(receiver);
     if (state == nullptr || !state->handle_open) {
@@ -2705,6 +2631,7 @@ bool mal_node_net_server_init(MalVm *vm, MalValue server, MalValue options, MalV
         if (mal_value_is_object(roots[1])) ok = net_get(vm, roots[1], flags[i], &value);
         if (ok) net_set(vm, roots[0], flags[i], mal_value_new_boolean(mal_value_is_truthy(value)));
     }
+    if (ok) net_set(vm, roots[0], "_listeningId", mal_value_from_i32(1));
     if (ok) net_set(vm, roots[0], "_connections", mal_value_from_i32(0));
     if (ok) net_set(vm, roots[0], "_unref", mal_value_new_boolean(false));
     if (ok && mal_value_is_callable(roots[2])) {

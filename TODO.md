@@ -978,12 +978,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] net and dgram: http2 servers and allowHalfOpen. Client sockets try resolved
       addresses one after another instead of Node's happy-eyeballs attempts (no
-      250 ms attempt timer, no `connectionAttempt*` events, no family interleaving),
-      and `autoSelectFamily: false` is not read. net and dgram call the internal
-      lookup, so a patched `dns.lookup` is not seen; dgram ignores
-      `createSocket({ lookup })`. A second `listen()` during a pending named-host lookup
-      does not throw ERR_SERVER_ALREADY_LISTEN, and an over-long Unix socket path
-      throws a generic Error. Also dgram source-specific membership and collection
+      250 ms attempt timer, no `connectionAttempt*` events, no family interleaving).
+      Over-long Unix socket paths should report an asynchronous EINVAL for listen and
+      connect. Also dgram source-specific membership and collection
       of sockets that are never closed.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,

@@ -1,5 +1,6 @@
 // Portions derived from Node.js lib/dns.js (MIT); see THIRD_PARTY_NOTICES.md.
 #include "node_dns.h"
+#include "node_dns_address.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -173,6 +174,73 @@ static MalValue dns_new_promise(MalVm *vm) {
 static void dns_settle_promise(MalVm *vm, MalValue promise, bool rejected, MalValue value) {
     mal_promise_settle_direct(
         vm, promise, vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], rejected, value);
+}
+
+static bool dns_matches_ipv4(const char *text) {
+    for (u32 segment = 0; segment < 4; segment++) {
+        const char *start = text;
+        u32 number = 0;
+        while (*text >= '0' && *text <= '9') {
+            number = number * 10 + (u32) (*text++ - '0');
+            if (text - start > 3) return false;
+        }
+        if (text == start || number > 255 || (*start == '0' && text - start > 1)) {
+            return false;
+        }
+        if (segment == 3) return *text == '\0';
+        if (*text++ != '.') return false;
+    }
+    return false;
+}
+
+int mal_node_dns_ip_literal(MalValue value, int family, u16 port, MalNodeNetAddress *out) {
+    if (!mal_value_is_string(value)) return 0;
+    MalString *string = mal_value_to_string(value);
+    usize length = mal_string_length(string);
+    if (!length || (family == AF_INET && length >= INET_ADDRSTRLEN)) return 0;
+    const c16 *units = mal_string_code_units(string);
+    char text[INET6_ADDRSTRLEN];
+    usize end = 0;
+    while (end < length && units[end] != '%') {
+        if (end + 1 >= sizeof(text) || !units[end] || units[end] > 0x7f) return 0;
+        text[end] = (char) units[end];
+        end++;
+    }
+    text[end] = '\0';
+    bool ipv6 = strchr(text, ':') != nullptr;
+    if ((ipv6 && family == AF_INET) || (!ipv6 && (family == AF_INET6 || end != length))) return 0;
+    // Some system inet_pton implementations accept leading zeroes in IPv4 octets.
+    const char *tail = strrchr(text, ':');
+    if (strchr(text, '.') != nullptr && !dns_matches_ipv4(tail != nullptr ? tail + 1 : text)) return 0;
+    struct sockaddr_storage storage;
+    socklen_t address_length;
+    if (!mal_net_parse_ip(text, port, &storage, &address_length)) return 0;
+    if (end != length) {
+        if (!ipv6 || end + 1 == length) return 0;
+        char zone[IF_NAMESIZE];
+        usize count = length - end - 1;
+        for (usize i = 0; i < count; i++) {
+            c16 c = units[end + 1 + i];
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || c == '-' || c == '.' || c == ':')) return 0;
+            if (i < sizeof(zone)) zone[i] = (char) c;
+        }
+        if (out != nullptr && count < sizeof(zone)) {
+            zone[count] = '\0';
+            char *rest;
+            unsigned long index = strtoul(zone, &rest, 10);
+            ((struct sockaddr_in6 *) &storage)->sin6_scope_id =
+                *rest == '\0' && index <= UINT32_MAX ? (u32) index : if_nametoindex(zone);
+        }
+    }
+    if (out != nullptr) {
+        out->storage = storage;
+        out->length = address_length;
+        usize count = length < sizeof(out->text) ? length : end;
+        for (usize i = 0; i < count; i++) out->text[i] = (char) units[i];
+        out->text[count] = '\0';
+    }
+    return ipv6 ? 6 : 4;
 }
 
 static int dns_ip_family(const char *text) {
@@ -1211,7 +1279,7 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
         mal_node_dns_throw_null_bytes(vm, "The argument 'hostname'", hostname);
         return mal_value_new_undefined();
     }
-    int literal = dns_ip_family(host);
+    int literal = mal_node_dns_ip_literal(hostname, AF_UNSPEC, 0, nullptr);
     if (literal != 0) {
         // Node answers IP literals without the resolver, still asynchronously.
         MalValue roots[] = {callback, mal_value_new_undefined(), mal_value_new_undefined(),
@@ -1222,12 +1290,13 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
         if (all) {
             MalArrayObject *list = mal_intrinsic_new_dense_array(vm, 0);
             roots[2] = mal_value_from_array_object(list);
-            NodeDnsAddress address = {.family = literal};
-            snprintf(address.text, sizeof address.text, "%s", host);
-            mal_array_object_store(list, mal_key_index(0), dns_address_object(vm, &address, false));
+            roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
+            dns_set(vm, roots[3], "address", hostname);
+            dns_set(vm, roots[3], "family", mal_value_from_i32(literal));
+            mal_array_object_store(list, mal_key_index(0), roots[3]);
             count = 1;
         } else {
-            roots[2] = dns_string(vm, host);
+            roots[2] = hostname;
             roots[3] = mal_value_from_i32(literal);
         }
         free(host);
@@ -1283,6 +1352,25 @@ static MalValue dns_lookup(
 
 MalValue mal_node_dns_lookup(MalVm *vm, const MalValue *args, i32 argc) {
     return dns_lookup_impl(vm, args, argc, false);
+}
+
+void mal_node_dns_call_lookup(MalVm *vm, MalValue lookup, bool method, MalValue hostname,
+    MalValue options, MalValue callback) {
+    MalValue undefined = mal_value_new_undefined();
+    MalValue roots[] = {hostname, options, callback, lookup, undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_is_nil(lookup)) {
+        roots[4] = mal_node_module_get_cached(vm, "node:dns");
+        if (mal_value_is_undefined(roots[4])) {
+            dns_lookup_impl(vm, roots, 3, false);
+            goto done;
+        }
+        if (!mal_vm_get_static(vm, roots[4], (const byte *) "lookup", &roots[3])) goto done;
+    }
+    mal_vm_call_value(vm, roots[3], method ? roots[4] : undefined, roots, 3);
+done:
+    mal_gc_unroot(&root);
 }
 
 static MalValue dns_promises_lookup(
