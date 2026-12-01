@@ -1058,6 +1058,7 @@ export const NODE_EXPORT_GROUPS: ReadonlyMap<
 			["getSystemErrorMessage", "mal_node_export_util_get_system_error_message"],
 			["getSystemErrorName", "mal_node_export_util_get_system_error_name"],
 			["isDeepStrictEqual", "mal_node_export_util_is_deep_strict_equal"],
+			["isPartialDeepStrictEqual", "mal_node_export_util_is_partial_deep_strict_equal"],
 			["markPromiseAsHandled", "mal_node_export_util_mark_promise_as_handled"],
 			["stripVTControlCharacters", "mal_node_export_util_strip_vt_control_characters"],
 			[

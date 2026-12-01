@@ -222,6 +222,7 @@ const util = calls(
 				"Recursive comparison can inspect application properties and collection entries.",
 		},
 		"isDeepStrictEqual",
+		"isPartialDeepStrictEqual",
 	],
 	[
 		{

@@ -16,6 +16,8 @@
 #include "array_buffer_object.h"
 #include "builtin_string.h"
 #include "builtin_error.h"
+#include "builtin_object.h"
+#include "builtin_symbol.h"
 #include "builtin_bigint.h"
 #include "date_object.h"
 #include "heap_symbol.h"
@@ -1699,16 +1701,27 @@ static MalValue util_string_value(MalVm *vm, const char *text) {
     return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) text));
 }
 
+static MalValue util_compare(MalVm *vm, const MalValue *args, i32 argc, MalNodeDeepEqualMode mode) {
+    bool equal;
+    if (!mal_node_deep_equal(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+            argc > 1 ? args[1] : mal_value_new_undefined(), mode, &equal)) {
+        return mal_value_new_undefined();
+    }
+    return mal_value_new_boolean(equal);
+}
+
 static MalValue util_is_deep_strict_equal(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    bool equal = false;
-    if (!mal_node_deep_equal(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
-            argc > 1 ? args[1] : mal_value_new_undefined(), MAL_NODE_DEEP_EQUAL_STRICT, &equal)) {
-        return mal_value_new_undefined();
-    }
-    return mal_value_new_boolean(equal);
+    return util_compare(vm, args, argc, MAL_NODE_DEEP_EQUAL_STRICT);
+}
+
+static MalValue util_is_partial_deep_strict_equal(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return util_compare(vm, args, argc, MAL_NODE_DEEP_EQUAL_PARTIAL);
 }
 
 static bool util_errno_argument(MalVm *vm, const MalValue *args, i32 argc, int *err) {
@@ -2168,6 +2181,55 @@ done:
 }
 
 
+static void util_primitive_write_error(MalVm *vm, MalValue target, MalValue boxed, MalKey key, MalString *name) {
+    MalUtilBuilder message = {.heap = &vm->heap};
+    if (mal_value_is_nil(target)) {
+        util_builder_ascii(&message, mal_value_is_null(target) ? "Cannot set properties of null (setting '" :
+            "Cannot set properties of undefined (setting '");
+        mal_text_buffer_append_string(&message, name);
+        util_builder_ascii(&message, "')");
+    } else {
+        static const char *const types[] = {
+            [MAL_PRIMITIVE_WRAPPER_BOOLEAN] = "Boolean", [MAL_PRIMITIVE_WRAPPER_NUMBER] = "Number",
+            [MAL_PRIMITIVE_WRAPPER_STRING] = "String", [MAL_PRIMITIVE_WRAPPER_SYMBOL] = "Symbol",
+            [MAL_PRIMITIVE_WRAPPER_BIGINT] = "BigInt",
+        };
+        const char *type = types[mal_value_to_primitive_wrapper(boxed)->kind];
+        MalPropertyResolution prop = mal_object_resolve_property(mal_value_to_object(boxed), key);
+        if (prop.found && (prop.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+            util_builder_ascii(&message, "Cannot set property ");
+            mal_text_buffer_append_string(&message, name);
+            util_builder_ascii(&message, " of [object ");
+            util_builder_ascii(&message, type);
+            util_builder_ascii(&message, "] which has only a getter");
+        } else {
+            bool read_only = (prop.found && !(prop.desc.flags & MAL_PROPERTY_WRITABLE)) ||
+                (mal_value_is_string(target) && (mal_array_key_is_length(key) || (key.kind == MAL_KEY_INDEX &&
+                    mal_key_index_value(key) < mal_string_length(mal_value_to_string(target)))));
+            util_builder_ascii(&message, read_only ? "Cannot assign to read only property '" : "Cannot create property '");
+            mal_text_buffer_append_string(&message, name);
+            util_builder_ascii(&message, read_only ? "' of " : "' on ");
+            for (const char *unit = type; *unit; unit++) util_builder_code_unit(&message, mal_ascii_to_lower(*unit));
+            util_builder_ascii(&message, " '");
+            MalString *text;
+            if (mal_value_is_symbol(target)) {
+                MalValue description = mal_builtin_symbol_descriptive_string(vm, target);
+                if (!mal_value_is_string(description)) goto failed;
+                text = mal_value_to_string(description);
+            } else if (!mal_vm_to_string(vm, target, &text)) {
+                goto failed;
+            }
+            mal_text_buffer_append_string(&message, text);
+            util_builder_ascii(&message, "'");
+        }
+    }
+    MalValue result = util_builder_finish(vm, &message);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_throw_error_value(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, result);
+    return;
+failed:
+    mal_text_buffer_dispose(&message);
+}
+
 /* lib/util.js _extend: own enumerable keys copied last-to-first, with strict-mode sets. */
 static MalValue util_extend(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -2179,11 +2241,7 @@ static MalValue util_extend(
     if (!mal_value_is_object(roots[1]) || mal_value_is_callable(roots[1])) return roots[0];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue object_constructor = vm->intrinsics[MAL_INTRINSIC_OBJECT_CONSTRUCTOR];
-    if (mal_vm_get_property(vm, object_constructor, mal_intrinsic_string_key(vm, (const byte *) "keys"), &roots[2])) {
-        MalCompletion keys = mal_vm_call_value(vm, roots[2], object_constructor, &roots[1], 1);
-        roots[2] = keys.value;
-    }
+    roots[2] = mal_builtin_object_keys_known(vm, &roots[1], 1);
     MalValue length_value;
     if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_get_property(vm, roots[2],
             mal_intrinsic_string_key(vm, (const byte *) "length"), &length_value)
@@ -2194,21 +2252,16 @@ static MalValue util_extend(
             if (!mal_vm_to_property_key(vm, roots[3], &key)) break;
             if (!mal_vm_get_property(vm, roots[1], key, &roots[4])) break;
             if (!mal_value_is_object(roots[0])) {
-                char message[256];
-                MalString *name = mal_value_to_string(roots[3]);
-                usize name_length = 0;
-                byte *name_utf8 = mal_string_to_utf8(name, &name_length);
-                if (mal_value_is_nil(roots[0])) {
-                    snprintf(message, sizeof message, "Cannot set properties of %s (setting '%.*s')",
-                        mal_value_is_null(roots[0]) ? "null" : "undefined", (int) name_length,
-                        name_utf8 != nullptr ? name_utf8 : "");
-                } else {
-                    snprintf(message, sizeof message, "Cannot create property '%.*s' on a primitive value",
-                        (int) name_length, name_utf8 != nullptr ? name_utf8 : "");
+                MalValue boxed = mal_value_is_nil(roots[0]) ? roots[0] : mal_builtin_object_box_primitive(vm, roots[0]);
+                MalRootSpan box_root;
+                mal_gc_root(&box_root, &boxed, 1);
+                bool stored = mal_value_is_object(boxed) && mal_vm_set_property(vm, boxed, key, roots[4], roots[0]);
+                if (!stored && vm->completion.kind != MAL_COMPLETION_THROW) {
+                    util_primitive_write_error(vm, roots[0], boxed, key, mal_value_to_string(roots[3]));
                 }
-                free(name_utf8);
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
-                break;
+                mal_gc_unroot(&box_root);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+                continue;
             }
             if (!mal_vm_set_property(vm, roots[0], key, roots[4], roots[0])) {
                 if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -2706,6 +2759,7 @@ static void util_install_abort_controller(
     X(util_get_system_error_message, "getSystemErrorMessage", util_install_export, 1, util_get_system_error_message) \
     X(util_get_system_error_name, "getSystemErrorName", util_install_export, 1, util_get_system_error_name) \
     X(util_is_deep_strict_equal, "isDeepStrictEqual", util_install_export, 2, util_is_deep_strict_equal) \
+    X(util_is_partial_deep_strict_equal, "isPartialDeepStrictEqual", util_install_export, 2, util_is_partial_deep_strict_equal) \
     X(util_mark_promise_as_handled, "markPromiseAsHandled", util_install_export, 1, util_mark_promise_as_handled) \
     X(util_strip_vt_control_characters, "stripVTControlCharacters", util_install_export, 1, util_strip_vt_control_characters) \
     X(util_transferable_abort_controller, "transferableAbortController", util_install_abort_controller, 0, util_transferable_abort_controller) \

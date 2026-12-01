@@ -991,6 +991,7 @@ const UTIL: HostModuleSpec = {
 		"isBoolean",
 		"isBuffer",
 		"isDeepStrictEqual",
+		"isPartialDeepStrictEqual",
 		"markPromiseAsHandled",
 		"isFunction",
 		"isNull",

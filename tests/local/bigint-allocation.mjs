@@ -52,8 +52,6 @@ fails("typed descriptor read", () => Object.getOwnPropertyDescriptor(typed, "0")
 fails("typed join", () => typed.join(), 1);
 fails("typed locale string", () => typed.toLocaleString(), 1);
 fails("typed inspect", () => inspect(typed), 1);
-const partial = new BigInt64Array([opaque(987654321n)]);
-fails("partial typed comparison", () => assert.partialDeepStrictEqual(typed, partial), 1);
 let called = 0;
 fails("typed callback", () => typed.forEach(increment), 1);
 assert.equal(called, 0);

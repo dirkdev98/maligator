@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	HOST_MAIN,
+	runToStdout,
+} from "../../src/test-harness.ts";
 
 const fixture = "tests/local/node-deep-equal.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-deep-equal-"));
@@ -11,22 +15,21 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("Node deep equality engine", () => {
 	let expected: string;
-	const binaries: Record<string, string> = {};
+	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 
 	beforeAll(() => {
 		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
-		for (const compiled of [true, false]) {
-			binaries[compiled ? "compiled" : "interpreted"] = buildNativeBinary({
-				fixture,
-				name: `node-deep-equal-${compiled ? "compiled" : "interpreted"}`,
-				mainFile: HOST_MAIN,
-				outDir,
-				compiled,
-			});
-		}
+		binaries = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "node-deep-equal",
+			mainFile: HOST_MAIN,
+			outDir,
+			evalEnabled: false,
+			realmsEnabled: false,
+		});
 	}, 600_000);
 
-	it.each(["compiled", "interpreted"])("matches Node when %s", (variant) => {
-		expect(runToStdout(binaries[variant]!)).toBe(expected);
+	it.each(["compiled", "interpreted"] as const)("matches Node when %s", (variant) => {
+		expect(runToStdout(binaries[variant])).toBe(expected);
 	});
 });

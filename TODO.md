@@ -1145,9 +1145,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
       a TransformStream in the middle already works.
 
-- [ ] util.isPartialDeepStrictEqual, and `_extend` on a primitive target throwing V8's
-      exact message. Once `URL.createObjectURL` exists, buffer.resolveObjectURL must
-      look up registered `blob:nodedata:` ids.
+- [ ] Once `URL.createObjectURL` exists, buffer.resolveObjectURL must look up registered
+      `blob:nodedata:` ids.
 
 - [ ] Make async_hooks observe more than AsyncResource: timers, I/O and promises
       do not emit hook events, and executionAsyncId() inside their callbacks stays

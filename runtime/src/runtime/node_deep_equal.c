@@ -9,6 +9,7 @@
 #include "array_object.h"
 #include "ascii.h"
 #include "builtin_error.h"
+#include "builtin_data_view.h"
 #include "date_object.h"
 #include "gc.h"
 #include "intrinsics.h"
@@ -47,11 +48,14 @@ static bool deep_throwing(const DeepCtx *ctx) {
     return ctx->vm->completion.kind == MAL_COMPLETION_THROW;
 }
 
-static void deep_keys_push(DeepKeys *keys, MalValue key) {
+static bool deep_keys_push(DeepCtx *ctx, DeepKeys *keys, MalValue key) {
     if (keys->count == keys->capacity) {
         usize capacity = keys->capacity == 0 ? 8 : keys->capacity * 2;
         MalValue *items = realloc(keys->items, capacity * sizeof(MalValue));
-        if (items == nullptr) return;
+        if (items == nullptr) {
+            mal_vm_throw_allocation_error(ctx->vm);
+            return false;
+        }
         if (keys->rooted) mal_gc_unroot(&keys->root);
         for (usize i = keys->count; i < capacity; i++) items[i] = mal_value_new_undefined();
         keys->items = items;
@@ -60,6 +64,7 @@ static void deep_keys_push(DeepKeys *keys, MalValue key) {
         keys->rooted = true;
     }
     keys->items[keys->count++] = key;
+    return true;
 }
 
 static void deep_keys_dispose(DeepKeys *keys) {
@@ -80,7 +85,7 @@ static bool deep_is_stack_key(MalValue key) {
 }
 
 // Own enumerable keys in OwnPropertyKeys order; `indices` false drops integer-indexed keys.
-static void deep_collect_filtered(MalObject *object, DeepKeys *keys, bool strings, bool symbols, bool indices,
+static bool deep_collect_filtered(DeepCtx *ctx, MalObject *object, DeepKeys *keys, bool strings, bool symbols, bool indices,
     bool skip_stack) {
     MalPropertyIter iter;
     MalKey key;
@@ -91,18 +96,18 @@ static void deep_collect_filtered(MalObject *object, DeepKeys *keys, bool string
             if (key.kind == MAL_KEY_SYMBOL || (!indices && key.kind == MAL_KEY_INDEX)) continue;
             if ((desc.flags & MAL_PROPERTY_ENUMERABLE) == 0) continue;
             if (skip_stack && deep_is_stack_key(key.value)) continue;
-            deep_keys_push(keys, key.value);
+            if (!deep_keys_push(ctx, keys, key.value)) return false;
         }
     }
     if (symbols) {
         mal_property_iter_init(&iter, object, MAL_PROPERTY_ITER_SYMBOL_OWN_PROPERTY_ORDER);
         while (mal_property_iter_next(&iter, &key, &desc)) {
             if (key.kind != MAL_KEY_SYMBOL || (desc.flags & MAL_PROPERTY_ENUMERABLE) == 0) continue;
-            deep_keys_push(keys, key.value);
+            if (!deep_keys_push(ctx, keys, key.value)) return false;
         }
     }
+    return true;
 }
-
 
 static bool deep_own_enumerable(MalObject *object, MalValue key) {
     MalPropertyResolution found = mal_object_resolve_property(object, mal_key_from_value(key));
@@ -210,37 +215,109 @@ static i32 deep_values_at(DeepCtx *ctx, MalValue a, MalValue b, MalValue key) {
     return result;
 }
 
-static i32 deep_partial_set(DeepCtx *ctx, MalSetObject *set_a, MalSetObject *set_b) {
-    DeepKeys candidates = {0};
+// A partial Map entry consumes an expected key only when its value matches too.
+static i32 deep_partial_entry(DeepCtx *ctx, MalValue key, MalValue value, MalValue expected, MalMapObject *map) {
+    i32 result = deep_equal(ctx, key, expected);
+    if (result != DEEP_TRUE || map == nullptr) return result;
+    return deep_equal(ctx, value, mal_map_object_get(map, expected));
+}
+
+typedef struct DeepPending {
+    DeepKeys keys;
+    usize start;
+    bool reverse;
+} DeepPending;
+
+static i32 deep_consume_entry(DeepCtx *ctx, DeepPending *pending, MalValue key, MalValue value, MalMapObject *map) {
+    usize first = pending->start, end = pending->keys.count;
+    // Node tries the front while iteration orders agree. After a miss it searches from
+    // the back. The choice is observable when several partial keys match the same entry.
+    if (!pending->reverse) {
+        i32 result = deep_partial_entry(ctx, key, value, pending->keys.items[first], map);
+        if (result == DEEP_THROW) return result;
+        if (result == DEEP_TRUE) {
+            pending->start++;
+            return DEEP_TRUE;
+        }
+        if (++first == end) return DEEP_TRUE;
+        pending->reverse = true;
+    }
+    for (usize i = end; i > first; ) {
+        i--;
+        i32 result = deep_partial_entry(ctx, key, value, pending->keys.items[i], map);
+        if (result == DEEP_THROW) return result;
+        if (result == DEEP_TRUE) {
+            pending->keys.items[i] = pending->keys.items[--pending->keys.count];
+            break;
+        }
+        pending->reverse = false;
+    }
+    return DEEP_TRUE;
+}
+
+// With two candidates Node compares the first structural match before reserving
+// identities. That order is observable when the expected shapes overlap.
+static i32 deep_small_partial_set(DeepCtx *ctx, MalSetObject *actual, MalSetObject *expected,
+    MalSetIter *remaining, MalValue wanted) {
+    MalSetIter iter;
+    mal_set_iter_init(&iter, actual->entries);
+    mal_set_storage_pin(iter.storage);
+    mal_set_storage_pin(remaining->storage);
+    MalValue values[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, values, 3);
+    mal_set_iter_next(&iter, &values[0]);
+    i32 result = deep_equal(ctx, values[0], wanted);
+    if (result != DEEP_THROW && !(result == DEEP_TRUE && mal_set_object_size(expected) == 1)) {
+        bool first_matches = result == DEEP_TRUE;
+        if (!mal_set_iter_next(&iter, &values[1])) {
+            result = DEEP_FALSE;
+        } else {
+            if (!first_matches) result = deep_equal(ctx, values[1], wanted);
+            MalValue other = values[first_matches ? 1 : 0];
+            if (result == DEEP_TRUE && mal_set_object_size(expected) != 1 && !mal_set_object_has(expected, other)) {
+                mal_set_iter_next(remaining, &values[2]);
+                result = deep_equal(ctx, other, values[2]);
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    mal_set_storage_unpin(remaining->storage);
+    mal_set_storage_unpin(iter.storage);
+    return result;
+}
+
+static i32 deep_partial_set(DeepCtx *ctx, MalSetObject *actual, MalSetObject *expected) {
+    DeepPending pending = {0};
     MalValue item = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, &item, 1);
     i32 result = DEEP_TRUE;
     MalSetIter iter;
-    mal_set_iter_init(&iter, set_a->entries);
+    mal_set_iter_init(&iter, expected->entries);
     while (mal_set_iter_next(&iter, &item)) {
-        if (deep_is_object(item)) deep_keys_push(&candidates, item);
-    }
-    mal_set_iter_init(&iter, set_b->entries);
-    while (result == DEEP_TRUE && mal_set_iter_next(&iter, &item)) {
-        if (mal_set_object_has(set_a, item)) continue;
+        if (mal_set_object_has(actual, item)) continue;
         if (!deep_is_object(item)) {
             result = DEEP_FALSE;
             break;
         }
-        bool matched = false;
-        for (usize i = 0; i < candidates.count && !matched; i++) {
-            i32 equal = deep_equal(ctx, candidates.items[i], item);
-            if (equal == DEEP_THROW) result = DEEP_THROW;
-            if (equal == DEEP_TRUE) {
-                candidates.items[i] = candidates.items[--candidates.count];
-                matched = true;
-            }
+        if (mal_set_object_size(actual) < 3) {
+            result = deep_small_partial_set(ctx, actual, expected, &iter, item);
+            break;
         }
-        if (!matched && result == DEEP_TRUE) result = DEEP_FALSE;
+        if (!deep_keys_push(ctx, &pending.keys, item)) { result = DEEP_THROW; break; }
     }
+    mal_set_iter_init(&iter, actual->entries);
+    mal_set_storage_pin(iter.storage);
+    while (result == DEEP_TRUE && pending.start < pending.keys.count && mal_set_iter_next(&iter, &item)) {
+        if (!mal_set_object_has(expected, item)) {
+            result = deep_consume_entry(ctx, &pending, item, MAL_VALUE_UNDEFINED, nullptr);
+        }
+    }
+    if (result == DEEP_TRUE && pending.start != pending.keys.count) result = DEEP_FALSE;
+    mal_set_storage_unpin(iter.storage);
     mal_gc_unroot(&root);
-    deep_keys_dispose(&candidates);
+    deep_keys_dispose(&pending.keys);
     return result;
 }
 
@@ -257,13 +334,13 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
     mal_set_iter_init(&iter, set_a->entries);
     while (mal_set_iter_next(&iter, &item)) {
         if (deep_is_object(item)) {
-            if (!mal_set_object_has(set_b, item)) deep_keys_push(&pending, item);
+            if (!mal_set_object_has(set_b, item) && !deep_keys_push(ctx, &pending, item)) { result = DEEP_THROW; goto done; }
         } else if (!mal_set_object_has(set_b, item)) {
             if (ctx->mode != MAL_NODE_DEEP_EQUAL_LOOSE) {
                 result = DEEP_FALSE;
                 goto done;
             }
-            deep_keys_push(&pending, item);
+            if (!deep_keys_push(ctx, &pending, item)) { result = DEEP_THROW; goto done; }
         }
     }
     mal_set_iter_init(&iter, set_b->entries);
@@ -288,28 +365,41 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
             goto done;
         }
     }
-    result = pending.count == 0 || ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL ? DEEP_TRUE : DEEP_FALSE;
+    result = pending.count == 0 ? DEEP_TRUE : DEEP_FALSE;
 done:
     mal_gc_unroot(&root);
     deep_keys_dispose(&pending);
     return result;
 }
 
-static i32 deep_partial_map(DeepCtx *ctx, MalMapObject *map_a, MalMapObject *map_b) {
+static i32 deep_partial_map(DeepCtx *ctx, MalMapObject *actual, MalMapObject *expected) {
+    DeepPending pending = {0};
     MalValue pair[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, pair, 2);
     i32 result = DEEP_TRUE;
     MalMapIter iter;
-    mal_map_iter_init(&iter, map_b->entries);
+    mal_map_iter_init(&iter, expected->entries);
+    mal_map_storage_pin(iter.storage);
     while (result == DEEP_TRUE && mal_map_iter_next(&iter, &pair[0], &pair[1])) {
-        if (!mal_map_object_has(map_a, pair[0])) {
+        if (deep_is_object(pair[0])) {
+            if (!deep_keys_push(ctx, &pending.keys, pair[0])) { result = DEEP_THROW; break; }
+        } else if (mal_map_object_has(actual, pair[0])) {
+            result = deep_equal(ctx, mal_map_object_get(actual, pair[0]), pair[1]);
+        } else {
             result = DEEP_FALSE;
-            break;
         }
-        result = deep_equal(ctx, mal_map_object_get(map_a, pair[0]), pair[1]);
     }
+    mal_map_storage_unpin(iter.storage);
+    mal_map_iter_init(&iter, actual->entries);
+    mal_map_storage_pin(iter.storage);
+    while (result == DEEP_TRUE && pending.start < pending.keys.count && mal_map_iter_next(&iter, &pair[0], &pair[1])) {
+        if (deep_is_object(pair[0])) result = deep_consume_entry(ctx, &pending, pair[0], pair[1], expected);
+    }
+    if (result == DEEP_TRUE && pending.start != pending.keys.count) result = DEEP_FALSE;
+    mal_map_storage_unpin(iter.storage);
     mal_gc_unroot(&root);
+    deep_keys_dispose(&pending.keys);
     return result;
 }
 
@@ -326,7 +416,7 @@ static i32 deep_map_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
     mal_map_iter_init(&iter, map_a->entries);
     while (mal_map_iter_next(&iter, &pair[0], &pair[1])) {
         if (deep_is_object(pair[0])) {
-            deep_keys_push(&pending, pair[0]);
+            if (!deep_keys_push(ctx, &pending, pair[0])) { result = DEEP_THROW; goto done; }
             continue;
         }
         bool present = mal_map_object_has(map_b, pair[0]);
@@ -340,7 +430,7 @@ static i32 deep_map_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
                 result = DEEP_FALSE;
                 goto done;
             }
-            deep_keys_push(&pending, pair[0]);
+            if (!deep_keys_push(ctx, &pending, pair[0])) { result = DEEP_THROW; goto done; }
         }
     }
     mal_map_iter_init(&iter, map_b->entries);
@@ -378,34 +468,53 @@ static i32 deep_map_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
             goto done;
         }
     }
-    result = pending.count == 0 || ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL ? DEEP_TRUE : DEEP_FALSE;
+    result = pending.count == 0 ? DEEP_TRUE : DEEP_FALSE;
 done:
     mal_gc_unroot(&root);
     deep_keys_dispose(&pending);
     return result;
 }
 
-static bool deep_bytes(MalValue value, const byte **data, usize *length) {
-    if (mal_value_is_typed_array_object(value)) {
-        MalTypedArrayObject *array = mal_value_to_typed_array_object(value);
-        if (mal_typed_array_object_is_out_of_bounds(array)) {
-            *data = nullptr;
-            *length = 0;
-            return true;
+static i32 deep_compare_bytes(DeepCtx *ctx, MalValue a, MalValue b) {
+    MalBufferSourceSpan left, right;
+    MalBufferSourceSpanStatus lstatus = mal_buffer_source_span(a, &left);
+    MalBufferSourceSpanStatus rstatus = mal_buffer_source_span(b, &right);
+    bool detached = lstatus == MAL_BUFFER_SOURCE_SPAN_DETACHED || rstatus == MAL_BUFFER_SOURCE_SPAN_DETACHED;
+    if (mal_value_is_data_view_object(a) && (lstatus != MAL_BUFFER_SOURCE_SPAN_OK || rstatus != MAL_BUFFER_SOURCE_SPAN_OK)) {
+        mal_vm_throw_error(ctx->vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Cannot perform get DataView.prototype.byteLength on a detached or out-of-bounds ArrayBuffer");
+        return DEEP_THROW;
+    }
+    bool partial = ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL && left.length != right.length;
+    if (detached && mal_value_is_array_buffer_object(a) && (partial || left.length == right.length)) {
+        mal_vm_throw_error(ctx->vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot perform Construct on a detached ArrayBuffer");
+        return DEEP_THROW;
+    }
+    if (left.length < right.length || (!partial && left.length != right.length)) return DEEP_FALSE;
+    if (partial && detached) {
+        mal_vm_throw_error(ctx->vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot perform Construct on a detached ArrayBuffer");
+        return DEEP_THROW;
+    }
+    if (right.length == 0) return DEEP_TRUE;
+    byte *owned_a, *owned_b;
+    const byte *data_a = mal_buffer_source_span_private(&left, &owned_a);
+    const byte *data_b = mal_buffer_source_span_private(&right, &owned_b);
+    i32 result;
+    if (data_a == nullptr || data_b == nullptr) {
+        mal_vm_throw_allocation_error(ctx->vm);
+        result = DEEP_THROW;
+    } else if (partial) {
+        usize j = 0;
+        for (usize i = 0; i < left.length && j < right.length; i++) {
+            if (data_a[i] == data_b[j]) j++;
         }
-        MalArrayBufferObject *buffer = array->buffer;
-        *data = buffer->data + array->byte_offset;
-        *length = mal_typed_array_object_byte_length(array);
-        return true;
+        result = j == right.length ? DEEP_TRUE : DEEP_FALSE;
+    } else {
+        result = memcmp(data_a, data_b, left.length) == 0 ? DEEP_TRUE : DEEP_FALSE;
     }
-    if (mal_value_is_data_view_object(value)) return false;
-    if (mal_value_is_array_buffer_object(value)) {
-        MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(value);
-        *data = buffer->detached ? nullptr : buffer->data;
-        *length = buffer->detached ? 0 : buffer->byte_length;
-        return true;
-    }
-    return false;
+    free(owned_a);
+    free(owned_b);
+    return result;
 }
 
 static i32 deep_typed_arrays(DeepCtx *ctx, MalValue a, MalValue b) {
@@ -415,27 +524,9 @@ static i32 deep_typed_arrays(DeepCtx *ctx, MalValue a, MalValue b) {
     if (array_a->kind != array_b->kind) return DEEP_FALSE;
     u32 length_a = mal_typed_array_object_length(array_a);
     u32 length_b = mal_typed_array_object_length(array_b);
-    if (ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL && length_a != length_b) {
-        if (length_a < length_b) return DEEP_FALSE;
-        for (u32 i = 0, j = 0; j < length_b; i++) {
-            if (i == length_a) return DEEP_FALSE;
-            MalValue values[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-            MalRootSpan span;
-            mal_gc_root(&span, values, countof(values));
-            values[0] = mal_typed_array_object_get(ctx->vm, array_a, i);
-            if (ctx->vm->completion.kind != MAL_COMPLETION_THROW) {
-                values[1] = mal_typed_array_object_get(ctx->vm, array_b, j);
-            }
-            bool equal = mal_ops_same_value(values[0], values[1]);
-            mal_gc_unroot(&span);
-            if (ctx->vm->completion.kind == MAL_COMPLETION_THROW) return DEEP_THROW;
-            if (equal) j++;
-        }
-        return DEEP_TRUE;
-    }
-    if (length_a != length_b) return DEEP_FALSE;
     if (ctx->mode == MAL_NODE_DEEP_EQUAL_LOOSE
         && (array_a->kind == MAL_TA_FLOAT32 || array_a->kind == MAL_TA_FLOAT64)) {
+        if (length_a != length_b) return DEEP_FALSE;
         for (u32 i = 0; i < length_a; i++) {
             f64 x = mal_ops_number_as_f64(mal_typed_array_object_get(ctx->vm, array_a, i));
             f64 y = mal_ops_number_as_f64(mal_typed_array_object_get(ctx->vm, array_b, i));
@@ -443,11 +534,84 @@ static i32 deep_typed_arrays(DeepCtx *ctx, MalValue a, MalValue b) {
         }
         return DEEP_TRUE;
     }
-    const byte *data_a, *data_b;
-    usize bytes_a, bytes_b;
-    deep_bytes(a, &data_a, &bytes_a);
-    deep_bytes(b, &data_b, &bytes_b);
-    return bytes_a == bytes_b && (bytes_a == 0 || memcmp(data_a, data_b, bytes_a) == 0) ? DEEP_TRUE : DEEP_FALSE;
+    return deep_compare_bytes(ctx, a, b);
+}
+
+static i32 deep_partial_array(DeepCtx *ctx, MalValue a, MalValue b, u32 length_a, u32 length_b) {
+    u32 i = 0, j = 0;
+    DeepKeys keys_a = {0}, keys_b = {0};
+    MalValue values[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, values, 2);
+    i32 result = DEEP_TRUE;
+    while (j < length_b) {
+        MalValue kb = mal_value_from_u32(j), ka = mal_value_from_u32(i);
+        if (deep_get(ctx, b, kb, &values[1]) != DEEP_TRUE) { result = DEEP_THROW; break; }
+        bool sparse = mal_value_is_undefined(values[1]) && !deep_has_own(deep_object(b), kb);
+        if (!sparse) {
+            if (deep_get(ctx, a, ka, &values[0]) != DEEP_TRUE) { result = DEEP_THROW; break; }
+            sparse = mal_value_is_undefined(values[0]) && !deep_has_own(deep_object(a), ka);
+        }
+        if (sparse) {
+            // At the first hole Node switches from indices to the remaining Object.keys().
+            if (!deep_collect_filtered(ctx, deep_object(a), &keys_a, true, false, true, false) ||
+                !deep_collect_filtered(ctx, deep_object(b), &keys_b, true, false, true, false)) {
+                result = DEEP_THROW;
+                break;
+            }
+            length_a = (u32) keys_a.count;
+            length_b = (u32) keys_b.count;
+            while (j < length_b && i < length_a) {
+                if (deep_get(ctx, a, keys_a.items[i++], &values[0]) != DEEP_TRUE ||
+                    deep_get(ctx, b, keys_b.items[j], &values[1]) != DEEP_TRUE) { result = DEEP_THROW; break; }
+                result = deep_equal(ctx, values[0], values[1]);
+                if (result == DEEP_THROW) break;
+                if (result == DEEP_TRUE) j++;
+            }
+            if (result != DEEP_THROW) result = j == length_b ? DEEP_TRUE : DEEP_FALSE;
+            break;
+        }
+        result = deep_equal(ctx, values[0], values[1]);
+        if (result == DEEP_THROW) break;
+        if (result == DEEP_TRUE) j++;
+        i++;
+        if (length_a - i < length_b - j) { result = DEEP_FALSE; break; }
+    }
+    deep_keys_dispose(&keys_a);
+    deep_keys_dispose(&keys_b);
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static i32 deep_errors(DeepCtx *ctx, MalValue a, MalValue b) {
+    MalValue values[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    i32 result = DEEP_TRUE;
+    static const char *const fields[] = {"message", "name", "cause", "errors"};
+    for (usize i = 0; i < countof(fields) && result == DEEP_TRUE; i++) {
+        values[2] = mal_value_from_string(mal_intrinsic_ascii(ctx->vm, (const byte *) fields[i]));
+        if (deep_own_enumerable(deep_object(b), values[2])) continue;
+        if (deep_get(ctx, b, values[2], &values[1]) != DEEP_TRUE) {
+            result = DEEP_THROW;
+        } else if (ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL &&
+            (mal_value_is_undefined(values[1]) || (i == 0 && mal_value_is_string(values[1]) &&
+                mal_string_length(mal_value_to_string(values[1])) == 0))) {
+            continue;
+        } else if (deep_get(ctx, a, values[2], &values[0]) != DEEP_TRUE) {
+            result = DEEP_THROW;
+        } else {
+            result = deep_equal(ctx, values[0], values[1]);
+        }
+    }
+    if (result == DEEP_TRUE) {
+        values[2] = mal_value_from_string(mal_intrinsic_ascii(ctx->vm, (const byte *) "cause"));
+        bool own_a = deep_has_own(deep_object(a), values[2]);
+        bool own_b = deep_has_own(deep_object(b), values[2]);
+        if (own_a != own_b && (ctx->mode != MAL_NODE_DEEP_EQUAL_PARTIAL || own_b)) result = DEEP_FALSE;
+    }
+    mal_gc_unroot(&root);
+    return result;
 }
 
 // Node's keyCheck + objEquiv for ordinary, array-like, Set and Map objects.
@@ -459,24 +623,33 @@ static i32 deep_keys_equal(DeepCtx *ctx, MalValue a, MalValue b, bool array_like
     i32 result = DEEP_TRUE;
     // Errors never compare stacks; an assigned stack can be an own enumerable property here.
     bool skip_stack = mal_builtin_value_has_error_data(ctx->vm, a);
-    deep_collect_filtered(object_b, &keys_b, true, symbols, !array_like, skip_stack);
-    deep_collect_filtered(object_a, &keys_a, true, symbols, !array_like, skip_stack);
+    if (!deep_collect_filtered(ctx, object_b, &keys_b, true, symbols, !array_like, skip_stack) ||
+        (ctx->mode != MAL_NODE_DEEP_EQUAL_PARTIAL &&
+            !deep_collect_filtered(ctx, object_a, &keys_a, true, symbols, !array_like, skip_stack))) {
+        result = DEEP_THROW;
+        goto done;
+    }
     if (ctx->mode != MAL_NODE_DEEP_EQUAL_PARTIAL && keys_a.count != keys_b.count) {
         result = DEEP_FALSE;
         goto done;
     }
-    for (usize i = 0; i < keys_b.count; i++) {
-        if (!deep_own_enumerable(object_a, keys_b.items[i])) {
-            result = DEEP_FALSE;
-            goto done;
-        }
-    }
+    if (keys_b.count == 0 && !skip_stack && iteration == 0 && (!mal_value_is_array_object(b) ||
+        mal_array_object_length(mal_value_to_array_object(b)) == 0)) goto done;
     i32 cycle = deep_path_check(ctx, object_a, object_b);
     if (cycle != -2) {
         result = cycle;
         goto done;
     }
-    if (!deep_path_push(ctx, object_a, object_b)) goto done;
+    if (!deep_path_push(ctx, object_a, object_b)) {
+        mal_vm_throw_allocation_error(ctx->vm);
+        result = DEEP_THROW;
+        goto done;
+    }
+    if (skip_stack) result = deep_errors(ctx, a, b);
+    for (usize i = 0; i < keys_b.count && result == DEEP_TRUE; i++) {
+        result = deep_own_enumerable(object_a, keys_b.items[i]) ? deep_values_at(ctx, a, b, keys_b.items[i]) : DEEP_FALSE;
+    }
+    if (result != DEEP_TRUE) goto popped;
     if (iteration == 1) {
         result = deep_set_equiv(ctx, a, b);
     } else if (iteration == 2) {
@@ -485,24 +658,7 @@ static i32 deep_keys_equal(DeepCtx *ctx, MalValue a, MalValue b, bool array_like
         u32 length_a = mal_array_object_length(mal_value_to_array_object(a));
         u32 length_b = mal_array_object_length(mal_value_to_array_object(b));
         if (ctx->mode == MAL_NODE_DEEP_EQUAL_PARTIAL) {
-            // Partial arrays match expected elements in order against a subsequence of actual.
-            u32 j = 0;
-            for (u32 i = 0; i < length_a && j < length_b && result != DEEP_THROW; i++) {
-                MalValue key = mal_value_from_i32((i32) j);
-                MalValue key_a = mal_value_from_i32((i32) i);
-                MalValue values[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-                MalRootSpan root;
-                mal_gc_root(&root, values, 2);
-                if (deep_get(ctx, a, key_a, &values[0]) != DEEP_TRUE || deep_get(ctx, b, key, &values[1]) != DEEP_TRUE) {
-                    result = DEEP_THROW;
-                } else {
-                    i32 equal = deep_equal(ctx, values[0], values[1]);
-                    if (equal == DEEP_THROW) result = DEEP_THROW;
-                    else if (equal == DEEP_TRUE) j++;
-                }
-                mal_gc_unroot(&root);
-            }
-            if (result != DEEP_THROW && j < length_b) result = DEEP_FALSE;
+            result = deep_partial_array(ctx, a, b, length_a, length_b);
         } else {
             for (u32 i = 0; i < length_a && result == DEEP_TRUE; i++) {
                 MalValue key = mal_value_from_i32((i32) i);
@@ -513,43 +669,11 @@ static i32 deep_keys_equal(DeepCtx *ctx, MalValue a, MalValue b, bool array_like
             }
         }
     }
-    for (usize i = 0; i < keys_b.count && result == DEEP_TRUE; i++) {
-        result = deep_values_at(ctx, a, b, keys_b.items[i]);
-    }
+popped:
     ctx->path_count -= 2;
 done:
     deep_keys_dispose(&keys_a);
     deep_keys_dispose(&keys_b);
-    return result;
-}
-
-static i32 deep_errors(DeepCtx *ctx, MalValue a, MalValue b) {
-    MalValue values[4] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    MalRootSpan root;
-    mal_gc_root(&root, values, 4);
-    i32 result = DEEP_TRUE;
-    static const char *const fields[] = {"message", "name"};
-    for (usize i = 0; i < countof(fields) && result == DEEP_TRUE; i++) {
-        if (deep_get_named(ctx, a, fields[i], &values[0]) != DEEP_TRUE
-            || deep_get_named(ctx, b, fields[i], &values[1]) != DEEP_TRUE) {
-            result = DEEP_THROW;
-        } else if (!mal_ops_strict_equal_bool(values[0], values[1])) {
-            result = DEEP_FALSE;
-        }
-    }
-    static const char *const nested[] = {"cause", "errors"};
-    for (usize i = 0; i < countof(nested) && result == DEEP_TRUE; i++) {
-        MalValue key = mal_value_from_string(mal_intrinsic_ascii(ctx->vm, (const byte *) nested[i]));
-        values[2] = key;
-        bool own_a = deep_has_own(deep_object(a), key);
-        bool own_b = deep_has_own(deep_object(b), key);
-        if (own_a != own_b) {
-            result = DEEP_FALSE;
-        } else if (own_a && !deep_own_enumerable(deep_object(a), key)) {
-            result = deep_values_at(ctx, a, b, values[2]);
-        }
-    }
-    mal_gc_unroot(&root);
     return result;
 }
 
@@ -587,7 +711,7 @@ static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
     MalVm *vm = ctx->vm;
     MalObject *object_a = deep_object(a);
     MalObject *object_b = deep_object(b);
-    if (ctx->mode != MAL_NODE_DEEP_EQUAL_LOOSE
+    if (ctx->mode == MAL_NODE_DEEP_EQUAL_STRICT
         && mal_object_get_prototype(object_a) != mal_object_get_prototype(object_b)) {
         return DEEP_FALSE;
     }
@@ -615,10 +739,10 @@ static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
         && !mal_value_is_typed_array_object(a) && !mal_value_is_set_object(a) && !mal_value_is_map_object(a)
         && !mal_value_is_array_buffer_object(a) && !mal_value_is_data_view_object(a)
         && !mal_value_is_weak_map_object(a) && !mal_value_is_weak_set_object(a)
-        && !mal_value_is_promise_object(a)) {
+        && !mal_value_is_promise_object(a) && !mal_value_is_primitive_wrapper(a)) {
         if (mal_value_is_array_object(b) || mal_value_is_typed_array_object(b) || mal_value_is_set_object(b)
             || mal_value_is_map_object(b) || mal_value_is_array_buffer_object(b)
-            || mal_value_is_date_object(b) || mal_value_is_regexp_object(b)) {
+            || mal_value_is_date_object(b) || mal_value_is_regexp_object(b) || mal_value_is_primitive_wrapper(b)) {
             return DEEP_FALSE;
         }
         return deep_keys_equal(ctx, a, b, false, 0);
@@ -637,6 +761,9 @@ static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
         return deep_keys_equal(ctx, a, b, true, 0);
     } else if (mal_value_is_data_view_object(a)) {
         if (!mal_value_is_data_view_object(b)) return DEEP_FALSE;
+        result = deep_compare_bytes(ctx, a, b);
+        if (result != DEEP_TRUE) return result;
+        return deep_keys_equal(ctx, a, b, true, 0);
     } else if (mal_value_is_set_object(a)) {
         if (!mal_value_is_set_object(b)) return DEEP_FALSE;
         usize size_a = mal_set_object_size(mal_value_to_set_object(a));
@@ -651,19 +778,15 @@ static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
         return deep_keys_equal(ctx, a, b, false, 2);
     } else if (mal_value_is_array_buffer_object(a)) {
         if (!mal_value_is_array_buffer_object(b)) return DEEP_FALSE;
-        const byte *data_a, *data_b;
-        usize bytes_a, bytes_b;
-        deep_bytes(a, &data_a, &bytes_a);
-        deep_bytes(b, &data_b, &bytes_b);
-        if (bytes_a != bytes_b || (bytes_a > 0 && memcmp(data_a, data_b, bytes_a) != 0)) return DEEP_FALSE;
+        result = deep_compare_bytes(ctx, a, b);
+        if (result != DEEP_TRUE) return result;
     } else if (mal_builtin_value_has_error_data(vm, a)) {
         if (!mal_builtin_value_has_error_data(vm, b)) return DEEP_FALSE;
-        result = deep_errors(ctx, a, b);
-        if (result != DEEP_TRUE) return result;
     } else if (mal_value_is_primitive_wrapper(a)) {
         result = deep_boxed(a, b);
         if (result != DEEP_TRUE) return result;
-    } else if (mal_value_is_array_object(b) || mal_value_is_typed_array_object(b) || mal_value_is_set_object(b)
+    } else if (mal_value_is_promise_object(a) || mal_value_is_weak_set_object(a) || mal_value_is_weak_map_object(a)
+        || mal_value_is_array_object(b) || mal_value_is_typed_array_object(b) || mal_value_is_set_object(b)
         || mal_value_is_map_object(b) || mal_value_is_date_object(b) || mal_value_is_regexp_object(b)
         || mal_value_is_array_buffer_object(b) || mal_value_is_primitive_wrapper(b)
         || mal_builtin_value_has_error_data(vm, b)) {
@@ -695,7 +818,13 @@ static i32 deep_equal(DeepCtx *ctx, MalValue a, MalValue b) {
         }
         if (!deep_is_object(b)) return DEEP_FALSE;
     }
-    return deep_objects(ctx, a, b);
+    // A comparison can invoke a getter that removes either operand from its parent collection.
+    MalValue operands[] = {a, b};
+    MalRootSpan root;
+    mal_gc_root(&root, operands, countof(operands));
+    i32 result = deep_objects(ctx, a, b);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 bool mal_node_deep_equal(
