@@ -32,6 +32,30 @@ async function main() {
 		"named constructor properties",
 	);
 
+	const defaults = {};
+	const options = Object.create(defaults);
+	const first = new Stream.Readable(options);
+	Object.defineProperties(defaults, {
+		objectMode: {
+			get() {
+				return this === options;
+			},
+		},
+		encoding: {
+			get() {
+				return this === options ? "utf8" : undefined;
+			},
+		},
+	});
+	const second = new Stream.Readable(options);
+	check(
+		!first.readableObjectMode &&
+			first.readableEncoding === null &&
+			second.readableObjectMode &&
+			second.readableEncoding === "utf8",
+		"Readable observes getters added to the options prototype between constructions",
+	);
+
 	function LegacyTransform() {
 		Stream.Transform.call(this);
 	}

@@ -8887,7 +8887,7 @@ MalValue mal_vm_op_load_property_ic(
 }
 #endif
 
-#define MAL_STATIC_LOAD_SITE_COUNT 64
+#define MAL_STATIC_LOAD_SET_COUNT 32
 
 typedef struct MalStaticLoadSite {
     const byte *name;
@@ -8895,14 +8895,17 @@ typedef struct MalStaticLoadSite {
 } MalStaticLoadSite;
 
 struct MalStaticLoadSites {
-    MalStaticLoadSite sites[MAL_STATIC_LOAD_SITE_COUNT];
+    MalStaticLoadSite sets[MAL_STATIC_LOAD_SET_COUNT][2];
+    u8 next[MAL_STATIC_LOAD_SET_COUNT];
 };
 
 static void mal_vm_static_load_sites_free(MalVm *vm) {
     struct MalStaticLoadSites *table = vm->static_load_sites;
     if (table == nullptr) return;
-    for (usize i = 0; i < countof(table->sites); i++) {
-        mal_object_unregister_prototype_cache(&table->sites[i].ic);
+    for (usize i = 0; i < countof(table->sets); i++) {
+        for (usize way = 0; way < countof(table->sets[i]); way++) {
+            mal_object_unregister_prototype_cache(&table->sets[i][way].ic);
+        }
     }
     free(table);
     vm->static_load_sites = nullptr;
@@ -8919,13 +8922,19 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
         }
         vm->static_load_sites = table;
     }
-    MalStaticLoadSite *site = &table->sites[
-        (u32) (((uptr) name * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SITE_COUNT - 1)];
-    // The inline probe trusts the site for its key, so a site never changes names in place.
+    u32 index = (u32) (((uptr) name * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
+    MalStaticLoadSite *set = table->sets[index];
+    MalStaticLoadSite *site = &set[0];
     if (site->name != name) {
-        mal_object_unregister_prototype_cache(&site->ic);
-        site->ic = (MalInlineCache) {0};
-        site->name = name;
+        site = &set[1];
+        if (site->name != name) {
+            // Alternating victims lets colliding option names keep their chain dependencies.
+            // Registered rows must stay at the same address until eviction.
+            site = &set[table->next[index]];
+            table->next[index] ^= 1;
+            mal_object_unregister_prototype_cache(&site->ic);
+            *site = (MalStaticLoadSite) {.name = name};
+        }
     }
     if (mal_vm_property_try_load_static(vm, receiver, &site->ic, out)) return true;
     *out = mal_vm_op_load_property_ic(vm, receiver, key.value, &site->ic);

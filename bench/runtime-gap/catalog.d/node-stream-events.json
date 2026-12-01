@@ -1,0 +1,44 @@
+{
+	"schema": 1,
+	"cases": [
+		{
+			"id": "node-readable-construct",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["stream-construction", "option-reads"],
+			"inputShape": "Construct a Readable with a shared options object and read its high-water mark.",
+			"unit": "streams",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-readable-construct.mjs",
+			"controls": []
+		},
+		{
+			"id": "node-writable-construct",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["stream-construction", "option-reads"],
+			"inputShape": "Construct a Writable with a shared options object and read its high-water mark.",
+			"unit": "streams",
+			"sourceSeam": "runtime/src/runtime/node_stream.c",
+			"fixture": "cases/node-writable-construct.mjs",
+			"controls": []
+		},
+		{
+			"id": "node-event-once-emit",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["listener-registration", "event-dispatch"],
+			"inputShape": "Register and dispatch one single-use listener on a reused emitter.",
+			"unit": "events",
+			"sourceSeam": "runtime/src/runtime/node_events.c",
+			"fixture": "cases/node-event-once-emit.mjs",
+			"controls": []
+		}
+	]
+}

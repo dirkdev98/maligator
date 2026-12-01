@@ -612,15 +612,19 @@ distinct when measuring text work.
       capture creation. Preserve closure and captured-object identity, TDZ,
       exceptional initialization and mutation before extending the representation.
 
-- [ ] Bring node:stream and EventEmitter construction closer to Node. A constructed
-      Readable still costs about 5x Node and a Writable 3.5x, mostly option reads
-      through `mal_vm_get_static` and per-object state allocation; `once` builds a
-      native wrapper function with its own `listener` property, and a hot `emit` costs
-      about 3x Node in key conversion, the listener lookup and the generic call. On
-      in-process Express, probing the literal-name row before building a key in
-      `mal_vm_get_static` skips only 4.4 key constructions per request, and a
-      shape-and-event listener row would hit 1.6 times; together they stayed within
-      noise, so the per-request stream cost sits elsewhere.
+- [ ] Reduce stream state allocation. With shared options, the `node-stream-events`
+      runtime-gap cases measured about 528 bytes per Readable and 576 per Writable.
+      Construction plus a high-water mark read still cost about 156 and 162 ns more
+      than Node, respectively, in a shared-laptop run. Both constructors eagerly
+      allocate two queue arrays. Measure their use in an HTTP request before changing
+      when they are created.
+
+- [ ] Reduce EventEmitter listener costs. Registering and firing a one-shot listener
+      took about 108 ns locally (Node 66 ns, Bun 29 ns). Measure the wrapper and
+      its own `listener` property separately from dispatch. Hot `emit` also spends
+      time on key conversion, listener lookup and the generic call. In-process
+      Express saw only 4.4 avoided static key constructions and 1.6 potential
+      shape-and-event listener hits per request. Both probes stayed within noise.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
