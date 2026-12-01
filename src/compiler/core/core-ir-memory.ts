@@ -27,6 +27,7 @@ import type {
 	CoreOpcodeAccess,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationOwnerRunner } from "./core-optimization-owners.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -279,7 +280,7 @@ export function coreMemoryAccesses(
 	instruction: CoreInstructionId,
 	resolution?: CoreMemoryResolution,
 ): ReadonlyArray<CoreMemoryAccess> {
-	if (fn.instructionKind(instruction) !== "operation") return [];
+	if (fn.instructionCode(instruction) < 0) return [];
 	const accesses: Array<CoreMemoryAccess> = [];
 	for (const access of fn.registry.byId(fn.instructionOpcode(instruction)).accesses ??
 		[]) {
@@ -323,7 +324,7 @@ export class CoreMemoryValueSources {
 
 	private constructor(fn: CoreFunctionStore) {
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
 			if (!descriptor.mayWriteSlotValue) continue;
 			for (const access of coreMemoryAccesses(fn, instruction)) {
@@ -431,7 +432,7 @@ function normalMemoryEffects(
 ): CoreInstructionEffects {
 	const effects = coreInstructionEffects(fn, instruction);
 	// Private accessors use separate calls; failure effects enter distinct exceptional versions.
-	return fn.instructionOpcodeName(instruction) === "loadPrivate"
+	return fn.instructionOpcode(instruction) === Op.loadPrivate
 		? { ...effects, callsUserCode: false, writes: [] }
 		: effects;
 }
@@ -1250,7 +1251,7 @@ function prepareMemoryVersions(
 	const readHashes = new Map<CoreInstructionId, number>();
 	let readLifetimes: ReadonlyMap<CoreInstructionId, number> | undefined;
 	const readLifetime = (instruction: CoreInstructionId): number => {
-		if (fn.instructionOpcodeName(instruction) !== "probeRead") return 0;
+		if (fn.instructionOpcode(instruction) !== Op.probeRead) return 0;
 		if (readLifetimes === undefined) {
 			readLifetimes = runOwner(CORE_OPTIMIZATION_OWNER.memoryEventExtraction, () => {
 				const lifetimes = new Map<CoreInstructionId, number>();
@@ -1278,7 +1279,7 @@ function prepareMemoryVersions(
 						lifetimes.set(operation, lifetime);
 						const effects = normalMemoryEffects(fn, operation);
 						if (
-							fn.instructionOpcodeName(operation) !== "loadPrivate" &&
+							fn.instructionOpcode(operation) !== Op.loadPrivate &&
 							(effects.mayGc || effects.callsUserCode || effects.maySuspend)
 						)
 							lifetime = ++next;
@@ -1344,7 +1345,7 @@ function prepareMemoryVersions(
 				if (local?.location !== locationId && !fn.hasActiveEditor) {
 					if (
 						!fn.isInstructionLive(instruction) ||
-						fn.instructionKind(instruction) !== "operation" ||
+						fn.instructionCode(instruction) < 0 ||
 						!cfg.reachable.has(fn.instructionBlock(instruction))
 					)
 						return undefined;

@@ -2,6 +2,7 @@ import { evaluateConstantBuiltin } from "../shared/constant-builtins.ts";
 import { CoreEditor } from "./core-editor.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { literalDefinition, literalGraph, literalResult } from "./core-literal-graph.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import { coreStaticArrayJoin } from "./core-static-array-strings.ts";
@@ -18,11 +19,7 @@ export function coreStaticArraySearchPlan(
 	analysis: CoreStaticValueAnalysis,
 	instruction: CoreInstructionId,
 ) {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "callKnown"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.callKnown) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	const includes = attributes.operation === "Array.prototype.includes";
 	const backwards = attributes.operation === "Array.prototype.lastIndexOf";
@@ -103,11 +100,7 @@ export const lowerKnownOperationResults: CoreFunctionPass = {
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			return [...fn.instructionIds()].some((instruction) => {
-				if (
-					fn.instructionKind(instruction) !== "operation" ||
-					fn.instructionOpcodeName(instruction) !== "callKnown"
-				)
-					return false;
+				if (fn.instructionCode(instruction) !== Op.callKnown) return false;
 				const attributes = fn.instructionAttributes(instruction);
 				return (
 					[

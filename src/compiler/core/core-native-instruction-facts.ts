@@ -38,7 +38,7 @@ import type {
 	CoreValueId,
 	CoreBlockId,
 } from "./core-ir.ts";
-import { coreFunctionVersionsAreCurrent } from "./core-store.ts";
+import { CORE_TERMINATOR_CODES, coreFunctionVersionsAreCurrent } from "./core-store.ts";
 import type {
 	CoreFunctionStore,
 	CoreFunctionVersions,
@@ -127,7 +127,7 @@ export function coreInstructionFactPlans(
 			fn.instructionCapacity,
 		);
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) === "operation") {
+			if (fn.instructionCode(instruction) >= 0) {
 				const refinement = fn.instructionEffectRefinement(instruction);
 				if (
 					refinement !== undefined &&
@@ -211,7 +211,7 @@ function instructionIntegerRanges(
 	query?: CoreInstructionRangeQuery,
 ): ReadonlyArray<CompilerIntegerRange | undefined> | undefined {
 	if (count === 0) return undefined;
-	const operation = fn.instructionKind(instruction) === "operation";
+	const operation = fn.instructionCode(instruction) >= 0;
 	const opcode = operation ? fn.instructionOpcodeName(instruction) : "";
 	const attributes = operation ? fn.instructionAttributes(instruction) : {};
 	const operator = attributes.operator;
@@ -221,9 +221,9 @@ function instructionIntegerRanges(
 			: attributes.operation;
 	const bounds =
 		coreIntegerPreservedResultInput(fn, instruction) !== undefined ||
-		fn.instructionKind(instruction) === "branch" ||
-		fn.instructionKind(instruction) === "guard" ||
-		fn.instructionKind(instruction) === "switch" ||
+		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.branch ||
+		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.guard ||
+		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.switch ||
 		(opcode === "unary" && operator === "!") ||
 		(opcode === "binary" && boundBinaryConsumers.has(operator as string)) ||
 		((opcode === "call" ||
@@ -403,7 +403,7 @@ export function coreInstructionFacts(
 				? singleInt32Input
 				: Object.freeze([resultRange]);
 	const opcode =
-		fn.instructionKind(instruction) === "operation"
+		fn.instructionCode(instruction) >= 0
 			? fn.instructionOpcodeName(instruction)
 			: undefined;
 	const inputHeapBrand =
@@ -425,13 +425,13 @@ export function coreInstructionFacts(
 		...(inputIntegerRanges === undefined ? {} : { inputIntegerRanges }),
 		...(resultIntegerRanges === undefined ? {} : { resultIntegerRanges }),
 		effectMask:
-			fn.instructionKind(instruction) === "operation"
+			fn.instructionCode(instruction) >= 0
 				? encodeInstructionEffects(
 						(refineEffects
 							? corePrimitiveEffectRefinement(program, fn, instruction, masks)
 							: undefined) ?? coreInstructionEffects(fn, instruction),
 					)
-				: fn.instructionKind(instruction) === "throw"
+				: fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.throw
 					? INSTRUCTION_MAY_THROW
 					: 0,
 		results,

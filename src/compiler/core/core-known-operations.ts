@@ -11,6 +11,7 @@ import type { StaticDescriptionId } from "../shared/static-values.ts";
 import { CoreEditor } from "./core-editor.ts";
 import type { CoreAttributeValue, CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import {
@@ -58,17 +59,17 @@ function invocationTarget(
 		return { operation: fact.canonical, leading: [] };
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition),
+	const opcode = fn.instructionOpcode(definition) | 0,
 		args = inputs(fn, definition);
-	if (opcode === "move") return invocationTarget(analysis, fn, args[0]!, depth + 1);
+	if (opcode === Op.move) return invocationTarget(analysis, fn, args[0]!, depth + 1);
 	let binding: ReadonlyArray<CoreValueId>;
 	if (
-		opcode === "callKnown" &&
+		opcode === Op.callKnown &&
 		fn.instructionAttributes(definition).operation === "Function.prototype.bind" &&
 		fn.instructionAttributes(definition).argumentMode === undefined
 	)
 		binding = args;
-	else if (opcode === "call") {
+	else if (opcode === Op.call) {
 		const callee = analysis.query(args[0]!);
 		if (callee.kind !== "known" || callee.canonical !== "Function.prototype.bind")
 			return undefined;
@@ -255,7 +256,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 		};
 		for (const instruction of context.instructions()) {
 			if (plans.length + constants.length * 2 + 2 > context.remainingEdits) break;
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const opcode = fn.instructionOpcodeName(instruction),
 				args = inputs(fn, instruction);
 			const attributes =

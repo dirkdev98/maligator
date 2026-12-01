@@ -8,6 +8,8 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 /** An own instance key: a string constant, or a module-private name held in a global slot. */
@@ -73,7 +75,7 @@ function definitionOf(
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+		if (fn.instructionOpcode(instruction) !== Op.move) return instruction;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 	}
 	return undefined;
@@ -81,7 +83,7 @@ function definitionOf(
 
 function stringIndexOf(fn: CoreFunctionStore, value: CoreValueId): number | undefined {
 	const definition = definitionOf(fn, value);
-	if (definition === undefined || fn.instructionOpcodeName(definition) !== "createString")
+	if (definition === undefined || fn.instructionOpcode(definition) !== Op.createString)
 		return undefined;
 	const index = fn.instructionAttributes(definition).stringIndex;
 	return typeof index === "number" ? index : undefined;
@@ -89,7 +91,7 @@ function stringIndexOf(fn: CoreFunctionStore, value: CoreValueId): number | unde
 
 function globalSlotOf(fn: CoreFunctionStore, value: CoreValueId): number | undefined {
 	const definition = definitionOf(fn, value);
-	if (definition === undefined || fn.instructionOpcodeName(definition) !== "loadGlobal")
+	if (definition === undefined || fn.instructionOpcode(definition) !== Op.loadGlobal)
 		return undefined;
 	const index = fn.instructionAttributes(definition).index;
 	return typeof index === "number" ? index : undefined;
@@ -124,7 +126,7 @@ function bindingOf(fn: CoreFunctionStore, value: CoreValueId): string | undefine
 
 function isThis(fn: CoreFunctionStore, value: CoreValueId): boolean {
 	const definition = definitionOf(fn, value);
-	return definition !== undefined && fn.instructionOpcodeName(definition) === "loadThis";
+	return definition !== undefined && fn.instructionOpcode(definition) === Op.loadThis;
 }
 
 function isPrototypeKey(program: CoreProgram, stringIndex: number | undefined): boolean {
@@ -149,7 +151,7 @@ function classBindings(program: CoreProgram): Map<string, CoreFunctionId> {
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const binding = bindingKey(
 				fn.instructionOpcodeName(instruction),
 				fn.instructionAttributes(instruction),
@@ -202,10 +204,9 @@ function definesMembers(definition: ClassDefinition): boolean {
 	) {
 		if (fn.kernel.useOperand(use) !== 0) continue;
 		const instruction = fn.kernel.useInstruction(use);
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode === "defineProperty" || opcode === "defineAccessor") return true;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode === Op.defineProperty || opcode === Op.defineAccessor) return true;
 	}
 	return false;
 }
@@ -232,20 +233,19 @@ function findClassDefinitions(
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
-			if (opcode === "defineProperty") {
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
+			if (opcode === Op.defineProperty) {
 				const [owner, key, value] = operands(fn, instruction);
 				if (owner === undefined || key === undefined || value === undefined) continue;
 				if (!isPrototypeKey(program, stringIndexOf(fn, key))) continue;
 				const constructor = coreDirectCreatedFunction(fn, owner);
 				if (constructor !== undefined) record(constructor, { fn, prototype: value });
-			} else if (opcode === "loadPropertyStatic" || opcode === "loadProperty") {
+			} else if (opcode === Op.loadPropertyStatic || opcode === Op.loadProperty) {
 				const [owner, key] = operands(fn, instruction);
 				if (owner === undefined) continue;
 				const stringIndex =
-					opcode === "loadPropertyStatic"
+					opcode === Op.loadPropertyStatic
 						? (fn.instructionAttributes(instruction).stringIndex as number | undefined)
 						: key === undefined
 							? undefined
@@ -278,17 +278,16 @@ function prototypeMembers(definition: ClassDefinition): OwnMembers {
 	const accessors = new Set<number>();
 	const methodFunctions: Array<CoreFunctionId> = [];
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode !== "defineProperty" && opcode !== "defineAccessor") continue;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode !== Op.defineProperty && opcode !== Op.defineAccessor) continue;
 		const [owner, key, value] = operands(fn, instruction);
 		if (owner !== prototype || key === undefined || value === undefined) continue;
 		const stringIndex = stringIndexOf(fn, key);
 		const target = coreDirectCreatedFunction(fn, value);
 		if (target !== undefined) methodFunctions.push(target);
 		if (stringIndex === undefined) continue;
-		if (opcode === "defineAccessor") {
+		if (opcode === Op.defineAccessor) {
 			accessors.add(stringIndex);
 			methods.delete(stringIndex);
 		} else if (target !== undefined && !accessors.has(stringIndex)) {
@@ -431,7 +430,8 @@ function constructorControl(fn: CoreFunctionStore): ConstructorControl {
 		const terminator = fn.blockTerminator(block.id);
 		const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
 		const captured =
-			fn.metadata.isDerivedConstructor && fn.instructionKind(terminator) === "branch"
+			fn.metadata.isDerivedConstructor &&
+			fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.branch
 				? capturedSuperEdge(fn, edgeStart)
 				: undefined;
 		const count = fn.kernel.terminatorEdgeCount(terminator);
@@ -470,7 +470,7 @@ function walkConstructor(
 			if (--successor.pending === 0) ready.push(successor);
 		}
 		const terminator = fn.blockTerminator(block.id);
-		if (fn.instructionKind(terminator) === "return") {
+		if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return) {
 			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
 			const definition = definitionOf(fn, value);
 			const opcode =
@@ -532,28 +532,30 @@ function ordinaryDataKeys(program: CoreProgram): Set<number> {
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const attributes = fn.kernel.instructionAttributes(instruction);
-			if (opcode === "createObjectShaped" && Array.isArray(attributes.keyStringIndices)) {
+			if (
+				opcode === Op.createObjectShaped &&
+				Array.isArray(attributes.keyStringIndices)
+			) {
 				for (const key of attributes.keyStringIndices)
 					if (typeof key === "number") keys.add(key);
 			} else if (
-				opcode === "instantiateLiteralTemplate" &&
+				opcode === Op.instantiateLiteralTemplate &&
 				typeof attributes.templateOffset === "number"
 			) {
 				literalTemplateKeys(program.literalTemplateData, attributes.templateOffset, keys);
 			} else if (
-				opcode === "storePropertyStatic" ||
-				opcode === "storeProperty" ||
+				opcode === Op.storePropertyStatic ||
+				opcode === Op.storeProperty ||
 				// Class members are non-enumerable definitions; literal members are not.
-				(opcode === "defineProperty" && attributes.enumerable !== false)
+				(opcode === Op.defineProperty && attributes.enumerable !== false)
 			) {
 				const args = operands(fn, instruction);
 				if (args[0] === undefined || isThis(fn, args[0])) continue;
 				const key =
-					opcode === "storePropertyStatic"
+					opcode === Op.storePropertyStatic
 						? (attributes.stringIndex as number | undefined)
 						: args[1] === undefined
 							? undefined

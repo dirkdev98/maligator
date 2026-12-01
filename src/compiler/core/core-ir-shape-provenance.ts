@@ -21,6 +21,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreProgram } from "./core-store.ts";
 
 export const CORE_EXACT_SHAPE_OWN_SLOT_EFFECT_FACT = "exact-shape-own-slot-effects";
@@ -121,10 +122,7 @@ export function analyzeCoreShapeProvenance(
 	const storeCandidates =
 		closedGlobalSlots.size === 0 || origins.size === 0 ? [] : fn.instructionIds();
 	for (const instruction of storeCandidates) {
-		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "storeGlobal"
-		) {
+		if (fn.instructionCode(instruction) !== Op.storeGlobal) {
 			continue;
 		}
 		const slot = fn.instructionAttributes(instruction).index;
@@ -164,14 +162,14 @@ export function analyzeCoreShapeProvenance(
 		if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		seen.add(value);
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(definition);
-		if (opcode === "move" && fn.kernel.instructionOperandCount(definition) > 0) {
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode === Op.move && fn.kernel.instructionOperandCount(definition) > 0) {
 			return closedGlobalCandidates(
 				fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)),
 				seen,
 			);
 		}
-		if (opcode !== "loadGlobal") return undefined;
+		if (opcode !== Op.loadGlobal) return undefined;
 		const slot = fn.instructionAttributes(definition).index;
 		return typeof slot === "number" ? globalOrigins.get(slot) : undefined;
 	};

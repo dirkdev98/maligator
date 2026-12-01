@@ -31,6 +31,7 @@ import {
 import type { CoreControlEdge, CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationReportBuilder } from "./core-optimization-report.ts";
 import {
@@ -57,6 +58,7 @@ import type {
 	CoreRecordFieldAccess,
 } from "./core-record-value-kinds.ts";
 import {
+	CORE_TERMINATOR_CODES,
 	CORE_PROGRAM_FLOW_BODY,
 	CORE_PROGRAM_FLOW_CALLS,
 	CORE_PROGRAM_FLOW_CFG,
@@ -965,18 +967,18 @@ export function extractCoreProgramFlowLocalTransfers(
 		if (typeof descriptor === "string") continue;
 		operations.push(instruction);
 		if (descriptor.callTransfer !== undefined) calls.push(instruction);
-		const opcode = descriptor.opcode;
+		const opcode = descriptor.id | 0;
 		if (
-			opcode === "loadGlobal" ||
-			opcode === "storeGlobal" ||
-			opcode === "loadGlobalProperty" ||
-			opcode === "storeGlobalProperty" ||
-			opcode === "loadCaptured" ||
-			opcode === "storeCaptured"
+			opcode === Op.loadGlobal ||
+			opcode === Op.storeGlobal ||
+			opcode === Op.loadGlobalProperty ||
+			opcode === Op.storeGlobalProperty ||
+			opcode === Op.loadCaptured ||
+			opcode === Op.storeCaptured
 		) {
 			cellAccesses.push(instruction);
 		}
-		if (opcode === "defineProperty" || opcode === "storePropertyStatic") {
+		if (opcode === Op.defineProperty || opcode === Op.storePropertyStatic) {
 			propertyDefinitions.push(instruction);
 		}
 		const attributes = fn.kernel.instructionAttributes(instruction);
@@ -2907,18 +2909,18 @@ export class CoreProgramFlowEngine {
 				!fn.isGenerator &&
 				!fn.metadata.mappedArguments &&
 				![...fn.instructionIds()].some((instruction) => {
-					if (fn.instructionKind(instruction) !== "operation") return false;
-					const opcode = fn.instructionOpcodeName(instruction);
+					if (fn.instructionCode(instruction) < 0) return false;
+					const opcode = fn.instructionOpcode(instruction) | 0;
 					return (
-						opcode === "createArgumentsObject" ||
-						opcode === "loadDynamicArgument" ||
-						opcode === "loadStaticArgument" ||
-						opcode === "loadArgument" ||
-						opcode === "createRestArguments" ||
-						opcode === "createRestArgumentsState" ||
-						opcode === "callRestArguments" ||
-						opcode === "constructRestArguments" ||
-						opcode === "constructSuperForward"
+						opcode === Op.createArgumentsObject ||
+						opcode === Op.loadDynamicArgument ||
+						opcode === Op.loadStaticArgument ||
+						opcode === Op.loadArgument ||
+						opcode === Op.createRestArguments ||
+						opcode === Op.createRestArgumentsState ||
+						opcode === Op.callRestArguments ||
+						opcode === Op.constructRestArguments ||
+						opcode === Op.constructSuperForward
 					);
 				}) &&
 				corePromiseValueIsPrivate(this.#program, fn, fn.kernel.functionParameter(index));
@@ -3212,13 +3214,13 @@ export class CoreProgramFlowEngine {
 					semantics,
 					locked
 						? (producer) => {
-								const opcode = fn.instructionOpcodeName(producer);
-								if (opcode === "callKnown")
+								const opcode = fn.instructionOpcode(producer) | 0;
+								if (opcode === Op.callKnown)
 									return coreHostRecordFields(
 										this.#program,
 										coreBuiltinInitialContents(fn, producer, () => undefined),
 									);
-								if (opcode !== "call") return undefined;
+								if (opcode !== Op.call) return undefined;
 								const name = coreHostMemberCallName(
 									this.#program,
 									fn,
@@ -3305,7 +3307,7 @@ export class CoreProgramFlowEngine {
 								);
 						for (const block of cfg.reachable) {
 							const terminator = fn.blockTerminator(block);
-							if (fn.instructionKind(terminator) === "return")
+							if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return)
 								roots.add(
 									fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)),
 								);
@@ -3374,7 +3376,7 @@ export class CoreProgramFlowEngine {
 							site.targets.opaque ||
 							site.targets.anyScript ||
 							site.targets.functions.length === 0 ||
-							fn.instructionOpcodeName(instruction) !== "call"
+							fn.instructionOpcode(instruction) !== Op.call
 						)
 							return undefined;
 						let result = 0;
@@ -3418,7 +3420,7 @@ export class CoreProgramFlowEngine {
 							if (native !== undefined) return native;
 							if (
 								promiseFacts &&
-								fn.instructionOpcodeName(instruction) === "awaitFulfilled"
+								fn.instructionOpcode(instruction) === Op.awaitFulfilled
 							) {
 								const awaited = coreSuccessfulAwaitInput(fn, instruction);
 								if (
@@ -3450,7 +3452,7 @@ export class CoreProgramFlowEngine {
 							: undefined,
 						promiseArgumentIsPrivate: promiseFacts
 							? (instruction, operand) => {
-									if (operand < 2 || fn.instructionOpcodeName(instruction) !== "call")
+									if (operand < 2 || fn.instructionOpcode(instruction) !== Op.call)
 										return undefined;
 									const site = byInstruction.get(instruction);
 									const safe =
@@ -3486,7 +3488,7 @@ export class CoreProgramFlowEngine {
 					else
 						for (const block of cfg.reachable) {
 							const terminator = fn.blockTerminator(block);
-							if (fn.instructionKind(terminator) === "return") {
+							if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return) {
 								const returned = fn.kernel.operandAt(
 									fn.kernel.instructionOperandStart(terminator),
 								);
@@ -3508,7 +3510,8 @@ export class CoreProgramFlowEngine {
 						else
 							for (const block of cfg.reachable) {
 								const terminator = fn.blockTerminator(block);
-								if (fn.instructionKind(terminator) !== "return") continue;
+								if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.return)
+									continue;
 								const returned = fn.kernel.operandAt(
 									fn.kernel.instructionOperandStart(terminator),
 								);

@@ -86,6 +86,7 @@ import { resolveKnownOperations } from "./core-known-operations.ts";
 import { reuseLiteralConstants } from "./core-literal-constants.ts";
 import { lowerLiteralObjectAssign } from "./core-literal-object-assign.ts";
 import { eliminateUnusedBlockParameters } from "./core-local-passes.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass, CoreFunctionPassContext } from "./core-pass.ts";
 import { reusePrimitiveCallResults } from "./core-primitive-call-reuse.ts";
@@ -103,6 +104,7 @@ import {
 	foldStaticPropertyReads,
 } from "./core-static-value-selection.ts";
 import { CORE_STATIC_VALUE_ANALYSIS } from "./core-static-values.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreChangeSet, CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import { coreContainedTypedArrayIndexInBounds } from "./core-typed-array-bounds.ts";
 import { materializeVirtualState } from "./core-virtual-state.ts";
@@ -160,11 +162,10 @@ function isReusableMemoryRead(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	const header = fn.instructionHeader(instruction);
-	if (typeof header === "string") return false;
-	const opcode = header.opcode;
+	const opcode = fn.instructionCode(instruction) | 0;
+	if (opcode < 0) return false;
 	// Private accessors lower to separate calls; a successful raw load proves its brand check.
-	if (opcode === "loadPrivate") return true;
+	if (opcode === Op.loadPrivate) return true;
 	if (
 		!effectsPermitRemoval(fn, instruction) ||
 		coreInstructionEffects(fn, instruction).reads.length === 0
@@ -172,9 +173,9 @@ function isReusableMemoryRead(
 		return false;
 	if (
 		!fn.registry.byId(fn.instructionOpcode(instruction)).discardable &&
-		opcode !== "loadProperty" &&
-		opcode !== "loadPropertyStatic" &&
-		opcode !== "loadPropertyStaticShapeCase"
+		opcode !== Op.loadProperty &&
+		opcode !== Op.loadPropertyStatic &&
+		opcode !== Op.loadPropertyStaticShapeCase
 	)
 		return false;
 	return true;
@@ -186,9 +187,9 @@ function privateReadInputs(
 	names: CoreModulePrivateNameIndex,
 ): ReadonlyArray<number> | undefined {
 	if (
-		fn.instructionOpcodeName(instruction) !== "loadPrivate" &&
+		fn.instructionOpcode(instruction) !== Op.loadPrivate &&
 		!(
-			fn.instructionOpcodeName(instruction) === "probeRead" &&
+			fn.instructionOpcode(instruction) === Op.probeRead &&
 			fn.instructionAttributes(instruction).readKind === "private"
 		)
 	)
@@ -367,13 +368,13 @@ function hasExactAllocationObservationOpportunity(fn: CoreFunctionStore): boolea
 			seen.add(current);
 			if (fn.kernel.valueDefinitionKind(current) !== 1) return true;
 			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(current));
-			if (fn.instructionKind(definition) !== "operation") return true;
+			if (fn.instructionCode(definition) < 0) return true;
 			if (
 				fn.registry.byId(fn.instructionOpcode(definition)).allocation !== undefined &&
 				instructionResultAt(fn, definition, 0) === current
 			)
 				return true;
-			if (fn.instructionOpcodeName(definition) !== "move") return false;
+			if (fn.instructionOpcode(definition) !== Op.move) return false;
 			const source = instructionOperandAt(fn, definition, 0);
 			if (source === undefined) return true;
 			current = source;
@@ -381,14 +382,13 @@ function hasExactAllocationObservationOpportunity(fn: CoreFunctionStore): boolea
 		return true;
 	};
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		const operator = fn.instructionAttributes(instruction).operator;
-		if (opcode === "unary" && (operator === "typeof" || operator === "!")) {
+		if (opcode === Op.unary && (operator === "typeof" || operator === "!")) {
 			const operand = instructionOperandAt(fn, instruction, 0);
 			if (operand !== undefined && mayResolveToAllocation(operand)) return true;
-		} else if (opcode === "binary" && (operator === "===" || operator === "!==")) {
+		} else if (opcode === Op.binary && (operator === "===" || operator === "!==")) {
 			const left = instructionOperandAt(fn, instruction, 0);
 			const right = instructionOperandAt(fn, instruction, 1);
 			if (
@@ -407,11 +407,10 @@ function hasShapedObjectLoadOpportunity(fn: CoreFunctionStore): boolean {
 	let hasShapedObject = false;
 	let hasStaticLoad = false;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode === "createObjectShaped") hasShapedObject = true;
-		else if (opcode === "loadPropertyStatic") hasStaticLoad = true;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode === Op.createObjectShaped) hasShapedObject = true;
+		else if (opcode === Op.loadPropertyStatic) hasStaticLoad = true;
 		if (hasShapedObject && hasStaticLoad) return true;
 	}
 	return false;
@@ -420,7 +419,7 @@ function hasShapedObjectLoadOpportunity(fn: CoreFunctionStore): boolean {
 function hasContainedFreshArrayBuiltinOpportunity(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
+			fn.instructionCode(instruction) < 0 ||
 			!["call", "callKnown"].includes(fn.instructionOpcodeName(instruction))
 		)
 			continue;
@@ -432,7 +431,7 @@ function hasContainedFreshArrayBuiltinOpportunity(fn: CoreFunctionStore): boolea
 			known !== undefined &&
 			typeof operation === "string" &&
 			CONTAINED_FRESH_ARRAY_OPERATIONS.has(operation) &&
-			(fn.instructionOpcodeName(instruction) === "callKnown" ||
+			(fn.instructionOpcode(instruction) === Op.callKnown ||
 				knownBuiltinCallProves(known, operation)) &&
 			compilerFactIsWorldInvariant(known.identity)
 		)
@@ -466,8 +465,7 @@ function unrefinedContainedPropertyConsumer(
 function hasExactCollectionEffectConsumer(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "callKnown" ||
+			fn.instructionCode(instruction) !== Op.callKnown ||
 			fn.instructionAttributes(instruction).construct ||
 			fn.instructionAttributes(instruction).argumentMode !== undefined
 		)
@@ -494,9 +492,9 @@ function hasUnrefinedTypedArrayAccess(
 ): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) === "operation" &&
-			(fn.instructionOpcodeName(instruction) === "loadProperty" ||
-				fn.instructionOpcodeName(instruction) === "storeProperty") &&
+			fn.instructionCode(instruction) >= 0 &&
+			(fn.instructionOpcode(instruction) === Op.loadProperty ||
+				fn.instructionOpcode(instruction) === Op.storeProperty) &&
 			(fn.instructionAttributes(instruction)[CORE_EXACT_TYPED_ARRAY_KIND_ATTRIBUTE] ===
 				undefined ||
 				(fn.instructionAttributes(instruction)[
@@ -507,8 +505,7 @@ function hasUnrefinedTypedArrayAccess(
 		)
 			return true;
 		if (
-			fn.instructionKind(instruction) === "operation" &&
-			fn.instructionOpcodeName(instruction) === "loadPropertyStatic" &&
+			fn.instructionCode(instruction) === Op.loadPropertyStatic &&
 			typeof fn.instructionAttributes(instruction).stringIndex === "number" &&
 			isLengthString(
 				program,
@@ -527,16 +524,15 @@ function hasStackCellRepresentationConsumer(fn: CoreFunctionStore): boolean {
 	let shapedAllocation = false;
 	let scalarCell = false;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode === "createObjectShaped") shapedAllocation = true;
-		if (opcode === "storePropertyStatic") {
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode === Op.createObjectShaped) shapedAllocation = true;
+		if (opcode === Op.storePropertyStatic) {
 			const value = instructionOperandAt(fn, instruction, 1);
 			if (value !== undefined && fn.valueRepresentation(value) === "boxed") {
 				scalarCell = true;
 			}
-		} else if (opcode === "loadPropertyStatic") {
+		} else if (opcode === Op.loadPropertyStatic) {
 			const result = instructionResultAt(fn, instruction, 0);
 			if (result !== undefined && fn.valueRepresentation(result) === "boxed") {
 				scalarCell = true;
@@ -552,7 +548,7 @@ function hasAggregateScalarReplacementConsumer(fn: CoreFunctionStore): boolean {
 	let propertyConsumer = false;
 	let sources: CoreMemoryValueSources | undefined;
 	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
+		if (fn.instructionCode(instruction) < 0) continue;
 		const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
 		if (descriptor.allocation !== undefined) {
 			allocation = true;
@@ -561,8 +557,8 @@ function hasAggregateScalarReplacementConsumer(fn: CoreFunctionStore): boolean {
 				let use = fn.kernel.valueFirstUse(result);
 				while (
 					use >= 0 &&
-					fn.instructionKind(fn.kernel.useInstruction(use)) === "operation" &&
-					fn.instructionOpcodeName(fn.kernel.useInstruction(use)) === "rootUse"
+					fn.instructionCode(fn.kernel.useInstruction(use)) >= 0 &&
+					fn.instructionOpcode(fn.kernel.useInstruction(use)) === Op.rootUse
 				)
 					use = fn.kernel.useNext(use);
 				if (use < 0) return true;
@@ -608,9 +604,8 @@ const foldExactAllocationObservations: CoreFunctionPass = {
 		const objectStringIndex = program.stringConstantSlot("object", "first") ?? -1;
 		let editor: CoreEditor | undefined;
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const operator = fn.instructionAttributes(instruction).operator;
 			const leftOperand = instructionOperandAt(fn, instruction, 0);
 			const rightOperand = instructionOperandAt(fn, instruction, 1);
@@ -625,7 +620,7 @@ const foldExactAllocationObservations: CoreFunctionPass = {
 				  }
 				| undefined;
 			if (
-				opcode === "unary" &&
+				opcode === Op.unary &&
 				leftOperand !== undefined &&
 				provenance.allocationOf(leftOperand) !== undefined
 			) {
@@ -637,7 +632,7 @@ const foldExactAllocationObservations: CoreFunctionPass = {
 						attributes: { stringIndex: objectStringIndex },
 					};
 			} else if (
-				opcode === "binary" &&
+				opcode === Op.binary &&
 				(operator === "===" || operator === "!==") &&
 				leftOperand !== undefined &&
 				rightOperand !== undefined
@@ -692,7 +687,7 @@ const forwardFreshOwnSlotPrefix: CoreFunctionPass = {
 				layout.keys.map((key, index) => [key, layout.initialValues[index]!] as const),
 			);
 			for (const instruction of instructions.slice(allocationIndex + 1)) {
-				const opcode = fn.instructionOpcodeName(instruction);
+				const opcode = fn.instructionOpcode(instruction) | 0;
 				const operandStart = fn.kernel.instructionOperandStart(instruction);
 				const operandCount = fn.kernel.instructionOperandCount(instruction);
 				const aliases: Array<boolean> = [];
@@ -705,20 +700,20 @@ const forwardFreshOwnSlotPrefix: CoreFunctionPass = {
 				if (!aliases.some(Boolean)) continue;
 				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 				const propertyAccess =
-					(opcode === "loadPropertyStatic" || opcode === "storePropertyStatic") &&
+					(opcode === Op.loadPropertyStatic || opcode === Op.storePropertyStatic) &&
 					aliases[0] === true &&
 					typeof stringIndex === "number" &&
 					layout.keys.includes(stringIndex);
 				const transparent = aliases.every(
 					(alias, index) =>
 						!alias ||
-						(propertyAccess && (index === 0 || opcode === "storePropertyStatic")) ||
+						(propertyAccess && (index === 0 || opcode === Op.storePropertyStatic)) ||
 						(index === 0 &&
-							(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse")),
+							(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse)),
 				);
 				if (!transparent) break;
 				if (!propertyAccess) continue;
-				if (opcode === "storePropertyStatic") {
+				if (opcode === Op.storePropertyStatic) {
 					const stored = instructionOperandAt(fn, instruction, 1);
 					if (stored !== undefined) values.set(stringIndex, stored);
 					continue;
@@ -763,17 +758,16 @@ const annotateKnownOwnSlots: CoreFunctionPass = {
 		const shapes = context.analysis(CORE_LOCAL_SHAPE_PROVENANCE_ANALYSIS);
 		let editor: CoreEditor | undefined;
 		for (const instruction of context.instructions()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
-			if (opcode !== "loadPropertyStatic" && opcode !== "storePropertyStatic") continue;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
+			if (opcode !== Op.loadPropertyStatic && opcode !== Op.storePropertyStatic) continue;
 			const attributes = fn.instructionAttributes(instruction);
 			const stringIndex = attributes.stringIndex;
 			const base = instructionOperandAt(fn, instruction, 0);
 			if (typeof stringIndex !== "number" || base === undefined) continue;
 			const shape = shapes.candidates(
 				base,
-				opcode === "loadPropertyStatic" ? "read" : "write",
+				opcode === Op.loadPropertyStatic ? "read" : "write",
 			);
 			const candidates = shape.origins.flatMap((origin) => {
 				const slot = origin.keys.indexOf(stringIndex);
@@ -848,17 +842,17 @@ const refineContainedOwnSlotAccesses: CoreFunctionPass = {
 		}> = [];
 		for (const instruction of context.instructions()) {
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
+				fn.instructionCode(instruction) < 0 ||
 				fn.instructionEffectRefinement(instruction) !== undefined
 			)
 				continue;
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			const mode =
-				opcode === "loadProperty" || opcode === "loadPropertyStatic"
+				opcode === Op.loadProperty || opcode === Op.loadPropertyStatic
 					? "read"
-					: opcode === "storeProperty" ||
-						  opcode === "storePropertyStatic" ||
-						  opcode === "defineProperty"
+					: opcode === Op.storeProperty ||
+						  opcode === Op.storePropertyStatic ||
+						  opcode === Op.defineProperty
 						? "write"
 						: undefined;
 			if (mode === undefined) continue;
@@ -927,7 +921,7 @@ const refineContainedOwnSlotAccesses: CoreFunctionPass = {
 				let safeOccupants = true;
 				for (const candidate of fn.instructionIds()) {
 					if (
-						fn.instructionKind(candidate) !== "operation" ||
+						fn.instructionCode(candidate) < 0 ||
 						!fn.registry
 							.byId(fn.instructionOpcode(candidate))
 							.accesses?.some(
@@ -966,7 +960,7 @@ const refineContainedOwnSlotAccesses: CoreFunctionPass = {
 			}
 			plans.push({
 				instruction,
-				opcode,
+				opcode: fn.instructionOpcodeName(instruction),
 				attributes,
 				allocation: exact.layout.instruction,
 				slot: exact.slot,
@@ -1063,14 +1057,14 @@ function forwardPreparedExactMemoryReads(
 			// Successful raw private reads do not poll; other GC points may permit re-entry.
 			if (
 				privateAvailable.size > 0 &&
-				fn.instructionOpcodeName(instruction) !== "loadPrivate" &&
+				fn.instructionOpcode(instruction) !== Op.loadPrivate &&
 				coreInstructionEffects(fn, instruction).mayGc
 			)
 				privateAvailable.clear();
 			const groupId = groups.at(instruction);
 			if (groupId === undefined) continue;
 			const result = instructionResultAt(fn, instruction, 0)!;
-			const privateRead = fn.instructionOpcodeName(instruction) === "loadPrivate";
+			const privateRead = fn.instructionOpcode(instruction) === Op.loadPrivate;
 			const candidates = privateRead ? privateAvailable : available;
 			const group = candidates.get(groupId);
 			if (group === undefined) {
@@ -1180,8 +1174,7 @@ const refineExactCollectionAccesses: CoreFunctionPass = {
 		}> = [];
 		for (const instruction of fn.instructionIds()) {
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "callKnown" ||
+				fn.instructionCode(instruction) !== Op.callKnown ||
 				fn.instructionAttributes(instruction).construct ||
 				fn.instructionAttributes(instruction).argumentMode !== undefined
 			)
@@ -1319,13 +1312,12 @@ const refineExactTypedArrayAccesses: CoreFunctionPass = {
 			inBounds: boolean;
 		}> = [];
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			if (
-				opcode !== "loadProperty" &&
-				opcode !== "storeProperty" &&
-				opcode !== "loadPropertyStatic"
+				opcode !== Op.loadProperty &&
+				opcode !== Op.storeProperty &&
+				opcode !== Op.loadPropertyStatic
 			)
 				continue;
 			const attributes = fn.instructionAttributes(instruction);
@@ -1335,15 +1327,15 @@ const refineExactTypedArrayAccesses: CoreFunctionPass = {
 					? undefined
 					: classes.containedFixedNumericTypedArray(receiver, instruction);
 			const exact =
-				opcode === "loadPropertyStatic" || receiver === undefined
+				opcode === Op.loadPropertyStatic || receiver === undefined
 					? undefined
 					: classes.exactNumericTypedArray(receiver, instruction);
 			const containedLength =
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				contained !== undefined &&
 				typeof attributes.stringIndex === "number" &&
 				isLengthString(program, attributes.stringIndex);
-			const containedAccess = opcode === "loadPropertyStatic" ? undefined : contained;
+			const containedAccess = opcode === Op.loadPropertyStatic ? undefined : contained;
 			if (exact === undefined && !containedLength) continue;
 			const inBounds =
 				containedAccess !== undefined &&
@@ -1364,7 +1356,7 @@ const refineExactTypedArrayAccesses: CoreFunctionPass = {
 				continue;
 			plans.push({
 				instruction,
-				opcode,
+				opcode: fn.instructionOpcodeName(instruction),
 				inBounds,
 				attributes: {
 					...attributes,
@@ -1439,11 +1431,11 @@ const rewriteContainedFreshArrayBuiltins: CoreFunctionPass = {
 		const candidates: Array<Candidate> = [];
 		for (const call of fn.instructionIds()) {
 			if (
-				fn.instructionKind(call) !== "operation" ||
+				fn.instructionCode(call) < 0 ||
 				!["call", "callKnown"].includes(fn.instructionOpcodeName(call))
 			)
 				continue;
-			const knownCall = fn.instructionOpcodeName(call) === "callKnown";
+			const knownCall = fn.instructionOpcode(call) === Op.callKnown;
 			const attrs = fn.instructionAttributes(call);
 			if (attrs.construct || attrs.argumentMode !== undefined) continue;
 			const receiverPosition = knownCall ? 0 : 1;
@@ -1470,8 +1462,7 @@ const rewriteContainedFreshArrayBuiltins: CoreFunctionPass = {
 				: coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
 			if (
 				property !== undefined &&
-				(fn.instructionKind(property) !== "operation" ||
-					fn.instructionOpcodeName(property) !== "loadPropertyStatic" ||
+				(fn.instructionCode(property) !== Op.loadPropertyStatic ||
 					fn.valueUseCount(callee) + fn.kernel.valueHandlerUseCount(callee) !== 1)
 			)
 				continue;
@@ -1548,16 +1539,16 @@ const rewriteContainedFreshArrayBuiltins: CoreFunctionPass = {
 				const allocation = provenance.allocationOf(operand)?.instruction;
 				if (allocation === undefined || !contained.has(allocation)) continue;
 				const opcode =
-					fn.instructionKind(instruction) === "operation"
+					fn.instructionCode(instruction) >= 0
 						? fn.instructionOpcodeName(instruction)
 						: undefined;
 				const candidateCall = byCall.get(instruction);
 				const candidateProperty = byProperty.get(instruction);
 				const finishesWithArray =
-					fn.instructionKind(instruction) === "return" ||
+					fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.return ||
 					((opcode === "createObject" || opcode === "createObjectShaped") &&
-						fn.instructionKind(fn.blockTerminator(fn.instructionBlock(instruction))) ===
-							"return" &&
+						fn.instructionCode(fn.blockTerminator(fn.instructionBlock(instruction))) ===
+							CORE_TERMINATOR_CODES.return &&
 						(() => {
 							for (
 								let next = fn.instructionNext(instruction);
@@ -1625,7 +1616,7 @@ function propertyBaseUse(
 	instruction: CoreInstructionId,
 	operand: number,
 ): boolean {
-	if (fn.instructionKind(instruction) !== "operation") return false;
+	if (fn.instructionCode(instruction) < 0) return false;
 	return (fn.registry.byId(fn.instructionOpcode(instruction)).accesses ?? []).some(
 		(access) => access.baseOperand === operand && access.family === "object-slot",
 	);
@@ -1645,11 +1636,10 @@ function hasShapedObjectStoreOpportunity(fn: CoreFunctionStore): boolean {
 	let hasShapedObject = false;
 	let hasStaticStore = false;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode === "createObjectShaped") hasShapedObject = true;
-		else if (opcode === "storePropertyStatic") hasStaticStore = true;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode === Op.createObjectShaped) hasShapedObject = true;
+		else if (opcode === Op.storePropertyStatic) hasStaticStore = true;
 		if (hasShapedObject && hasStaticStore) return true;
 	}
 	return false;
@@ -1697,7 +1687,7 @@ function scalarizeRootedLayout(
 ): CoreChangeSet | undefined {
 	const allocationBlock = fn.instructionBlock(layout.instruction);
 	if (
-		fn.instructionOpcodeName(layout.instruction) !== "createObjectShaped" ||
+		fn.instructionOpcode(layout.instruction) !== Op.createObjectShaped ||
 		fn.kernel.blockHandlerBlock(allocationBlock) !== undefined ||
 		control.loops.some(({ blocks }) => blocks.has(allocationBlock))
 	)
@@ -1714,7 +1704,7 @@ function scalarizeRootedLayout(
 		const observed = controlValue(fn, terminator);
 		if (observed !== undefined && aliases.has(observed)) {
 			if (
-				fn.instructionKind(terminator) !== "return" ||
+				fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.return ||
 				fn.kernel.blockHandlerBlock(block) !== undefined ||
 				(block !== allocationBlock &&
 					!control.instructionDominatesBlock(allocationBlock, block))
@@ -1768,17 +1758,17 @@ function scalarizeRootedLayout(
 		const block = rawBlock as CoreBlockId;
 		if (!control.reachable.has(block)) continue;
 		const locationIndex = index.locationIndices[instruction]!;
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		if (
 			position === 0 &&
-			(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse")
+			(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse)
 		)
 			continue;
 		const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 		const mode =
-			opcode === "loadPropertyStatic"
+			opcode === Op.loadPropertyStatic
 				? "read"
-				: opcode === "storePropertyStatic"
+				: opcode === Op.storePropertyStatic
 					? "write"
 					: undefined;
 		const key =
@@ -2245,9 +2235,9 @@ const refineStackObjectCellRepresentations: CoreFunctionPass = {
 			if (seen.has(value)) return false;
 			if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
 			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			const opcode = fn.instructionOpcodeName(definition);
+			const opcode = fn.instructionOpcode(definition) | 0;
 			if (
-				(opcode === "binary" || opcode === "unary") &&
+				(opcode === Op.binary || opcode === Op.unary) &&
 				(representation === "i32" || representation === "f64")
 			) {
 				const start = fn.kernel.instructionOperandStart(definition);
@@ -2260,7 +2250,7 @@ const refineStackObjectCellRepresentations: CoreFunctionPass = {
 						return false;
 				}
 			}
-			if (opcode !== "move") return true;
+			if (opcode !== Op.move) return true;
 			const source = instructionOperandAt(fn, definition, 0);
 			return source === undefined
 				? false
@@ -2300,7 +2290,7 @@ const refineStackObjectCellRepresentations: CoreFunctionPass = {
 				contents[slot] = joinAggregateCellContent(contents[slot]!, cellContent(value));
 			}
 			for (const access of candidate.accesses) {
-				if (fn.instructionOpcodeName(access.instruction) !== "storePropertyStatic") {
+				if (fn.instructionOpcode(access.instruction) !== Op.storePropertyStatic) {
 					continue;
 				}
 				const value = instructionOperandAt(fn, access.instruction, 1);
@@ -2321,7 +2311,7 @@ const refineStackObjectCellRepresentations: CoreFunctionPass = {
 				}
 			}
 			for (const access of candidate.accesses) {
-				if (fn.instructionOpcodeName(access.instruction) !== "storePropertyStatic") {
+				if (fn.instructionOpcode(access.instruction) !== Op.storePropertyStatic) {
 					continue;
 				}
 				const value = instructionOperandAt(fn, access.instruction, 1);
@@ -2335,7 +2325,7 @@ const refineStackObjectCellRepresentations: CoreFunctionPass = {
 				}
 			}
 			for (const access of candidate.accesses) {
-				if (fn.instructionOpcodeName(access.instruction) !== "loadPropertyStatic") {
+				if (fn.instructionOpcode(access.instruction) !== Op.loadPropertyStatic) {
 					continue;
 				}
 				const result = instructionResultAt(fn, access.instruction, 0);
@@ -2366,8 +2356,7 @@ function arrayInitializer(
 	array: CoreValueId,
 ): boolean {
 	return (
-		fn.instructionKind(instruction) === "operation" &&
-		fn.instructionOpcodeName(instruction) === "defineProperty" &&
+		fn.instructionCode(instruction) === Op.defineProperty &&
 		instructionOperandAt(fn, instruction, 0) === array &&
 		instructionOperandAt(fn, instruction, 1) !== array &&
 		instructionOperandAt(fn, instruction, 2) !== array
@@ -2379,14 +2368,14 @@ function conditionalObjectAllocationDestination(
 	instruction: CoreInstructionId,
 ): CoreBlockId | undefined {
 	if (
-		fn.instructionKind(instruction) !== "operation" ||
+		fn.instructionCode(instruction) < 0 ||
 		!["createObjectShaped", "createArray", "callKnown", "createFunction"].includes(
 			fn.instructionOpcodeName(instruction),
 		)
 	)
 		return undefined;
-	const array = fn.instructionOpcodeName(instruction) === "createArray";
-	if (fn.instructionOpcodeName(instruction) === "callKnown") {
+	const array = fn.instructionOpcode(instruction) === Op.createArray;
+	if (fn.instructionOpcode(instruction) === Op.callKnown) {
 		const attributes = fn.instructionAttributes(instruction);
 		if (
 			attributes.argumentMode !== undefined ||
@@ -2399,7 +2388,7 @@ function conditionalObjectAllocationDestination(
 	const source = fn.instructionBlock(instruction);
 	if (
 		fn.kernel.blockHandlerBlock(source) !== undefined ||
-		fn.instructionKind(fn.blockTerminator(source)) !== "branch"
+		fn.instructionCode(fn.blockTerminator(source)) !== CORE_TERMINATOR_CODES.branch
 	)
 		return undefined;
 	const result = instructionResultAt(fn, instruction, 0)!;
@@ -2492,7 +2481,7 @@ const sinkConditionalObjectAllocations: CoreFunctionPass = {
 			const operandStart = fn.kernel.instructionOperandStart(instruction);
 			const operandCount = fn.kernel.instructionOperandCount(instruction);
 			let scalarStart = 0;
-			if (fn.instructionOpcodeName(instruction) === "callKnown") {
+			if (fn.instructionOpcode(instruction) === Op.callKnown) {
 				const world = context.compilationContext.facts.world;
 				if (world.primordialPolicy !== "locked" || world.realms || operandCount < 2)
 					continue;
@@ -2527,15 +2516,15 @@ const sinkConditionalObjectAllocations: CoreFunctionPass = {
 					break;
 				}
 			}
-			const closure = fn.instructionOpcodeName(instruction) === "createFunction";
+			const closure = fn.instructionOpcode(instruction) === Op.createFunction;
 			const initializers: Array<CoreInstructionId> = [];
 			for (
 				let next = fn.instructionNext(instruction);
-				eligible && next !== undefined && fn.instructionKind(next) === "operation";
+				eligible && next !== undefined && fn.instructionCode(next) >= 0;
 				next = fn.instructionNext(next)
 			) {
 				if (
-					fn.instructionOpcodeName(instruction) === "createArray" &&
+					fn.instructionOpcode(instruction) === Op.createArray &&
 					arrayInitializer(fn, next, result)
 				) {
 					initializers.push(next);
@@ -2609,11 +2598,10 @@ const scalarReplaceContainedAggregates: CoreFunctionPass = {
 			const root = facts().roots.get(value) ?? value;
 			if (fn.kernel.valueDefinitionKind(root) !== 1) return false;
 			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(root));
-			const header = fn.instructionHeader(definition);
-			if (typeof header === "string") return false;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(definition) | 0;
+			if (opcode < 0) return false;
 			// Locked primordial edges root these identities independently of private containers.
-			return opcode === "loadPrimordial";
+			return opcode === Op.loadPrimordial;
 		};
 		const replacements = new Map<
 			CoreInstructionId,
@@ -2625,14 +2613,11 @@ const scalarReplaceContainedAggregates: CoreFunctionPass = {
 		>();
 		for (const instruction of fn.instructionIds()) {
 			if (
-				fn.instructionKind(instruction) === "operation" &&
+				fn.instructionCode(instruction) >= 0 &&
 				fn.registry.byId(fn.instructionOpcode(instruction)).allocation !== undefined
 			)
 				allocations.push(instruction);
-			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				!effectsPermitRemoval(fn, instruction)
-			)
+			if (fn.instructionCode(instruction) < 0 || !effectsPermitRemoval(fn, instruction))
 				continue;
 			if (fn.kernel.instructionResultCount(instruction) !== 1) continue;
 			const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
@@ -2706,8 +2691,8 @@ const scalarReplaceContainedAggregates: CoreFunctionPass = {
 			}
 			for (const use of uses.values()) {
 				if (
-					fn.instructionKind(use.instruction) === "operation" &&
-					(fn.instructionOpcodeName(use.instruction) === "rootUse" ||
+					fn.instructionCode(use.instruction) >= 0 &&
+					(fn.instructionOpcode(use.instruction) === Op.rootUse ||
 						(use.operand === 0 &&
 							["move", "throwIfTdz"].includes(fn.instructionOpcodeName(use.instruction))))
 				)

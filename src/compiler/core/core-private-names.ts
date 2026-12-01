@@ -3,6 +3,7 @@ import { buildCoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
 	CORE_PROGRAM_FLOW_BODY,
@@ -23,7 +24,7 @@ function definition(
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+		if (fn.instructionOpcode(instruction) !== Op.move) return instruction;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 	}
 	return undefined;
@@ -89,8 +90,8 @@ export class CoreModulePrivateNameIndex {
 			if (!this.#program.hasFunction(id)) continue;
 			const fn = this.#program.function(id);
 			for (const instruction of fn.instructionIds()) {
-				if (fn.instructionKind(instruction) !== "operation") continue;
-				if (fn.instructionOpcodeName(instruction) !== "storeGlobal") continue;
+				if (fn.instructionCode(instruction) < 0) continue;
+				if (fn.instructionOpcode(instruction) !== Op.storeGlobal) continue;
 				const slot = fn.instructionAttributes(instruction).index;
 				if (typeof slot !== "number" || !this.#evaluators.has(slot)) continue;
 				const writers =
@@ -121,7 +122,7 @@ export class CoreModulePrivateNameIndex {
 			const write = writes[0]!,
 				fn = this.#program.function(write.function);
 			const mint = definition(fn, write.value);
-			if (mint !== undefined && fn.instructionOpcodeName(mint) === "createPrivateName") {
+			if (mint !== undefined && fn.instructionOpcode(mint) === Op.createPrivateName) {
 				let cfg = this.#controls.get(fn.id);
 				if (cfg === undefined)
 					this.#controls.set(fn.id, (cfg = buildCoreControlFlow(this.#program, fn.id)));
@@ -139,7 +140,7 @@ export class CoreModulePrivateNameIndex {
 	/** Equality of keys is usable only after the original private read succeeds. */
 	keySlot(fn: CoreFunctionStore, value: CoreValueId): number | undefined {
 		const load = definition(fn, value);
-		if (load === undefined || fn.instructionOpcodeName(load) !== "loadGlobal")
+		if (load === undefined || fn.instructionOpcode(load) !== Op.loadGlobal)
 			return undefined;
 		const slot = fn.instructionAttributes(load).index;
 		if (typeof slot !== "number" || !this.validSlot(slot)) return undefined;

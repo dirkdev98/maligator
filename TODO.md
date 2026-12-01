@@ -394,15 +394,10 @@ Runtime eval may remove source closure without invalidating authority closure.
       Split that time between the analyses they query and their per-candidate checks
       first; only a check that needs no analysis can skip more functions.
 
-- [ ] Decide whether Core passes should read opcodes and instruction kinds as numbers.
-      String-literal compares are spread thin: on the frozen self-compile input, Node
-      runs 349M of them at 7,746 sites, and the top 50 sites hold 21% (top 500, 69%),
-      so converting hot sites one by one stays far below a 0.7% native gain. A
-      representation change might reach it: Core opcode names are 34% of those
-      compares, target IR opcodes and types 18%, `instructionKind` 9%. Opcode ids follow
-      registration order and tests build their own registries, so numeric constants
-      need canonical ids first, and a compare only gets cheaper where the id is a proven
-      int32. Native string compares already end at the length check for most misses.
+- [ ] Profile cross-call transforms, instance-method hints and static value analysis
+      before converting more Core opcode-name reads. These are the largest remaining
+      owners on the frozen self-compile. Keep names where they form part of a diagnostic
+      or a lowering contract. Price further conversions against the whole compiler.
 
 ## Iteration and loop regions
 

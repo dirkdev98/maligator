@@ -31,6 +31,7 @@ import type {
 } from "./core-ir.ts";
 import { coreBlockId, coreInstructionId } from "./core-ir.ts";
 import { coreNativeInvocationPreservesOperand } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationOwnerRunner } from "./core-optimization-owners.ts";
 import { corePrivateFieldFacts } from "./core-private-field-facts.ts";
@@ -60,8 +61,7 @@ export function coreExactCollectionBuiltinEffects(
 	keyCanBeHeldWeakly = false,
 ): CoreInstructionEffects | undefined {
 	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "callKnown" ||
+		fn.instructionCode(instruction) !== Op.callKnown ||
 		fn.instructionAttributes(instruction).construct ||
 		fn.instructionAttributes(instruction).argumentMode !== undefined
 	)
@@ -185,8 +185,8 @@ function constructOwnsFixedTypedArrayStorage(
 		return true;
 	if (fn.kernel.valueDefinitionKind(argumentRoot) !== 1) return false;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(argumentRoot));
-	const opcode = fn.instructionOpcodeName(definition);
-	return opcode === "createNumber" || opcode === "createF64";
+	const opcode = fn.instructionOpcode(definition) | 0;
+	return opcode === Op.createNumber || opcode === Op.createF64;
 }
 
 export function analyzeCoreValueClasses(
@@ -248,14 +248,14 @@ export function analyzeCoreValueClasses(
 	const entryBrands = new Map<CoreValueId, CoreExactHeapBrand>();
 	const localConstructs = new Map<CoreValueId, CoreInstructionId>();
 	const operations = [...fn.instructionIds()].filter(
-		(instruction) => fn.instructionKind(instruction) === "operation",
+		(instruction) => fn.instructionCode(instruction) >= 0,
 	);
 	let seeded = 0;
 	if (context?.facts.world.primordialPolicy === "locked") {
 		const constructs = operations.filter(
 			(instruction) =>
-				fn.instructionOpcodeName(instruction) === "construct" ||
-				(fn.instructionOpcodeName(instruction) === "callKnown" &&
+				fn.instructionOpcode(instruction) === Op.construct ||
+				(fn.instructionOpcode(instruction) === Op.callKnown &&
 					fn.instructionAttributes(instruction).construct === true &&
 					fn.instructionAttributes(instruction).argumentMode === undefined),
 		);
@@ -271,19 +271,19 @@ export function analyzeCoreValueClasses(
 			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(calleeRoot));
 			if (
 				fn.kernel.valueDefinitionKind(calleeRoot) !== 1 ||
-				fn.instructionKind(definition) !== "operation"
+				fn.instructionCode(definition) < 0
 			)
 				continue;
 			const definitionAttributes = fn.instructionAttributes(definition);
 			const intrinsic =
-				fn.instructionOpcodeName(definition) === "loadIntrinsic"
+				fn.instructionOpcode(definition) === Op.loadIntrinsic
 					? definitionAttributes.intrinsic
-					: fn.instructionOpcodeName(definition) === "loadPrimordial" &&
+					: fn.instructionOpcode(definition) === Op.loadPrimordial &&
 						  typeof definitionAttributes.nodeIndex === "number"
 						? getPrimordialCatalog().nodes[definitionAttributes.nodeIndex]?.[0]
 						: undefined;
 			if (
-				fn.instructionOpcodeName(instruction) === "callKnown" &&
+				fn.instructionOpcode(instruction) === Op.callKnown &&
 				fn.instructionAttributes(instruction).operation !== intrinsic
 			)
 				continue;
@@ -306,27 +306,27 @@ export function analyzeCoreValueClasses(
 		if (fn.kernel.valueDefinitionKind(root) !== 1) return false;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(root));
 		return (
-			fn.instructionOpcodeName(definition) === "loadIntrinsic" &&
+			fn.instructionOpcode(definition) === Op.loadIntrinsic &&
 			fn.instructionAttributes(definition).intrinsic === "Array"
 		);
 	};
 	for (const instruction of operations) {
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
 		const brand =
-			opcode === "createArray" ||
+			opcode === Op.createArray ||
 			(context !== undefined &&
-				((opcode === "call" &&
+				((opcode === Op.call &&
 					fn.kernel.instructionOperandCount(instruction) > 1 &&
 					isArrayIntrinsic(fn.kernel.operandAt(operandStart + 1))) ||
-					(opcode === "callKnown" &&
+					(opcode === Op.callKnown &&
 						fn.instructionAttributes(instruction).operation === "Array.from")) &&
 				coreExactArrayFromCallResult(program, fn, roots, context, instruction) !==
 					undefined)
 				? "Array"
-				: opcode === "loadPrivate"
+				: opcode === Op.loadPrivate
 					? fields?.field(fn, fn.kernel.operandAt(operandStart + 1))?.brand
-					: opcode === "loadGlobal"
+					: opcode === Op.loadGlobal
 						? globals?.get(fn.instructionAttributes(instruction).index as number)
 						: undefined;
 		if (brand === undefined) continue;
@@ -400,26 +400,25 @@ export function analyzeCoreValueClasses(
 		operand: number,
 	): boolean => {
 		useVisits++;
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") return false;
-		const opcode = header.opcode;
-		if (opcode === "move" || opcode === "rootUse" || opcode === "requireCoercible")
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) return false;
+		if (opcode === Op.move || opcode === Op.rootUse || opcode === Op.requireCoercible)
 			return true;
 		if (
-			opcode === "call" &&
+			opcode === Op.call &&
 			coreNativeInvocationPreservesOperand(fn, instruction, operand)
 		)
 			return true;
 		if (
 			coreNumericTypedArrayKind(brand) !== undefined &&
 			operand === 0 &&
-			((opcode === "loadPropertyStatic" && isLengthProperty(program, fn, instruction)) ||
-				((opcode === "loadProperty" || opcode === "storeProperty") &&
+			((opcode === Op.loadPropertyStatic && isLengthProperty(program, fn, instruction)) ||
+				((opcode === Op.loadProperty || opcode === Op.storeProperty) &&
 					numericPropertyKey(fn, instruction, ranges)))
 		)
 			return true;
 		if (
-			opcode === "callKnown" &&
+			opcode === Op.callKnown &&
 			operand === 0 &&
 			!fn.instructionAttributes(instruction).construct &&
 			fn.instructionAttributes(instruction).argumentMode === undefined
@@ -508,9 +507,8 @@ export function analyzeCoreValueClasses(
 		if (
 			options.operationResultBrand === undefined &&
 			fn.kernel.valueDefinitionKind(start) === 1 &&
-			fn.instructionOpcodeName(
-				coreInstructionId(fn.kernel.valueDefinitionOwner(start)),
-			) !== "move"
+			fn.instructionOpcode(coreInstructionId(fn.kernel.valueDefinitionOwner(start))) !==
+				Op.move
 		)
 			return undefined;
 		const dependencies = new Map<CoreValueId, ReadonlyArray<CoreValueId>>();
@@ -551,7 +549,7 @@ export function analyzeCoreValueClasses(
 					);
 			} else if (kind === 1) {
 				const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(current));
-				if (fn.instructionOpcodeName(instruction) === "move")
+				if (fn.instructionOpcode(instruction) === Op.move)
 					inputs = [
 						root(fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction))),
 					];

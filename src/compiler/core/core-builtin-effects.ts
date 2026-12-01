@@ -25,6 +25,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreChangeSet, CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export const CORE_KNOWN_BUILTIN_EFFECT_FACT = "known-builtin-effects";
@@ -41,11 +42,11 @@ export function coreInstructionPrimordial(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): PrimordialNode | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
-	if (opcode === "loadPrimordial" && typeof attributes.nodeIndex === "number")
+	if (opcode === Op.loadPrimordial && typeof attributes.nodeIndex === "number")
 		return getPrimordialCatalog().nodes[attributes.nodeIndex];
-	if (opcode === "loadIntrinsic" && typeof attributes.intrinsic === "string")
+	if (opcode === Op.loadIntrinsic && typeof attributes.intrinsic === "string")
 		return primordialNode(attributes.intrinsic);
 	return undefined;
 }
@@ -58,7 +59,7 @@ export function coreDirectPrimordial(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionOpcodeName(definition) !== "move")
+	if (fn.instructionOpcode(definition) !== Op.move)
 		return coreInstructionPrimordial(fn, definition);
 	return fn.kernel.instructionOperandCount(definition) === 0
 		? undefined
@@ -73,11 +74,7 @@ export function coreBuiltinCallbackInvocation(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): CoreBuiltinCallbackInvocation | undefined {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "callKnown"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.callKnown) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	if (
 		attributes.construct ||
@@ -145,7 +142,7 @@ export function refineCoreBuiltinCallbackEffects(
 		const fn = program.function(functionId);
 		let editor: CoreEditor | undefined;
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const prior = fn.instructionEffectRefinement(instruction);
 			if (
 				prior !== undefined &&
@@ -195,11 +192,7 @@ export function coreKnownBuiltinInvocationEffects(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): CoreInstructionEffects | undefined {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "callKnown"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.callKnown) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	return !attributes.construct &&
 		attributes.argumentMode === undefined &&

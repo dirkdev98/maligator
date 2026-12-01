@@ -23,6 +23,7 @@ import { CORE_LOCAL_VALUE_KIND_ANALYSIS } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
 import { coreBlockId, coreInstructionId, coreRepresentationCanWiden } from "./core-ir.ts";
 import type { CoreFunctionStore, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import { corePrimitiveBuiltinError } from "./core-primitive-errors.ts";
@@ -31,6 +32,7 @@ import { coreStaticConstantOperation } from "./core-static-value-selection.ts";
 import type { CoreStaticMemberOperation } from "./core-static-value-selection.ts";
 import { CORE_STATIC_VALUE_ANALYSIS } from "./core-static-values.ts";
 import type { CoreStaticValueAnalysis } from "./core-static-values.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import { coreStringCollationPlan } from "./core-string-collation.ts";
 import {
 	coreStaticStringRawParts,
@@ -155,11 +157,11 @@ function primitiveWrapperPayload(
 		if (fn.kernel.valueDefinitionKind(receiver) !== 1) return undefined;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(receiver));
 		const start = fn.kernel.instructionOperandStart(definition);
-		if (fn.instructionOpcodeName(definition) === "move") {
+		if (fn.instructionOpcode(definition) === Op.move) {
 			receiver = fn.kernel.operandAt(start);
 			continue;
 		}
-		if (fn.instructionOpcodeName(definition) !== "callKnown") return undefined;
+		if (fn.instructionOpcode(definition) !== Op.callKnown) return undefined;
 		const attributes = fn.instructionAttributes(definition);
 		const constructor = attributes.operation as string;
 		if (
@@ -340,14 +342,13 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			for (const instruction of fn.instructionIds()) {
-				const header = fn.instructionHeader(instruction);
-				if (typeof header === "string") continue;
-				const opcode = header.opcode;
+				const opcode = fn.instructionCode(instruction) | 0;
+				if (opcode < 0) continue;
 				const attributes = fn.kernel.instructionAttributes(instruction);
-				if (opcode === "mathUnaryNumber" || opcode === "mathBinaryNumber") return true;
-				if (opcode === "unary") return true;
+				if (opcode === Op.mathUnaryNumber || opcode === Op.mathBinaryNumber) return true;
+				if (opcode === Op.unary) return true;
 				if (
-					opcode === "callKnown" &&
+					opcode === Op.callKnown &&
 					(attributes.argumentMode === undefined ||
 						(attributes.construct &&
 							(attributes.argumentMode === "array-like" ||
@@ -355,11 +356,11 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				)
 					return true;
 				if (
-					opcode === "binary" &&
+					opcode === Op.binary &&
 					["===", "!==", "==", "!="].includes(attributes.operator as string)
 				)
 					return true;
-				if (opcode === "loadPropertyStatic" && !attributes.primitiveStringLength) {
+				if (opcode === Op.loadPropertyStatic && !attributes.primitiveStringLength) {
 					const units = program.stringConstants[attributes.stringIndex as number];
 					if (
 						units?.length === 6 &&
@@ -426,21 +427,15 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 		let sequenceEdits = 0;
 		for (const instruction of context.instructions()) {
 			if (plans.length * 4 + sequenceEdits + 4 > context.remainingEdits) break;
-			if (fn.instructionKind(instruction) !== "operation") continue;
-			if (
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "unary"
-			) {
+			if (fn.instructionCode(instruction) < 0) continue;
+			if (fn.instructionCode(instruction) === Op.unary) {
 				const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 				if (fn.excludesStaticValue(compilationContext, output)) continue;
 				const value = analysis.constant(output);
 				if (value !== undefined) plans.push({ instruction, value });
 				continue;
 			}
-			if (
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "loadPropertyStatic"
-			) {
+			if (fn.instructionCode(instruction) === Op.loadPropertyStatic) {
 				const attributes = fn.instructionAttributes(instruction);
 				if (
 					attributes.primitiveStringLength ||
@@ -472,15 +467,15 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				}
 				continue;
 			}
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			const identityAttributes = fn.instructionAttributes(instruction);
 			const sameValue =
-				opcode === "callKnown" &&
+				opcode === Op.callKnown &&
 				identityAttributes.operation === "Object.is" &&
 				!identityAttributes.construct &&
 				identityAttributes.argumentMode === undefined;
 			const comparison =
-				opcode === "binary" &&
+				opcode === Op.binary &&
 				["===", "!==", "==", "!="].includes(identityAttributes.operator as string);
 			if (
 				(sameValue && fn.kernel.instructionOperandCount(instruction) >= 3) ||
@@ -513,7 +508,7 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				if (comparison) continue;
 			}
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
+				fn.instructionCode(instruction) < 0 ||
 				!["callKnown", "mathUnaryNumber", "mathBinaryNumber"].includes(
 					fn.instructionOpcodeName(instruction),
 				)
@@ -584,7 +579,7 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				(_, index) =>
 					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + index),
 			);
-			const numericOperation = fn.instructionOpcodeName(instruction) !== "callKnown";
+			const numericOperation = fn.instructionOpcode(instruction) !== Op.callKnown;
 			if (operation === "Object" && inputs[1] !== undefined) {
 				const fact = analysis.queryAt(inputs[1], instruction);
 				const target = attributes.construct
@@ -1650,11 +1645,7 @@ function primitiveWrapperAllocation(
 	analysis: CoreStaticValueAnalysis,
 	instruction: CoreInstructionId,
 ) {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "callKnown"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.callKnown) return undefined;
 	const attributes = fn.instructionAttributes(instruction),
 		operation = attributes.operation as string;
 	if (
@@ -1730,11 +1721,7 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			return [...fn.instructionIds()].some((instruction) => {
-				if (
-					fn.instructionKind(instruction) !== "operation" ||
-					fn.instructionOpcodeName(instruction) !== "callKnown"
-				)
-					return false;
+				if (fn.instructionCode(instruction) !== Op.callKnown) return false;
 				const attributes = fn.instructionAttributes(instruction);
 				return (
 					attributes.argumentMode === undefined &&
@@ -1795,8 +1782,7 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 			): WrapperPropertyRead | undefined => {
 				if (
 					!lockedCoercions ||
-					fn.instructionKind(instruction) !== "operation" ||
-					fn.instructionOpcodeName(instruction) !== "loadPropertyStatic" ||
+					fn.instructionCode(instruction) !== Op.loadPropertyStatic ||
 					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)) !== receiver
 				)
 					return undefined;
@@ -1859,7 +1845,7 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 					for (const edge of incoming) pending.push(control.edges.argument(edge, index)!);
 				} else {
 					const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-					if (fn.instructionOpcodeName(definition) === "move")
+					if (fn.instructionOpcode(definition) === Op.move)
 						pending.push(
 							fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)),
 						);
@@ -1878,9 +1864,9 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 					use = fn.kernel.useNext(use)
 				) {
 					const consumer = fn.kernel.useInstruction(use);
-					if (fn.instructionKind(consumer) !== "operation") {
+					if (fn.instructionCode(consumer) < 0) {
 						if (
-							fn.instructionKind(consumer) === "branch" &&
+							fn.instructionCode(consumer) === CORE_TERMINATOR_CODES.branch &&
 							fn.kernel.useOperand(use) === 0
 						) {
 							truthyBranches.add(consumer);

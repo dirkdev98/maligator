@@ -21,6 +21,7 @@ import {
 } from "./core-internal-attributes.ts";
 import { coreTerminatorInput, mapCoreTerminatorEdges } from "./core-ir-control-flow.ts";
 import type { CoreAttributeValue, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import type { CoreStaticValueAnalysis } from "./core-static-values.ts";
@@ -29,6 +30,7 @@ import {
 	CORE_STATIC_VALUE_FUNCTION_DEPENDENCIES,
 	CORE_STATIC_VALUE_PROGRAM_DEPENDENCIES,
 } from "./core-static-values.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreProgram } from "./core-store.ts";
 
 const STATIC_VALUE_WAKES = [
@@ -124,11 +126,10 @@ export const selectStaticPropertyReads: CoreFunctionPass = {
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			for (const instruction of fn.instructionIds()) {
-				const header = fn.instructionHeader(instruction);
-				if (typeof header === "string") continue;
-				const opcode = header.opcode;
+				const opcode = fn.instructionCode(instruction) | 0;
+				if (opcode < 0) continue;
 				if (
-					opcode === "loadProperty" &&
+					opcode === Op.loadProperty &&
 					!fn.instructionAttributes(instruction)[CORE_STATIC_SELECTION_FALLBACK_ATTRIBUTE]
 				)
 					return true;
@@ -148,15 +149,14 @@ export const selectStaticPropertyReads: CoreFunctionPass = {
 		const analysis = context.analysis(CORE_STATIC_VALUE_ANALYSIS);
 		for (const instruction of fn.instructionIds()) {
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "loadProperty" ||
+				fn.instructionCode(instruction) !== Op.loadProperty ||
 				fn.instructionAttributes(instruction)[CORE_STATIC_SELECTION_FALLBACK_ATTRIBUTE]
 			)
 				continue;
 			const block = fn.instructionBlock(instruction),
 				terminator = fn.blockTerminator(block);
 			if (
-				fn.instructionKind(terminator) === "guard" ||
+				fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.guard ||
 				fn.kernel.blockHandlerBlock(block) !== undefined
 			)
 				continue;
@@ -478,8 +478,8 @@ export const foldStaticBindingConstants: CoreFunctionPass = {
 		}
 		for (const consumer of [...consumers].sort((left, right) => left - right)) {
 			if (edits >= context.remainingEdits) break;
-			const kind = fn.instructionKind(consumer);
-			if (kind === "operation") {
+			const kind = fn.instructionCode(consumer);
+			if (kind >= 0) {
 				if (fn.kernel.instructionOpcode(consumer) === throwIfTdz) continue;
 				const start = fn.kernel.instructionOperandStart(consumer);
 				const count = fn.kernel.instructionOperandCount(consumer);
@@ -495,7 +495,7 @@ export const foldStaticBindingConstants: CoreFunctionPass = {
 		const editor = CoreEditor.open(program, fn.id);
 		for (const [consumer, values] of rewrites) {
 			const block = fn.instructionBlock(consumer);
-			const operation = fn.instructionKind(consumer) === "operation";
+			const operation = fn.instructionCode(consumer) >= 0;
 			const literals = new Map<CoreValueId, CoreValueId>();
 			for (const [value, { opcode, attributes, bigint }] of values) {
 				let bigintIndex =
@@ -540,17 +540,16 @@ export const foldStaticReflections: CoreFunctionPass = {
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			for (const instruction of fn.instructionIds()) {
-				const header = fn.instructionHeader(instruction);
-				if (typeof header === "string") continue;
-				const opcode = header.opcode;
+				const opcode = fn.instructionCode(instruction) | 0;
+				if (opcode < 0) continue;
 				if (
-					opcode === "call" ||
-					opcode === "callKnown" ||
-					opcode === "deleteProperty" ||
-					opcode === "typeofCompare" ||
-					(opcode === "binary" &&
+					opcode === Op.call ||
+					opcode === Op.callKnown ||
+					opcode === Op.deleteProperty ||
+					opcode === Op.typeofCompare ||
+					(opcode === Op.binary &&
 						fn.instructionAttributes(instruction).operator === "in") ||
-					(opcode === "unary" &&
+					(opcode === Op.unary &&
 						fn.instructionAttributes(instruction).operator === "typeof")
 				)
 					return true;
@@ -583,20 +582,17 @@ export const foldStaticReflections: CoreFunctionPass = {
 		}> = [];
 		let edits = 0;
 		for (const instruction of fn.instructionIds()) {
-			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				edits + 8 > context.remainingEdits
-			)
+			if (fn.instructionCode(instruction) < 0 || edits + 8 > context.remainingEdits)
 				continue;
-			const opcode = fn.instructionOpcodeName(instruction),
+			const opcode = fn.instructionOpcode(instruction) | 0,
 				start = fn.kernel.instructionOperandStart(instruction);
 			if (
-				(opcode === "unary" &&
+				(opcode === Op.unary &&
 					fn.instructionAttributes(instruction).operator === "typeof") ||
-				opcode === "typeofCompare"
+				opcode === Op.typeofCompare
 			) {
 				if (
-					opcode === "typeofCompare" &&
+					opcode === Op.typeofCompare &&
 					fn.instructionAttributes(instruction)[CORE_REPLAYABLE_TYPEOF_ATTRIBUTE] === true
 				)
 					continue;
@@ -605,7 +601,7 @@ export const foldStaticReflections: CoreFunctionPass = {
 				const fact = analysis.query(input);
 				if (fact.kind !== "known") continue;
 				const text = ["array", "null"].includes(fact.brand) ? "object" : fact.brand;
-				if (opcode === "typeofCompare") {
+				if (opcode === Op.typeofCompare) {
 					const attributes = fn.instructionAttributes(instruction);
 					plans.push({
 						instruction,
@@ -622,12 +618,12 @@ export const foldStaticReflections: CoreFunctionPass = {
 				continue;
 			}
 			const membership =
-				opcode === "binary" && fn.instructionAttributes(instruction).operator === "in";
-			const deletion = opcode === "deleteProperty";
-			if (opcode !== "call" && opcode !== "callKnown" && !membership && !deletion)
+				opcode === Op.binary && fn.instructionAttributes(instruction).operator === "in";
+			const deletion = opcode === Op.deleteProperty;
+			if (opcode !== Op.call && opcode !== Op.callKnown && !membership && !deletion)
 				continue;
 			if (
-				opcode === "callKnown" &&
+				opcode === Op.callKnown &&
 				(fn.instructionAttributes(instruction).construct ||
 					fn.instructionAttributes(instruction).argumentMode !== undefined)
 			)
@@ -637,14 +633,14 @@ export const foldStaticReflections: CoreFunctionPass = {
 				: deletion
 					? "Reflect.deleteProperty"
 					: undefined;
-			const argument = opcode === "call" ? 2 : deletion ? 0 : 1;
+			const argument = opcode === Op.call ? 2 : deletion ? 0 : 1;
 			if (fn.kernel.instructionOperandCount(instruction) <= argument) continue;
-			if (opcode === "call") {
+			if (opcode === Op.call) {
 				const target = fn.kernel.operandAt(start);
 				if (fn.excludesStaticValue(compilationContext, target)) continue;
 				const callee = analysis.query(target);
 				if (callee.kind === "known") canonical = callee.canonical;
-			} else if (opcode === "callKnown") {
+			} else if (opcode === Op.callKnown) {
 				const operation = fn.instructionAttributes(instruction).operation;
 				if (typeof operation === "string") canonical = operation;
 			}
@@ -662,7 +658,7 @@ export const foldStaticReflections: CoreFunctionPass = {
 				].includes(canonical)
 			)
 				continue;
-			if (opcode === "callKnown") {
+			if (opcode === Op.callKnown) {
 				const known = fn.instructionAttributes(instruction)
 					.knownBuiltinCall as unknown as KnownBuiltinCall | undefined;
 				if (
@@ -676,7 +672,7 @@ export const foldStaticReflections: CoreFunctionPass = {
 				canonical === "Object.hasOwn" || canonical === "Object.prototype.hasOwnProperty";
 			const receiverArgument =
 				canonical === "Object.prototype.hasOwnProperty" || enumerable
-					? opcode === "call"
+					? opcode === Op.call
 						? 1
 						: 0
 					: argument;

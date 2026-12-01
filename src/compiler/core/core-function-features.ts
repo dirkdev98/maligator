@@ -1,5 +1,6 @@
 import type { CoreFunctionOpcodeSites } from "./core-function-opcode-sites.ts";
 import type { CoreBlockId, CoreFunctionId, CoreOpcodeId } from "./core-ir.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export const CORE_FUNCTION_HAS_BRANCHES = 1 << 0;
@@ -71,10 +72,14 @@ function controlFeatures(fn: CoreFunctionStore): CoreFunctionFeatureBits {
 		if (fn.kernel.blockHandlerBlock(block) !== undefined)
 			bits |= CORE_FUNCTION_HAS_EXCEPTIONS;
 		const terminator = fn.blockTerminator(block);
-		const kind = fn.instructionKind(terminator);
-		if (kind === "branch" || kind === "switch" || kind === "guard")
+		const kind = fn.instructionCode(terminator) | 0;
+		if (
+			kind === CORE_TERMINATOR_CODES.branch ||
+			kind === CORE_TERMINATOR_CODES.switch ||
+			kind === CORE_TERMINATOR_CODES.guard
+		)
 			bits |= CORE_FUNCTION_HAS_BRANCHES;
-		if (kind === "throw") bits |= CORE_FUNCTION_HAS_EXCEPTIONS;
+		if (kind === CORE_TERMINATOR_CODES.throw) bits |= CORE_FUNCTION_HAS_EXCEPTIONS;
 		if ((bits & CORE_FUNCTION_HAS_EDGE_ARGUMENTS) !== 0) continue;
 		const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
 		const edgeCount = fn.kernel.terminatorEdgeCount(terminator);

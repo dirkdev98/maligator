@@ -9,6 +9,8 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export interface CoreFunctionPrototypeCall {
@@ -44,18 +46,13 @@ export function coreBoundFunctionCall(
 	fn: CoreFunctionStore,
 	site: CoreInstructionId,
 ): CoreBoundFunctionCall | undefined {
-	if (
-		fn.instructionKind(site) !== "operation" ||
-		fn.instructionOpcodeName(site) !== "call"
-	)
-		return undefined;
+	if (fn.instructionCode(site) !== Op.call) return undefined;
 	const start = fn.kernel.instructionOperandStart(site);
 	const callee = fn.kernel.operandAt(start);
 	if (fn.kernel.valueDefinitionKind(callee) !== 1) return undefined;
 	const creation = coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
 	if (
-		fn.instructionKind(creation) !== "operation" ||
-		fn.instructionOpcodeName(creation) !== "call" ||
+		fn.instructionCode(creation) !== Op.call ||
 		fn.kernel.instructionResultCount(creation) !== 1 ||
 		!coreGuardableCall(fn, site)
 	)
@@ -100,8 +97,8 @@ function definitionThroughMoves(
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionKind(definition) !== "operation") return undefined;
-		if (fn.instructionOpcodeName(definition) !== "move") return definition;
+		if (fn.instructionCode(definition) < 0) return undefined;
+		if (fn.instructionOpcode(definition) !== Op.move) return definition;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
 	}
 	return undefined;
@@ -119,17 +116,14 @@ export function coreBindingWrites(
 	for (const functionId of functions) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const opcode = fn.instructionOpcodeName(instruction);
 			if (opcode !== "storeGlobal" && opcode !== "storeCaptured") continue;
 			const key = coreBindingKey(fn, instruction, opcode);
 			if (key === undefined) continue;
 			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 			const definition = definitionThroughMoves(fn, value);
-			if (
-				definition !== undefined &&
-				fn.instructionOpcodeName(definition) === "createEmpty"
-			)
+			if (definition !== undefined && fn.instructionOpcode(definition) === Op.createEmpty)
 				continue;
 			const stores = writes.get(key) ?? [];
 			stores.push({ function: functionId, value });
@@ -179,7 +173,7 @@ export function coreBoundBindingCall(
 		const creation = definitionThroughMoves(writer, store.value);
 		if (
 			creation === undefined ||
-			writer.instructionOpcodeName(creation) !== "call" ||
+			writer.instructionOpcode(creation) !== Op.call ||
 			writer.kernel.instructionResultCount(creation) !== 1
 		)
 			return undefined;
@@ -235,8 +229,7 @@ export function coreAppliedFunctionCall(
 		return undefined;
 	const creation = coreInstructionId(fn.kernel.valueDefinitionOwner(array));
 	if (
-		fn.instructionKind(creation) !== "operation" ||
-		fn.instructionOpcodeName(creation) !== "createArray" ||
+		fn.instructionCode(creation) !== Op.createArray ||
 		fn.instructionBlock(creation) !== fn.instructionBlock(site)
 	)
 		return undefined;
@@ -290,8 +283,7 @@ function arrayElementDefinition(
 	instruction: CoreInstructionId,
 ): { readonly index: number; readonly value: CoreValueId } | undefined {
 	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "defineProperty" ||
+		fn.instructionCode(instruction) !== Op.defineProperty ||
 		fn.kernel.instructionOperandCount(instruction) !== 3
 	)
 		return undefined;
@@ -307,7 +299,7 @@ function arrayElementDefinition(
 	if (fn.kernel.valueDefinitionKind(key) !== 1) return undefined;
 	const keyDefinition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
 	if (
-		fn.instructionKind(keyDefinition) !== "operation" ||
+		fn.instructionCode(keyDefinition) < 0 ||
 		!["createNumber", "createI32", "createF64"].includes(
 			fn.instructionOpcodeName(keyDefinition),
 		)
@@ -333,8 +325,7 @@ function ownMethodCall(
 	if (fn.kernel.valueDefinitionKind(method) !== 1) return undefined;
 	const lookup = coreInstructionId(fn.kernel.valueDefinitionOwner(method));
 	if (
-		fn.instructionKind(lookup) !== "operation" ||
-		fn.instructionOpcodeName(lookup) !== "loadPropertyStatic" ||
+		fn.instructionCode(lookup) !== Op.loadPropertyStatic ||
 		fn.kernel.operandAt(fn.kernel.instructionOperandStart(lookup)) !== target
 	)
 		return undefined;
@@ -357,11 +348,11 @@ export function coreGuardableCall(
 	site: CoreInstructionId,
 ): boolean {
 	return (
-		fn.instructionKind(site) === "operation" &&
-		fn.instructionOpcodeName(site) === "call" &&
+		fn.instructionCode(site) === Op.call &&
 		fn.kernel.instructionResultCount(site) === 1 &&
 		fn.instructionAttributes(site)[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] !== true &&
-		fn.instructionKind(fn.blockTerminator(fn.instructionBlock(site))) !== "guard"
+		fn.instructionCode(fn.blockTerminator(fn.instructionBlock(site))) !==
+			CORE_TERMINATOR_CODES.guard
 	);
 }
 

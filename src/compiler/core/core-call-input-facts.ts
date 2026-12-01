@@ -6,6 +6,7 @@ import type {
 import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 export const CORE_CALL_INPUT_FACTS_ATTRIBUTE = "callInputFacts";
@@ -30,11 +31,11 @@ export function instantiateCoreCallInputFacts(
 	fulfillment = false,
 ): CoreCallInputFacts | undefined {
 	if (contract === undefined || contract.unavailable !== undefined) return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
-	if (opcode !== "call" && opcode !== "construct" && opcode !== "callKnown")
+	if (opcode !== Op.call && opcode !== Op.construct && opcode !== Op.callKnown)
 		return undefined;
-	const argumentStart = opcode === "call" ? 2 : 1;
+	const argumentStart = opcode === Op.call ? 2 : 1;
 	const spread = attributes.argumentMode !== undefined;
 	const limit = fn.kernel.instructionOperandCount(instruction) - Number(spread);
 	const instantiate = (key: keyof CoreCallInputFacts) => {
@@ -71,13 +72,13 @@ export function coreCallInputFacts(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): CoreCallInputFacts | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "call" && opcode !== "construct" && opcode !== "callKnown")
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.call && opcode !== Op.construct && opcode !== Op.callKnown)
 		return undefined;
 	const attributes = fn.instructionAttributes(instruction);
-	const construct = opcode === "construct" || attributes.construct === true;
+	const construct = opcode === Op.construct || attributes.construct === true;
 	let operation = attributes.operation;
-	if (opcode !== "callKnown") {
+	if (opcode !== Op.callKnown) {
 		const recorded = attributes[CORE_CALL_INPUT_FACTS_ATTRIBUTE] as
 			| CoreCallInputFacts
 			| undefined;
@@ -86,13 +87,13 @@ export function coreCallInputFacts(
 		if (fn.kernel.valueDefinitionKind(callee) !== 1) return undefined;
 		const load = coreInstructionId(fn.kernel.valueDefinitionOwner(callee));
 		const loadAttributes = fn.instructionAttributes(load);
-		if (fn.instructionOpcodeName(load) === "loadPrimordial") {
+		if (fn.instructionOpcode(load) === Op.loadPrimordial) {
 			const nodeIndex = loadAttributes.nodeIndex;
 			operation =
 				typeof nodeIndex === "number"
 					? getPrimordialCatalog().nodes[nodeIndex]?.[0]
 					: undefined;
-		} else if (fn.instructionOpcodeName(load) === "loadIntrinsic")
+		} else if (fn.instructionOpcode(load) === Op.loadIntrinsic)
 			operation = loadAttributes.intrinsic;
 		else return undefined;
 	}

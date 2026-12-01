@@ -21,6 +21,7 @@ import type {
 	CoreOpcodeRegistry,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CoreOptimizationBudgetError } from "./core-pass.ts";
 import type { CoreChangeSet, CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -317,14 +318,15 @@ export class CoreLocalRuleRegistry {
 		if (this.rules.length > 31) {
 			throw new Error("Core local optimizer supports at most 31 opcode rules");
 		}
-		this.dispatch = new Uint32Array(program.registry.entries().length);
+		const descriptors = program.registry.entries();
+		this.dispatch = new Uint32Array(program.registry.descriptorIndex.length);
 		for (let ruleIndex = 0; ruleIndex < this.rules.length; ruleIndex++) {
 			const bit = 1 << ruleIndex;
 			for (const opcode of this.rules[ruleIndex]!.opcodes) {
 				this.dispatch[opcode] = (this.dispatch[opcode] ?? 0) | bit;
 			}
 		}
-		for (const descriptor of program.registry.entries()) {
+		for (const descriptor of descriptors) {
 			if (
 				descriptor.discardable ||
 				descriptor.allocation !== undefined ||
@@ -772,13 +774,12 @@ export class CoreLocalOptimizer {
 			)
 		) {
 			const instruction = coreInstructionId(instructionIndex);
-			if (this.#fn.kernel.instructionOpcode(instruction) < 0) continue;
-			const descriptor = this.#program.registry.byId(
-				this.#fn.instructionOpcode(instruction),
-			);
+			const opcode = this.#fn.kernel.instructionOpcode(instruction) | 0;
+			if (opcode < 0) continue;
+			const descriptor = this.#program.registry.byId(opcode as CoreOpcodeId);
 			const effects = descriptor.effects;
 			const unaryOperator =
-				descriptor.opcode === "unary"
+				opcode === Op.unary
 					? this.#fn.instructionAttributes(instruction).operator
 					: undefined;
 			if (

@@ -56,6 +56,7 @@ import type { CoreNormalResultFacts } from "./core-editor.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { instantiateNativeInvocation } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreProgramFlowTargetIndex } from "./core-program-flow.ts";
 import { coreSuccessfulAwaitInput } from "./core-promise-facts.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -132,7 +133,7 @@ function hostSlotContract(
 	producer: CoreInstructionId,
 	slots: CoreHostSlots,
 ) {
-	if (fn.instructionOpcodeName(producer) !== "loadGlobal") return undefined;
+	if (fn.instructionOpcode(producer) !== Op.loadGlobal) return undefined;
 	const slot = fn.instructionAttributes(producer).index;
 	return typeof slot === "number" ? slots.get(slot)?.contract : undefined;
 }
@@ -142,7 +143,7 @@ export function coreHostSlotName(
 	producer: CoreInstructionId,
 	slots: CoreHostSlots,
 ): string | undefined {
-	if (fn.instructionOpcodeName(producer) !== "loadGlobal") return undefined;
+	if (fn.instructionOpcode(producer) !== Op.loadGlobal) return undefined;
 	const index = fn.instructionAttributes(producer).index;
 	const root = typeof index === "number" ? slots.get(index)?.root : undefined;
 	return root?.slice(root.indexOf(":") + 1);
@@ -199,7 +200,7 @@ function coreHostCapturedValue(
 	depth: number,
 ): ReturnType<typeof primordialNode> {
 	if (depth === 0) return undefined;
-	if (fn.instructionOpcodeName(id) === "loadGlobal") {
+	if (fn.instructionOpcode(id) === Op.loadGlobal) {
 		const slot = fn.instructionAttributes(id).index;
 		const root = typeof slot === "number" ? slots.get(slot)?.root : undefined;
 		return root === undefined ? undefined : primordialNode(root);
@@ -227,7 +228,7 @@ export function coreHostCapturedPromisifiedValue(
 ) {
 	if (
 		depth < 2 ||
-		fn.instructionOpcodeName(instruction) !== "call" ||
+		fn.instructionOpcode(instruction) !== Op.call ||
 		fn.kernel.instructionOperandCount(instruction) !== 3 ||
 		fn.instructionAttributes(instruction).argumentMode !== undefined
 	)
@@ -282,7 +283,7 @@ export function coreHostCapturedSymbolKey(
 	slots: CoreHostSlots,
 	depth = 5,
 ) {
-	if (depth < 2 || fn.instructionOpcodeName(instruction) !== "loadProperty")
+	if (depth < 2 || fn.instructionOpcode(instruction) !== Op.loadProperty)
 		return undefined;
 	const operand = definition(
 		fn,
@@ -300,20 +301,20 @@ export function coreHostGlobalName(
 ) {
 	const load = definition(fn, value);
 	if (load === undefined) return undefined;
-	const opcode = fn.instructionOpcodeName(load);
+	const opcode = fn.instructionOpcode(load) | 0;
 	const attributes = fn.instructionAttributes(load);
-	if (opcode === "loadGlobalProperty")
+	if (opcode === Op.loadGlobalProperty)
 		return typeof attributes.nameStringIndex === "number"
 			? program.stringConstantText(attributes.nameStringIndex)
 			: undefined;
-	if (opcode !== "loadPropertyStatic" || typeof attributes.stringIndex !== "number")
+	if (opcode !== Op.loadPropertyStatic || typeof attributes.stringIndex !== "number")
 		return undefined;
 	const parent = definition(
 		fn,
 		fn.kernel.operandAt(fn.kernel.instructionOperandStart(load)),
 	);
 	return parent !== undefined &&
-		fn.instructionOpcodeName(parent) === "loadIntrinsic" &&
+		fn.instructionOpcode(parent) === Op.loadIntrinsic &&
 		fn.instructionAttributes(parent).intrinsic === "globalThis"
 		? program.stringConstantText(attributes.stringIndex)
 		: undefined;
@@ -324,17 +325,17 @@ export function coreHostPropertyName(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): string | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "loadPropertyStatic") {
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode === Op.loadPropertyStatic) {
 		const index = fn.instructionAttributes(instruction).stringIndex;
 		return typeof index === "number" ? program.stringConstantText(index) : undefined;
 	}
-	if (opcode !== "loadProperty") return undefined;
+	if (opcode !== Op.loadProperty) return undefined;
 	const key = definition(
 		fn,
 		fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1),
 	);
-	if (key !== undefined && fn.instructionOpcodeName(key) === "loadPrimordial") {
+	if (key !== undefined && fn.instructionOpcode(key) === Op.loadPrimordial) {
 		const index = fn.instructionAttributes(key).nodeIndex;
 		const name =
 			typeof index === "number" ? getPrimordialCatalog().nodes[index]?.[0] : undefined;
@@ -376,8 +377,8 @@ export function coreHostDirectCallContract(
 	budget: number,
 	membersStable = false,
 ): HostResultContract | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "call" && opcode !== "construct") return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.call && opcode !== Op.construct) return undefined;
 	const callee = definition(
 		fn,
 		fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
@@ -386,7 +387,7 @@ export function coreHostDirectCallContract(
 	const fromSlot =
 		hostSlotContract(fn, callee, slots) ??
 		(membersStable ? catalogCallableContract(program, fn, callee, slots) : undefined);
-	if (opcode === "construct") {
+	if (opcode === Op.construct) {
 		if (fromSlot?.kind !== "return" || fromSlot.value.hostConstructor === undefined)
 			return undefined;
 		return {
@@ -429,25 +430,25 @@ export function corePlatformSourceResult(
 	budget = 8,
 ): HostResultContract | undefined {
 	if (budget === 0) return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	if (
-		opcode !== "call" &&
-		opcode !== "construct" &&
-		opcode !== "loadProperty" &&
-		opcode !== "loadPropertyStatic"
+		opcode !== Op.call &&
+		opcode !== Op.construct &&
+		opcode !== Op.loadProperty &&
+		opcode !== Op.loadPropertyStatic
 	)
 		return undefined;
 	const start = fn.kernel.instructionOperandStart(instruction);
-	if (opcode === "loadProperty" || opcode === "loadPropertyStatic")
+	if (opcode === Op.loadProperty || opcode === Op.loadPropertyStatic)
 		return member(instruction, "properties");
 	const callee = fn.kernel.operandAt(start);
 	const owner = sourceFunction(callee);
 	if (owner !== undefined) {
 		const { platform, name } = owner;
 		const contract = PLATFORM_SOURCE_EXPORTS.get(platform)?.get(name);
-		if (contract !== undefined && (opcode === "call" || name === "FileSystemError"))
+		if (contract !== undefined && (opcode === Op.call || name === "FileSystemError"))
 			return contract;
-		if (opcode === "construct" && platform === "maligator:fs") {
+		if (opcode === Op.construct && platform === "maligator:fs") {
 			const platformObject =
 				name === "DiskFileHandle"
 					? "file"
@@ -461,10 +462,10 @@ export function corePlatformSourceResult(
 				};
 		}
 	}
-	if (opcode !== "call") return undefined;
+	if (opcode !== Op.call) return undefined;
 	const load = definition(fn, callee);
 	if (load === undefined) return undefined;
-	if (fn.instructionOpcodeName(load) === "call") {
+	if (fn.instructionOpcode(load) === Op.call) {
 		const produced = corePlatformSourceResult(
 			program,
 			fn,
@@ -486,7 +487,7 @@ export function corePlatformSourceResult(
 
 	function sourceFunction(value: CoreValueId) {
 		const load = definition(fn, value);
-		if (load !== undefined && fn.instructionOpcodeName(load) === "loadGlobal") {
+		if (load !== undefined && fn.instructionOpcode(load) === Op.loadGlobal) {
 			const index = fn.instructionAttributes(load).index;
 			if (typeof index === "number" && targets.sourceClosed) {
 				const name = nodeTestSourceBindings(program, context).get(index);
@@ -495,7 +496,7 @@ export function corePlatformSourceResult(
 		}
 		let possible = targets.targets?.(fn.id, value);
 		if (possible?.opaque) {
-			if (load !== undefined && fn.instructionOpcodeName(load) === "loadGlobal") {
+			if (load !== undefined && fn.instructionOpcode(load) === Op.loadGlobal) {
 				const index = fn.instructionAttributes(load).index;
 				if (
 					typeof index === "number" &&
@@ -541,7 +542,7 @@ export function corePlatformSourceResult(
 			if (result !== undefined) return result;
 		}
 		const awaited =
-			fn.instructionOpcodeName(receiver) === "awaitFulfilled"
+			fn.instructionOpcode(receiver) === Op.awaitFulfilled
 				? coreSuccessfulAwaitInput(fn, receiver)
 				: undefined;
 		const producer = awaited === undefined ? receiver : definition(fn, awaited);
@@ -613,18 +614,18 @@ function literal(
 ): null | undefined | string | number | boolean | typeof UNKNOWN_LITERAL {
 	if (instruction !== undefined) {
 		const attributes = fn.instructionAttributes(instruction);
-		switch (fn.instructionOpcodeName(instruction)) {
-			case "createUndefined":
+		switch (fn.instructionOpcode(instruction)) {
+			case Op.createUndefined:
 				return undefined;
-			case "createNull":
+			case Op.createNull:
 				return null;
-			case "createBoolean":
-			case "createNumber":
-			case "createF64":
+			case Op.createBoolean:
+			case Op.createNumber:
+			case Op.createF64:
 				if (typeof attributes.value === "boolean" || typeof attributes.value === "number")
 					return attributes.value;
 				break;
-			case "createString":
+			case Op.createString:
 				if (typeof attributes.stringIndex === "number")
 					return program.stringConstantText(attributes.stringIndex);
 				break;
@@ -642,7 +643,7 @@ export function coreHostArrayIndex(
 	const value =
 		key !== undefined
 			? Number(key)
-			: fn.instructionOpcodeName(instruction) === "loadProperty"
+			: fn.instructionOpcode(instruction) === Op.loadProperty
 				? literal(
 						program,
 						fn,
@@ -681,7 +682,7 @@ function stableOptionValue(
 		!locked ||
 		fn.valueUseCount(opts) !== 1 ||
 		fn.kernel.valueHandlerUseCount(opts) !== 0 ||
-		fn.instructionOpcodeName(producer) !== "createObjectShaped"
+		fn.instructionOpcode(producer) !== Op.createObjectShaped
 	)
 		return UNKNOWN_LITERAL;
 	const keys = fn.instructionAttributes(producer).keyStringIndices;
@@ -709,15 +710,15 @@ export function coreHostResult(
 	locked: boolean,
 	membersStable = false,
 ): CoreHostCompletion | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "loadGlobal") {
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode === Op.loadGlobal) {
 		const installed = hostSlotContract(fn, instruction, slots);
 		return installed?.kind === "return" && installed.value.installedObject
 			? coreHostCompletion(program, fn, instruction, installed, locked)
 			: undefined;
 	}
 	const contract =
-		opcode === "loadPropertyStatic" || opcode === "loadProperty"
+		opcode === Op.loadPropertyStatic || opcode === Op.loadProperty
 			? (assetMember(program, fn, instruction, slots, "properties", 4) ??
 				(membersStable ? capturedGetter(program, fn, instruction, slots) : undefined))
 			: coreHostDirectCallContract(program, fn, instruction, slots, 4, membersStable);
@@ -813,9 +814,9 @@ export function coreHostImmediateRangeCandidate(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	if (fn.instructionKind(instruction) !== "operation") return false;
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "call") {
+	if (fn.instructionCode(instruction) < 0) return false;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode === Op.call) {
 		const callee = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 		const producer = definition(fn, callee);
 		if (producer === undefined) return false;
@@ -823,7 +824,7 @@ export function coreHostImmediateRangeCandidate(
 		const name = global ?? coreHostPropertyName(program, fn, producer);
 		return name !== undefined && numericHostMembers.has(name);
 	}
-	if (opcode !== "loadProperty" && opcode !== "loadPropertyStatic") return false;
+	if (opcode !== Op.loadProperty && opcode !== Op.loadPropertyStatic) return false;
 	const name = coreHostPropertyName(program, fn, instruction);
 	return name !== undefined && numericHostMembers.has(name);
 }
@@ -1131,8 +1132,8 @@ export function coreHostCompletion(
 				const source = definition(fn, operand);
 				if (
 					source !== undefined &&
-					(fn.instructionOpcodeName(source) === "construct" ||
-						(fn.instructionOpcodeName(source) === "callKnown" &&
+					(fn.instructionOpcode(source) === Op.construct ||
+						(fn.instructionOpcode(source) === Op.callKnown &&
 							fn.instructionAttributes(source).construct === true))
 				)
 					return { mask: COMPILER_VALUE_KIND_BOOLEAN };
@@ -1145,7 +1146,7 @@ export function coreHostCompletion(
 			case "callback-chunk": {
 				if (primitive() !== UNKNOWN_LITERAL) return buffer;
 				const source = definition(fn, operand);
-				if (source !== undefined && fn.instructionOpcodeName(source) === "createFunction")
+				if (source !== undefined && fn.instructionOpcode(source) === Op.createFunction)
 					return { mask: COMPILER_VALUE_KIND_UNDEFINED };
 				break;
 			}
@@ -1174,8 +1175,7 @@ export function coreHostCompletion(
 					const supplied = primitive();
 					if (
 						supplied !== UNKNOWN_LITERAL ||
-						(producer !== undefined &&
-							fn.instructionOpcodeName(producer) === "createArray")
+						(producer !== undefined && fn.instructionOpcode(producer) === Op.createArray)
 					) {
 						opts =
 							argument + 1 < fn.kernel.instructionOperandCount(instruction)
@@ -1183,7 +1183,7 @@ export function coreHostCompletion(
 								: undefined;
 					} else if (
 						producer === undefined ||
-						fn.instructionOpcodeName(producer) !== "createObjectShaped"
+						fn.instructionOpcode(producer) !== Op.createObjectShaped
 					) {
 						return { mask: value.mask, hostObject: async ? "ExecOutput" : undefined };
 					}
@@ -1249,12 +1249,12 @@ export function specializeCoreHostResults(compilation: ConstructedCoreCompilatio
 		let editor: CoreEditor | undefined;
 		for (const instruction of fn.instructionIds()) {
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) === "loadGlobal"
+				fn.instructionCode(instruction) < 0 ||
+				fn.instructionOpcode(instruction) === Op.loadGlobal
 			)
 				continue;
-			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode === "call" || opcode === "construct") {
+			const opcode = fn.instructionOpcode(instruction) | 0;
+			if (opcode === Op.call || opcode === Op.construct) {
 				const contract = coreHostDirectCallContract(program, fn, instruction, slots, 4);
 				const invocation = instantiateNativeInvocation(
 					fn,

@@ -310,9 +310,7 @@ const REPRESENTATION_IDS = new Map<CoreRepresentation, number>(
 const BLOCK_PARAMETER_ROLES = ["value", "exception"] as const;
 type CoreValueDefinitionKind = 0 | 1;
 
-const TERMINATOR_CODES: Readonly<
-	Record<Exclude<CoreInstructionKind, "operation">, number>
-> = {
+export const CORE_TERMINATOR_CODES = {
 	jump: -1,
 	branch: -2,
 	guard: -3,
@@ -320,10 +318,10 @@ const TERMINATOR_CODES: Readonly<
 	return: -5,
 	throw: -6,
 	unreachable: -7,
-};
+} as const satisfies Record<Exclude<CoreInstructionKind, "operation">, number>;
 
 const TERMINATOR_KINDS: Array<Exclude<CoreInstructionKind, "operation"> | undefined> = [];
-for (const [kind, code] of Object.entries(TERMINATOR_CODES))
+for (const [kind, code] of Object.entries(CORE_TERMINATOR_CODES))
 	TERMINATOR_KINDS[-code] = kind as Exclude<CoreInstructionKind, "operation">;
 
 const FUNCTION_DOMAINS: ReadonlyArray<CoreChangeDomain> = [
@@ -1207,6 +1205,15 @@ export class CoreFunctionStore {
 		return kind;
 	}
 
+	/** Operations have canonical nonnegative ids and terminators have negative codes. */
+	instructionCode(id: CoreInstructionId): number {
+		if (this.#retired) this.#throwRetiredGeneration();
+		const opcode = (this.#instructionOpcode[id] ?? CORE_DEAD_INSTRUCTION_CODE) | 0;
+		if (opcode === CORE_DEAD_INSTRUCTION_CODE)
+			throw new Error(`Unknown Core instruction ${id}`);
+		return opcode;
+	}
+
 	instructionKind(id: CoreInstructionId): CoreInstructionKind {
 		if (this.#retired) this.#throwRetiredGeneration();
 		const opcode = this.#instructionOpcode[id] ?? CORE_DEAD_INSTRUCTION_CODE;
@@ -1236,8 +1243,13 @@ export class CoreFunctionStore {
 	}
 
 	instructionOpcode(id: CoreInstructionId): CoreOpcodeId {
-		const opcode = this.#requireInstruction(id);
-		if (opcode < 0) throw new Error(`Core instruction ${id} is not an operation`);
+		if (this.#retired) this.#throwRetiredGeneration();
+		const opcode = (this.#instructionOpcode[id] ?? CORE_DEAD_INSTRUCTION_CODE) | 0;
+		if (opcode < 0) {
+			if (opcode === CORE_DEAD_INSTRUCTION_CODE)
+				throw new Error(`Unknown Core instruction ${id}`);
+			throw new Error(`Core instruction ${id} is not an operation`);
+		}
 		return opcode as CoreOpcodeId;
 	}
 
@@ -1938,7 +1950,7 @@ export class CoreFunctionStore {
 		}
 		const instruction = this.#allocateInstruction(
 			block,
-			TERMINATOR_CODES[payload.kind],
+			CORE_TERMINATOR_CODES[payload.kind],
 			terminatorOperands(payload),
 			0,
 			undefined,
@@ -2311,7 +2323,7 @@ export class CoreFunctionStore {
 		if (this.instructionKind(instruction) === "operation") {
 			throw new Error(`Core instruction ${instruction} is not a terminator`);
 		}
-		this.#instructionOpcode[instruction] = TERMINATOR_CODES[payload.kind];
+		this.#instructionOpcode[instruction] = CORE_TERMINATOR_CODES[payload.kind];
 		this.#instructionPayload[instruction] = undefined;
 		this._replaceOperands(mutation, instruction, terminatorOperands(payload));
 		this.#writeTerminatorMetadata(instruction, payload);

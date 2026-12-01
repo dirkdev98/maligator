@@ -12,6 +12,8 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 interface Capture {
@@ -87,7 +89,8 @@ function helperBody(
 			)
 				return undefined;
 		}
-		if (fn.instructionKind(fn.blockTerminator(block)) === "guard") return undefined;
+		if (fn.instructionCode(fn.blockTerminator(block)) === CORE_TERMINATOR_CODES.guard)
+			return undefined;
 	}
 	if (!hasCaptures) return undefined;
 	const blocks = buildCoreControlFlow(program, fn.id).reversePostorder;
@@ -249,13 +252,13 @@ function localCalls(
 			) {
 				if (caller.kernel.useLive(use) === 0) continue;
 				const instruction = coreInstructionId(caller.kernel.useInstruction(use));
-				if (caller.instructionKind(instruction) !== "operation") {
+				if (caller.instructionCode(instruction) < 0) {
 					preserveIdentity = true;
 					continue;
 				}
-				const opcode = caller.instructionOpcodeName(instruction);
-				if (opcode === "throwIfTdz") continue;
-				if (opcode === "storeCaptured") {
+				const opcode = caller.instructionOpcode(instruction) | 0;
+				if (opcode === Op.throwIfTdz) continue;
+				if (opcode === Op.storeCaptured) {
 					// Hoisted declarations often reach their local calls through an env
 					// binding rather than a direct SSA use. Keep that observable binding,
 					// and follow only same-activation reads dominated by its sole writer.
@@ -284,7 +287,7 @@ function localCalls(
 				}
 				const arguments_ = inputs(caller, instruction);
 				if (
-					opcode !== "call" ||
+					opcode !== Op.call ||
 					arguments_[0] !== value ||
 					arguments_.length !== target.parameterCount + 2 ||
 					arguments_.slice(1).includes(value) ||
@@ -311,7 +314,7 @@ function localStoredCapture(
 	let previous = fn.instructionPrevious(call);
 	// A bounded local search avoids rescanning a large creator for every call.
 	for (let inspected = 0; previous !== undefined && inspected < 64; inspected++) {
-		if (fn.instructionOpcodeName(previous) === "storeCaptured") {
+		if (fn.instructionOpcode(previous) === Op.storeCaptured) {
 			const stored = capture(fn, previous);
 			if (stored?.owner === slot.owner && stored.index === slot.index)
 				return inputs(fn, previous)[0];
@@ -486,11 +489,7 @@ function resolveSelfCaptures(
 		)
 			continue;
 		const store = owner.instructionNext(site.instruction);
-		if (
-			store === undefined ||
-			owner.instructionKind(store) !== "operation" ||
-			owner.instructionOpcodeName(store) !== "storeCaptured"
-		)
+		if (store === undefined || owner.instructionCode(store) !== Op.storeCaptured)
 			continue;
 		const slot = capture(owner, store);
 		if (slot?.owner !== owner.id) continue;
@@ -503,8 +502,7 @@ function resolveSelfCaptures(
 			continue;
 		const readers = [...fn.instructionIds()].filter(
 			(instruction) =>
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "loadCaptured" &&
+				fn.instructionCode(instruction) === Op.loadCaptured &&
 				key(capture(fn, instruction)!) === address,
 		);
 		if (readers.length === 0) continue;
@@ -520,11 +518,11 @@ function resolveSelfCaptures(
 			) {
 				if (fn.kernel.useLive(use) === 0) continue;
 				const consumer = coreInstructionId(fn.kernel.useInstruction(use));
-				if (fn.instructionKind(consumer) !== "operation") return true;
-				const opcode = fn.instructionOpcodeName(consumer);
+				if (fn.instructionCode(consumer) < 0) return true;
+				const opcode = fn.instructionOpcode(consumer) | 0;
 				if (
-					opcode !== "throwIfTdz" &&
-					!(opcode === "call" && fn.kernel.useOperand(use) === 0)
+					opcode !== Op.throwIfTdz &&
+					!(opcode === Op.call && fn.kernel.useOperand(use) === 0)
 				)
 					return true;
 			}
@@ -565,9 +563,9 @@ function resolveSelfCaptures(
 				return (
 					order.get(write.instruction)! >= initialized ||
 					owner.kernel.valueDefinitionKind(input) !== 1 ||
-					owner.instructionOpcodeName(
+					owner.instructionOpcode(
 						coreInstructionId(owner.kernel.valueDefinitionOwner(input)),
-					) !== "createEmpty"
+					) !== Op.createEmpty
 				);
 			})
 		)
@@ -680,7 +678,7 @@ export function liftLocalCaptureArguments(
 		const captures = new Map<string, Capture>();
 		for (const block of blocks)
 			for (const instruction of fn.bodyInstructionIds(block)) {
-				if (fn.instructionOpcodeName(instruction) !== "loadCaptured") continue;
+				if (fn.instructionOpcode(instruction) !== Op.loadCaptured) continue;
 				const slot = capture(fn, instruction);
 				if (slot !== undefined) captures.set(key(slot), slot);
 			}

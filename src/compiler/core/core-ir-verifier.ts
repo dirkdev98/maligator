@@ -64,8 +64,10 @@ import {
 	coreValueId,
 } from "./core-ir.ts";
 import type { CoreNativeInvocation } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreOptimizationStage } from "./core-pass.ts";
 import { coreModulePrivateNames } from "./core-private-names.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export type CoreVerificationStage =
@@ -333,10 +335,10 @@ function verifyBlockRows(fn: CoreFunctionStore): void {
 			if (fn.kernel.instructionPrevious(instruction) !== previous) {
 				fail(`instruction @${current} has broken previous link`);
 			}
-			const kind = fn.instructionKind(instruction);
-			if (kind !== "operation") terminators++;
+			const kind = fn.instructionCode(instruction) | 0;
+			if (kind < 0) terminators++;
 			const next = fn.kernel.instructionNext(instruction);
-			if (kind !== "operation" && next >= 0) {
+			if (kind < 0 && next >= 0) {
 				fail(`terminator @${current} is not last in b${block}`);
 			}
 			previous = current;
@@ -441,8 +443,7 @@ function verifyInstructionRows(
 				| undefined;
 			if (invocation !== undefined) {
 				const getter =
-					descriptor.opcode === "loadPropertyStatic" ||
-					descriptor.opcode === "loadProperty";
+					descriptor.id === Op.loadPropertyStatic || descriptor.id === Op.loadProperty;
 				const firstInput = getter ? 0 : 1;
 				const position = (index: number) =>
 					Number.isSafeInteger(index) && index >= firstInput && index < operandCount;
@@ -456,9 +457,7 @@ function verifyInstructionRows(
 				if (
 					invocation === null ||
 					typeof invocation !== "object" ||
-					(!getter &&
-						descriptor.opcode !== "call" &&
-						descriptor.opcode !== "construct") ||
+					(!getter && descriptor.id !== Op.call && descriptor.id !== Op.construct) ||
 					invocation.firstInput !== firstInput ||
 					attributes.argumentMode !== undefined ||
 					typeof invocation.allocatesOnSuccess !== "boolean" ||
@@ -483,7 +482,7 @@ function verifyInstructionRows(
 			if (callInputs !== undefined) {
 				const limit = operandCount - Number(attributes.argumentMode !== undefined);
 				if (
-					(descriptor.opcode !== "call" && descriptor.opcode !== "construct") ||
+					(descriptor.id !== Op.call && descriptor.id !== Op.construct) ||
 					callInputs === null ||
 					typeof callInputs !== "object" ||
 					Array.isArray(callInputs)
@@ -511,7 +510,7 @@ function verifyInstructionRows(
 				}
 			}
 			if (
-				descriptor.opcode === "callForeign" &&
+				descriptor.id === Op.callForeign &&
 				(typeof attributes.foreignSlot !== "number" ||
 					!Number.isSafeInteger(attributes.foreignSlot) ||
 					attributes.foreignSlot < 0 ||
@@ -521,8 +520,8 @@ function verifyInstructionRows(
 			const callKind = attributes[CORE_CALL_RESULT_KIND_ATTRIBUTE];
 			if (
 				callKind !== undefined &&
-				((descriptor.opcode !== "callForeign" &&
-					descriptor.opcode !== "callKnown" &&
+				((descriptor.id !== Op.callForeign &&
+					descriptor.id !== Op.callKnown &&
 					!["call-completion", "construct-completion"].includes(
 						descriptor.callTransfer?.result ?? "",
 					)) ||
@@ -534,8 +533,7 @@ function verifyInstructionRows(
 			const fieldKind = attributes[CORE_RECORD_FIELD_KIND_ATTRIBUTE];
 			if (
 				fieldKind !== undefined &&
-				((descriptor.opcode !== "loadProperty" &&
-					descriptor.opcode !== "loadPropertyStatic") ||
+				((descriptor.id !== Op.loadProperty && descriptor.id !== Op.loadPropertyStatic) ||
 					resultCount !== 1 ||
 					typeof fieldKind !== "number" ||
 					!compilerValueKindMaskIsValid(fieldKind))
@@ -546,8 +544,7 @@ function verifyInstructionRows(
 			const awaitKind = attributes[CORE_AWAIT_RESULT_KIND_ATTRIBUTE];
 			if (
 				awaitKind !== undefined &&
-				(descriptor.opcode !== "awaitFulfilled" ||
-					!compilerValueKindMaskIsValid(awaitKind))
+				(descriptor.id !== Op.awaitFulfilled || !compilerValueKindMaskIsValid(awaitKind))
 			)
 				fail("Invalid successful await kind proof");
 			if (
@@ -564,7 +561,7 @@ function verifyInstructionRows(
 				fail("Invalid normal result integer range proof");
 			if (
 				attributes.exactArrayLength !== undefined &&
-				(descriptor.opcode !== "loadPropertyStatic" ||
+				(descriptor.id !== Op.loadPropertyStatic ||
 					attributes.exactArrayLength !== true ||
 					String.fromCharCode(
 						...(program.stringConstants[attributes.stringIndex as number] ?? []),
@@ -573,14 +570,14 @@ function verifyInstructionRows(
 				fail("Invalid exact Array length hint");
 			if (
 				attributes.primitiveStringLength !== undefined &&
-				(descriptor.opcode !== "loadPropertyStatic" ||
+				(descriptor.id !== Op.loadPropertyStatic ||
 					attributes.primitiveStringLength !== true ||
 					String.fromCharCode(
 						...(program.stringConstants[attributes.stringIndex as number] ?? []),
 					) !== "length")
 			)
 				fail("Invalid primitive String length hint");
-			if (descriptor.opcode === "move" && operandCount === 1 && resultCount === 1) {
+			if (descriptor.id === Op.move && operandCount === 1 && resultCount === 1) {
 				const source = fn.valueRepresentation(fn.kernel.operandAt(operandStart));
 				const destination = fn.valueRepresentation(fn.kernel.resultAt(resultStart));
 				// A boxed value may hold any type, so only a TDZ check's exact-scalar proof unboxes it.
@@ -595,12 +592,12 @@ function verifyInstructionRows(
 			}
 			// The optional operand is an earlier read of the same field, or empty.
 			if (
-				descriptor.opcode === "loadPrivate" &&
+				descriptor.id === Op.loadPrivate &&
 				operandCount === 3 &&
 				fn.valueRepresentation(fn.kernel.operandAt(operandStart + 2)) !== "boxed"
 			)
 				fail("Invalid cached private read");
-			if (descriptor.opcode === "probeRead") {
+			if (descriptor.id === Op.probeRead) {
 				const readKind = attributes.readKind as ProbeReadKind;
 				const accessor = readKind === "getter" || readKind === "setter";
 				if (
@@ -620,7 +617,7 @@ function verifyInstructionRows(
 							attributes.functionIndex >= program.functionCapacity))
 				)
 					fail("Invalid non-observable data-read probe");
-			} else if (descriptor.opcode === "stringConcatLength") {
+			} else if (descriptor.id === Op.stringConcatLength) {
 				const length = attributes.followingQuasiLength;
 				if (
 					typeof length !== "number" ||
@@ -629,7 +626,7 @@ function verifyInstructionRows(
 					length > MAX_STRING_CODE_UNITS
 				)
 					fail("Invalid template quasi length");
-			} else if (descriptor.opcode === "loadPrimordial") {
+			} else if (descriptor.id === Op.loadPrimordial) {
 				const index = attributes.nodeIndex;
 				const node =
 					typeof index === "number" && Number.isSafeInteger(index) && index >= 0
@@ -642,10 +639,10 @@ function verifyInstructionRows(
 				verifyBuiltinWorldAssumptions(attributes.worldAssumptions, node[0], world);
 				if (world !== undefined && !primordialNodeAvailable(world, node[0]))
 					fail(`Unavailable primordial identity ${node[0]}`);
-			} else if (descriptor.opcode === "builtinError") {
+			} else if (descriptor.id === Op.builtinError) {
 				if (!isKnownBuiltinError(attributes.error))
 					fail("Invalid builtin error identity");
-			} else if (descriptor.opcode === "preparedStringCompare") {
+			} else if (descriptor.id === Op.preparedStringCompare) {
 				const locale = program.stringConstants[attributes.stringIndex as number];
 				if (
 					locale === undefined ||
@@ -662,13 +659,13 @@ function verifyInstructionRows(
 					"String.prototype.localeCompare",
 					world,
 				);
-			} else if (descriptor.opcode === "preciseNumberSum") {
+			} else if (descriptor.id === Op.preciseNumberSum) {
 				verifyBuiltinWorldAssumptions(
 					attributes.worldAssumptions,
 					"Math.sumPrecise",
 					world,
 				);
-			} else if (descriptor.opcode === "callKnown") {
+			} else if (descriptor.id === Op.callKnown) {
 				if (
 					typeof attributes.operation !== "string" ||
 					knownOperationIndex(attributes.operation) === undefined
@@ -730,7 +727,7 @@ function verifyInstructionRows(
 			}
 			if (
 				attributes.privateArrayStore !== undefined &&
-				(descriptor.opcode !== "defineProperty" ||
+				(descriptor.id !== Op.defineProperty ||
 					!["indexed", "append"].includes(attributes.privateArrayStore as string) ||
 					attributes.enumerable !== true ||
 					attributes.writable === false ||
@@ -743,7 +740,7 @@ function verifyInstructionRows(
 					attributes[CORE_KNOWN_OWN_DATA_ATTRIBUTE] !== true ||
 					!["loadPropertyStatic", "storePropertyStatic"].includes(descriptor.opcode) ||
 					effects === undefined ||
-					(descriptor.opcode === "storePropertyStatic" &&
+					(descriptor.id === Op.storePropertyStatic &&
 						!effects.writes.includes("object-property")) ||
 					effects.mayThrow ||
 					effects.maySuspend ||
@@ -977,7 +974,7 @@ function verifyControlFlow(fn: CoreFunctionStore, program: CoreProgram): CoreCon
 	}
 	for (const block of fn.blockIds()) {
 		const instruction = fn.blockTerminator(block);
-		const kind = fn.instructionKind(instruction);
+		const kind = fn.instructionCode(instruction) | 0;
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
 		const operandCount = fn.kernel.instructionOperandCount(instruction);
 		const edgeStart = fn.kernel.terminatorEdgeStart(instruction);
@@ -990,18 +987,22 @@ function verifyControlFlow(fn: CoreFunctionStore, program: CoreProgram): CoreCon
 			fn.terminatorEdgeCapacity,
 		);
 		const requiredEdges =
-			kind === "jump"
+			kind === CORE_TERMINATOR_CODES.jump
 				? 1
-				: kind === "branch" || kind === "guard"
+				: kind === CORE_TERMINATOR_CODES.branch || kind === CORE_TERMINATOR_CODES.guard
 					? 2
-					: kind === "switch"
+					: kind === CORE_TERMINATOR_CODES.switch
 						? Math.max(1, edgeCount)
 						: 0;
 		if (edgeCount !== requiredEdges) {
 			fail(`terminator @${instruction} has invalid edge count ${edgeCount}`);
 		}
 		const leadingOperands =
-			kind === "branch" || kind === "guard" || kind === "switch" ? 1 : 0;
+			kind === CORE_TERMINATOR_CODES.branch ||
+			kind === CORE_TERMINATOR_CODES.guard ||
+			kind === CORE_TERMINATOR_CODES.switch
+				? 1
+				: 0;
 		let cursor = operandStart + leadingOperands;
 		for (let offset = 0; offset < edgeCount; offset++) {
 			const edge = edgeStart + offset;
@@ -1011,7 +1012,10 @@ function verifyControlFlow(fn: CoreFunctionStore, program: CoreProgram): CoreCon
 				fail(`terminator @${instruction} has a non-contiguous edge argument range`);
 			}
 			const caseValue = fn.kernel.terminatorEdgeCaseValue(edge);
-			if ((kind === "switch" && offset < edgeCount - 1) !== (caseValue !== undefined)) {
+			if (
+				(kind === CORE_TERMINATOR_CODES.switch && offset < edgeCount - 1) !==
+				(caseValue !== undefined)
+			) {
 				fail(`terminator @${instruction} has inconsistent switch case metadata`);
 			}
 			verifyEdge(
@@ -1025,11 +1029,16 @@ function verifyControlFlow(fn: CoreFunctionStore, program: CoreProgram): CoreCon
 			cursor += argumentCount;
 		}
 		const requiredOperands =
-			kind === "return" || kind === "throw" ? 1 : cursor - operandStart;
+			kind === CORE_TERMINATOR_CODES.return || kind === CORE_TERMINATOR_CODES.throw
+				? 1
+				: cursor - operandStart;
 		if (operandCount !== requiredOperands) {
 			fail(`terminator @${instruction} has invalid operand count ${operandCount}`);
 		}
-		if (kind !== "guard" && fn.kernel.terminatorFact(instruction) !== undefined) {
+		if (
+			kind !== CORE_TERMINATOR_CODES.guard &&
+			fn.kernel.terminatorFact(instruction) !== undefined
+		) {
 			fail(`terminator @${instruction} carries an unexpected guard fact`);
 		}
 		const handler = fn.kernel.blockHandlerBlock(block);
@@ -1057,7 +1066,7 @@ function verifyControlFlow(fn: CoreFunctionStore, program: CoreProgram): CoreCon
 		} else if (fn.kernel.blockHandlerArgumentCount(block) !== 0) {
 			fail(`block b${block} has handler arguments without a handler`);
 		}
-		if (kind === "guard") {
+		if (kind === CORE_TERMINATOR_CODES.guard) {
 			const factId = fn.kernel.terminatorFact(instruction);
 			if (factId === undefined || !fn.isFactLive(factId)) {
 				fail(`guard in b${block} references deleted fact !${String(factId)}`);
@@ -1249,7 +1258,7 @@ function verifyFactReference(fn: CoreFunctionStore, fact: CoreFact): void {
 		requireInstruction(fact.validity.instruction, "validity");
 		const instruction = fact.validity.instruction;
 		if (
-			fn.instructionKind(instruction) !== "guard" ||
+			fn.instructionCode(instruction) !== CORE_TERMINATOR_CODES.guard ||
 			fn.kernel.terminatorFact(instruction) !== fact.id
 		) {
 			fail(`fact !${fact.id} guard validity is not owned by @${instruction}`);
@@ -1258,7 +1267,7 @@ function verifyFactReference(fn: CoreFunctionStore, fact: CoreFact): void {
 	for (const obligation of fact.obligations) {
 		if (obligation.kind === "guard") {
 			requireInstruction(obligation.instruction, "obligation");
-			if (fn.instructionKind(obligation.instruction) !== "guard") {
+			if (fn.instructionCode(obligation.instruction) !== CORE_TERMINATOR_CODES.guard) {
 				fail(`fact !${fact.id} has an invalid guard obligation`);
 			}
 			if (fn.kernel.terminatorFact(obligation.instruction) !== fact.id) {
@@ -1334,7 +1343,7 @@ function verifyFacts(fn: CoreFunctionStore): void {
 
 function verifyFactUses(fn: CoreFunctionStore, cfg: CoreControlFlow): void {
 	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
+		if (fn.instructionCode(instruction) < 0) continue;
 		const refinement = fn.instructionEffectRefinement(instruction);
 		if (refinement === undefined) continue;
 		const fact = fn.fact(refinement.proof);
@@ -1365,7 +1374,7 @@ function verifyFactUses(fn: CoreFunctionStore, cfg: CoreControlFlow): void {
 			const guardBlock = fn.instructionBlock(obligation.instruction);
 			const successEdge = fn.kernel.terminatorEdgeStart(obligation.instruction);
 			if (
-				fn.instructionKind(obligation.instruction) !== "guard" ||
+				fn.instructionCode(obligation.instruction) !== CORE_TERMINATOR_CODES.guard ||
 				!cfg.dominatesEdge(
 					guardBlock,
 					fn.kernel.terminatorEdgeBlock(successEdge),
@@ -1420,8 +1429,8 @@ function verifyFunction(
 	let localKinds: CoreValueKindAnalysis | undefined;
 	let conditionalKinds: CoreConditionalValueKinds | undefined;
 	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
-		if (fn.instructionOpcodeName(instruction) === "callKnown") {
+		if (fn.instructionCode(instruction) < 0) continue;
+		if (fn.instructionOpcode(instruction) === Op.callKnown) {
 			const attributes = fn.instructionAttributes(instruction);
 			const operation = attributes.operation as string;
 			const assumptions = attributes.worldAssumptions as
@@ -1475,7 +1484,7 @@ function verifyFunction(
 				argumentKinds,
 			);
 		}
-		if (fn.instructionOpcodeName(instruction) === "createRestArgumentsState") {
+		if (fn.instructionOpcode(instruction) === Op.createRestArgumentsState) {
 			const state = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 			if (fn.kernel.valueHandlerUseCount(state) !== 0)
 				fail("Rest state escapes through a handler argument");
@@ -1487,27 +1496,26 @@ function verifyFunction(
 				if (fn.kernel.useLive(use) === 0) continue;
 				const consumer = coreInstructionId(fn.kernel.useInstruction(use));
 				if (
-					fn.instructionKind(consumer) !== "operation" ||
-					(fn.instructionOpcodeName(consumer) !== "callRestArguments" &&
-						fn.instructionOpcodeName(consumer) !== "constructRestArguments") ||
+					fn.instructionCode(consumer) < 0 ||
+					(fn.instructionOpcode(consumer) !== Op.callRestArguments &&
+						fn.instructionOpcode(consumer) !== Op.constructRestArguments) ||
 					fn.kernel.useOperand(use) !== 3
 				)
 					fail("Rest state escapes its forwarding calls");
 			}
 		}
 		if (
-			fn.instructionOpcodeName(instruction) !== "callRestArguments" &&
-			fn.instructionOpcodeName(instruction) !== "constructRestArguments"
+			fn.instructionOpcode(instruction) !== Op.callRestArguments &&
+			fn.instructionOpcode(instruction) !== Op.constructRestArguments
 		)
 			continue;
-		const construct = fn.instructionOpcodeName(instruction) === "constructRestArguments";
+		const construct = fn.instructionOpcode(instruction) === Op.constructRestArguments;
 		const sourceArgumentCount = fn.instructionAttributes(instruction).sourceArgumentCount;
 		const state = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 3);
 		const definition = fn.kernel.valueDefinitionOwner(state);
 		if (
 			fn.kernel.valueDefinitionKind(state) !== 1 ||
-			fn.instructionOpcodeName(coreInstructionId(definition)) !==
-				"createRestArgumentsState"
+			fn.instructionOpcode(coreInstructionId(definition)) !== Op.createRestArgumentsState
 		)
 			fail("Invalid rest forwarding state");
 		const { startIndex, apply, argumentsObject, mappedArguments } =
@@ -1524,9 +1532,8 @@ function verifyFunction(
 				argumentsObject !== true ||
 				sourceArgumentCount !== undefined ||
 				fn.kernel.valueDefinitionKind(owner) !== 1 ||
-				fn.instructionOpcodeName(
-					coreInstructionId(fn.kernel.valueDefinitionOwner(owner)),
-				) !== "loadCallee"
+				fn.instructionOpcode(coreInstructionId(fn.kernel.valueDefinitionOwner(owner))) !==
+					Op.loadCallee
 			)
 				fail("Invalid mapped forwarding owner");
 		} else if (
@@ -1649,9 +1656,9 @@ function verifyCrossFunctionReferences(
 	for (const functionId of functionIds) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const attributes = fn.instructionAttributes(instruction);
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			for (const attribute of FUNCTION_INDEX_ATTRIBUTES) {
 				const target = attributes[attribute];
 				if (target === undefined) continue;
@@ -1662,9 +1669,9 @@ function verifyCrossFunctionReferences(
 					attribute,
 					target,
 					attribute === "functionIndex" &&
-						(opcode === "loadCaptured" ||
-							opcode === "storeCaptured" ||
-							opcode === "createPrivateNames"),
+						(opcode === Op.loadCaptured ||
+							opcode === Op.storeCaptured ||
+							opcode === Op.createPrivateNames),
 				);
 			}
 			const guarded = attributes.guardedFunctionIndices;
@@ -1697,10 +1704,10 @@ function verifyCompilationContext(
 		for (const id of program.functionIds()) {
 			const fn = program.function(id);
 			for (const instruction of fn.instructionIds()) {
-				if (fn.instructionKind(instruction) !== "operation") continue;
+				if (fn.instructionCode(instruction) < 0) continue;
 				if (
-					fn.instructionOpcodeName(instruction) === "loadGlobal" ||
-					fn.instructionOpcodeName(instruction) === "storeGlobal"
+					fn.instructionOpcode(instruction) === Op.loadGlobal ||
+					fn.instructionOpcode(instruction) === Op.storeGlobal
 				) {
 					const slot = fn.instructionAttributes(instruction).index;
 					if (typeof slot === "number") referencedPrivateSlots.add(slot);

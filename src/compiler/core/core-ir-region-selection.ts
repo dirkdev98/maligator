@@ -113,6 +113,7 @@ import type {
 	CoreUnsignedArithmeticPlan,
 } from "./core-native-numeric-analysis.ts";
 import { coreNumericParameterEntryOpportunities } from "./core-native-parameter-entries.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import { analyzeCoreRecordStorageWidths } from "./core-record-storage-widths.ts";
 import { buildCoreSpecializationRecipeTable } from "./core-specialization-recipes.ts";
@@ -1191,27 +1192,26 @@ function buildCoreLocalOptimizationPlanInput(
 		}
 		for (const instruction of fn.instructionIds()) {
 			operationCount++;
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const loopWeight = loopWeights[fn.instructionBlock(instruction)]!;
 			let benefit: number;
-			if (opcode === "iteratorStep") {
+			if (opcode === Op.iteratorStep) {
 				iteratorSteps++;
 				iteratorStepWeight = loopWeight;
 				benefit = 24;
-			} else if (opcode === "getIterator") {
+			} else if (opcode === Op.getIterator) {
 				iteratorInitializations++;
 				benefit = 24;
 			} else {
 				benefit =
-					opcode === "createObject" ||
-					opcode === "createObjectShaped" ||
-					opcode === "createArray"
+					opcode === Op.createObject ||
+					opcode === Op.createObjectShaped ||
+					opcode === Op.createArray
 						? 12
-						: opcode === "call" || opcode === "callKnown"
+						: opcode === Op.call || opcode === Op.callKnown
 							? 8
-							: opcode === "binary"
+							: opcode === Op.binary
 								? 2
 								: 0;
 			}
@@ -1301,7 +1301,7 @@ function coreTakesBodyEntry(program: CoreProgram, target: CoreFunctionId): boole
 		return false;
 	let argumentCount = false;
 	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
+		if (fn.instructionCode(instruction) < 0) continue;
 		const opcode = fn.instructionOpcodeName(instruction);
 		if (BODY_ENTRY_EXCLUDED_OPCODES.has(opcode)) return false;
 		if (opcode === "loadArgumentCount") argumentCount = true;
@@ -1607,7 +1607,7 @@ function directEntryOpportunities(
 			if (value === undefined || fn.kernel.valueDefinitionKind(value) !== 1)
 				return undefined;
 			const load = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			if (fn.instructionOpcodeName(load) !== "loadPropertyStatic") return undefined;
+			if (fn.instructionOpcode(load) !== Op.loadPropertyStatic) return undefined;
 			const key = fn.instructionAttributes(load).stringIndex;
 			const units = typeof key === "number" ? program.stringConstants[key] : undefined;
 			return units === undefined || units.length > 8
@@ -1618,7 +1618,7 @@ function directEntryOpportunities(
 			if (
 				!fn.isInstructionLive(site.instruction) ||
 				!reachable.has(fn.instructionBlock(site.instruction)) ||
-				fn.instructionOpcodeName(site.instruction) !== "call"
+				fn.instructionOpcode(site.instruction) !== Op.call
 			)
 				continue;
 
@@ -1668,7 +1668,7 @@ function directEntryOpportunities(
 				fn.kernel.valueDefinitionKind(site.callee) === 1
 			) {
 				const load = coreInstructionId(fn.kernel.valueDefinitionOwner(site.callee));
-				if (fn.instructionOpcodeName(load) === "loadPropertyStatic") {
+				if (fn.instructionOpcode(load) === Op.loadPropertyStatic) {
 					const key = fn.instructionAttributes(load).stringIndex;
 					if (typeof key === "number") {
 						// The toolchain's own methods guess callees only for toolchain code.
@@ -1753,7 +1753,7 @@ function directEntryOpportunities(
 							const allocation = coreInstructionId(
 								fn.kernel.valueDefinitionOwner(lengthReceiver),
 							);
-							if (fn.instructionOpcodeName(allocation) === "createRestArguments") {
+							if (fn.instructionOpcode(allocation) === Op.createRestArguments) {
 								const lengths = exactRestLengths.get(target) ?? new Set();
 								lengths.add(length);
 								exactRestLengths.set(target, lengths);
@@ -1768,8 +1768,7 @@ function directEntryOpportunities(
 							const allocation = coreInstructionId(
 								fn.kernel.valueDefinitionOwner(receiver),
 							);
-							if (fn.instructionOpcodeName(allocation) !== "createRestArguments")
-								continue;
+							if (fn.instructionOpcode(allocation) !== Op.createRestArguments) continue;
 							const elements = inBoundsRestElements.get(target) ?? new Set();
 							elements.add(element.instruction);
 							inBoundsRestElements.set(target, elements);
@@ -2252,8 +2251,8 @@ class RecordPlanning {
 		let value = this.#summaries.targets.site(caller, call)?.arguments?.[argument];
 		while (value !== undefined && fn.kernel.valueDefinitionKind(value) === 1) {
 			const owner = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			const opcode = fn.instructionOpcodeName(owner);
-			if (opcode === "move") {
+			const opcode = fn.instructionOpcode(owner) | 0;
+			if (opcode === Op.move) {
 				value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(owner));
 				continue;
 			}
@@ -2261,7 +2260,7 @@ class RecordPlanning {
 				uses?.passes?.some(
 					(pass) => pass.instruction === call && pass.argument === argument,
 				) === true;
-			if (opcode === "createObjectShaped") {
+			if (opcode === Op.createObjectShaped) {
 				const uses = this.objectUses(caller, owner);
 				return passes(uses)
 					? {
@@ -2270,7 +2269,7 @@ class RecordPlanning {
 						}
 					: undefined;
 			}
-			const producer = opcode === "call" ? this.exactTarget(caller, owner) : undefined;
+			const producer = opcode === Op.call ? this.exactTarget(caller, owner) : undefined;
 			const fields = producer === undefined ? undefined : this.fields(producer);
 			return fields !== undefined && passes(this.resultUses(caller, owner, fields))
 				? { layout: fields }

@@ -2,6 +2,7 @@ import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreCallGraphIndex } from "./core-ir-call-targets.ts";
 import type { CoreDirectEntryPlan, CoreOptimizationPlan } from "./core-ir-regions.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreProgram } from "./core-store.ts";
 
 const omissionProofs = new WeakMap<
@@ -149,7 +150,7 @@ function findSpecializedOnlyFunctions(
 		}
 		for (const instruction of fn.instructionIds()) {
 			const opcode =
-				fn.instructionKind(instruction) === "operation"
+				fn.instructionCode(instruction) >= 0
 					? fn.instructionOpcodeName(instruction)
 					: undefined;
 			if (opcode === "loadCallee") candidates.delete(functionId);
@@ -180,9 +181,11 @@ function findSpecializedOnlyFunctions(
 				const values = targets.targets(functionId, fn.kernel.operandAt(start + operand));
 				if (values.functions.length === 0) continue;
 				if (opcode === undefined) {
-					const kind = fn.instructionKind(instruction);
+					const kind = fn.instructionCode(instruction) | 0;
 					if (
-						(kind === "branch" || kind === "guard" || kind === "switch") &&
+						(kind === CORE_TERMINATOR_CODES.branch ||
+							kind === CORE_TERMINATOR_CODES.guard ||
+							kind === CORE_TERMINATOR_CODES.switch) &&
 						operand === 0
 					)
 						continue;

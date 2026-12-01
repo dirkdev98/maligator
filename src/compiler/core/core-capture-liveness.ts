@@ -24,6 +24,7 @@ import {
 	coreUnreadModuleBindingStores,
 	coreReferencedGlobalSlots,
 } from "./core-module-globals.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreProgramFlowState } from "./core-program-flow-analysis.ts";
 import type { CoreChangeSet, CoreFunctionStore } from "./core-store.ts";
 import type { CoreProgram } from "./core-store.ts";
@@ -180,10 +181,9 @@ function forwardOwnCapturedLoads(
 	const slots = new Map<number, CellAccesses>();
 	for (const instruction of sites) {
 		if (!fn.isInstructionLive(instruction)) continue;
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode !== "loadCaptured" && opcode !== "storeCaptured") continue;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode !== Op.loadCaptured && opcode !== Op.storeCaptured) continue;
 		const { functionIndex, index } = fn.instructionAttributes(instruction);
 		if (
 			functionIndex !== fn.id ||
@@ -196,7 +196,7 @@ function forwardOwnCapturedLoads(
 			slot = { loads: [], stores: [] };
 			slots.set(index, slot);
 		}
-		(opcode === "loadCaptured" ? slot.loads : slot.stores).push(instruction);
+		(opcode === Op.loadCaptured ? slot.loads : slot.stores).push(instruction);
 	}
 	forwardCellLoads(program, fn, slots.values(), edit);
 }
@@ -218,10 +218,9 @@ function forwardEvaluatorGlobalLoads(
 	if (cells.size === 0) return;
 	const accesses = new Map<number, CellAccesses>();
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode !== "loadGlobal" && opcode !== "storeGlobal") continue;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode !== Op.loadGlobal && opcode !== Op.storeGlobal) continue;
 		const { index } = fn.instructionAttributes(instruction);
 		if (typeof index !== "number" || !cells.has(index)) continue;
 		let cell = accesses.get(index);
@@ -229,7 +228,7 @@ function forwardEvaluatorGlobalLoads(
 			cell = { loads: [], stores: [] };
 			accesses.set(index, cell);
 		}
-		(opcode === "loadGlobal" ? cell.loads : cell.stores).push(instruction);
+		(opcode === Op.loadGlobal ? cell.loads : cell.stores).push(instruction);
 	}
 	forwardCellLoads(program, fn, accesses.values(), edit);
 }
@@ -456,11 +455,10 @@ function onlyCalled(fn: CoreFunctionStore, value: CoreValueId): boolean {
 	if (fn.kernel.valueHandlerUseCount(value) !== 0) return false;
 	for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use)) {
 		const instruction = coreInstructionId(fn.kernel.useInstruction(use));
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") return false;
-		const opcode = header.opcode;
-		if (opcode === "throwIfTdz") continue;
-		if (opcode !== "call") return false;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) return false;
+		if (opcode === Op.throwIfTdz) continue;
+		if (opcode !== Op.call) return false;
 		const start = fn.kernel.instructionOperandStart(instruction);
 		for (let index = 1; index < fn.kernel.instructionOperandCount(instruction); index++)
 			if (fn.kernel.operandAt(start + index) === value) return false;
@@ -682,10 +680,7 @@ export function pruneCoreCaptureLiveness(
 			const fn = program.function(id);
 			for (const instruction of sites.get(id)?.captures ?? []) {
 				if (!fn.isInstructionLive(instruction)) continue;
-				if (
-					fn.instructionKind(instruction) === "operation" &&
-					fn.instructionOpcodeName(instruction) === "loadCaptured"
-				) {
+				if (fn.instructionCode(instruction) === Op.loadCaptured) {
 					const { functionIndex, index } = fn.instructionAttributes(instruction);
 					readers.add(key(functionIndex, index));
 				}
@@ -716,7 +711,7 @@ export function pruneCoreCaptureLiveness(
 			for (const instruction of list.captures) {
 				if (
 					!fn.isInstructionLive(instruction) ||
-					fn.instructionOpcodeName(instruction) !== "storeCaptured"
+					fn.instructionOpcode(instruction) !== Op.storeCaptured
 				)
 					continue;
 				const { functionIndex, index } = fn.instructionAttributes(instruction);

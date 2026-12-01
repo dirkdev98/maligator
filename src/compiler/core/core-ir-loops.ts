@@ -22,6 +22,8 @@ import {
 import type { CoreExactScalarKind } from "./core-ir-value-kinds.ts";
 import { coreBlockId, coreInstructionId } from "./core-ir.ts";
 import type { CoreBlockId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export type CoreLoopComparison = "<" | "<=" | ">" | ">=";
@@ -139,10 +141,9 @@ function exactNumber(
 	root: (value: CoreValueId) => CoreValueId,
 ): number | undefined {
 	const instruction = definitionInstruction(fn, root(value));
-	if (instruction === undefined || fn.instructionKind(instruction) !== "operation")
-		return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "createNumber" && opcode !== "createF64") return undefined;
+	if (instruction === undefined || fn.instructionCode(instruction) < 0) return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.createNumber && opcode !== Op.createF64) return undefined;
 	const valueAttribute = fn.instructionAttributes(instruction).value;
 	return typeof valueAttribute === "number" ? valueAttribute : undefined;
 }
@@ -221,11 +222,7 @@ function numericIdentityRoot(
 ): CoreValueId {
 	const resolved = root(value);
 	const instruction = definitionInstruction(fn, resolved);
-	if (
-		instruction === undefined ||
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "unary"
-	)
+	if (instruction === undefined || fn.instructionCode(instruction) !== Op.unary)
 		return resolved;
 	const operator = fn.instructionAttributes(instruction).operator;
 	const input = operand(fn, instruction, 0);
@@ -250,15 +247,14 @@ function recurrenceStep(
 	exactScalar?: (value: CoreValueId) => CoreExactScalarKind | undefined,
 ): { readonly instruction: CoreInstructionId; readonly step: number } | undefined {
 	const instruction = definitionInstruction(fn, root(update));
-	if (instruction === undefined || fn.instructionKind(instruction) !== "operation")
-		return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
+	if (instruction === undefined || fn.instructionCode(instruction) < 0) return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const inputCount = fn.kernel.instructionOperandCount(instruction);
 	const first = operand(fn, instruction, 0);
 	const second = operand(fn, instruction, 1);
 	const attributes = fn.instructionAttributes(instruction);
 	if (
-		opcode === "unary" &&
+		opcode === Op.unary &&
 		inputCount === 1 &&
 		first !== undefined &&
 		numericIdentityRoot(fn, first, root, exactScalar) === root(parameter)
@@ -267,7 +263,7 @@ function recurrenceStep(
 		if (attributes.operator === "decrement") return { instruction, step: -1 };
 	}
 	if (
-		opcode !== "binary" ||
+		opcode !== Op.binary ||
 		inputCount !== 2 ||
 		first === undefined ||
 		second === undefined ||
@@ -297,15 +293,11 @@ function loopComparison(
 	exactScalar?: (value: CoreValueId) => CoreExactScalarKind | undefined,
 ): CoreInductionVariable["comparison"] | undefined {
 	const terminator = fn.blockTerminator(loop.header);
-	if (fn.instructionKind(terminator) !== "branch") return undefined;
+	if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.branch) return undefined;
 	const terminatorOperandStart = fn.kernel.instructionOperandStart(terminator);
 	const conditionValue = fn.kernel.operandAt(terminatorOperandStart);
 	const condition = definitionInstruction(fn, root(conditionValue));
-	if (
-		condition === undefined ||
-		fn.instructionKind(condition) !== "operation" ||
-		fn.instructionOpcodeName(condition) !== "binary"
-	)
+	if (condition === undefined || fn.instructionCode(condition) !== Op.binary)
 		return undefined;
 	const inputCount = fn.kernel.instructionOperandCount(condition);
 	const first = operand(fn, condition, 0);
@@ -468,17 +460,14 @@ export function analyzeCoreLoopInductions(
 	const relations = new Map<CoreValueId, Array<RelationalRefinement>>();
 	for (const block of fn.blockIds()) {
 		const terminator = fn.blockTerminator(block);
-		const kind = fn.instructionKind(terminator);
-		if (kind !== "branch" && kind !== "guard") continue;
+		const kind = fn.instructionCode(terminator) | 0;
+		if (kind !== CORE_TERMINATOR_CODES.branch && kind !== CORE_TERMINATOR_CODES.guard)
+			continue;
 		const conditionValue = fn.kernel.operandAt(
 			fn.kernel.instructionOperandStart(terminator),
 		);
 		const definition = definitionInstruction(fn, root(conditionValue));
-		if (
-			definition === undefined ||
-			fn.instructionKind(definition) !== "operation" ||
-			fn.instructionOpcodeName(definition) !== "binary"
-		)
+		if (definition === undefined || fn.instructionCode(definition) !== Op.binary)
 			continue;
 		const inputCount = fn.kernel.instructionOperandCount(definition);
 		const first = operand(fn, definition, 0);
@@ -606,7 +595,7 @@ export function analyzeCoreLoopInductions(
 				if (
 					range === undefined &&
 					definition !== undefined &&
-					fn.instructionOpcodeName(definition) === "unary"
+					fn.instructionOpcode(definition) === Op.unary
 				) {
 					const input = operand(fn, definition, 0)!;
 					const operator = fn.instructionAttributes(definition).operator;
@@ -619,7 +608,7 @@ export function analyzeCoreLoopInductions(
 				if (
 					range === undefined &&
 					definition !== undefined &&
-					fn.instructionOpcodeName(definition) === "binary"
+					fn.instructionOpcode(definition) === Op.binary
 				) {
 					const left = operand(fn, definition, 0)!;
 					const right = operand(fn, definition, 1)!;
@@ -897,8 +886,9 @@ export function analyzeCoreLoopInductions(
 			if (initial === undefined || initial === null || budget.remaining-- <= 0)
 				return initial;
 			const terminator = fn.blockTerminator(cfg.edges.from(edge));
-			const kind = fn.instructionKind(terminator);
-			if (kind !== "branch" && kind !== "guard") return initial;
+			const kind = fn.instructionCode(terminator) | 0;
+			if (kind !== CORE_TERMINATOR_CODES.branch && kind !== CORE_TERMINATOR_CODES.guard)
+				return initial;
 			const edges = cfg.successors[cfg.edges.from(edge)]!.filter(
 				(edge) => cfg.edges.kind(edge) === "ordinary",
 			);
@@ -912,7 +902,7 @@ export function analyzeCoreLoopInductions(
 			if (yesTaken === noTaken) return initial;
 			const condition = operand(fn, terminator, 0)!;
 			const definition = definitionInstruction(fn, root(condition));
-			if (definition === undefined || fn.instructionOpcodeName(definition) !== "binary")
+			if (definition === undefined || fn.instructionOpcode(definition) !== Op.binary)
 				return initial;
 			let operator = comparison(fn.instructionAttributes(definition).operator);
 			const left = operand(fn, definition, 0);
@@ -948,8 +938,8 @@ export function analyzeCoreLoopInductions(
 	const query = rangeQuery();
 	const hasBoundedProducer = [...fn.instructionIds()].some(
 		(instruction) =>
-			fn.instructionKind(instruction) === "operation" &&
-			((fn.instructionOpcodeName(instruction) === "binary" &&
+			fn.instructionCode(instruction) >= 0 &&
+			((fn.instructionOpcode(instruction) === Op.binary &&
 				["&", ">>>"].includes(
 					fn.instructionAttributes(instruction).operator as string,
 				)) ||

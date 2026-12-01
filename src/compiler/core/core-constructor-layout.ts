@@ -1,6 +1,7 @@
 import type { CoreClassLayout } from "./core-class-layouts.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 /** The runtime's MAL_SHAPE_MAX_INLINE_SLOTS: a shaped slot index fits in a u8. */
@@ -15,7 +16,7 @@ function rootDefinition(
 	while (!seen.has(value) && fn.kernel.valueDefinitionKind(value) === 1) {
 		seen.add(value);
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(definition) !== "move") return definition;
+		if (fn.instructionOpcode(definition) !== Op.move) return definition;
 		if (fn.kernel.instructionOperandCount(definition) !== 1) return undefined;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
 	}
@@ -37,15 +38,14 @@ export function coreConstructorSlotReserve(
 	// Private elements share the instance's shape slots; each install names a distinct element.
 	let privateElements = 0;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		if (
-			opcode !== "storePropertyStatic" &&
-			opcode !== "storeProperty" &&
-			opcode !== "defineProperty" &&
-			opcode !== "definePrivate" &&
-			opcode !== "initPrivateFields"
+			opcode !== Op.storePropertyStatic &&
+			opcode !== Op.storeProperty &&
+			opcode !== Op.defineProperty &&
+			opcode !== Op.definePrivate &&
+			opcode !== Op.initPrivateFields
 		)
 			continue;
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
@@ -53,28 +53,25 @@ export function coreConstructorSlotReserve(
 		const receiverDefinition = rootDefinition(fn, receiver);
 		if (
 			receiverDefinition === undefined ||
-			fn.instructionOpcodeName(receiverDefinition) !== "loadThis"
+			fn.instructionOpcode(receiverDefinition) !== Op.loadThis
 		)
 			continue;
-		if (opcode === "definePrivate") {
+		if (opcode === Op.definePrivate) {
 			privateElements++;
 			continue;
 		}
-		if (opcode === "initPrivateFields") {
+		if (opcode === Op.initPrivateFields) {
 			privateElements += fn.kernel.instructionOperandCount(instruction) - 1;
 			continue;
 		}
-		if (opcode === "storePropertyStatic") {
+		if (opcode === Op.storePropertyStatic) {
 			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 			if (typeof stringIndex === "number") keys.add(stringIndex);
 			continue;
 		}
 		const key = fn.kernel.operandAt(operandStart + 1);
 		const definition = rootDefinition(fn, key);
-		if (
-			definition === undefined ||
-			fn.instructionOpcodeName(definition) !== "createString"
-		)
+		if (definition === undefined || fn.instructionOpcode(definition) !== Op.createString)
 			continue;
 		const stringIndex = fn.instructionAttributes(definition).stringIndex;
 		if (typeof stringIndex === "number") keys.add(stringIndex);

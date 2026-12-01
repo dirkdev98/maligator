@@ -56,6 +56,7 @@ import type {
 import type { CoreAttributeValue } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import { coreNativeInvocation } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type {
 	CoreProgramFlowLocalTransfers,
 	CoreProgramFlowPublishedFunctionSummary,
@@ -65,6 +66,7 @@ import type {
 	CoreProgramFlowSummaryState,
 } from "./core-program-flow.ts";
 import { coreReadAccessorSummary } from "./core-read-accessors.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export const CORE_CALL_EFFECT_SUMMARY_FACT = "call-effect-summary";
@@ -232,10 +234,10 @@ function returnOriginPlan(
 			if (inputs.length > 0) node = { value, inputs };
 		} else if (fn.kernel.valueDefinitionKind(value) === 1) {
 			const instruction = coreInstructionId(owner);
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction);
 			const projection = coreBuiltinResultProjection(fn, instruction);
 			const input =
-				opcode === "move"
+				opcode === Op.move
 					? fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction))
 					: projection?.input;
 			if (input !== undefined) {
@@ -476,7 +478,7 @@ function conditionalOwnSlotEffects(
 				}
 			} else if (
 				fn.kernel.valueDefinitionKind(candidate) === 1 &&
-				fn.instructionOpcodeName(owner as CoreInstructionId) === "move"
+				fn.instructionOpcode(owner as CoreInstructionId) === Op.move
 			) {
 				pending.push(
 					fn.kernel.operandAt(
@@ -575,13 +577,13 @@ function conditionalOwnSlotEffects(
 	}
 	for (const block of cfg.reachable) {
 		const terminator = fn.blockTerminator(block);
-		const kind = fn.instructionKind(terminator);
-		if (kind === "return" || kind === "throw") {
+		const kind = fn.instructionCode(terminator) | 0;
+		if (kind === CORE_TERMINATOR_CODES.return || kind === CORE_TERMINATOR_CODES.throw) {
 			retain(
 				fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)),
-				kind === "return" ? "returned" : "retained",
+				kind === CORE_TERMINATOR_CODES.return ? "returned" : "retained",
 			);
-			if (kind === "throw")
+			if (kind === CORE_TERMINATOR_CODES.throw)
 				residualEffects = joinEffectSummaries(residualEffects, {
 					...NO_EFFECT_SUMMARY,
 					mayThrow: true,
@@ -762,7 +764,7 @@ function analyzeLocalSummary(
 		const native = coreNativeInvocation(fn, instruction);
 		const instructionEffects = coreInstructionEffects(fn, instruction);
 		const callback =
-			descriptor.opcode === "callKnown"
+			descriptor.id === Op.callKnown
 				? coreBuiltinCallbackInvocation(fn, instruction)
 				: undefined;
 		if (callback !== undefined) builtinCallbacks.push(callback);
@@ -783,8 +785,8 @@ function analyzeLocalSummary(
 		const operandCount = fn.kernel.instructionOperandCount(instruction);
 		const observesOperands =
 			descriptor.observesOperands ||
-			descriptor.opcode === "move" ||
-			(descriptor.opcode === "callKnown" &&
+			descriptor.id === Op.move ||
+			(descriptor.id === Op.callKnown &&
 				coreKnownBuiltinOnlyObservesOperands(fn, instruction));
 		for (let operandIndex = 0; operandIndex < operandCount; operandIndex++) {
 			const value = fn.kernel.operandAt(operandStart + operandIndex);
@@ -831,14 +833,14 @@ function analyzeLocalSummary(
 	const returnedValues: Array<CoreValueId> = [];
 	for (const block of cfg.reachable) {
 		const terminator = fn.blockTerminator(block);
-		const kind = fn.instructionKind(terminator);
-		if (kind === "throw") {
+		const kind = fn.instructionCode(terminator) | 0;
+		if (kind === CORE_TERMINATOR_CODES.throw) {
 			effects = joinEffectSummaries(effects, {
 				...NO_EFFECT_SUMMARY,
 				mayThrow: true,
 			});
 		}
-		if (kind !== "return") continue;
+		if (kind !== CORE_TERMINATOR_CODES.return) continue;
 		const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
 		returnedValues.push(value);
 		const origin = origins[value]!;

@@ -3,6 +3,7 @@ import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreExactHeapBrand } from "./core-heap-brands.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreModulePrivateNames } from "./core-private-names.ts";
 import type { CoreModulePrivateNameIndex } from "./core-private-names.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -42,7 +43,7 @@ function definition(
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+		if (fn.instructionOpcode(instruction) !== Op.move) return instruction;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 	}
 	return undefined;
@@ -90,13 +91,13 @@ export class CorePrivateFieldKeys {
 	key(fn: CoreFunctionStore, value: CoreValueId): string | undefined {
 		const load = definition(fn, value);
 		if (load === undefined) return undefined;
-		const opcode = fn.instructionOpcodeName(load);
+		const opcode = fn.instructionOpcode(load) | 0;
 		const attributes = fn.instructionAttributes(load);
-		if (opcode === "loadCaptured") {
+		if (opcode === Op.loadCaptured) {
 			const key = capturedSlotKey(attributes.functionIndex, attributes.index);
 			return key !== undefined && this.#captured.has(key) ? key : undefined;
 		}
-		if (opcode !== "loadGlobal") return undefined;
+		if (opcode !== Op.loadGlobal) return undefined;
 		const slot = this.#names.keySlot(fn, value);
 		return slot === undefined ? undefined : `g:${slot}`;
 	}
@@ -105,10 +106,9 @@ export class CorePrivateFieldKeys {
 	writes(fn: CoreFunctionStore): ReadonlyArray<CorePrivateFieldWrite> | undefined {
 		const writes: Array<CorePrivateFieldWrite> = [];
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
-			if (opcode === "definePrivate" || opcode === "storePrivate") {
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
+			if (opcode === Op.definePrivate || opcode === Op.storePrivate) {
 				const key = this.key(fn, operand(fn, instruction, 1));
 				if (key === undefined) return undefined;
 				writes.push({
@@ -116,9 +116,9 @@ export class CorePrivateFieldKeys {
 					key,
 					receiver: operand(fn, instruction, 0),
 					value: operand(fn, instruction, 2),
-					defines: opcode === "definePrivate",
+					defines: opcode === Op.definePrivate,
 				});
-			} else if (opcode === "initPrivateFields") {
+			} else if (opcode === Op.initPrivateFields) {
 				const count = fn.kernel.instructionOperandCount(instruction);
 				for (let index = 1; index < count; index++) {
 					const key = this.key(fn, operand(fn, instruction, index));
@@ -154,7 +154,7 @@ function privateKeyEscapes(
 	for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use)) {
 		if (fn.kernel.useLive(use) === 0) continue;
 		const instruction = fn.kernel.useInstruction(use);
-		if (fn.instructionKind(instruction) !== "operation") return true;
+		if (fn.instructionCode(instruction) < 0) return true;
 		const opcode = fn.instructionOpcodeName(instruction);
 		const position = fn.kernel.useOperand(use);
 		if (opcode === "move") {
@@ -187,22 +187,21 @@ export function corePrivateFieldKeys(
 	for (const id of program.functionIds()) {
 		const fn = program.function(id);
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const attributes = fn.kernel.instructionAttributes(instruction);
-			if (opcode === "createPrivateNames" && Array.isArray(attributes.capturedIndices)) {
+			if (opcode === Op.createPrivateNames && Array.isArray(attributes.capturedIndices)) {
 				for (const index of attributes.capturedIndices) {
 					const key = capturedSlotKey(attributes.functionIndex, index);
 					if (key !== undefined) captured.add(key);
 				}
-			} else if (opcode === "storeCaptured") {
+			} else if (opcode === Op.storeCaptured) {
 				const key = capturedSlotKey(attributes.functionIndex, attributes.index);
 				if (key !== undefined) stored.add(key);
-			} else if (opcode === "loadCaptured" || opcode === "loadGlobal") {
+			} else if (opcode === Op.loadCaptured || opcode === Op.loadGlobal) {
 				// Slot identity, not `key()`: a load before the name exists still hands it out.
 				const key =
-					opcode === "loadCaptured"
+					opcode === Op.loadCaptured
 						? capturedSlotKey(attributes.functionIndex, attributes.index)
 						: typeof attributes.index === "number" && moduleSlots.has(attributes.index)
 							? `g:${attributes.index}`
@@ -256,7 +255,7 @@ export class CorePrivateFieldFacts {
 		fn: CoreFunctionStore,
 		instruction: CoreInstructionId,
 	): CompilerValueKindMask | undefined {
-		if (fn.instructionOpcodeName(instruction) !== "loadPrivate") return undefined;
+		if (fn.instructionOpcode(instruction) !== Op.loadPrivate) return undefined;
 		const kinds = this.field(fn, operand(fn, instruction, 1))?.kinds;
 		return kinds === 0 ? undefined : kinds;
 	}
@@ -267,12 +266,12 @@ export class CorePrivateFieldFacts {
 		instruction: CoreInstructionId,
 	): CompilerValueKindMask | undefined {
 		if (
-			fn.instructionOpcodeName(instruction) !== "loadProperty" ||
+			fn.instructionOpcode(instruction) !== Op.loadProperty ||
 			fn.kernel.instructionOperandCount(instruction) !== 2
 		)
 			return undefined;
 		const source = definition(fn, operand(fn, instruction, 0));
-		return source === undefined || fn.instructionOpcodeName(source) !== "loadPrivate"
+		return source === undefined || fn.instructionOpcode(source) !== Op.loadPrivate
 			? undefined
 			: this.field(fn, operand(fn, source, 1))?.elements;
 	}

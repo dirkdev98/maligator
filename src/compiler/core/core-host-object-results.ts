@@ -47,6 +47,7 @@ import {
 import type { CoreHostSlots } from "./core-host-results.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreProgramFlowTargetIndex } from "./core-program-flow.ts";
 import {
 	coreIntrinsicPromiseStaticCall,
@@ -345,7 +346,7 @@ function hostReceiver(
 	const installed =
 		slots === undefined ? undefined : coreHostSlotValue(program, fn, value, slots);
 	if (installed?.installedObject === true) return installed.hostObject;
-	if (fn.instructionOpcodeName(producer) !== "awaitFulfilled") {
+	if (fn.instructionOpcode(producer) !== Op.awaitFulfilled) {
 		const result = producerContract(producer);
 		return result?.kind === "return"
 			? coreHostCompletion(program, fn, producer, result, true)?.immediate.hostObject
@@ -392,16 +393,16 @@ export function coreHostObjectResult(
 	budget = 8,
 ): HostResultContract | undefined {
 	if (budget === 0) return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	if (
-		opcode !== "construct" &&
-		opcode !== "call" &&
-		opcode !== "loadPropertyStatic" &&
-		opcode !== "loadProperty"
+		opcode !== Op.construct &&
+		opcode !== Op.call &&
+		opcode !== Op.loadPropertyStatic &&
+		opcode !== Op.loadProperty
 	)
 		return undefined;
 	const start = fn.kernel.instructionOperandStart(instruction);
-	if (opcode === "construct") {
+	if (opcode === Op.construct) {
 		const callee = fn.kernel.operandAt(start);
 		const brand = hostConstructor(program, fn, callee, slots);
 		return brand === undefined
@@ -415,7 +416,7 @@ export function coreHostObjectResult(
 					value: { mask: COMPILER_VALUE_KIND_OBJECT, hostObject: brand },
 				};
 	}
-	if (opcode === "loadPropertyStatic" || opcode === "loadProperty") {
+	if (opcode === Op.loadPropertyStatic || opcode === Op.loadProperty) {
 		const name = coreHostPropertyName(program, fn, instruction);
 		const receiver = fn.kernel.operandAt(start);
 		if (name !== undefined) {
@@ -501,12 +502,12 @@ export function coreHostCallbackMemberCandidate(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const start = fn.kernel.instructionOperandStart(instruction);
 	const load =
-		opcode === "call"
+		opcode === Op.call
 			? definition(fn, fn.kernel.operandAt(start))
-			: opcode === "loadProperty" || opcode === "loadPropertyStatic"
+			: opcode === Op.loadProperty || opcode === Op.loadPropertyStatic
 				? instruction
 				: undefined;
 	if (load === undefined) return false;
@@ -551,9 +552,9 @@ export function coreHostCallbackReceivers(
 			}
 		}
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
-			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode === "createFunction") {
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
+			if (opcode === Op.createFunction) {
 				const index = fn.instructionAttributes(instruction).functionIndex;
 				if (typeof index === "number") {
 					const target = coreFunctionId(index);
@@ -562,7 +563,7 @@ export function coreHostCallbackReceivers(
 			}
 			if (
 				nodeTest &&
-				opcode === "call" &&
+				opcode === Op.call &&
 				fn.instructionAttributes(instruction).argumentMode === undefined
 			) {
 				const contract = corePlatformSourceResult(
@@ -586,7 +587,7 @@ export function coreHostCallbackReceivers(
 					}
 				}
 			}
-			if (opcode !== "construct" || fn.kernel.instructionOperandCount(instruction) < 2)
+			if (opcode !== Op.construct || fn.kernel.instructionOperandCount(instruction) < 2)
 				continue;
 			const start = fn.kernel.instructionOperandStart(instruction);
 			const kind = hostConstructor(program, fn, fn.kernel.operandAt(start), slots);
@@ -632,9 +633,9 @@ export function coreHostCallbackReceivers(
 				// that object can retrieve and invoke its own or another hook.
 				if (
 					[...callback.instructionIds()].some((id) => {
-						if (callback.instructionKind(id) !== "operation") return false;
-						const op = callback.instructionOpcodeName(id);
-						return op === "loadThis" || op === "loadCallee";
+						if (callback.instructionCode(id) < 0) return false;
+						const op = callback.instructionOpcode(id) | 0;
+						return op === Op.loadThis || op === Op.loadCallee;
 					})
 				)
 					break;
@@ -649,7 +650,7 @@ export function coreHostCallbackReceivers(
 					const constant = definition(fn, type);
 					if (
 						constant === undefined ||
-						fn.instructionOpcodeName(constant) !== "createString"
+						fn.instructionOpcode(constant) !== Op.createString
 					)
 						continue;
 					const index = fn.instructionAttributes(constant).stringIndex;
@@ -791,7 +792,7 @@ export function coreHostMemberIdentitiesAreStable(
 			);
 		};
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			// Packaged platform routines initialize private state. A copy of an
 			// application operation still needs its own mutation proof.
 			const platform = fn.metadata.canonicalPlatformSource;
@@ -809,27 +810,27 @@ export function coreHostMemberIdentitiesAreStable(
 				)
 					continue;
 			}
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			const attrs = fn.instructionAttributes(instruction);
 			if (
-				opcode === "loadGlobal" &&
+				opcode === Op.loadGlobal &&
 				NATIVE_OBJECT_WRITERS.has(coreHostSlotName(fn, instruction, slots) ?? "")
 			)
 				return false;
 			if (
 				hasTls &&
-				opcode === "loadGlobal" &&
+				opcode === Op.loadGlobal &&
 				TLS_MUTATOR_ROUTES.has(coreHostSlotName(fn, instruction, slots) ?? "") &&
 				!usedOnlyAsCallee(fn, instruction)
 			)
 				return false;
 			if (
-				opcode === "loadGlobal" &&
+				opcode === Op.loadGlobal &&
 				coreHostSlotName(fn, instruction, slots) === "promisify" &&
 				!usedOnlyAsCallee(fn, instruction, program)
 			)
 				return false;
-			if (opcode === "loadPrimordial" && typeof attrs.nodeIndex === "number") {
+			if (opcode === Op.loadPrimordial && typeof attrs.nodeIndex === "number") {
 				const name = getPrimordialCatalog().nodes[attrs.nodeIndex]?.[0];
 				if (
 					name !== undefined &&
@@ -838,11 +839,11 @@ export function coreHostMemberIdentitiesAreStable(
 				)
 					return false;
 			}
-			if (opcode === "loadProperty" || opcode === "loadPropertyStatic") {
+			if (opcode === Op.loadProperty || opcode === Op.loadPropertyStatic) {
 				const key = coreHostPropertyName(program, fn, instruction);
 				if (key === undefined) {
 					const computed =
-						opcode === "loadProperty"
+						opcode === Op.loadProperty
 							? fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1)
 							: undefined;
 					const keyProducer =
@@ -878,33 +879,33 @@ export function coreHostMemberIdentitiesAreStable(
 				const global =
 					implicitGlobal ||
 					(receiver !== undefined &&
-						fn.instructionOpcodeName(receiver) === "loadIntrinsic" &&
+						fn.instructionOpcode(receiver) === Op.loadIntrinsic &&
 						fn.instructionAttributes(receiver).intrinsic === "globalThis");
 				return (global ? PROTECTED_GLOBALS : PROTECTED_PROPERTIES).has(
 					program.stringConstantText(index),
 				);
 			};
 			if (
-				opcode === "storeGlobalProperty" ||
-				opcode === "declareGlobalLexical" ||
-				(opcode === "globalBindingQuery" && attrs.query === "delete") ||
-				opcode === "storePropertyStatic"
+				opcode === Op.storeGlobalProperty ||
+				opcode === Op.declareGlobalLexical ||
+				(opcode === Op.globalBindingQuery && attrs.query === "delete") ||
+				opcode === Op.storePropertyStatic
 			) {
 				const key =
-					opcode === "storePropertyStatic" ? attrs.stringIndex : attrs.nameStringIndex;
-				if (protectedKey(key, opcode !== "storePropertyStatic")) return false;
-			} else if (opcode === "storeProperty" || opcode === "defineProperty") {
+					opcode === Op.storePropertyStatic ? attrs.stringIndex : attrs.nameStringIndex;
+				if (protectedKey(key, opcode !== Op.storePropertyStatic)) return false;
+			} else if (opcode === Op.storeProperty || opcode === Op.defineProperty) {
 				const key = definition(
 					fn,
 					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1),
 				);
 				if (key === undefined) return false;
-				const keyOpcode = fn.instructionOpcodeName(key);
+				const keyOpcode = fn.instructionOpcode(key) | 0;
 				switch (keyOpcode) {
-					case "createNumber":
-					case "createF64":
+					case Op.createNumber:
+					case Op.createF64:
 						break;
-					case "createString": {
+					case Op.createString: {
 						const index = fn.instructionAttributes(key).stringIndex;
 						if (protectedKey(index)) return false;
 						break;
@@ -913,17 +914,17 @@ export function coreHostMemberIdentitiesAreStable(
 						return false;
 				}
 			} else if (
-				opcode === "setPrototype" ||
-				opcode === "storeSuperProperty" ||
-				opcode === "defineAccessor" ||
-				opcode === "deleteProperty" ||
-				opcode === "mergeDataProperties" ||
-				opcode === "withEnter" ||
-				opcode === "initGlobalVars"
+				opcode === Op.setPrototype ||
+				opcode === Op.storeSuperProperty ||
+				opcode === Op.defineAccessor ||
+				opcode === Op.deleteProperty ||
+				opcode === Op.mergeDataProperties ||
+				opcode === Op.withEnter ||
+				opcode === Op.initGlobalVars
 			)
 				return false;
 			if (
-				opcode !== "callKnown" &&
+				opcode !== Op.callKnown &&
 				fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer === undefined
 			)
 				continue;
@@ -936,12 +937,12 @@ export function coreHostMemberIdentitiesAreStable(
 				callee.functions.length > 0
 			)
 				continue;
-			if (opcode === "call") {
+			if (opcode === Op.call) {
 				const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 				const producer = definition(fn, value);
 				if (
 					producer !== undefined &&
-					fn.instructionOpcodeName(producer) === "loadIntrinsic"
+					fn.instructionOpcode(producer) === Op.loadIntrinsic
 				) {
 					const name = fn.instructionAttributes(producer).intrinsic;
 					if (typeof name === "string" && MODULE_EVALUATORS.has(name)) continue;
@@ -977,7 +978,7 @@ export function coreHostMemberIdentitiesAreStable(
 				}
 			}
 			if (
-				opcode === "construct" &&
+				opcode === Op.construct &&
 				fn.kernel.instructionOperandCount(instruction) === 1
 			) {
 				const producer = definition(
@@ -986,7 +987,7 @@ export function coreHostMemberIdentitiesAreStable(
 				);
 				if (
 					producer !== undefined &&
-					fn.instructionOpcodeName(producer) === "loadPrimordial"
+					fn.instructionOpcode(producer) === Op.loadPrimordial
 				) {
 					const { nodeIndex } = fn.instructionAttributes(producer);
 					const name =
@@ -998,7 +999,7 @@ export function coreHostMemberIdentitiesAreStable(
 				}
 			}
 			if (
-				opcode === "callKnown" &&
+				opcode === Op.callKnown &&
 				attrs.construct === true &&
 				attrs.knownBuiltinCall !== undefined &&
 				fn.kernel.instructionOperandCount(instruction) === 1 &&
@@ -1066,15 +1067,11 @@ function usedOnlyAsCallee(
 		if (
 			symbolOwner !== undefined &&
 			fn.kernel.useOperand(use) === 0 &&
-			fn.instructionKind(consumer) === "operation" &&
+			fn.instructionCode(consumer) >= 0 &&
 			coreHostPropertyName(symbolOwner, fn, consumer) === "custom"
 		)
 			continue;
-		if (
-			fn.kernel.useOperand(use) !== 0 ||
-			fn.instructionKind(consumer) !== "operation" ||
-			fn.instructionOpcodeName(consumer) !== "call"
-		)
+		if (fn.kernel.useOperand(use) !== 0 || fn.instructionCode(consumer) !== Op.call)
 			return false;
 	}
 	return true;

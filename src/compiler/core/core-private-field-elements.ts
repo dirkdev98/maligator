@@ -10,6 +10,7 @@ import { coreTerminatorInput } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CorePrivateFieldKeys } from "./core-private-field-facts.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -123,7 +124,7 @@ function unmoved(fn: CoreFunctionStore, value: CoreValueId): CoreValueId {
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return value;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(instruction) !== "move") return value;
+		if (fn.instructionOpcode(instruction) !== Op.move) return value;
 		value = operand(fn, instruction, 0);
 	}
 	return value;
@@ -135,8 +136,8 @@ function definition(
 ): CoreInstructionId | undefined {
 	value = unmoved(fn, value);
 	return fn.kernel.valueDefinitionKind(value) === 1 &&
-		fn.instructionOpcodeName(coreInstructionId(fn.kernel.valueDefinitionOwner(value))) !==
-			"move"
+		fn.instructionOpcode(coreInstructionId(fn.kernel.valueDefinitionOwner(value))) !==
+			Op.move
 		? coreInstructionId(fn.kernel.valueDefinitionOwner(value))
 		: undefined;
 }
@@ -148,8 +149,8 @@ export function coreValueIsNullishConstant(
 ): boolean {
 	const source = definition(fn, value);
 	if (source === undefined) return false;
-	const opcode = fn.instructionOpcodeName(source);
-	return opcode === "createUndefined" || opcode === "createNull";
+	const opcode = fn.instructionOpcode(source) | 0;
+	return opcode === Op.createUndefined || opcode === Op.createNull;
 }
 
 function stringConstant(program: CoreProgram, index: unknown): string | undefined {
@@ -228,15 +229,15 @@ export class CorePrivateFieldElements {
 
 	/** The property a static or string-keyed access names. */
 	#staticName(fn: CoreFunctionStore, instruction: CoreInstructionId): string | undefined {
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode === "loadPropertyStatic" || opcode === "storePropertyStatic")
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (opcode === Op.loadPropertyStatic || opcode === Op.storePropertyStatic)
 			return stringConstant(
 				this.#program,
 				fn.instructionAttributes(instruction).stringIndex,
 			);
-		if (opcode !== "loadProperty" && opcode !== "storeProperty") return undefined;
+		if (opcode !== Op.loadProperty && opcode !== Op.storeProperty) return undefined;
 		const key = definition(fn, operand(fn, instruction, 1));
-		return key !== undefined && fn.instructionOpcodeName(key) === "createString"
+		return key !== undefined && fn.instructionOpcode(key) === Op.createString
 			? stringConstant(this.#program, fn.instructionAttributes(key).stringIndex)
 			: undefined;
 	}
@@ -338,16 +339,15 @@ export class CorePrivateFieldElements {
 		const allocations: Array<CoreInstructionId> = [];
 		const fieldWrites: Array<readonly [CoreInstructionId, string]> = [];
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
-			if (opcode === "loadPrivate") {
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
+			if (opcode === Op.loadPrivate) {
 				const key = this.#keys.key(fn, operand(fn, instruction, 1));
 				if (key !== undefined && this.#arrayKeys.has(key))
 					seeds.push([result(fn, instruction), this.#node(`k:${key}`)]);
-			} else if (opcode === "createArray" || opcode === "createArrayFromIterable") {
+			} else if (opcode === Op.createArray || opcode === Op.createArrayFromIterable) {
 				allocations.push(instruction);
-			} else if (opcode === "storePrivate" || opcode === "definePrivate") {
+			} else if (opcode === Op.storePrivate || opcode === Op.definePrivate) {
 				const key = this.#keys.key(fn, operand(fn, instruction, 1));
 				if (key !== undefined && this.#arrayKeys.has(key))
 					fieldWrites.push([instruction, key]);
@@ -388,8 +388,7 @@ export class CorePrivateFieldElements {
 		}
 		for (const instruction of fn.instructionIds())
 			if (
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "move" &&
+				fn.instructionCode(instruction) === Op.move &&
 				fn.kernel.instructionResultCount(instruction) === 1
 			)
 				flow(operand(fn, instruction, 0), result(fn, instruction));
@@ -472,10 +471,7 @@ export class CorePrivateFieldElements {
 		};
 		const blindCallback = (value: CoreValueId, arrayParameter: number): boolean => {
 			const creation = definition(fn, value);
-			if (
-				creation === undefined ||
-				fn.instructionOpcodeName(creation) !== "createFunction"
-			)
+			if (creation === undefined || fn.instructionOpcode(creation) !== Op.createFunction)
 				return false;
 			const target = fn.instructionAttributes(creation).functionIndex;
 			if (typeof target !== "number") return false;
@@ -483,7 +479,7 @@ export class CorePrivateFieldElements {
 			if (callback.parameterCount > arrayParameter) return false;
 			for (const instruction of callback.instructionIds())
 				if (
-					callback.instructionKind(instruction) === "operation" &&
+					callback.instructionCode(instruction) >= 0 &&
 					ARGUMENT_READERS.has(callback.instructionOpcodeName(instruction))
 				)
 					return false;
@@ -495,26 +491,26 @@ export class CorePrivateFieldElements {
 			position: number,
 			nodes: Set<number>,
 		) => {
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			const value = operand(fn, instruction, position);
 			switch (opcode) {
-				case "move":
-				case "rootUse":
-				case "throwIfTdz":
-				case "isEmpty":
-				case "typeofCompare":
-				case "loadPropertyStatic":
-				case "loadPrivate":
-				case "hasPrivate":
-				case "getIterator":
-				case "deleteProperty":
+				case Op.move:
+				case Op.rootUse:
+				case Op.throwIfTdz:
+				case Op.isEmpty:
+				case Op.typeofCompare:
+				case Op.loadPropertyStatic:
+				case Op.loadPrivate:
+				case Op.hasPrivate:
+				case Op.getIterator:
+				case Op.deleteProperty:
 					return;
-				case "loadProperty":
+				case Op.loadProperty:
 					if (position !== 0) break;
 					if (exact(value) !== undefined) loads.set(instruction, [...nodes]);
 					return;
-				case "storeProperty":
-				case "defineProperty":
+				case Op.storeProperty:
+				case Op.defineProperty:
 					if (position !== 0 || fn.kernel.instructionOperandCount(instruction) !== 3)
 						break;
 					if (this.#staticName(fn, instruction) === "length") return;
@@ -524,18 +520,18 @@ export class CorePrivateFieldElements {
 						value: operand(fn, instruction, 2),
 					});
 					return;
-				case "storePropertyStatic":
+				case Op.storePropertyStatic:
 					if (position === 0 && this.#staticName(fn, instruction) === "length") return;
 					break;
-				case "storePrivate":
-				case "definePrivate":
+				case Op.storePrivate:
+				case Op.definePrivate:
 					if (position === 0) return;
 					if (position === 2) {
 						const key = this.#keys.key(fn, operand(fn, instruction, 1));
 						if (key !== undefined && this.#arrayKeys.has(key)) return;
 					}
 					break;
-				case "createArrayFromIterable": {
+				case Op.createArrayFromIterable: {
 					const copied = exact(value);
 					const to = this.#nodes.get(`a:${fn.id}:${instruction}`);
 					if (to === undefined) return;
@@ -543,17 +539,17 @@ export class CorePrivateFieldElements {
 					else this.#copies.push({ from: [...copied], to });
 					return;
 				}
-				case "binary": {
+				case Op.binary: {
 					const operator = fn.instructionAttributes(instruction).operator;
 					if (operator === "===" || operator === "!==") return;
 					break;
 				}
-				case "unary": {
+				case Op.unary: {
 					const operator = fn.instructionAttributes(instruction).operator;
 					if (operator === "!" || operator === "typeof" || operator === "void") return;
 					break;
 				}
-				case "call": {
+				case Op.call: {
 					if (position === 0) return;
 					const known = method(instruction);
 					if (known === undefined) break;
@@ -586,7 +582,7 @@ export class CorePrivateFieldElements {
 			for (const node of nodes) escapes.add(node);
 		};
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const count = fn.kernel.instructionOperandCount(instruction);
 			for (let position = 0; position < count; position++) {
 				const nodes = tracked(operand(fn, instruction, position));
@@ -615,7 +611,7 @@ export class CorePrivateFieldElements {
 			const node = this.#nodes.get(`a:${fn.id}:${instruction}`);
 			if (
 				node === undefined ||
-				fn.instructionOpcodeName(instruction) !== "createArrayFromIterable"
+				fn.instructionOpcode(instruction) !== Op.createArrayFromIterable
 			)
 				continue;
 			if (!tracked(operand(fn, instruction, 0))) this.#escape([node]);

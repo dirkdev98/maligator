@@ -10,10 +10,11 @@ import {
 	scanCoreFunctionFeatures,
 } from "../src/compiler/core/core-function-features.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
+import { CoreOpcodeRegistry } from "../src/compiler/core/core-ir.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
 
-function fixture(includeEffects: boolean) {
-	const program = new CoreProgram(coreOpcodeRegistry);
+function fixture(includeEffects: boolean, registry = coreOpcodeRegistry) {
+	const program = new CoreProgram(registry);
 	const builder = new CoreFunctionBuilder(program);
 	const entry = builder.createBlock();
 	const [value] = builder.appendInstruction(entry, "createUndefined", []);
@@ -42,8 +43,11 @@ describe("Opcode feature masks", () => {
 		);
 	});
 
-	it("applies the caller's candidate mask to the same inventory", () => {
-		const fn = fixture(false);
+	it("applies the canonical candidate mask to a partial registry", () => {
+		const registry = new CoreOpcodeRegistry();
+		registry.define(coreOpcodeRegistry.require("move"));
+		registry.define(coreOpcodeRegistry.require("createUndefined"));
+		const fn = fixture(false, registry);
 		equal(scanCoreFunctionFeatures(fn, dispatch), CORE_FUNCTION_HAS_CANDIDATE_OPCODES);
 		equal(scanCoreFunctionFeatures(fn), 0);
 	});

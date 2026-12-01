@@ -12,6 +12,7 @@ import { CORE_LOCAL_VALUE_KIND_ANALYSIS } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -42,7 +43,7 @@ function numericIndex(fn: CoreFunctionStore, value: CoreValueId): number | undef
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 	if (
-		fn.instructionKind(definition) !== "operation" ||
+		fn.instructionCode(definition) < 0 ||
 		!["createNumber", "createF64"].includes(fn.instructionOpcodeName(definition))
 	)
 		return undefined;
@@ -89,11 +90,7 @@ export const prepareFreshArrayValues: CoreFunctionPass = {
 				attempted >= ARRAY_INITIALIZATION_LIMITS.maximumCandidates
 			)
 				break;
-			if (
-				fn.instructionKind(allocation) !== "operation" ||
-				fn.instructionOpcodeName(allocation) !== "createArray"
-			)
-				continue;
+			if (fn.instructionCode(allocation) !== Op.createArray) continue;
 			const length = fn.instructionAttributes(allocation).length;
 			if (
 				typeof length !== "number" ||
@@ -112,7 +109,7 @@ export const prepareFreshArrayValues: CoreFunctionPass = {
 				let next = fn.instructionNext(allocation);
 				next !== undefined &&
 				++scanned <= ARRAY_INITIALIZATION_LIMITS.maximumInitializerInstructions &&
-				fn.instructionKind(next) === "operation";
+				fn.instructionCode(next) >= 0;
 				next = fn.instructionNext(next)
 			) {
 				const opcode = fn.instructionOpcodeName(next);
@@ -184,8 +181,7 @@ export const foldLiteralArrayLengths: CoreFunctionPass = {
 			const fn = program.function(functionId);
 			for (const instruction of fn.instructionIds())
 				if (
-					fn.instructionKind(instruction) === "operation" &&
-					fn.instructionOpcodeName(instruction) === "loadPropertyStatic" &&
+					fn.instructionCode(instruction) === Op.loadPropertyStatic &&
 					lengthKey(program, fn, instruction)
 				)
 					return true;
@@ -210,8 +206,7 @@ export const foldLiteralArrayLengths: CoreFunctionPass = {
 		>();
 		for (const instruction of fn.instructionIds()) {
 			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "createArray" ||
+				fn.instructionCode(instruction) !== Op.createArray ||
 				fn.kernel.instructionResultCount(instruction) !== 1
 			)
 				continue;
@@ -260,28 +255,27 @@ export const foldLiteralArrayLengths: CoreFunctionPass = {
 			if (observed !== undefined) rejected.add(root(observed));
 		}
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const count = fn.kernel.instructionOperandCount(instruction);
 			for (let position = 0; position < count; position++) {
 				const value = root(operand(fn, instruction, position));
 				const literal = literals.get(value);
 				if (literal === undefined || rejected.has(value)) continue;
 				if (position === 0) {
-					if (opcode === "move" || opcode === "rootUse" || opcode === "throwIfTdz")
+					if (opcode === Op.move || opcode === Op.rootUse || opcode === Op.throwIfTdz)
 						continue;
 					if (
-						opcode === "loadPropertyStatic" &&
+						opcode === Op.loadPropertyStatic &&
 						count === 1 &&
 						lengthKey(program, fn, instruction)
 					) {
 						literal.loads.push(instruction);
 						continue;
 					}
-					if (opcode === "loadProperty" && count === 2 && readable) continue;
+					if (opcode === Op.loadProperty && count === 2 && readable) continue;
 					const index =
-						opcode === "defineProperty" && count === 3
+						opcode === Op.defineProperty && count === 3
 							? numericIndex(fn, operand(fn, instruction, 1))
 							: undefined;
 					if (

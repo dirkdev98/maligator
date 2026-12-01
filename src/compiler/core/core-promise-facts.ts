@@ -6,7 +6,9 @@ import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreTerminatorAliasParameter } from "./core-record-value-kinds.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 // The low bits bound the raw payload of a private intrinsic Promise. The high
@@ -19,10 +21,10 @@ function primordialName(fn: CoreFunctionStore, value: CoreValueId): unknown {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 	const attributes = fn.instructionAttributes(instruction);
-	switch (fn.instructionOpcodeName(instruction)) {
-		case "loadIntrinsic":
+	switch (fn.instructionOpcode(instruction)) {
+		case Op.loadIntrinsic:
 			return attributes.intrinsic;
-		case "loadPrimordial":
+		case Op.loadPrimordial:
 			return getPrimordialCatalog().nodes[attributes.nodeIndex as number]?.[0];
 		default:
 			return undefined;
@@ -35,16 +37,16 @@ export function coreIntrinsicPromiseStaticCall(
 ):
 	| { readonly operation: string; readonly firstArgument: CoreValueId | undefined }
 	| undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "callKnown" && opcode !== "call") return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.callKnown && opcode !== Op.call) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	if (attributes.construct || attributes.argumentMode !== undefined) return undefined;
 	const start = fn.kernel.instructionOperandStart(instruction);
-	const receiverIndex = opcode === "callKnown" ? 0 : 1;
+	const receiverIndex = opcode === Op.callKnown ? 0 : 1;
 	const receiver = fn.kernel.operandAt(start + receiverIndex);
 	if (primordialName(fn, receiver) !== "Promise") return undefined;
 	const operation =
-		opcode === "callKnown"
+		opcode === Op.callKnown
 			? attributes.operation
 			: primordialName(fn, fn.kernel.operandAt(start));
 	if (typeof operation !== "string" || !operation.startsWith("Promise."))
@@ -79,7 +81,7 @@ export function corePromiseArrayInputs(
 	)
 		return undefined;
 	const allocation = coreInstructionId(fn.kernel.valueDefinitionOwner(array));
-	if (fn.instructionOpcodeName(allocation) !== "createArray") return undefined;
+	if (fn.instructionOpcode(allocation) !== Op.createArray) return undefined;
 	const length = fn.instructionAttributes(allocation).length;
 	if (typeof length !== "number" || length < 0 || length > 32) return undefined;
 	const block = fn.instructionBlock(allocation);
@@ -88,10 +90,7 @@ export function corePromiseArrayInputs(
 	for (let use = fn.kernel.valueFirstUse(array); use >= 0; use = fn.kernel.useNext(use)) {
 		if (fn.kernel.useLive(use) === 0) continue;
 		const instruction = fn.kernel.useInstruction(use);
-		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionBlock(instruction) !== block
-		)
+		if (fn.instructionCode(instruction) < 0 || fn.instructionBlock(instruction) !== block)
 			return undefined;
 		const aggregate = coreIntrinsicPromiseStaticCall(fn, instruction);
 		if (
@@ -103,9 +102,9 @@ export function corePromiseArrayInputs(
 			call = instruction;
 			continue;
 		}
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		if (
-			(opcode !== "defineProperty" && opcode !== "storeProperty") ||
+			(opcode !== Op.defineProperty && opcode !== Op.storeProperty) ||
 			fn.kernel.useOperand(use) !== 0
 		)
 			return undefined;
@@ -115,7 +114,7 @@ export function corePromiseArrayInputs(
 		const keyDefinition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
 		const index = fn.instructionAttributes(keyDefinition).value;
 		if (
-			fn.instructionOpcodeName(keyDefinition) !== "createNumber" ||
+			fn.instructionOpcode(keyDefinition) !== Op.createNumber ||
 			typeof index !== "number" ||
 			!Number.isInteger(index) ||
 			index < 0 ||
@@ -156,7 +155,7 @@ function promiseMethodLoad(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ) {
-	if (fn.instructionOpcodeName(instruction) !== "loadPropertyStatic") return undefined;
+	if (fn.instructionOpcode(instruction) !== Op.loadPropertyStatic) return undefined;
 	const index = fn.instructionAttributes(instruction).stringIndex;
 	return typeof index === "number"
 		? promiseMethodName(program.stringConstantText(index))
@@ -175,16 +174,16 @@ export function corePromiseContinuation(
 			readonly second?: CoreValueId;
 	  }
 	| undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "callKnown" && opcode !== "call") return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.callKnown && opcode !== Op.call) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	if (attributes.construct || attributes.argumentMode !== undefined) return undefined;
 	const start = fn.kernel.instructionOperandStart(instruction);
 	const count = fn.kernel.instructionOperandCount(instruction);
 	let method: PromiseMethod | undefined;
-	const offset = opcode === "callKnown" ? 0 : 1;
+	const offset = opcode === Op.callKnown ? 0 : 1;
 	const receiver = fn.kernel.operandAt(start + offset);
-	if (opcode === "callKnown") {
+	if (opcode === Op.callKnown) {
 		if (
 			typeof attributes.operation === "string" &&
 			attributes.operation.startsWith("Promise.prototype.")
@@ -221,7 +220,7 @@ export function coreSuccessfulAwaitInput(
 	)
 		return undefined;
 	const producer = coreInstructionId(fn.kernel.valueDefinitionOwner(resumed));
-	return fn.instructionOpcodeName(producer) === "await"
+	return fn.instructionOpcode(producer) === Op.await
 		? fn.kernel.operandAt(fn.kernel.instructionOperandStart(producer))
 		: undefined;
 }
@@ -242,11 +241,11 @@ export function coreAwaitedCallbackParameter(
 	let parameter: CoreValueId | undefined;
 	for (const block of control.reachable) {
 		const terminator = fn.blockTerminator(block);
-		if (fn.instructionKind(terminator) !== "return") continue;
+		if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.return) continue;
 		const returned = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
 		if (fn.kernel.valueDefinitionKind(returned) !== 1) return undefined;
 		const projection = coreInstructionId(fn.kernel.valueDefinitionOwner(returned));
-		if (fn.instructionOpcodeName(projection) !== "awaitFulfilled") return undefined;
+		if (fn.instructionOpcode(projection) !== Op.awaitFulfilled) return undefined;
 		const awaited = coreSuccessfulAwaitInput(fn, projection);
 		if (
 			awaited === undefined ||
@@ -257,7 +256,7 @@ export function coreAwaitedCallbackParameter(
 			return undefined;
 		const call = coreInstructionId(fn.kernel.valueDefinitionOwner(awaited));
 		if (
-			fn.instructionOpcodeName(call) !== "call" ||
+			fn.instructionOpcode(call) !== Op.call ||
 			fn.kernel.instructionOperandCount(call) !== 2 ||
 			fn.instructionAttributes(call).argumentMode !== undefined
 		)
@@ -299,27 +298,28 @@ export function corePromiseValueIsPrivate(
 			if (--budget < 0) return false;
 			const instruction = fn.kernel.useInstruction(use);
 			const operand = fn.kernel.useOperand(use);
-			const kind = fn.instructionKind(instruction);
-			if (kind === "return") continue;
-			if (kind !== "operation") {
+			const kind = fn.instructionCode(instruction) | 0;
+			if (kind === CORE_TERMINATOR_CODES.return) continue;
+			if (kind < 0) {
 				const parameter = coreTerminatorAliasParameter(fn, instruction, operand);
 				if (parameter === null || parameter === undefined) return false;
 				pending.push(parameter);
 				continue;
 			}
-			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode === "await" || opcode === "rootUse" || opcode === "throwIfTdz") continue;
+			const opcode = fn.instructionOpcode(instruction) | 0;
+			if (opcode === Op.await || opcode === Op.rootUse || opcode === Op.throwIfTdz)
+				continue;
 			if (
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				promiseMethodLoad(program, fn, instruction) !== undefined
 			)
 				continue;
-			if (opcode === "move") {
+			if (opcode === Op.move) {
 				pending.push(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)));
 				continue;
 			}
 			if (
-				(opcode === "defineProperty" || opcode === "storeProperty") &&
+				(opcode === Op.defineProperty || opcode === Op.storeProperty) &&
 				operand === 2 &&
 				corePromiseArrayInputs(
 					fn,
@@ -327,8 +327,8 @@ export function corePromiseValueIsPrivate(
 				) !== undefined
 			)
 				continue;
-			if (opcode === "call" || opcode === "callKnown") {
-				const receiverOffset = opcode === "call" ? 1 : 0;
+			if (opcode === Op.call || opcode === Op.callKnown) {
+				const receiverOffset = opcode === Op.call ? 1 : 0;
 				if (
 					operand === receiverOffset &&
 					corePromiseContinuation(program, fn, instruction) !== undefined

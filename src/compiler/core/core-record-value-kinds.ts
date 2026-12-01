@@ -17,6 +17,8 @@ import type { CoreControlEdge, CoreControlFlow } from "./core-ir-control-flow.ts
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import { coreBlockId, coreInstructionId } from "./core-ir.ts";
 import type { CoreBlockId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 export interface CoreRecordFieldKind {
@@ -150,9 +152,9 @@ function coreRecordProducer(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "awaitFulfilled") return true;
-	if (opcode === "callKnown") {
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode === Op.awaitFulfilled) return true;
+	if (opcode === Op.callKnown) {
 		const { operation, construct, argumentMode } = fn.instructionAttributes(instruction);
 		return (
 			!construct &&
@@ -196,12 +198,12 @@ function returnedValueUseCount(
 			if (fn.kernel.useLive(use) === 0) continue;
 			if (allowBlockArguments && --remaining < 0) return undefined;
 			const instruction = fn.kernel.useInstruction(use);
-			const kind = fn.instructionKind(instruction);
-			if (kind === "return") {
+			const kind = fn.instructionCode(instruction) | 0;
+			if (kind === CORE_TERMINATOR_CODES.return) {
 				returns++;
 				continue;
 			}
-			if (kind !== "operation") {
+			if (kind < 0) {
 				if (!allowBlockArguments) return undefined;
 				const operand =
 					fn.kernel.instructionOperandStart(instruction) + fn.kernel.useOperand(use);
@@ -223,10 +225,10 @@ function returnedValueUseCount(
 				if (!forwarded) return undefined;
 				continue;
 			}
-			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode === "rootUse") continue;
-			if (allowBlockArguments && opcode === "throwIfTdz") continue;
-			if (opcode !== "move") {
+			const opcode = fn.instructionOpcode(instruction) | 0;
+			if (opcode === Op.rootUse) continue;
+			if (allowBlockArguments && opcode === Op.throwIfTdz) continue;
+			if (opcode !== Op.move) {
 				if (ownAccess?.(instruction, fn.kernel.useOperand(use)) === true) continue;
 				return undefined;
 			}
@@ -252,7 +254,7 @@ export function coreReturnedValueDefinition(
 	for (let depth = 0; depth < 16; depth++) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+		if (fn.instructionOpcode(instruction) !== Op.move) return instruction;
 		value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 	}
 	return undefined;
@@ -262,17 +264,17 @@ function recordPropertyKey(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): number | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	let key =
-		opcode === "loadPropertyStatic" || opcode === "storePropertyStatic"
+		opcode === Op.loadPropertyStatic || opcode === Op.storePropertyStatic
 			? fn.instructionAttributes(instruction).stringIndex
 			: undefined;
-	if (opcode === "loadProperty" || opcode === "storeProperty") {
+	if (opcode === Op.loadProperty || opcode === Op.storeProperty) {
 		const literal = coreReturnedValueDefinition(
 			fn,
 			fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1),
 		);
-		if (literal !== undefined && fn.instructionOpcodeName(literal) === "createString")
+		if (literal !== undefined && fn.instructionOpcode(literal) === Op.createString)
 			key = fn.instructionAttributes(literal).stringIndex;
 	}
 	return typeof key === "number" ? key : undefined;
@@ -284,11 +286,10 @@ function recordKeys(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): ReadonlyArray<number> | undefined {
-	const header = fn.instructionHeader(instruction);
-	if (typeof header === "string") return undefined;
-	const opcode = header.opcode;
-	if (opcode === "createObject") return EMPTY_RECORD_KEYS;
-	if (opcode !== "createObjectShaped") return undefined;
+	const opcode = fn.instructionCode(instruction) | 0;
+	if (opcode < 0) return undefined;
+	if (opcode === Op.createObject) return EMPTY_RECORD_KEYS;
+	if (opcode !== Op.createObjectShaped) return undefined;
 	const keys = fn.instructionAttributes(instruction).keyStringIndices;
 	if (
 		!Array.isArray(keys) ||
@@ -324,7 +325,7 @@ function returnedDefinitions(
 	const pending: Array<CoreValueId> = [];
 	for (const block of fn.blockIds()) {
 		const terminator = fn.blockTerminator(block);
-		if (fn.instructionKind(terminator) === "return")
+		if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return)
 			pending.push(fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)));
 	}
 	const seen = new Set<CoreValueId>();
@@ -337,7 +338,7 @@ function returnedDefinitions(
 		if (--remaining < 0) return undefined;
 		if (fn.kernel.valueDefinitionKind(value) === 1) {
 			const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			if (fn.instructionOpcodeName(instruction) === "move")
+			if (fn.instructionOpcode(instruction) === Op.move)
 				pending.push(fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)));
 			else definitions.add(instruction);
 		} else if (fn.kernel.valueDefinitionKind(value) === 0) {
@@ -385,7 +386,7 @@ function recordReturnIndex(
 			const keys = recordKeys(fn, instruction);
 			if (keys === undefined) {
 				if (
-					fn.instructionKind(instruction) !== "operation" ||
+					fn.instructionCode(instruction) < 0 ||
 					fn.kernel.instructionResultCount(instruction) !== 1
 				)
 					continue;
@@ -400,9 +401,10 @@ function recordReturnIndex(
 				if (key === undefined || (keys !== undefined && !keys.includes(key)))
 					return false;
 				requiredKeys.add(key);
-				const opcode = fn.instructionOpcodeName(access);
-				if (opcode === "loadPropertyStatic" || opcode === "loadProperty") return true;
-				if (opcode !== "storePropertyStatic" && opcode !== "storeProperty") return false;
+				const opcode = fn.instructionOpcode(access) | 0;
+				if (opcode === Op.loadPropertyStatic || opcode === Op.loadProperty) return true;
+				if (opcode !== Op.storePropertyStatic && opcode !== Op.storeProperty)
+					return false;
 				writes ??= new Map();
 				let row = writes.get(key);
 				if (row === undefined) writes.set(key, (row = []));
@@ -411,7 +413,7 @@ function recordReturnIndex(
 						instruction: access,
 						value: fn.kernel.operandAt(
 							fn.kernel.instructionOperandStart(access) +
-								(opcode === "storePropertyStatic" ? 1 : 2),
+								(opcode === Op.storePropertyStatic ? 1 : 2),
 						),
 					}),
 				);
@@ -491,7 +493,10 @@ function recordReturnWrites(
 				positions.set(instruction, order++);
 			const terminator = fn.blockTerminator(block);
 			positions.set(terminator, order++);
-			if (cfg.reachable.has(block) && fn.instructionKind(terminator) === "return")
+			if (
+				cfg.reachable.has(block) &&
+				fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return
+			)
 				returns.push(terminator);
 		}
 		index = {
@@ -576,7 +581,7 @@ export function coreReturnedRecordKinds(
 	const pending: Array<CoreValueId> = [];
 	for (const block of cfg.reachable) {
 		const terminator = fn.blockTerminator(block);
-		if (fn.instructionKind(terminator) !== "return") continue;
+		if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.return) continue;
 		const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
 		if (queries.mask(value) === 0) continue;
 		pending.push(value);
@@ -608,7 +613,7 @@ export function coreReturnedRecordKinds(
 		}
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(definition) === "move") {
+		if (fn.instructionOpcode(definition) === Op.move) {
 			pending.push(fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)));
 			continue;
 		}
@@ -946,14 +951,15 @@ function recordAccessPrefixes(
 				(exceptionalLimits ??= new Map()).set(block, undefined);
 				return undefined;
 			}
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			if (!coreInstructionEffects(fn, instruction).mayThrow) continue;
 			const at = position(instruction);
 			// A throwing operation can expose effects both before and after a field overwrite.
 			limits.add(at);
 			limits.add(at + 1);
 		}
-		if (fn.instructionKind(fn.blockTerminator(block)) === "throw") limits.add(Infinity);
+		if (fn.instructionCode(fn.blockTerminator(block)) === CORE_TERMINATOR_CODES.throw)
+			limits.add(Infinity);
 		const result = Object.freeze([...limits]);
 		(exceptionalLimits ??= new Map()).set(block, result);
 		return result;
@@ -1007,7 +1013,7 @@ function recordAccessPrefixes(
 		const moveRoot = (value: CoreValueId): CoreValueId => {
 			while (fn.kernel.valueDefinitionKind(value) === 1) {
 				const owner = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-				if (fn.instructionOpcodeName(owner) !== "move" || --remaining < 0) break;
+				if (fn.instructionOpcode(owner) !== Op.move || --remaining < 0) break;
 				value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(owner));
 			}
 			return value;
@@ -1182,7 +1188,7 @@ function recordAccessPrefixes(
 					}
 					if (!disjoint) {
 						const valueIndex =
-							fn.instructionOpcodeName(event) === "storePropertyStatic" ? 1 : 2;
+							fn.instructionOpcode(event) === Op.storePropertyStatic ? 1 : 2;
 						const original = fn.kernel.operandAt(
 							fn.kernel.instructionOperandStart(event) + valueIndex,
 						);
@@ -1331,7 +1337,7 @@ function recordAccessPrefixes(
 				const alternatives = writeAlternatives?.get(instruction);
 				if (alternatives === undefined) {
 					const valueIndex =
-						fn.instructionOpcodeName(instruction) === "storePropertyStatic" ? 1 : 2;
+						fn.instructionOpcode(instruction) === Op.storePropertyStatic ? 1 : 2;
 					rows.push(
 						Object.freeze({
 							instruction,
@@ -1393,7 +1399,7 @@ function mergedRecordFieldAccesses(
 				if (fn.kernel.useLive(use) === 0) continue;
 				if (--remaining < 0) break;
 				const instruction = fn.kernel.useInstruction(use);
-				if (fn.instructionKind(instruction) !== "operation") {
+				if (fn.instructionCode(instruction) < 0) {
 					const target = coreTerminatorAliasParameter(
 						fn,
 						instruction,
@@ -1402,14 +1408,14 @@ function mergedRecordFieldAccesses(
 					if (target !== undefined && target !== null) pending.push(target);
 					continue;
 				}
-				const opcode = fn.instructionOpcodeName(instruction);
-				if (opcode === "move")
+				const opcode = fn.instructionOpcode(instruction) | 0;
+				if (opcode === Op.move)
 					pending.push(fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)));
 				else if (
-					(opcode === "loadPropertyStatic" ||
-						opcode === "loadProperty" ||
-						opcode === "storePropertyStatic" ||
-						opcode === "storeProperty") &&
+					(opcode === Op.loadPropertyStatic ||
+						opcode === Op.loadProperty ||
+						opcode === Op.storePropertyStatic ||
+						opcode === Op.storeProperty) &&
 					fn.kernel.useOperand(use) === 0 &&
 					!result.has(instruction) &&
 					!stores.has(instruction)
@@ -1468,7 +1474,7 @@ function mergedRecordFieldAccesses(
 				}
 			} else if (fn.kernel.valueDefinitionKind(value) === 1) {
 				const instruction = coreInstructionId(owner);
-				if (fn.instructionOpcodeName(instruction) === "move")
+				if (fn.instructionOpcode(instruction) === Op.move)
 					pending.push(
 						fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
 					);
@@ -1604,7 +1610,7 @@ function recordFieldAccesses(
 	};
 	for (const producer of fn.instructionIds()) {
 		if (
-			fn.instructionKind(producer) !== "operation" ||
+			fn.instructionCode(producer) < 0 ||
 			fn.kernel.instructionResultCount(producer) !== 1
 		)
 			continue;
@@ -1630,7 +1636,7 @@ function recordFieldAccesses(
 			) {
 				if (fn.kernel.useLive(use) === 0) continue;
 				const instruction = fn.kernel.useInstruction(use);
-				if (fn.instructionKind(instruction) !== "operation") {
+				if (fn.instructionCode(instruction) < 0) {
 					const parameter = coreTerminatorAliasParameter(
 						fn,
 						instruction,

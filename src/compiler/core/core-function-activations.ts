@@ -6,6 +6,7 @@ import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreBlockId, CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 function onceEntryFunctions(
@@ -102,11 +103,7 @@ export function coreSingleActivationFunctions(
 	for (const id of program.functionIds()) {
 		const fn = program.function(id);
 		for (const instruction of fn.instructionIds()) {
-			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "createFunction"
-			)
-				continue;
+			if (fn.instructionCode(instruction) !== Op.createFunction) continue;
 			const target = fn.instructionAttributes(instruction).functionIndex;
 			if (typeof target !== "number" || !program.hasFunction(target as CoreFunctionId))
 				continue;
@@ -138,9 +135,7 @@ export function coreSingleActivationFunctions(
 			created.isGenerator ||
 			created.isAsync ||
 			[...created.instructionIds()].some(
-				(id) =>
-					created.instructionKind(id) === "operation" &&
-					created.instructionOpcodeName(id) === "loadCallee",
+				(id) => created.instructionCode(id) === Op.loadCallee,
 			) ||
 			fn.kernel.valueHandlerUseCount(
 				fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
@@ -160,8 +155,7 @@ export function coreSingleActivationFunctions(
 			if (
 				call !== undefined ||
 				fn.kernel.useOperand(use) !== 0 ||
-				fn.instructionKind(user) !== "operation" ||
-				fn.instructionOpcodeName(user) !== "call"
+				fn.instructionCode(user) !== Op.call
 			)
 				return false;
 			call = user;
@@ -196,11 +190,10 @@ function coreCaptureScan(fn: CoreFunctionStore): CoreCaptureScan {
 	const owners = new Set<number>();
 	let createsFunctions = false;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode === "createFunction") createsFunctions = true;
-		if (opcode !== "loadCaptured" && opcode !== "storeCaptured") continue;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (opcode === Op.createFunction) createsFunctions = true;
+		if (opcode !== Op.loadCaptured && opcode !== Op.storeCaptured) continue;
 		const owner = fn.instructionAttributes(instruction).functionIndex;
 		if (typeof owner === "number") owners.add(owner);
 	}

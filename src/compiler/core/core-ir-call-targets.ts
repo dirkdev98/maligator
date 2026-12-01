@@ -47,10 +47,12 @@ import type {
 	CoreBlockId,
 	CoreFunctionId,
 	CoreInstructionId,
+	CoreOpcodeId,
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import { coreNativeInvocation } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CoreProgramFlowEngine } from "./core-program-flow.ts";
 import type {
 	CoreProgramFlowCallTargetSemantics,
@@ -173,28 +175,28 @@ function localTargetsAreCurrent(
 	);
 }
 
-const DEFINITELY_NON_CALLABLE_RESULTS = new Set([
-	"guardBoundFunction",
-	"guardFunctionIndex",
-	"guardBaseConstructorLayout",
-	"createArgumentsObject",
-	"createArray",
-	"createArrayFromIterable",
-	"createBigint",
-	"createBoolean",
-	"createF64",
-	"createModuleNamespace",
-	"createNull",
-	"createNumber",
-	"createObject",
-	"createObjectShaped",
-	"createPrivateName",
-	"createPrivateNames",
-	"createRestArguments",
-	"createString",
-	"createTemplateObject",
-	"createUndefined",
-	"instantiateLiteralTemplate",
+const DEFINITELY_NON_CALLABLE_RESULTS = new Set<number>([
+	Op.guardBoundFunction,
+	Op.guardFunctionIndex,
+	Op.guardBaseConstructorLayout,
+	Op.createArgumentsObject,
+	Op.createArray,
+	Op.createArrayFromIterable,
+	Op.createBigint,
+	Op.createBoolean,
+	Op.createF64,
+	Op.createModuleNamespace,
+	Op.createNull,
+	Op.createNumber,
+	Op.createObject,
+	Op.createObjectShaped,
+	Op.createPrivateName,
+	Op.createPrivateNames,
+	Op.createRestArguments,
+	Op.createString,
+	Op.createTemplateObject,
+	Op.createUndefined,
+	Op.instantiateLiteralTemplate,
 ]);
 
 function globalCellId(identities: CoreGraphIdentityTable, index: number): CoreCellId {
@@ -246,15 +248,15 @@ export function coreCommonJsRequiredModule(
 	fn: CoreFunctionStore,
 	call: CoreInstructionId,
 ): number | undefined {
-	if (fn.instructionOpcodeName(call) !== "call") return undefined;
+	if (fn.instructionOpcode(call) !== Op.call) return undefined;
 	const callee = movedValueDefinition(fn, instructionOperand(fn, call, 0));
 	const id = movedValueDefinition(fn, instructionOperand(fn, call, 2));
 	if (
 		callee === undefined ||
 		id === undefined ||
-		fn.instructionOpcodeName(callee) !== "loadIntrinsic" ||
+		fn.instructionOpcode(callee) !== Op.loadIntrinsic ||
 		fn.instructionAttributes(callee).intrinsic !== "__cjs_require" ||
-		fn.instructionOpcodeName(id) !== "createNumber"
+		fn.instructionOpcode(id) !== Op.createNumber
 	)
 		return undefined;
 	const value = fn.instructionAttributes(id).value;
@@ -276,7 +278,7 @@ function movedValueDefinition(
 		return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	return fn.instructionOpcodeName(definition) === "move"
+	return fn.instructionOpcode(definition) === Op.move
 		? movedValueDefinition(fn, instructionOperand(fn, definition, 0), seen)
 		: definition;
 }
@@ -331,18 +333,18 @@ function accessesExports(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "loadPropertyStatic" || opcode === "storePropertyStatic")
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode === Op.loadPropertyStatic || opcode === Op.storePropertyStatic)
 		return stringConstantIs(
 			program,
 			fn.instructionAttributes(instruction).stringIndex,
 			"exports",
 		);
-	if (opcode !== "loadProperty" && opcode !== "storeProperty") return false;
+	if (opcode !== Op.loadProperty && opcode !== Op.storeProperty) return false;
 	const key = movedValueDefinition(fn, instructionOperand(fn, instruction, 1));
 	return (
 		key !== undefined &&
-		fn.instructionOpcodeName(key) === "createString" &&
+		fn.instructionOpcode(key) === Op.createString &&
 		stringConstantIs(program, fn.instructionAttributes(key).stringIndex, "exports")
 	);
 }
@@ -352,9 +354,9 @@ function definesCommonJsModuleMetadata(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): boolean {
-	if (fn.instructionOpcodeName(instruction) !== "defineProperty") return false;
+	if (fn.instructionOpcode(instruction) !== Op.defineProperty) return false;
 	const key = movedValueDefinition(fn, instructionOperand(fn, instruction, 1));
-	if (key === undefined || fn.instructionOpcodeName(key) !== "createString") return false;
+	if (key === undefined || fn.instructionOpcode(key) !== Op.createString) return false;
 	const index = fn.instructionAttributes(key).stringIndex;
 	return (
 		stringConstantIs(program, index, "filename") || stringConstantIs(program, index, "id")
@@ -369,7 +371,7 @@ function exportedValue(
 	return instructionOperand(
 		fn,
 		write,
-		fn.instructionOpcodeName(write) === "storeProperty" ? 2 : 1,
+		fn.instructionOpcode(write) === Op.storeProperty ? 2 : 1,
 	);
 }
 
@@ -426,23 +428,23 @@ function analyzeCommonJsModuleExports(
 		for (let use = kernel.valueFirstUse(value); use >= 0; use = kernel.useNext(use)) {
 			if (kernel.useLive(use) === 0) continue;
 			const instruction = coreInstructionId(kernel.useInstruction(use));
-			if (wrapper.instructionKind(instruction) !== "operation") return undefined;
-			const opcode = wrapper.instructionOpcodeName(instruction);
+			if (wrapper.instructionCode(instruction) < 0) return undefined;
+			const opcode = wrapper.instructionOpcode(instruction) | 0;
 			const attributes = wrapper.instructionAttributes(instruction);
-			if (opcode === "move") {
+			if (opcode === Op.move) {
 				pending.push(kernel.resultAt(kernel.instructionResultStart(instruction)));
 			} else if (
 				kernel.useOperand(use) === 0 &&
 				(accessesExports(program, wrapper, instruction) ||
 					definesCommonJsModuleMetadata(program, wrapper, instruction))
 			) {
-				if (opcode === "storePropertyStatic" || opcode === "storeProperty")
+				if (opcode === Op.storePropertyStatic || opcode === Op.storeProperty)
 					writes.add(instruction);
 			} else if (
 				!(
-					opcode === "typeofCompare" ||
-					(opcode === "unary" && attributes.operator === "typeof") ||
-					(opcode === "binary" &&
+					opcode === Op.typeofCompare ||
+					(opcode === Op.unary && attributes.operator === "typeof") ||
+					(opcode === Op.binary &&
 						(attributes.operator === "===" || attributes.operator === "!=="))
 				)
 			)
@@ -521,9 +523,9 @@ export function coreValueIsLoadedGlobalProperty(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return false;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "loadGlobalProperty") return true;
-	if (opcode !== "move") return false;
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.loadGlobalProperty) return true;
+	if (opcode !== Op.move) return false;
 	const input = instructionOperand(fn, definition, 0);
 	return input !== undefined && coreValueIsLoadedGlobalProperty(fn, input, seen);
 }
@@ -537,12 +539,12 @@ export function coreDirectCreatedFunction(
 	seen.add(value);
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "move") {
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.move) {
 		const input = instructionOperand(fn, definition, 0);
 		return input === undefined ? undefined : coreDirectCreatedFunction(fn, input, seen);
 	}
-	if (opcode !== "createFunction") return undefined;
+	if (opcode !== Op.createFunction) return undefined;
 	const target = fn.instructionAttributes(definition).functionIndex;
 	return typeof target === "number" && Number.isSafeInteger(target) && target >= 0
 		? (target as CoreFunctionId)
@@ -553,17 +555,16 @@ export function coreBuiltinCallbackOperation(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): string | undefined {
-	const header = fn.instructionHeader(instruction);
-	if (typeof header === "string") return undefined;
-	const opcode = header.opcode;
+	const opcode = fn.instructionCode(instruction) | 0;
+	if (opcode < 0) return undefined;
 	const attributes = fn.kernel.instructionAttributes(instruction);
 	const known = attributes.knownBuiltinCall as
 		| { readonly operation?: unknown }
 		| undefined;
 	const operation =
-		opcode === "callKnown"
+		opcode === Op.callKnown
 			? attributes.operation
-			: opcode === "call" && known !== undefined
+			: opcode === Op.call && known !== undefined
 				? known.operation
 				: undefined;
 	return typeof operation === "string" &&
@@ -579,7 +580,7 @@ export function coreDirectBuiltinCallbackTarget(
 	const operation = coreBuiltinCallbackOperation(fn, instruction);
 	if (operation === undefined) return undefined;
 	const descriptor = builtinCallbackInvocation(operation)!;
-	const offset = fn.instructionOpcodeName(instruction) === "callKnown" ? 1 : 2;
+	const offset = fn.instructionOpcode(instruction) === Op.callKnown ? 1 : 2;
 	const callback = instructionOperand(fn, instruction, offset + descriptor.argumentIndex);
 	return callback === undefined ? undefined : coreDirectCreatedFunction(fn, callback);
 }
@@ -598,17 +599,17 @@ export function coreMappedElementFunctionHints(
 		for (let depth = 0; depth < 8; depth++) {
 			if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 			const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			if (fn.instructionOpcodeName(instruction) !== "move") return instruction;
+			if (fn.instructionOpcode(instruction) !== Op.move) return instruction;
 			value = instructionOperand(fn, instruction, 0)!;
 		}
 		return undefined;
 	};
 	const load = definition(callee);
-	if (load === undefined || fn.instructionOpcodeName(load) !== "loadProperty") return [];
+	if (load === undefined || fn.instructionOpcode(load) !== Op.loadProperty) return [];
 	const factory = definition(instructionOperand(fn, load, 0)!);
-	if (factory === undefined || fn.instructionOpcodeName(factory) !== "call") return [];
+	if (factory === undefined || fn.instructionOpcode(factory) !== Op.call) return [];
 	const method = definition(instructionOperand(fn, factory, 0)!);
-	if (method === undefined || fn.instructionOpcodeName(method) !== "loadPropertyStatic")
+	if (method === undefined || fn.instructionOpcode(method) !== Op.loadPropertyStatic)
 		return [];
 	const units =
 		program.stringConstants[fn.instructionAttributes(method).stringIndex as number];
@@ -641,11 +642,11 @@ function builtinResultTargets(
 	instruction: CoreInstructionId,
 	inputTargets: (input: CoreValueId) => CoreCalleeTargets | undefined,
 ): CoreCalleeTargets | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
 	const transfer = fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer;
 	let operation: string | undefined;
-	if (opcode === "callKnown" && typeof attributes.operation === "string")
+	if (opcode === Op.callKnown && typeof attributes.operation === "string")
 		operation = attributes.operation;
 	else if (transfer !== undefined) {
 		const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
@@ -657,9 +658,9 @@ function builtinResultTargets(
 	const callability = builtinNormalResultCallability(operation);
 	if (callability !== undefined)
 		return callability ? CORE_CALLEE_TARGETS_CALLABLE : CORE_CALLEE_TARGETS_NON_CALLABLE;
-	if (opcode !== "callKnown" && opcode !== "call" && opcode !== "construct")
+	if (opcode !== Op.callKnown && opcode !== Op.call && opcode !== Op.construct)
 		return undefined;
-	const offset = opcode === "call" ? 1 : 0;
+	const offset = opcode === Op.call ? 1 : 0;
 	if (construct && operation === "Proxy") {
 		const input = coreBuiltinCallInput(fn, instruction, 1 + offset);
 		if (input?.input === undefined) return undefined;
@@ -696,7 +697,7 @@ function directStringIndex(
 ): number | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionOpcodeName(definition) !== "createString") return undefined;
+	if (fn.instructionOpcode(definition) !== Op.createString) return undefined;
 	const index = fn.instructionAttributes(definition).stringIndex;
 	return typeof index === "number" && Number.isSafeInteger(index) && index >= 0
 		? index
@@ -712,14 +713,14 @@ function literalFieldInitializer(
 	for (;;) {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(definition);
-		if (opcode === "move") {
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode === Op.move) {
 			const input = instructionOperand(fn, definition, 0);
 			if (input === undefined) return undefined;
 			value = input;
 			continue;
 		}
-		if (opcode !== "createObjectShaped") return undefined;
+		if (opcode !== Op.createObjectShaped) return undefined;
 		const keys = fn.instructionAttributes(definition).keyStringIndices;
 		const slot = Array.isArray(keys) ? keys.indexOf(stringIndex) : -1;
 		return slot < 0 ? undefined : instructionOperand(fn, definition, slot);
@@ -734,12 +735,12 @@ function directNumberIndex(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "move") {
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.move) {
 		const input = instructionOperand(fn, definition, 0);
 		return input === undefined ? undefined : directNumberIndex(fn, input, seen);
 	}
-	if (opcode !== "createNumber" && opcode !== "createF64") return undefined;
+	if (opcode !== Op.createNumber && opcode !== Op.createF64) return undefined;
 	const constant = fn.instructionAttributes(definition).value;
 	return typeof constant === "number" && Number.isSafeInteger(constant)
 		? constant
@@ -757,7 +758,7 @@ function privateArrayIndexIsInBounds(
 		return false;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 	if (
-		fn.instructionOpcodeName(definition) !== "binary" ||
+		fn.instructionOpcode(definition) !== Op.binary ||
 		fn.instructionAttributes(definition).operator !== "&"
 	)
 		return false;
@@ -821,7 +822,7 @@ function privateFunctionArrayLoadTargets(
 	for (let index = 0; index < localTransfers.operationCount; index++) {
 		const instruction = localTransfers.operationAt(index);
 		if (
-			fn.instructionOpcodeName(instruction) !== "createArray" ||
+			fn.instructionOpcode(instruction) !== Op.createArray ||
 			fn.kernel.instructionResultCount(instruction) !== 1
 		)
 			continue;
@@ -854,7 +855,7 @@ function privateFunctionArrayLoadTargets(
 
 	for (let index = 0; index < localTransfers.operationCount; index++) {
 		const instruction = localTransfers.operationAt(index);
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
 		const operandCount = fn.kernel.instructionOperandCount(instruction);
 		for (let position = 0; position < operandCount; position++) {
@@ -864,10 +865,10 @@ function privateFunctionArrayLoadTargets(
 			if (candidate === undefined || candidate.invalid) continue;
 			if (
 				position === 0 &&
-				(opcode === "move" || opcode === "rootUse" || opcode === "throwIfTdz")
+				(opcode === Op.move || opcode === Op.rootUse || opcode === Op.throwIfTdz)
 			)
 				continue;
-			if (position === 0 && opcode === "defineProperty" && operandCount === 3) {
+			if (position === 0 && opcode === Op.defineProperty && operandCount === 3) {
 				const key = directNumberIndex(fn, fn.kernel.operandAt(operandStart + 1));
 				const target = coreDirectCreatedFunction(
 					fn,
@@ -889,7 +890,7 @@ function privateFunctionArrayLoadTargets(
 				candidate.targets.set(key, target);
 				continue;
 			}
-			if (position === 0 && opcode === "loadProperty" && operandCount === 2) {
+			if (position === 0 && opcode === Op.loadProperty && operandCount === 2) {
 				if (
 					!privateArrayIndexIsInBounds(
 						fn,
@@ -903,7 +904,7 @@ function privateFunctionArrayLoadTargets(
 				candidate.loads.push(instruction);
 				continue;
 			}
-			if (position === 1 && opcode === "call") {
+			if (position === 1 && opcode === Op.call) {
 				candidate.receiverCalls.push(instruction);
 				continue;
 			}
@@ -964,16 +965,16 @@ function collectKnownFunctionProperties(
 	const globalProperties = new Map<number, CoreCalleeTargets>();
 	for (let index = 0; index < localTransfers.operationCount; index++) {
 		const instruction = localTransfers.operationAt(index);
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode !== "storeGlobal" && opcode !== "storeGlobalProperty") continue;
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (opcode !== Op.storeGlobal && opcode !== Op.storeGlobalProperty) continue;
 		const value = instructionOperand(fn, instruction, 0);
 		if (value === undefined) continue;
 		const target = coreDirectCreatedFunction(fn, value);
 		if (target === undefined || target >= functionCapacity) continue;
 		const attributes = fn.instructionAttributes(instruction);
-		const key = opcode === "storeGlobal" ? attributes.index : attributes.nameStringIndex;
+		const key = opcode === Op.storeGlobal ? attributes.index : attributes.nameStringIndex;
 		if (typeof key !== "number") continue;
-		const destinations = opcode === "storeGlobal" ? globalSlots : globalProperties;
+		const destinations = opcode === Op.storeGlobal ? globalSlots : globalProperties;
 		destinations.set(
 			key,
 			joinCoreCalleeTargets(
@@ -994,17 +995,17 @@ function collectKnownFunctionProperties(
 		}
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return CORE_CALLEE_TARGETS_BOTTOM;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(definition);
-		if (opcode === "move") {
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode === Op.move) {
 			const input = instructionOperand(fn, definition, 0);
 			return input === undefined ? CORE_CALLEE_TARGETS_BOTTOM : localTargets(input, seen);
 		}
 		const attributes = fn.instructionAttributes(definition);
-		if (opcode === "loadGlobal" && typeof attributes.index === "number") {
+		if (opcode === Op.loadGlobal && typeof attributes.index === "number") {
 			return globalSlots.get(attributes.index) ?? CORE_CALLEE_TARGETS_BOTTOM;
 		}
 		if (
-			opcode === "loadGlobalProperty" &&
+			opcode === Op.loadGlobalProperty &&
 			typeof attributes.nameStringIndex === "number"
 		) {
 			return (
@@ -1016,17 +1017,17 @@ function collectKnownFunctionProperties(
 	const properties = new Map<CoreFunctionPropertyId, CoreCalleeTargets>();
 	for (let index = 0; index < localTransfers.propertyDefinitionCount; index++) {
 		const instruction = localTransfers.propertyDefinitionAt(index);
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		const receiver = instructionOperand(fn, instruction, 0);
 		const key =
-			opcode === "defineProperty" ? instructionOperand(fn, instruction, 1) : undefined;
+			opcode === Op.defineProperty ? instructionOperand(fn, instruction, 1) : undefined;
 		const value = instructionOperand(
 			fn,
 			instruction,
-			opcode === "defineProperty" ? 2 : 1,
+			opcode === Op.defineProperty ? 2 : 1,
 		);
 		const stringIndex =
-			opcode === "defineProperty"
+			opcode === Op.defineProperty
 				? key === undefined
 					? undefined
 					: directStringIndex(fn, key)
@@ -1060,18 +1061,18 @@ function rawInstructionCellId(
 	instruction: CoreInstructionId,
 	identities: CoreGraphIdentityTable,
 ): CoreCellId | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attributes = fn.instructionAttributes(instruction);
 	let id: CoreCellId | undefined;
-	if (opcode === "loadGlobal" || opcode === "storeGlobal") {
+	if (opcode === Op.loadGlobal || opcode === Op.storeGlobal) {
 		const index = attributes.index;
 		if (typeof index === "number") id = globalCellId(identities, index);
-	} else if (opcode === "loadGlobalProperty" || opcode === "storeGlobalProperty") {
+	} else if (opcode === Op.loadGlobalProperty || opcode === Op.storeGlobalProperty) {
 		const stringIndex = attributes.nameStringIndex;
 		if (typeof stringIndex === "number") {
 			id = globalPropertyCellId(identities, stringIndex);
 		}
-	} else if (opcode === "loadCaptured" || opcode === "storeCaptured") {
+	} else if (opcode === Op.loadCaptured || opcode === Op.storeCaptured) {
 		const owner = attributes.functionIndex;
 		const index = attributes.index;
 		if (typeof owner === "number" && typeof index === "number") {
@@ -1099,17 +1100,17 @@ function collectFunctionCellAccesses(
 		const instruction = localTransfers.cellAccessAt(index);
 		const id = rawInstructionCellId(fn, instruction, identities);
 		if (id === undefined) continue;
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		if (
-			opcode === "loadGlobal" ||
-			opcode === "loadGlobalProperty" ||
-			opcode === "loadCaptured"
+			opcode === Op.loadGlobal ||
+			opcode === Op.loadGlobalProperty ||
+			opcode === Op.loadCaptured
 		) {
 			reads.add(id);
 		} else {
 			writes.add(id);
 			// Publication depends on whether all writers still fit the tracked identity set.
-			if (opcode === "storeGlobal" || opcode === "storeCaptured") reads.add(id);
+			if (opcode === Op.storeGlobal || opcode === Op.storeCaptured) reads.add(id);
 		}
 	}
 	for (let index = 0; index < fn.parameterCount; index++)
@@ -1120,7 +1121,7 @@ function collectFunctionCellAccesses(
 		const instruction = localTransfers.operationAt(index);
 		const required = coreCommonJsRequiredModule(fn, instruction);
 		if (required !== undefined) reads.add(commonJsExportCellId(identities, required));
-		if (fn.instructionOpcodeName(instruction) !== "createFunction") continue;
+		if (fn.instructionOpcode(instruction) !== Op.createFunction) continue;
 		const target = fn.instructionAttributes(instruction).functionIndex;
 		if (typeof target !== "number" || !program.hasFunction(target as CoreFunctionId))
 			continue;
@@ -1234,7 +1235,7 @@ function analyzeFunctionTargets(
 		) {
 			const instruction = fn.kernel.useInstruction(use);
 			const block = fn.instructionBlock(instruction);
-			if (fn.instructionKind(instruction) === "operation") {
+			if (fn.instructionCode(instruction) >= 0) {
 				// Reachable SSA uses follow their definition in the active forward scan.
 				enqueue(block, block !== activeBlock);
 				continue;
@@ -1300,13 +1301,13 @@ function analyzeFunctionTargets(
 			instructionRow = kernel.instructionNext(instructionRow as CoreInstructionId)
 		) {
 			const instruction = instructionRow as CoreInstructionId;
-			if (kernel.instructionOpcode(instruction) < 0) continue;
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = kernel.instructionOpcode(instruction) | 0;
+			if (opcode < 0) continue;
 			const resultStart = fn.kernel.instructionResultStart(instruction);
 			const resultCount = fn.kernel.instructionResultCount(instruction);
 			if (resultCount === 0) continue;
 			let resultTargets = CORE_CALLEE_TARGETS_OPEN;
-			if (opcode === "createFunction") {
+			if (opcode === Op.createFunction) {
 				const target = fn.instructionAttributes(instruction).functionIndex;
 				resultTargets =
 					typeof target === "number" &&
@@ -1315,9 +1316,9 @@ function analyzeFunctionTargets(
 					target < program.functionCapacity
 						? coreCalleeTargetsFunction(target)
 						: CORE_CALLEE_TARGETS_OPEN;
-			} else if (opcode === "loadCallee") {
+			} else if (opcode === Op.loadCallee) {
 				resultTargets = coreCalleeTargetsFunction(fn.id);
-			} else if (opcode === "loadIntrinsic" || opcode === "loadPrimordial") {
+			} else if (opcode === Op.loadIntrinsic || opcode === Op.loadPrimordial) {
 				if (fn.instructionAttributes(instruction).intrinsic === "__evaluateModuleSync") {
 					// The evaluator is native; its slot arguments are never arguments to arbitrary JS functions.
 					resultTargets = CORE_CALLEE_TARGETS_NATIVE_CALLABLE;
@@ -1329,23 +1330,23 @@ function analyzeFunctionTargets(
 								? CORE_CALLEE_TARGETS_CALLABLE
 								: CORE_CALLEE_TARGETS_NON_CALLABLE;
 				}
-			} else if (opcode === "move") {
+			} else if (opcode === Op.move) {
 				const operand = instructionOperand(fn, instruction, 0);
 				resultTargets =
 					operand === undefined ? CORE_CALLEE_TARGETS_OPEN : values[operand]!;
 			} else if (
-				opcode === "loadGlobal" ||
-				opcode === "loadGlobalProperty" ||
-				opcode === "loadCaptured"
+				opcode === Op.loadGlobal ||
+				opcode === Op.loadGlobalProperty ||
+				opcode === Op.loadCaptured
 			) {
 				const key = instructionCellId(fn, instruction, trackedCells, identities);
 				resultTargets =
 					key === undefined
 						? CORE_CALLEE_TARGETS_OPEN
 						: (cells.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM);
-			} else if (opcode === "loadProperty" && privateArrayLoads.has(instruction)) {
+			} else if (opcode === Op.loadProperty && privateArrayLoads.has(instruction)) {
 				resultTargets = privateArrayLoads.get(instruction)!;
-			} else if (opcode === "loadPropertyStatic" || opcode === "loadProperty") {
+			} else if (opcode === Op.loadPropertyStatic || opcode === Op.loadProperty) {
 				const receiver = instructionOperand(fn, instruction, 0);
 				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 				let knownTargets = CORE_CALLEE_TARGETS_BOTTOM;
@@ -1397,7 +1398,7 @@ function analyzeFunctionTargets(
 							(value) => values[value],
 						) ?? resultTargets;
 				}
-			} else if (opcode === "loadBoundFunctionSlot") {
+			} else if (opcode === Op.loadBoundFunctionSlot) {
 				// A bound target is whatever its `bind` received, which that call published;
 				// the function the binding's `bind` saw is a hint that dispatch guards by
 				// function index, with the generic call as fallback.
@@ -1413,58 +1414,53 @@ function analyzeFunctionTargets(
 						coreCalleeTargetsFunction(target),
 						CORE_CALLEE_TARGETS_OPAQUE,
 					);
-			} else if (
-				fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer?.result ===
-				"call-completion"
-			) {
-				const transfer = fn.registry.byId(
-					fn.instructionOpcode(instruction),
-				).callTransfer!;
-				const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
-				const callees = callee === undefined ? CORE_CALLEE_TARGETS_OPEN : values[callee]!;
-				if (coreCalleeTargetsIsBottom(callees))
-					resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
-				if (callees.functions.length > 0) {
-					let returned = CORE_CALLEE_TARGETS_BOTTOM;
-					for (const target of callees.functions) {
-						const targetFunction = program.function(target);
-						// Promise and iterator invocations wrap the body's completion value.
-						const targetReturns =
-							targetFunction.isAsync || targetFunction.isGenerator
-								? CORE_CALLEE_TARGETS_NON_CALLABLE
-								: (readReturnSummary(target)?.returnTargets ??
-									CORE_CALLEE_TARGETS_BOTTOM);
-						returned = joinCoreCalleeTargets(returned, targetReturns);
+			} else {
+				const transfer = fn.registry.byId(opcode as CoreOpcodeId).callTransfer;
+				if (transfer?.result === "call-completion") {
+					const callee = instructionOperand(fn, instruction, transfer.calleeOperand);
+					const callees =
+						callee === undefined ? CORE_CALLEE_TARGETS_OPEN : values[callee]!;
+					if (coreCalleeTargetsIsBottom(callees))
+						resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
+					if (callees.functions.length > 0) {
+						let returned = CORE_CALLEE_TARGETS_BOTTOM;
+						for (const target of callees.functions) {
+							const targetFunction = program.function(target);
+							// Promise and iterator invocations wrap the body's completion value.
+							const targetReturns =
+								targetFunction.isAsync || targetFunction.isGenerator
+									? CORE_CALLEE_TARGETS_NON_CALLABLE
+									: (readReturnSummary(target)?.returnTargets ??
+										CORE_CALLEE_TARGETS_BOTTOM);
+							returned = joinCoreCalleeTargets(returned, targetReturns);
+						}
+						resultTargets =
+							callees.opaque || callees.anyScript
+								? Object.freeze({
+										functions: returned.functions,
+										anyScript: true,
+										opaque: true,
+										nonCallable: true,
+									})
+								: returned;
 					}
 					resultTargets =
-						callees.opaque || callees.anyScript
-							? Object.freeze({
-									functions: returned.functions,
-									anyScript: true,
-									opaque: true,
-									nonCallable: true,
-								})
-							: returned;
+						builtinResultTargets(fn, instruction, inputTargets) ?? resultTargets;
+					const required = coreCommonJsRequiredModule(fn, instruction);
+					if (required !== undefined && identities.commonJsExportModules.has(required)) {
+						const key = commonJsExportCellId(identities, required);
+						resultTargets = cells.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM;
+						requiredExports.set(key, resultTargets);
+					}
+				} else if (transfer !== undefined || opcode === Op.callKnown) {
+					resultTargets =
+						builtinResultTargets(fn, instruction, inputTargets) ?? resultTargets;
+				} else if (opcode === Op.createEmpty) {
+					// TDZ sentinels are rejected by throwIfTdz before an observable use.
+					resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
+				} else if (DEFINITELY_NON_CALLABLE_RESULTS.has(opcode)) {
+					resultTargets = CORE_CALLEE_TARGETS_NON_CALLABLE;
 				}
-				resultTargets =
-					builtinResultTargets(fn, instruction, inputTargets) ?? resultTargets;
-				const required = coreCommonJsRequiredModule(fn, instruction);
-				if (required !== undefined && identities.commonJsExportModules.has(required)) {
-					const key = commonJsExportCellId(identities, required);
-					resultTargets = cells.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM;
-					requiredExports.set(key, resultTargets);
-				}
-			} else if (
-				fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer !== undefined ||
-				opcode === "callKnown"
-			) {
-				resultTargets =
-					builtinResultTargets(fn, instruction, inputTargets) ?? resultTargets;
-			} else if (opcode === "createEmpty") {
-				// TDZ sentinels are rejected by throwIfTdz before an observable use.
-				resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
-			} else if (DEFINITELY_NON_CALLABLE_RESULTS.has(opcode)) {
-				resultTargets = CORE_CALLEE_TARGETS_NON_CALLABLE;
 			}
 			for (let offset = 0; offset < resultCount; offset++) {
 				raise(fn.kernel.resultAt(resultStart + offset), resultTargets);
@@ -1574,8 +1570,9 @@ function analyzeFunctionTargets(
 	for (let index = 0; index < localTransfers.operationCount; index++) {
 		const instruction = localTransfers.operationAt(index);
 		if (!cfg.reachable.has(fn.instructionBlock(instruction))) continue;
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode === "callKnown") {
+		const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
+		const opcode = descriptor.id | 0;
+		if (opcode === Op.callKnown) {
 			const invocation = coreBuiltinCallbackInvocation(fn, instruction);
 			if (invocation !== undefined)
 				invocationDependencies.push(
@@ -1584,17 +1581,17 @@ function analyzeFunctionTargets(
 						: values[invocation.callback]!,
 				);
 		}
-		const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
 		const operator = fn.instructionAttributes(instruction).operator;
 		const observesIdentity =
 			descriptor.observesOperands ||
-			(opcode === "callKnown" && coreKnownBuiltinOnlyObservesOperands(fn, instruction)) ||
-			opcode === "guardFunctionIndex" ||
-			opcode === "guardBaseConstructorLayout" ||
-			(opcode === "unary" && (operator === "typeof" || operator === "!")) ||
-			(opcode === "binary" && (operator === "===" || operator === "!=="));
+			(opcode === Op.callKnown &&
+				coreKnownBuiltinOnlyObservesOperands(fn, instruction)) ||
+			opcode === Op.guardFunctionIndex ||
+			opcode === Op.guardBaseConstructorLayout ||
+			(opcode === Op.unary && (operator === "typeof" || operator === "!")) ||
+			(opcode === Op.binary && (operator === "===" || operator === "!=="));
 		// An inlined constructor's result may be one of its operands, but is not tracked as such.
-		if (opcode === "baseConstructResult") {
+		if (opcode === Op.baseConstructResult) {
 			const start = fn.kernel.instructionOperandStart(instruction);
 			for (
 				let operand = 0;
@@ -1607,7 +1604,7 @@ function analyzeFunctionTargets(
 		// Reruns only add writes, so an empty cell must not publish its first value: the
 		// store reads its cell and reruns if the cell later loses its finite targets.
 		const privateStore =
-			(opcode === "storeGlobal" || opcode === "storeCaptured") &&
+			(opcode === Op.storeGlobal || opcode === Op.storeCaptured) &&
 			key !== undefined &&
 			cells.get(key)?.anyScript !== true;
 		if (!observesIdentity && !privateStore) {
@@ -1629,7 +1626,7 @@ function analyzeFunctionTargets(
 				publish(fn.kernel.operandAt(start + operand));
 			}
 		}
-		if (opcode === "loadPropertyStatic") {
+		if (opcode === Op.loadPropertyStatic) {
 			const receiver = instructionOperand(fn, instruction, 0);
 			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 			if (receiver !== undefined && typeof stringIndex === "number") {
@@ -1644,9 +1641,9 @@ function analyzeFunctionTargets(
 		}
 		if (key === undefined) continue;
 		if (
-			opcode === "loadGlobal" ||
-			opcode === "loadGlobalProperty" ||
-			opcode === "loadCaptured"
+			opcode === Op.loadGlobal ||
+			opcode === Op.loadGlobalProperty ||
+			opcode === Op.loadCaptured
 		) {
 			cellInputs.set(key, cells.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM);
 			continue;
@@ -1658,7 +1655,7 @@ function analyzeFunctionTargets(
 			key,
 			joinCoreCalleeTargets(cellWrites.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM, written),
 		);
-		if (opcode === "storeGlobal") {
+		if (opcode === Op.storeGlobal) {
 			const slot = fn.instructionAttributes(instruction).index;
 			if (typeof slot === "number") {
 				globalWrites.set(
@@ -1703,7 +1700,7 @@ function analyzeFunctionTargets(
 			}
 		} else if (kind === 1) {
 			const definition = coreInstructionId(owner);
-			if (fn.instructionOpcodeName(definition) === "move") {
+			if (fn.instructionOpcode(definition) === Op.move) {
 				const input = instructionOperand(fn, definition, 0);
 				if (input !== undefined) publish(input);
 			}

@@ -67,8 +67,10 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreNativeInvocationPreservesOperand } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreOptimizationOwnerRunner } from "./core-optimization-owners.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 function instructionOperandCount(
@@ -221,11 +223,10 @@ function literalArrayIndex(
 	value: CoreValueId,
 ): number | undefined {
 	const definition = definingInstruction(fn, value);
-	if (definition === undefined || fn.instructionKind(definition) !== "operation")
-		return undefined;
-	const opcode = fn.instructionOpcodeName(definition);
+	if (definition === undefined || fn.instructionCode(definition) < 0) return undefined;
+	const opcode = fn.instructionOpcode(definition) | 0;
 	const immediate = fn.instructionAttributes(definition).value;
-	return (opcode === "createNumber" || opcode === "createF64") &&
+	return (opcode === Op.createNumber || opcode === Op.createF64) &&
 		typeof immediate === "number" &&
 		Number.isInteger(immediate) &&
 		immediate >= 0 &&
@@ -305,7 +306,7 @@ function allocationLayout(
 			candidate !== undefined && fn.instructionBlock(candidate) === block;
 			candidate = fn.instructionNext(candidate)
 		) {
-			if (fn.instructionKind(candidate) !== "operation") break;
+			if (fn.instructionCode(candidate) < 0) break;
 			const operandCount = instructionOperandCount(fn, candidate);
 			const baseUses: Array<number> = [];
 			for (let operandIndex = 0; operandIndex < operandCount; operandIndex++) {
@@ -314,9 +315,10 @@ function allocationLayout(
 				}
 			}
 			if (baseUses.length === 0) continue;
-			const opcode = fn.instructionOpcodeName(candidate);
-			if (opcode === "throwIfTdz" && baseUses.length === 1 && baseUses[0] === 0) continue;
-			if (opcode !== "defineProperty" || baseUses.length !== 1 || baseUses[0] !== 0)
+			const opcode = fn.instructionOpcode(candidate) | 0;
+			if (opcode === Op.throwIfTdz && baseUses.length === 1 && baseUses[0] === 0)
+				continue;
+			if (opcode !== Op.defineProperty || baseUses.length !== 1 || baseUses[0] !== 0)
 				break;
 			const indexOperand = instructionOperand(fn, candidate, 1);
 			const index =
@@ -365,8 +367,8 @@ function observesWithoutRetention(
 	if (descriptor.observesOperands === true) return true;
 	const operator = fn.instructionAttributes(instruction).operator;
 	return (
-		(descriptor.opcode === "binary" && (operator === "===" || operator === "!==")) ||
-		(descriptor.opcode === "unary" && operator === "typeof")
+		(descriptor.id === Op.binary && (operator === "===" || operator === "!==")) ||
+		(descriptor.id === Op.unary && operator === "typeof")
 	);
 }
 
@@ -462,10 +464,7 @@ export function buildCoreProvenance(
 		assertCurrent();
 		const known = layoutsByInstruction.get(instruction);
 		if (known !== undefined) return known ?? undefined;
-		if (
-			!fn.isInstructionLive(instruction) ||
-			fn.instructionKind(instruction) !== "operation"
-		)
+		if (!fn.isInstructionLive(instruction) || fn.instructionCode(instruction) < 0)
 			return undefined;
 		const result = run("layout", () => allocationLayout(fn, instruction));
 		layoutsMaterialized++;
@@ -540,17 +539,17 @@ export function buildCoreProvenance(
 		const cached = keyCells.get(valueRoot);
 		if (cached !== undefined || keyCells.has(valueRoot)) return cached ?? undefined;
 		const definition = definingInstruction(fn, valueRoot);
-		if (definition === undefined || fn.instructionKind(definition) !== "operation") {
+		if (definition === undefined || fn.instructionCode(definition) < 0) {
 			keyCells.set(valueRoot, null);
 			return undefined;
 		}
-		const opcode = fn.instructionOpcodeName(definition);
+		const opcode = fn.instructionOpcode(definition) | 0;
 		const immediate = fn.instructionAttributes(definition);
 		let cell: CoreOwnCell | undefined;
-		if (opcode === "createString" && typeof immediate.stringIndex === "number") {
+		if (opcode === Op.createString && typeof immediate.stringIndex === "number") {
 			cell = cellForString(immediate.stringIndex);
 		} else if (
-			(opcode === "createNumber" || opcode === "createF64") &&
+			(opcode === Op.createNumber || opcode === Op.createF64) &&
 			typeof immediate.value === "number" &&
 			Number.isInteger(immediate.value) &&
 			immediate.value >= 0 &&
@@ -591,14 +590,14 @@ export function buildCoreProvenance(
 			if (index().controlUses.has(valueRoot)) return "escaped";
 			for (const { instruction, position: operand } of index().uses.get(valueRoot) ??
 				[]) {
-				if (fn.instructionKind(instruction) !== "operation") {
+				if (fn.instructionCode(instruction) < 0) {
 					return "escaped";
 				}
-				const opcode = fn.instructionOpcodeName(instruction);
+				const opcode = fn.instructionOpcode(instruction) | 0;
 				if (
-					opcode === "move" ||
-					opcode === "throwIfTdz" ||
-					opcode === "rootUse" ||
+					opcode === Op.move ||
+					opcode === Op.throwIfTdz ||
+					opcode === Op.rootUse ||
 					observesWithoutRetention(fn, instruction) ||
 					coreNativeInvocationPreservesOperand(fn, instruction, operand) ||
 					options.nonRetainingCallOperands?.get(instruction)?.has(operand) === true
@@ -643,7 +642,7 @@ export function buildCoreProvenance(
 		const definition = definingInstruction(fn, root(value));
 		return (
 			definition !== undefined &&
-			fn.instructionKind(definition) === "operation" &&
+			fn.instructionCode(definition) >= 0 &&
 			fn.registry.byId(fn.instructionOpcode(definition)).resultCannotBeHeldWeakly === true
 		);
 	};
@@ -1154,16 +1153,16 @@ function stackObjectControlUses(
 		const value = instructionOperand(fn, terminator, 0);
 		if (value === undefined) continue;
 		const valueRoot = root(value);
-		const kind = fn.instructionKind(terminator);
-		if (kind === "return") {
+		const kind = fn.instructionCode(terminator) | 0;
+		if (kind === CORE_TERMINATOR_CODES.return) {
 			const instructions = returns.get(valueRoot);
 			if (instructions === undefined) returns.set(valueRoot, [terminator]);
 			else instructions.push(terminator);
 		} else if (
-			kind === "throw" ||
-			kind === "branch" ||
-			kind === "guard" ||
-			kind === "switch"
+			kind === CORE_TERMINATOR_CODES.throw ||
+			kind === CORE_TERMINATOR_CODES.branch ||
+			kind === CORE_TERMINATOR_CODES.guard ||
+			kind === CORE_TERMINATOR_CODES.switch
 		) {
 			escapingRoots.add(valueRoot);
 		}
@@ -1388,7 +1387,7 @@ function consumedStackObjectRecurrence(
 					return false;
 			const move =
 				fn.kernel.instructionOpcode(instruction) >= 0 &&
-				fn.instructionOpcodeName(instruction) === "move";
+				fn.instructionOpcode(instruction) === Op.move;
 			const moved = move
 				? stateOf(state, instructionOperand(fn, instruction, 0)!)
 				: outside;
@@ -1446,12 +1445,12 @@ function stackObjectCandidate(
 ): CoreStackObjectCandidate | undefined {
 	const allocationBlock = fn.instructionBlock(layout.instruction);
 	// A call allocates when a C library binding writes its struct result into the object.
-	const call = fn.instructionOpcodeName(layout.instruction) === "call";
+	const call = fn.instructionOpcode(layout.instruction) === Op.call;
 	// Changing storage cannot retire an allocation's observable exceptional continuation.
 	if (
 		fn.isAsync ||
 		fn.isGenerator ||
-		(fn.instructionOpcodeName(layout.instruction) !== "createObjectShaped" && !call) ||
+		(fn.instructionOpcode(layout.instruction) !== Op.createObjectShaped && !call) ||
 		!control.reachable.has(allocationBlock) ||
 		(fn.kernel.blockHandlerBlock(allocationBlock) !== undefined &&
 			coreInstructionEffects(fn, layout.instruction).mayThrow)
@@ -1529,12 +1528,15 @@ function stackObjectCandidate(
 				if (aliases.has(roots.get(value) ?? value)) return undefined;
 			}
 			const terminator = fn.blockTerminator(block);
-			const kind = fn.instructionKind(terminator);
+			const kind = fn.instructionCode(terminator) | 0;
 			const value = instructionOperand(fn, terminator, 0);
 			if (
 				value !== undefined &&
 				aliases.has(roots.get(value) ?? value) &&
-				(kind === "throw" || kind === "branch" || kind === "guard" || kind === "switch")
+				(kind === CORE_TERMINATOR_CODES.throw ||
+					kind === CORE_TERMINATOR_CODES.branch ||
+					kind === CORE_TERMINATOR_CODES.guard ||
+					kind === CORE_TERMINATOR_CODES.switch)
 			)
 				return undefined;
 		}
@@ -1565,26 +1567,26 @@ function stackObjectCandidate(
 		(root) => index.uses.get(root) ?? [],
 	)) {
 		if (!control.reachable.has(fn.instructionBlock(instruction))) continue;
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		const operator = fn.instructionAttributes(instruction).operator;
 		if (
-			(opcode === "move" && position === 0) ||
-			(opcode === "throwIfTdz" && position === 0) ||
-			opcode === "rootUse"
+			(opcode === Op.move && position === 0) ||
+			(opcode === Op.throwIfTdz && position === 0) ||
+			opcode === Op.rootUse
 		) {
 			continue;
 		}
 		if (
-			(opcode === "binary" && (operator === "===" || operator === "!==")) ||
-			((opcode === "loadPrototype" || opcode === "typeofCompare") && position === 0) ||
-			(opcode === "unary" && operator === "typeof" && position === 0)
+			(opcode === Op.binary && (operator === "===" || operator === "!==")) ||
+			((opcode === Op.loadPrototype || opcode === Op.typeofCompare) && position === 0) ||
+			(opcode === Op.unary && operator === "typeof" && position === 0)
 		) {
 			requiresObjectIdentity = true;
 			observe(identities, instruction, instructionOperand(fn, instruction, position)!);
 			continue;
 		}
 		if (
-			(opcode === "loadPropertyStatic" || opcode === "storePropertyStatic") &&
+			(opcode === Op.loadPropertyStatic || opcode === Op.storePropertyStatic) &&
 			position === 0
 		) {
 			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
@@ -1595,9 +1597,9 @@ function stackObjectCandidate(
 			continue;
 		}
 		if (
-			((opcode === "call" && position >= 2) ||
-				opcode === "callForeign" ||
-				(opcode === "callKnown" && position >= 1)) &&
+			((opcode === Op.call && position >= 2) ||
+				opcode === Op.callForeign ||
+				(opcode === Op.callKnown && position >= 1)) &&
 			!fn.instructionAttributes(instruction).construct &&
 			fn.instructionAttributes(instruction).argumentMode === undefined &&
 			handlerBlock(fn, fn.instructionBlock(instruction)) === undefined
@@ -1606,11 +1608,11 @@ function stackObjectCandidate(
 			// copy then serves every iteration, which costs less than lending each time.
 			const callBlock = fn.instructionBlock(instruction);
 			const lent =
-				(opcode === "call" || opcode === "callForeign") &&
+				(opcode === Op.call || opcode === Op.callForeign) &&
 				!control.loops.some(
 					(loop) => loop.blocks.has(callBlock) && !loop.blocks.has(allocationBlock),
 				) &&
-				lender?.(instruction, position - (opcode === "callForeign" ? 0 : 2), layout) ===
+				lender?.(instruction, position - (opcode === Op.callForeign ? 0 : 2), layout) ===
 					true;
 			observe(
 				lent ? lends : observations,
@@ -1803,15 +1805,14 @@ function provenNumericValue(
 	if (cached !== undefined) return cached;
 	memo.set(root, false);
 	const definition = definingInstruction(fn, root);
-	if (definition === undefined || fn.instructionKind(definition) !== "operation")
-		return false;
-	const opcode = fn.instructionOpcodeName(definition);
+	if (definition === undefined || fn.instructionCode(definition) < 0) return false;
+	const opcode = fn.instructionOpcode(definition) | 0;
 	const operandCount = instructionOperandCount(fn, definition);
 	const operator = fn.instructionAttributes(definition).operator;
 	const proven =
-		opcode === "createNumber" ||
-		opcode === "createF64" ||
-		(opcode === "move" &&
+		opcode === Op.createNumber ||
+		opcode === Op.createF64 ||
+		(opcode === Op.move &&
 			operandCount === 1 &&
 			provenNumericValue(
 				fn,
@@ -1820,7 +1821,7 @@ function provenNumericValue(
 				numericRoots,
 				memo,
 			)) ||
-		(opcode === "unary" &&
+		(opcode === Op.unary &&
 			typeof operator === "string" &&
 			["+", "-", "~", "tonumeric"].includes(operator) &&
 			operandCount === 1 &&
@@ -1831,7 +1832,7 @@ function provenNumericValue(
 				numericRoots,
 				memo,
 			)) ||
-		(opcode === "binary" &&
+		(opcode === Op.binary &&
 			typeof operator === "string" &&
 			FRESH_DENSE_NUMERIC_OPERATORS.has(operator) &&
 			operandCount === 2 &&
@@ -1861,9 +1862,9 @@ function exactIntegerValue(
 	const definition = definingInstruction(fn, roots.get(value) ?? value);
 	if (
 		definition === undefined ||
-		fn.instructionKind(definition) !== "operation" ||
-		(fn.instructionOpcodeName(definition) !== "createNumber" &&
-			fn.instructionOpcodeName(definition) !== "createF64")
+		fn.instructionCode(definition) < 0 ||
+		(fn.instructionOpcode(definition) !== Op.createNumber &&
+			fn.instructionOpcode(definition) !== Op.createF64)
 	)
 		return undefined;
 	const immediate = fn.instructionAttributes(definition).value;
@@ -1882,7 +1883,7 @@ function denseArrayCandidates(
 		fn.isGenerator ||
 		fn.isAsync ||
 		layout.length !== 0 ||
-		fn.instructionOpcodeName(layout.instruction) !== "createArray" ||
+		fn.instructionOpcode(layout.instruction) !== Op.createArray ||
 		!control.reachable.has(fn.instructionBlock(layout.instruction))
 	)
 		return [];
@@ -1895,8 +1896,8 @@ function denseArrayCandidates(
 	if (
 		allocationIndex < 0 ||
 		allocationInstructions.slice(allocationIndex + 1).some((instruction) => {
-			const opcode = fn.instructionOpcodeName(instruction);
-			return opcode !== "createNumber" && opcode !== "createF64" && opcode !== "move";
+			const opcode = fn.instructionOpcode(instruction) | 0;
+			return opcode !== Op.createNumber && opcode !== Op.createF64 && opcode !== Op.move;
 		})
 	)
 		return [];
@@ -1913,7 +1914,7 @@ function denseArrayCandidates(
 		)
 			continue;
 		const headerTerminator = fn.blockTerminator(loop.header);
-		if (fn.instructionKind(headerTerminator) !== "branch") continue;
+		if (fn.instructionCode(headerTerminator) !== CORE_TERMINATOR_CODES.branch) continue;
 		const headerEdgeStart = fn.kernel.terminatorEdgeStart(headerTerminator);
 		const bodyBlock = fn.kernel.terminatorEdgeBlock(headerEdgeStart);
 		const exitBlock = fn.kernel.terminatorEdgeBlock(headerEdgeStart + 1);
@@ -1930,8 +1931,7 @@ function denseArrayCandidates(
 		);
 		if (
 			condition === undefined ||
-			fn.instructionKind(condition) !== "operation" ||
-			fn.instructionOpcodeName(condition) !== "binary" ||
+			fn.instructionCode(condition) !== Op.binary ||
 			fn.instructionAttributes(condition).operator !== "<"
 		)
 			continue;
@@ -1980,8 +1980,7 @@ function denseArrayCandidates(
 		const update = definingInstruction(fn, roots.get(updateValue) ?? updateValue);
 		if (
 			update === undefined ||
-			fn.instructionKind(update) !== "operation" ||
-			fn.instructionOpcodeName(update) !== "unary" ||
+			fn.instructionCode(update) !== Op.unary ||
 			fn.instructionAttributes(update).operator !== "increment"
 		)
 			continue;
@@ -1990,8 +1989,7 @@ function denseArrayCandidates(
 		const numeric = definingInstruction(fn, roots.get(incrementInput) ?? incrementInput);
 		if (
 			numeric !== undefined &&
-			fn.instructionKind(numeric) === "operation" &&
-			fn.instructionOpcodeName(numeric) === "unary" &&
+			fn.instructionCode(numeric) === Op.unary &&
 			fn.instructionAttributes(numeric).operator === "tonumeric"
 		) {
 			incrementInput = instructionOperand(fn, numeric, 0)!;
@@ -2000,7 +1998,7 @@ function denseArrayCandidates(
 		if ((roots.get(incrementInput) ?? incrementInput) !== counterRoot) continue;
 		const stores = [...loop.blocks].flatMap((block) =>
 			[...fn.bodyInstructionIds(block)].filter((instruction) => {
-				if (fn.instructionOpcodeName(instruction) !== "storeProperty") return false;
+				if (fn.instructionOpcode(instruction) !== Op.storeProperty) return false;
 				return (
 					instructionOperandCount(fn, instruction) === 3 &&
 					aliasesAllocation(instructionOperand(fn, instruction, 0)!) &&
@@ -2017,15 +2015,15 @@ function denseArrayCandidates(
 		let safe = true;
 		for (const block of control.reachable) {
 			for (const instruction of fn.bodyInstructionIds(block)) {
-				const opcode = fn.instructionOpcodeName(instruction);
+				const opcode = fn.instructionOpcode(instruction) | 0;
 				const operandCount = instructionOperandCount(fn, instruction);
 				for (let position = 0; position < operandCount; position++) {
 					const operand = instructionOperand(fn, instruction, position)!;
 					if (!aliasesAllocation(operand)) continue;
 					if (
-						(opcode === "move" && position === 0) ||
-						(opcode === "throwIfTdz" && position === 0) ||
-						opcode === "rootUse" ||
+						(opcode === Op.move && position === 0) ||
+						(opcode === Op.throwIfTdz && position === 0) ||
+						opcode === Op.rootUse ||
 						(instruction === store && position === 0) ||
 						control.dominates(exitBlock, block)
 					) {
@@ -2035,16 +2033,20 @@ function denseArrayCandidates(
 				}
 			}
 			const terminator = fn.blockTerminator(block);
-			const terminatorKind = fn.instructionKind(terminator);
+			const terminatorKind = fn.instructionCode(terminator) | 0;
 			const terminatorValue = instructionOperand(fn, terminator, 0);
 			if (
 				!control.dominates(exitBlock, block) &&
 				terminatorValue !== undefined &&
-				((terminatorKind === "return" && aliasesAllocation(terminatorValue)) ||
-					(terminatorKind === "throw" && aliasesAllocation(terminatorValue)) ||
-					((terminatorKind === "branch" || terminatorKind === "guard") &&
+				((terminatorKind === CORE_TERMINATOR_CODES.return &&
+					aliasesAllocation(terminatorValue)) ||
+					(terminatorKind === CORE_TERMINATOR_CODES.throw &&
 						aliasesAllocation(terminatorValue)) ||
-					(terminatorKind === "switch" && aliasesAllocation(terminatorValue)))
+					((terminatorKind === CORE_TERMINATOR_CODES.branch ||
+						terminatorKind === CORE_TERMINATOR_CODES.guard) &&
+						aliasesAllocation(terminatorValue)) ||
+					(terminatorKind === CORE_TERMINATOR_CODES.switch &&
+						aliasesAllocation(terminatorValue)))
 			) {
 				safe = false;
 			}
@@ -2171,7 +2173,7 @@ export function buildCoreLocalFactIndex(
 		for (let index = 0; index < terminatorOperandCount; index++) {
 			const value = root(fn.kernel.operandAt(terminatorOperandStart + index));
 			controlUses.add(value);
-			if (fn.instructionKind(terminator) !== "branch" || index !== 0)
+			if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.branch || index !== 0)
 				transportedControlUses.add(value);
 		}
 		const handler = handlerBlock(fn, block);
@@ -2229,7 +2231,7 @@ function specializationDefinition(
 	value: CoreValueId,
 ): CoreInstructionId | undefined {
 	const definition = definingInstruction(fn, roots.get(value) ?? value);
-	return definition !== undefined && fn.instructionKind(definition) === "operation"
+	return definition !== undefined && fn.instructionCode(definition) >= 0
 		? definition
 		: undefined;
 }
@@ -2251,7 +2253,7 @@ function staticPropertyNamed(
 ): instruction is CoreInstructionId {
 	if (
 		instruction === undefined ||
-		fn.instructionOpcodeName(instruction) !== "loadPropertyStatic"
+		fn.instructionOpcode(instruction) !== Op.loadPropertyStatic
 	)
 		return false;
 	const stringIndex = fn.instructionAttributes(instruction).stringIndex;
@@ -2288,8 +2290,7 @@ function exactPropertyCallCandidate(
 	  }
 	| undefined {
 	if (
-		fn.instructionKind(call) !== "operation" ||
-		fn.instructionOpcodeName(call) !== "call" ||
+		fn.instructionCode(call) !== Op.call ||
 		instructionResultCount(fn, call) !== 1 ||
 		instructionOperandCount(fn, call) < 2 ||
 		!control.reachable.has(fn.instructionBlock(call))
@@ -2346,8 +2347,7 @@ function exactStringSplitCallCandidate(
 	  }
 	| undefined {
 	if (
-		fn.instructionKind(call) === "operation" &&
-		fn.instructionOpcodeName(call) === "callKnown" &&
+		fn.instructionCode(call) === Op.callKnown &&
 		!fn.instructionAttributes(call).construct &&
 		fn.instructionAttributes(call).argumentMode === undefined &&
 		fn.instructionAttributes(call).operation === "String.prototype.split" &&
@@ -2435,7 +2435,7 @@ function spanParentValues(
 ): ReadonlySet<CoreValueId> {
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const rangeReceiver = (call: CoreInstructionId): CoreValueId | undefined => {
-		if (fn.instructionOpcodeName(call) === "callKnown") {
+		if (fn.instructionOpcode(call) === Op.callKnown) {
 			const operation = fn.instructionAttributes(call).operation;
 			return CORE_STRING_SPAN_RANGE_METHODS.some(
 				(method) => operation === `String.prototype.${method}`,
@@ -2492,7 +2492,7 @@ function stringMethodChainCandidates(
 	const candidates: Array<CoreStringMethodChainCandidate> = [];
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	for (const call of indexedOpcodeInstructions(fn, index, "call")) {
-		if (fn.instructionKind(call) !== "operation") continue;
+		if (fn.instructionCode(call) < 0) continue;
 		const operandCount = instructionOperandCount(fn, call);
 		const guessed = stringMethodChainOperation(fn, call, valueKinds);
 		// `charCodeAt` is matched by name, so a site without a guess still gets the chain.
@@ -2604,10 +2604,7 @@ function exactScriptFunctionTarget(
 	value: CoreValueId,
 ): CoreFunctionId | undefined {
 	const definition = specializationDefinition(fn, roots, value);
-	if (
-		definition === undefined ||
-		fn.instructionOpcodeName(definition) !== "createFunction"
-	)
+	if (definition === undefined || fn.instructionOpcode(definition) !== Op.createFunction)
 		return undefined;
 	const index = fn.instructionAttributes(definition).functionIndex;
 	if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)
@@ -2625,11 +2622,7 @@ function functionCallChainCandidates(
 ): ReadonlyArray<CoreFunctionCallChainCandidate> {
 	const candidates: Array<CoreFunctionCallChainCandidate> = [];
 	for (const call of indexedOpcodeInstructions(fn, index, "call")) {
-		if (
-			fn.instructionKind(call) !== "operation" ||
-			fn.instructionOpcodeName(call) !== "call" ||
-			instructionOperandCount(fn, call) < 2
-		)
+		if (fn.instructionCode(call) !== Op.call || instructionOperandCount(fn, call) < 2)
 			continue;
 		const matched = exactPropertyCallCandidate(
 			program,
@@ -2738,17 +2731,17 @@ function stringSplitCursorCandidates(
 			body !== header &&
 			body !== latch &&
 			loop.blocks.size === 3 &&
-			fn.instructionKind(bodyTerminator) === "jump" &&
+			fn.instructionCode(bodyTerminator) === CORE_TERMINATOR_CODES.jump &&
 			fn.kernel.terminatorEdgeBlock(fn.kernel.terminatorEdgeStart(bodyTerminator)) ===
 				latch;
 		if (
-			fn.instructionKind(headerTerminator) !== "branch" ||
+			fn.instructionCode(headerTerminator) !== CORE_TERMINATOR_CODES.branch ||
 			fn.kernel.terminatorEdgeBlock(fn.kernel.terminatorEdgeStart(headerTerminator)) !==
 				body ||
 			fn.kernel.terminatorEdgeBlock(
 				fn.kernel.terminatorEdgeStart(headerTerminator) + 1,
 			) !== comparison.exit ||
-			fn.instructionKind(latchTerminator) !== "jump" ||
+			fn.instructionCode(latchTerminator) !== CORE_TERMINATOR_CODES.jump ||
 			fn.kernel.terminatorEdgeBlock(fn.kernel.terminatorEdgeStart(latchTerminator)) !==
 				header ||
 			(!compactBody && !explicitLatch) ||
@@ -2768,8 +2761,8 @@ function stringSplitCursorCandidates(
 		const call = specializationDefinition(fn, roots, splitResult);
 		if (
 			call === undefined ||
-			(fn.instructionOpcodeName(call) !== "call" &&
-				fn.instructionOpcodeName(call) !== "callKnown")
+			(fn.instructionOpcode(call) !== Op.call &&
+				fn.instructionOpcode(call) !== Op.callKnown)
 		)
 			continue;
 		const split = exactStringSplitCallCandidate(program, fn, control, roots, index, call);
@@ -2787,7 +2780,7 @@ function stringSplitCursorCandidates(
 			element === undefined ||
 			trimProperty === undefined ||
 			trimCall === undefined ||
-			fn.instructionOpcodeName(element) !== "loadProperty" ||
+			fn.instructionOpcode(element) !== Op.loadProperty ||
 			instructionOperandCount(fn, element) !== 2 ||
 			root(instructionOperand(fn, element, 0)!) !== splitResult ||
 			root(instructionOperand(fn, element, 1)!) !== root(induction.value)
@@ -2816,7 +2809,7 @@ function stringSplitCursorCandidates(
 		const increment = induction.updateInstruction;
 		if (
 			fn.instructionBlock(increment) !== latch ||
-			fn.instructionOpcodeName(increment) !== "unary" ||
+			fn.instructionOpcode(increment) !== Op.unary ||
 			fn.instructionAttributes(increment).operator !== "increment" ||
 			increment !== [...fn.bodyInstructionIds(latch)].at(-1)
 		)
@@ -2826,7 +2819,7 @@ function stringSplitCursorCandidates(
 		const inputDefinition = specializationDefinition(fn, roots, incrementInput);
 		const advance =
 			inputDefinition !== undefined &&
-			fn.instructionOpcodeName(inputDefinition) === "unary" &&
+			fn.instructionOpcode(inputDefinition) === Op.unary &&
 			fn.instructionAttributes(inputDefinition).operator === "tonumeric"
 				? inputDefinition
 				: increment;
@@ -2966,14 +2959,14 @@ function exactFreshCollectionReceiver(
 	if (expected === undefined || receiver === undefined) return undefined;
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const definition = definingInstruction(fn, root(receiver));
-	if (definition === undefined || fn.instructionOpcodeName(definition) !== "construct")
+	if (definition === undefined || fn.instructionOpcode(definition) !== Op.construct)
 		return undefined;
 	const constructor = instructionOperand(fn, definition, 0);
 	if (constructor === undefined) return undefined;
 	const constructorDefinition = definingInstruction(fn, root(constructor));
 	if (
 		constructorDefinition === undefined ||
-		fn.instructionOpcodeName(constructorDefinition) !== "loadIntrinsic" ||
+		fn.instructionOpcode(constructorDefinition) !== Op.loadIntrinsic ||
 		fn.instructionAttributes(constructorDefinition).intrinsic !== expected
 	)
 		return undefined;
@@ -2983,8 +2976,8 @@ function exactFreshCollectionReceiver(
 		uses.some(({ instruction, position }) => {
 			if (instruction === property && position === 0) return false;
 			if (instruction === call && position === 1) return false;
-			const opcode = fn.instructionOpcodeName(instruction);
-			return opcode !== "move" && opcode !== "rootUse" && opcode !== "throwIfTdz";
+			const opcode = fn.instructionOpcode(instruction) | 0;
+			return opcode !== Op.move && opcode !== Op.rootUse && opcode !== Op.throwIfTdz;
 		})
 	)
 		return undefined;
@@ -3001,7 +2994,7 @@ function builtinCollectionCallCandidates(
 ): ReadonlyArray<CoreBuiltinCollectionCallCandidate> {
 	const candidates: Array<CoreBuiltinCollectionCallCandidate> = [];
 	for (const call of indexedOpcodeInstructions(fn, index, "call")) {
-		if (fn.instructionKind(call) !== "operation") continue;
+		if (fn.instructionCode(call) < 0) continue;
 		const operation = knownBuiltinOperation(fn, call);
 		if (operation === undefined || !COLLECTION_CALL_CHAIN_OPERATIONS.has(operation)) {
 			continue;
@@ -3065,7 +3058,7 @@ function freshArrayLengthCandidates(
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	for (const load of indexedOpcodeInstructions(fn, index, "loadPropertyStatic")) {
 		if (
-			fn.instructionKind(load) !== "operation" ||
+			fn.instructionCode(load) < 0 ||
 			!staticPropertyNamed(program, fn, load, "length") ||
 			instructionOperandCount(fn, load) !== 1 ||
 			instructionResultCount(fn, load) !== 1 ||
@@ -3088,8 +3081,8 @@ function freshArrayLengthCandidates(
 			uses.some(({ instruction, position }) => {
 				if (instruction === load && position === 0) return false;
 				if (initialization.has(instruction) && position === 0) return false;
-				const opcode = fn.instructionOpcodeName(instruction);
-				return opcode !== "move" && opcode !== "rootUse" && opcode !== "throwIfTdz";
+				const opcode = fn.instructionOpcode(instruction) | 0;
+				return opcode !== Op.move && opcode !== Op.rootUse && opcode !== Op.throwIfTdz;
 			}) ||
 			index.controlUses.has(root(layout.result))
 		)
@@ -3175,7 +3168,7 @@ function resumableStateCheck(
 				for (const edge of control.successors[block] ?? []) {
 					if (
 						control.edges.kind(edge) === "ordinary" ||
-						fn.instructionKind(ip) === "throw"
+						fn.instructionCode(ip) === CORE_TERMINATOR_CODES.throw
 					)
 						pending.push(entry(control.edges.to(edge)));
 				}
@@ -3209,7 +3202,7 @@ function indexedLengthLoopCandidates(
 	for (const load of indexedOpcodeInstructions(fn, index, "loadPropertyStatic")) {
 		const loadAttributes = fn.instructionAttributes(load);
 		if (
-			fn.instructionKind(load) !== "operation" ||
+			fn.instructionCode(load) < 0 ||
 			!staticPropertyNamed(program, fn, load, "length") ||
 			loadAttributes.knownOwnSlot !== undefined ||
 			loadAttributes.exactOwnSlot !== undefined ||
@@ -3223,11 +3216,7 @@ function indexedLengthLoopCandidates(
 		if (index.controlUses.has(roots.get(output) ?? output)) continue;
 		const uses = index.uses.get(roots.get(output) ?? output) ?? [];
 		const comparisons = uses.filter(({ instruction }) => {
-			if (
-				fn.instructionKind(instruction) !== "operation" ||
-				fn.instructionOpcodeName(instruction) !== "binary"
-			)
-				return false;
+			if (fn.instructionCode(instruction) !== Op.binary) return false;
 			const operator = fn.instructionAttributes(instruction).operator;
 			return typeof operator === "string" && INDEXED_LENGTH_LOOP_OPERATORS.has(operator);
 		});
@@ -3235,8 +3224,7 @@ function indexedLengthLoopCandidates(
 		if (comparison === undefined) continue;
 		const operator = fn.instructionAttributes(comparison).operator;
 		if (
-			fn.instructionKind(comparison) !== "operation" ||
-			fn.instructionOpcodeName(comparison) !== "binary" ||
+			fn.instructionCode(comparison) !== Op.binary ||
 			typeof operator !== "string" ||
 			!INDEXED_LENGTH_LOOP_OPERATORS.has(operator)
 		)
@@ -3300,7 +3288,7 @@ function indexedLengthLoopCandidates(
 				continue;
 			elements.push({
 				instruction,
-				kind: fn.instructionOpcodeName(instruction) === "loadProperty" ? "load" : "store",
+				kind: fn.instructionOpcode(instruction) === Op.loadProperty ? "load" : "store",
 			});
 			if (elements.length >= 8) break;
 		}
@@ -3384,7 +3372,7 @@ function reverseIndexedLengthLoopCandidates(
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const loads = indexedOpcodeInstructions(fn, index, "loadPropertyStatic").filter(
 		(load) =>
-			fn.instructionKind(load) === "operation" &&
+			fn.instructionCode(load) >= 0 &&
 			staticPropertyNamed(program, fn, load, "length") &&
 			instructionOperandCount(fn, load) === 1 &&
 			instructionResultCount(fn, load) === 1 &&
@@ -3422,7 +3410,7 @@ function reverseIndexedLengthLoopCandidates(
 				continue;
 			const update = induction.updateInstruction;
 			if (
-				fn.instructionOpcodeName(update) !== "unary" ||
+				fn.instructionOpcode(update) !== Op.unary ||
 				fn.instructionAttributes(update).operator !== "decrement"
 			)
 				continue;
@@ -3431,7 +3419,7 @@ function reverseIndexedLengthLoopCandidates(
 				updateInput === undefined ? undefined : definingInstruction(fn, updateInput);
 			if (
 				coercion === undefined ||
-				fn.instructionOpcodeName(coercion) !== "unary" ||
+				fn.instructionOpcode(coercion) !== Op.unary ||
 				fn.instructionAttributes(coercion).operator !== "tonumeric" ||
 				root(instructionOperand(fn, coercion, 0)!) !== root(induction.value)
 			)
@@ -3466,7 +3454,7 @@ function reverseIndexedLengthLoopCandidates(
 					const definition = definingInstruction(fn, root(key));
 					if (
 						definition === undefined ||
-						fn.instructionOpcodeName(definition) !== "binary" ||
+						fn.instructionOpcode(definition) !== Op.binary ||
 						fn.instructionAttributes(definition).operator !== "-" ||
 						root(instructionOperand(fn, definition, 0)!) !== root(induction.value) ||
 						literalArrayIndex(fn, root(instructionOperand(fn, definition, 1)!)) !== 1
@@ -3476,8 +3464,7 @@ function reverseIndexedLengthLoopCandidates(
 				}
 				elements.push({
 					instruction,
-					kind:
-						fn.instructionOpcodeName(instruction) === "loadProperty" ? "load" : "store",
+					kind: fn.instructionOpcode(instruction) === Op.loadProperty ? "load" : "store",
 					arrayIndexIsUint32: false,
 					...(indexInstruction === undefined ? {} : { index: indexInstruction }),
 				});
@@ -3545,9 +3532,9 @@ function constructedIntrinsicName(
 	definition: CoreInstructionId | undefined,
 ): string | undefined {
 	if (definition === undefined) return undefined;
-	const opcode = fn.instructionOpcodeName(definition),
+	const opcode = fn.instructionOpcode(definition) | 0,
 		attrs = fn.instructionAttributes(definition);
-	if (opcode !== "construct" && !(opcode === "callKnown" && attrs.construct === true))
+	if (opcode !== Op.construct && !(opcode === Op.callKnown && attrs.construct === true))
 		return undefined;
 	const target = instructionOperand(fn, definition, 0);
 	const targetDefinition =
@@ -3557,13 +3544,13 @@ function constructedIntrinsicName(
 	if (targetDefinition === undefined) return undefined;
 	const targetAttrs = fn.instructionAttributes(targetDefinition);
 	const intrinsic =
-		fn.instructionOpcodeName(targetDefinition) === "loadIntrinsic"
+		fn.instructionOpcode(targetDefinition) === Op.loadIntrinsic
 			? targetAttrs.intrinsic
-			: fn.instructionOpcodeName(targetDefinition) === "loadPrimordial"
+			: fn.instructionOpcode(targetDefinition) === Op.loadPrimordial
 				? getPrimordialCatalog().nodes[targetAttrs.nodeIndex as number]?.[0]
 				: undefined;
 	return typeof intrinsic === "string" &&
-		(opcode === "construct" || attrs.operation === intrinsic)
+		(opcode === Op.construct || attrs.operation === intrinsic)
 		? intrinsic
 		: undefined;
 }
@@ -3582,7 +3569,7 @@ function iteratorCursorKind(
 	if (
 		fn.valueRepresentation(root) === "string" ||
 		(sourceInstruction !== undefined &&
-			fn.instructionOpcodeName(sourceInstruction) === "createString")
+			fn.instructionOpcode(sourceInstruction) === Op.createString)
 	) {
 		return { kind: "string-iterator-cursor", protocol: "string" };
 	}
@@ -3593,7 +3580,7 @@ function iteratorCursorKind(
 	const intrinsic = constructedIntrinsicName(fn, roots, sourceInstruction);
 	if (
 		sourceInstruction !== undefined &&
-		fn.instructionOpcodeName(sourceInstruction) === "callKnown" &&
+		fn.instructionOpcode(sourceInstruction) === Op.callKnown &&
 		(attributes.operation === "Map.prototype.keys" ||
 			attributes.operation === "Map.prototype.values")
 	) {
@@ -3601,7 +3588,7 @@ function iteratorCursorKind(
 	}
 	if (
 		sourceInstruction !== undefined &&
-		fn.instructionOpcodeName(sourceInstruction) === "call" &&
+		fn.instructionOpcode(sourceInstruction) === Op.call &&
 		attributes.construct !== true &&
 		attributes.argumentMode === undefined
 	) {
@@ -3611,15 +3598,15 @@ function iteratorCursorKind(
 				? undefined
 				: definingInstruction(fn, roots.get(callee) ?? callee);
 		if (calleeDefinition !== undefined) {
-			const calleeOpcode = fn.instructionOpcodeName(calleeDefinition);
+			const calleeOpcode = fn.instructionOpcode(calleeDefinition) | 0;
 			const calleeAttributes = fn.instructionAttributes(calleeDefinition);
-			if (calleeOpcode === "loadPrimordial") {
+			if (calleeOpcode === Op.loadPrimordial) {
 				const name =
 					getPrimordialCatalog().nodes[calleeAttributes.nodeIndex as number]?.[0];
 				if (name === "Map.prototype.keys" || name === "Map.prototype.values")
 					return { kind: "map-iterator-cursor", protocol: "map" };
 			} else if (
-				calleeOpcode === "loadPropertyStatic" &&
+				calleeOpcode === Op.loadPropertyStatic &&
 				typeof calleeAttributes.stringIndex === "number"
 			) {
 				const name = program.stringConstantText(calleeAttributes.stringIndex);
@@ -3630,8 +3617,7 @@ function iteratorCursorKind(
 							? undefined
 							: definingInstruction(fn, roots.get(receiver) ?? receiver);
 					const constructor =
-						definition !== undefined &&
-						fn.instructionOpcodeName(definition) === "construct"
+						definition !== undefined && fn.instructionOpcode(definition) === Op.construct
 							? instructionOperand(fn, definition, 0)
 							: undefined;
 					const constructorDefinition =
@@ -3640,7 +3626,7 @@ function iteratorCursorKind(
 							: definingInstruction(fn, roots.get(constructor) ?? constructor);
 					const constructorName =
 						constructorDefinition !== undefined &&
-						fn.instructionOpcodeName(constructorDefinition) === "loadGlobalProperty"
+						fn.instructionOpcode(constructorDefinition) === Op.loadGlobalProperty
 							? fn.instructionAttributes(constructorDefinition).nameStringIndex
 							: undefined;
 					// Mutable globals only predict the cursor; its brand and captured next guard admission.
@@ -3759,7 +3745,7 @@ function iteratorCloseUses(
 	iteratorRoot: CoreValueId,
 ): Array<CoreInstructionId> {
 	return (index.uses.get(iteratorRoot) ?? []).flatMap(({ instruction, position }) =>
-		position === 0 && fn.instructionOpcodeName(instruction) === "iteratorClose"
+		position === 0 && fn.instructionOpcode(instruction) === Op.iteratorClose
 			? [instruction]
 			: [],
 	);
@@ -3780,9 +3766,9 @@ function exclusiveIteratorCloses(
 	for (const { instruction, position } of index.uses.get(root(iterator)) ?? []) {
 		if (!control.reachable.has(fn.instructionBlock(instruction))) continue;
 		if (position !== 0) return undefined;
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode === "iteratorClose") closes.push(instruction);
-		else if (opcode !== "iteratorStep" || !steps.includes(instruction)) return undefined;
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (opcode === Op.iteratorClose) closes.push(instruction);
+		else if (opcode !== Op.iteratorStep || !steps.includes(instruction)) return undefined;
 	}
 	const nextUses = (index.uses.get(root(next)) ?? []).filter(({ instruction }) =>
 		control.reachable.has(fn.instructionBlock(instruction)),
@@ -3824,7 +3810,7 @@ function exclusiveIteratorCloses(
 			if (
 				value !== undefined &&
 				protocol.has(root(value)) &&
-				fn.instructionKind(terminator) !== "jump"
+				fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.jump
 			)
 				return undefined;
 		}
@@ -3891,8 +3877,7 @@ function iteratorEntryPairVirtualizationCandidates(
 	// Region links require one register; canonical handler aliases can lower separately.
 	for (const outerStep of indexedOpcodeInstructions(fn, index, "iteratorStep")) {
 		if (
-			fn.instructionKind(outerStep) !== "operation" ||
-			fn.instructionOpcodeName(outerStep) !== "iteratorStep" ||
+			fn.instructionCode(outerStep) !== Op.iteratorStep ||
 			instructionResultCount(fn, outerStep) !== 2 ||
 			!control.reachable.has(fn.instructionBlock(outerStep))
 		)
@@ -3904,7 +3889,7 @@ function iteratorEntryPairVirtualizationCandidates(
 		);
 		if (
 			cursorInitialize === undefined ||
-			fn.instructionOpcodeName(cursorInitialize) !== "getIterator" ||
+			fn.instructionOpcode(cursorInitialize) !== Op.getIterator ||
 			instructionResult(fn, cursorInitialize, 0) !==
 				instructionOperand(fn, outerStep, 0) ||
 			instructionResult(fn, cursorInitialize, 1) !==
@@ -3914,7 +3899,7 @@ function iteratorEntryPairVirtualizationCandidates(
 			(index.uses.get(root(instructionOperand(fn, outerStep, 0)!)) ?? []).some(
 				({ instruction }) =>
 					instruction !== outerStep &&
-					fn.instructionOpcodeName(instruction) === "iteratorStep",
+					fn.instructionOpcode(instruction) === Op.iteratorStep,
 			)
 		)
 			continue;
@@ -3923,7 +3908,7 @@ function iteratorEntryPairVirtualizationCandidates(
 		const innerInitialize =
 			pairUses.length === 1 &&
 			pairUses[0]?.position === 0 &&
-			fn.instructionOpcodeName(pairUses[0].instruction) === "getIterator"
+			fn.instructionOpcode(pairUses[0].instruction) === Op.getIterator
 				? pairUses[0].instruction
 				: undefined;
 		if (
@@ -3943,14 +3928,14 @@ function iteratorEntryPairVirtualizationCandidates(
 			.filter(
 				({ instruction, position }) =>
 					position === 0 &&
-					fn.instructionOpcodeName(instruction) === "iteratorStep" &&
+					fn.instructionOpcode(instruction) === Op.iteratorStep &&
 					root(instructionOperand(fn, instruction, 1)!) === innerNext,
 			)
 			.map(({ instruction }) => instruction);
 		const innerCloses = iteratorUses
 			.filter(
 				({ instruction, position }) =>
-					position === 0 && fn.instructionOpcodeName(instruction) === "iteratorClose",
+					position === 0 && fn.instructionOpcode(instruction) === Op.iteratorClose,
 			)
 			.map(({ instruction }) => instruction)
 			.sort((left, right) => left - right);
@@ -3996,12 +3981,12 @@ function iteratorEntryPairVirtualizationCandidates(
 				),
 			) ||
 			(innerBlock !== firstBlock &&
-				(fn.instructionKind(innerTerminator) !== "jump" ||
+				(fn.instructionCode(innerTerminator) !== CORE_TERMINATOR_CODES.jump ||
 					fn.kernel.terminatorEdgeBlock(
 						fn.kernel.terminatorEdgeStart(innerTerminator),
 					) !== firstBlock)) ||
 			(firstBlock !== secondBlock &&
-				(fn.instructionKind(firstTerminator) !== "jump" ||
+				(fn.instructionCode(firstTerminator) !== CORE_TERMINATOR_CODES.jump ||
 					fn.kernel.terminatorEdgeBlock(
 						fn.kernel.terminatorEdgeStart(firstTerminator),
 					) !== secondBlock)) ||
@@ -4070,10 +4055,9 @@ export function coreStringSplitProjectionCandidates(
 		...indexedOpcodeInstructions(fn, index, "call"),
 		...indexedOpcodeInstructions(fn, index, "callKnown"),
 	]) {
-		const header = fn.instructionHeader(call);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		const direct = opcode === "callKnown";
+		const opcode = fn.instructionCode(call) | 0;
+		if (opcode < 0) continue;
+		const direct = opcode === Op.callKnown;
 		if (
 			direct &&
 			(fn.instructionAttributes(call).construct ||
@@ -4081,7 +4065,7 @@ export function coreStringSplitProjectionCandidates(
 		)
 			continue;
 		if (
-			(opcode !== "call" && opcode !== "callKnown") ||
+			(opcode !== Op.call && opcode !== Op.callKnown) ||
 			(direct
 				? fn.instructionAttributes(call).operation !== "String.prototype.split" ||
 					instructionOperandCount(fn, call) !== 2
@@ -4106,7 +4090,7 @@ export function coreStringSplitProjectionCandidates(
 					root(instructionOperand(fn, property, 0)!) !== root(receiver) ||
 					!specializationInstructionDominates(control, index, property, call))) ||
 			separator === undefined ||
-			fn.instructionOpcodeName(separator) !== "createString" ||
+			fn.instructionOpcode(separator) !== Op.createString ||
 			!specializationInstructionDominates(control, index, separator, call)
 		)
 			continue;
@@ -4135,15 +4119,15 @@ export function coreStringSplitProjectionCandidates(
 		let safe = true;
 		for (const use of index.uses.get(resultRoot) ?? []) {
 			const consumer = use.instruction;
-			const opcode = fn.instructionOpcodeName(consumer);
+			const opcode = fn.instructionOpcode(consumer) | 0;
 			if (
-				(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse") &&
+				(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse) &&
 				use.position === 0
 			) {
 				continue;
 			}
 			if (
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				use.position === 0 &&
 				staticPropertyNamed(program, fn, consumer, "length") &&
 				!lengthSeen &&
@@ -4154,7 +4138,7 @@ export function coreStringSplitProjectionCandidates(
 				continue;
 			}
 			if (
-				opcode === "loadProperty" &&
+				opcode === Op.loadProperty &&
 				use.position === 0 &&
 				instructionOperandCount(fn, consumer) === 2 &&
 				specializationInstructionDominates(control, index, call, consumer)
@@ -4168,7 +4152,7 @@ export function coreStringSplitProjectionCandidates(
 					key === undefined ? undefined : fn.instructionAttributes(key).value;
 				if (
 					key !== undefined &&
-					fn.instructionOpcodeName(key) === "createNumber" &&
+					fn.instructionOpcode(key) === Op.createNumber &&
 					typeof projected === "number" &&
 					Number.isInteger(projected) &&
 					projected >= 0 &&
@@ -4250,7 +4234,7 @@ export function coreStringSpanCandidates(
 		...indexedOpcodeInstructions(fn, index, "call"),
 		...indexedOpcodeInstructions(fn, index, "callKnown"),
 	]) {
-		const known = fn.instructionOpcodeName(call) === "callKnown";
+		const known = fn.instructionOpcode(call) === Op.callKnown;
 		const attrs = fn.instructionAttributes(call);
 		const offset = known ? 1 : 2;
 		if (
@@ -4307,9 +4291,9 @@ export function coreStringSpanCandidates(
 			projected = 0;
 		for (const use of uses) {
 			const instruction = use.instruction;
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			if (
-				(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse") &&
+				(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse) &&
 				use.position === 0
 			)
 				continue;
@@ -4323,30 +4307,30 @@ export function coreStringSpanCandidates(
 				staticPropertyNamed(program, fn, instruction, method),
 			);
 			if (
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				use.position === 0 &&
 				staticPropertyNamed(program, fn, instruction, "length")
 			)
 				kind = "length";
 			else if (
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				use.position === 0 &&
 				methodProperty !== undefined
 			)
 				kind = `${methodProperty}Property`;
 			else if (
-				(opcode === "call" && use.position === 1) ||
-				(opcode === "callKnown" && use.position === 0)
+				(opcode === Op.call && use.position === 1) ||
+				(opcode === Op.callKnown && use.position === 0)
 			) {
 				const callAttrs = fn.instructionAttributes(instruction);
 				const method =
-					opcode === "call"
+					opcode === Op.call
 						? specializationDefinition(fn, roots, instructionOperand(fn, instruction, 0)!)
 						: undefined;
-				const argumentOffset = opcode === "call" ? 2 : 1;
+				const argumentOffset = opcode === Op.call ? 2 : 1;
 				const argumentCount = instructionOperandCount(fn, instruction) - argumentOffset;
 				const methodName = CORE_STRING_SPAN_METHODS.find((name) =>
-					opcode === "callKnown"
+					opcode === Op.callKnown
 						? callAttrs.operation === `String.prototype.${name}`
 						: staticPropertyNamed(program, fn, method, name),
 				);
@@ -4361,27 +4345,27 @@ export function coreStringSpanCandidates(
 				)
 					kind = `${methodName}Call`;
 			} else if (
-				opcode === "preparedStringCompare" &&
+				opcode === Op.preparedStringCompare &&
 				use.position === 0 &&
 				root(instructionOperand(fn, instruction, 1)!) !== resultRoot
 			)
 				kind = "localeComparePrepared";
 			else if (
-				opcode === "binary" &&
+				opcode === Op.binary &&
 				(fn.instructionAttributes(instruction).operator === "===" ||
 					fn.instructionAttributes(instruction).operator === "!==")
 			) {
 				const other = instructionOperand(fn, instruction, 1 - use.position)!;
 				if (root(other) !== resultRoot) kind = "equal";
 			} else if (
-				(opcode === "call" && use.position === 2) ||
-				(opcode === "callKnown" && use.position === 1)
+				(opcode === Op.call && use.position === 2) ||
+				(opcode === Op.callKnown && use.position === 1)
 			) {
 				const callAttrs = fn.instructionAttributes(instruction);
-				const offset = opcode === "call" ? 2 : 1;
+				const offset = opcode === Op.call ? 2 : 1;
 				const argumentCount = instructionOperandCount(fn, instruction) - offset;
 				const callee =
-					opcode === "call"
+					opcode === Op.call
 						? specializationDefinition(fn, roots, instructionOperand(fn, instruction, 0)!)
 						: undefined;
 				const calleeAttrs =
@@ -4390,12 +4374,12 @@ export function coreStringSpanCandidates(
 				const operation = (
 					["Number", "parseInt", "parseFloat", "isFinite", "isNaN"] as const
 				).find((name) =>
-					opcode === "callKnown"
+					opcode === Op.callKnown
 						? callAttrs.operation === name
 						: callee !== undefined &&
-							((fn.instructionOpcodeName(callee) === "loadIntrinsic" &&
+							((fn.instructionOpcode(callee) === Op.loadIntrinsic &&
 								calleeAttrs?.intrinsic === name) ||
-								(fn.instructionOpcodeName(callee) === "loadGlobalProperty" &&
+								(fn.instructionOpcode(callee) === Op.loadGlobalProperty &&
 									typeof globalName === "number" &&
 									stringConstantEquals(program.stringConstants[globalName], name)) ||
 								(name !== "Number" && staticPropertyNamed(program, fn, callee, name))),
@@ -4414,9 +4398,9 @@ export function coreStringSpanCandidates(
 			}
 			if (
 				kind === "materialize" &&
-				!(opcode === "call" && use.position >= 2) &&
+				!(opcode === Op.call && use.position >= 2) &&
 				!(
-					opcode === "unary" &&
+					opcode === Op.unary &&
 					use.position === 0 &&
 					fn.instructionAttributes(instruction).operator === "tostring"
 				)
@@ -4501,12 +4485,12 @@ export function coreRegExpExecProjectionCandidates(
 		readonly position: number;
 	}> =>
 		(index.uses.get(root(value)) ?? []).filter(({ instruction, position }) => {
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			return !(
 				position === 0 &&
-				(opcode === "throwIfTdz" ||
-					opcode === "rootUse" ||
-					(opcode === "move" &&
+				(opcode === Op.throwIfTdz ||
+					opcode === Op.rootUse ||
+					(opcode === Op.move &&
 						instructionResult(fn, instruction, 0) !== undefined &&
 						root(instructionResult(fn, instruction, 0)!) === root(value)))
 			);
@@ -4515,7 +4499,7 @@ export function coreRegExpExecProjectionCandidates(
 		...indexedOpcodeInstructions(fn, index, "call"),
 		...indexedOpcodeInstructions(fn, index, "callKnown"),
 	]) {
-		const knownCall = fn.instructionOpcodeName(call) === "callKnown";
+		const knownCall = fn.instructionOpcode(call) === Op.callKnown;
 		const attributes = fn.instructionAttributes(call);
 		if (
 			knownCall &&
@@ -4525,7 +4509,7 @@ export function coreRegExpExecProjectionCandidates(
 		)
 			continue;
 		if (
-			fn.instructionKind(call) !== "operation" ||
+			fn.instructionCode(call) < 0 ||
 			instructionOperandCount(fn, call) !== (knownCall ? 2 : 3) ||
 			instructionResultCount(fn, call) !== 1 ||
 			!control.reachable.has(fn.instructionBlock(call))
@@ -4570,15 +4554,15 @@ export function coreRegExpExecProjectionCandidates(
 		let safe = true;
 		for (const use of index.uses.get(resultRoot) ?? []) {
 			const consumer = use.instruction;
-			const opcode = fn.instructionOpcodeName(consumer);
+			const opcode = fn.instructionOpcode(consumer) | 0;
 			if (
-				(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse") &&
+				(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse) &&
 				use.position === 0
 			) {
 				continue;
 			}
 			if (
-				opcode === "binary" &&
+				opcode === Op.binary &&
 				(fn.instructionAttributes(consumer).operator === "===" ||
 					fn.instructionAttributes(consumer).operator === "!==")
 			) {
@@ -4587,7 +4571,7 @@ export function coreRegExpExecProjectionCandidates(
 					other === undefined ? undefined : specializationDefinition(fn, roots, other);
 				if (
 					nullValue !== undefined &&
-					fn.instructionOpcodeName(nullValue) === "createNull" &&
+					fn.instructionOpcode(nullValue) === Op.createNull &&
 					specializationInstructionDominates(control, index, nullValue, consumer)
 				) {
 					nullChecks.push({ comparison: consumer, nullValue });
@@ -4595,7 +4579,7 @@ export function coreRegExpExecProjectionCandidates(
 				}
 			}
 			if (
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				use.position === 0 &&
 				instructionOperandCount(fn, consumer) === 1 &&
 				instructionResultCount(fn, consumer) === 1 &&
@@ -4629,7 +4613,7 @@ export function coreRegExpExecProjectionCandidates(
 						const nameStringIndex = fn.instructionAttributes(named).stringIndex;
 						if (
 							groupUse.position !== 0 ||
-							fn.instructionOpcodeName(named) !== "loadPropertyStatic" ||
+							fn.instructionOpcode(named) !== Op.loadPropertyStatic ||
 							instructionOperandCount(fn, named) !== 1 ||
 							instructionResultCount(fn, named) !== 1 ||
 							typeof nameStringIndex !== "number" ||
@@ -4649,7 +4633,7 @@ export function coreRegExpExecProjectionCandidates(
 				}
 			}
 			if (
-				opcode === "loadProperty" &&
+				opcode === Op.loadProperty &&
 				use.position === 0 &&
 				instructionOperandCount(fn, consumer) === 2 &&
 				instructionResultCount(fn, consumer) === 1 &&
@@ -4664,7 +4648,7 @@ export function coreRegExpExecProjectionCandidates(
 					key === undefined ? undefined : fn.instructionAttributes(key).value;
 				if (
 					key !== undefined &&
-					fn.instructionOpcodeName(key) === "createNumber" &&
+					fn.instructionOpcode(key) === Op.createNumber &&
 					typeof captureIndex === "number" &&
 					Number.isInteger(captureIndex) &&
 					captureIndex >= 0 &&
@@ -4702,11 +4686,9 @@ export function coreRegExpExecProjectionCandidates(
 					continue;
 				}
 				const attrs =
-					fn.instructionKind(consumer) === "operation"
-						? fn.instructionAttributes(consumer)
-						: {};
+					fn.instructionCode(consumer) >= 0 ? fn.instructionAttributes(consumer) : {};
 				if (
-					fn.instructionOpcodeName(consumer) === "callKnown" &&
+					fn.instructionOpcode(consumer) === Op.callKnown &&
 					attrs.operation === "Number" &&
 					!attrs.construct &&
 					attrs.argumentMode === undefined &&
@@ -4717,7 +4699,7 @@ export function coreRegExpExecProjectionCandidates(
 					continue;
 				}
 				if (
-					fn.instructionOpcodeName(consumer) === "call" &&
+					fn.instructionOpcode(consumer) === Op.call &&
 					captureUses[0]!.position === 2 &&
 					instructionOperandCount(fn, consumer) === 3
 				) {
@@ -4728,7 +4710,7 @@ export function coreRegExpExecProjectionCandidates(
 					);
 					if (
 						intrinsic !== undefined &&
-						fn.instructionOpcodeName(intrinsic) === "loadIntrinsic" &&
+						fn.instructionOpcode(intrinsic) === Op.loadIntrinsic &&
 						fn.instructionAttributes(intrinsic).intrinsic === "Number" &&
 						specializationInstructionDominates(control, index, intrinsic, consumer)
 					) {
@@ -4744,14 +4726,14 @@ export function coreRegExpExecProjectionCandidates(
 			);
 			const upperCallUse = captureUses.find(
 				({ instruction, position }) =>
-					fn.instructionOpcodeName(instruction) === "call" && position === 1,
+					fn.instructionOpcode(instruction) === Op.call && position === 1,
 			);
 			const upperProperty = upperPropertyUse?.instruction;
 			const upperCall = upperCallUse?.instruction;
 			if (
 				upperProperty !== undefined &&
 				upperCall !== undefined &&
-				fn.instructionOpcodeName(upperCall) === "call" &&
+				fn.instructionOpcode(upperCall) === Op.call &&
 				instructionOperandCount(fn, upperCall) === 2 &&
 				root(instructionOperand(fn, upperCall, 0)!) ===
 					root(instructionResult(fn, upperProperty, 0)!) &&
@@ -4768,7 +4750,7 @@ export function coreRegExpExecProjectionCandidates(
 				);
 				const lowerCallUse = upperUses.find(
 					({ instruction, position }) =>
-						fn.instructionOpcodeName(instruction) === "call" && position === 1,
+						fn.instructionOpcode(instruction) === Op.call && position === 1,
 				);
 				const lowerProperty = lowerPropertyUse?.instruction;
 				const lowerCall = lowerCallUse?.instruction;
@@ -4776,7 +4758,7 @@ export function coreRegExpExecProjectionCandidates(
 					upperUses.length === 2 &&
 					lowerProperty !== undefined &&
 					lowerCall !== undefined &&
-					fn.instructionOpcodeName(lowerCall) === "call" &&
+					fn.instructionOpcode(lowerCall) === Op.call &&
 					instructionOperandCount(fn, lowerCall) === 2 &&
 					root(instructionOperand(fn, lowerCall, 0)!) ===
 						root(instructionResult(fn, lowerProperty, 0)!) &&
@@ -4811,14 +4793,14 @@ export function coreRegExpExecProjectionCandidates(
 			);
 			const callUse = captureUses.find(
 				({ instruction, position }) =>
-					fn.instructionOpcodeName(instruction) === "call" && position === 1,
+					fn.instructionOpcode(instruction) === Op.call && position === 1,
 			);
 			const charProperty = propertyUse?.instruction;
 			const charCall = callUse?.instruction;
 			if (
 				charProperty === undefined ||
 				charCall === undefined ||
-				fn.instructionOpcodeName(charCall) !== "call" ||
+				fn.instructionOpcode(charCall) !== Op.call ||
 				instructionOperandCount(fn, charCall) !== 3 ||
 				root(instructionOperand(fn, charCall, 0)!) !==
 					root(instructionResult(fn, charProperty, 0)!) ||
@@ -4832,7 +4814,7 @@ export function coreRegExpExecProjectionCandidates(
 			);
 			if (
 				zero !== undefined &&
-				fn.instructionOpcodeName(zero) === "createNumber" &&
+				fn.instructionOpcode(zero) === Op.createNumber &&
 				Object.is(fn.instructionAttributes(zero).value, 0)
 			) {
 				load.consumer = {
@@ -4852,8 +4834,8 @@ export function coreRegExpExecProjectionCandidates(
 		);
 		if (
 			construct !== undefined &&
-			(fn.instructionOpcodeName(construct) === "construct" ||
-				(fn.instructionOpcodeName(construct) === "callKnown" &&
+			(fn.instructionOpcode(construct) === Op.construct ||
+				(fn.instructionOpcode(construct) === Op.callKnown &&
 					fn.instructionAttributes(construct).construct === true &&
 					fn.instructionAttributes(construct).operation === "RegExp" &&
 					fn.instructionAttributes(construct).argumentMode === undefined)) &&
@@ -4872,9 +4854,9 @@ export function coreRegExpExecProjectionCandidates(
 					({ instruction }) => instruction === property || instruction === call,
 				) &&
 				constructorIntrinsic !== undefined &&
-				((fn.instructionOpcodeName(constructorIntrinsic) === "loadIntrinsic" &&
+				((fn.instructionOpcode(constructorIntrinsic) === Op.loadIntrinsic &&
 					fn.instructionAttributes(constructorIntrinsic).intrinsic === "RegExp") ||
-					(fn.instructionOpcodeName(constructorIntrinsic) === "loadPrimordial" &&
+					(fn.instructionOpcode(constructorIntrinsic) === Op.loadPrimordial &&
 						getPrimordialCatalog().nodes[
 							fn.instructionAttributes(constructorIntrinsic).nodeIndex as number
 						]?.[0] === "RegExp")) &&
@@ -4973,7 +4955,7 @@ function regexpIteratorProjectionCandidates(
 			index.locationIndices[step]! + 1 !== index.locationIndices[doneBranch]! ||
 			instructionOperandCount(fn, step) !== 2 ||
 			instructionResultCount(fn, step) !== 2 ||
-			fn.instructionKind(doneBranch) !== "branch" ||
+			fn.instructionCode(doneBranch) !== CORE_TERMINATOR_CODES.branch ||
 			root(instructionOperand(fn, doneBranch, 0)!) !==
 				root(instructionResult(fn, step, 1)!) ||
 			fn.kernel.terminatorEdgeBlock(fn.kernel.terminatorEdgeStart(doneBranch)) === block
@@ -4987,15 +4969,15 @@ function regexpIteratorProjectionCandidates(
 		let safe = true;
 		for (const use of index.uses.get(resultRoot) ?? []) {
 			const capture = use.instruction;
-			const opcode = fn.instructionOpcodeName(capture);
+			const opcode = fn.instructionOpcode(capture) | 0;
 			if (
-				(opcode === "move" || opcode === "throwIfTdz" || opcode === "rootUse") &&
+				(opcode === Op.move || opcode === Op.throwIfTdz || opcode === Op.rootUse) &&
 				use.position === 0
 			) {
 				continue;
 			}
 			if (
-				opcode !== "loadProperty" ||
+				opcode !== Op.loadProperty ||
 				use.position !== 0 ||
 				instructionOperandCount(fn, capture) !== 2 ||
 				instructionResultCount(fn, capture) !== 1 ||
@@ -5016,7 +4998,7 @@ function regexpIteratorProjectionCandidates(
 			const numberCall = numberUse?.instruction;
 			const knownNumber =
 				numberCall !== undefined &&
-				fn.instructionOpcodeName(numberCall) === "callKnown" &&
+				fn.instructionOpcode(numberCall) === Op.callKnown &&
 				fn.instructionAttributes(numberCall).operation === "Number" &&
 				!fn.instructionAttributes(numberCall).construct &&
 				fn.instructionAttributes(numberCall).argumentMode === undefined;
@@ -5026,7 +5008,7 @@ function regexpIteratorProjectionCandidates(
 					: specializationDefinition(fn, roots, instructionOperand(fn, numberCall, 0)!);
 			if (
 				key === undefined ||
-				fn.instructionOpcodeName(key) !== "createNumber" ||
+				fn.instructionOpcode(key) !== Op.createNumber ||
 				typeof captureIndex !== "number" ||
 				!Number.isInteger(captureIndex) ||
 				captureIndex <= 0 ||
@@ -5035,13 +5017,13 @@ function regexpIteratorProjectionCandidates(
 				captureUses.length !== 1 ||
 				numberUse?.position !== (knownNumber ? 1 : 2) ||
 				numberCall === undefined ||
-				(!knownNumber && fn.instructionOpcodeName(numberCall) !== "call") ||
+				(!knownNumber && fn.instructionOpcode(numberCall) !== Op.call) ||
 				instructionOperandCount(fn, numberCall) !== (knownNumber ? 2 : 3) ||
 				root(instructionOperand(fn, numberCall, knownNumber ? 1 : 2)!) !==
 					root(instructionResult(fn, capture, 0)!) ||
 				(!knownNumber &&
 					(numberIntrinsic === undefined ||
-						fn.instructionOpcodeName(numberIntrinsic) !== "loadIntrinsic" ||
+						fn.instructionOpcode(numberIntrinsic) !== Op.loadIntrinsic ||
 						fn.instructionAttributes(numberIntrinsic).intrinsic !== "Number")) ||
 				!specializationInstructionDominates(control, index, key, capture) ||
 				(numberIntrinsic !== undefined &&
@@ -5346,12 +5328,11 @@ function discoverCandidates(
 		: [];
 	const fractionalConstant = (value: CoreValueId): boolean => {
 		const definition = definingInstruction(fn, roots.get(value) ?? value);
-		if (definition === undefined || fn.instructionKind(definition) !== "operation")
-			return false;
-		const opcode = fn.instructionOpcodeName(definition);
+		if (definition === undefined || fn.instructionCode(definition) < 0) return false;
+		const opcode = fn.instructionOpcode(definition) | 0;
 		const immediate = fn.instructionAttributes(definition).value;
 		return (
-			(opcode === "createNumber" || opcode === "createF64") &&
+			(opcode === Op.createNumber || opcode === Op.createF64) &&
 			typeof immediate === "number" &&
 			(immediate | 0) !== immediate
 		);
@@ -5403,8 +5384,7 @@ function discoverCandidates(
 			if (instructionOperand(fn, user, position) === output) matchingOperands++;
 		}
 		if (
-			fn.instructionKind(user) !== "operation" ||
-			fn.instructionOpcodeName(user) !== "binary" ||
+			fn.instructionCode(user) !== Op.binary ||
 			!control.reachable.has(fn.instructionBlock(user)) ||
 			matchingOperands !== 1 ||
 			startBlock < 0 ||

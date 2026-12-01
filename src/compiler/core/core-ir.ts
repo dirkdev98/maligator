@@ -10,6 +10,7 @@
 import type { SourceFunctionOrigin } from "../frontend/source-function-origins.ts";
 import { EFFECT_DOMAINS, NO_EFFECT_SUMMARY } from "../shared/effect-summary.ts";
 import type { EffectDomain, EffectSummary } from "../shared/effect-summary.ts";
+import * as Op from "./core-opcode-ids.ts";
 
 declare const coreFunctionIdBrand: unique symbol;
 declare const coreBlockIdBrand: unique symbol;
@@ -474,6 +475,8 @@ function validateAttributeRelocations(descriptor: CoreOpcodeDefinition): void {
 	}
 }
 
+const firstExtensionOpcode = Math.max(...Object.values(Op)) + 1;
+
 export class CoreOpcodeRegistry {
 	readonly #descriptors = new Map<string, CoreOpcodeDescriptor>();
 	readonly #descriptorsById: Array<CoreOpcodeDescriptor> = [];
@@ -509,9 +512,14 @@ export class CoreOpcodeRegistry {
 		validateAllocation(descriptor);
 		validateCallTransfer(descriptor);
 		validateAttributeRelocations(descriptor);
+		const id =
+			Op[descriptor.opcode as keyof typeof Op] ??
+			Math.max(firstExtensionOpcode, this.#descriptorsById.length);
+		if (id > 0x7fff_ffff || this.#descriptorsById[id] !== undefined)
+			throw new Error(`Invalid Core opcode id ${id} for ${descriptor.opcode}`);
 		const frozen: CoreOpcodeDescriptor<Name> = Object.freeze({
 			...descriptor,
-			id: coreOpcodeId(this.#descriptorsById.length),
+			id: coreOpcodeId(id),
 			mayWriteSlotValue:
 				descriptor.accesses?.some(
 					(access) =>
@@ -559,8 +567,8 @@ export class CoreOpcodeRegistry {
 					}),
 		});
 		this.#descriptors.set(descriptor.opcode, frozen);
-		this.#descriptorsById.push(frozen);
-		this.#namesById.push(frozen.opcode);
+		this.#descriptorsById[frozen.id] = frozen;
+		this.#namesById[frozen.id] = frozen.opcode;
 		return frozen;
 	}
 
@@ -596,7 +604,7 @@ export class CoreOpcodeRegistry {
 
 	entries(): ReadonlyArray<CoreOpcodeDescriptor> {
 		this.#define();
-		return [...this.#descriptorsById];
+		return [...this.#descriptors.values()];
 	}
 }
 

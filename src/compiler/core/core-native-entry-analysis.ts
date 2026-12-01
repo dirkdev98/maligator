@@ -29,6 +29,8 @@ import { analyzeCoreNativeEntryControlFlow } from "./core-native-entry-reachabil
 import type { CoreNativeEntryControlFlow } from "./core-native-entry-reachability.ts";
 import { coreInstructionFacts } from "./core-native-instruction-facts.ts";
 import type { CoreInstructionRangeQuery } from "./core-native-instruction-facts.ts";
+import * as Op from "./core-opcode-ids.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import { coreFunctionVersionsAreCurrent } from "./core-store.ts";
 import type {
 	CoreFunctionStore,
@@ -92,9 +94,9 @@ export function analyzeCoreNativeEntry(
 		operationResultMask(instruction, result) {
 			const exact = exactOperationResultMasks.get(instruction);
 			if (exact !== undefined) return exact;
-			const opcode = fn.instructionOpcodeName(instruction);
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			if (
-				opcode === "loadCaptured" &&
+				opcode === Op.loadCaptured &&
 				analyses !== undefined &&
 				program.editingFunctions.size === 0 &&
 				(numericCells ??= analyses.get(CORE_NUMERIC_CAPTURED_CELL_ANALYSIS, {
@@ -114,7 +116,7 @@ export function analyzeCoreNativeEntry(
 				result !== fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction))
 			)
 				return undefined;
-			if (opcode === "loadArgument" || opcode === "loadStaticArgument")
+			if (opcode === Op.loadArgument || opcode === Op.loadStaticArgument)
 				return mask(arguments_[fn.instructionAttributes(instruction).index as number]);
 			return undefined;
 		},
@@ -147,7 +149,7 @@ export function analyzeCoreNativeEntry(
 	);
 	const returnValues = [...fn.blockIds()].flatMap((block) => {
 		const terminator = fn.blockTerminator(block);
-		return fn.instructionKind(terminator) === "return"
+		return fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.return
 			? [
 					{
 						block,
@@ -162,11 +164,7 @@ export function analyzeCoreNativeEntry(
 	controlFlow =
 		hasMerge ||
 		distinct.size > 1 ||
-		instructions.some(
-			(instruction) =>
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "call",
-		)
+		instructions.some((instruction) => fn.instructionCode(instruction) === Op.call)
 			? analyzeCoreNativeEntryControlFlow(program, fn, cfg, kinds, constants, range)
 			: undefined;
 	if (hasMerge && controlFlow !== undefined) {
@@ -480,13 +478,13 @@ function coreFixedArityComparisons(
 		if (remaining === 0 || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		memo.set(value, undefined);
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(instruction);
+		const opcode = fn.instructionOpcode(instruction) | 0;
 		const result =
-			opcode === "loadArgumentCount"
+			opcode === Op.loadArgumentCount
 				? argumentCount
-				: opcode === "createNumber" || opcode === "createF64"
+				: opcode === Op.createNumber || opcode === Op.createF64
 					? fn.instructionAttributes(instruction).value
-					: opcode === "move"
+					: opcode === Op.move
 						? number(
 								fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
 								remaining - 1,
@@ -498,8 +496,8 @@ function coreFixedArityComparisons(
 	};
 	const constants: Array<{ instruction: CoreInstructionId; value: boolean }> = [];
 	for (const instruction of instructions) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
-		if (fn.instructionOpcodeName(instruction) !== "binary") continue;
+		if (fn.instructionCode(instruction) < 0) continue;
+		if (fn.instructionOpcode(instruction) !== Op.binary) continue;
 		const start = fn.kernel.instructionOperandStart(instruction);
 		const left = fn.kernel.operandAt(start);
 		const right = fn.kernel.operandAt(start + 1);
@@ -548,8 +546,8 @@ export function coreArgumentObservation(fn: CoreFunctionStore): CoreArgumentObse
 	let prefixBudget = 64;
 	for (const instruction of fn.bodyInstructionIds(fn.entry)) {
 		if (prefixBudget-- === 0) break;
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode !== "loadArgumentCount" && opcode !== "loadArgument") {
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (opcode !== Op.loadArgumentCount && opcode !== Op.loadArgument) {
 			const effects = coreInstructionEffects(fn, instruction);
 			if (
 				effects.mayGc ||
@@ -560,7 +558,7 @@ export function coreArgumentObservation(fn: CoreFunctionStore): CoreArgumentObse
 			)
 				break;
 		}
-		if (opcode === "loadArgument")
+		if (opcode === Op.loadArgument)
 			snapshots.set(
 				fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
 				fn.instructionAttributes(instruction).index as number,
@@ -570,18 +568,17 @@ export function coreArgumentObservation(fn: CoreFunctionStore): CoreArgumentObse
 	const indices = new Set<number>();
 	const restStarts = new Set<number>();
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		if (
-			opcode === "createArgumentsObject" ||
-			opcode === "callRestArguments" ||
-			opcode === "constructRestArguments" ||
-			opcode === "constructSuperForward" ||
-			opcode === "loadDynamicArgument"
+			opcode === Op.createArgumentsObject ||
+			opcode === Op.callRestArguments ||
+			opcode === Op.constructRestArguments ||
+			opcode === Op.constructSuperForward ||
+			opcode === Op.loadDynamicArgument
 		)
 			return { kind: "general" };
-		if (opcode === "createRestArguments") {
+		if (opcode === Op.createRestArguments) {
 			const startIndex = fn.instructionAttributes(instruction).startIndex;
 			const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 			if (
@@ -597,24 +594,24 @@ export function coreArgumentObservation(fn: CoreFunctionStore): CoreArgumentObse
 			) {
 				if (fn.kernel.useLive(use) === 0) continue;
 				const user = fn.kernel.useInstruction(use);
-				if (fn.instructionKind(user) !== "operation") return { kind: "general" };
-				const userOpcode = fn.instructionOpcodeName(user);
+				if (fn.instructionCode(user) < 0) return { kind: "general" };
+				const userOpcode = fn.instructionOpcode(user) | 0;
 				if (fn.kernel.operandAt(fn.kernel.instructionOperandStart(user)) !== result)
 					return { kind: "general" };
-				if (userOpcode === "loadProperty") continue;
-				if (userOpcode === "loadPropertyStatic") continue;
+				if (userOpcode === Op.loadProperty) continue;
+				if (userOpcode === Op.loadPropertyStatic) continue;
 				return { kind: "general" };
 			}
 			restStarts.add(startIndex);
 			continue;
 		}
-		if (opcode === "loadArgumentCount") readsCount = true;
-		if (opcode === "loadArgument" || opcode === "loadStaticArgument") {
+		if (opcode === Op.loadArgumentCount) readsCount = true;
+		if (opcode === Op.loadArgument || opcode === Op.loadStaticArgument) {
 			const index = fn.instructionAttributes(instruction).index;
 			if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)
 				return { kind: "general" };
 			const snapshot =
-				opcode === "loadArgument"
+				opcode === Op.loadArgument
 					? fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction))
 					: fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 			// Heap-valued arguments must be copied to traced registers before any safepoint.

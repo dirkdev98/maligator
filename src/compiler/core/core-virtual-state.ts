@@ -5,6 +5,7 @@ import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { coreMaterializationPlan } from "./core-materialization-demands.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import { coreStaticMemberOperation } from "./core-static-value-selection.ts";
@@ -115,7 +116,7 @@ export const materializeVirtualState: CoreFunctionPass = {
 			if (fn.kernel.valueDefinitionKind(origin) !== 1) return undefined;
 			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(origin));
 			if (
-				fn.instructionKind(definition) !== "operation" ||
+				fn.instructionCode(definition) < 0 ||
 				!["createObject", "createObjectShaped"].includes(
 					fn.instructionOpcodeName(definition),
 				)
@@ -133,10 +134,10 @@ export const materializeVirtualState: CoreFunctionPass = {
 				) {
 					if (++visits > 4096) return undefined;
 					const instruction = fn.kernel.useInstruction(use);
-					if (fn.instructionKind(instruction) !== "operation") return undefined;
-					const op = fn.instructionOpcodeName(instruction),
+					if (fn.instructionCode(instruction) < 0) return undefined;
+					const op = fn.instructionOpcode(instruction) | 0,
 						operand = fn.kernel.useOperand(use);
-					if (op === "move" && operand === 0) {
+					if (op === Op.move && operand === 0) {
 						const result = fn.kernel.resultAt(
 							fn.kernel.instructionResultStart(instruction),
 						);
@@ -147,19 +148,19 @@ export const materializeVirtualState: CoreFunctionPass = {
 						continue;
 					}
 					if (
-						op === "createObject" &&
+						op === Op.createObject &&
 						operand === 0 &&
 						typeof fn.instructionAttributes(instruction).slotReserve === "number"
 					)
 						continue;
-					if (op !== "mergeDataProperties" || operand !== 1) return undefined;
+					if (op !== Op.mergeDataProperties || operand !== 1) return undefined;
 				}
 			}
 			return source;
 		};
 		for (const root of fn.instructionIds()) {
 			if (++visits > 4096) return undefined;
-			if (fn.instructionKind(root) !== "operation") continue;
+			if (fn.instructionCode(root) < 0) continue;
 			const opcode = fn.instructionOpcodeName(root),
 				attributes = fn.instructionAttributes(root);
 			const wrapper =
@@ -282,17 +283,17 @@ export const materializeVirtualState: CoreFunctionPass = {
 				demand.demands.every((use) => {
 					if (
 						fn.instructionBlock(use.instruction) !== block ||
-						fn.instructionKind(use.instruction) !== "operation"
+						fn.instructionCode(use.instruction) < 0
 					)
 						return false;
-					const op = fn.instructionOpcodeName(use.instruction);
-					if (op === "move" && use.kind === "alias") {
+					const op = fn.instructionOpcode(use.instruction) | 0;
+					if (op === Op.move && use.kind === "alias") {
 						initializers.add(use.instruction);
 						return true;
 					}
 					const attrs = fn.instructionAttributes(use.instruction);
 					if (
-						(op !== "defineProperty" && op !== "defineAccessor") ||
+						(op !== Op.defineProperty && op !== Op.defineAccessor) ||
 						use.operand !== 0 ||
 						attrs.enumerable !== true ||
 						attrs.writable === false ||
@@ -313,9 +314,9 @@ export const materializeVirtualState: CoreFunctionPass = {
 					}
 					if (
 						fn.kernel.valueDefinitionKind(key) === 1 &&
-						fn.instructionOpcodeName(
+						fn.instructionOpcode(
 							coreInstructionId(fn.kernel.valueDefinitionOwner(key)),
-						) === "toPropertyKey"
+						) === Op.toPropertyKey
 					) {
 						initializers.add(use.instruction);
 						return true;
@@ -420,7 +421,7 @@ export const materializeVirtualState: CoreFunctionPass = {
 				if (!started) continue;
 				const args = argsOf(instruction),
 					touches = args.some((input) => aliases.has(input));
-				if (fn.instructionKind(instruction) !== "operation") {
+				if (fn.instructionCode(instruction) < 0) {
 					boundary = instruction;
 					break;
 				}
@@ -801,14 +802,14 @@ export const materializeVirtualState: CoreFunctionPass = {
 						use = fn.kernel.useNext(use)
 					) {
 						const user = fn.kernel.useInstruction(use);
-						if (fn.instructionKind(user) !== "operation") {
+						if (fn.instructionCode(user) < 0) {
 							knownCallTarget = false;
 							break;
 						}
 						const userArgs = argsOf(user);
 						knownCallTarget =
 							fn.kernel.useOperand(use) === 0 &&
-							fn.instructionOpcodeName(user) === "call" &&
+							fn.instructionOpcode(user) === Op.call &&
 							aliases.has(userArgs[1]!);
 					}
 					if (

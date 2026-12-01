@@ -5,6 +5,7 @@ import {
 } from "./core-ir-call-targets.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 function materializeInstructionOperands(
@@ -28,12 +29,12 @@ function directStringIndex(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "move") {
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.move) {
 		const input = materializeInstructionOperands(fn, definition)[0];
 		return input === undefined ? undefined : directStringIndex(fn, input, seen);
 	}
-	if (opcode !== "createString") return undefined;
+	if (opcode !== Op.createString) return undefined;
 	const index = fn.instructionAttributes(definition).stringIndex;
 	return typeof index === "number" ? index : undefined;
 }
@@ -51,12 +52,12 @@ function staticPropertyLoad(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "move") {
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.move) {
 		const input = materializeInstructionOperands(fn, definition)[0];
 		return input === undefined ? undefined : staticPropertyLoad(fn, input, seen);
 	}
-	if (opcode !== "loadPropertyStatic") return undefined;
+	if (opcode !== Op.loadPropertyStatic) return undefined;
 	const index = fn.instructionAttributes(definition).stringIndex;
 	const receiver = materializeInstructionOperands(fn, definition)[0];
 	return typeof index === "number" && receiver !== undefined
@@ -72,7 +73,7 @@ function canonicalMoveRoot(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return value;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionOpcodeName(definition) !== "move") return value;
+	if (fn.instructionOpcode(definition) !== Op.move) return value;
 	const input = materializeInstructionOperands(fn, definition)[0];
 	return input === undefined ? value : canonicalMoveRoot(fn, input, seen);
 }
@@ -98,16 +99,16 @@ function directFunctionPrototypeOwner(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "move") {
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.move) {
 		const input = materializeInstructionOperands(fn, definition)[0];
 		return input === undefined
 			? undefined
 			: directFunctionPrototypeOwner(program, fn, input, seen);
 	}
 	// A derived class creates its prototype object and installs it on the constructor.
-	if (opcode === "createObject") return installedPrototypeOwner(program, fn, value);
-	if (opcode !== "loadPropertyStatic") return undefined;
+	if (opcode === Op.createObject) return installedPrototypeOwner(program, fn, value);
+	if (opcode !== Op.loadPropertyStatic) return undefined;
 	const stringIndex = fn.instructionAttributes(definition).stringIndex;
 	if (
 		typeof stringIndex !== "number" ||
@@ -131,10 +132,7 @@ function installedPrototypeOwner(
 	) {
 		if (fn.kernel.useOperand(use) !== 2) continue;
 		const instruction = fn.kernel.useInstruction(use);
-		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "defineProperty"
-		) {
+		if (fn.instructionCode(instruction) !== Op.defineProperty) {
 			continue;
 		}
 		const [owner, key] = materializeInstructionOperands(fn, instruction);
@@ -185,11 +183,11 @@ function cellKey(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): string | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const { index, functionIndex } = fn.instructionAttributes(instruction);
 	if (typeof index !== "number") return undefined;
-	if (opcode === "loadGlobal" || opcode === "storeGlobal") return `global:${index}`;
-	return (opcode === "loadCaptured" || opcode === "storeCaptured") &&
+	if (opcode === Op.loadGlobal || opcode === Op.storeGlobal) return `global:${index}`;
+	return (opcode === Op.loadCaptured || opcode === Op.storeCaptured) &&
 		typeof functionIndex === "number"
 		? `captured:${functionIndex}:${index}`
 		: undefined;
@@ -203,7 +201,7 @@ function movedDefinition(
 	if (seen.has(value) || fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	seen.add(value);
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionOpcodeName(definition) !== "move") return definition;
+	if (fn.instructionOpcode(definition) !== Op.move) return definition;
 	const input = materializeInstructionOperands(fn, definition)[0];
 	return input === undefined ? undefined : movedDefinition(fn, input, seen);
 }
@@ -304,7 +302,7 @@ export function coreInstanceMethodHints(
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionKind(instruction) !== "operation") continue;
+			if (fn.instructionCode(instruction) < 0) continue;
 			const opcode = fn.instructionOpcodeName(instruction);
 			if (opcode === "createObjectShaped" && fn.metadata.toolchain !== true) {
 				literals.push({ fn, instruction });
@@ -322,7 +320,7 @@ export function coreInstanceMethodHints(
 				if (key === undefined) continue;
 				if (
 					definition !== undefined &&
-					fn.instructionOpcodeName(definition) === "createEmpty"
+					fn.instructionOpcode(definition) === Op.createEmpty
 				)
 					continue;
 				stored.set(
@@ -364,7 +362,7 @@ export function coreInstanceMethodHints(
 				: undefined;
 		if (source === undefined || source === null) return undefined;
 		const target = source.fn.instructionAttributes(source.definition).functionIndex;
-		return source.fn.instructionOpcodeName(source.definition) === "createFunction" &&
+		return source.fn.instructionOpcode(source.definition) === Op.createFunction &&
 			typeof target === "number" &&
 			program.hasFunction(coreFunctionId(target))
 			? coreFunctionId(target)
@@ -374,8 +372,8 @@ export function coreInstanceMethodHints(
 	const objectKey = (fn: CoreFunctionStore, value: CoreValueId): string | undefined => {
 		const definition = movedDefinition(fn, value);
 		if (definition === undefined) return undefined;
-		const opcode = fn.instructionOpcodeName(definition);
-		if (opcode !== "loadGlobal" && opcode !== "loadCaptured")
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode !== Op.loadGlobal && opcode !== Op.loadCaptured)
 			return `${fn.id}:${definition}`;
 		const source = stored.get(cellKey(fn, definition) ?? "");
 		return source === undefined || source === null
@@ -470,13 +468,13 @@ export function coreInstanceMethodHints(
 		const value = stored.get(key);
 		if (value === undefined || value === null) return undefined;
 		const { fn, definition } = value;
-		const opcode = fn.instructionOpcodeName(definition);
-		if (opcode === "createObjectShaped")
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode === Op.createObjectShaped)
 			return literalMethods(fn, definition, functionValue);
 		const required = coreCommonJsRequiredModule(fn, definition);
 		if (required !== undefined) return moduleExports(required)?.methods;
 		const source =
-			opcode === "loadGlobal" || opcode === "loadCaptured"
+			opcode === Op.loadGlobal || opcode === Op.loadCaptured
 				? cellKey(fn, definition)
 				: undefined;
 		return source === undefined || hops === 0 ? undefined : cellMethods(source, hops - 1);
@@ -489,7 +487,7 @@ export function coreInstanceMethodHints(
 	): CoreFunctionId | undefined => {
 		const required = coreCommonJsRequiredModule(fn, definition);
 		if (required !== undefined) return moduleExports(required)?.callable;
-		if (fn.instructionOpcodeName(definition) !== "loadPropertyStatic") return undefined;
+		if (fn.instructionOpcode(definition) !== Op.loadPropertyStatic) return undefined;
 		const stringIndex = fn.instructionAttributes(definition).stringIndex;
 		const receiver = materializeInstructionOperands(fn, definition)[0];
 		const module = receiver === undefined ? undefined : movedDefinition(fn, receiver);
@@ -551,11 +549,7 @@ function commonJsExportFunctions(
 	const cells = new Map<string, CoreValueId>();
 	const created = new Map<string, CoreFunctionId>();
 	for (const instruction of wrapper.instructionIds()) {
-		if (
-			wrapper.instructionKind(instruction) !== "operation" ||
-			wrapper.instructionOpcodeName(instruction) !== "storeCaptured"
-		)
-			continue;
+		if (wrapper.instructionCode(instruction) !== Op.storeCaptured) continue;
 		const key = cellKey(wrapper, instruction);
 		const value = materializeInstructionOperands(wrapper, instruction)[0];
 		if (key === undefined || value === undefined) continue;
@@ -569,9 +563,9 @@ function commonJsExportFunctions(
 		if (root === module || root === exportsObject) return root;
 		const definition = movedDefinition(wrapper, value);
 		if (definition === undefined) return undefined;
-		const opcode = wrapper.instructionOpcodeName(definition);
-		if (opcode === "loadCaptured") return cells.get(cellKey(wrapper, definition) ?? "");
-		if (opcode !== "loadPropertyStatic") return undefined;
+		const opcode = wrapper.instructionOpcode(definition) | 0;
+		if (opcode === Op.loadCaptured) return cells.get(cellKey(wrapper, definition) ?? "");
+		if (opcode !== Op.loadPropertyStatic) return undefined;
 		const [receiver] = materializeInstructionOperands(wrapper, definition);
 		const stringIndex = wrapper.instructionAttributes(definition).stringIndex;
 		return receiver !== undefined &&
@@ -584,11 +578,7 @@ function commonJsExportFunctions(
 	const methods = new Map<number, CoreFunctionId>();
 	const assigned: Array<CoreFunctionId | undefined> = [];
 	for (const instruction of wrapper.instructionIds()) {
-		if (
-			wrapper.instructionKind(instruction) !== "operation" ||
-			wrapper.instructionOpcodeName(instruction) !== "storePropertyStatic"
-		)
-			continue;
+		if (wrapper.instructionCode(instruction) !== Op.storePropertyStatic) continue;
 		const [receiver, value] = materializeInstructionOperands(wrapper, instruction);
 		const stringIndex = wrapper.instructionAttributes(instruction).stringIndex;
 		if (receiver === undefined || value === undefined || typeof stringIndex !== "number")
@@ -599,7 +589,7 @@ function commonJsExportFunctions(
 			const target =
 				coreDirectCreatedFunction(wrapper, value) ??
 				(definition !== undefined &&
-				wrapper.instructionOpcodeName(definition) === "loadCaptured"
+				wrapper.instructionOpcode(definition) === Op.loadCaptured
 					? created.get(cellKey(wrapper, definition) ?? "")
 					: undefined);
 			if (target !== undefined) methods.set(stringIndex, target);
@@ -611,7 +601,7 @@ function commonJsExportFunctions(
 			const literal = movedDefinition(wrapper, value);
 			if (
 				literal !== undefined &&
-				wrapper.instructionOpcodeName(literal) === "createObjectShaped"
+				wrapper.instructionOpcode(literal) === Op.createObjectShaped
 			)
 				for (const [key, target] of literalMethods(wrapper, literal, functionValue) ?? [])
 					methods.set(key, target);
@@ -668,24 +658,26 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+			const opcode = fn.instructionCode(instruction) | 0;
+			if (opcode < 0) continue;
 			const attributes = fn.kernel.instructionAttributes(instruction);
 			if (
-				opcode === "storePropertyStatic" &&
+				opcode === Op.storePropertyStatic &&
 				typeof attributes.stringIndex === "number"
 			) {
 				stored.add(attributes.stringIndex);
 				continue;
 			}
-			if (opcode === "createObjectShaped" && Array.isArray(attributes.keyStringIndices)) {
+			if (
+				opcode === Op.createObjectShaped &&
+				Array.isArray(attributes.keyStringIndices)
+			) {
 				for (const key of attributes.keyStringIndices)
 					if (typeof key === "number") ordinary.add(key);
 				continue;
 			}
 			if (
-				opcode === "instantiateLiteralTemplate" &&
+				opcode === Op.instantiateLiteralTemplate &&
 				typeof attributes.templateOffset === "number"
 			) {
 				literalTemplateKeys(
@@ -695,13 +687,13 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 				);
 				continue;
 			}
-			if (opcode === "storeProperty" || opcode === "defineProperty") {
+			if (opcode === Op.storeProperty || opcode === Op.defineProperty) {
 				const key = materializeInstructionOperands(fn, instruction)[1];
 				const stringIndex = key === undefined ? undefined : directStringIndex(fn, key);
 				if (stringIndex !== undefined) ordinary.add(stringIndex);
 				continue;
 			}
-			if (opcode !== "defineAccessor") continue;
+			if (opcode !== Op.defineAccessor) continue;
 			const [receiver, key, value] = materializeInstructionOperands(fn, instruction);
 			if (receiver === undefined || key === undefined || value === undefined) continue;
 			const stringIndex = directStringIndex(fn, key);
@@ -740,7 +732,7 @@ function accessorProbe(
 ): { readonly receiver: CoreValueId; readonly target: CoreFunctionId } | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionOpcodeName(definition) !== "probeRead") return undefined;
+	if (fn.instructionOpcode(definition) !== Op.probeRead) return undefined;
 	const { readKind, functionIndex } = fn.instructionAttributes(definition);
 	const receiver = materializeInstructionOperands(fn, definition)[0];
 	return (readKind === "getter" || readKind === "setter") &&
@@ -793,7 +785,7 @@ export function coreInstanceMethodTargets(
 	const lackingMethod =
 		hints.siblingMethods.has(fn.id) &&
 		self !== undefined &&
-		fn.instructionOpcodeName(self) === "loadThis";
+		fn.instructionOpcode(self) === Op.loadThis;
 	// A receiver read from a cell that only ever holds one literal names that literal's method.
 	const cell = movedDefinition(fn, load.receiver);
 	const cellMethod =
@@ -832,7 +824,7 @@ export function coreSiblingMethodTargets(
 	if (
 		load === undefined ||
 		self === undefined ||
-		fn.instructionOpcodeName(self) !== "loadThis" ||
+		fn.instructionOpcode(self) !== Op.loadThis ||
 		canonicalMoveRoot(fn, load.receiver) !== canonicalMoveRoot(fn, receiver!)
 	)
 		return undefined;

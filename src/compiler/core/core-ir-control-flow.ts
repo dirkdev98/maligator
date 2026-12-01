@@ -12,6 +12,7 @@ import type {
 } from "./core-ir.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationOwnerRunner } from "./core-optimization-owners.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export type CoreControlEdgeKind = "ordinary" | "exceptional";
@@ -214,7 +215,8 @@ export function coreValueControlFlowUseMask(fn: CoreFunctionStore): Uint8Array {
 }
 
 function blockHasExceptionalExit(fn: CoreFunctionStore, block: CoreBlockId): boolean {
-	if (fn.instructionKind(fn.blockTerminator(block)) === "throw") return true;
+	if (fn.instructionCode(fn.blockTerminator(block)) === CORE_TERMINATOR_CODES.throw)
+		return true;
 	for (
 		let instructionIndex = fn.kernel.blockFirstInstruction(block);
 		instructionIndex >= 0;
@@ -730,7 +732,7 @@ function naturalLoops(
 		reverseIndex[reversePostorder[index]!] = index;
 	const jumpsTo = (source: CoreBlockId, target: CoreBlockId): boolean => {
 		const terminator = fn.blockTerminator(source);
-		if (fn.instructionKind(terminator) !== "jump") return false;
+		if (fn.instructionCode(terminator) !== CORE_TERMINATOR_CODES.jump) return false;
 		const edge = fn.kernel.terminatorEdgeStart(terminator);
 		return (
 			fn.kernel.terminatorEdgeCount(terminator) === 1 &&

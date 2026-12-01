@@ -44,9 +44,11 @@ import {
 	coreInstructionId,
 	coreRepresentationCanWiden,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass, CoreFunctionPassContext } from "./core-pass.ts";
 import { cacheStablePrivateReads } from "./core-private-read-caching.ts";
+import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 const CONTROL_FLOW_BUDGET = CORE_O2_PASS_BUDGETS["cfg-loop-licm-pre"];
@@ -194,7 +196,7 @@ function pureExpressionOpcode(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): number | undefined {
-	if (fn.instructionKind(instruction) !== "operation") return undefined;
+	if (fn.instructionCode(instruction) < 0) return undefined;
 	const opcode = fn.instructionOpcode(instruction);
 	const descriptor = fn.registry.byId(opcode);
 	const effects =
@@ -232,7 +234,8 @@ function hasLoopNormalizationConsumer(fn: CoreFunctionStore): boolean {
 	const predecessorCounts = ordinaryPredecessorCounts(fn);
 	for (const block of fn.blockIds()) {
 		if (predecessorCounts[block]! > 1) return true;
-		if (fn.instructionKind(fn.blockTerminator(block)) !== "jump") return true;
+		if (fn.instructionCode(fn.blockTerminator(block)) !== CORE_TERMINATOR_CODES.jump)
+			return true;
 	}
 	return false;
 }
@@ -241,8 +244,7 @@ function hasLoopInvariantConsumer(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (
 			pureExpressionOpcode(fn, instruction) !== undefined ||
-			(fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "loadPropertyStatic")
+			fn.instructionCode(instruction) === Op.loadPropertyStatic
 		)
 			return true;
 	}
@@ -356,13 +358,12 @@ function hasLoopScalarRepresentationConsumer(fn: CoreFunctionStore): boolean {
 	}
 	if (!numericParameter) return false;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		const operator = fn.instructionAttributes(instruction).operator;
 		if (
-			(opcode === "binary" && (operator === "+" || operator === "-")) ||
-			(opcode === "unary" && (operator === "increment" || operator === "decrement"))
+			(opcode === Op.binary && (operator === "+" || operator === "-")) ||
+			(opcode === Op.unary && (operator === "increment" || operator === "decrement"))
 		)
 			return true;
 	}
@@ -372,8 +373,7 @@ function hasLoopScalarRepresentationConsumer(fn: CoreFunctionStore): boolean {
 function hasRemainderStrengthReductionConsumer(fn: CoreFunctionStore): boolean {
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) === "operation" &&
-			fn.instructionOpcodeName(instruction) === "binary" &&
+			fn.instructionCode(instruction) === Op.binary &&
 			fn.instructionAttributes(instruction).operator === "%"
 		)
 			return true;
@@ -486,7 +486,7 @@ const canonicalizeNaturalLoops: CoreFunctionPass = {
 			if (
 				soleLatch === undefined ||
 				soleLatchTerminator === undefined ||
-				fn.instructionKind(soleLatchTerminator) !== "jump" ||
+				fn.instructionCode(soleLatchTerminator) !== CORE_TERMINATOR_CODES.jump ||
 				fn.kernel.terminatorEdgeBlock(
 					fn.kernel.terminatorEdgeStart(soleLatchTerminator),
 				) !== loop.header ||
@@ -617,7 +617,7 @@ function isContainedArrayLengthRead(
 	provenance: CoreProvenance,
 	instruction: CoreInstructionId,
 ): boolean {
-	if (fn.instructionOpcodeName(instruction) !== "loadPropertyStatic") return false;
+	if (fn.instructionOpcode(instruction) !== Op.loadPropertyStatic) return false;
 	const base = instructionOperand(fn, instruction, 0);
 	const stringIndex = fn.instructionAttributes(instruction).stringIndex;
 	if (base === undefined || typeof stringIndex !== "number") return false;
@@ -683,7 +683,7 @@ const hoistLoopInvariants: CoreFunctionPass = {
 				) {
 					const instruction = coreInstructionId(cursor);
 					if (selected.has(instruction)) continue;
-					if (fn.instructionKind(instruction) !== "operation") continue;
+					if (fn.instructionCode(instruction) < 0) continue;
 					const descriptor = fn.registry.byId(fn.instructionOpcode(instruction));
 					const effects = coreInstructionEffects(fn, instruction);
 					const privateArray = privateArrayByLengthLoad.get(instruction);
@@ -1050,11 +1050,10 @@ function proveComparison(
 
 function numberConstant(fn: CoreFunctionStore, value: CoreValueId): number | undefined {
 	const instruction = definitionInstruction(fn, value);
-	if (instruction === undefined || fn.instructionKind(instruction) !== "operation")
-		return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
+	if (instruction === undefined || fn.instructionCode(instruction) < 0) return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
 	const attribute = fn.instructionAttributes(instruction).value;
-	return (opcode === "createNumber" || opcode === "createF64") &&
+	return (opcode === Op.createNumber || opcode === Op.createF64) &&
 		typeof attribute === "number"
 		? attribute
 		: undefined;
@@ -1066,11 +1065,7 @@ function proveRangedInstruction(
 	instruction: CoreInstructionId,
 	block: CoreBlockId,
 ): boolean | undefined {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "binary"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.binary) return undefined;
 	const inputCount = fn.kernel.instructionOperandCount(instruction);
 	const first = instructionOperand(fn, instruction, 0);
 	const second = instructionOperand(fn, instruction, 1);
@@ -1118,7 +1113,7 @@ const foldPathComparisons: CoreFunctionPass = {
 		let editor: CoreEditor | undefined;
 		for (const block of fn.blockIds()) {
 			const terminator = fn.blockTerminator(block);
-			if (fn.instructionKind(terminator) === "branch") {
+			if (fn.instructionCode(terminator) === CORE_TERMINATOR_CODES.branch) {
 				const condition = definitionInstruction(
 					fn,
 					fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)),
@@ -1413,7 +1408,7 @@ const selectLoopScalarRepresentations: CoreFunctionPass = {
 			edges(reconcile);
 			for (const value of selected) {
 				const definition = definitionInstruction(fn, value);
-				if (definition !== undefined && fn.instructionOpcodeName(definition) === "move")
+				if (definition !== undefined && fn.instructionOpcode(definition) === Op.move)
 					reconcile(instructionOperand(fn, definition, 0)!, value, false, true);
 			}
 		} while (changed);
@@ -1447,7 +1442,7 @@ const selectLoopScalarRepresentations: CoreFunctionPass = {
 		};
 		for (const value of selected) {
 			const definition = definitionInstruction(fn, value);
-			if (definition === undefined || fn.instructionOpcodeName(definition) !== "move")
+			if (definition === undefined || fn.instructionOpcode(definition) !== Op.move)
 				continue;
 			const source = instructionOperand(fn, definition, 0)!;
 			if (planned(source) === planned(value) || !literalFits(source, planned(value)))
@@ -1544,7 +1539,7 @@ const reduceBoundedRemainders: CoreFunctionPass = {
 			) {
 				const instruction = coreInstructionId(cursor);
 				if (
-					fn.instructionOpcodeName(instruction) !== "binary" ||
+					fn.instructionOpcode(instruction) !== Op.binary ||
 					fn.instructionAttributes(instruction).operator !== "%"
 				)
 					continue;

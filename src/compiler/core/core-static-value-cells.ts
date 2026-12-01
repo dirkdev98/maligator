@@ -4,6 +4,7 @@ import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import type { CoreStaticValue, CoreStaticValueAnalysis } from "./core-static-values.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
@@ -43,13 +44,13 @@ function immutablePrimitive(fact: CoreStaticValue): boolean {
 function cellKey(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
-	opcode = fn.instructionOpcodeName(instruction),
+	opcode = fn.instructionOpcode(instruction) | 0,
 ): string | undefined {
-	if (opcode === "loadGlobal" || opcode === "storeGlobal") {
+	if (opcode === Op.loadGlobal || opcode === Op.storeGlobal) {
 		const attributes = fn.instructionAttributes(instruction);
 		return `global:${attributes.index as number}`;
 	}
-	if (opcode === "loadCaptured" || opcode === "storeCaptured") {
+	if (opcode === Op.loadCaptured || opcode === Op.storeCaptured) {
 		const attributes = fn.instructionAttributes(instruction);
 		return `captured:${attributes.functionIndex as number}:${attributes.index as number}`;
 	}
@@ -70,8 +71,7 @@ function hasInitializationCheck(
 		instruction = fn.instructionNext(instruction)
 	) {
 		if (
-			fn.instructionKind(instruction) === "operation" &&
-			fn.instructionOpcodeName(instruction) === "throwIfTdz" &&
+			fn.instructionCode(instruction) === Op.throwIfTdz &&
 			fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)) === value
 		)
 			return true;
@@ -160,25 +160,24 @@ export class CoreStaticCellIndex {
 				found = new Map<string, Array<CellAccess>>();
 			let reboundScopes: Set<number> | undefined;
 			for (const instruction of fn.instructionIds()) {
-				const header = fn.instructionHeader(instruction);
-				if (typeof header === "string") continue;
-				const opcode = header.opcode;
-				if (opcode === "envPush" || opcode === "envCopy")
+				const opcode = fn.kernel.instructionOpcode(instruction) | 0;
+				if (opcode < 0) continue;
+				if (opcode === Op.envPush || opcode === Op.envCopy)
 					(reboundScopes ??= new Set()).add(
 						fn.instructionAttributes(instruction).scopeId as number,
 					);
 				const key = cellKey(fn, instruction, opcode);
 				if (key === undefined || !this.#closed.has(key)) continue;
-				const write = opcode.startsWith("store");
+				const write = opcode === Op.storeGlobal || opcode === Op.storeCaptured;
 				const value = write
 					? fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction))
 					: fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 				if (
 					write &&
 					fn.kernel.valueDefinitionKind(value) === 1 &&
-					fn.instructionOpcodeName(
+					fn.instructionOpcode(
 						coreInstructionId(fn.kernel.valueDefinitionOwner(value)),
-					) === "createEmpty"
+					) === Op.createEmpty
 				)
 					continue;
 				const accesses = found.get(key) ?? [];
@@ -216,7 +215,7 @@ export class CoreStaticCellIndex {
 						?.some((access) => access.write) ?? false
 				)) ||
 			this.#initializedReads.has(`${fn.id}:${key}`) ||
-			(fn.instructionOpcodeName(load) === "loadGlobal" &&
+			(fn.instructionOpcode(load) === Op.loadGlobal &&
 				coreReadsGlobalBindingInitialized(
 					this.#context,
 					fn.id,
@@ -434,7 +433,7 @@ export class CoreStaticCellIndex {
 			const fn = this.#program.function(read.function),
 				instruction = read.instruction;
 			const analysis = getAnalysis(fn.id);
-			const isStatic = fn.instructionOpcodeName(instruction) === "loadPropertyStatic";
+			const isStatic = fn.instructionOpcode(instruction) === Op.loadPropertyStatic;
 			const constant = isStatic
 				? undefined
 				: analysis.constant(
@@ -494,7 +493,7 @@ export class CoreStaticCellIndex {
 						operand = fn.kernel.useOperand(use);
 					if (access.function === write.function && instruction === write.instruction)
 						continue;
-					if (fn.instructionKind(instruction) !== "operation") return rejected();
+					if (fn.instructionCode(instruction) < 0) return rejected();
 					const opcode = fn.instructionOpcodeName(instruction);
 					if (opcode === "move") {
 						pending.push(

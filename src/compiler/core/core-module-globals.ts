@@ -7,6 +7,7 @@ import { CoreEditor } from "./core-editor.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -32,10 +33,10 @@ function globalWrites(fn: CoreFunctionStore): ReadonlyArray<GlobalWrite> {
 	const empty = (value: CoreValueId): boolean => {
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(definition);
+		const opcode = fn.instructionOpcode(definition) | 0;
 		return (
-			opcode === "createEmpty" ||
-			(opcode === "move" &&
+			opcode === Op.createEmpty ||
+			(opcode === Op.move &&
 				fn.kernel.instructionOperandCount(definition) === 1 &&
 				empty(fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition))))
 		);
@@ -43,8 +44,7 @@ function globalWrites(fn: CoreFunctionStore): ReadonlyArray<GlobalWrite> {
 	const writes: Array<GlobalWrite> = [];
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "storeGlobal" ||
+			fn.instructionCode(instruction) !== Op.storeGlobal ||
 			fn.kernel.instructionOperandCount(instruction) !== 1
 		)
 			continue;
@@ -313,7 +313,7 @@ function globalSlotReads(fn: CoreFunctionStore): ReadonlyArray<number> {
 		return cached.slots;
 	const slots: Array<number> = [];
 	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
+		if (fn.instructionCode(instruction) < 0) continue;
 		const opcode = fn.instructionOpcodeName(instruction);
 		if (opcode !== "storeGlobal")
 			slots.push(
@@ -354,11 +354,7 @@ export function coreUnreadModuleBindingStores(
 	if (unread.size === 0) return stores;
 	for (const instruction of candidates ?? fn.instructionIds()) {
 		if (candidates !== undefined && !fn.isInstructionLive(instruction)) continue;
-		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "storeGlobal"
-		)
-			continue;
+		if (fn.instructionCode(instruction) !== Op.storeGlobal) continue;
 		const slot = fn.instructionAttributes(instruction).index;
 		if (typeof slot === "number" && unread.has(slot)) stores.push(instruction);
 	}

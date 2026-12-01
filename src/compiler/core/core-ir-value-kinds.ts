@@ -99,6 +99,7 @@ import type {
 	CoreFunctionId,
 	CoreInstructionEffects,
 	CoreInstructionId,
+	CoreOpcodeId,
 	CoreOpcodeRegistry,
 	CoreValueId,
 } from "./core-ir.ts";
@@ -107,6 +108,7 @@ import {
 	coreEvaluatorGlobalWrites,
 	coreModuleGlobalLoadInitialized,
 } from "./core-module-globals.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
 import type { CoreOptimizationOwnerRunner } from "./core-optimization-owners.ts";
 import { corePrivateFieldFacts } from "./core-private-field-facts.ts";
@@ -254,30 +256,21 @@ function representationKind(
 	}
 }
 
-function callResultKind(
+function publishedResultKind(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
+	id: CoreOpcodeId,
 ): CompilerValueKindMask | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
+	const opcode = id | 0;
 	if (
-		opcode !== "callForeign" &&
-		opcode !== "callKnown" &&
-		fn.registry.byId(fn.instructionOpcode(instruction)).callTransfer?.result !==
-			"call-completion"
-	)
-		return undefined;
-	const mask = fn.instructionAttributes(instruction)[CORE_CALL_RESULT_KIND_ATTRIBUTE];
-	return typeof mask === "number" && compilerValueKindMaskIsValid(mask)
-		? mask
-		: undefined;
-}
-
-function recordFieldKind(
-	fn: CoreFunctionStore,
-	instruction: CoreInstructionId,
-): CompilerValueKindMask | undefined {
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "loadProperty" && opcode !== "loadPropertyStatic") return undefined;
+		opcode === Op.callForeign ||
+		opcode === Op.callKnown ||
+		fn.registry.byId(id).callTransfer?.result === "call-completion"
+	) {
+		const mask = fn.instructionAttributes(instruction)[CORE_CALL_RESULT_KIND_ATTRIBUTE];
+		if (typeof mask === "number" && compilerValueKindMaskIsValid(mask)) return mask;
+	}
+	if (opcode !== Op.loadProperty && opcode !== Op.loadPropertyStatic) return undefined;
 	const mask = fn.instructionAttributes(instruction)[CORE_RECORD_FIELD_KIND_ATTRIBUTE];
 	return typeof mask === "number" && compilerValueKindMaskIsValid(mask)
 		? mask
@@ -289,12 +282,11 @@ export function coreIntegerPreservedResultInput(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): CoreValueId | undefined {
-	const header = fn.instructionHeader(instruction);
-	if (typeof header === "string") return undefined;
-	const opcode = header.opcode;
-	if (opcode !== "mathUnaryNumber" && opcode !== "callKnown") return undefined;
+	const opcode = fn.instructionCode(instruction) | 0;
+	if (opcode < 0) return undefined;
+	if (opcode !== Op.mathUnaryNumber && opcode !== Op.callKnown) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
-	if (opcode === "callKnown") {
+	if (opcode === Op.callKnown) {
 		const projection = coreBuiltinResultProjection(fn, instruction);
 		if (projection !== undefined) {
 			const resultKinds = builtinNormalResultKinds(attributes.operation as string);
@@ -312,7 +304,7 @@ export function coreIntegerPreservedResultInput(
 		!builtinPreservesIntegerInput(attributes.operation)
 	)
 		return undefined;
-	const input = opcode === "mathUnaryNumber" ? 0 : 1;
+	const input = opcode === Op.mathUnaryNumber ? 0 : 1;
 	return fn.kernel.instructionOperandCount(instruction) <= input
 		? undefined
 		: fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + input);
@@ -327,13 +319,12 @@ export function coreInstructionResultIntegerRange(
 	if (range !== undefined && compilerIntegerRangeIsValid(range)) {
 		const kind =
 			attributes[CORE_AWAIT_RESULT_KIND_ATTRIBUTE] ??
-			callResultKind(fn, instruction) ??
-			recordFieldKind(fn, instruction);
+			publishedResultKind(fn, instruction, fn.instructionOpcode(instruction));
 		if (kind === COMPILER_VALUE_KIND_NUMBER) return range;
 	}
 	if (typeof attributes.operation !== "string" || attributes.construct) return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
-	return opcode === "callKnown" || opcode === "mathUnaryNumber"
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	return opcode === Op.callKnown || opcode === Op.mathUnaryNumber
 		? builtinResultIntegerRange(attributes.operation)
 		: undefined;
 }
@@ -344,11 +335,7 @@ export function coreInstructionLengthIntegerRange(
 	instruction: CoreInstructionId,
 	kinds?: Pick<CoreValueKindAnalysis, "kindMask">,
 ): CompilerIntegerRange | undefined {
-	if (
-		fn.instructionKind(instruction) !== "operation" ||
-		fn.instructionOpcodeName(instruction) !== "loadPropertyStatic"
-	)
-		return undefined;
+	if (fn.instructionCode(instruction) !== Op.loadPropertyStatic) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	const key = attributes.stringIndex;
 	if (
@@ -368,50 +355,50 @@ export function coreInstructionLengthIntegerRange(
 		: undefined;
 }
 
-function staticOpcodeKind(opcode: string): CompilerValueKindMask | undefined {
-	switch (opcode) {
-		case "createUndefined":
+function staticOpcodeKind(opcode: number): CompilerValueKindMask | undefined {
+	switch (opcode | 0) {
+		case Op.createUndefined:
 			return COMPILER_VALUE_KIND_UNDEFINED;
-		case "createNull":
+		case Op.createNull:
 			return COMPILER_VALUE_KIND_NULL;
-		case "createBoolean":
+		case Op.createBoolean:
 			return COMPILER_VALUE_KIND_BOOLEAN;
-		case "createF64":
-		case "createNumber":
-		case "loadArgumentCount":
-		case "mathUnaryNumber":
-		case "mathBinaryNumber":
-		case "preparedStringCompare":
-		case "preciseNumberSum":
-		case "stringConcatLength":
+		case Op.createF64:
+		case Op.createNumber:
+		case Op.loadArgumentCount:
+		case Op.mathUnaryNumber:
+		case Op.mathBinaryNumber:
+		case Op.preparedStringCompare:
+		case Op.preciseNumberSum:
+		case Op.stringConcatLength:
 			return COMPILER_VALUE_KIND_NUMBER;
-		case "createString":
-		case "concatStrings":
+		case Op.createString:
+		case Op.concatStrings:
 			return COMPILER_VALUE_KIND_STRING;
-		case "createBigint":
+		case Op.createBigint:
 			return COMPILER_VALUE_KIND_BIGINT;
-		case "createPrivateName":
-		case "createPrivateNames":
+		case Op.createPrivateName:
+		case Op.createPrivateNames:
 			return COMPILER_VALUE_KIND_UNREGISTERED_SYMBOL;
-		case "createFunction":
-		case "createArray":
-		case "createArrayFromIterable":
-		case "baseConstructResult":
-		case "createBaseConstructReceiver":
-		case "copyDataProperties":
-		case "createObject":
-		case "createObjectShaped":
-		case "createModuleNamespace":
-		case "createTemplateObject":
-		case "instantiateLiteralTemplate":
+		case Op.createFunction:
+		case Op.createArray:
+		case Op.createArrayFromIterable:
+		case Op.baseConstructResult:
+		case Op.createBaseConstructReceiver:
+		case Op.copyDataProperties:
+		case Op.createObject:
+		case Op.createObjectShaped:
+		case Op.createModuleNamespace:
+		case Op.createTemplateObject:
+		case Op.instantiateLiteralTemplate:
 			return COMPILER_VALUE_KIND_OBJECT;
-		case "deleteProperty":
-		case "forInHas":
-		case "guardBaseConstructorLayout":
-		case "guardBoundFunction":
-		case "guardFunctionIndex":
-		case "isEmpty":
-		case "typeofCompare":
+		case Op.deleteProperty:
+		case Op.forInHas:
+		case Op.guardBaseConstructorLayout:
+		case Op.guardBoundFunction:
+		case Op.guardFunctionIndex:
+		case Op.isEmpty:
+		case Op.typeofCompare:
 			return COMPILER_VALUE_KIND_BOOLEAN;
 		default:
 			return undefined;
@@ -423,12 +410,15 @@ function declaredValueKind(fn: CoreFunctionStore, value: CoreValueId): number {
 	if (representation !== undefined) return representation;
 	const definition = coreReturnedValueDefinition(fn, value);
 	if (definition === undefined) return COMPILER_VALUE_KIND_TOP;
-	const opcode = fn.instructionOpcodeName(definition);
+	const opcode = fn.instructionOpcode(definition) | 0;
 	const operator = fn.instructionAttributes(definition).operator;
 	return (
 		staticOpcodeKind(opcode) ??
-		((opcode === "unary" || opcode === "binary") && typeof operator === "string"
-			? compilerOperatorFixedResultKind(opcode, operator)
+		((opcode === Op.unary || opcode === Op.binary) && typeof operator === "string"
+			? compilerOperatorFixedResultKind(
+					opcode === Op.unary ? "unary" : "binary",
+					operator,
+				)
 			: undefined) ??
 		COMPILER_VALUE_KIND_TOP
 	);
@@ -545,9 +535,12 @@ function isNumberValue(fn: CoreFunctionStore, value: CoreValueId): boolean {
 	if (representation === "f64" || representation === "i32") return true;
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (fn.instructionKind(definition) !== "operation") return false;
-	return ["createF64", "createI32", "createNumber"].includes(
-		fn.instructionOpcodeName(definition),
+	if (fn.instructionCode(definition) < 0) return false;
+	const opcode = fn.instructionOpcode(definition) | 0;
+	return (
+		opcode === Op.createF64 ||
+		opcode === Op.createNumber ||
+		fn.registry.get("createI32")?.id === opcode
 	);
 }
 
@@ -663,9 +656,8 @@ function privateArrayUses(
 		if (candidates.has(valueRoot)) reject.add(valueRoot);
 	}
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
 		const operandCount = fn.kernel.instructionOperandCount(instruction);
 		for (let position = 0; position < operandCount; position++) {
@@ -674,12 +666,12 @@ function privateArrayUses(
 			if (candidate === undefined || reject.has(valueRoot)) continue;
 			if (
 				position === 0 &&
-				(opcode === "move" || opcode === "rootUse" || opcode === "throwIfTdz")
+				(opcode === Op.move || opcode === Op.rootUse || opcode === Op.throwIfTdz)
 			)
 				continue;
 			if (
 				position === 0 &&
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				isLengthProperty(program, fn, instruction)
 			) {
 				candidate.lengthLoads.push(instruction);
@@ -688,7 +680,7 @@ function privateArrayUses(
 			if (
 				position === 0 &&
 				options.staticElementReads &&
-				opcode === "loadPropertyStatic" &&
+				opcode === Op.loadPropertyStatic &&
 				coreHostArrayIndex(program, fn, instruction) !== undefined
 			) {
 				candidate.elementLoads.push(instruction);
@@ -696,7 +688,7 @@ function privateArrayUses(
 			}
 			if (
 				position === 0 &&
-				opcode === "loadProperty" &&
+				opcode === Op.loadProperty &&
 				operandCount === 2 &&
 				numberValue(fn.kernel.operandAt(operandStart + 1))
 			) {
@@ -705,7 +697,7 @@ function privateArrayUses(
 			}
 			if (
 				position === 0 &&
-				opcode === "storeProperty" &&
+				opcode === Op.storeProperty &&
 				operandCount === 3 &&
 				numberValue(fn.kernel.operandAt(operandStart + 1)) &&
 				(options.contents === "unknown" ||
@@ -738,8 +730,7 @@ function privateNumericArraySeeds(fn: CoreFunctionStore): Array<CorePrivateArray
 	const seeds: Array<CorePrivateArraySeed> = [];
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "createArray" ||
+			fn.instructionCode(instruction) !== Op.createArray ||
 			fn.instructionAttributes(instruction).length !== 0 ||
 			fn.kernel.instructionResultCount(instruction) !== 1
 		)
@@ -756,8 +747,7 @@ function privatePackedRestArraySeeds(fn: CoreFunctionStore): Array<CorePrivateAr
 	const seeds: Array<CorePrivateArraySeed> = [];
 	for (const instruction of fn.instructionIds()) {
 		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "createRestArguments" ||
+			fn.instructionCode(instruction) !== Op.createRestArguments ||
 			fn.kernel.instructionResultCount(instruction) !== 1
 		)
 			continue;
@@ -778,12 +768,11 @@ function privateArrayFromSeeds(
 	const seeds: Array<CorePrivateArraySeed> = [];
 	let roots: ReadonlyMap<CoreValueId, CoreValueId> | undefined;
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
 		if (
-			opcode !== "call" &&
-			(opcode !== "callKnown" ||
+			opcode !== Op.call &&
+			(opcode !== Op.callKnown ||
 				fn.instructionAttributes(instruction).operation !== "Array.from")
 		)
 			continue;
@@ -931,6 +920,7 @@ function addOperationTransfer(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 	output: CoreValueId,
+	instructionCode: CoreOpcodeId,
 	inputs?: CoreValueKindInputs,
 ): void {
 	const representation = representationKind(fn, output);
@@ -938,8 +928,8 @@ function addOperationTransfer(
 		masks[output] = masks[output]! | representation;
 		return;
 	}
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode === "awaitFulfilled") {
+	const opcode = instructionCode | 0;
+	if (opcode === Op.awaitFulfilled) {
 		const published =
 			fn.instructionAttributes(instruction)[CORE_AWAIT_RESULT_KIND_ATTRIBUTE];
 		if (inputs?.recomputeAwaitKinds !== true && compilerValueKindMaskIsValid(published)) {
@@ -956,7 +946,7 @@ function addOperationTransfer(
 		masks[output] = masks[output]! | staticKind;
 		return;
 	}
-	if (opcode === "queryStaticData") {
+	if (opcode === Op.queryStaticData) {
 		const kind = fn.instructionAttributes(instruction).queryKind;
 		masks[output] =
 			masks[output]! |
@@ -966,7 +956,7 @@ function addOperationTransfer(
 		return;
 	}
 	if (
-		opcode === "loadPropertyStatic" &&
+		opcode === Op.loadPropertyStatic &&
 		(fn.instructionAttributes(instruction).exactArrayLength === true ||
 			fn.instructionAttributes(instruction).primitiveStringLength === true)
 	) {
@@ -974,20 +964,20 @@ function addOperationTransfer(
 		return;
 	}
 	if (
-		opcode === "construct" ||
-		opcode === "constructSpread" ||
-		opcode === "constructSpreadIterable" ||
-		opcode === "constructRestArguments" ||
-		(opcode === "callKnown" && fn.instructionAttributes(instruction).construct === true)
+		opcode === Op.construct ||
+		opcode === Op.constructSpread ||
+		opcode === Op.constructSpreadIterable ||
+		opcode === Op.constructRestArguments ||
+		(opcode === Op.callKnown && fn.instructionAttributes(instruction).construct === true)
 	) {
 		masks[output] = masks[output]! | COMPILER_VALUE_KIND_OBJECT;
 		return;
 	}
-	if (opcode === "loadThis" && inputs?.receiverMask !== undefined) {
+	if (opcode === Op.loadThis && inputs?.receiverMask !== undefined) {
 		masks[output] = masks[output]! | inputs.receiverMask;
 		return;
 	}
-	const callMask = callResultKind(fn, instruction) ?? recordFieldKind(fn, instruction);
+	const callMask = publishedResultKind(fn, instruction, instructionCode);
 	const contextual = inputs?.operationResultMask?.(instruction, output);
 	const alternatives = inputs?.operationResultAlternatives?.(instruction, output);
 	if (alternatives !== undefined) {
@@ -1007,14 +997,14 @@ function addOperationTransfer(
 	// Published field bounds are outputs of this flow and cannot seed it after edits.
 	const supplied =
 		contextual !== undefined &&
-		(opcode === "loadProperty" || opcode === "loadPropertyStatic")
+		(opcode === Op.loadProperty || opcode === Op.loadPropertyStatic)
 			? contextual
 			: callMask === undefined
 				? contextual
 				: contextual === undefined
 					? callMask
 					: callMask & contextual;
-	if (opcode === "loadPropertyStatic") {
+	if (opcode === Op.loadPropertyStatic) {
 		const index = fn.instructionAttributes(instruction).stringIndex;
 		if (
 			typeof index === "number" &&
@@ -1032,9 +1022,9 @@ function addOperationTransfer(
 		}
 	}
 	const weakKey =
-		opcode === "callKnown" ? coreWeakCollectionKey(fn, instruction) : undefined;
+		opcode === Op.callKnown ? coreWeakCollectionKey(fn, instruction) : undefined;
 	if (
-		opcode === "callKnown" &&
+		opcode === Op.callKnown &&
 		!fn.instructionAttributes(instruction).construct &&
 		fn.instructionAttributes(instruction).operation === "Symbol.keyFor"
 	) {
@@ -1089,7 +1079,7 @@ function addOperationTransfer(
 		]);
 		return;
 	}
-	if (opcode === "callKnown") {
+	if (opcode === Op.callKnown) {
 		const attributes = fn.instructionAttributes(instruction);
 		const mask =
 			!attributes.construct && typeof attributes.operation === "string"
@@ -1123,22 +1113,22 @@ function addOperationTransfer(
 		return;
 	}
 	const operandCount = fn.kernel.instructionOperandCount(instruction);
-	if (opcode === "toPropertyKey" && operandCount === 2) {
+	if (opcode === Op.toPropertyKey && operandCount === 2) {
 		addKindTransfer(buffer, KIND_TRANSFER_PROPERTY_KEY, output, 0, [
 			fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1),
 		]);
 		return;
 	}
-	if (opcode === "move" && operandCount === 1) {
+	if (opcode === Op.move && operandCount === 1) {
 		addOperationKindTransfer(buffer, KIND_TRANSFER_COPY, output, fn, instruction);
 		return;
 	}
 	const operator =
-		opcode === "unary" || opcode === "binary"
+		opcode === Op.unary || opcode === Op.binary
 			? fn.instructionAttributes(instruction).operator
 			: undefined;
-	if (opcode === "unary" && operandCount === 1 && typeof operator === "string") {
-		const constant = compilerOperatorFixedResultKind(opcode, operator);
+	if (opcode === Op.unary && operandCount === 1 && typeof operator === "string") {
+		const constant = compilerOperatorFixedResultKind("unary", operator);
 		if (constant !== undefined) {
 			masks[output] = masks[output]! | constant;
 		} else if (NUMERIC_UNARY_OPERATORS.has(operator)) {
@@ -1154,9 +1144,9 @@ function addOperationTransfer(
 		}
 		return;
 	}
-	if (opcode === "binary" && operandCount === 2 && typeof operator === "string") {
+	if (opcode === Op.binary && operandCount === 2 && typeof operator === "string") {
 		if (
-			compilerOperatorFixedResultKind(opcode, operator) === COMPILER_VALUE_KIND_BOOLEAN
+			compilerOperatorFixedResultKind("binary", operator) === COMPILER_VALUE_KIND_BOOLEAN
 		) {
 			masks[output] = masks[output]! | COMPILER_VALUE_KIND_BOOLEAN;
 		} else if (operator === "+") {
@@ -1413,11 +1403,13 @@ function solveCoreValueKinds(
 		}
 		addKindTransfer(transfers, KIND_TRANSFER_JOIN, parameter, 0, incomingValues);
 	};
-	const addOutput = (instruction: CoreInstructionId, output: CoreValueId): void => {
-		if (
-			fulfillmentKinds !== undefined &&
-			fn.instructionOpcodeName(instruction) !== "move"
-		) {
+	const addOutput = (
+		instruction: CoreInstructionId,
+		output: CoreValueId,
+		instructionCode: CoreOpcodeId,
+	): void => {
+		const opcode = instructionCode | 0;
+		if (fulfillmentKinds !== undefined && opcode !== Op.move) {
 			const promise = coreIntrinsicPromiseStaticCall(fn, instruction);
 			const continuation = corePromiseContinuation(program, fn, instruction);
 			const returned = inputs!.operationFulfillmentKind!(instruction);
@@ -1514,30 +1506,38 @@ function solveCoreValueKinds(
 				return;
 			}
 		}
-		addOperationTransfer(program, transfers, masks, fn, instruction, output, inputs);
+		addOperationTransfer(
+			program,
+			transfers,
+			masks,
+			fn,
+			instruction,
+			output,
+			instructionCode,
+			inputs,
+		);
 		if (demandedValues !== undefined) return;
-		const opcode = fn.instructionOpcodeName(instruction);
 		const attributes = fn.instructionAttributes(instruction);
 		const operator = attributes.operator;
 		const preservedInput =
-			opcode === "mathUnaryNumber" || opcode === "callKnown"
+			opcode === Op.mathUnaryNumber || opcode === Op.callKnown
 				? coreIntegerPreservedResultInput(fn, instruction)
 				: undefined;
 		if (
 			fn.valueRepresentation(output) === "i32" ||
 			compilerIntegerRangeIsInt32(coreInstructionResultIntegerRange(fn, instruction)) ||
-			((opcode === "createNumber" || opcode === "createF64") &&
+			((opcode === Op.createNumber || opcode === Op.createF64) &&
 				numberIsExactInt32(attributes.value))
 		) {
 			integerRecipes[output] = INTEGER_PROOF_EXACT;
 		} else if (preservedInput !== undefined) {
 			integerRecipes[output] = preservedInput + 1;
-		} else if (opcode === "move" && fn.valueRepresentation(output) === "f64") {
+		} else if (opcode === Op.move && fn.valueRepresentation(output) === "f64") {
 			integerRecipes[output] =
 				fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)) + 1;
 		} else if (
-			(opcode === "unary" && operator === "~") ||
-			(opcode === "binary" &&
+			(opcode === Op.unary && operator === "~") ||
+			(opcode === Op.binary &&
 				typeof operator === "string" &&
 				SIGNED_INT32_BINARY_OPERATORS.has(operator))
 		) {
@@ -1556,7 +1556,10 @@ function solveCoreValueKinds(
 			const owner = fn.kernel.valueDefinitionOwner(value);
 			if (fn.kernel.valueDefinitionKind(value) === 0)
 				addParameter(owner as CoreBlockId, fn.kernel.valueDefinitionIndex(value));
-			else addOutput(coreInstructionId(owner), value);
+			else {
+				const instruction = coreInstructionId(owner);
+				addOutput(instruction, value, fn.instructionOpcode(instruction));
+			}
 			for (let index = inputStart; index < transfers.inputs.length; index++)
 				pending.push(transfers.inputs[index]!);
 		}
@@ -1574,12 +1577,13 @@ function solveCoreValueKinds(
 				)
 			) {
 				const instruction = instructionIndex as CoreInstructionId;
-				if (fn.kernel.instructionOpcode(instruction) < 0) continue;
+				const opcode = fn.kernel.instructionOpcode(instruction) | 0;
+				if (opcode < 0) continue;
 				const resultStart = fn.kernel.instructionResultStart(instruction);
 				const resultCount = fn.kernel.instructionResultCount(instruction);
 				for (let index = 0; index < resultCount; index++) {
 					const output = fn.kernel.resultAt(resultStart + index);
-					addOutput(instruction, output);
+					addOutput(instruction, output, opcode as CoreOpcodeId);
 				}
 			}
 		}
@@ -1619,9 +1623,9 @@ function solveCoreValueKinds(
 			if (
 				transfer === KIND_TRANSFER_JOIN ||
 				(transfer === KIND_TRANSFER_COPY &&
-					fn.instructionOpcodeName(
+					fn.instructionOpcode(
 						coreInstructionId(fn.kernel.valueDefinitionOwner(output)),
-					) === "move")
+					) === Op.move)
 			) {
 				for (let offset = 0; offset < count; offset++) {
 					const input = transferInputs[start + offset]!;
@@ -1698,9 +1702,9 @@ function solveCoreValueKinds(
 		if (
 			definitionKind !== 0 &&
 			(definitionKind !== 1 ||
-				fn.instructionOpcodeName(
+				fn.instructionOpcode(
 					coreInstructionId(fn.kernel.valueDefinitionOwner(output)),
-				) !== "move")
+				) !== Op.move)
 		)
 			continue;
 		const start = transferInputStarts[index]!,
@@ -1739,7 +1743,7 @@ function solveCoreValueKinds(
 		)
 			return false;
 		const producer = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionOpcodeName(producer) !== "createObjectShaped") return false;
+		if (fn.instructionOpcode(producer) !== Op.createObjectShaped) return false;
 		const keys = fn.instructionAttributes(producer).keyStringIndices;
 		return (
 			Array.isArray(keys) &&
@@ -1991,10 +1995,10 @@ function isCapturedEmptyInitialization(
 ): boolean {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	const opcode = fn.instructionOpcodeName(definition);
-	if (opcode === "createEmpty") return true;
+	const opcode = fn.instructionOpcode(definition) | 0;
+	if (opcode === Op.createEmpty) return true;
 	return (
-		opcode === "move" &&
+		opcode === Op.move &&
 		isCapturedEmptyInitialization(
 			fn,
 			fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)),
@@ -2019,7 +2023,7 @@ function capturedNumberRequirements(
 	let result: ReadonlyArray<CapturedCell> | null = null;
 	if (fn.kernel.valueDefinitionKind(value) === 1) {
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		const opcode = fn.instructionOpcodeName(definition);
+		const opcode = fn.instructionOpcode(definition) | 0;
 		const operand = (index: number) =>
 			capturedNumberRequirements(
 				fn,
@@ -2030,17 +2034,17 @@ function capturedNumberRequirements(
 		const attributes = fn.instructionAttributes(definition);
 		const operator = attributes.operator;
 		if (staticOpcodeKind(opcode) === COMPILER_VALUE_KIND_NUMBER) result = [];
-		else if (opcode === "move") result = operand(0);
-		else if (opcode === "loadCaptured")
+		else if (opcode === Op.move) result = operand(0);
+		else if (opcode === Op.loadCaptured)
 			result = capturedLoadInitialized(fn, definition, initializedReads)
 				? [capturedCell(fn, definition)]
 				: null;
-		else if (opcode === "loadPropertyStatic")
+		else if (opcode === Op.loadPropertyStatic)
 			result =
 				attributes.exactArrayLength === true || attributes.primitiveStringLength === true
 					? []
 					: null;
-		else if (opcode === "unary" && typeof operator === "string")
+		else if (opcode === Op.unary && typeof operator === "string")
 			// ToNumber rejects a BigInt, so unary plus is a Number whenever it completes.
 			result =
 				operator === "+"
@@ -2048,7 +2052,7 @@ function capturedNumberRequirements(
 					: NUMBER_PRESERVING_UNARY_OPERATORS.has(operator)
 						? operand(0)
 						: null;
-		else if (opcode === "binary" && typeof operator === "string") {
+		else if (opcode === Op.binary && typeof operator === "string") {
 			if (operator === ">>>") result = [];
 			else if (NUMBER_PRESERVING_BINARY_OPERATORS.has(operator)) {
 				const left = operand(0);
@@ -2056,7 +2060,7 @@ function capturedNumberRequirements(
 				result = left === null || right === null ? null : [...left, ...right];
 			}
 		} else if (
-			opcode === "callKnown" &&
+			opcode === Op.callKnown &&
 			attributes.construct !== true &&
 			typeof attributes.operation === "string" &&
 			builtinNormalResultKinds(attributes.operation) === COMPILER_VALUE_KIND_NUMBER
@@ -2078,15 +2082,14 @@ function capturedNumberContribution(
 	const stores: Array<CapturedNumberStore> = [];
 	const memo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
 	for (const instruction of fn.instructionIds()) {
-		const header = fn.instructionHeader(instruction);
-		if (typeof header === "string") continue;
-		const opcode = header.opcode;
-		if (opcode.startsWith("with")) dynamicScope = true;
-		else if (opcode === "createPrivateNames") {
+		const opcode = fn.instructionCode(instruction) | 0;
+		if (opcode < 0) continue;
+		if (fn.instructionOpcodeName(instruction).startsWith("with")) dynamicScope = true;
+		else if (opcode === Op.createPrivateNames) {
 			const attributes = fn.instructionAttributes(instruction);
 			for (const index of attributes.capturedIndices as ReadonlyArray<number>)
 				aliased.push(packCapturedCell(attributes.functionIndex as number, index));
-		} else if (opcode === "storeCaptured") {
+		} else if (opcode === Op.storeCaptured) {
 			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 			if (isCapturedEmptyInitialization(fn, value)) continue;
 			stores.push({
@@ -2264,7 +2267,7 @@ function proveNumericCapturedCells(
 		cells: Object.freeze({
 			loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId) {
 				return (
-					fn.instructionOpcodeName(load) === "loadCaptured" &&
+					fn.instructionOpcode(load) === Op.loadCaptured &&
 					numeric.has(capturedCell(fn, load)) &&
 					capturedLoadInitialized(fn, load, initializedReads)
 				);
@@ -2313,7 +2316,7 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 					: (instruction: CoreInstructionId) => fields.elementMask(fn, instruction);
 			// Memory planning records the receiver's exact TypedArray kind on the load itself.
 			const typedElementLoadMask = (instruction: CoreInstructionId) =>
-				fn.instructionOpcodeName(instruction) === "loadProperty" &&
+				fn.instructionOpcode(instruction) === Op.loadProperty &&
 				coreNumericTypedArrayKind(
 					fn.instructionAttributes(instruction)[CORE_EXACT_TYPED_ARRAY_KIND_ATTRIBUTE],
 				) !== undefined
@@ -2321,15 +2324,15 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 					: undefined;
 			let numericCells: CoreNumericCapturedCells | undefined;
 			const operationResultMask = (instruction: CoreInstructionId) => {
-				const opcode = fn.instructionOpcodeName(instruction);
-				if (opcode === "loadPrivate") return fields?.readMask(fn, instruction);
-				if (opcode === "loadCaptured")
+				const opcode = fn.instructionOpcode(instruction) | 0;
+				if (opcode === Op.loadPrivate) return fields?.readMask(fn, instruction);
+				if (opcode === Op.loadCaptured)
 					return (numericCells ??= get(CORE_NUMERIC_CAPTURED_CELL_ANALYSIS, {
 						scope: "program",
 					})).loadIsNumber(fn, instruction)
 						? COMPILER_VALUE_KIND_NUMBER
 						: undefined;
-				if (opcode !== "loadProperty") return undefined;
+				if (opcode !== Op.loadProperty) return undefined;
 				return (numericArrayLoads ??= corePrivateNumericArrayLoads(
 					program,
 					fn,
@@ -2343,7 +2346,7 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 			const operationResultAlternatives = (
 				instruction: CoreInstructionId,
 			): CoreValueAlternatives | undefined => {
-				if (fn.instructionOpcodeName(instruction) !== "loadGlobal") return undefined;
+				if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
 				const index = fn.instructionAttributes(instruction).index;
 				if (typeof index !== "number") return undefined;
 				const cell = evaluatorGlobals.get(index);
@@ -2373,13 +2376,13 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 			const emptyInitialization = (value: CoreValueId): boolean => {
 				if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
 				const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-				const opcode = fn.instructionOpcodeName(definition);
-				if (opcode === "createEmpty") return true;
+				const opcode = fn.instructionOpcode(definition) | 0;
+				if (opcode === Op.createEmpty) return true;
 				const source =
 					fn.kernel.instructionOperandCount(definition) === 0
 						? undefined
 						: fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
-				return opcode === "move" && source !== undefined && emptyInitialization(source);
+				return opcode === Op.move && source !== undefined && emptyInitialization(source);
 			};
 			let storesIndexed = false;
 			const indexStores = () => {
@@ -2436,7 +2439,7 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 			const operationResultValue = (
 				instruction: CoreInstructionId,
 			): CoreValueId | undefined => {
-				if (fn.instructionOpcodeName(instruction) !== "loadGlobal") return undefined;
+				if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
 				const index = fn.instructionAttributes(instruction).index;
 				if (typeof index !== "number" || !closedGlobals.has(index)) return undefined;
 				indexStores();
@@ -2724,8 +2727,9 @@ export function coreValueKindDemand(
 			addKindTransfer(transfers, KIND_TRANSFER_JOIN, value, 0, values);
 		} else if (definitionKind === 1) {
 			const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+			const opcode = fn.instructionOpcode(instruction) | 0;
 			if (
-				fn.instructionOpcodeName(instruction) === "awaitFulfilled" ||
+				opcode === Op.awaitFulfilled ||
 				coreHostObjectResult(
 					program,
 					fn,
@@ -2745,43 +2749,55 @@ export function coreValueKindDemand(
 				return;
 			}
 			let demand = false;
-			addOperationTransfer(program, transfers, masks, fn, instruction, value, {
-				operationResultMask(instruction) {
-					const callKind =
-						callResultKind(fn, instruction) ?? recordFieldKind(fn, instruction);
-					if (callKind !== undefined) return callKind;
-					if (fn.instructionOpcodeName(instruction) === "loadThis") {
-						demand = !externallyReachable;
+			addOperationTransfer(
+				program,
+				transfers,
+				masks,
+				fn,
+				instruction,
+				value,
+				opcode as CoreOpcodeId,
+				{
+					operationResultMask(instruction) {
+						const callKind = publishedResultKind(
+							fn,
+							instruction,
+							fn.instructionOpcode(instruction),
+						);
+						if (callKind !== undefined) return callKind;
+						if (fn.instructionOpcode(instruction) === Op.loadThis) {
+							demand = !externallyReachable;
+							return COMPILER_VALUE_KIND_TOP;
+						}
+						const read =
+							fn.instructionOpcode(instruction) === Op.loadPropertyStatic ||
+							fn.instructionOpcode(instruction) === Op.loadProperty
+								? (recordReads ??= coreRecordFieldReads(fn, control)).get(instruction)
+								: undefined;
+						if (read !== undefined) {
+							demand = read.producers.every((producer) => {
+								const site = targets.site(fn.id, producer);
+								return (
+									site !== undefined &&
+									!site.targets.opaque &&
+									(site.targets.anyScript
+										? targets.sourceClosed
+										: site.targets.functions.length > 0)
+								);
+							});
+							return COMPILER_VALUE_KIND_TOP;
+						}
+						const site = targets.site(fn.id, instruction);
+						if (site === undefined) return undefined;
+						demand =
+							!site.targets.opaque &&
+							(site.targets.anyScript
+								? targets.sourceClosed
+								: site.targets.functions.length > 0);
 						return COMPILER_VALUE_KIND_TOP;
-					}
-					const read =
-						fn.instructionOpcodeName(instruction) === "loadPropertyStatic" ||
-						fn.instructionOpcodeName(instruction) === "loadProperty"
-							? (recordReads ??= coreRecordFieldReads(fn, control)).get(instruction)
-							: undefined;
-					if (read !== undefined) {
-						demand = read.producers.every((producer) => {
-							const site = targets.site(fn.id, producer);
-							return (
-								site !== undefined &&
-								!site.targets.opaque &&
-								(site.targets.anyScript
-									? targets.sourceClosed
-									: site.targets.functions.length > 0)
-							);
-						});
-						return COMPILER_VALUE_KIND_TOP;
-					}
-					const site = targets.site(fn.id, instruction);
-					if (site === undefined) return undefined;
-					demand =
-						!site.targets.opaque &&
-						(site.targets.anyScript
-							? targets.sourceClosed
-							: site.targets.functions.length > 0);
-					return COMPILER_VALUE_KIND_TOP;
+					},
 				},
-			});
+			);
 			if (demand || transfer === transfers.outputs.length) {
 				fixed.set(value, demand ? undefined : masks[value]!);
 				return;
@@ -2856,11 +2872,7 @@ function coreStringConstant(
 ): string | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-	if (
-		fn.instructionKind(definition) !== "operation" ||
-		fn.instructionOpcodeName(definition) !== "createString"
-	)
-		return undefined;
+	if (fn.instructionCode(definition) !== Op.createString) return undefined;
 	const stringIndex = fn.instructionAttributes(definition).stringIndex;
 	if (typeof stringIndex !== "number") return undefined;
 	const units = program.stringConstants[stringIndex];

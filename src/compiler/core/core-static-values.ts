@@ -45,6 +45,7 @@ import type {
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreStaticArrayCopyResult } from "./core-static-array-copies.ts";
 import { coreStaticStringResult } from "./core-static-string-results.ts";
 import { CORE_STATIC_CELL_INDEX } from "./core-static-value-cells.ts";
@@ -101,12 +102,12 @@ export function coreExactArrayFromCallResult(
 ): CoreValueId | undefined {
 	if (
 		context.facts.world.primordialPolicy !== "locked" ||
-		fn.instructionKind(instruction) !== "operation" ||
+		fn.instructionCode(instruction) < 0 ||
 		fn.kernel.instructionResultCount(instruction) !== 1
 	)
 		return undefined;
-	const opcode = fn.instructionOpcodeName(instruction);
-	if (opcode !== "call" && opcode !== "callKnown") return undefined;
+	const opcode = fn.instructionOpcode(instruction) | 0;
+	if (opcode !== Op.call && opcode !== Op.callKnown) return undefined;
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const definition = (value: CoreValueId): CoreInstructionId | undefined => {
 		const canonical = root(value);
@@ -119,8 +120,7 @@ export function coreExactArrayFromCallResult(
 		const receiver = definition(value);
 		return (
 			receiver !== undefined &&
-			fn.instructionKind(receiver) === "operation" &&
-			fn.instructionOpcodeName(receiver) === "loadIntrinsic" &&
+			fn.instructionCode(receiver) === Op.loadIntrinsic &&
 			fn.instructionAttributes(receiver).intrinsic === "Array"
 		);
 	};
@@ -131,7 +131,7 @@ export function coreExactArrayFromCallResult(
 			"from",
 		)?.resolution?.value?.[0] === "Array.from";
 	if (!exactArrayFrom) return undefined;
-	if (opcode === "callKnown") {
+	if (opcode === Op.callKnown) {
 		const attributes = fn.instructionAttributes(instruction);
 		if (
 			attributes.operation !== "Array.from" ||
@@ -154,20 +154,17 @@ export function coreExactArrayFromCallResult(
 	}
 	if (fn.kernel.instructionOperandCount(instruction) < 2) return undefined;
 	const callee = definition(fn.kernel.operandAt(callOperandStart));
-	if (callee === undefined || fn.instructionKind(callee) !== "operation")
-		return undefined;
-	const propertyOpcode = fn.instructionOpcodeName(callee);
+	if (callee === undefined || fn.instructionCode(callee) < 0) return undefined;
+	const propertyOpcode = fn.instructionOpcode(callee) | 0;
 	const propertyOperandStart = fn.kernel.instructionOperandStart(callee);
 	const propertyOperandCount = fn.kernel.instructionOperandCount(callee);
 	const propertyName =
-		propertyOpcode === "loadPropertyStatic"
+		propertyOpcode === Op.loadPropertyStatic
 			? fn.instructionAttributes(callee).stringIndex
-			: propertyOpcode === "loadProperty" && propertyOperandCount === 2
+			: propertyOpcode === Op.loadProperty && propertyOperandCount === 2
 				? (() => {
 						const key = definition(fn.kernel.operandAt(propertyOperandStart + 1));
-						return key !== undefined &&
-							fn.instructionKind(key) === "operation" &&
-							fn.instructionOpcodeName(key) === "createString"
+						return key !== undefined && fn.instructionCode(key) === Op.createString
 							? fn.instructionAttributes(key).stringIndex
 							: undefined;
 					})()
@@ -1095,7 +1092,7 @@ export class CoreStaticValueAnalysis {
 				}
 				if (++this.statistics.visits > this.#limit)
 					return { kind: "unknown", reason: "work-limit" };
-				if (this.#fn.instructionKind(instruction) !== "operation") continue;
+				if (this.#fn.instructionCode(instruction) < 0) continue;
 				const opcode = this.#fn.instructionOpcodeName(instruction),
 					args = this.#arguments(instruction);
 				const attributes = this.#fn.instructionAttributes(instruction);
@@ -1855,7 +1852,7 @@ export class CoreStaticValueAnalysis {
 			return this.#join(value, facts);
 		}
 		const instruction = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-		if (fn.instructionKind(instruction) !== "operation")
+		if (fn.instructionCode(instruction) < 0)
 			return this.#exclude(value, UNSUPPORTED_DEFINITION);
 		const originalOpcode = fn.instructionOpcodeName(instruction);
 		const attributes = fn.instructionAttributes(instruction);
