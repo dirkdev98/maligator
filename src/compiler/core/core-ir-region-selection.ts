@@ -1405,8 +1405,13 @@ function guardedCallOpportunities(
 			// Small methods can inherit repetition from callers without containing a loop
 			// themselves. Elsewhere a hit pays only when it skips the argument array, so only
 			// guesses that all enter body entries qualify. An open target set, such as a
-			// required module's function, is a guess too.
-			const guessed = candidateHints ?? (site.open ? site.targets.functions : undefined);
+			// required module's function, is a guess too. A mapped element's guess is not:
+			// outside loops target lowering adds it, and only in worlds that keep its
+			// producer intrinsic.
+			const guessed =
+				mappedHints.length > 0
+					? undefined
+					: (candidateHints ?? (site.open ? site.targets.functions : undefined));
 			const bodyEntryGuess =
 				guessed !== undefined &&
 				guessed.length > 0 &&
