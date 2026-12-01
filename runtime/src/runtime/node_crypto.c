@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "ascii.h"
 #include "argon2.h"
@@ -1883,7 +1884,38 @@ bool mal_node_crypto_drain(MalVm *vm) {
     return true;
 }
 
+// A getentropy draw fits 256 bytes. Each isolate consumes its own batch from the
+// end, clearing issued bytes. A fork must refill before returning inherited bytes.
+static MAL_ISOLATE_LOCAL struct {
+    byte bytes[256];
+    usize available;
+    pid_t pid;
+} crypto_random_batch;
+
+static int crypto_sync_random_bytes(byte *out, usize length) {
+    if (length == 0 || length > sizeof(crypto_random_batch.bytes) / 2) {
+        return mal_host_entropy(out, length);
+    }
+    pid_t pid = getpid();
+    if (pid != crypto_random_batch.pid || length > crypto_random_batch.available) {
+        crypto_random_batch.available = 0;
+        int status = mal_host_entropy(crypto_random_batch.bytes, sizeof(crypto_random_batch.bytes));
+        if (status != 0) {
+            mal_secure_scrub(crypto_random_batch.bytes, sizeof(crypto_random_batch.bytes));
+            return status;
+        }
+        crypto_random_batch.pid = pid;
+        crypto_random_batch.available = sizeof(crypto_random_batch.bytes);
+    }
+    crypto_random_batch.available -= length;
+    byte *slot = crypto_random_batch.bytes + crypto_random_batch.available;
+    memcpy(out, slot, length);
+    mal_secure_scrub(slot, length);
+    return 0;
+}
+
 static void mal_node_crypto_free(MalVm *vm) {
+    mal_secure_scrub(&crypto_random_batch, sizeof(crypto_random_batch));
     MalNodeCryptoAsync **link = &crypto_async_states;
     while (*link != nullptr) {
         MalNodeCryptoAsync *state = *link;
@@ -1933,7 +1965,7 @@ static MalValue mal_node_crypto_random_bytes(
     // The draw itself is synchronous even in the callback form; see the
     // "asynchrony" note in node_crypto.h. A platform failure must still reach
     // the callback exactly once rather than escape as a synchronous throw.
-    bool drawn = mal_host_entropy(bytes, length) == 0;
+    bool drawn = (async ? mal_host_entropy(bytes, length) : crypto_sync_random_bytes(bytes, length)) == 0;
     if (!async) {
         if (!drawn) {
             crypto_scrub_free(bytes, length);

@@ -1009,8 +1009,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       uses both. Profile the remaining cost of taking the enumerable key snapshot
       in `querystring.stringify` and rebuilding `href` in `url.parse`.
 
-- [ ] Profile synchronous small random-byte requests. A 16-byte `randomBytes`
-      call cost 836 CPU ns against Node's 510 and Bun's 334.
+- [ ] Check synchronous small `randomBytes` calls on Linux. Compare short draws
+      and mixed sizes across a refill with the same Node and Bun workload.
 
 - [ ] Check the cost of successful `statSync` in module resolution. A warm file
       took 1,001 CPU ns against Node's 918 and Bun's 916. Resolving the Express
