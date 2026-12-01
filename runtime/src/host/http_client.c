@@ -97,7 +97,6 @@ typedef struct MalHttpClient {
     bool retained_work;
     bool keep_alive;
     bool agent_managed;
-    bool agent_timeout;
     u32 keep_alive_msecs;
     char *local_address;
     bool response_reusable;
@@ -400,9 +399,11 @@ static void client_fail_socket(
     client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
 }
 
-// TLS failures carry their own message; a plain read failure carries its errno.
 static void client_fail_read(MalHttpClient *client) {
-    if (client->tls_error != nullptr) {
+    if (client->agent_managed && client->read_ended && !client->response_head_seen
+        && client->tls != nullptr && !client->tls_operations->is_handshaking(client->tls)) {
+        client_fail_as(client, "HTTP peer closed before responding", MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
+    } else if (client->tls_error != nullptr) {
         client_fail(client, client->tls_error);
     } else {
         client_fail_socket(client, "HTTP response read failed", "read", client->read_error);
@@ -542,9 +543,9 @@ static void client_timeout_cb(void *data) {
         client_fail_connect(client, client->connect_error);
         return;
     }
-    if (client->agent_timeout) {
+    if (client->agent_managed) {
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
-        if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_AGENT_TIMEOUT;
+        if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT;
         if (progress == nullptr || !client_progress(client, progress)) client_fail(client, "Failed to notify socket timeout");
         return;
     }
@@ -848,6 +849,7 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
         }
         if (count < 0 && errno == EINTR) continue;
         if (count == 0) {
+            client->read_ended = true;
             usize consumed = 0;
             if (mal_tls_client_read_ciphertext(client->tls, nullptr, 0, &consumed) != MAL_TLS_STATUS_OK
                 || mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes, length, &produced) != MAL_TLS_STATUS_OK) {
@@ -1161,7 +1163,6 @@ static bool client_start(
     client->keep_alive = keep_alive;
     client->agent_managed = agent != nullptr;
     if (agent != nullptr) {
-        client->agent_timeout = agent->agent_timeout;
         client->keep_alive_msecs = agent->keep_alive_msecs;
         if (agent->local_address != nullptr) {
             client->local_address = client_copy(agent->local_address, strlen(agent->local_address));
@@ -1400,9 +1401,9 @@ bool mal_http_client_set_timeout(
     MalHost *host, MalHostHandle operation, u32 timeout_ms) {
     MalHttpClient *client = client_find(host, operation);
     if (client == nullptr) return false;
-    client->agent_timeout = false;
     client->timeout_ns = (i64) timeout_ms * 1000000;
-    client_arm_timeout(client);
+    // The timer also delivers a synchronous connect refusal on the next turn.
+    if (client->connect_error == 0) client_arm_timeout(client);
     return true;
 }
 

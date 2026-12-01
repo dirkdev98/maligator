@@ -4751,6 +4751,13 @@ export const HOST_OBJECT_RESULTS: {
 			...outgoingProperties,
 			...exportsWithContracts(
 				[returned(BOOLEAN), "reusedSocket"],
+				[
+					numericResult(
+						"The timeout option accepts fractional milliseconds.",
+						NUMBER | UNDEFINED,
+					),
+					"timeout",
+				],
 				[returned(OBJECT | NULL), "socket"],
 				[returned(OBJECT | UNDEFINED), "agent"],
 			),

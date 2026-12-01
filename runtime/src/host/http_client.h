@@ -14,8 +14,7 @@ typedef struct MalHost MalHost;
 
 typedef enum MalHttpClientFailure {
     MAL_HTTP_CLIENT_FAILURE_OTHER = 0,
-    /* The inactivity deadline fired rather than the peer or the socket failing, so
-     * the runtime can emit the timeout half of its API contract before the error. */
+    /* Standalone exchanges have a hard inactivity deadline. Agent sockets emit progress. */
     MAL_HTTP_CLIENT_FAILURE_TIMEOUT,
     /* The peer closed the connection before the response completed. Before a head
      * arrives, a reused keep-alive connection meets this when the server closes it
@@ -55,7 +54,7 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
-    MAL_HTTP_CLIENT_PROGRESS_AGENT_TIMEOUT,
+    MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
 } MalHttpClientProgressKind;
 
 typedef struct MalHttpClientProgress {
@@ -118,7 +117,6 @@ typedef struct MalHttpAgentConnect {
     u32 timeout_ms;
     u32 attempt_timeout_ms;
     u32 keep_alive_msecs;
-    bool agent_timeout;
     bool keep_alive;
     bool head_request;
     usize max_header_size;

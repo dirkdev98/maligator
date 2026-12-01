@@ -40,8 +40,6 @@ function runWithEnv(binary: string, env: NodeJS.ProcessEnv): Promise<string> {
 
 describe("node:http hardening configuration", () => {
 	let limitBinaries: Array<string>;
-	let timeoutBinaries: Array<string>;
-	let setTimeoutBinaries: Array<string>;
 	let zeroTimeoutBinaries: Array<string>;
 	let silentServer: Server;
 	let silentPort: number;
@@ -59,14 +57,6 @@ describe("node:http hardening configuration", () => {
 				}),
 			);
 		limitBinaries = build("tests/local/node-http-limits.cjs", "node-http-limits");
-		timeoutBinaries = build(
-			"tests/local/node-http-client-timeout.cjs",
-			"node-http-client-timeout",
-		);
-		setTimeoutBinaries = build(
-			"tests/local/node-http-client-set-timeout.cjs",
-			"node-http-client-set-timeout",
-		);
 		zeroTimeoutBinaries = build(
 			"tests/local/node-http-client-zero-timeout.cjs",
 			"node-http-client-zero-timeout",
@@ -105,24 +95,6 @@ describe("node:http hardening configuration", () => {
 
 	it("exposes server limits as validated, live configuration", () => {
 		for (const binary of limitBinaries) assertResultPass(runToStdout(binary));
-	});
-
-	it("terminates a silent peer through the request timeout option", async () => {
-		for (const binary of timeoutBinaries) {
-			const output = await runWithEnv(binary, {
-				MAL_HTTP_TIMEOUT_PORT: String(silentPort),
-			});
-			expect(output).toContain("HTTP CLIENT TIMEOUT PASS");
-		}
-	});
-
-	it("terminates a silent peer through request.setTimeout", async () => {
-		for (const binary of setTimeoutBinaries) {
-			const output = await runWithEnv(binary, {
-				MAL_HTTP_TIMEOUT_PORT: String(silentPort),
-			});
-			expect(output).toContain("HTTP CLIENT SET TIMEOUT PASS");
-		}
 	});
 
 	it("disables request timeouts before and during a request", async () => {

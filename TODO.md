@@ -1116,8 +1116,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       modules. Test the general resolver rather than pinned dependency paths.
 
 - [ ] Complete observable node:http and node:net behavior beyond Express and
-      postgres.js. Support custom Agent connection factories, socket stream I/O
-      on outbound requests, and Node's request timeout, cancellation and error ordering.
+      postgres.js. Run the outbound HTTP/1 codec over a supplied `net.Socket` or `Duplex`.
+      Accept sockets returned or passed by callback from `agent.createConnection` and the
+      `createConnection` request option. Expose transport reads and writes on `request.socket`.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

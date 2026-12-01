@@ -43,6 +43,7 @@
 #include "utf8.h"
 #include "typed_array_object.h"
 #include "value_ops.h"
+#include "web_events_object.h"
 #include "web_headers_object.h"
 #include "web_websocket.h"
 #include "vm_ops.h"
@@ -370,7 +371,11 @@ typedef struct MalNodeHttpClientState {
     usize queued_write_bytes;
     usize active_write_bytes;
     u64 next_write_token;
-    u32 timeout_ms;
+    f64 timeout_ms;
+    MalValue timeout_listener;
+    MalValue signal;
+    MalValue signal_abort;
+    bool socket_published;
     u32 max_header_size;
     MalValue destroy_error;
     MalValue response_destroy_error;
@@ -438,7 +443,7 @@ static bool http_emit_error(MalVm *vm, MalValue receiver, MalValue error);
 static MalNodeHttpSocketState *http_socket_for_receiver(MalValue receiver);
 static void http_server_inactivity_event(void *data, MalHttpConn *conn, u64 generation);
 static void http_client_cancel(
-    MalVm *vm, MalNodeHttpClientState *state, bool aborted, MalValue error);
+    MalVm *vm, MalNodeHttpClientState *state, MalValue error);
 
 static void http_enqueue_destroy_task(
     MalVm *vm, const char *name, MalNativeFunctionCallback callback, MalValue *slots, i32 count) {
@@ -2859,7 +2864,7 @@ static bool http_client_destroy_response(
             ? args[0] : mal_value_new_undefined();
         http_incoming_mark_destroyed(vm, receiver, client->response_destroy_error);
         http_client_cancel(
-            vm, client, false, client->response_destroy_error);
+            vm, client, client->response_destroy_error);
         // Node's IncomingMessage._destroy aborts a response not yet read to its end at once.
         MalValue ended = mal_value_new_undefined();
         if (!client->response_complete
@@ -2895,7 +2900,15 @@ static void http_agent_unqueue(MalNodeHttpClientState *state) {
     state->queued = false;
 }
 
+static void http_client_detach_signal(MalNodeHttpClientState *state) {
+    if (!mal_value_is_undefined(state->signal_abort)) {
+        mal_abort_signal_remove_algorithm(state->signal, state->signal_abort);
+        state->signal_abort = mal_value_new_undefined();
+    }
+}
+
 static void http_client_free(MalNodeHttpClientState *state) {
+    http_client_detach_signal(state);
     http_agent_unqueue(state);
     free(state->host);
     free(state->local_address);
@@ -3343,7 +3356,7 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
                            result == MAL_HTTP_CLIENT_WRITE_WOULD_BLOCK
                                ? "HTTP upload transport is backpressured"
                                : "HTTP upload transport rejected an accepted write");
-        http_client_cancel(vm, state, false, vm->completion.value);
+        http_client_cancel(vm, state, vm->completion.value);
         return false;
     }
     if (transfer) write->bytes = nullptr;
@@ -3386,16 +3399,17 @@ static MalValue http_client_write(
 }
 
 static void http_client_cancel(
-    MalVm *vm, MalNodeHttpClientState *state, bool aborted, MalValue error) {
+    MalVm *vm, MalNodeHttpClientState *state, MalValue error) {
     if (state->cancelled || state->released) return;
     state->cancelled = true;
-    state->aborted = aborted;
     state->destroy_error = error;
-    http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
-    http_define(vm, state->request, "aborted", mal_value_new_boolean(aborted));
+    if (!state->response_destroyed)
+        http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
+    if (state->socket_published && state->assigned != nullptr)
+        http_define(vm, state->assigned->socket, "destroyed", mal_value_new_boolean(true));
     http_define(vm, state->request, "writable", mal_value_new_boolean(false));
     if (state->operation == 0) {
-        state->terminal_pending = true;
+        state->terminal_pending = !state->queued;
     } else if (!mal_http_client_cancel(mal_host(vm), state->operation)) {
         state->operation = 0;
         state->terminal_pending = true;
@@ -3420,12 +3434,17 @@ static MalValue http_client_destroy(
     (void) new_target;
     (void) callee;
     MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state == nullptr || state->cancelled) return receiver;
+    if (state == nullptr || state->cancelled || state->released) return receiver;
+    if (state->upload_complete && state->response_complete) {
+        http_define(vm, receiver, "destroyed", mal_value_new_boolean(true));
+        http_call_method(vm, state->response, "resume", nullptr, 0);
+        return receiver;
+    }
     MalValue error = argc > 0 ? args[0] : mal_value_new_undefined();
-    http_client_cancel(vm, state, false, error);
+    http_client_cancel(vm, state, error);
     if (state->terminal_pending && !state->headers_committed) {
         http_enqueue_destroy_task(vm, "requestDestroy", http_client_destroy_unstarted, &receiver, 1);
-    } else if (!mal_value_is_nil(error)) {
+    } else if (state->socket_published && !mal_value_is_nil(error)) {
         // A socket reports an explicit destroy error before its transport closes.
         state->destroy_error_queued = true;
         MalValue slots[] = {receiver, error};
@@ -3434,17 +3453,27 @@ static MalValue http_client_destroy(
     return receiver;
 }
 
-static bool http_client_timeout_ms(MalVm *vm, MalValue value, u32 *out) {
-    f64 number = mal_ops_is_number(value) ? mal_ops_number_as_f64(value) : (f64) NAN;
-    if (!isfinite(number) || floor(number) != number || number < 0
-        || number > 2147483647.0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                           "HTTP request timeout must be an integer from 0 through "
-                           "2147483647 milliseconds");
+static MalValue http_client_signal_abort(MalVm *vm, MalValue signal, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc;
+    MalValue request = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue error = mal_node_abort_error(vm, mal_abort_signal_reason(signal));
+    return http_client_destroy(vm, request, &error, 1, nt, callee);
+}
+
+static bool http_client_timeout_ms(MalVm *vm, MalValue value, const char *name, f64 *out) {
+    if (!mal_node_validate_number(vm, value, name)) return false;
+    f64 number = mal_ops_number_as_f64(value);
+    if (!isfinite(number) || number < 0) {
+        mal_node_throw_out_of_range(vm, name, "a non-negative finite number", value);
         return false;
     }
-    *out = (u32) number;
+    *out = fmin(number, INT32_MAX);
     return true;
+}
+
+static u32 http_timer_delay(f64 duration) {
+    return duration > 0 && duration < 1 ? 1 : (u32) duration;
 }
 
 /* Node's validateInteger(maxHeaderSize, 'maxHeaderSize', 0); zero selects the default. */
@@ -3582,7 +3611,7 @@ static MalValue http_agent_socket_destroy(MalVm *vm, MalValue receiver, const Ma
     } else {
         for (MalNodeHttpClientState *state = http_clients; state != nullptr; state = state->next) {
             if (state->assigned != s) continue;
-            http_client_cancel(vm, state, false, argc > 0 ? args[0] : mal_value_new_undefined());
+            http_client_cancel(vm, state, argc > 0 ? args[0] : mal_value_new_undefined());
             break;
         }
     }
@@ -3602,12 +3631,99 @@ static MalValue http_agent_expire(MalVm *vm, MalValue receiver, const MalValue *
     return mal_value_new_undefined();
 }
 
+static void http_agent_arm_idle(MalNodeHttpAgentSocket *s, f64 timeout) {
+    if (s->timeout_id >= 0) mal_host_clear_timeout(s->vm, s->timeout_id);
+    s->timeout_id = -1;
+    if (!(timeout > 0 && timeout <= UINT32_MAX)) return;
+    MalVm *vm = s->vm;
+    MalValue expire = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "idleTimeout"),
+        http_agent_expire, &s->socket, 1));
+    s->timeout_id = mal_host_set_timeout(vm, expire, http_timer_delay(timeout), nullptr, 0);
+    mal_host_timer_set_referenced(vm, s->timeout_id, false);
+}
+
+static MalValue http_agent_socket_set_timeout(MalVm *vm, MalValue socket, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalNodeHttpAgentSocket *s = http_agent_socket(vm, socket);
+    if (s == nullptr) return socket;
+    f64 timeout;
+    if (!http_client_timeout_ms(vm, argc > 0 ? args[0] : mal_value_new_undefined(), "msecs", &timeout))
+        return mal_value_new_undefined();
+    http_define(vm, socket, "timeout", mal_value_from_f64(timeout));
+    if (s->idle != nullptr) {
+        http_agent_arm_idle(s, timeout);
+    } else {
+        for (MalNodeHttpClientState *state = http_clients; state != nullptr; state = state->next) {
+            if (state->assigned != s) continue;
+            mal_http_client_set_timeout(mal_host(vm), state->operation, http_timer_delay(timeout));
+            break;
+        }
+    }
+    if (argc > 1 && !mal_value_is_undefined(args[1])) {
+        if (timeout > 0) http_once(vm, socket, "timeout", args[1]);
+        else {
+            MalValue remove[] = {http_ascii_value(vm, "timeout", 7), args[1]};
+            http_call_method(vm, socket, "removeListener", remove, 2);
+        }
+    }
+    return socket;
+}
+
+static MalValue http_client_forward_timeout(MalVm *vm, MalValue socket, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) socket; (void) args; (void) argc; (void) nt;
+    MalValue request = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    http_emit(vm, request, "timeout");
+    return mal_value_new_undefined();
+}
+
+static MalValue http_client_bind_timeout(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt;
+    MalValue listener = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    if (argc > 0) http_once(vm, args[0], "timeout", listener);
+    return mal_value_new_undefined();
+}
+
+static void http_client_listen_timeout(MalNodeHttpClientState *state) {
+    if (!mal_value_is_undefined(state->timeout_listener)) return;
+    MalVm *vm = state->vm;
+    state->timeout_listener = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, "requestTimeout"), http_client_forward_timeout, &state->request, 1));
+    if (state->socket_published) {
+        http_once(vm, state->assigned->socket, "timeout", state->timeout_listener);
+    } else {
+        MalValue bind = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "listenSocketTimeout"), http_client_bind_timeout, &state->timeout_listener, 1));
+        http_once(vm, state->request, "socket", bind);
+    }
+}
+
+static MalValue http_client_coded_error(MalVm *vm, const char *message, const char *code);
+
+static void http_client_close_unassigned(MalVm *vm, MalNodeHttpClientState *state) {
+    if (mal_value_is_truthy(http_outgoing_slot(http_outgoing_headers(vm, state->request), HTTP_OUTGOING_CLOSED))) return;
+    MalValue error = state->destroy_error;
+    if (mal_value_is_nil(error) && !state->aborted)
+        error = http_client_coded_error(vm, "socket hang up", "ECONNRESET");
+    if (!mal_value_is_nil(error)) http_emit_error(vm, state->request, error);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) http_outgoing_emit_close(vm, state->request);
+}
+
 static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
     MalValue request = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     MalNodeHttpClientState *state = http_client_state(request);
-    if (state != nullptr && !state->cancelled && state->assigned != nullptr) {
+    if (state != nullptr && state->cancelled) {
+        http_client_close_unassigned(vm, state);
+    } else if (state != nullptr && state->assigned != nullptr) {
+        state->socket_published = true;
+        if (state->has_timeout) http_client_listen_timeout(state);
         http_define(vm, request, "socket", state->assigned->socket);
         mal_node_events_emit_named(vm, request, "socket", &state->assigned->socket);
     }
@@ -3636,6 +3752,7 @@ static MalNodeHttpAgentSocket *http_agent_new_socket(MalNodeHttpClientState *sta
     http_define(vm, s->socket, "connecting", mal_value_new_boolean(true));
     http_define(vm, s->socket, "readyState", http_ascii_value(vm, "opening", 7));
     mal_intrinsic_define_method_n(vm, mal_value_to_object(s->socket), (const byte *) "destroy", 1, http_agent_socket_destroy);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(s->socket), (const byte *) "setTimeout", 2, http_agent_socket_set_timeout);
     http_define(vm, s->agent, "totalSocketCount", mal_value_from_f64(http_agent_number(vm, s->agent, "totalSocketCount") + 1));
     return s;
 }
@@ -3646,7 +3763,7 @@ static bool http_agent_assign(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
     double delay = http_agent_number(vm, state->agent, "keepAliveMsecs");
     MalHttpAgentConnect options = {.host_name = state->host, .local_address = state->local_address,
         .port = state->port, .ca = (const byte *) state->ca, .ca_length = state->ca_len, .identity = &identity,
-        .agent_timeout = state->agent_timeout, .timeout_ms = state->timeout_ms, .attempt_timeout_ms = state->connect_options.timeout_ms,
+        .timeout_ms = http_timer_delay(state->timeout_ms), .attempt_timeout_ms = state->connect_options.timeout_ms,
         .keep_alive_msecs = delay >= 0 && delay <= UINT32_MAX ? (u32) delay : 0,
         .keep_alive = state->tcp_keep_alive, .head_request = strcmp(state->method, "HEAD") == 0,
         .max_header_size = state->max_header_size, .idle = s == nullptr ? nullptr : s->idle};
@@ -3722,9 +3839,15 @@ static bool http_agent_admit(MalNodeHttpClientState *state, bool handoff) {
 }
 
 static MalNodeHttpClientState *http_agent_waiter(MalVm *vm, MalValue agent, MalValue name, bool same_name) {
-    for (MalNodeHttpClientState *state = http_queued_clients; state != nullptr; state = state->queue_next) {
-        if (state->vm == vm && !state->cancelled && state->agent == agent
-            && (!same_name || mal_ops_same_value(state->name, name))) return state;
+    MalNodeHttpClientState *next;
+    for (MalNodeHttpClientState *state = http_queued_clients; state != nullptr; state = next) {
+        next = state->queue_next;
+        if (state->vm != vm || state->agent != agent || (same_name && !mal_ops_same_value(state->name, name))) continue;
+        if (!state->cancelled) return state;
+        http_agent_remove(vm, agent, "requests", state->name, state->request);
+        http_agent_unqueue(state);
+        state->terminal_pending = true;
+        http_enqueue_destroy_task(vm, "requestDestroy", http_client_destroy_unstarted, &state->request, 1);
     }
     return nullptr;
 }
@@ -3734,7 +3857,7 @@ static void http_agent_fail_waiter(MalNodeHttpClientState *state) {
     MalVm *vm = state->vm;
     MalValue error = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    http_client_cancel(vm, state, false, error);
+    http_client_cancel(vm, state, error);
 }
 
 static void http_agent_service_queue(MalVm *vm, MalValue agent, MalValue first_name) {
@@ -3805,13 +3928,7 @@ static void http_agent_release(MalNodeHttpClientState *state) {
     http_agent_remove(vm, agent, "sockets", name, socket);
     s->idle = idle;
     http_agent_add(vm, agent, "freeSockets", name, socket);
-    if (timeout > 0 && timeout <= UINT32_MAX) {
-        MalValue expire = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "idleTimeout"),
-            http_agent_expire, &socket, 1));
-        s->timeout_id = mal_host_set_timeout(vm, expire, (i64) timeout, nullptr, 0);
-        mal_host_timer_set_referenced(vm, s->timeout_id, false);
-    }
+    http_agent_arm_idle(s, timeout);
     http_define(vm, socket, "timeout", mal_value_from_f64(timeout > 0 ? timeout : 0));
     if (waiting != nullptr) {
         if (!http_agent_assign(waiting, s, true)) http_agent_fail_waiter(waiting);
@@ -3838,69 +3955,68 @@ static MalValue http_agent_response_end(MalVm *vm, MalValue receiver, const MalV
     (void) args; (void) argc; (void) new_target; (void) callee;
     MalNodeHttpClientState *state = http_client_response_state(receiver);
     if (state != nullptr) {
+        http_client_detach_signal(state);
+        if (!mal_value_is_undefined(state->timeout_listener) && state->assigned != nullptr) {
+            MalValue remove[] = {http_ascii_value(vm, "timeout", 7), state->timeout_listener};
+            http_call_method(vm, state->assigned->socket, "removeListener", remove, 2);
+        }
         state->consumed = true;
         mal_vm_enqueue_next_tick_job(vm, http_agent_release_job, nullptr, state->request);
     }
     return mal_value_new_undefined();
 }
 
-static MalValue http_client_set_timeout(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+static MalValue http_client_apply_timeout(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) nt;
+    MalValue timeout = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue socket = argc == 0 ? receiver : args[0];
+    if (mal_value_is_truthy(http_agent_data(vm, socket, "connecting"))) {
+        http_once(vm, socket, "connect", callee);
+    } else {
+        http_call_method(vm, socket, "setTimeout", &timeout, 1);
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue http_client_set_timeout(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
+    (void) new_target; (void) callee;
     MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "Request is not active");
+    if (state == nullptr || state->consumed) return receiver;
+    f64 timeout;
+    if (!http_client_timeout_ms(vm, argc > 0 ? args[0] : mal_value_new_undefined(), "msecs", &timeout))
         return mal_value_new_undefined();
-    }
-    u32 timeout_ms;
-    if (argc < 1 || !http_client_timeout_ms(vm, args[0], &timeout_ms)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "The timeout argument must be a number");
-        }
+    if (argc > 1 && mal_value_is_truthy(args[1]) && !http_once(vm, receiver, "timeout", args[1]))
         return mal_value_new_undefined();
+    http_client_listen_timeout(state);
+    MalValue duration = mal_value_from_f64(timeout);
+    if (state->socket_published && !mal_value_is_truthy(http_agent_data(vm, state->assigned->socket, "connecting"))) {
+        http_call_method(vm, state->assigned->socket, "setTimeout", &duration, 1);
+        return receiver;
     }
-    if (argc > 1 && !mal_value_is_undefined(args[1])) {
-        if (!mal_value_is_callable(args[1])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "The callback argument must be a function");
-            return mal_value_new_undefined();
-        }
-        MalValue bound = mal_async_context_bind_callback(
-            vm, args[1], mal_async_context_capture(vm));
-        if (vm->completion.kind == MAL_COMPLETION_THROW
-            || !http_once(vm, receiver, "timeout", bound)) {
-            return mal_value_new_undefined();
-        }
-    }
-    state->timeout_ms = timeout_ms;
-    state->agent_timeout = false;
-    state->has_timeout = true;
-    if (state->assigned != nullptr) http_define(vm, state->assigned->socket, "timeout", mal_value_from_f64(timeout_ms));
-    // Before the head is committed the value travels with the request; afterwards
-    // it retunes the live transport, so both orderings reach the same deadline.
-    if (state->operation != 0 && !state->cancelled) {
-        (void) mal_http_client_set_timeout(
-            mal_host(vm), state->operation, timeout_ms);
-    }
+    MalValue apply = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "setSocketTimeout"),
+        http_client_apply_timeout, &duration, 1));
+    if (state->socket_published) http_once(vm, state->assigned->socket, "connect", apply);
+    else http_once(vm, receiver, "socket", apply);
     return receiver;
 }
 
-static MalValue http_client_abort(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+static void http_client_emit_abort(MalVm *vm, void *data, MalValue request, bool is_reject) {
+    (void) data; (void) is_reject;
+    http_emit(vm, request, "abort");
+}
+
+static MalValue http_client_abort(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
+    (void) args; (void) argc;
+    if (mal_value_is_truthy(http_agent_data(vm, receiver, "aborted"))) return mal_value_new_undefined();
+    http_define(vm, receiver, "aborted", mal_value_new_boolean(true));
     MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state != nullptr) {
-        http_client_cancel(
-            vm, state, true, mal_value_new_undefined());
-    }
+    if (state != nullptr) state->aborted = true;
+    mal_vm_enqueue_next_tick_job(vm, http_client_emit_abort, nullptr, receiver);
+    http_client_destroy(vm, receiver, nullptr, 0, new_target, callee);
     return mal_value_new_undefined();
 }
 
@@ -3954,7 +4070,7 @@ static MalValue http_client_end(
             vm, state->end_callback, state->end_context);
         if (vm->completion.kind == MAL_COMPLETION_THROW
             || !http_once(vm, receiver, "finish", bound)) {
-            http_client_cancel(vm, state, false, vm->completion.value);
+            http_client_cancel(vm, state, vm->completion.value);
             state->ending = false;
             return mal_value_new_undefined();
         }
@@ -4759,6 +4875,9 @@ static void http_client_mark(MalNodeHttpClientState *state) {
     mal_gc_mark_value(state->connect_options.family);
     mal_gc_mark_value(state->connect_options.hints);
     mal_gc_mark_value(state->lookup_callback);
+    mal_gc_mark_value(state->signal);
+    mal_gc_mark_value(state->signal_abort);
+    mal_gc_mark_value(state->timeout_listener);
     mal_gc_mark_value(state->request);
     mal_gc_mark_value(state->response);
     mal_gc_mark_value(state->end_callback);
@@ -5310,9 +5429,8 @@ static void http_client_dispatch_progress(
         return;
     }
     if (state->cancelled) return;
-    if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_AGENT_TIMEOUT) {
-        MalValue socket = state->assigned->socket;
-        if (http_emit(vm, state->request, "timeout")) http_emit(vm, socket, "timeout");
+    if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT) {
+        if (state->assigned != nullptr) http_emit(vm, state->assigned->socket, "timeout");
         return;
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_CONNECTED) {
@@ -5422,6 +5540,13 @@ static void http_client_fail_writes(
     free(callbacks);
 }
 
+static MalValue http_client_response_request_close(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    MalValue request = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    http_define(vm, request, "destroyed", mal_value_new_boolean(true));
+    return http_outgoing_close_task(vm, receiver, args, argc, nt, callee);
+}
+
 static void http_client_dispatch_terminal(
     MalVm *vm, MalNodeHttpClientState *state, MalHostTask *task,
     const MalHttpClientResult *result) {
@@ -5435,7 +5560,7 @@ static void http_client_dispatch_terminal(
         ? MAL_HTTP_CLIENT_FAILURE_OTHER : result->failure;
     bool hung_up = failure == MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED
         || (task->result == MAL_HOST_TERMINAL_CANCELLED
-            && (state->ended || (state->cancelled && !state->aborted)));
+            && state->cancelled);
     bool response_cut = !success && state->response_head_seen && !state->response_complete;
     bool before_connection = failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
         || failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION;
@@ -5450,26 +5575,22 @@ static void http_client_dispatch_terminal(
         if (mal_value_is_nil(errors[0]) && !(response_cut && hung_up)) {
             errors[0] = http_client_failure_error(vm, state, hung_up, result);
         }
-        if (response_cut) errors[1] = http_client_coded_error(vm, "aborted", "ECONNRESET");
-    }
-    // Node's contract for a socket deadline: 'timeout' first, then the error the
-    // deadline caused, then 'close'. This runs once per request, so a listener that
-    // destroys the request from 'timeout' cannot produce a second terminal pass.
-    if (!success && failure == MAL_HTTP_CLIENT_FAILURE_TIMEOUT
-        && vm->completion.kind != MAL_COMPLETION_THROW) {
-        http_emit(vm, state->request, "timeout");
+        if (response_cut) {
+            errors[1] = http_client_coded_error(vm, "aborted", "ECONNRESET");
+            if (!mal_value_is_nil(errors[0]))
+                mal_intrinsic_define_data(vm, mal_value_to_object(errors[1]), (const byte *) "cause",
+                    errors[0], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        }
     }
     if (!success && !before_connection) {
         http_client_fail_writes(
             vm, state, mal_value_is_nil(errors[0]) ? errors[1] : errors[0]);
     }
-    if (state->aborted && vm->completion.kind != MAL_COMPLETION_THROW) {
-        http_emit(vm, state->request, "abort");
-    }
     if (!state->destroy_error_queued && !mal_value_is_nil(errors[0])
         && vm->completion.kind != MAL_COMPLETION_THROW) {
         http_emit_error(vm, state->request, errors[0]);
     }
+    if (!state->response_destroyed) http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
     if (response_cut && !state->response_destroyed
         && vm->completion.kind != MAL_COMPLETION_THROW) {
         http_incoming_mark_destroyed(vm, state->response, errors[1]);
@@ -5477,12 +5598,11 @@ static void http_client_dispatch_terminal(
     }
     // res.destroy() closes the response before the request; a response the connection
     // cut short closes after it, as Node's socket close handler orders them.
-    http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
     http_define(vm, state->request, "writable", mal_value_new_boolean(false));
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         if (state->response_destroyed) {
             http_incoming_destroy_complete(vm, state->response, errors[1]);
-            http_enqueue_destroy_task(vm, "requestClose", http_outgoing_close_task, &state->request, 1);
+            http_enqueue_destroy_task(vm, "requestClose", http_client_response_request_close, &state->request, 1);
         } else {
             http_outgoing_emit_close(vm, state->request);
             if (response_cut && vm->completion.kind != MAL_COMPLETION_THROW)
@@ -5530,7 +5650,9 @@ static void http_client_dispatch_terminating(
         http_agent_forget(state->assigned);
         state->assigned = nullptr;
     }
-    http_client_dispatch_terminal(vm, state, task, result);
+    if (state->cancelled && !state->socket_published)
+        http_client_close_unassigned(vm, state);
+    else http_client_dispatch_terminal(vm, state, task, result);
     http_agent_service_queue(vm, state->agent, state->name);
     http_clients_terminating = state->next;
     http_client_free(state);
@@ -5607,7 +5729,7 @@ static bool http_client_drain(MalVm *vm) {
 #endif
         http_client_dispatch_progress(vm, state, data);
         if (vm->completion.kind == MAL_COMPLETION_THROW && !state->cancelled) {
-            http_client_cancel(vm, state, false, vm->completion.value);
+            http_client_cancel(vm, state, vm->completion.value);
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             vm->completion = (MalCompletion) {
@@ -7090,6 +7212,9 @@ static MalValue http_request_common(
     state->request = mal_value_new_undefined();
     state->response = mal_value_new_undefined();
     state->end_callback = mal_value_new_undefined();
+    state->signal = mal_value_new_undefined();
+    state->signal_abort = mal_value_new_undefined();
+    state->timeout_listener = mal_value_new_undefined();
     state->destroy_error = mal_value_new_undefined();
     state->response_destroy_error = mal_value_new_undefined();
     state->next_write_token = 1;
@@ -7250,17 +7375,26 @@ static MalValue http_request_common(
     }
     if (!http_client_option(vm, roots[0], "timeout", &roots[6])) goto fail_state;
     if (!mal_value_is_undefined(roots[6])
-        && !http_client_timeout_ms(vm, roots[6], &state->timeout_ms)) {
+        && !http_client_timeout_ms(vm, roots[6], "timeout", &state->timeout_ms)) {
         goto fail_state;
     }
     state->has_timeout = !mal_value_is_undefined(roots[6]);
     if (!state->has_timeout && !mal_value_is_nil(agent_options)) {
         if (!http_client_option(vm, roots[12], "timeout", &roots[6])) goto fail_state;
         if (mal_value_is_truthy(roots[6])) {
-            if (!http_client_timeout_ms(vm, roots[6], &state->timeout_ms)) goto fail_state;
+            if (!http_client_timeout_ms(vm, roots[6], "timeout", &state->timeout_ms)) goto fail_state;
             state->has_timeout = true;
             state->agent_timeout = true;
         }
+    }
+    if (!http_client_option(vm, roots[0], "signal", &roots[6])) goto fail_state;
+    if (mal_value_is_truthy(roots[6])) {
+        if (!mal_value_is_event_target_object(roots[6]) || !mal_value_to_event_target_object(roots[6])->is_abort_signal) {
+            mal_node_throw_invalid_arg_type(vm, "signal", "an instance of AbortSignal", roots[6]);
+            goto fail_state;
+        }
+        state->signal = roots[6];
+        mal_object_delete_own(mal_value_to_object(state->connection_options), mal_intrinsic_static_string_key(vm, (const byte *) "signal"));
     }
     if (!http_client_option(vm, roots[0], "maxHeaderSize", &roots[6])) goto fail_state;
     if (!mal_value_is_undefined(roots[6])
@@ -7289,6 +7423,8 @@ static MalValue http_request_common(
     roots[4] = request.value;
     state->request = roots[4];
     http_define_own(vm, state->request, "agent", roots[11]);
+    if (state->has_timeout && !state->agent_timeout)
+        http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
     MalValue get_name = http_agent_field(vm, state->agent, "getName");
     MalCompletion name = mal_vm_call_value(vm, get_name, state->agent, &roots[12], 1);
     if (name.kind == MAL_COMPLETION_THROW) goto fail_state;
@@ -7346,13 +7482,24 @@ static MalValue http_request_common(
         goto fail_state;
     }
     if (!http_agent_admit(state, false)) {
-        if (state->operation != 0) http_client_cancel(vm, state, false, vm->completion.value);
+        if (state->operation != 0) http_client_cancel(vm, state, vm->completion.value);
         else {
             http_clients = state->next;
             goto fail_state;
         }
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(state->signal)) {
+        if (mal_abort_signal_is_aborted(state->signal)) {
+            MalValue error = mal_node_abort_error(vm, mal_abort_signal_reason(state->signal));
+            http_client_destroy(vm, state->request, &error, 1, mal_value_new_undefined(), callee);
+        } else {
+            state->signal_abort = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+                &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+                mal_intrinsic_ascii(vm, "abortRequest"), http_client_signal_abort, &state->request, 1));
+            mal_abort_signal_add_algorithm(state->signal, state->signal_abort);
+        }
     }
     MalValue result = roots[4];
     mal_gc_unroot(&root);
