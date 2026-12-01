@@ -136,13 +136,14 @@ static generated-code size and helper counts do not establish runtime cost.
       buffer. Price edge-index arithmetic separately: `CoreControlEdges.#ordinary`
       holds a plain Array, and `row * 4 + 1` can exceed the uint32 range.
 
-- [ ] Make exact typed-array element loads cheap enough to use for int32 columns. An
-      `Int32Array` load still returns a boxed `number | undefined`, so a `?? default`
-      and every consumer's number check stay, and the exact load checks the buffer's
-      detached, shared, length-tracking and bounds state each time: +25 to +29 retired
-      instructions per accessor call on self-compile's store columns. An int32 result
-      kind for exact Int32 loads and a cheaper load for buffers that can't detach or
-      resize would let the Core store keep its number columns in typed arrays.
+- [ ] Support typed-array element reads in guarded class accessors and leaf direct
+      entries before converting Core's int32 columns. On the same Core store,
+      changing only the opcode column to a preallocated `Int32Array` raised the
+      kernel's opcode read from 115 to 259 retired instructions and the store's
+      checked opcode read from 144 to 395. The class accessor misses on a typed
+      receiver and the leaf entry falls back to the full method. Preserve the
+      `undefined` result for an invalid index or detached buffer. Reprice the
+      actual readers before measuring growth and frozen self-compile.
 
 - [ ] Widen body entries to the functions still on the ordinary entry: more than four
       parameters, readers of `arguments` beyond its length, rest or `new.target` readers,
