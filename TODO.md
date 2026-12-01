@@ -348,7 +348,8 @@ Runtime eval may remove source closure without invalidating authority closure.
       C never changed under these decisions, so it can't judge them; replace it with a
       held-out program that responds. To separate code quality from the policy's own
       compile work, also judge self-compile with the candidate compiler building the base
-      compiler's source.
+      compiler's source. Judge first: ranking exact inlines with closed target sets ahead
+      of other offers cut Express by 0.29% and v2 by 0.38% on training, with v1 flat.
 
 ## Callback specialization
 
