@@ -31,8 +31,9 @@ async function decode(factory, encoded, splits) {
 		stream.write(Buffer.from(encoded.slice(offset, offset + size)));
 		offset += size;
 	}
+	const closed = new Promise((resolve) => stream.once("close", resolve));
 	stream.end(Buffer.from(encoded.slice(offset)));
-	for (let i = 0; i < 12; i++) await Promise.resolve();
+	await closed;
 	return { stream, error, output: Buffer.concat(chunks).toString() };
 }
 
