@@ -1201,6 +1201,19 @@
 			"controls": []
 		},
 		{
+			"id": "url-proxy-target",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "WHATWG URL",
+			"category": "host-apis",
+			"mechanisms": ["url-construction", "query-parsing"],
+			"inputShape": "Forward alternating request paths and encoded queries to a shared upstream base URL.",
+			"unit": "proxy target",
+			"sourceSeam": "runtime/src/runtime/web_url.c",
+			"fixture": "cases/url-proxy-target.mjs",
+			"controls": ["url-parsing"]
+		},
+		{
 			"id": "pruned-ssa",
 			"group": "algorithm",
 			"suite": "compiler",

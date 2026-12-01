@@ -168,6 +168,13 @@ eq("setter-pathname", s.pathname, "/z");
 eq("setter-search", s.search, "?k=v");
 eq("setter-hash", s.hash, "#h");
 eq("setter-href", s.href, "http://other.example:90/z?k=v#h");
+const longPrefix = "x".repeat(300);
+s.search = "?q=" + longPrefix + "%C3%A9+ok";
+eq(
+	"first searchParams read after setting search",
+	s.searchParams.get("q"),
+	longPrefix + "é ok",
+);
 
 // --- URLSearchParams: parse + read ---
 const p = new URLSearchParams("a=1&b=2&a=3");
@@ -224,12 +231,12 @@ new URLSearchParams("a=1&b=2").forEach((v, k) => {
 });
 eq("usp-forEach", forEachOut, "a:1;b:2;");
 
-// --- url.searchParams stable two-way association ---
-const associated = new URL("https://x.com/path?a=1&b=2#frag");
+const associated = new URL("https://x.com/path?old=1");
+associated.href = "https://x.com/path?a=1&b=2#frag";
 const associatedParams = associated.searchParams;
 check("url-searchParams-stable", associatedParams === associated.searchParams);
 check(
-	"url-searchParams eager prototype",
+	"url-searchParams prototype",
 	Object.getPrototypeOf(associatedParams) === URLSearchParams.prototype,
 );
 eq("url-searchParams-get", associatedParams.get("a"), "1");

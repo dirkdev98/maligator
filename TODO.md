@@ -969,7 +969,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] Complete Console, timers, Performance, base64 (curate
       `html/webappapis/atob/base64.any.js`), global aliases, and remaining descriptors.
-      Keep clocks and timer state isolate-owned.
+      Keep clocks and timer state isolate-owned. In the zero-delay timer chain,
+      consecutive `setTimeout(0)` callbacks ran about 0.27 microseconds apart in Maligator,
+      against 1.28 ms on Node and 1.26 ms on Bun.
 
 - [ ] Complete EventTarget, event subclasses, MessageChannel, and MessagePort. Include
       listener options, entanglement, transfer, task delivery, reentrancy, and lifetime.
@@ -982,6 +984,22 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       failures. Publish WebAssembly as the sole intentional exception.
 
 # Node and ecosystem compatibility
+
+- [ ] Shorten Buffer conversion from dense byte arrays. Alternating 125-135 byte
+      arrays cost about 934 CPU ns per call, against Node's 94 and Bun's 60.
+      For short UTF-8 strings, the gap to Node was 120 ns for `Buffer.from` and
+      150 ns for `write`. Raw Express made 1.3 string conversions per request.
+
+- [ ] Profile query serialization and legacy URL parsing on routed requests.
+      Three fields cost 570 CPU ns with `querystring.stringify`, 159 on Node and
+      253 on Bun. An absolute URL through `url.parse` cost 1,002 against 707 and 683.
+
+- [ ] Profile synchronous small random-byte requests. A 16-byte `randomBytes`
+      call cost 836 CPU ns against Node's 510 and Bun's 334.
+
+- [ ] Check the cost of successful `statSync` in module resolution. A warm file
+      took 1,001 CPU ns against Node's 918 and Bun's 916. Resolving the Express
+      server module graph made 819 stat calls, of which 499 found an entry.
 
 - [ ] Match Node's coded error prototypes under reflection and explicit stack
       recapture. Node exposes a constructor getter, an internal brand symbol and an

@@ -73,23 +73,12 @@ static MalObject *url_instance_proto(MalVm *vm, MalValue new_target, MalIntrinsi
  * URL object.
  * --------------------------------------------------------------------------- */
 
-static MalUrlObject *url_object_new(MalHeap *heap, MalObject *prototype, void *handle) {
-    MalUrlObject *u = mal_heap_alloc(heap, sizeof(MalUrlObject), MAL_HEAP_URL_OBJECT);
-    mal_object_init(heap, &u->object, MAL_HEAP_URL_OBJECT, prototype);
+static MalValue url_create(MalVm *vm, MalObject *prototype, void *handle) {
+    MalUrlObject *u = mal_heap_alloc(&vm->heap, sizeof(MalUrlObject), MAL_HEAP_URL_OBJECT);
+    mal_object_init(&vm->heap, &u->object, MAL_HEAP_URL_OBJECT, prototype);
     u->handle = handle;
     u->search_params = nullptr;
-    return u;
-}
-
-static void url_create_search_params(MalVm *vm, MalUrlObject *url);
-
-static MalValue url_create(MalVm *vm, MalObject *prototype, void *handle) {
-    MalValue result = mal_value_from_url_object(url_object_new(&vm->heap, prototype, handle));
-    MalRootSpan rs;
-    mal_gc_root(&rs, &result, 1);
-    url_create_search_params(vm, mal_value_to_url_object(result));
-    mal_gc_unroot(&rs);
-    return result;
+    return mal_value_from_url_object(u);
 }
 
 static void url_trace(MalHeapHeader *cell) {
@@ -263,7 +252,7 @@ URL_SETTER_OPT(url_set_port, mal_url_set_port)
 URL_SETTER_OPT(url_set_pathname, mal_url_set_pathname)
 URL_SETTER_OPT(url_set_hash, mal_url_set_hash)
 
-static void url_refresh_search_params(MalVm *vm, MalUrlObject *url);
+static bool url_read_search_params(MalVm *vm, MalUrlObject *url, MalUrlSearchParamsObject *params);
 
 static MalValue url_set_href(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -283,7 +272,7 @@ static MalValue url_set_href(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL");
         return mal_value_new_undefined();
     }
-    url_refresh_search_params(vm, url);
+    if (url->search_params != nullptr) url_read_search_params(vm, url, url->search_params);
     return mal_value_new_undefined();
 }
 
@@ -302,7 +291,7 @@ static MalValue url_set_search(
     MalUrlObject *url = mal_value_to_url_object(self);
     mal_url_set_search(
         url->handle, mal_string_code_units(value), mal_string_length(value), false);
-    url_refresh_search_params(vm, url);
+    if (url->search_params != nullptr) url_read_search_params(vm, url, url->search_params);
     return mal_value_new_undefined();
 }
 
@@ -366,93 +355,53 @@ static void usp_append(MalUrlSearchParamsObject *p, MalString *name, MalString *
     mal_gc_card(&p->object.header, mal_value_from_string(value));
 }
 
-/* Decode a form-urlencoded token: '+' -> space, %XX -> byte, else literal. */
-static byte *usp_form_decode(const byte *in, usize len, usize *out_len) {
-    byte *out = malloc(len == 0 ? 1 : len);
-    usize o = 0;
-    for (usize i = 0; i < len; i++) {
-        byte c = in[i];
+/* Form decoding can only shorten a token, so the caller's private query buffer
+ * can hold the decoded bytes without changing later pair boundaries. */
+static MalString *usp_decode_token(MalVm *vm, byte *bytes, usize length) {
+    usize written = 0;
+    for (usize i = 0; i < length; i++) {
+        byte c = bytes[i];
         if (c == '+') {
-            out[o++] = ' ';
-        } else if (c == '%' && i + 2 < len) {
-            i32 hi = mal_hex_decode_digit((u8) in[i + 1]);
-            i32 lo = mal_hex_decode_digit((u8) in[i + 2]);
+            c = ' ';
+        } else if (c == '%' && i + 2 < length) {
+            i32 hi = mal_hex_decode_digit((u8) bytes[i + 1]);
+            i32 lo = mal_hex_decode_digit((u8) bytes[i + 2]);
             if (hi >= 0 && lo >= 0) {
-                out[o++] = (byte) (hi * 16 + lo);
+                c = (byte) (hi * 16 + lo);
                 i += 2;
-            } else {
-                out[o++] = c;
             }
-        } else {
-            out[o++] = c;
         }
+        bytes[written++] = c;
     }
-    *out_len = o;
-    return out;
+    return mal_string_from_utf8(&vm->heap, bytes, written);
 }
 
-static MalString *usp_bytes_to_string(MalVm *vm, const byte *bytes, usize len) {
-    return mal_string_from_utf8(&vm->heap, bytes, len);
-}
-
-/* Parse a form-urlencoded byte buffer into pairs. */
-static bool usp_parse_bytes(MalVm *vm, MalUrlSearchParamsObject *p, const byte *bytes, usize len) {
+static bool usp_parse_bytes(MalVm *vm, MalUrlSearchParamsObject *p, byte *bytes, usize len) {
     usize start = 0;
-    for (usize i = 0; i <= len; i++) {
-        if (i == len || bytes[i] == '&') {
-            if (i > start) {
-                usize eq = start;
-                while (eq < i && bytes[eq] != '=') {
-                    eq++;
-                }
-                const byte *nb = bytes + start;
-                usize nlen = eq - start;
-                const byte *vb;
-                usize vlen;
-                if (eq < i) {
-                    vb = bytes + eq + 1;
-                    vlen = i - eq - 1;
-                } else {
-                    vb = bytes + i;
-                    vlen = 0;
-                }
-                usize ndl;
-                usize vdl;
-                byte *nd = usp_form_decode(nb, nlen, &ndl);
-                byte *vd = usp_form_decode(vb, vlen, &vdl);
-                if (nd == nullptr || vd == nullptr) {
-                    free(nd);
-                    free(vd);
-                    mal_vm_throw_allocation_error(vm);
-                    return false;
-                }
-                // Root the name across the value allocation (both are freshly
-                // allocated and not yet reachable from the params object).
-                MalString *ns = usp_bytes_to_string(vm, nd, ndl);
-                if (ns == nullptr) {
-                    free(nd);
-                    free(vd);
-                    mal_vm_throw_allocation_error(vm);
-                    return false;
-                }
-                MalValue nsv = mal_value_from_string(ns);
-                MalRootSpan rs;
-                mal_gc_root(&rs, &nsv, 1);
-                MalString *vs = usp_bytes_to_string(vm, vd, vdl);
-                if (vs == nullptr) {
-                    mal_gc_unroot(&rs);
-                    free(nd);
-                    free(vd);
-                    mal_vm_throw_allocation_error(vm);
-                    return false;
-                }
-                usp_append(p, mal_value_to_string(nsv), vs);
-                mal_gc_unroot(&rs);
-                free(nd);
-                free(vd);
+    while (start < len) {
+        usize end = start;
+        while (end < len && bytes[end] != '&') end++;
+        if (end > start) {
+            usize eq = start;
+            while (eq < end && bytes[eq] != '=') eq++;
+            usize value_start = eq < end ? eq + 1 : end;
+            MalString *name = usp_decode_token(vm, bytes + start, eq - start);
+            if (name == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                return false;
             }
-            start = i + 1;
+            MalValue name_root = mal_value_from_string(name);
+            MalRootSpan rs;
+            mal_gc_root(&rs, &name_root, 1);
+            MalString *value = usp_decode_token(vm, bytes + value_start, end - value_start);
+            if (value != nullptr) usp_append(p, mal_value_to_string(name_root), value);
+            mal_gc_unroot(&rs);
+            if (value == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+                return false;
+            }
         }
+        start = end + 1;
     }
     return true;
 }
@@ -473,18 +422,23 @@ static bool usp_parse_string(MalVm *vm, MalUrlSearchParamsObject *p, MalString *
     return result;
 }
 
-static void url_refresh_search_params(MalVm *vm, MalUrlObject *url) {
-    if (url->search_params == nullptr) {
-        return;
+static bool url_read_search_params(MalVm *vm, MalUrlObject *url, MalUrlSearchParamsObject *params) {
+    u8 local[256];
+    u8 *query = local;
+    i32 length = mal_url_search(url->handle, local, sizeof local);
+    if (length > (i32) sizeof local) {
+        query = malloc((usize) length);
+        if (query == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        mal_url_search(url->handle, query, length);
     }
-    MalValue search = url_component(vm, url->handle, mal_url_search);
-    MalRootSpan rs;
-    mal_gc_root(&rs, &search, 1);
-    usp_clear(url->search_params);
-    if (mal_value_is_string(search)) {
-        usp_parse_string(vm, url->search_params, mal_value_to_string(search));
-    }
-    mal_gc_unroot(&rs);
+    usp_clear(params);
+    usize offset = length > 0 && query[0] == '?' ? 1 : 0;
+    bool ok = length <= 0 || usp_parse_bytes(vm, params, (byte *) query + offset, (usize) length - offset);
+    if (query != local) free(query);
+    return ok;
 }
 
 static bool usp_to_usv_string(MalVm *vm, MalValue input, MalValue *out) {
@@ -751,31 +705,6 @@ static bool usp_fill_from_init(MalVm *vm, MalUrlSearchParamsObject *p, MalValue 
         && usp_fill_from_sequence(vm, p, record);
     mal_gc_unroot(&record_span);
     return ok;
-}
-
-static MalUrlSearchParamsObject *usp_create(MalVm *vm) {
-    return usp_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_URL_SEARCH_PARAMS_PROTOTYPE]));
-}
-
-static void url_create_search_params(MalVm *vm, MalUrlObject *url) {
-    MalUrlSearchParamsObject *p = usp_create(vm);
-    MalValue params = mal_value_from_url_search_params_object(p);
-    url->search_params = p;
-    p->url = url;
-    mal_gc_card(&url->object.header, params);
-    mal_gc_card(&p->object.header, mal_value_from_url_object(url));
-
-    MalRootSpan rs;
-    mal_gc_root(&rs, &params, 1);
-    MalValue search = url_component(vm, url->handle, mal_url_search);
-    MalRootSpan search_span;
-    mal_gc_root(&search_span, &search, 1);
-    if (mal_value_is_string(search)) {
-        usp_parse_string(vm, p, mal_value_to_string(search));
-    }
-    mal_gc_unroot(&search_span);
-    mal_gc_unroot(&rs);
 }
 
 typedef MalTextBuffer UspOut;
@@ -1300,7 +1229,25 @@ static MalValue url_get_search_params(
         return mal_value_new_undefined();
     }
     MalUrlObject *url = mal_value_to_url_object(self);
-    return mal_value_from_url_search_params_object(url->search_params);
+    if (url->search_params != nullptr) {
+        return mal_value_from_url_search_params_object(url->search_params);
+    }
+
+    MalValue roots[] = {self, mal_value_new_undefined()};
+    MalRootSpan rs;
+    mal_gc_root(&rs, roots, countof(roots));
+    MalUrlSearchParamsObject *params = usp_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_URL_SEARCH_PARAMS_PROTOTYPE]));
+    roots[1] = mal_value_from_url_search_params_object(params);
+    bool ok = url_read_search_params(vm, url, params);
+    if (ok) {
+        url->search_params = params;
+        params->url = url;
+        mal_gc_card(&url->object.header, roots[1]);
+        mal_gc_card(&params->object.header, self);
+    }
+    mal_gc_unroot(&rs);
+    return ok ? roots[1] : mal_value_new_undefined();
 }
 
 /* ---------------------------------------------------------------------------
