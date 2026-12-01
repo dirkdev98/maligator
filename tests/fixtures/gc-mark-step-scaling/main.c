@@ -26,7 +26,11 @@ int main(int argc, char **argv) {
     MalRootSpan span;
     mal_gc_root(&span, &root, 1);
     if (!mal_array_object_fresh_dense_reserve_exact(array, count)) return 3;
-    for (u32 i = 0; i < count; ++i) {
+    // One heap element keeps the vector off the collector's pointer-free skip, so the
+    // major cycle traces every slot.
+    MalValue head = mal_value_from_object(mal_object_new(&vm.heap, nullptr));
+    mal_array_object_fresh_dense_append_reserved(array, head);
+    for (u32 i = 1; i < count; ++i) {
         mal_array_object_fresh_dense_append_reserved(array, mal_value_from_i32((i32) i));
     }
 
@@ -40,7 +44,7 @@ int main(int argc, char **argv) {
     if (mal_gc_cycle_active(&vm)) return 5;
     MalValue first;
     MalValue last;
-    if (!mal_array_object_dense_get(array, 0, &first) || first != mal_value_from_i32(0) ||
+    if (!mal_array_object_dense_get(array, 0, &first) || first != head ||
         !mal_array_object_dense_get(array, count - 1, &last) ||
         last != mal_value_from_i32((i32) count - 1)) return 6;
 
