@@ -650,11 +650,13 @@ distinct when measuring text work.
       Measure iconv-lite decoder construction, the AsyncResource callback and
       `res.end` separately. The event-delivery count includes the listener bodies.
       Keep the sequential POST control, where the lookup change was inconclusive.
-      Keep gross and control-subtracted counts. Trace the ready queues between
-      head parsing, request dispatch and the first body push. At 50 connections
-      the slowest 1% of form POSTs spent a median 2.77 ms before dispatch and
-      another 2.75 ms before the first push. Sending a finished response
-      immediately cost more instructions on all three Express workloads.
+      Keep gross and control-subtracted counts. Profile the work for other
+      sockets between a form's socket read and its response becoming ready.
+      Even with dispatch and the first body push in one turn, the slowest 1%
+      waited a median 3.99 ms to start parsing while 33 other responses became
+      ready at 50 connections. Eight alternating form pairs lost 1.15% throughput and
+      retired 0.38% more instructions per request. Sending finished responses
+      immediately also cost more instructions on all three Express workloads.
 
 - [ ] Bound remaining String and traversal costs before extending specialization:
       RegExp literal creation on short replacement misses and repeat scanning
