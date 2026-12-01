@@ -130,11 +130,10 @@ static generated-code size and helper counts do not establish runtime cost.
       no Core code now leave the caller's expansion slots available. Guarded inlines
       keep the fallback call. Rank those sites by what copying the body saves.
 
-- [ ] Carry typed-array receiver and index proofs through scratch leases in CFG loops.
-      The two order reads in `intersect` receive boxed keys and receivers of unknown
-      kind. Keep the current extent check across calls that can detach or resize the
-      buffer. Price edge-index arithmetic separately: `CoreControlEdges.#ordinary`
-      holds a plain Array, and `row * 4 + 1` can exceed the uint32 range.
+- [ ] Carry the leased Int32Array kind and predecessor index through CFG calls.
+      Keep the block-indexed dominance table and check the view's current extent.
+      Prove the packed ordinary-edge row bound at construction and consume it
+      in both full and leaf Array entries.
 
 - [ ] Support typed-array element reads in guarded class accessors and leaf direct
       entries before converting Core's int32 columns. On the same Core store,
