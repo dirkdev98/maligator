@@ -755,6 +755,7 @@ const memberGroups: ReadonlyArray<
 		"setDefaultEncoding",
 		"push",
 	],
+	[["Hash"], "Copies the receiver's live native digest state into a new Hash.", "copy"],
 	[
 		["Cipheriv", "Decipheriv", "Sign", "Verify", "X509Certificate"],
 		"Converts byte and key inputs or mutates the receiver's live native crypto state.",
@@ -1409,7 +1410,15 @@ const gettersByBrand: ReadonlyArray<
 	],
 	[["NetBlockList"], "Allocates a list of the current native block-list rules.", "rules"],
 	[
-		["NodeReadable", "NodeWritable", "NodeDuplex"],
+		[
+			"NodeReadable",
+			"NodeWritable",
+			"NodeDuplex",
+			"Cipheriv",
+			"Decipheriv",
+			"Hash",
+			"Hmac",
+		],
 		"Reads the current stream state, which can be replaced with an application object.",
 		"readableAborted",
 		"readableDidRead",

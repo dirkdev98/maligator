@@ -4078,7 +4078,10 @@ export const HOST_OBJECT_RESULTS: {
 		),
 		Cipheriv: cipherMethods("Cipheriv"),
 		Decipheriv: cipherMethods("Decipheriv"),
-		Hash: digestMethods("Hash"),
+		Hash: new Map([
+			...digestMethods("Hash"),
+			...exportsWithContracts([hostObject("Hash"), "copy"]),
+		]),
 		Hmac: digestMethods("Hmac"),
 		Sign: new Map([
 			...nodeStreamMethods("Sign", false, true),
@@ -4773,6 +4776,10 @@ export const HOST_OBJECT_RESULTS: {
 		]),
 		NodeDuplex: duplexStateFields,
 		NodeTransform: duplexStateFields,
+		Hash: duplexStateFields,
+		Hmac: duplexStateFields,
+		Cipheriv: duplexStateFields,
+		Decipheriv: duplexStateFields,
 		NodePassThrough: duplexStateFields,
 		ZlibStream: new Map([
 			...duplexStateFields,
