@@ -122,6 +122,21 @@ function isUndefinedValue(fn: CoreFunctionStore, value: CoreValueId): boolean {
 	);
 }
 
+/** An equality comparison of a value against `undefined`, the head of a nullish diamond. */
+function isUndefinedEqualityComparison(
+	fn: CoreFunctionStore,
+	comparison: CoreInstructionId,
+): boolean {
+	if (fn.kernel.instructionOperandCount(comparison) !== 2) return false;
+	const operator = fn.instructionAttributes(comparison).operator;
+	if (operator !== "==" && operator !== "===" && operator !== "!=" && operator !== "!==")
+		return false;
+	return (
+		isUndefinedValue(fn, instructionOperand(fn, comparison, 0)!) !==
+		isUndefinedValue(fn, instructionOperand(fn, comparison, 1)!)
+	);
+}
+
 function factValidityRank(fact: CoreFact): number {
 	switch (fact.validity.kind) {
 		case "world":
@@ -392,19 +407,16 @@ const normalizeNumericNullishJoins: CoreFunctionPass = {
 	stage: "proofs",
 	requiredFunctionOpcodesAny: ["binary"],
 	admission: {
-		predicate: "synchronous equality comparison that may feed a nullish diamond",
+		predicate: "synchronous function",
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
-			if (fn.isAsync || fn.isGenerator) return false;
-			return [...fn.instructionIds()].some(
-				(instruction) =>
-					fn.instructionKind(instruction) === "operation" &&
-					fn.instructionOpcodeName(instruction) === "binary" &&
-					["==", "===", "!=", "!=="].includes(
-						fn.instructionAttributes(instruction).operator as string,
-					),
-			);
+			return !fn.isAsync && !fn.isGenerator;
 		},
+	},
+	candidates: {
+		dependencies: ["body"],
+		opcodes: ["binary"],
+		matches: isUndefinedEqualityComparison,
 	},
 	requiredAnalyses: [CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, CORE_LOCAL_VALUE_KIND_ANALYSIS],
 	wakesOn: ["body", "cfg", "normalResults", "representations"],
@@ -448,23 +460,13 @@ const normalizeNumericNullishJoins: CoreFunctionPass = {
 			if (
 				fn.instructionKind(comparison) !== "operation" ||
 				fn.instructionOpcodeName(comparison) !== "binary" ||
-				fn.kernel.instructionOperandCount(comparison) !== 2
+				!isUndefinedEqualityComparison(fn, comparison)
 			)
 				continue;
 			const operator = fn.instructionAttributes(comparison).operator;
-			if (
-				operator !== "==" &&
-				operator !== "===" &&
-				operator !== "!=" &&
-				operator !== "!=="
-			)
-				continue;
 			const left = instructionOperand(fn, comparison, 0)!;
 			const right = instructionOperand(fn, comparison, 1)!;
-			const leftUndefined = isUndefinedValue(fn, left);
-			const rightUndefined = isUndefinedValue(fn, right);
-			if (leftUndefined === rightUndefined) continue;
-			const subject = moveRoot(fn, leftUndefined ? right : left);
+			const subject = moveRoot(fn, isUndefinedValue(fn, left) ? right : left);
 			if (kinds.kindMask(subject) !== numericOrUndefined) continue;
 
 			const edgeStart = fn.kernel.terminatorEdgeStart(terminator);

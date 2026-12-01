@@ -372,6 +372,12 @@ Runtime eval may remove source closure without invalidating authority closure.
       any body edit, reusing only per-function scans. Neither shows as its own owner in
       the self-compile owner sample, so price them before changing them.
 
+- [ ] Find a cheaper precondition for `value-kind-observation-folding` and
+      `fold-static-property-reads`. Both already start from their opcode-site
+      candidates, yet each costs about 0.7 s of Node self-compile for 15 and 71 edits.
+      Split that time between the analyses they query and their per-candidate checks
+      first; only a check that needs no analysis can skip more functions.
+
 ## Iteration and loop regions
 
 An existing iterator cursor is not, by itself, permission to delete its language

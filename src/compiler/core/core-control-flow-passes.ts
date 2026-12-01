@@ -323,25 +323,19 @@ function preparePartialRedundancy(
 	return undefined;
 }
 
-function hasRelationalConstantComparison(fn: CoreFunctionStore): boolean {
-	for (const instruction of fn.instructionIds()) {
-		if (
-			fn.instructionKind(instruction) !== "operation" ||
-			fn.instructionOpcodeName(instruction) !== "binary"
-		)
-			continue;
-		const operator = fn.instructionAttributes(instruction).operator;
-		if (operator !== "<" && operator !== "<=" && operator !== ">" && operator !== ">=")
-			continue;
-		const first = instructionOperand(fn, instruction, 0);
-		const second = instructionOperand(fn, instruction, 1);
-		if (
-			(first !== undefined && numberConstant(fn, first) !== undefined) ||
-			(second !== undefined && numberConstant(fn, second) !== undefined)
-		)
-			return true;
-	}
-	return false;
+function isRelationalConstantComparison(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): boolean {
+	const operator = fn.instructionAttributes(instruction).operator;
+	if (operator !== "<" && operator !== "<=" && operator !== ">" && operator !== ">=")
+		return false;
+	const first = instructionOperand(fn, instruction, 0);
+	const second = instructionOperand(fn, instruction, 1);
+	return (
+		(first !== undefined && numberConstant(fn, first) !== undefined) ||
+		(second !== undefined && numberConstant(fn, second) !== undefined)
+	);
 }
 
 function hasLoopScalarRepresentationConsumer(fn: CoreFunctionStore): boolean {
@@ -1107,11 +1101,11 @@ const foldPathComparisons: CoreFunctionPass = {
 	name: "path-range-control-folding",
 	stage: "control-flow",
 	requiredFunctionOpcodesAny: ["binary"],
-	admission: {
-		predicate: "relational comparison against a numeric constant",
-		hasOpportunity({ program, function: functionId }) {
-			return hasRelationalConstantComparison(program.function(functionId));
-		},
+	// Only a relational comparison against a numeric constant can fold.
+	candidates: {
+		dependencies: ["body"],
+		opcodes: ["binary"],
+		matches: isRelationalConstantComparison,
 	},
 	requiredAnalyses: [CORE_LOOP_INDUCTION_ANALYSIS],
 	wakesOn: ["body", "cfg", "normalResults", "representations"],
