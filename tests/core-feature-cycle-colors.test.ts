@@ -6,6 +6,7 @@ import {
 } from "../src/compiler/core/core-function-features.ts";
 import { CoreFunctionOpcodeSites } from "../src/compiler/core/core-function-opcode-sites.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
+import { CORE_TERMINATOR_CODES } from "../src/compiler/core/core-store.ts";
 import type { CoreFunctionStore } from "../src/compiler/core/core-store.ts";
 
 interface Block {
@@ -30,6 +31,7 @@ function featureCycle(blocks: Array<Block>): boolean {
 		isBlockLive: (block: number) => blocks[block]?.live === true,
 		blockTerminator: (block: number) => block,
 		instructionKind: () => "return",
+		instructionCode: () => CORE_TERMINATOR_CODES.return,
 		kernel: {
 			blockLive: (block: number) => (blocks[block]!.live ? 1 : 0),
 			blockHandlerBlock: (block: number) => blocks[block]!.handler,
