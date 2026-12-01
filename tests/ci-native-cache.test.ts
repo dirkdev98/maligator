@@ -130,13 +130,64 @@ describe("CI native cache snapshots", () => {
 		writeFileSync(thinLto, Buffer.alloc(100, "t"));
 
 		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, { maxBytes: 200, usedSinceMs: importedAt });
+		exportSnapshot(snapshot, root, {
+			maxBytes: 200,
+			usedSinceMs: importedAt,
+			previousUsedSinceMs: importedAt - 2_000,
+		});
 
 		expect(existsSync(path.join(snapshot, read))).toBe(true);
 		expect(
 			existsSync(path.join(snapshot, "thinlto", "0123abcd", "llvmcache-entry")),
 		).toBe(true);
 		expect(existsSync(path.join(snapshot, older))).toBe(false);
+	});
+
+	it("keeps only the older actions the job that saved the restored line read", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const previousImportedAt = now - DAY_MS;
+		const importedAt = now - 10_000;
+		const read = publishAction(root, "generated-object", "read", 10, now);
+		const readBefore = publishAction(
+			root,
+			"generated-object",
+			"read-before",
+			10,
+			previousImportedAt + 1_000,
+		);
+		const stale = publishAction(
+			root,
+			"generated-object",
+			"stale",
+			10,
+			previousImportedAt - 1_000,
+		);
+
+		const snapshot = path.join(directory, "snapshot");
+		exportSnapshot(snapshot, root, {
+			usedSinceMs: importedAt,
+			previousUsedSinceMs: previousImportedAt,
+		});
+
+		expect(snapshotContents(snapshot)).toEqual(new Set([read, readBefore]));
+		expect(existsSync(path.join(snapshot, stale))).toBe(false);
+	});
+
+	it("hands the saving job's import time to the next job that restores its line", () => {
+		const source = path.join(directory, "source");
+		const importedAt = Date.now() - 10_000;
+		publishAction(source, "generated-object", "fixture", 10, Date.now());
+		const line = path.join(directory, "line");
+		exportSnapshot(line, source, { usedSinceMs: importedAt });
+		const environment = path.join(directory, "github-env");
+		vi.stubEnv("GITHUB_ENV", environment);
+
+		importSnapshot(line, path.join(directory, "cache"));
+
+		expect(readFileSync(environment, "utf8")).toMatch(
+			new RegExp(`^MALIGATOR_NATIVE_CACHE_PREVIOUS_USED_SINCE=${importedAt}$`, "m"),
+		);
 	});
 
 	it("carries only listed stages read within the retention window", () => {

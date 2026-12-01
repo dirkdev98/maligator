@@ -3,6 +3,7 @@ import {
 	appendFileSync,
 	constants,
 	copyFileSync,
+	existsSync,
 	linkSync,
 	mkdirSync,
 	readdirSync,
@@ -26,10 +27,12 @@ generated C and Wasm actions, eval-compiler bakes, then ThinLTO cache entries,
 between the Maligator cache and a GitHub Actions cache directory. All of them are
 content-addressed: a restored entry whose inputs no longer match is never read, so a
 stale snapshot only costs its download. import verifies every blob, bake file and
-ThinLTO entry before publishing it and keeps each one's last-use time; export keeps
-what was read within 14 days of the most recent use: first the bakes and then the
-actions this job read, then ThinLTO entries, then older actions, each in stage order
-and newest first. It reports a digest so unchanged snapshots are not saved again.
+ThinLTO entry before publishing it and keeps each one's last-use time. export keeps
+first the bakes and then the actions this job read, then ThinLTO entries, then older
+actions, each in stage order and newest first: a job line only the older actions the
+job that saved its restored snapshot read, the shared snapshot what was read within
+14 days of the most recent use. It reports a digest so unchanged snapshots are not
+saved again.
 
 The lane owner publishes Rust libraries, runtime objects and archives, eval
 components, compiler overlay objects and bakes in one shared snapshot.
@@ -61,6 +64,8 @@ const THINLTO_MANIFEST = "thinlto.json";
 const BAKES = "compiler-wire";
 const BAKE_RECORD = "artifact.json";
 const BAKES_MANIFEST = "compiler-wire.json";
+// When the job that saved a line snapshot finished its imports; anything it read is newer.
+const GENERATION = "generation.json";
 
 interface BakeFile {
 	name: string;
@@ -344,6 +349,16 @@ export function importSnapshot(
 		utimesSync(manifest, lastUse, lastUse);
 		imported.push(entry);
 	}
+	const generation = path.join(directory, GENERATION);
+	if (part === "line" && existsSync(generation)) {
+		const { usedSinceMs } = JSON.parse(readFileSync(generation, "utf8")) as {
+			usedSinceMs: number;
+		};
+		appendGitHubFile(
+			process.env.GITHUB_ENV,
+			`MALIGATOR_NATIVE_CACHE_PREVIOUS_USED_SINCE=${usedSinceMs}`,
+		);
+	}
 	const thinLto: Array<ThinLtoEntry> = [];
 	for (const entry of readThinLtoManifest(directory)) {
 		const source = path.join(directory, THINLTO, entry.file);
@@ -415,6 +430,13 @@ export interface ExportOptions {
 	maxBytes?: number;
 	/** When this job's imports finished; without it every action and bake counts as used. */
 	usedSinceMs?: number;
+	/**
+	 * When the job that saved the restored line snapshot finished its imports. A line
+	 * keeps older actions only if that job read them: one run that stops early keeps the
+	 * next one warm, while actions of earlier compiler and runtime revisions, which no
+	 * later job reads, leave the snapshot. Without it a line keeps no older actions.
+	 */
+	previousUsedSinceMs?: number;
 	/** `shared` holds only the shared stages and bakes. */
 	part?: "shared" | "line";
 	/**
@@ -438,7 +460,7 @@ export function exportSnapshot(
 	const part = options.part ?? "line";
 	const maxBytes =
 		options.maxBytes ?? (part === "shared" ? SHARED_MAX_BYTES : LINE_MAX_BYTES);
-	const { usedSinceMs, withoutShared } = options;
+	const { usedSinceMs, previousUsedSinceMs, withoutShared } = options;
 	rmSync(directory, { recursive: true, force: true });
 	const leftToShared = (key: string, shared: boolean) =>
 		part === "line" &&
@@ -539,10 +561,14 @@ export function exportSnapshot(
 			writeFileSync(path.join(directory, THINLTO_MANIFEST), JSON.stringify(thinLto));
 		}
 	}
+	const olderSince =
+		part === "shared" ? cutoff : (previousUsedSinceMs ?? Number.POSITIVE_INFINITY);
 	exportActions(
-		entries.filter((entry) => !used(entry.mtimeMs)),
+		entries.filter((entry) => !used(entry.mtimeMs) && entry.mtimeMs >= olderSince),
 		"older",
 	);
+	if (part === "line" && usedSinceMs !== undefined && exported.length > 0)
+		writeFileSync(path.join(directory, GENERATION), JSON.stringify({ usedSinceMs }));
 	const digest =
 		exported.length + thinLto.length + bakes.length === 0
 			? ""
@@ -572,19 +598,28 @@ function main(): void {
 	else if (command === "import" && flags.join(" ") === "--shared")
 		importSnapshot(snapshot, root, "shared");
 	else if (command === "export") {
-		const importedAt = Number(process.env.MALIGATOR_NATIVE_CACHE_IMPORTED_AT);
-		const usedSinceMs =
-			Number.isFinite(importedAt) && importedAt > 0 ? importedAt : undefined;
+		const time = (name: string) => {
+			const value = Number(process.env[name]);
+			return Number.isFinite(value) && value > 0 ? value : undefined;
+		};
+		const usedSinceMs = time("MALIGATOR_NATIVE_CACHE_IMPORTED_AT");
+		const previousUsedSinceMs = time("MALIGATOR_NATIVE_CACHE_PREVIOUS_USED_SINCE");
 		if (flags.join(" ") === "--shared")
 			exportSnapshot(snapshot, root, { part: "shared", usedSinceMs });
 		else if (flags.join(" ") === "--without-shared")
-			exportSnapshot(snapshot, root, { usedSinceMs, withoutShared: "all" });
+			exportSnapshot(snapshot, root, {
+				usedSinceMs,
+				previousUsedSinceMs,
+				withoutShared: "all",
+			});
 		else if (flags.length === 2 && flags[0] === "--without")
 			exportSnapshot(snapshot, root, {
 				usedSinceMs,
+				previousUsedSinceMs,
 				withoutShared: snapshotContents(path.resolve(flags[1]!)),
 			});
-		else if (flags.length === 0) exportSnapshot(snapshot, root, { usedSinceMs });
+		else if (flags.length === 0)
+			exportSnapshot(snapshot, root, { usedSinceMs, previousUsedSinceMs });
 		else {
 			console.error(usage);
 			process.exit(1);
