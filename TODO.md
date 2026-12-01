@@ -301,17 +301,13 @@ compilation both contribute to developer-loop latency.
       compiled javascript-v2 records phase five-fold; find the lost native specialization
       before retrying.
 
-- [ ] Reduce the cost of own-table reads on the Express application object. The
-      app holds 80 table entries and no shape slots. It accounts for 16.2 reads
-      per raw request, including 4.4 each for `settings` and `set`; Buffer
-      accounts for the other 4.1 callable table reads. Trace the first callable
-      dictionary transition during descriptor copying. Test retaining early
-      method slots, then check whether a larger slot capacity also reaches
-      `settings`, which Express adds after the copy. Preserve descriptor order
-      and accessor shadowing. Moving all 16.2 reads from the 54-instruction table
-      path to the 27-instruction callable shape path would save about 440
-      instructions per request. A previous shared own-slot check raised
-      javascript-v2 text and number phase costs by about 0.3%.
+- [ ] Confirm the process-level benefit of keeping the Express app shaped.
+      Copying `unlock` at 64 occupied slots moves every method to the table.
+      `settings` is property 74. One extra slot-buffer growth and a cached
+      `router` getter retain 79 data slots and serve 16.2 shaped reads per
+      request. The warmed loop fell 0.53%, but whole-process estimates fell
+      0.08% and 0.19% against a 0.3% target. Keep the wide-function restriction
+      and check self-compiler text size before integrating.
 
 ## World-knowledge ladder
 
