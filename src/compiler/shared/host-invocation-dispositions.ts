@@ -1447,6 +1447,11 @@ const gettersByBrand: ReadonlyArray<
 		"bytesWritten",
 	],
 	[
+		["NetSocket"],
+		"Derives opening, open, readOnly, writeOnly or closed from the live half-close state.",
+		"readyState",
+	],
+	[
 		[
 			"NodeReadable",
 			"NodeWritable",
