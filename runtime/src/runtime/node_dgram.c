@@ -169,8 +169,6 @@ static bool dgram_throw_system(MalVm *vm, int error, const char *syscall) {
     return false;
 }
 
-/* Slots: [function, argument0, argument1]; called with receiver socket. Node's process.nextTick, approximated
- * by a reaction job like node:net. */
 static MalValue dgram_tick_task(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
@@ -201,8 +199,7 @@ static void dgram_next_tick(MalVm *vm, MalValue socket, MalValue target, MalValu
     MalValue task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "dgramTick"), dgram_tick_task, values, 4));
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, task);
     mal_gc_unroot(&root);
 }
 
@@ -319,18 +316,9 @@ static bool dgram_would_block(int error) {
     return error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS;
 }
 
-static void dgram_report_send(MalVm *vm, MalDgramSocket *state, MalValue callback, ssize_t sent, int error,
-    const char *address, u16 port) {
-    if (!mal_value_is_callable(callback)) return;
-    MalRootSpan root;
-    mal_gc_root(&root, &callback, 1);
-    if (sent >= 0) {
-        dgram_next_tick(vm, state->receiver, callback, mal_value_new_null(), mal_value_from_i32((i32) sent));
-    } else {
-        MalValue exception = mal_node_socket_error(vm, error, "send", address[0] != '\0' ? address : nullptr, port);
-        dgram_next_tick(vm, state->receiver, callback, exception, mal_value_new_undefined());
-    }
-    mal_gc_unroot(&root);
+static MalValue dgram_send_error(MalVm *vm, ssize_t sent, int error, const char *address, u16 port) {
+    return sent >= 0 ? mal_value_new_null()
+        : mal_node_socket_error(vm, error, "send", address[0] != '\0' ? address : nullptr, port);
 }
 
 static void dgram_send_free(MalDgramSend *send) {
@@ -355,11 +343,18 @@ static void dgram_flush(MalVm *vm, MalDgramSocket *state) {
         if (state->send_head == nullptr) state->send_tail = nullptr;
         state->send_queue_bytes -= send->length;
         state->send_queue_count--;
-        MalValue callback = send->callback;
-        MalRootSpan root;
-        mal_gc_root(&root, &callback, 1);
-        dgram_report_send(vm, state, callback, sent, error, send->address_text, send->port);
-        mal_gc_unroot(&root);
+        if (mal_value_is_callable(send->callback)) {
+            MalValue roots[] = {send->callback, MAL_VALUE_UNDEFINED, mal_value_from_f64((f64) send->length)};
+            MalRootSpan root;
+            mal_gc_root(&root, roots, countof(roots));
+            roots[1] = dgram_send_error(vm, sent, error, send->address_text, send->port);
+            dgram_send_free(send);
+            // Return to the host checkpoint between write-completion callbacks.
+            if (state->send_head != nullptr) (void) dgram_arm_write(state);
+            mal_vm_call_value(vm, roots[0], state->receiver, roots + 1, 2);
+            mal_gc_unroot(&root);
+            return;
+        }
         dgram_send_free(send);
     }
 }
@@ -893,8 +888,9 @@ static void dgram_send_packet(MalVm *vm, MalDgramSocket *state, DgramSegments *s
     }
     if (sent < 0 && dgram_would_block(error)) {
         (void) dgram_enqueue(vm, state, segments, &header, callback, text, port);
-    } else {
-        dgram_report_send(vm, state, callback, sent, error, text, port);
+    } else if (mal_value_is_callable(callback)) {
+        dgram_next_tick(vm, MAL_VALUE_UNDEFINED, callback, dgram_send_error(vm, sent, error, text, port),
+            sent >= 0 ? mal_value_from_i32((i32) sent) : MAL_VALUE_UNDEFINED);
     }
 }
 
@@ -1010,13 +1006,6 @@ static MalValue dgram_send(
     if (!dgram_ensure_bound(vm, state)) goto done;
     state = dgram_find(receiver);
     if (state == nullptr || state->closed) goto done;
-    if (state->bound && mal_value_is_undefined(state->lookup)) {
-        MalNodeNetAddress target;
-        if (mal_node_dns_ip_literal(roots[2], state->family, port_number, &target)) {
-            dgram_send_packet(vm, state, &segments, roots[1], &target.storage, target.length, target.text, port_number);
-            goto done;
-        }
-    }
     roots[0] = dgram_retry_message(vm, &segments);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     MalValue slots[] = {receiver, mal_value_from_i32(port_number), roots[2], roots[1], roots[0],
@@ -1027,6 +1016,18 @@ done:
     dgram_segments_free(&segments);
     mal_gc_unroot(&root);
     return undefined;
+}
+
+static MalValue dgram_connect_error_tick(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    MalValue socket = mal_native_function_object_get_slot(self, 0);
+    MalValue callback = mal_native_function_object_get_slot(self, 1);
+    MalValue error = mal_native_function_object_get_slot(self, 2);
+    dgram_listen_once(vm, socket, "removeListener", "connect", callback);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, &error, 1);
+    return MAL_VALUE_UNDEFINED;
 }
 
 static MalValue dgram_connect_done(
@@ -1053,8 +1054,10 @@ static MalValue dgram_connect_done(
     if (state->connected) {
         dgram_emit_later(vm, socket, "connect", mal_value_new_undefined());
     } else if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        dgram_listen_once(vm, socket, "removeListener", "connect", callback);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) dgram_lookup_error_later(vm, socket, callback, error);
+        if (mal_value_is_callable(callback)) {
+            MalValue slots[] = {socket, callback, error};
+            mal_vm_enqueue_next_tick(vm, dgram_function(vm, "connectError", dgram_connect_error_tick, slots, countof(slots)));
+        } else dgram_emit_later(vm, socket, "error", error);
     }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -1177,10 +1180,18 @@ static void dgram_close_handle(MalVm *vm, MalDgramSocket *state) {
 static MalValue dgram_close(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) new_target; (void) callee;
-    MalDgramSocket *state = dgram_find(receiver);
-    if (!dgram_healthy(vm, state)) return mal_value_new_undefined();
     if (argc > 0) dgram_listen_once(vm, receiver, "on", "close", args[0]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    MalDgramSocket *state = dgram_find(receiver);
+    if (!dgram_healthy(vm, state)) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_undefined(state->bind_queue)) {
+        MalValue close;
+        if (dgram_get(vm, receiver, "close", &close)) {
+            state = dgram_find(receiver);
+            if (dgram_healthy(vm, state)) dgram_after_bind(vm, state, close);
+        }
+        return receiver;
+    }
     dgram_close_handle(vm, state);
     dgram_emit_later(vm, receiver, "close", mal_value_new_undefined());
     return receiver;

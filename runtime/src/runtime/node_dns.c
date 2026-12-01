@@ -21,6 +21,7 @@
 #include "ascii.h"
 #include "async_context.h"
 #include "blocking_work.h"
+#include "bound_function_object.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -1184,7 +1185,6 @@ static bool dns_order_value(MalVm *vm, MalValue value, const char *name, NodeDns
     return false;
 }
 
-/* lib/dns.js lookup: argument parsing, the empty-host and IP-literal shortcuts, then getaddrinfo. */
 static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool promise) {
     MalValue hostname = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue options = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -1258,31 +1258,9 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
         return mal_value_new_undefined();
     }
-    NodeDnsPending *state = calloc(1, sizeof *state);
-    if (state == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    state->kind = NODE_DNS_LOOKUP;
-    state->all = all;
-    state->order = order;
-    state->callback = promise ? mal_value_new_undefined() : callback;
-    usize host_length;
-    char *host = dns_c_string(vm, hostname, &host_length);
-    if (host == nullptr) {
-        free(state);
-        return mal_value_new_undefined();
-    }
-    if (strlen(host) != host_length) {
-        free(host);
-        free(state);
-        mal_node_dns_throw_null_bytes(vm, "The argument 'hostname'", hostname);
-        return mal_value_new_undefined();
-    }
     int literal = mal_node_dns_ip_literal(hostname, AF_UNSPEC, 0, nullptr);
     if (literal != 0) {
-        // Node answers IP literals without the resolver, still asynchronously.
-        MalValue roots[] = {callback, mal_value_new_undefined(), mal_value_new_undefined(),
+        MalValue roots[] = {callback, mal_value_new_null(), mal_value_new_undefined(),
             mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, countof(roots));
@@ -1299,8 +1277,6 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
             roots[2] = hostname;
             roots[3] = mal_value_from_i32(literal);
         }
-        free(host);
-        free(state);
         MalValue result = mal_value_new_undefined();
         if (promise) {
             result = dns_new_promise(vm);
@@ -1309,22 +1285,33 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
                 dns_settle(vm, roots[0], roots[1], mal_value_new_null(), roots + 2, count, !all);
             }
         } else {
-            MalValue job_args[] = {mal_value_new_null(), roots[2], roots[3]};
-            MalValue bound;
-            MalValue bind_args[] = {mal_value_new_undefined(), job_args[0], job_args[1], job_args[2]};
-            if (mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "bind"), &bound)
-                && mal_value_is_callable(bound)) {
-                MalCompletion bound_call = mal_vm_call_value(vm, bound, roots[0], bind_args, 1 + 1 + count);
-                if (bound_call.kind == MAL_COMPLETION_NORMAL) {
-                    mal_vm_enqueue_reaction_job(vm, bound_call.value, false, mal_value_new_undefined(),
-                        mal_value_new_undefined(), mal_value_new_undefined());
-                }
-            }
+            roots[0] = mal_value_from_bound_function_object(mal_bound_function_object_new(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), callback,
+                MAL_VALUE_UNDEFINED, roots + 1, 1 + count));
+            mal_vm_enqueue_next_tick(vm, roots[0]);
             result = mal_value_from_object(mal_intrinsic_new_object(vm));
         }
         mal_gc_unroot(&root);
         return result;
     }
+    usize host_length;
+    char *host = dns_c_string(vm, hostname, &host_length);
+    if (host == nullptr) return mal_value_new_undefined();
+    if (strlen(host) != host_length) {
+        free(host);
+        mal_node_dns_throw_null_bytes(vm, "The argument 'hostname'", hostname);
+        return mal_value_new_undefined();
+    }
+    NodeDnsPending *state = calloc(1, sizeof *state);
+    if (state == nullptr) {
+        free(host);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    state->kind = NODE_DNS_LOOKUP;
+    state->all = all;
+    state->order = order;
+    state->callback = promise ? mal_value_new_undefined() : callback;
     NodeDnsJob *job = calloc(1, sizeof *job);
     state->syscall = strdup("getaddrinfo");
     state->host = strdup(host);
