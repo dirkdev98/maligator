@@ -30,7 +30,6 @@ const passed =
 	coercions === 1 &&
 	typeof asyncHooks.AsyncLocalStorage === "function" &&
 	agent instanceof https.Agent &&
-	agent.destroy() === agent &&
 	typeof https.request === "function" &&
 	typeof http2.connect === "function" &&
 	timerValue === "ready" &&

@@ -1104,22 +1104,16 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       the Rust TLS input ABI can accept less than one socket-read buffer. Exercise
       large encrypted bodies beyond the existing ping fixtures.
 
-- [ ] Extend HTTPS transport beyond its verified default-trust fetch boundary:
-      mutable Agent configuration and pooling, custom TLS options, and IPv6 DNS
-      address selection. Request options refuse unsupported direct overrides;
-      globalAgent mutation does not configure the current transport.
+- [ ] Extend HTTPS transport with custom TLS policy and IPv6 DNS address selection.
+      Cover SNI overrides, protocol and cipher selection, and TLS session caching.
 
 - [ ] Decide whether package resolution matches Node's `module-sync` condition, which
       Node enables alongside `import` and `require` now that `require()` loads ES
       modules. Test the general resolver rather than pinned dependency paths.
 
 - [ ] Complete observable node:http and node:net behavior beyond Express and
-      postgres.js. Add socket APIs, Agent reuse, validation, lifecycle, cancellation,
-      and error ordering over shared transport. Known differences: the HTTP client
-      keeps one idle pool for every Agent, so a new keep-alive Agent can report
-      `reusedSocket` on its first request and `agent.destroy()` closes every idle
-      connection. Expose the connecting socket on outbound requests and support
-      HTTPS Agent pooling options.
+      postgres.js. Support custom Agent connection factories, socket stream I/O
+      on outbound requests, and Node's request timeout, cancellation and error ordering.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

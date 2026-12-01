@@ -138,7 +138,7 @@ it("rejects unknown roots, mismatched hostnames and malformed extra CA configura
 	}
 });
 
-it("refuses unsupported security overrides and custom agents", async () => {
+it("refuses unsupported TLS overrides on requests and agents", async () => {
 	const output = await new Promise<string>((resolve, reject) => {
 		execFile(
 			optionsBinary,

@@ -536,6 +536,8 @@ const emitterBrands = new Set([
 	"EventEmitterAsyncResource",
 	"FsStatWatcher",
 	"FsWatcher",
+	"HttpAgent",
+	"HttpsAgent",
 	"HttpClientRequest",
 	"HttpIncomingMessage",
 	"HttpOutgoingMessage",
@@ -938,6 +940,7 @@ const memberGroups: ReadonlyArray<
 		"ref",
 		"unref",
 	],
+	[["HttpAgent", "HttpsAgent"], requestOptions, "getName"],
 	[
 		[
 			"HttpAgent",

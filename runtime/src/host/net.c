@@ -164,7 +164,26 @@ int mal_net_connect(const char *host, u16 port) {
     return mal_net_connect_address((const struct sockaddr *) &address, length);
 }
 
-int mal_net_connect_address(const struct sockaddr *address, socklen_t length) {
+bool mal_net_keep_alive(int fd, bool enabled, u32 initial_delay_ms) {
+    int value = enabled ? 1 : 0;
+    if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
+            &value, sizeof(value)) != 0) {
+        return false;
+    }
+    if (!enabled || initial_delay_ms == 0) return true;
+    int seconds = (int) (initial_delay_ms / 1000 + (initial_delay_ms % 1000 != 0));
+#if defined(TCP_KEEPALIVE)
+    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE,
+        &seconds, sizeof(seconds)) == 0;
+#elif defined(TCP_KEEPIDLE)
+    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE,
+        &seconds, sizeof(seconds)) == 0;
+#else
+    return true;
+#endif
+}
+
+int mal_net_connect_bound(const struct sockaddr *address, socklen_t length, const char *local_address) {
     if (address == nullptr || (address->sa_family != AF_INET && address->sa_family != AF_INET6
                                 && address->sa_family != AF_UNIX)) {
         errno = EINVAL;
@@ -188,6 +207,21 @@ int mal_net_connect_address(const struct sockaddr *address, socklen_t length) {
         int no_delay = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay));
     }
+    if (local_address != nullptr) {
+        struct sockaddr_storage local;
+        socklen_t local_length;
+        if (!mal_net_parse_ip(local_address, 0, &local, &local_length)) {
+            close(fd);
+            errno = EINVAL;
+            return -1;
+        }
+        if (bind(fd, (const struct sockaddr *) &local, local_length) != 0) {
+            int error = errno;
+            close(fd);
+            errno = error;
+            return -1;
+        }
+    }
     int r = connect(fd, address, length);
     if (r < 0 && errno != EINPROGRESS) {
         int error = errno;
@@ -196,6 +230,10 @@ int mal_net_connect_address(const struct sockaddr *address, socklen_t length) {
         return -1;
     }
     return fd;
+}
+
+int mal_net_connect_address(const struct sockaddr *address, socklen_t length) {
+    return mal_net_connect_bound(address, length, nullptr);
 }
 
 static bool mal_net_endpoint(int fd, bool remote, MalNetEndpoint *out) {

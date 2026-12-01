@@ -70,6 +70,8 @@ int mal_net_connect(const char *host, u16 port);
 /* Parse a numeric IP literal and connect an already-resolved address. */
 bool mal_net_parse_ip(
     const char *host, u16 port, struct sockaddr_storage *address, socklen_t *length);
+int mal_net_connect_bound(const struct sockaddr *address, socklen_t length, const char *local_address);
+bool mal_net_keep_alive(int fd, bool enabled, u32 delay_ms);
 int mal_net_connect_address(const struct sockaddr *address, socklen_t length);
 
 /* The local port a socket is bound to (host byte order), or 0 on error. */

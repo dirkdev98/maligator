@@ -96,6 +96,10 @@ typedef struct MalHttpClient {
     bool head_request;
     bool retained_work;
     bool keep_alive;
+    bool agent_managed;
+    bool agent_timeout;
+    u32 keep_alive_msecs;
+    char *local_address;
     bool response_reusable;
     char *host_name;
     u16 port;
@@ -117,6 +121,7 @@ typedef struct MalHttpClientIdle {
     MalHttpClient transport;
     u64 tls_config_id;
     i64 expires_ns;
+    void (*on_close)(void);
     struct MalHttpClientIdle *next;
 } MalHttpClientIdle;
 
@@ -158,7 +163,38 @@ static u64 client_tls_config_id(MalHttpClient *client) {
     return client->tls == nullptr ? 0 : client->tls_operations->config_id(client->tls);
 }
 
-static void client_idle_free(MalHttpClientIdle *idle) {
+static void client_idle_unwatch(MalHttpClientIdle *idle) {
+    MalOp *op = &idle->transport.read_op;
+    if (op->active) {
+        MalReactor *reactor = &idle->transport.host->reactor;
+        reactor->unreferenced_ops--;
+        mal_reactor_cancel_op(reactor, op);
+    }
+}
+
+static void client_idle_ready(void *data) {
+    MalHttpClientIdle *idle = data;
+    idle->transport.host->reactor.unreferenced_ops--;
+    mal_net_close(idle->transport.fd);
+    idle->transport.fd = -1;
+    idle->on_close();
+}
+
+void mal_http_agent_idle_destroy(MalHttpClientIdle *idle) {
+    if (idle->transport.fd < 0) return;
+    client_idle_unwatch(idle);
+    mal_net_close(idle->transport.fd);
+    idle->transport.fd = -1;
+    idle->on_close();
+}
+
+bool mal_http_agent_idle_closed(MalHttpClientIdle *idle) {
+    return idle->transport.fd < 0;
+}
+
+void mal_http_agent_idle_free(MalHttpClientIdle *idle) {
+    if (idle == nullptr) return;
+    client_idle_unwatch(idle);
     mal_net_close(idle->transport.fd);
     client_release_tls(&idle->transport);
     free(idle->transport.tls_input);
@@ -171,7 +207,7 @@ void mal_http_client_close_idle(MalHost *host) {
     while (host->http_idle_clients != nullptr) {
         MalHttpClientIdle *idle = host->http_idle_clients;
         host->http_idle_clients = idle->next;
-        client_idle_free(idle);
+        mal_http_agent_idle_free(idle);
     }
 }
 
@@ -184,9 +220,22 @@ static void client_idle_prune(MalHost *host) {
         if (idle->expires_ns <= now || count >= MAL_HTTP_CLIENT_IDLE_MAX
             || !client_transport_clean(&idle->transport)) {
             *link = idle->next;
-            client_idle_free(idle);
+            mal_http_agent_idle_free(idle);
         } else { count++; link = &idle->next; }
     }
+}
+
+static void client_take_transport(MalHttpClient *client, MalHttpClientIdle *idle) {
+    client_idle_unwatch(idle);
+    client_release_tls(client);
+    client->fd = idle->transport.fd;
+    client->tls = idle->transport.tls;
+    client->tls_input = idle->transport.tls_input;
+    client->tls_input_length = idle->transport.tls_input_length;
+    client->tls_input_offset = idle->transport.tls_input_offset;
+    idle->transport.fd = -1;
+    idle->transport.tls = nullptr;
+    idle->transport.tls_input = nullptr;
 }
 
 static bool client_idle_take(MalHttpClient *client) {
@@ -199,12 +248,7 @@ static bool client_idle_take(MalHttpClient *client) {
             && (idle->transport.tls != nullptr) == (client->tls != nullptr)
             && strcmp(idle->transport.host_name, client->host_name) == 0) {
             *link = idle->next;
-            client_release_tls(client);
-            client->fd = idle->transport.fd;
-            client->tls = idle->transport.tls;
-            client->tls_input = idle->transport.tls_input;
-            client->tls_input_length = idle->transport.tls_input_length;
-            client->tls_input_offset = idle->transport.tls_input_offset;
+            client_take_transport(client, idle);
             free(idle->transport.host_name);
             free(idle);
             return true;
@@ -214,12 +258,12 @@ static bool client_idle_take(MalHttpClient *client) {
     return false;
 }
 
-static void client_idle_put(MalHttpClient *client) {
+static MalHttpClientIdle *client_detach_transport(MalHttpClient *client) {
     if (!client->keep_alive || !client->response_reusable || client->fd < 0
         || client->read_length != 0 || client->read_ended || client->read_failed
-        || client->write_head != nullptr || !client_transport_clean(client)) return;
+        || client->write_head != nullptr || !client_transport_clean(client)) return nullptr;
     MalHttpClientIdle *idle = calloc(1, sizeof(*idle));
-    if (idle == nullptr) return;
+    if (idle == nullptr) return nullptr;
     idle->transport.host = client->host;
     idle->transport.fd = client->fd;
     idle->transport.tls_operations = client->tls_operations;
@@ -235,6 +279,12 @@ static void client_idle_put(MalHttpClient *client) {
     client->tls = nullptr;
     client->tls_input = nullptr;
     client->host_name = nullptr;
+    return idle;
+}
+
+static void client_idle_put(MalHttpClient *client) {
+    MalHttpClientIdle *idle = client_detach_transport(client);
+    if (idle == nullptr) return;
     idle->next = client->host->http_idle_clients;
     client->host->http_idle_clients = idle;
     client_idle_prune(client->host);
@@ -293,6 +343,7 @@ static void client_destroy(MalHttpClient *client) {
     client_release_tls(client);
     free(client->tls_input);
     free(client->tls_ciphertext);
+    free(client->local_address);
     free(client->host_name);
     mal_http_codec_free(&client->codec);
     free(client->read_buffer);
@@ -384,7 +435,9 @@ static void client_fail_resolution(MalHttpClient *client, MalDnsError error) {
 
 static bool client_connect(
     MalHttpClient *client, const struct sockaddr *address, socklen_t length) {
-    client->fd = mal_net_connect_address(address, length);
+    client->fd = mal_net_connect_bound(address, length, client->local_address);
+    if (client->fd >= 0 && client->agent_managed && client->keep_alive)
+        (void) mal_net_keep_alive(client->fd, true, client->keep_alive_msecs / 1000 * 1000);
     client->connect_error = client->fd < 0 ? errno : 0;
     return client->fd >= 0;
 }
@@ -472,15 +525,6 @@ static void client_arm_timeout(MalHttpClient *client) {
         client->timeout_ns > INT64_MAX - now ? INT64_MAX : now + client->timeout_ns);
 }
 
-static void client_timeout_cb(void *data) {
-    MalHttpClient *client = data;
-    if (client->connect_error != 0) {
-        client_fail_connect(client, client->connect_error);
-        return;
-    }
-    client_fail_as(client, "HTTP request timed out", MAL_HTTP_CLIENT_FAILURE_TIMEOUT);
-}
-
 static bool client_progress(
     MalHttpClient *client, MalHttpClientProgress *progress) {
     if (mal_host_operation_progress(
@@ -492,11 +536,58 @@ static bool client_progress(
     return false;
 }
 
+static void client_timeout_cb(void *data) {
+    MalHttpClient *client = data;
+    if (client->connect_error != 0) {
+        client_fail_connect(client, client->connect_error);
+        return;
+    }
+    if (client->agent_timeout) {
+        MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+        if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_AGENT_TIMEOUT;
+        if (progress == nullptr || !client_progress(client, progress)) client_fail(client, "Failed to notify socket timeout");
+        return;
+    }
+    client_fail_as(client, "HTTP request timed out", MAL_HTTP_CLIENT_FAILURE_TIMEOUT);
+}
+
 static void client_maybe_complete(MalHttpClient *client) {
     if (client->request_complete && client->response_complete) {
+        if (client->agent_managed) {
+            mal_reactor_cancel_timer(&client->host->reactor, &client->timeout);
+            if (client->retained_work) {
+                mal_reactor_release_work(&client->host->reactor);
+                client->retained_work = false;
+            }
+            return;
+        }
         client_idle_put(client);
         client_complete(client, MAL_HOST_TERMINAL_OK, nullptr);
     }
+}
+
+MalHttpClientIdle *mal_http_agent_release(MalHost *host, MalHostHandle operation, bool retain, void (*on_close)(void)) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->agent_managed || !client->request_complete || !client->response_complete)
+        return nullptr;
+    MalHttpClientIdle *idle = retain ? client_detach_transport(client) : nullptr;
+    client_complete(client, MAL_HOST_TERMINAL_OK, nullptr);
+    if (idle != nullptr) {
+        idle->on_close = on_close;
+        idle->transport.read_op = (MalOp) {.fd = idle->transport.fd, .interest = MAL_IO_READ,
+            .waker = {.fn = client_idle_ready, .data = idle}};
+        if (!mal_reactor_add_op(&host->reactor, &idle->transport.read_op)) {
+            mal_http_agent_idle_free(idle);
+            return nullptr;
+        }
+        host->reactor.unreferenced_ops++;
+    }
+    return idle;
+}
+
+bool mal_http_agent_endpoints(MalHost *host, MalHostHandle operation, MalNetEndpoint *local, MalNetEndpoint *remote) {
+    MalHttpClient *client = client_find(host, operation);
+    return client != nullptr && mal_net_local_endpoint(client->fd, local) && mal_net_remote_endpoint(client->fd, remote);
 }
 
 static void client_unref_if_read_blocked(MalHttpClient *client) {
@@ -891,6 +982,14 @@ static void client_write_ready(void *data) {
         free(client->connect_addresses);
         client->connect_addresses = nullptr;
         client->connecting = false;
+        if (client->agent_managed) {
+            MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+            if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_CONNECTED;
+            if (progress == nullptr || !client_progress(client, progress)) {
+                client_fail(client, "Failed to notify HTTP connection");
+                return;
+            }
+        }
         client_arm_timeout(client);
         if (!client_arm_read(client)) {
             client_fail(client, "Failed to wait for HTTP response");
@@ -995,15 +1094,59 @@ static void client_write_ready(void *data) {
 
 static void client_shutdown(MalHost *host);
 
+static bool client_queue_head(MalHttpClient *client, const byte *request_head, usize request_head_len,
+    i64 content_length, bool keep_alive) {
+    client->request_chunked = content_length < 0;
+    client->request_remaining = content_length;
+    client->keep_alive = keep_alive;
+    const char *connection = keep_alive ? "keep-alive" : "close";
+    char framing[128];
+    int framing_length = client->request_chunked
+        ? snprintf(framing, sizeof(framing),
+            "Transfer-Encoding: chunked\r\nConnection: %s\r\n\r\n", connection)
+        : snprintf(
+            framing, sizeof(framing),
+            "Content-Length: %lld\r\nConnection: %s\r\n\r\n",
+            (long long) content_length, connection);
+    if (framing_length < 0
+        || request_head_len > SIZE_MAX - (usize) framing_length) {
+        return false;
+    }
+    usize head_length = request_head_len + (usize) framing_length;
+    byte *head_bytes = malloc(head_length);
+    MalHttpClientWireWrite *head = calloc(1, sizeof(*head));
+    if (head_bytes == nullptr || head == nullptr) {
+        free(head_bytes);
+        free(head);
+        return false;
+    }
+    memcpy(head_bytes, request_head, request_head_len);
+    memcpy(
+        head_bytes + request_head_len,
+        framing,
+        (usize) framing_length);
+    head->bytes = head_bytes;
+    head->length = head_length;
+    client_queue_write(client, head);
+
+    return true;
+}
+
+bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, const byte *bytes, usize length,
+    i64 content_length, bool keep_alive) {
+    MalHttpClient *client = client_find(host, operation);
+    return client != nullptr && client_queue_head(client, bytes, length, content_length, keep_alive)
+        && (client->fd < 0 || client_arm_write(client));
+}
+
 static bool client_start(
     MalHost *host, const char *host_name, u16 port, const MalHttpClientTls *tls,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
     bool keep_alive, byte *request_head,
     usize request_head_len, i64 content_length, bool head_request,
     u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
-    MalHostHandle *operation, bool *reused_out) {
-    if (host == nullptr || host_name == nullptr || request_head == nullptr
-        || request_head_len == 0 || content_length < -1 || operation == nullptr
+    MalHostHandle *operation, bool *reused_out, const MalHttpAgentConnect *agent) {
+    if (host == nullptr || host_name == nullptr || (agent == nullptr && (request_head == nullptr || request_head_len == 0)) || content_length < -1 || operation == nullptr
         || reused_out == nullptr || !mal_host_operation_start(&host->tasks, operation)) {
         return false;
     }
@@ -1016,6 +1159,15 @@ static bool client_start(
     client->attempt_timeout_ms = attempt_timeout_ms;
     client->attempt_timer = (MalTimer) {.heap_index = -1, .waker = {.fn = client_attempt_timeout, .data = client}};
     client->keep_alive = keep_alive;
+    client->agent_managed = agent != nullptr;
+    if (agent != nullptr) {
+        client->agent_timeout = agent->agent_timeout;
+        client->keep_alive_msecs = agent->keep_alive_msecs;
+        if (agent->local_address != nullptr) {
+            client->local_address = client_copy(agent->local_address, strlen(agent->local_address));
+            if (client->local_address == nullptr) goto fail_client;
+        }
+    }
     client->port = port;
     client->host_name = client_copy(host_name, strlen(host_name));
     if (client->host_name == nullptr) goto fail_client;
@@ -1028,45 +1180,25 @@ static bool client_start(
                 ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, identity, false, &client->tls)
             != MAL_TLS_STATUS_OK) goto fail_client;
     }
-    client->request_chunked = content_length < 0;
-    client->request_remaining = content_length;
     if (!mal_reactor_retain_work(&host->reactor)) goto fail_client;
     client->retained_work = true;
     if (!mal_http_codec_init(&client->codec, HTTP_RESPONSE)) goto fail_client;
     mal_http_codec_set_skip_body(&client->codec, head_request);
     mal_http_codec_set_max_header_size(&client->codec, max_header_size);
 
-    const char *connection = keep_alive ? "keep-alive" : "close";
-    char framing[128];
-    int framing_length = client->request_chunked
-        ? snprintf(framing, sizeof(framing),
-            "Transfer-Encoding: chunked\r\nConnection: %s\r\n\r\n", connection)
-        : snprintf(
-            framing, sizeof(framing),
-            "Content-Length: %lld\r\nConnection: %s\r\n\r\n",
-            (long long) content_length, connection);
-    if (framing_length < 0
-        || request_head_len > SIZE_MAX - (usize) framing_length) {
+    if (request_head != nullptr && !client_queue_head(client, request_head, request_head_len, content_length, keep_alive))
         goto fail_client;
+    bool reused = false;
+    if (agent == nullptr) {
+        reused = keep_alive && client_idle_take(client);
+    } else if (agent->idle != nullptr && agent->idle->transport.fd >= 0
+        && agent->idle->tls_config_id == client_tls_config_id(client)
+        && (agent->idle->transport.tls != nullptr) == (tls != nullptr)
+        && agent->idle->transport.port == port && strcmp(host_name, agent->idle->transport.host_name) == 0
+        && client_transport_clean(&agent->idle->transport)) {
+        client_take_transport(client, agent->idle);
+        reused = true;
     }
-    usize head_length = request_head_len + (usize) framing_length;
-    byte *head_bytes = malloc(head_length);
-    MalHttpClientWireWrite *head = calloc(1, sizeof(*head));
-    if (head_bytes == nullptr || head == nullptr) {
-        free(head_bytes);
-        free(head);
-        goto fail_client;
-    }
-    memcpy(head_bytes, request_head, request_head_len);
-    memcpy(
-        head_bytes + request_head_len,
-        framing,
-        (usize) framing_length);
-    head->bytes = head_bytes;
-    head->length = head_length;
-    client_queue_write(client, head);
-
-    bool reused = keep_alive && client_idle_take(client);
     client->connecting = !reused;
     if (!mal_host_operation_bind(
             &host->tasks, *operation, client)) {
@@ -1147,7 +1279,7 @@ bool mal_http_client_start(
     MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, identity,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out);
+        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 bool mal_http_client_start_tls(
@@ -1158,7 +1290,22 @@ bool mal_http_client_start_tls(
     MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, identity,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out);
+        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
+}
+
+static bool client_agent_connect(MalHost *host, const MalHttpAgentConnect *options, const MalHttpClientTls *tls,
+    MalHostHandle *operation, bool *reused) {
+    return client_start(host, options->host_name, options->port, tls, options->ca, options->ca_length,
+        options->identity, options->keep_alive, nullptr, 0, 0, options->head_request, options->timeout_ms,
+        options->max_header_size, options->attempt_timeout_ms, true, operation, reused, options);
+}
+
+bool mal_http_agent_connect(MalHost *host, const MalHttpAgentConnect *options, MalHostHandle *operation, bool *reused) {
+    return client_agent_connect(host, options, nullptr, operation, reused);
+}
+
+bool mal_https_agent_connect(MalHost *host, const MalHttpAgentConnect *options, MalHostHandle *operation, bool *reused) {
+    return client_agent_connect(host, options, &client_tls_operations, operation, reused);
 }
 
 bool mal_http_client_drain_dns(MalHost *host) {
@@ -1253,6 +1400,7 @@ bool mal_http_client_set_timeout(
     MalHost *host, MalHostHandle operation, u32 timeout_ms) {
     MalHttpClient *client = client_find(host, operation);
     if (client == nullptr) return false;
+    client->agent_timeout = false;
     client->timeout_ns = (i64) timeout_ms * 1000000;
     client_arm_timeout(client);
     return true;

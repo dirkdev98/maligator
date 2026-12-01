@@ -648,22 +648,7 @@ bool mal_tcp_set_keep_alive(
     MalHost *host, MalHostHandle operation, bool enabled, u32 initial_delay_ms) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
     if (connection == nullptr) return false;
-    int value = enabled ? 1 : 0;
-    if (setsockopt(connection->fd, SOL_SOCKET, SO_KEEPALIVE,
-            &value, sizeof(value)) != 0) {
-        return false;
-    }
-    if (!enabled || initial_delay_ms == 0) return true;
-    int seconds = (int) ((initial_delay_ms + 999) / 1000);
-#if defined(TCP_KEEPALIVE)
-    return setsockopt(connection->fd, IPPROTO_TCP, TCP_KEEPALIVE,
-        &seconds, sizeof(seconds)) == 0;
-#elif defined(TCP_KEEPIDLE)
-    return setsockopt(connection->fd, IPPROTO_TCP, TCP_KEEPIDLE,
-        &seconds, sizeof(seconds)) == 0;
-#else
-    return true;
-#endif
+    return mal_net_keep_alive(connection->fd, enabled, initial_delay_ms);
 }
 
 bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled) {

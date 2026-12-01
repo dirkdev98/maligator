@@ -3320,6 +3320,37 @@ const outgoingProperties = exportsWithContracts(
 	[returned(BOOLEAN), "headersSent"],
 	[dynamic("Stores an arbitrary error supplied by the caller."), "errored"],
 );
+const httpAgentProperties = exportsWithContracts(
+	[returned(OBJECT), "options", "sockets", "freeSockets", "requests"],
+	[
+		numericResult("The count includes active connections and retained idle sockets."),
+		"totalSocketCount",
+	],
+	[
+		dynamic("Preserves the supplied Agent option value."),
+		"defaultPort",
+		"protocol",
+		"keepAlive",
+		"keepAliveMsecs",
+		"maxSockets",
+		"maxFreeSockets",
+	],
+	[
+		numericResult("These caller-configurable limits may be nonfinite or fractional."),
+		"maxTotalSockets",
+		"agentKeepAliveTimeoutBuffer",
+	],
+	[returned(STRING), "scheduling"],
+);
+function httpAgentMethods(kind: "HttpAgent" | "HttpsAgent") {
+	return new Map([
+		...emitterMethods(kind),
+		...exportsWithContracts(
+			[returned(UNDEFINED), "destroy"],
+			[returned(STRING), "getName"],
+		),
+	]);
+}
 const httpServerProperties = exportsWithContracts(
 	[
 		nonnegativeInt32,
@@ -3897,8 +3928,8 @@ export const HOST_OBJECT_RESULTS: {
 				[returned(OBJECT), "getPeerCertificate"],
 			),
 		]),
-		HttpAgent: exportsWithContracts([hostObject("HttpAgent"), "destroy"]),
-		HttpsAgent: exportsWithContracts([hostObject("HttpsAgent"), "destroy"]),
+		HttpAgent: httpAgentMethods("HttpAgent"),
+		HttpsAgent: httpAgentMethods("HttpsAgent"),
 		HttpIncomingMessage: new Map([
 			...nodeStreamMethods("HttpIncomingMessage", true, false),
 			["destroy", mutableDispatch],
@@ -4708,23 +4739,22 @@ export const HOST_OBJECT_RESULTS: {
 			[returned(STRING), "address", "family"],
 			[integerResult(compilerIntegerRange(0, 0xffff)), "port"],
 		),
-		HttpAgent: exportsWithContracts(
-			[
-				numericResult(
-					"These are caller-configurable limits and may be nonfinite or fractional.",
-				),
-				"maxTotalSockets",
-				"agentKeepAliveTimeoutBuffer",
-			],
-			[returned(STRING), "scheduling"],
-		),
+		HttpAgent: httpAgentProperties,
+		HttpsAgent: httpAgentProperties,
 		HttpIncomingMessage: new Map([
 			...readableStateFields,
 			["connection", dynamic("Reads the caller-writable socket field.")],
 		]),
 		HttpOutgoingMessage: outgoingProperties,
 		HttpServerResponse: outgoingProperties,
-		HttpClientRequest: outgoingProperties,
+		HttpClientRequest: new Map([
+			...outgoingProperties,
+			...exportsWithContracts(
+				[returned(BOOLEAN), "reusedSocket"],
+				[returned(OBJECT | NULL), "socket"],
+				[returned(OBJECT | UNDEFINED), "agent"],
+			),
+		]),
 		HttpServer: httpServerProperties,
 		HttpsServer: httpServerProperties,
 		ChildProcess: childProcessProperties,

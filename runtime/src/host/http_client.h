@@ -54,6 +54,8 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY,
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE,
+    MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
+    MAL_HTTP_CLIENT_PROGRESS_AGENT_TIMEOUT,
 } MalHttpClientProgressKind;
 
 typedef struct MalHttpClientProgress {
@@ -104,6 +106,38 @@ typedef bool MalHttpClientStart(
 
 MalHttpClientStart mal_http_client_start;
 MalHttpClientStart mal_http_client_start_tls;
+
+typedef struct MalHttpClientIdle MalHttpClientIdle;
+typedef struct MalHttpAgentConnect {
+    const char *host_name;
+    const char *local_address;
+    u16 port;
+    const byte *ca;
+    usize ca_length;
+    const MalTlsClientIdentity *identity;
+    u32 timeout_ms;
+    u32 attempt_timeout_ms;
+    u32 keep_alive_msecs;
+    bool agent_timeout;
+    bool keep_alive;
+    bool head_request;
+    usize max_header_size;
+    MalHttpClientIdle *idle;
+} MalHttpAgentConnect;
+
+/* An Agent assigns a connection before the request commits its mutable headers.
+ * The caller releases its idle handle after connect, including on failure. */
+typedef bool MalHttpAgentConnectFn(MalHost *, const MalHttpAgentConnect *, MalHostHandle *, bool *);
+MalHttpAgentConnectFn mal_http_agent_connect;
+MalHttpAgentConnectFn mal_https_agent_connect;
+bool mal_http_agent_send_head(MalHost *, MalHostHandle, const byte *, usize, i64, bool);
+bool mal_http_agent_endpoints(MalHost *, MalHostHandle, MalNetEndpoint *, MalNetEndpoint *);
+/* After upload and response consumption, finish the operation and optionally transfer
+ * its connection to the Agent. The idle handle owns the socket until checkout or close. */
+MalHttpClientIdle *mal_http_agent_release(MalHost *, MalHostHandle, bool retain, void (*on_close)(void));
+void mal_http_agent_idle_destroy(MalHttpClientIdle *);
+bool mal_http_agent_idle_closed(MalHttpClientIdle *);
+void mal_http_agent_idle_free(MalHttpClientIdle *);
 
 bool mal_http_client_awaiting_addresses(MalHost *host, MalHostHandle operation);
 /* Consumes sorted addresses, including after cancellation. A null list reports lookup failure. */

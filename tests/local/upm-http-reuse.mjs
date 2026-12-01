@@ -75,16 +75,15 @@ async function run() {
 		).endsWith(":close"),
 		"explicit close reaches the wire",
 	);
+	check(close === first, "explicit close can finish an exchange on an idle transport");
+	const afterClientClose = await request("/fixed");
+	check(afterClientClose !== close, "client close removes the socket from the pool");
 	check(
-		close !== first && (await request("/fixed")) === first,
-		"explicit close bypasses the pool",
-	);
-	check(
-		(await request("/server-close")) === first,
+		(await request("/server-close")) === afterClientClose,
 		"a pooled socket can receive the peer's close response",
 	);
 	const afterClose = await request("/fixed");
-	check(afterClose !== first, "peer close prevents reuse");
+	check(afterClose !== afterClientClose, "peer close prevents reuse");
 	check(
 		(await request("/dirty")) === afterClose,
 		"self-delimited response remains readable despite extra bytes",

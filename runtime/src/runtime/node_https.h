@@ -8,4 +8,4 @@ void mal_host_install_node_https(
     const MalHostLaunchContext *launch);
 
 /* Unsupported TLS constraints must fail before opening a connection. */
-bool mal_node_https_validate_options(MalVm *vm, MalValue options, bool agent, MalValue default_agent);
+bool mal_node_https_validate_options(MalVm *vm, MalValue options);
