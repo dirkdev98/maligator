@@ -455,7 +455,7 @@ struct MalGcState {
     bool worker_batch_concurrent;
     bool worker_batch_drain;
     bool worker_sync_initialized;
-    // MAL_GC_CONCURRENT_OBJECTS: helpers trace objects and arrays while the mutator runs.
+    // Helpers trace objects and arrays while the mutator runs (see mal_gc_init).
     bool concurrent_objects;
     // Asks the helpers of a concurrent batch to stop draining because the owner waits.
     _Atomic bool worker_stop;
@@ -1513,9 +1513,11 @@ void mal_gc_init(MalVm *vm) {
     g->worker_limit = mal_gc_native_worker_limit(
         &g->worker_quota_status, &g->worker_quota_complete);
     g->poll_target = mal_gc_current_poll_target();
+    // MAL_GC_CONCURRENT_OBJECTS=0 leaves objects and arrays to the mutator and edge
+    // snapshots, so one binary can measure both protocols.
     const char *concurrent_objects = getenv("MAL_GC_CONCURRENT_OBJECTS");
-    g->concurrent_objects = g->worker_limit > 0 && concurrent_objects != nullptr &&
-        concurrent_objects[0] != '\0' && strcmp(concurrent_objects, "0") != 0;
+    g->concurrent_objects = g->worker_limit > 0 &&
+        (concurrent_objects == nullptr || strcmp(concurrent_objects, "0") != 0);
 #endif
     g_gc = g;
     g_gc_vm = vm;
@@ -1982,7 +1984,7 @@ static void mal_gc_trace_coroutine_frame_in(
 
 #if !defined(__wasi__)
 /*
- * MAL_GC_CONCURRENT_OBJECTS: helpers read ordinary objects and arrays while the mutator
+ * Concurrent object marking: helpers read ordinary objects and arrays while the mutator
  * runs. A seqlock in the mark byte's layout bits (see mal_heap_layout_begin) brackets
  * every change that moves, retypes or frees their traced slots; a reader validates it
  * before dereferencing a sidecar and after reading the slots, and hands the cell back to
@@ -2165,7 +2167,7 @@ static void mal_gc_hand_back(MalGcWorker *worker, MalHeapHeader *cell) {
 
 static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
 #if !defined(__wasi__)
-    // Only MAL_GC_CONCURRENT_OBJECTS admits these kinds to a concurrent batch.
+    // Only concurrent object marking admits these kinds to a concurrent batch.
     if ((cell->type == MAL_HEAP_OBJECT || cell->type == MAL_HEAP_ARRAY_OBJECT) &&
         ctx->trace_worker != nullptr && !ctx->trace_worker->owner_inline &&
         ctx->gc->worker_batch_concurrent) {

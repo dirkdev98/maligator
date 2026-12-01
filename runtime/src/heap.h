@@ -177,8 +177,9 @@ typedef struct MalHeap {
     bool poison_on_free;
     /** Without the collector's finalizers, every dead cell reaches the sweep's finalizer. */
     bool finalize_every_dead_cell;
-    /** GC helpers may trace objects and arrays while the mutator runs
-     * (MAL_GC_CONCURRENT_OBJECTS): new spare slots must hold readable values. */
+    /** GC helpers may trace objects and arrays while the mutator runs: new spare slots
+     * must hold readable values. Off without helper threads or with
+     * MAL_GC_CONCURRENT_OBJECTS=0. */
     bool concurrent_objects;
     /** A concurrent batch may be reading objects and arrays right now; structural
      * changes to old ones go through mal_heap_layout_begin, and the storage they
@@ -894,8 +895,8 @@ static inline u8 mal_heap_mark_load(const MalHeapHeader *header) {
 #endif
 }
 
-/* Set once any isolate enables MAL_GC_CONCURRENT_OBJECTS, so mutator paths skip the
- * per-heap checks below with a single load when no isolate uses it. */
+/* Set once any isolate traces objects concurrently, so mutator paths skip the per-heap
+ * checks below with a single load in processes without GC helpers. */
 #if defined(__wasi__)
 static inline bool mal_heap_concurrent_objects_possible(void) {
     return false;

@@ -95,7 +95,7 @@ const FIXTURES: Array<GcFixture> = [
 		stressEnv: { MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" },
 	},
 	// Helpers trace objects and arrays while the mutator moves their children between
-	// slots, vectors and tables (MAL_GC_CONCURRENT_OBJECTS).
+	// slots, vectors and tables.
 	{
 		fixture: "tests/local/gc-concurrent-objects.js",
 		name: "gc-concurrent-objects",

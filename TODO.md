@@ -1227,6 +1227,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ### Concurrent generational GC experiments
 
+- [ ] Remove `MAL_GC_CONCURRENT_OBJECTS=0` and the edge-snapshot path once the Linux
+      self-compile diagnostic accepts concurrent object marking as the default. The
+      switch exists so one binary measures both protocols; afterwards objects and arrays
+      reach helpers only through direct reads, and the paused-helper tests keep only
+      their concurrent-read variants.
 - [ ] Find why concurrent object marking raises the macOS peak footprint of a workload
       with large growing number arrays by 100-130 MB (about 12%) when Linux shows no
       difference. The managed heap and RAW accounting match at every cycle; the extra

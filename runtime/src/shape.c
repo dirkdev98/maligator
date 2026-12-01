@@ -15,8 +15,8 @@
 static_assert(MAL_SHAPE_FIND_CALLER_COUNT == MAL_PERF_SHAPE_CALLER_COUNT, "shape caller stats mismatch");
 
 /* A new shape reaches objects through plain stores. GC helpers tracing objects
- * concurrently (MAL_GC_CONCURRENT_OBJECTS) read its inline count without other
- * synchronization, so its fields must be visible first. Creating a shape is rare. */
+ * concurrently read its inline count without other synchronization, so its fields
+ * must be visible first. Creating a shape is rare. */
 static inline void mal_shape_publish_fence(void) {
 #if !defined(__wasi__)
     atomic_thread_fence(memory_order_release);
