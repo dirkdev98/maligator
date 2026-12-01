@@ -71,7 +71,14 @@ int mal_net_connect(const char *host, u16 port);
 bool mal_net_parse_ip(
     const char *host, u16 port, struct sockaddr_storage *address, socklen_t *length);
 int mal_net_connect_bound(const struct sockaddr *address, socklen_t length, const char *local_address);
-bool mal_net_keep_alive(int fd, bool enabled, u32 delay_ms);
+bool mal_net_no_delay(int fd, bool enabled);
+typedef struct MalNetKeepAlive {
+    bool enabled;
+    i32 delay;
+    i32 interval;
+    i32 count;
+} MalNetKeepAlive;
+bool mal_net_keep_alive(int fd, MalNetKeepAlive options);
 int mal_net_connect_address(const struct sockaddr *address, socklen_t length);
 
 /* The local port a socket is bound to (host byte order), or 0 on error. */

@@ -164,20 +164,31 @@ int mal_net_connect(const char *host, u16 port) {
     return mal_net_connect_address((const struct sockaddr *) &address, length);
 }
 
-bool mal_net_keep_alive(int fd, bool enabled, u32 initial_delay_ms) {
+bool mal_net_no_delay(int fd, bool enabled) {
     int value = enabled ? 1 : 0;
+    return setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value)) == 0;
+}
+
+bool mal_net_keep_alive(int fd, MalNetKeepAlive options) {
+    int value = options.enabled;
     if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE,
             &value, sizeof(value)) != 0) {
         return false;
     }
-    if (!enabled || initial_delay_ms == 0) return true;
-    int seconds = (int) (initial_delay_ms / 1000 + (initial_delay_ms % 1000 != 0));
+    if (!options.enabled) return true;
+#if defined(TCP_KEEPINTVL)
+    if (options.interval > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL,
+            &options.interval, sizeof(options.interval)) != 0) return false;
+#endif
+#if defined(TCP_KEEPCNT)
+    if (options.count > 0 && setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT,
+            &options.count, sizeof(options.count)) != 0) return false;
+#endif
+    if (options.delay <= 0) return true;
 #if defined(TCP_KEEPALIVE)
-    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE,
-        &seconds, sizeof(seconds)) == 0;
+    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &options.delay, sizeof(options.delay)) == 0;
 #elif defined(TCP_KEEPIDLE)
-    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE,
-        &seconds, sizeof(seconds)) == 0;
+    return setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &options.delay, sizeof(options.delay)) == 0;
 #else
     return true;
 #endif

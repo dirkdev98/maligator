@@ -289,7 +289,7 @@ static bool mal_host_run_one_ready(MalVm *vm) {
 
 static bool mal_host_has_referenced_work(MalVm *vm) {
     MalHost *host = mal_host(vm);
-    i32 unreferenced = 0;
+    i32 unreferenced = host->reactor.unreferenced_timers;
     for (MalHostTimer *timer = host->timers; timer != nullptr; timer = timer->next) {
         if (timer->cancelled) continue;
         if (timer->referenced) return true;

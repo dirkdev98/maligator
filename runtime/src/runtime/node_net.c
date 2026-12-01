@@ -87,6 +87,9 @@ typedef struct MalNodeNetSocketState {
     u16 port;
     usize active_segment;
     u64 next_write_token;
+    MalNetKeepAlive keep_alive;
+    u64 bytes_read;
+    u64 bytes_written;
     bool connected;
     bool resolving;
     bool write_in_flight;
@@ -717,6 +720,7 @@ static void net_start_attempt(MalNodeNetSocketState *state) {
         return;
     }
     state->resolving = false;
+    if (state->keep_alive.enabled) (void) mal_tcp_set_keep_alive(mal_host(vm), state->operation, state->keep_alive);
     if (state->address_index < state->address_count)
         mal_tcp_set_connect_deadline(mal_host(vm), state->operation, state->attempt_timeout_ms);
     net_pump_writes(state);
@@ -898,6 +902,8 @@ static MalValue net_socket_connect_config(
     }
     state->vm = vm;
     state->receiver = receiver;
+    mal_object_delete_own(mal_value_to_object(receiver), mal_intrinsic_static_string_key(vm, "bytesRead"));
+    mal_object_delete_own(mal_value_to_object(receiver), mal_intrinsic_static_string_key(vm, "bytesWritten"));
     state->idle_timeout = net_timeout_task_for(vm, receiver);
     state->async_context = mal_async_context_capture(vm);
     state->attempt_timeout_ms = options.timeout_ms;
@@ -1096,6 +1102,7 @@ static MalValue net_socket_write(
     else state->write_tail->next = write;
     state->write_tail = write;
     state->queued_write_bytes += length;
+    state->bytes_written += length;
     bool below_high_water = state->queued_write_bytes < NET_WRITE_HIGH_WATER;
     if (!below_high_water) state->backpressured = true;
     if (!net_pump_writes(state)) return mal_value_new_boolean(false);
@@ -1311,24 +1318,75 @@ static MalValue net_socket_resume(
     return result;
 }
 
+static MalValue net_bytes_read(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeNetSocketState *state = net_state(receiver);
+    return mal_value_from_f64(state == nullptr ? 0 : (f64) state->bytes_read);
+}
+
+static MalValue net_bytes_written(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeNetSocketState *state = net_state(receiver);
+    return mal_value_from_f64(state == nullptr ? 0 : (f64) state->bytes_written);
+}
+
+static MalValue net_socket_set_ref(MalVm *vm, MalValue receiver, MalValue method, bool referenced) {
+    MalNodeNetSocketState *state = net_state(receiver);
+    if (state != nullptr && !state->resolving) {
+        mal_tcp_set_referenced(mal_host(vm), state->operation, referenced);
+    } else {
+        MalValue args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, "connect")), method};
+        net_call_method(vm, receiver, "once", args, 2);
+    }
+    return receiver;
+}
+
+static MalValue net_socket_ref(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    return net_socket_set_ref(vm, receiver, callee, true);
+}
+
+static MalValue net_socket_unref(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    return net_socket_set_ref(vm, receiver, callee, false);
+}
+
+bool mal_node_net_keep_alive_options(MalVm *vm, const MalValue *args, i32 argc, MalNetKeepAlive *out) {
+    static const char *names[] = {"enable", "initialDelay", "interval", "count"};
+    MalValue values[4] = {0};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    bool object = argc > 0 && mal_value_is_object(args[0]);
+    bool ok = true;
+    i32 settings[3] = {0};
+    for (i32 i = 0; ok && i < 4; i++) {
+        if (object) ok = net_get(vm, args[0], names[i], &values[i]);
+        else values[i] = i < argc ? args[i] : mal_value_new_undefined();
+    }
+    for (i32 i = 1; ok && i < 4; i++) {
+        f64 number;
+        if (mal_value_is_undefined(values[i])) continue;
+        ok = mal_vm_to_number(vm, values[i], &number);
+        if (ok) settings[i - 1] = mal_ops_number_value_to_i32(mal_value_from_f64(i == 3 ? number : number / 1000));
+    }
+    if (ok) *out = (MalNetKeepAlive) {mal_value_is_truthy(values[0]), settings[0], settings[1], settings[2]};
+    mal_gc_unroot(&root);
+    return ok;
+}
+
 static MalValue net_socket_set_keep_alive(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
+    MalNetKeepAlive options;
+    if (!mal_node_net_keep_alive_options(vm, args, argc, &options)) return mal_value_new_undefined();
     MalNodeNetSocketState *state = net_state(receiver);
-    bool enabled = argc > 0 && mal_value_is_truthy(args[0]);
-    u32 delay = 0;
-    if (argc > 1 && !mal_value_is_undefined(args[1])) {
-        f64 number;
-        if (!mal_vm_to_number(vm, args[1], &number)) return mal_value_new_undefined();
-        if (isfinite(number) && number > 0) {
-            delay = number > UINT32_MAX ? UINT32_MAX : (u32) number;
-        }
-    }
-    if (state != nullptr && !state->resolving) {
-        (void) mal_tcp_set_keep_alive(
-            mal_host(vm), state->operation, enabled, delay);
+    if (state != nullptr) {
+        state->keep_alive = options;
+        if (!state->resolving) (void) mal_tcp_set_keep_alive(mal_host(vm), state->operation, options);
     }
     return receiver;
 }
@@ -1772,6 +1830,7 @@ static void net_dispatch_progress_in_context(
         return;
     }
     if (progress->kind == MAL_TCP_DATA) {
+        state->bytes_read += progress->length;
         if (state->idle_timeout != nullptr) {
             net_refresh_idle_timeout(vm, state->idle_timeout);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return;
@@ -1881,6 +1940,10 @@ static void net_dispatch_terminal(
     net_set(vm, state->receiver, "destroyed", mal_value_new_boolean(true));
     net_set(vm, state->receiver, "readable", mal_value_new_boolean(false));
     net_set(vm, state->receiver, "writable", mal_value_new_boolean(false));
+    mal_intrinsic_define_data(vm, mal_value_to_object(state->receiver), "bytesRead",
+        mal_value_from_f64((f64) state->bytes_read), MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(state->receiver), "bytesWritten",
+        mal_value_from_f64((f64) state->bytes_written), MAL_PROPERTY_CONFIGURABLE);
     net_set(vm, state->receiver, "readyState", mal_value_from_string(
         mal_intrinsic_ascii(vm, (const byte *) "closed")));
     MalValue close_arg = mal_value_new_boolean(had_error);
@@ -2922,6 +2985,12 @@ void mal_host_install_node_net(
         (const byte *) "setTimeout", 2, net_socket_set_timeout);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]),
         (const byte *) "setNoDelay", 1, net_socket_set_no_delay);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]), (const byte *) "ref", 0, net_socket_ref);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]), (const byte *) "unref", 0, net_socket_unref);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "bytesRead"),
+        "get bytesRead", 0, net_bytes_read, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "bytesWritten"),
+        "get bytesWritten", 0, net_bytes_written, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     roots[2] = net_constructor(vm, "Socket", net_socket_constructor, roots[1]);
     mal_object_set_prototype(mal_value_to_object(roots[2]), mal_value_to_object(
         vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_CONSTRUCTOR]));

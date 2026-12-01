@@ -2,6 +2,7 @@
 
 #include "vm.h"
 #include "node_dns_address.h"
+#include "net.h"
 
 void mal_host_install_node_net(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
@@ -15,6 +16,7 @@ typedef struct MalNodeConnectOptions {
     u32 timeout_ms;
 } MalNodeConnectOptions;
 
+bool mal_node_net_keep_alive_options(MalVm *, const MalValue *, i32 argc, MalNetKeepAlive *);
 bool mal_node_net_connect_options(MalVm *vm, MalValue options, bool numeric, MalNodeConnectOptions *out);
 void mal_node_net_lookup(MalVm *vm, MalValue host, const MalNodeConnectOptions *options, MalValue callback);
 /* Takes one lookup callback result. A socket receives lookup events as records arrive.

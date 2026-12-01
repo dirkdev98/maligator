@@ -296,6 +296,7 @@ static bool tcp_arm_read(MalTcpConnection *connection) {
     connection->read_op = (MalOp) {
         .fd = connection->fd,
         .interest = MAL_IO_READ,
+        .unreferenced = connection->read_op.unreferenced,
         .waker = {.fn = tcp_read_ready, .data = connection},
     };
     return mal_reactor_add_op(&connection->host->reactor, &connection->read_op);
@@ -644,19 +645,22 @@ bool mal_tcp_read_resume(MalHost *host, MalHostHandle operation) {
         || tcp_arm_read(connection);
 }
 
+void mal_tcp_set_referenced(MalHost *host, MalHostHandle operation, bool referenced) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection != nullptr) mal_reactor_op_set_referenced(&connection->read_op, referenced);
+}
+
 bool mal_tcp_set_keep_alive(
-    MalHost *host, MalHostHandle operation, bool enabled, u32 initial_delay_ms) {
+    MalHost *host, MalHostHandle operation, MalNetKeepAlive options) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
     if (connection == nullptr) return false;
-    return mal_net_keep_alive(connection->fd, enabled, initial_delay_ms);
+    return mal_net_keep_alive(connection->fd, options);
 }
 
 bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
     if (connection == nullptr) return false;
-    int value = enabled ? 1 : 0;
-    return setsockopt(connection->fd, IPPROTO_TCP, TCP_NODELAY,
-        &value, sizeof(value)) == 0;
+    return mal_net_no_delay(connection->fd, enabled);
 }
 
 int mal_tcp_tls_create_client_config(
@@ -814,7 +818,6 @@ typedef struct MalTcpListener {
     MalHostHandle operation;
     int fd;
     MalOp accept_op;
-    bool unreferenced;
     struct MalTcpListener *next;
 } MalTcpListener;
 
@@ -823,7 +826,6 @@ static MAL_ISOLATE_LOCAL MalTcpListener *tcp_listeners;
 
 static bool tcp_listener_disarm(MalTcpListener *listener) {
     MalReactor *reactor = &listener->host->reactor;
-    if (listener->accept_op.active && listener->unreferenced) reactor->unreferenced_ops--;
     return mal_reactor_cancel_op(reactor, &listener->accept_op);
 }
 
@@ -883,7 +885,6 @@ static bool tcp_adopt(MalTcpListener *listener, int fd) {
 
 static void tcp_accept_ready(void *data) {
     MalTcpListener *listener = data;
-    if (listener->unreferenced) listener->host->reactor.unreferenced_ops--;
     for (usize turn = 0; turn < 64; turn++) {
         int fd = mal_net_accept_connection(listener->fd);
         if (fd >= 0) {
@@ -910,11 +911,10 @@ static bool tcp_listener_arm(MalTcpListener *listener) {
     listener->accept_op = (MalOp) {
         .fd = listener->fd,
         .interest = MAL_IO_READ,
+        .unreferenced = listener->accept_op.unreferenced,
         .waker = {.fn = tcp_accept_ready, .data = listener},
     };
-    if (!mal_reactor_add_op(&listener->host->reactor, &listener->accept_op)) return false;
-    if (listener->unreferenced) listener->host->reactor.unreferenced_ops++;
-    return true;
+    return mal_reactor_add_op(&listener->host->reactor, &listener->accept_op);
 }
 
 int mal_tcp_listen_start(
@@ -970,9 +970,7 @@ bool mal_tcp_listen_pause(MalHost *host, MalHostHandle operation, bool paused) {
 bool mal_tcp_listen_set_referenced(MalHost *host, MalHostHandle operation, bool referenced) {
     MalTcpListener *listener = tcp_listener_find(host, operation);
     if (listener == nullptr) return false;
-    if (listener->unreferenced != referenced) return true;
-    if (listener->accept_op.active) host->reactor.unreferenced_ops += referenced ? -1 : 1;
-    listener->unreferenced = !referenced;
+    mal_reactor_op_set_referenced(&listener->accept_op, referenced);
     return true;
 }
 

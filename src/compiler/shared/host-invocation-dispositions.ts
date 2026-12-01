@@ -940,7 +940,14 @@ const memberGroups: ReadonlyArray<
 		"ref",
 		"unref",
 	],
-	[["HttpAgent", "HttpsAgent"], requestOptions, "getName", "createConnection"],
+	[
+		["HttpAgent", "HttpsAgent"],
+		requestOptions,
+		"getName",
+		"addRequest",
+		"createSocket",
+		"createConnection",
+	],
 	[
 		[
 			"HttpAgent",
@@ -1022,6 +1029,8 @@ const memberGroups: ReadonlyArray<
 		streamState,
 		"connect",
 		"resetAndDestroy",
+		"ref",
+		"unref",
 		"setTimeout",
 		"setNoDelay",
 		"setKeepAlive",

@@ -133,6 +133,7 @@ void mal_reactor_add_timer(MalReactor *r, MalTimer *t) {
         r->timers = realloc(r->timers, sizeof(MalTimer *) * (usize) r->timer_cap);
     }
     i32 i = r->timer_count++;
+    r->unreferenced_timers += t->unreferenced;
     r->timers[i] = t;
     t->heap_index = i;
     t->postponed_ns = 0;
@@ -144,6 +145,7 @@ void mal_reactor_add_timer(MalReactor *r, MalTimer *t) {
 static MalTimer *mal_timer_remove_at(MalReactor *r, i32 i) {
     MalTimer *removed = r->timers[i];
     i32 last = --r->timer_count;
+    r->unreferenced_timers -= removed->unreferenced;
     removed->heap_index = -1;
     if (i != last) {
         r->timers[i] = r->timers[last];
@@ -158,6 +160,12 @@ static MalTimer *mal_timer_remove_at(MalReactor *r, i32 i) {
 static bool mal_timer_queued(const MalReactor *r, const MalTimer *t) {
     return t->heap_index >= 0 && t->heap_index < r->timer_count &&
         r->timers[t->heap_index] == t;
+}
+
+void mal_reactor_timer_set_referenced(MalReactor *r, MalTimer *t, bool referenced) {
+    if (t->unreferenced == !referenced) return;
+    if (mal_timer_queued(r, t)) r->unreferenced_timers += referenced ? -1 : 1;
+    t->unreferenced = !referenced;
 }
 
 void mal_reactor_cancel_timer(MalReactor *r, MalTimer *t) {
@@ -561,6 +569,7 @@ static bool mal_reactor_dispatch_op(
     op->active = false;
     op->_reactor = nullptr;
     r->pending_ops--;
+    r->unreferenced_ops -= op->unreferenced;
 
 #if MAL_REACTOR_KQUEUE
     bool synced = true;
@@ -689,6 +698,7 @@ void mal_reactor_init(MalReactor *r) {
     r->wake_waker = (MalWaker) {0};
     r->timers = nullptr;
     r->timer_count = 0;
+    r->unreferenced_timers = 0;
     r->timer_cap = 0;
     r->next_timer_sequence = 0;
     r->pending_ops = 0;
@@ -732,6 +742,7 @@ void mal_reactor_free(MalReactor *r) {
     free(r->timers);
     r->timers = nullptr;
     r->timer_count = 0;
+    r->unreferenced_timers = 0;
     r->timer_cap = 0;
     mal_reactor_free_token_list(r->retired_tokens);
     r->retired_tokens = nullptr;
@@ -841,6 +852,12 @@ bool mal_reactor_wake(MalReactor *r) {
     return false;
 }
 
+void mal_reactor_op_set_referenced(MalOp *op, bool referenced) {
+    if (op->unreferenced == !referenced) return;
+    if (op->active) op->_reactor->unreferenced_ops += referenced ? -1 : 1;
+    op->unreferenced = !referenced;
+}
+
 bool mal_reactor_add_op(MalReactor *r, MalOp *op) {
     if (r->backend_fd < 0 || op->fd < 0 || op->waker.fn == nullptr || op->active ||
         op->_reactor != nullptr || op->_queued_ready ||
@@ -866,6 +883,7 @@ bool mal_reactor_add_op(MalReactor *r, MalOp *op) {
     op->active = true;
     op->_reactor = r;
     r->pending_ops++;
+    r->unreferenced_ops += op->unreferenced;
 #if MAL_REACTOR_KQUEUE
     bool added = mal_backend_add_interest(r, state, op->interest);
 #else
@@ -876,6 +894,7 @@ bool mal_reactor_add_op(MalReactor *r, MalOp *op) {
         op->active = false;
         op->_reactor = nullptr;
         r->pending_ops--;
+        r->unreferenced_ops -= op->unreferenced;
         mal_reactor_retire_fd(r, state);
         return false;
     }
@@ -901,6 +920,7 @@ bool mal_reactor_defer_op(MalReactor *r, MalOp *op) {
     r->ready_ops_tail = op;
     r->ready_op_count++;
     r->pending_ops++;
+    r->unreferenced_ops += op->unreferenced;
     return true;
 }
 
@@ -931,6 +951,7 @@ bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
         op->_queued_ready = false;
         r->ready_op_count--;
         r->pending_ops--;
+        r->unreferenced_ops -= op->unreferenced;
         return true;
     }
     MalReactorFd *state = mal_reactor_find_fd(r, op->fd);
@@ -952,6 +973,7 @@ bool mal_reactor_cancel_op(MalReactor *r, MalOp *op) {
     op->active = false;
     op->_reactor = nullptr;
     r->pending_ops--;
+    r->unreferenced_ops -= op->unreferenced;
     mal_reactor_retire_fd(r, state);
     return cancelled;
 }
@@ -1211,6 +1233,7 @@ static void mal_reactor_pump(MalReactor *r, bool blocking) {
         op->_queued_ready = false;
         r->ready_op_count--;
         r->pending_ops--;
+        r->unreferenced_ops -= op->unreferenced;
         MalWaker waker = op->waker;
         waker.fn(waker.data);
     }

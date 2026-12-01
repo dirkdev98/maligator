@@ -58,8 +58,9 @@ bool mal_tcp_write_owned(
 bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation);
 bool mal_tcp_read_pause(MalHost *host, MalHostHandle operation);
 bool mal_tcp_read_resume(MalHost *host, MalHostHandle operation);
+void mal_tcp_set_referenced(MalHost *host, MalHostHandle operation, bool referenced);
 bool mal_tcp_set_keep_alive(
-    MalHost *host, MalHostHandle operation, bool enabled, u32 initial_delay_ms);
+    MalHost *host, MalHostHandle operation, MalNetKeepAlive options);
 bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled);
 /* A client certificate chain and its private key; empty halves present no certificate. */
 typedef struct MalTlsClientIdentity {

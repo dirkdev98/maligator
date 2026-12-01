@@ -56,6 +56,8 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
+    MAL_HTTP_CLIENT_PROGRESS_SOCKET_READABLE,
+    MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA,
 } MalHttpClientProgressKind;
 
 typedef struct MalHttpClientProgress {
@@ -142,6 +144,19 @@ MalHttpStreamEnd mal_http_client_stream_end(MalHost *, MalHostHandle);
 void mal_http_client_stream_written(MalHost *, MalHostHandle);
 bool mal_http_client_stream_blocked(MalHost *, MalHostHandle);
 bool mal_http_client_stream_reusable(MalHost *, MalHostHandle);
+/* Borrows the current transport across pool transfers. Counters survive transport close. */
+typedef struct MalHttpAgentSocket {
+    struct MalHttpClient *transport;
+    u64 bytes_read;
+    u64 bytes_written;
+} MalHttpAgentSocket;
+
+void mal_http_agent_socket_bind(MalHost *, MalHostHandle, MalHttpAgentSocket *);
+void mal_http_agent_socket_unbind(MalHttpAgentSocket *);
+void mal_http_agent_socket_read(MalHost *, MalHostHandle, bool observe);
+void mal_http_agent_socket_ref(MalHttpAgentSocket *, bool referenced);
+void mal_http_agent_socket_no_delay(MalHttpAgentSocket *, bool enabled);
+void mal_http_agent_socket_keep_alive(MalHttpAgentSocket *, MalNetKeepAlive options);
 bool mal_http_agent_endpoints(MalHost *, MalHostHandle, MalNetEndpoint *, MalNetEndpoint *);
 /* After upload and response consumption, finish the operation and optionally transfer
  * its connection to the Agent. The idle handle owns the socket until checkout or close. */

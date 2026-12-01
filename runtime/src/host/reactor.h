@@ -51,6 +51,7 @@ typedef struct MalOp {
     struct MalOp *_ready_next;
     bool active; /* true while registered; cleared when it fires or is cancelled */
     bool _queued_ready;
+    bool unreferenced;
 } MalOp;
 
 static_assert(sizeof(MalOp) <= 48, "MalOp outgrew its 48-byte layout");
@@ -81,6 +82,7 @@ typedef struct MalTimer {
     i64 postponed_ns;
     MalWaker waker;
     i32 heap_index;
+    bool unreferenced;
     u64 sequence;
 } MalTimer;
 
@@ -107,6 +109,7 @@ struct MalReactor {
     MalTimer **timers;
     i32 timer_count;
     i32 timer_cap;
+    i32 unreferenced_timers;
     u64 next_timer_sequence;
 
     /* Count of registered fd ops (so the scheduler knows when work remains). */
@@ -172,6 +175,7 @@ bool mal_reactor_add_op(MalReactor *r, MalOp *op);
  * EAGAIN can re-register the op through mal_reactor_add_op. */
 bool mal_reactor_defer_op(MalReactor *r, MalOp *op);
 bool mal_reactor_cancel_op(MalReactor *r, MalOp *op);
+void mal_reactor_op_set_referenced(MalOp *op, bool referenced);
 
 /* Register a positive, unreaped child PID. Returns 0 or an errno. A successful
  * add may call the waker immediately if the child has already exited. Cancelling
@@ -183,6 +187,7 @@ void mal_reactor_process_set_referenced(MalReactorProcess *process, bool referen
 /* Register / cancel a one-shot timer. */
 void mal_reactor_add_timer(MalReactor *r, MalTimer *t);
 void mal_reactor_cancel_timer(MalReactor *r, MalTimer *t);
+void mal_reactor_timer_set_referenced(MalReactor *r, MalTimer *t, bool referenced);
 
 /* Move a timer's deadline, queueing it if needed. A queued timer that only moves
  * later keeps its heap slot and is re-keyed when that slot comes due, so an

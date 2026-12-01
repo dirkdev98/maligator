@@ -3240,6 +3240,8 @@ function netSocketMethods(kind: "NetSocket" | "TlsSocket") {
 				"connect",
 				"end",
 				"resetAndDestroy",
+				"ref",
+				"unref",
 				"setTimeout",
 				"setNoDelay",
 				"setKeepAlive",
@@ -3304,6 +3306,11 @@ const socketProperties = exportsWithContracts(
 const clientSocketProperties = new Map([
 	...socketProperties,
 	...exportsWithContracts([
+		numericResult("Socket byte counters accumulate over the connection lifetime."),
+		"bytesRead",
+		"bytesWritten",
+	]),
+	...exportsWithContracts([
 		{
 			kind: "return",
 			value: {
@@ -3346,7 +3353,7 @@ function httpAgentMethods(kind: "HttpAgent" | "HttpsAgent") {
 	return new Map([
 		...emitterMethods(kind),
 		...exportsWithContracts(
-			[returned(UNDEFINED), "destroy"],
+			[returned(UNDEFINED), "destroy", "addRequest", "createSocket"],
 			[returned(STRING), "getName"],
 			[mutableDispatch, "createConnection"],
 		),
