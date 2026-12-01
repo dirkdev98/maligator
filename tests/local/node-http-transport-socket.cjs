@@ -129,6 +129,38 @@ async function observeTransport() {
 	console.log("pass");
 }
 
+async function observeOnceOnReuse() {
+	const agent = new transport.Agent({ keepAlive: true, maxSockets: 1 });
+	let raw = 0;
+	let socket;
+	const removed = () => assert.fail("removed data listener ran");
+	for (let i = 0; i < 3; i++) {
+		await new Promise((resolve, reject) => {
+			const req = transport.get(
+				{ ...endpoint, path: "/proxy", headers: { "x-origin": "body" }, agent },
+				(res) => {
+					if (i === 1) assert.equal(raw, 1);
+					res.on("end", resolve);
+					res.resume();
+				},
+			);
+			req.on("error", reject);
+			req.on("socket", (current) => {
+				if (socket) assert.equal(current, socket);
+				socket = current;
+				if (i === 1) {
+					socket.on("data", removed);
+					socket.off("data", removed);
+					socket.prependOnceListener("data", () => raw++);
+				}
+			});
+		});
+	}
+	assert.equal(raw, 1);
+	agent.destroy();
+	console.log("pass");
+}
+
 async function proxyHooks() {
 	class ProxyAgent extends http.Agent {
 		addRequest(req, options) {
@@ -168,6 +200,7 @@ else if (mode.startsWith("peer")) peerLifetime();
 else if (mode.startsWith("pool") || mode === "suppliedPool") poolLifetime();
 else if (mode === "transport") observeTransport();
 else if (mode === "proxy") proxyHooks();
+else if (mode === "onceOnReuse") observeOnceOnReuse();
 else if (mode === "active" || mode === "activeRef") {
 	const request = transport.request(endpoint);
 	request.on("error", () => {});

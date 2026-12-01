@@ -29,12 +29,35 @@
 
 #define EE_WEC (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 
-// Installed by the isolate's process module; other isolates install their own.
-static MAL_ISOLATE_LOCAL MalNodeEventsChangeHook ee_change_hook;
+static MAL_ISOLATE_LOCAL MalNodeEventsChangeHook *ee_intrinsic_hooks;
+static MAL_ISOLATE_LOCAL MalNodeEventsChangeHook *ee_receiver_hooks[128];
+static MAL_ISOLATE_LOCAL usize ee_watched_receivers;
 static MAL_ISOLATE_LOCAL f64 ee_default_max_listeners = 10;
 
-void mal_node_events_set_change_hook(MalNodeEventsChangeHook hook) {
-    ee_change_hook = hook;
+static MalNodeEventsChangeHook **ee_receiver_bucket(MalValue receiver) {
+    uptr address = (uptr) mal_value_to_object(receiver) >> 4;
+    return &ee_receiver_hooks[(address ^ (address >> 9)) % countof(ee_receiver_hooks)];
+}
+
+void mal_node_events_watch_changes(MalNodeEventsChangeHook *hook) {
+    MalNodeEventsChangeHook **head = &ee_intrinsic_hooks;
+    if (mal_value_is_object(hook->receiver)) {
+        head = ee_receiver_bucket(hook->receiver);
+        ee_watched_receivers++;
+    }
+    hook->next = *head;
+    *head = hook;
+}
+
+void mal_node_events_unwatch_changes(MalNodeEventsChangeHook *hook) {
+    MalNodeEventsChangeHook **link = &ee_intrinsic_hooks;
+    if (mal_value_is_object(hook->receiver)) {
+        link = ee_receiver_bucket(hook->receiver);
+        ee_watched_receivers--;
+    }
+    while (*link != hook) link = &(*link)->next;
+    *link = hook->next;
+    hook->next = nullptr;
 }
 
 static MalKey ee_name_key(MalVm *vm, const char *name) {
@@ -42,8 +65,12 @@ static MalKey ee_name_key(MalVm *vm, const char *name) {
 }
 
 static void ee_notify_changed(MalVm *vm, MalValue receiver) {
-    if (ee_change_hook != nullptr) {
-        ee_change_hook(vm, receiver);
+    for (MalNodeEventsChangeHook *hook = ee_intrinsic_hooks; hook != nullptr; hook = hook->next) {
+        if (vm->intrinsics[hook->intrinsic] == receiver) hook->changed(vm, receiver, hook->owner);
+    }
+    if (ee_watched_receivers == 0) return;
+    for (MalNodeEventsChangeHook *hook = *ee_receiver_bucket(receiver); hook != nullptr; hook = hook->next) {
+        if (hook->receiver == receiver) hook->changed(vm, receiver, hook->owner);
     }
 }
 

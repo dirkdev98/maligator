@@ -101,8 +101,6 @@ typedef struct MalHttpClient {
     bool no_delay;
     MalNetKeepAlive tcp_keep_alive;
     MalHttpAgentSocket *socket;
-    bool socket_read_pending;
-    MalHttpClientProgress *socket_data;
     bool supplied_stream;
     char *local_address;
     bool response_reusable;
@@ -328,14 +326,6 @@ static MalHttpClient *client_find(MalHost *host, MalHostHandle operation) {
     return mal_host_operation_owner(&host->tasks, operation);
 }
 
-static bool client_progress(MalHttpClient *, MalHttpClientProgress *);
-
-static bool client_publish_socket_data(MalHttpClient *client) {
-    MalHttpClientProgress *data = client->socket_data;
-    client->socket_data = nullptr;
-    return data == nullptr || client_progress(client, data);
-}
-
 static void client_destroy(MalHttpClient *client) {
     if (client == nullptr) return;
     if (client->socket != nullptr) mal_http_agent_socket_unbind(client->socket);
@@ -365,7 +355,6 @@ static void client_destroy(MalHttpClient *client) {
     free(client->host_name);
     mal_http_codec_free(&client->codec);
     free(client->read_buffer);
-    mal_http_client_progress_free(client->socket_data);
     MalHttpClientWireWrite *write = client->write_head;
     while (write != nullptr) {
         MalHttpClientWireWrite *next = write->next;
@@ -382,7 +371,6 @@ static void client_destroy(MalHttpClient *client) {
 static void client_complete(
     MalHttpClient *client, MalHostTerminalResult terminal,
     MalHttpClientResult *result) {
-    (void) client_publish_socket_data(client);
     if (!mal_host_operation_complete(
             &client->host->tasks, client->operation, terminal, result,
             mal_http_client_result_free)) {
@@ -667,7 +655,7 @@ static void client_unref_if_read_blocked(MalHttpClient *client) {
 }
 
 static bool client_arm_read(MalHttpClient *client) {
-    if (client->read_op.active || client->socket_read_pending || client->fd < 0 || client->read_ended
+    if (client->read_op.active || client->fd < 0 || client->read_ended
         || (client->response_complete && client->request_complete)) {
         return true;
     }
@@ -753,7 +741,6 @@ static bool client_handle_response_event(MalHttpClient *client) {
     if (event == MAL_HTTP_CODEC_EVENT_COMPLETE) {
         mal_http_codec_clear_event(&client->codec);
         if (!client->response_head_seen) return true;
-        if (!client_publish_socket_data(client)) return false;
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
         if (progress == nullptr) return false;
         progress->kind = MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE;
@@ -950,10 +937,10 @@ static ssize_t client_transport_write(MalHttpClient *client, const byte *bytes, 
         : client->tls_operations->write(client, bytes, length);
 }
 
-static bool client_socket_read(MalHttpClient *client, const byte *bytes, usize length,
-    bool observe, MalHttpClientProgress **raw) {
-    if (client->socket != nullptr) client->socket->bytes_read += length;
-    if (!observe || length == 0) return true;
+static bool client_socket_read(MalHttpClient *client, const byte *bytes, usize length) {
+    if (client->socket == nullptr) return true;
+    client->socket->bytes_read += length;
+    if (!client->socket->observe_data) return true;
     MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
     if (progress == nullptr || (progress->bytes = malloc(length)) == nullptr) {
         free(progress);
@@ -962,20 +949,18 @@ static bool client_socket_read(MalHttpClient *client, const byte *bytes, usize l
     memcpy(progress->bytes, bytes, length);
     progress->length = length;
     progress->kind = MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA;
-    *raw = progress;
-    return true;
+    return client_progress(client, progress);
 }
 
-static void client_read(MalHttpClient *client, bool observe) {
+static void client_read_ready(void *data) {
+    MalHttpClient *client = data;
     if (client->response_complete) {
         byte discard[4096];
         usize turn = 0;
         while (turn < MAL_HTTP_CLIENT_IO_TURN) {
             ssize_t count = client_transport_read(client, discard, sizeof(discard));
             if (count > 0) {
-                MalHttpClientProgress *raw = nullptr;
-                if (!client_socket_read(client, discard, (usize) count, observe, &raw)
-                    || (raw != nullptr && !client_progress(client, raw))) {
+                if (!client_socket_read(client, discard, (usize) count)) {
                     client_fail(client, "Socket read delivery failed");
                     return;
                 }
@@ -1052,35 +1037,14 @@ static void client_read(MalHttpClient *client, bool observe) {
     }
     MalHost *host = client->host;
     MalHostHandle operation = client->operation;
-    if (turn && !client_socket_read(client, client->read_buffer + client->read_length - turn, turn, observe, &client->socket_data)) {
+    if (turn && !client_socket_read(client, client->read_buffer + client->read_length - turn, turn)) {
         client_fail(client, "Socket read allocation failed");
         return;
     }
     client_process_response(client);
     if (client_find(host, operation) != client) return;
-    if (!client_publish_socket_data(client)) { client_fail(client, "Socket read delivery failed"); return; }
     if (client->tls != nullptr)
         client_write_ready(client);
-}
-
-static void client_read_ready(void *data) {
-    MalHttpClient *client = data;
-    if (client->socket == nullptr) {
-        client_read(client, false);
-        return;
-    }
-    // The mutator can be idle during this waker. VM dispatch checks whether a listener needs a wire copy.
-    MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
-    if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_SOCKET_READABLE;
-    client->socket_read_pending = true;
-    if (progress == nullptr || !client_progress(client, progress)) client_fail(client, "Socket readiness delivery failed");
-}
-
-void mal_http_agent_socket_read(MalHost *host, MalHostHandle operation, bool observe) {
-    MalHttpClient *client = client_find(host, operation);
-    if (client == nullptr || !client->socket_read_pending) return;
-    client->socket_read_pending = false;
-    client_read(client, observe);
 }
 
 static bool client_finish_write(MalHttpClient *client, MalHttpClientWireWrite *write) {

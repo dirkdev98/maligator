@@ -325,6 +325,7 @@ typedef struct MalNodeHttpAgentSocket {
     bool stream_idle;
     MalValue listeners[HTTP_STREAM_EVENTS];
     i64 timeout_id;
+    MalNodeEventsChangeHook listener_hook;
     struct MalNodeHttpAgentSocket *next;
 } MalNodeHttpAgentSocket;
 
@@ -2953,6 +2954,7 @@ static void http_client_cleanup(MalVm *vm) {
         if (socket->idle != nullptr && mal_http_agent_idle_closed(socket->idle)) http_idle_closes--;
         mal_http_agent_socket_unbind(&socket->transport);
         mal_http_agent_idle_free(socket->idle);
+        if (!socket->supplied) mal_node_events_unwatch_changes(&socket->listener_hook);
         free(socket);
     }
     MalNodeHttpClientState **client_link = &http_clients;
@@ -3578,6 +3580,11 @@ static MalNodeHttpAgentSocket *http_agent_socket(MalVm *vm, MalValue value) {
     return nullptr;
 }
 
+static void http_socket_listeners_changed(MalVm *vm, MalValue receiver, void *owner) {
+    MalNodeHttpAgentSocket *socket = owner;
+    socket->transport.observe_data = mal_node_events_listener_count(vm, receiver, "data") != 0;
+}
+
 static MalValue http_agent_socket_closed(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
@@ -3624,6 +3631,7 @@ static void http_agent_forget(MalNodeHttpAgentSocket *s) {
             http_call_method(vm, roots[0], "destroy", nullptr, 0);
         mal_gc_unroot(&root);
     }
+    if (!s->supplied) mal_node_events_unwatch_changes(&s->listener_hook);
     free(s);
 }
 
@@ -3843,6 +3851,11 @@ static MalNodeHttpAgentSocket *http_agent_new_socket(MalNodeHttpClientState *sta
     http_agent_sockets = s;
     if (mal_value_is_object(s->agent)) http_define(vm, s->agent, "totalSocketCount", mal_value_from_f64(http_agent_number(vm, s->agent, "totalSocketCount") + 1));
     if (s->supplied) return s;
+    s->listener_hook = (MalNodeEventsChangeHook) {
+        .receiver = socket, .changed = http_socket_listeners_changed, .owner = s,
+    };
+    mal_node_events_watch_changes(&s->listener_hook);
+    http_socket_listeners_changed(vm, socket, s);
     if (state->secure) {
         MalValue tls = vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE];
         MalValue proto = mal_vm_function_prototype(vm, http_agent_field(vm, tls, "TLSSocket"));
@@ -5869,11 +5882,6 @@ static void http_client_dispatch_progress(
             http_stream_written, &state->request, 1));
         http_call_method(vm, state->assigned->socket, "write", args, 2);
         mal_gc_unroot(&root);
-        return;
-    }
-    if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_SOCKET_READABLE) {
-        bool observe = state->assigned != nullptr && mal_node_events_listener_count(vm, state->assigned->socket, "data") != 0;
-        mal_http_agent_socket_read(mal_host(vm), state->operation, observe);
         return;
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA) {

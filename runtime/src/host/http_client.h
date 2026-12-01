@@ -56,7 +56,6 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
-    MAL_HTTP_CLIENT_PROGRESS_SOCKET_READABLE,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA,
 } MalHttpClientProgressKind;
 
@@ -149,11 +148,11 @@ typedef struct MalHttpAgentSocket {
     struct MalHttpClient *transport;
     u64 bytes_read;
     u64 bytes_written;
+    bool observe_data;
 } MalHttpAgentSocket;
 
 void mal_http_agent_socket_bind(MalHost *, MalHostHandle, MalHttpAgentSocket *);
 void mal_http_agent_socket_unbind(MalHttpAgentSocket *);
-void mal_http_agent_socket_read(MalHost *, MalHostHandle, bool observe);
 void mal_http_agent_socket_ref(MalHttpAgentSocket *, bool referenced);
 void mal_http_agent_socket_no_delay(MalHttpAgentSocket *, bool enabled);
 void mal_http_agent_socket_keep_alive(MalHttpAgentSocket *, MalNetKeepAlive options);

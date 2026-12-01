@@ -851,13 +851,9 @@ static void mal_process_sync_signal(MalVm *vm, MalHostSignal signal) {
 /* node:events change hook: re-derive both dispositions from the current listener
  * counts. Re-deriving rather than tracking transitions is what makes
  * removeAllListeners() — which clears every event at once — come out right. */
-static void mal_process_listeners_changed(MalVm *vm, MalValue receiver) {
-    MalValue process = mal_process_object(vm);
-    if (!mal_value_is_object(process) || !mal_value_is_object(receiver)
-        || mal_value_to_object(receiver) != mal_value_to_object(process)) {
-        return;
-    }
-    mal_ipc_process_listeners_changed(vm, process);
+static void mal_process_listeners_changed(MalVm *vm, MalValue receiver, void *owner) {
+    (void) owner;
+    mal_ipc_process_listeners_changed(vm, receiver);
     for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
         mal_process_sync_signal(vm, (MalHostSignal) i);
     }
@@ -1625,7 +1621,11 @@ void mal_host_install_process(
     sigaction(SIGPIPE, &ignored, nullptr);
 
     if (!mal_process_hooks_registered) {
-        mal_node_events_set_change_hook(mal_process_listeners_changed);
+        static MAL_ISOLATE_LOCAL MalNodeEventsChangeHook hook = {
+            .receiver = MAL_VALUE_UNDEFINED, .intrinsic = MAL_INTRINSIC_NODE_PROCESS_MODULE,
+            .changed = mal_process_listeners_changed,
+        };
+        mal_node_events_watch_changes(&hook);
         mal_host_register_macrotask_drain(mal_process_drain_signals, true);
         mal_host_register_idle_notify(mal_process_emit_before_exit);
         mal_host_register_exit_notify(mal_process_finish);

@@ -67,6 +67,11 @@ afterAll(async () => {
 });
 it.each([
 	["observes wire bytes and counters over reused connections", "transport", "pass"],
+	[
+		"delivers raw bytes before the response to a once listener on a reused socket",
+		"onceOnReuse",
+		"pass",
+	],
 	["routes a request through Agent admission and creation overrides", "proxy", "pass"],
 	["propagates the error from a destroyed request socket", "destroy", "error\nclose"],
 	["exits with an unreferenced client", "client", "idle"],
