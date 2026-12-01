@@ -301,17 +301,11 @@ compilation both contribute to developer-loop latency.
       compiled javascript-v2 records phase five-fold; find the lost native specialization
       before retrying.
 
-- [ ] Make own-table property loads cheaper without taxing other code. In compiled
-      Express, `mal_vm_property_try_load_static_rows` and the property IC take 8-9% of
-      samples, dominated by own-table hits with no polymorphic rows walked. A fast own-slot
-      check lowered Express instructions but raised compiled javascript-v2 text and number
-      phases by about 0.3%; find a layout or emission change that helps both. Raw
-      in-process Express sends about 49 own-table hits per request out of line, each
-      44-52 instructions more than an own-slot hit: 22.5 are router's `shouldTrace`
-      reading the five channels of a TracingChannel, whose fields live in its overflow
-      table, and about 20 read `app`'s own properties such as `app.settings`. Defining
-      the TracingChannel fields into its shape would take the first group inline
-      without new emitted code.
+- [ ] Reduce the cost of own-table reads on the Express application object. About
+      20 reads per raw in-process request look up properties such as `app.settings`
+      in the overflow table. Check which application properties could keep shape
+      slots before changing the shared property cache. A previous own-slot check
+      raised compiled javascript-v2 text and number phase costs by about 0.3%.
 
 ## World-knowledge ladder
 
@@ -979,6 +973,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       failures. Publish WebAssembly as the sole intentional exception.
 
 # Node and ecosystem compatibility
+
+- [ ] Format Node's coded errors with their code. Node prints
+      `Error [ERR_UNHANDLED_ERROR]: Unhandled error. ('boom')` from `String(error)` and
+      the first stack line of every error it creates with a code; errors from
+      `mal_node_throw_code*` print `Error: Unhandled error. ('boom')`, so uncaught
+      reports and logged errors differ for every Node error code.
 
 - [ ] Match Node's invalid-argument diagnostic inspection, including custom inspect
       hooks and thrown-hook precedence. Buffer validators and copyBytesFrom currently
