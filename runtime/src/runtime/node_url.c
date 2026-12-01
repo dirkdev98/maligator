@@ -46,9 +46,34 @@ static void url_set(MalVm *vm, MalValue object, const char *name, MalValue value
                               (const byte *) name, value, URL_VISIBLE);
 }
 
+typedef enum UrlField {
+    URL_FIELD_PROTOCOL,
+    URL_FIELD_SLASHES,
+    URL_FIELD_AUTH,
+    URL_FIELD_HOST,
+    URL_FIELD_PORT,
+    URL_FIELD_HOSTNAME,
+    URL_FIELD_HASH,
+    URL_FIELD_SEARCH,
+    URL_FIELD_QUERY,
+    URL_FIELD_PATHNAME,
+    URL_FIELD_PATH,
+    URL_FIELD_HREF,
+} UrlField;
+
 static const char *const url_field_names[] = {
-    "protocol", "slashes", "auth", "host", "port", "hostname", "hash",
-    "search", "query", "pathname", "path", "href",
+    [URL_FIELD_PROTOCOL] = "protocol",
+    [URL_FIELD_SLASHES] = "slashes",
+    [URL_FIELD_AUTH] = "auth",
+    [URL_FIELD_HOST] = "host",
+    [URL_FIELD_PORT] = "port",
+    [URL_FIELD_HOSTNAME] = "hostname",
+    [URL_FIELD_HASH] = "hash",
+    [URL_FIELD_SEARCH] = "search",
+    [URL_FIELD_QUERY] = "query",
+    [URL_FIELD_PATHNAME] = "pathname",
+    [URL_FIELD_PATH] = "path",
+    [URL_FIELD_HREF] = "href",
 };
 
 static_assert(countof(url_field_names) <= MAL_SHAPE_MAX_INLINE_SLOTS,
@@ -210,13 +235,17 @@ static bool url_string_starts(MalString *string, c16 first) {
 }
 
 static void url_format_append_escaped(UrlBuffer *buffer, MalString *string, bool pathname) {
-    const c16 *units = mal_string_code_units(string);
-    usize length = mal_string_length(string);
-    for (usize i = 0; i < length; i++) {
-        if (units[i] == '#') url_buffer_ascii(buffer, "%23");
-        else if (pathname && units[i] == '?') url_buffer_ascii(buffer, "%3F");
-        else url_buffer_char(buffer, units[i]);
+    MalStringSegment units = mal_string_flat_segment(string);
+    usize start = 0;
+    for (usize i = 0; i < units.length; i++) {
+        c16 unit = mal_string_segment_code_unit_at(&units, i);
+        if (unit == '#' || (pathname && unit == '?')) {
+            mal_text_buffer_append_range(buffer, string, start, i - start);
+            url_buffer_ascii(buffer, unit == '#' ? "%23" : "%3F");
+            start = i + 1;
+        }
     }
+    mal_text_buffer_append_range(buffer, string, start, units.length - start);
 }
 
 /* Object queries are serialized before selecting search so query getters can
@@ -1305,6 +1334,9 @@ static bool url_ascii_alnum(c16 unit) {
 }
 
 static MalValue url_units_value(MalVm *vm, const c16 *units, usize length) {
+    if (length <= MAL_STRING_CELL_CODE_UNITS) {
+        return mal_value_from_string(mal_string_new_copy(&vm->heap, units, length));
+    }
     UrlBuffer buffer = {0};
     url_buffer_append(&buffer, units, length);
     if (buffer.status != MAL_TEXT_BUFFER_OK) {
@@ -1375,7 +1407,24 @@ static const char *url_escaped_code(c16 unit) {
     }
 }
 
-static bool url_set_query(MalVm *vm, MalValue self, const c16 *units, usize length, bool parse_query) {
+// A module parse owns its new Url until it returns. A prototype call can receive
+// an existing object with arbitrary descriptors and a different field layout.
+typedef struct UrlParseTarget {
+    MalValue object;
+    bool fresh;
+} UrlParseTarget;
+
+static void url_parse_set(MalVm *vm, UrlParseTarget target, UrlField field, MalValue value) {
+    if (target.fresh) mal_object_field_store(mal_value_to_object(target.object), field, value);
+    else url_set(vm, target.object, url_field_names[field], value);
+}
+
+static MalValue url_parse_get(MalVm *vm, UrlParseTarget target, UrlField field) {
+    if (target.fresh) return mal_object_field_load(mal_value_to_object(target.object), field);
+    return url_get(vm, target.object, url_field_names[field]);
+}
+
+static bool url_set_query(MalVm *vm, UrlParseTarget target, const c16 *units, usize length, bool parse_query) {
     MalValue query = url_units_value(vm, units, length);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     if (parse_query) {
@@ -1385,21 +1434,21 @@ static bool url_set_query(MalVm *vm, MalValue self, const c16 *units, usize leng
         mal_gc_unroot(&root);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     }
-    url_set(vm, self, "query", query);
+    url_parse_set(vm, target, URL_FIELD_QUERY, query);
     return true;
 }
 
-static void url_set_empty_query(MalVm *vm, MalValue self) {
-    url_set(vm, self, "search", mal_value_new_null());
-    url_set(vm, self, "query", mal_value_from_object(mal_object_new(&vm->heap, nullptr)));
+static void url_set_empty_query(MalVm *vm, UrlParseTarget target) {
+    url_parse_set(vm, target, URL_FIELD_SEARCH, mal_value_new_null());
+    url_parse_set(vm, target, URL_FIELD_QUERY, mal_value_from_object(mal_object_new(&vm->heap, nullptr)));
 }
 
-static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool parse_query, bool slashes_denote_host) {
+static MalValue url_parse_into(MalVm *vm, UrlParseTarget target, MalValue input, bool parse_query, bool slashes_denote_host) {
     if (!mal_value_is_string(input)) {
         mal_node_throw_invalid_arg_type(vm, "url", "of type string", input);
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {self, input, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue roots[] = {target.object, input, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalString *source = mal_value_to_string(roots[1]);
@@ -1466,16 +1515,16 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
         }
         if (simple) {
             roots[2] = url_units_value(vm, rest.data, rest.length);
-            url_set(vm, roots[0], "path", roots[2]);
-            url_set(vm, roots[0], "href", roots[2]);
-            url_set(vm, roots[0], "pathname", url_units_value(vm, rest.data, question));
+            url_parse_set(vm, target, URL_FIELD_PATH, roots[2]);
+            url_parse_set(vm, target, URL_FIELD_HREF, roots[2]);
+            url_parse_set(vm, target, URL_FIELD_PATHNAME, url_units_value(vm, rest.data, question));
             if (question < rest.length) {
-                url_set(vm, roots[0], "search", url_units_value(vm, rest.data + question, rest.length - question));
-                if (!url_set_query(vm, roots[0], rest.data + question + 1, rest.length - question - 1, parse_query)) {
+                url_parse_set(vm, target, URL_FIELD_SEARCH, url_units_value(vm, rest.data + question, rest.length - question));
+                if (!url_set_query(vm, target, rest.data + question + 1, rest.length - question - 1, parse_query)) {
                     goto done;
                 }
             } else if (parse_query) {
-                url_set_empty_query(vm, roots[0]);
+                url_set_empty_query(vm, target);
             }
             result = roots[0];
             goto done;
@@ -1501,7 +1550,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
             lower_proto[i] = unit >= 'A' && unit <= 'Z' ? (c16) (unit + 32) : unit;
         }
         lower_length = proto_length;
-        url_set(vm, roots[0], "protocol", url_units_value(vm, lower_proto, lower_length));
+        url_parse_set(vm, target, URL_FIELD_PROTOCOL, url_units_value(vm, lower_proto, lower_length));
         url_units_drop_front(&rest, proto_length);
     }
     bool hostless = proto && url_lower_protocol_is(lower_proto, lower_length, url_hostless_names, 2);
@@ -1518,7 +1567,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
         slashes = rest.length >= 2 && rest.data[0] == '/' && rest.data[1] == '/';
         if (slashes && !(proto && hostless)) {
             url_units_drop_front(&rest, 2);
-            url_set(vm, roots[0], "slashes", mal_value_new_boolean(true));
+            url_parse_set(vm, target, URL_FIELD_SLASHES, mal_value_new_boolean(true));
         }
     }
     if (!hostless && (slashes || (proto && !url_lower_protocol_is(original_proto, proto_length, url_slashed_names,
@@ -1560,7 +1609,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
             roots[2] = auth;
             roots[2] = mal_builtin_uri_decode_known(vm, mal_value_to_string(roots[2]), false);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-            url_set(vm, roots[0], "auth", roots[2]);
+            url_parse_set(vm, target, URL_FIELD_AUTH, roots[2]);
             host_start = (usize) at_sign + 1;
         }
         usize host_stop = non_host == -1 ? rest.length : (usize) non_host;
@@ -1571,7 +1620,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
         while (digits > host_start && rest.data[digits - 1] >= '0' && rest.data[digits - 1] <= '9') digits--;
         if (digits > host_start && rest.data[digits - 1] == ':') {
             if (digits < host_stop) {
-                url_set(vm, roots[0], "port", url_units_value(vm, rest.data + digits, host_stop - digits));
+                url_parse_set(vm, target, URL_FIELD_PORT, url_units_value(vm, rest.data + digits, host_stop - digits));
             }
             hostname_stop = digits - 1;
         }
@@ -1645,12 +1694,11 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
                 goto done;
             }
         }
-        MalValue port = mal_value_new_undefined();
-        mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "port"), &port);
+        MalValue port = url_parse_get(vm, target, URL_FIELD_PORT);
         roots[3] = mal_value_is_truthy(port)
             ? url_concat(vm, roots[2], url_concat(vm, mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) ":")), port))
             : roots[2];
-        url_set(vm, roots[0], "host", roots[3]);
+        url_parse_set(vm, target, URL_FIELD_HOST, roots[3]);
         if (ipv6) {
             MalString *name = mal_value_to_string(roots[2]);
             roots[2] = url_slice(vm, name, 1, mal_string_length(name) - 1);
@@ -1662,7 +1710,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
                 }
             }
         }
-        url_set(vm, roots[0], "hostname", roots[2]);
+        url_parse_set(vm, target, URL_FIELD_HOSTNAME, roots[2]);
     }
     if (!hostless) {
         usize escaped = 0;
@@ -1690,7 +1738,7 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
     i64 question = -1, hash_index = -1;
     for (usize i = 0; i < rest.length; i++) {
         if (rest.data[i] == '#') {
-            url_set(vm, roots[0], "hash", url_units_value(vm, rest.data + i, rest.length - i));
+            url_parse_set(vm, target, URL_FIELD_HASH, url_units_value(vm, rest.data + i, rest.length - i));
             hash_index = (i64) i;
             break;
         }
@@ -1698,38 +1746,35 @@ static MalValue url_parse_into(MalVm *vm, MalValue self, MalValue input, bool pa
     }
     if (question != -1) {
         usize stop = hash_index == -1 ? rest.length : (usize) hash_index;
-        url_set(vm, roots[0], "search", url_units_value(vm, rest.data + question, stop - (usize) question));
-        if (!url_set_query(vm, roots[0], rest.data + question + 1, stop - (usize) question - 1, parse_query)) goto done;
+        url_parse_set(vm, target, URL_FIELD_SEARCH, url_units_value(vm, rest.data + question, stop - (usize) question));
+        if (!url_set_query(vm, target, rest.data + question + 1, stop - (usize) question - 1, parse_query)) goto done;
     } else if (parse_query) {
-        url_set_empty_query(vm, roots[0]);
+        url_set_empty_query(vm, target);
     }
     bool use_question = question != -1 && (hash_index == -1 || question < hash_index);
     i64 first = use_question ? question : hash_index;
     if (first == -1) {
-        if (rest.length > 0) url_set(vm, roots[0], "pathname", url_units_value(vm, rest.data, rest.length));
+        if (rest.length > 0) url_parse_set(vm, target, URL_FIELD_PATHNAME, url_units_value(vm, rest.data, rest.length));
     } else if (first > 0) {
-        url_set(vm, roots[0], "pathname", url_units_value(vm, rest.data, (usize) first));
+        url_parse_set(vm, target, URL_FIELD_PATHNAME, url_units_value(vm, rest.data, (usize) first));
     }
-    MalValue hostname_value = mal_value_new_undefined();
-    MalValue pathname_value = mal_value_new_undefined();
-    mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "hostname"), &hostname_value);
-    mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "pathname"), &pathname_value);
+    MalValue hostname_value = url_parse_get(vm, target, URL_FIELD_HOSTNAME);
+    MalValue pathname_value = url_parse_get(vm, target, URL_FIELD_PATHNAME);
     if (proto && url_lower_protocol_is(lower_proto, lower_length, url_slashed_names, countof(url_slashed_names))
         && mal_value_is_truthy(hostname_value) && !mal_value_is_truthy(pathname_value)) {
-        url_set(vm, roots[0], "pathname", mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "/")));
+        url_parse_set(vm, target, URL_FIELD_PATHNAME, mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "/")));
     }
-    MalValue search_value = mal_value_new_undefined();
-    mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "pathname"), &pathname_value);
-    mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "search"), &search_value);
+    pathname_value = url_parse_get(vm, target, URL_FIELD_PATHNAME);
+    MalValue search_value = url_parse_get(vm, target, URL_FIELD_SEARCH);
     if (mal_value_is_truthy(pathname_value) || mal_value_is_truthy(search_value)) {
         roots[2] = pathname_value;
         roots[3] = search_value;
-        url_set(vm, roots[0], "path", url_concat(vm, mal_value_is_truthy(roots[2]) ? roots[2] : mal_value_new_undefined(),
+        url_parse_set(vm, target, URL_FIELD_PATH, url_concat(vm, mal_value_is_truthy(roots[2]) ? roots[2] : mal_value_new_undefined(),
             mal_value_is_truthy(roots[3]) ? roots[3] : mal_value_new_undefined()));
     }
     roots[2] = url_format_legacy(vm, roots[0]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    url_set(vm, roots[0], "href", roots[2]);
+    url_parse_set(vm, target, URL_FIELD_HREF, roots[2]);
     result = roots[0];
 done:
     free(rest.data);
@@ -1746,7 +1791,8 @@ static MalValue url_parse(
     MalValue roots[] = {url_new_instance(vm, vm->intrinsics[MAL_INTRINSIC_NODE_URL_PROTOTYPE])};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue result = url_parse_into(vm, roots[0], argc > 0 ? args[0] : mal_value_new_undefined(),
+    MalValue result = url_parse_into(vm, (UrlParseTarget) {.object = roots[0], .fresh = true},
+        argc > 0 ? args[0] : mal_value_new_undefined(),
         argc > 1 && mal_value_is_truthy(args[1]), argc > 2 && mal_value_is_truthy(args[2]));
     mal_gc_unroot(&root);
     return result;
@@ -1757,7 +1803,8 @@ static MalValue url_proto_parse(
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
-    return url_parse_into(vm, receiver, argc > 0 ? args[0] : mal_value_new_undefined(),
+    return url_parse_into(vm, (UrlParseTarget) {.object = receiver},
+        argc > 0 ? args[0] : mal_value_new_undefined(),
         argc > 1 && mal_value_is_truthy(args[1]), argc > 2 && mal_value_is_truthy(args[2]));
 }
 

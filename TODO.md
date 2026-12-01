@@ -1005,9 +1005,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
       Node by about 54 and 93 ns respectively on the shared laptop.
 
-- [ ] Profile query serialization and legacy URL parsing on routed requests.
-      Three fields cost 570 CPU ns with `querystring.stringify`, 159 on Node and
-      253 on Bun. An absolute URL through `url.parse` cost 1,002 against 707 and 683.
+- [ ] Measure query serialization and legacy URL parsing in a routed request that
+      uses both. Profile the remaining cost of taking the enumerable key snapshot
+      in `querystring.stringify` and rebuilding `href` in `url.parse`.
 
 - [ ] Profile synchronous small random-byte requests. A 16-byte `randomBytes`
       call cost 836 CPU ns against Node's 510 and Bun's 334.

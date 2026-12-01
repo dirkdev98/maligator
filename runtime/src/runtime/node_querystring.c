@@ -6,6 +6,7 @@
 
 #include "array_object.h"
 #include "builtin_members.h"
+#include "builtin_uri.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -17,7 +18,6 @@
 #include "object_ops.h"
 #include "property_iter.h"
 #include "text_buffer.h"
-#include "utf16.h"
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -314,50 +314,8 @@ static MalValue qs_parse(
     return result;
 }
 
-static bool qs_escape_allowed(u8 value) {
-    return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
-        || (value >= '0' && value <= '9') || value == '!' || value == '-'
-        || value == '.' || value == '_' || value == '~' || value == '\''
-        || value == '(' || value == ')' || value == '*';
-}
-
 MalValue mal_node_querystring_parse(MalVm *vm, MalValue text) {
     return qs_parse(vm, mal_value_new_undefined(), &text, 1, mal_value_new_undefined(), mal_value_new_undefined());
-}
-
-static MalValue qs_escape_string(MalVm *vm, MalString *string) {
-    const c16 *units = mal_string_code_units(string);
-    usize length = mal_string_length(string);
-    for (usize i = 0; i < length;) {
-        u32 scalar;
-        usize width;
-        if (!mal_utf16_read_scalar(units, length, i, &scalar, &width)) {
-            mal_vm_throw_error(
-                vm, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, "URI malformed");
-            return mal_value_new_undefined();
-        }
-        i += width;
-    }
-    usize byte_length;
-    byte *bytes = mal_utf8_encode(units, length, &byte_length);
-    if (bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    static const byte hex[] = "0123456789ABCDEF";
-    MalTextBuffer builder = {0};
-    for (usize i = 0; i < byte_length; i++) {
-        u8 value = (u8) bytes[i];
-        if (qs_escape_allowed(value)) {
-            mal_text_buffer_push(&builder, value);
-        } else {
-            mal_text_buffer_push(&builder, '%');
-            mal_text_buffer_push(&builder, (c16) hex[value >> 4]);
-            mal_text_buffer_push(&builder, (c16) hex[value & 0x0f]);
-        }
-    }
-    free(bytes);
-    return qs_builder_finish(vm, &builder);
 }
 
 static MalValue qs_escape(
@@ -372,7 +330,7 @@ static MalValue qs_escape(
             vm, argc > 0 ? args[0] : mal_value_new_undefined(), &string)) {
         return mal_value_new_undefined();
     }
-    return qs_escape_string(vm, string);
+    return mal_builtin_uri_encode_known(vm, string, true);
 }
 
 static MalValue qs_unescape(
@@ -458,7 +416,7 @@ static MalValue qs_encode_component(
     MalVm *vm, MalValue string, MalValue encoder
 ) {
     if (!mal_value_is_callable(encoder)) {
-        return qs_escape_string(vm, mal_value_to_string(string));
+        return mal_builtin_uri_encode_known(vm, mal_value_to_string(string), true);
     }
     MalCompletion completion = mal_vm_call_value(
         vm, encoder, mal_value_new_undefined(), &string, 1);
