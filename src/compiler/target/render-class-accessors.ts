@@ -32,9 +32,10 @@ export interface ClassAccessorFunction {
 	readonly symbol: string;
 	readonly parameters: ReadonlyArray<ClassAccessorParameter>;
 	/**
-	 * Whether every site expands the body. A read path without a named or element step
-	 * is a few loads and compares, cheaper than the call that would reach it; longer
-	 * ones stay out of line so each site costs a guard and one call.
+	 * Whether every site expands the body, which saves the call and lets a site reuse the
+	 * guard of the method load before it. A read path with a named read, whose row miss
+	 * calls the slow twin, or with more than one element read stays out of line to bound
+	 * the code its sites copy, so each of them costs a guard and one call.
 	 */
 	readonly inline: boolean;
 	/** What a unit whose sites call the function declares: the inline body or a prototype. */
@@ -193,18 +194,39 @@ function render(accessor: CompilerClassAccessor, suffix: string): ClassAccessorF
 		if (step.kind === "compare") compares.add(index);
 	const compared = (operand: CompilerClassAccessorValue): boolean =>
 		operand.kind === "step" && compares.has(operand.index);
+	const inline =
+		!accessor.steps.some((step) => step.kind === "named") &&
+		accessor.steps.filter((step) => step.kind === "element").length <= 1;
 	let slow = false;
+	const int32Tested = new Set<string>();
+	// An expanded body takes Int32 element keys and compared Numbers only and leaves any
+	// other Number to the site's call, so the copies at the sites carry no double path.
+	const int32 = (operands: ReadonlyArray<CompilerClassAccessorValue>): Array<string> => {
+		if (!inline) return [];
+		const tests = operands
+			.filter((operand) => operand.kind !== "int32")
+			.map(value)
+			.filter((operand) => !int32Tested.has(operand));
+		if (tests.length === 0) return [];
+		for (const operand of tests) int32Tested.add(operand);
+		return [
+			`if (!(${tests.map((operand) => `mal_value_is_int32(${operand})`).join(" && ")})) ${MISS}`,
+		];
+	};
 	const body = (fast: boolean): Array<string> => {
-		const lines: Array<string> = [];
+		// One storage dispatch serves every slot the read path loads.
+		const lines: Array<string> = accessor.steps.some((step) => step.kind === "slot")
+			? [
+					"const MalValue *fields = (const MalValue *) mal_object_fields_nonempty(object);",
+				]
+			: [];
 		let row = 0,
 			key = 0;
 		for (const [index, step] of accessor.steps.entries()) {
 			const target = `s${index}`;
 			switch (step.kind) {
 				case "slot":
-					lines.push(
-						`MalValue ${target} = mal_object_field_load_shaped(object, ${step.slot});`,
-					);
+					lines.push(`MalValue ${target} = fields[${step.slot}];`);
 					break;
 				case "named":
 					lines.push(`MalValue ${target};`);
@@ -222,6 +244,7 @@ function render(accessor: CompilerClassAccessor, suffix: string): ClassAccessorF
 				case "element":
 					lines.push(
 						`MalValue ${target};`,
+						...(fast ? int32([step.key]) : []),
 						`if (!mal_class_accessor_element(${value(step.object)}, ${value(step.key)}, &${target})) ${MISS}`,
 					);
 					break;
@@ -241,6 +264,7 @@ function render(accessor: CompilerClassAccessor, suffix: string): ClassAccessorF
 					}
 					lines.push(
 						`bool ${target};`,
+						...(fast ? int32([step.left, step.right]) : []),
 						`if (!mal_class_accessor_compare(${value(step.left)}, ${value(step.right)}, ${COMPARISONS[step.operator]}, &${target})) ${MISS}`,
 					);
 					break;
@@ -292,9 +316,6 @@ function render(accessor: CompilerClassAccessor, suffix: string): ClassAccessorF
 			...lines.map((line) => `    ${named(line)}`),
 			"}",
 		].join("\n");
-	const inline = !accessor.steps.some(
-		(step) => step.kind === "named" || step.kind === "element",
-	);
 	const slowName = `${symbol}_slow`;
 	const fastPrefix = (external: boolean) =>
 		inline

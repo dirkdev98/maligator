@@ -118,17 +118,29 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
-- [ ] Inline more of self-compile's class-method calls. Guarded read accessors at
-      class-cell sites now run as one shared C function per accessor program (about
-      313M hits), but other class-method calls still call generically: valid guarded
-      candidates that never get a turn because the region planner's code budget runs out
-      first, sites outside loops in callers the small-method gate excludes, and names
-      with more than four defining classes. Guarded direct calls alone don't pay:
-      `mal_vm_call_cached` already saves all but about 10 instructions per call, and
-      converting 354M calls made self-compile 0.5% slower with 3.6% more code. Inlining
-      saves 99 to 137 per call on small bodies. Exact calls whose inlined body adds
-      no Core code now leave the caller's expansion slots available. Guarded inlines
-      keep the fallback call. Rank those sites by what copying the body saves.
+- [ ] Inline more of self-compile's class-method calls. Accessor programs without a
+      named read and with at most one element read now expand at their class-cell sites,
+      and a site right after the class-cell load of its method takes that load's guard;
+      the others keep one shared copy, since expanding them too grew `__text` 1.35%
+      without a larger self-compile gain. Other class-method calls still call: guarded candidates
+      never get a turn because the cross-call program budget goes first to
+      array-iteration and exact inlines, ranked by priority class whatever their loop
+      frequency. In the 256-block dominance kernel the whole budget, about 1,400 units,
+      is spent before any of its guarded candidates (`exitOf`, `successorAt`,
+      `CoreControlEdges.to`, `from` and `kind`), and `checkedId` behind `coreBlockId`
+      (cost 13, or 9 with its throw moved out of line) stays about 33k direct calls per
+      iteration. Sites outside loops in callers the small-method gate excludes and names
+      with more than four defining classes stay generic too. Guarded direct calls alone
+      don't pay: `mal_vm_call_cached` already saves all but about 10 instructions per
+      call, and converting 354M calls made self-compile 0.5% slower with 3.6% more code.
+      Inlining saves 99 to 137 per call on small bodies. Exact calls whose inlined body
+      adds no Core code now leave the caller's expansion slots available. Also counting a
+      callee binding load only the call reads as removed made forwarders such as
+      `coreBlockId` free, moved self-compile by less than its noise, and broke the
+      embedded eval compiler under mutable primordials (`Unavailable primordial
+      descriptor` while evaluating `build-config-error.ts`); the cause is not traced.
+      Guarded inlines keep the fallback call. Rank those sites by what copying the body
+      saves.
 
 - [ ] Carry the leased Int32Array kind and predecessor index through CFG calls.
       Keep the block-indexed dominance table and check the view's current extent.
@@ -153,12 +165,14 @@ static generated-code size and helper counts do not establish runtime cost.
       the caller's class-cell proof into a second entry, or a summary of what callees
       can change, would remove that.
 
-- [ ] Widen the guarded accessor reads. Trace where hot element keys lose their
-      int32 representation before adding a typed entry. In the frozen one-file
-      self-compile, 286.5M of 293.1M argument-key hits carried an int32 tag, but
-      no caller had a proven int32 key. Typed-array element reads still fall back
-      to the call. A macro for the per-site guard and call would shorten the C
-      the splitter parses.
+- [ ] Widen the guarded accessor reads. Expanded accessor bodies admit Int32 keys and
+      compared Numbers only and leave other Numbers to the call, so an Int32 key needs no
+      typed entry there; programs with a named read or two element reads stay out of
+      line and still decode a boxed key. Trace where hot element keys lose their int32
+      representation: in the frozen one-file self-compile, 286.5M of 293.1M argument-key
+      hits carried an int32 tag, but no caller had a proven int32 key. Typed-array
+      element reads still fall back to the call. A macro for the per-site guard and call
+      would shorten the C the splitter parses.
 
 - [ ] Let the inliner take the callees Express runs most. Refused, in executions of a
       measured 20k-request run: callees that read or write their closure environment

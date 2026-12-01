@@ -819,7 +819,7 @@ function classLayoutAccess(
 	candidates: ReadonlyArray<ClassLayoutCandidate>,
 	object: string,
 	receiver: string,
-	hit: (candidate: ClassLayoutCandidate) => string,
+	hit: (candidate: ClassLayoutCandidate, position: number) => string,
 	fallback: ReadonlyArray<string>,
 	ordinary = false,
 ): Array<string> {
@@ -827,7 +827,7 @@ function classLayoutAccess(
 	return [
 		...candidates.map(
 			(candidate, position) =>
-				`${position === 0 ? "if" : "else if"} (${guard}(${object}, ${candidate.layout})) ${hit(candidate)}`,
+				`${position === 0 ? "if" : "else if"} (${guard}(${object}, ${candidate.layout})) ${hit(candidate, position)}`,
 		),
 		"else {",
 		candidates
@@ -7979,6 +7979,71 @@ function superCollectionCallActions(
 	return actions;
 }
 
+/**
+ * A class-cell method load whose method the following call invokes on the same receiver
+ * at a class accessor site. The load's hit stores the receiver object in the flag of the
+ * accessor arm for the same layout method, and that arm then skips its guard: the load
+ * already proved the shape, and the callee is the method it read from the cell. Only
+ * instructions that cannot change a shape, allocate or reach a label separate the two.
+ */
+interface NativeClassAccessorCallAction {
+	readonly role: "load" | "call";
+	readonly callIp: number;
+	/** The accessor arm each load candidate's hit selects, or -1 for none. */
+	readonly arms: ReadonlyArray<number>;
+}
+
+function classAccessorArmFlag(callIp: number, arm: number): string {
+	return `__ca_hit_${callIp}_${arm}`;
+}
+
+function classAccessorCallActions(
+	fn: BytecodeFunction,
+	reps: ReadonlyArray<RegisterRep>,
+	jumpTargets: ReadonlySet<number>,
+	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
+): ReadonlyMap<number, NativeClassAccessorCallAction> {
+	const actions = new Map<number, NativeClassAccessorCallAction>();
+	for (const [ip, load] of fn.instructions.entries()) {
+		const loadPlan = nativeInstructions[ip];
+		if (
+			load.opcode !== "LOAD_PROPERTY_STATIC" ||
+			loadPlan?.kind !== "class-layout" ||
+			loadPlan.site.kind !== "method"
+		)
+			continue;
+		let callIp: number | undefined;
+		for (
+			let next = ip + 1;
+			next < fn.instructions.length && !jumpTargets.has(next);
+			next++
+		) {
+			const instruction = fn.instructions[next]!;
+			if (instruction.opcode === "CALL") {
+				if (instruction.callee === load.dst && instruction.thisValue === load.object)
+					callIp = next;
+				break;
+			}
+			const writes = vmInstructionWriteRegisters(instruction);
+			if (writes.includes(load.dst) || writes.includes(load.object)) break;
+		}
+		if (callIp === undefined || !operandsReachCall(fn, ip, callIp, reps, jumpTargets))
+			continue;
+		const callPlan = nativeInstructions[callIp];
+		if (callPlan?.kind !== "class-layout" || callPlan.site.kind !== "accessor") continue;
+		const { candidates } = callPlan.site;
+		const arms = loadPlan.site.candidates.map(({ layout, index }) =>
+			candidates.findIndex(
+				(candidate) => candidate.layout === layout && candidate.index === index,
+			),
+		);
+		if (arms.every((arm) => arm < 0)) continue;
+		actions.set(ip, { role: "load", callIp, arms });
+		actions.set(callIp, { role: "call", callIp, arms });
+	}
+	return actions;
+}
+
 function nativeBuiltinCollectionOperation(
 	operation: NativeBuiltinCollectionCallChain["operation"],
 ): string {
@@ -9412,6 +9477,15 @@ function emitBody(
 		const callIp = "chain" in action ? action.chain.callIp : action.callIp;
 		lines.push(`u8 ${collectionCaptureFlag(callIp)} = 0;`);
 	}
+	const classAccessorCalls =
+		coro === null
+			? classAccessorCallActions(fn, reps, jumpTargets, nativeInstructions)
+			: new Map<number, NativeClassAccessorCallAction>();
+	for (const action of classAccessorCalls.values())
+		if (action.role === "call")
+			for (const arm of new Set(action.arms))
+				if (arm >= 0)
+					lines.push(`MalObject *${classAccessorArmFlag(action.callIp, arm)} = nullptr;`);
 	for (const action of nativeIteratorCursorActionByIp.values()) {
 		if (action.role !== "initialize") continue;
 		loopStateDeclarations.push(
@@ -9890,6 +9964,7 @@ function emitBody(
 		nativeStringMethodChainAction: undefined,
 		nativeBuiltinCollectionCallChainAction: undefined,
 		superCollectionCallAction: undefined,
+		classAccessorCallAction: undefined,
 		nativeIteratorCursorAction: undefined,
 		deferredIteratorCursor: false,
 		nativeArrayPairDestructureAction: undefined,
@@ -10092,6 +10167,7 @@ function emitBody(
 	registerActions("nativeStringMethodChainAction", nativeStringMethodChainActionByIp);
 	registerActions("nativeBuiltinCollectionCallChainAction", collectionCallChainActions);
 	registerActions("superCollectionCallAction", superCollectionCalls);
+	registerActions("classAccessorCallAction", classAccessorCalls);
 	registerActions("nativeIteratorCursorAction", nativeIteratorCursorActionByIp);
 	registerActions(
 		"nativeArrayPairDestructureAction",
@@ -11299,6 +11375,7 @@ interface NativeInstructionActions {
 	readonly nativeStringMethodChainAction?: NativeStringMethodChainAction;
 	readonly nativeBuiltinCollectionCallChainAction?: NativeBuiltinCollectionCallChainAction;
 	readonly superCollectionCallAction?: NativeSuperCollectionCallAction;
+	readonly classAccessorCallAction?: NativeClassAccessorCallAction;
 	readonly nativeIteratorCursorAction?: NativeIteratorCursorAction;
 	readonly deferredIteratorCursor: boolean;
 	readonly nativeArrayPairDestructureAction?: NativeArrayPairDestructureAction;
@@ -13094,23 +13171,36 @@ class NativeInstructionEmission {
 			this.classLayoutsEnabled
 				? { kind: layoutPlan.site.kind, candidates: layoutPlan.site.candidates }
 				: undefined;
+		const accessorCall =
+			this.context.classAccessorCallAction?.role === "load"
+				? this.context.classAccessorCallAction
+				: undefined;
+		const accessorArms = [...new Set(accessorCall?.arms)].filter((arm) => arm >= 0);
 		const ordinary = (position: ReadonlyArray<string> = []): Array<string> =>
 			classLayout === undefined
 				? inlineCacheLoad(position)
 				: [
+						...accessorArms.map(
+							(arm) => `${classAccessorArmFlag(accessorCall!.callIp, arm)} = nullptr;`,
+						),
 						`{ MalObject *__co_${this.ip} = ${this.classReceiver(instruction.object)};`,
 						...classLayoutAccess(
 							classLayout.kind,
 							classLayout.candidates,
 							`__co_${this.ip}`,
 							this.boxed(instruction.object),
-							({ layout, index }) =>
-								`r${instruction.dst} = ${this.callValue(
+							({ layout, index }, position) => {
+								const load = `r${instruction.dst} = ${this.callValue(
 									instruction.dst,
 									classLayout.kind === "method"
 										? `vm->class_cells[${layout}].methods[${index}]`
 										: `mal_object_field_load_shaped(__co_${this.ip}, ${index})`,
-								)};`,
+								)};`;
+								const arm = accessorCall?.arms[position] ?? -1;
+								return arm < 0
+									? load
+									: `{ ${load} ${classAccessorArmFlag(accessorCall!.callIp, arm)} = __co_${this.ip}; }`;
+							},
 							inlineCacheLoad(position),
 							this.context.thisRegisters?.has(instruction.object) === true,
 						),
@@ -21096,6 +21186,10 @@ function classAccessorCall(
 		receiver = emission.boxedOperand(instruction.thisValue);
 	const { relocation, resources } = emission.context;
 	let row = emission.context.propertyIcCount + (plan.site.row ?? 0);
+	const flagged =
+		emission.context.classAccessorCallAction?.role === "call"
+			? emission.context.classAccessorCallAction.arms
+			: [];
 	const arms = plan.site.accessors.map((accessor, position) => {
 		const { layout, index } = plan.site.candidates[position]!;
 		const target = classAccessorFunction(accessor!, emission.suffix);
@@ -21124,8 +21218,17 @@ function classAccessorCall(
 					return relocation.stringValue(parameter.stringIndex);
 			}
 		});
-		return `${position === 0 ? "if" : "else if"} ((${object} = mal_class_accessor_receiver(vm, ${callee}, ${receiver}, ${layout}, ${index})) != nullptr) ${result} = ${target.symbol}(${inputs.join(", ")});`;
+		const guard = `(${object} = mal_class_accessor_receiver(vm, ${callee}, ${receiver}, ${layout}, ${index})) != nullptr`;
+		const admitted = flagged.includes(position)
+			? `(${object} = ${classAccessorArmFlag(emission.ip, position)}) != nullptr || ${guard}`
+			: guard;
+		return `${position === 0 ? "if" : "else if"} (${admitted}) ${result} = ${target.symbol}(${inputs.join(", ")});`;
 	});
+	// Only the call can throw or capture a stack, so only it needs the frame position.
+	const framePosition =
+		emission.context.slowPathFramePosition?.consumed === true
+			? []
+			: emission.slowPathFramePosition();
 	return [
 		"{",
 		`MalObject *${object}; MalValue ${result} = MAL_CLASS_ACCESSOR_MISS;`,
@@ -21134,6 +21237,7 @@ function classAccessorCall(
 		"  MAL_CLASS_COUNT(class_layout_accessor_hits);",
 		`  r${instruction.dst} = ${emission.callValue(instruction.dst, result)};`,
 		"} else {",
+		...framePosition,
 		...call,
 		"}",
 		"}",
