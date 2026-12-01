@@ -647,9 +647,6 @@ distinct when measuring text work.
       against the raw-body POST and in-process Express workloads. Caching literal
       names or caching listeners by shape and event stayed within noise on Express.
 
-- [ ] Implement EventEmitter rejection capture. An emitter constructed with
-      `captureRejections: true` currently drops a listener's rejected promise.
-
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
       multi-loop admission loss before changing it, then require useful

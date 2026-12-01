@@ -11,7 +11,6 @@
 #include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
-#include "heap_symbol.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "intern_store.h"
@@ -232,8 +231,110 @@ static bool ee_event_is(MalVm *vm, MalKey key, const char *name) {
                              mal_intrinsic_static_ascii(vm, (const byte *) name));
 }
 
+static MalKey ee_capture_key(MalVm *vm) {
+    MalNativeFunctionObject *ctor = mal_value_to_native_function_object(
+        vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR]);
+    return mal_key_from_value(mal_native_function_object_get_slot(ctor, 0));
+}
+
+static MalValue ee_get_capture_default(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    MalValue value;
+    mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE],
+        ee_capture_key(vm), &value);
+    return value;
+}
+
+static MalValue ee_set_capture_default(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_boolean(value)) {
+        mal_node_throw_invalid_arg_type(vm, "EventEmitter.captureRejections", "of type boolean", value);
+    } else {
+        mal_object_set(mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE]),
+            ee_capture_key(vm), value);
+    }
+    return mal_value_new_undefined();
+}
+
+// Slots retain the receiver followed by the rejection hook's arguments: reason, type, ...args.
+static MalValue ee_deliver_rejection(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
+    MalValue emitter = task->slots[0];
+    MalKey hook = mal_key_from_value(mal_node_registered_symbol(vm, "nodejs.rejection"));
+    MalValue method;
+    if (!mal_vm_get_property(vm, emitter, hook, &method)) return mal_value_new_undefined();
+    if (mal_value_is_callable(method)) {
+        if (mal_vm_get_property(vm, emitter, hook, &method))
+            mal_vm_call_value(vm, method, emitter, task->slots + 1, task->slot_count - 1);
+    } else {
+        MalKey capture = ee_capture_key(vm);
+        MalValue saved;
+        if (!mal_vm_get_property(vm, emitter, capture, &saved)) return mal_value_new_undefined();
+        MalRootSpan root;
+        mal_gc_root(&root, &saved, 1);
+        // Fallback error handlers may themselves return a rejected promise.
+        mal_object_set(mal_value_to_object(emitter), capture, mal_value_new_boolean(false));
+        mal_node_events_emit_named(vm, emitter, "error", task->slots + 1);
+        mal_object_set(mal_value_to_object(emitter), capture, saved);
+        mal_gc_unroot(&root);
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue ee_schedule_rejection(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    MalNativeFunctionObject *handler = mal_value_to_native_function_object(callee);
+    // Each call by a thenable gets its own reason, even before the first tick runs.
+    MalNativeFunctionObject *task = mal_native_function_object_new_with_slots_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), nullptr, 0,
+        ee_deliver_rejection, handler->slots, handler->slot_count);
+    mal_native_function_object_set_slot(task, 1, argc > 0 ? args[0] : mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, mal_value_from_native_function_object(task));
+    return mal_value_new_undefined();
+}
+
+static void ee_call_listener(MalVm *vm, MalValue listener, MalValue receiver, MalValue type,
+                             const MalValue *args, i32 argc) {
+    MalCompletion result = mal_vm_call_value(vm, listener, receiver, args, argc);
+    if (result.kind == MAL_COMPLETION_THROW || mal_value_is_nil(result.value)) return;
+    MalValue roots[] = {result.value, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue capture;
+    if (!mal_vm_get_property(vm, receiver, ee_capture_key(vm), &capture) || !mal_value_is_truthy(capture))
+        goto done;
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "then", &roots[1]) && mal_value_is_callable(roots[1])
+        && mal_vm_get_static(vm, roots[1], (const byte *) "call", &roots[2])) {
+        MalValue *slots = malloc(((usize) argc + 3) * sizeof(MalValue));
+        if (slots == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+        slots[0] = receiver;
+        slots[1] = mal_value_new_undefined();
+        slots[2] = type;
+        if (argc > 0) memcpy(slots + 3, args, (usize) argc * sizeof(MalValue));
+        roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), nullptr, 1,
+            ee_schedule_rejection, slots, argc + 3));
+        free(slots);
+        MalValue then_args[] = {roots[0], mal_value_new_undefined(), roots[3]};
+        mal_vm_call_value(vm, roots[2], roots[1], then_args, countof(then_args));
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        roots[0] = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        mal_node_events_emit_named(vm, receiver, "error", roots);
+    }
+done:
+    mal_gc_unroot(&root);
+}
+
 static bool ee_emit_key(
-    MalVm *vm, MalValue receiver, MalKey event, const MalValue *args, i32 argc) {
+    MalVm *vm, MalValue receiver, MalKey event, MalValue type, const MalValue *args, i32 argc) {
     MalObject *events = ee_events(vm, receiver, false);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return false;
@@ -259,13 +360,13 @@ static bool ee_emit_key(
     MalRootSpan root;
     mal_gc_root(&root, &snapshot, 1);
     if (mal_value_is_callable(snapshot)) {
-        mal_vm_call_value(vm, snapshot, receiver, args, argc);
+        ee_call_listener(vm, snapshot, receiver, type, args, argc);
         mal_gc_unroot(&root);
         return true;
     }
     for (u32 i = 0; i < length; i++) {
         MalValue listener = ee_array_value(mal_value_to_array_object(snapshot), i);
-        mal_vm_call_value(vm, listener, receiver, args, argc);
+        ee_call_listener(vm, listener, receiver, type, args, argc);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             break;
         }
@@ -319,7 +420,8 @@ static MalValue ee_add(
         MalValue meta_args[] = {ee_key_value(vm, event), roots[2]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
-        ee_emit_key(vm, roots[0], ee_hot_key(vm, MAL_HOT_KEY_NEW_LISTENER), meta_args, 2);
+        MalKey meta_event = ee_hot_key(vm, MAL_HOT_KEY_NEW_LISTENER);
+        ee_emit_key(vm, roots[0], meta_event, meta_event.value, meta_args, 2);
         mal_gc_unroot(&meta_root);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             mal_gc_unroot(&root);
@@ -409,7 +511,8 @@ static bool ee_remove_one(
         MalValue meta_args[] = {ee_key_value(vm, event), roots[1]};
         MalRootSpan meta_root;
         mal_gc_root(&meta_root, meta_args, countof(meta_args));
-        ee_emit_key(vm, receiver, ee_hot_key(vm, MAL_HOT_KEY_REMOVE_LISTENER), meta_args, 2);
+        MalKey meta_event = ee_hot_key(vm, MAL_HOT_KEY_REMOVE_LISTENER);
+        ee_emit_key(vm, receiver, meta_event, meta_event.value, meta_args, 2);
         mal_gc_unroot(&meta_root);
     }
     mal_gc_unroot(&root);
@@ -436,13 +539,29 @@ static MalValue ee_once_wrapper(
     return mal_vm_call_value(vm, listener, receiver, args, argc).value;
 }
 
+static void ee_init_capture(MalVm *vm, MalValue receiver, MalValue options) {
+    MalValue value = mal_value_new_undefined();
+    if (!mal_value_is_nil(options) &&
+        !mal_vm_get_static(vm, options, (const byte *) "captureRejections", &value)) return;
+    if (mal_value_is_truthy(value)) {
+        if (!mal_vm_get_static(vm, options, (const byte *) "captureRejections", &value)) return;
+        if (!mal_value_is_boolean(value)) {
+            mal_node_throw_invalid_arg_type(vm, "options.captureRejections", "of type boolean", value);
+            return;
+        }
+        if (!mal_vm_get_static(vm, options, (const byte *) "captureRejections", &value)) return;
+        value = mal_value_new_boolean(mal_value_is_truthy(value));
+    } else if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE],
+        ee_capture_key(vm), &value)) return;
+    mal_vm_set_property(vm, receiver, ee_capture_key(vm), value, receiver);
+}
+
 static MalValue ee_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
-    (void) args;
-    (void) argc;
+    MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_undefined(new_target)) {
-        ee_events(vm, receiver, true);
+        if (ee_events(vm, receiver, true)) ee_init_capture(vm, receiver, options);
         return mal_value_new_undefined();
     }
     MalObject *prototype =
@@ -470,6 +589,7 @@ static MalValue ee_constructor(
     static MAL_ISOLATE_LOCAL MalObjectFieldsCache fields;
     mal_object_set_fields(
         &vm->heap, mal_value_to_object(roots[0]), &fields, keys, values, countof(keys));
+    ee_init_capture(vm, roots[0], options);
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -525,7 +645,8 @@ static MalValue ee_emit(
     // Listeners may run for as long as a program does; the call seam roots the receiver and
     // arguments, and the emit roots its event and listener snapshot.
     mal_gc_native_rooted_begin(vm);
-    bool emitted = ee_emit_key(vm, receiver, event, argc > 1 ? args + 1 : nullptr,
+    MalValue type = argc > 0 ? args[0] : mal_value_new_undefined();
+    bool emitted = ee_emit_key(vm, receiver, event, type, argc > 1 ? args + 1 : nullptr,
                                argc > 1 ? argc - 1 : 0);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&root);
@@ -557,7 +678,7 @@ MalCompletion mal_node_events_emit_named(
         && mal_vm_callee_realm(vm, roots[3]) == vm->current_realm
 #endif
     ) {
-        bool emitted = ee_emit_key(vm, roots[0], event, roots + 1, argument == nullptr ? 0 : 1);
+        bool emitted = ee_emit_key(vm, roots[0], event, roots[2], roots + 1, argument == nullptr ? 0 : 1);
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_boolean(emitted)};
@@ -888,6 +1009,7 @@ static MalValue ee_resource_constructor(
         mal_value_new_undefined(), mal_value_new_undefined(), argc > 0 ? args[0] : mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     roots[1] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitterAsyncResource"));
     if (mal_value_is_object(roots[3])) {
         MalValue name;
@@ -1595,10 +1717,13 @@ failure:
 }
 
 // Publication skips accessors; Node's ESM export is a snapshot of the current default.
-static void ee_publish_default_max_listeners(MalVm *vm, const MalHostInstallSlot *slots, i32 count) {
+static void ee_publish_defaults(MalVm *vm, const MalHostInstallSlot *slots, i32 count) {
     for (i32 i = 0; i < count; i++) {
         if (strcmp(slots[i].name, "defaultMaxListeners") == 0) {
             vm->globals[slots[i].slot] = mal_value_from_f64(ee_default_max_listeners);
+        } else if (strcmp(slots[i].name, "captureRejections") == 0) {
+            mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE],
+                ee_capture_key(vm), &vm->globals[slots[i].slot]);
         }
     }
 }
@@ -1608,7 +1733,7 @@ void mal_host_install_node_events(
     const MalHostLaunchContext *launch) {
     (void) launch;
     if (mal_node_module_install_cached(vm, "node:events", slots, count)) {
-        ee_publish_default_max_listeners(vm, slots, count);
+        ee_publish_defaults(vm, slots, count);
         return;
     }
     static const MalNodeEventsMethod methods[] = {
@@ -1637,9 +1762,12 @@ void mal_host_install_node_events(
     MalObject *prototype = mal_object_new(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     roots[0] = mal_value_from_object(prototype);
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
+    roots[2] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "kCapture")));
+    MalPropertyDesc capture = mal_intrinsic_data_desc(mal_value_new_boolean(false), MAL_PROPERTY_WRITABLE);
+    mal_object_define_own(prototype, mal_key_from_value(roots[2]), &capture);
+    MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitter"), 1, ee_constructor);
+        mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitter"), 1, ee_constructor, &roots[2], 1);
     mal_native_function_object_set_constructor(constructor);
     roots[1] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR] = roots[1];
@@ -1725,16 +1853,11 @@ void mal_host_install_node_events(
         mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) statics[i].name,
             roots[8], EE_WEC);
     }
-    MalString *rejection_name = mal_intrinsic_static_ascii(vm, (const byte *) "nodejs.rejection");
-    MalSymbol *rejection = mal_symbol_registry_find(&vm->symbol_registry, rejection_name);
-    if (rejection == nullptr) {
-        rejection = mal_symbol_registry_insert(
-            &vm->symbol_registry, mal_symbol_new(&vm->heap, rejection_name));
-    }
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "captureRejectionSymbol",
-        mal_value_from_symbol(rejection), EE_WEC);
-    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "captureRejections",
-        mal_value_new_boolean(false), EE_WEC);
+        mal_node_registered_symbol(vm, "nodejs.rejection"), EE_WEC);
+    mal_intrinsic_define_accessor_n(vm, (MalObject *) constructor, ee_name_key(vm, "captureRejections"),
+        (const byte *) "get", 0, ee_get_capture_default, (const byte *) "set", 1, ee_set_capture_default,
+        MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "usingDomains",
         mal_value_new_boolean(false), EE_WEC);
     mal_intrinsic_define_accessor_n(vm, (MalObject *) constructor,
@@ -1744,6 +1867,6 @@ void mal_host_install_node_events(
         MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 
     mal_node_module_publish(vm, "node:events", slots, count, roots[1]);
-    ee_publish_default_max_listeners(vm, slots, count);
+    ee_publish_defaults(vm, slots, count);
     mal_gc_unroot(&root);
 }

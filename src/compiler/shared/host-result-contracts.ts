@@ -3642,10 +3642,10 @@ export const HOST_OBJECT_RESULTS: {
 } = {
 	fetch: { kind: "fulfill", value: { mask: OBJECT, hostObject: "Response" } },
 	staticProperties: {
-		EventEmitter: exportsWithContracts([
-			numericResult("The property accepts caller-supplied numbers."),
-			"defaultMaxListeners",
-		]),
+		EventEmitter: exportsWithContracts(
+			[returned(BOOLEAN), "captureRejections"],
+			[numericResult("The property accepts caller-supplied numbers."), "defaultMaxListeners"],
+		),
 	},
 	statics: {
 		NetBlockList: withInputs(exportsWithContracts([returned(BOOLEAN), "isBlockList"]), [

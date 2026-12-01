@@ -1397,6 +1397,7 @@ const gettersByBrand: ReadonlyArray<
 		"Reads mutable async-scope or listener state, including the retained resource.",
 		"asyncId",
 		"asyncResource",
+		"captureRejections",
 		"defaultMaxListeners",
 		"name",
 		"triggerAsyncId",
