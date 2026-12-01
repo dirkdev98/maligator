@@ -108,6 +108,16 @@ if (["keys", "values", "entries"].includes(mode)) {
 	rows.push(count(new Array(10000), unchanged));
 } else if (mode === "fallback") {
 	const events = [];
+	const record = {
+		get label() {
+			throw new Error("Object.keys read an accessor");
+		},
+	};
+	const snapshot = Object.keys(record);
+	record[0] = "indexed";
+	rows.push(snapshot, Object.keys(record));
+	Object.defineProperty(record, "label", { enumerable: false });
+	rows.push(Object.keys(record), Object.keys({ [Symbol("field")]: true }));
 	function accessorRecord() {
 		const record = [{ label: "first" }, 2, 3];
 		Object.defineProperty(record, "1", {

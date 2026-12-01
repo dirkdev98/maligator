@@ -620,8 +620,10 @@ distinct when measuring text work.
       static probe saved 5% and slowed reads of present options by 10%. A shared
       guard needs the native read region to answer missing rows from one admitted
       shape and prototype, and region formation to span the interleaved
-      `defaults` reads. In the two merges (5.3k against 2.1k), measure the
-      reducer and empty side-channel calls in the full parse.
+      `defaults` reads. The two merges still cost about 5.0k instructions
+      against Node's 2.1k. The generated loop already inlines the reducer on
+      ordinary key arrays. Measure the six empty side-channel calls there and
+      the two capturing `maybeMap` callbacks in `parseValues`.
 
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
       With eight POSTs in flight, raw-body takes about 32.8k instructions above

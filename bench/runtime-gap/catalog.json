@@ -2644,6 +2644,19 @@
 			"fixture": "cases/string-search-single-unit.mjs"
 		},
 		{
+			"id": "object-keys-single-field",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "single-field key snapshots",
+			"category": "api-builtins",
+			"mechanisms": ["object-enumeration", "array-allocation"],
+			"inputShape": "Retained Object.keys arrays from alternating one-field ordinary records.",
+			"unit": "enumeration",
+			"sourceSeam": "runtime/src/builtin_object.c",
+			"controls": ["object-keys-snapshot-traversal"],
+			"fixture": "cases/object-keys-single-field.mjs"
+		},
+		{
 			"id": "object-has-own-string",
 			"group": "runtime",
 			"suite": "runtime",

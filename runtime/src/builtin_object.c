@@ -1198,10 +1198,23 @@ static MalValue mal_builtin_object_collect(MalVm *vm, MalValue target, MalProper
 
 static MalValue mal_builtin_object_keys(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
+    MalValue target = mal_builtin_object_arg(args, arg_count, 0);
+    if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
+        const MalObject *object = mal_value_to_object(target);
+        const MalShape *shape = object->shape;
+        if (shape->inline_count == 1 && !mal_object_has_public_overflow(object)) {
+            const MalShapeProp *prop = shape->props;
+            if (mal_value_is_string(prop->key) && (prop->attrs & MAL_PROPERTY_ENUMERABLE)) {
+                // The immutable shape supplies the whole key list directly, even for an accessor.
+                MalObject *prototype =
+                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+                return mal_value_from_array_object(mal_array_object_new_from_values(
+                    &vm->heap, prototype, &prop->key, 1));
+            }
+        }
+    }
     return mal_builtin_object_collect(
-        vm,
-        mal_builtin_object_arg(args, arg_count, 0),
-        MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER,
+        vm, target, MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER,
         MAL_BUILTIN_OBJECT_COLLECT_KEYS
     );
 }
