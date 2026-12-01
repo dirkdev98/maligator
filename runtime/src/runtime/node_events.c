@@ -1,5 +1,6 @@
 #include "node_events.h"
 #include "node_module.h"
+#include "node_inspect.h"
 #include "node_async_hooks.h"
 
 #include <math.h>
@@ -333,6 +334,37 @@ done:
     mal_gc_unroot(&root);
 }
 
+static void ee_throw_unhandled_error(MalVm *vm, MalValue reason) {
+    if (mal_vm_instanceof(vm, reason, vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR])) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = reason};
+        return;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+
+    MalValue inspected = mal_node_util_inspect(vm, MAL_VALUE_UNDEFINED, &reason, 1,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        // Node falls back to string coercion when custom inspection throws.
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+        MalString *fallback;
+        if (!mal_vm_to_string(vm, reason, &fallback)) return;
+        inspected = mal_value_from_string(fallback);
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, &inspected, 1);
+    MalTextBuffer message = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&message, (const byte *) "Unhandled error. (");
+    mal_text_buffer_append_string(&message, mal_value_to_string(inspected));
+    mal_text_buffer_push(&message, ')');
+    mal_gc_unroot(&root);
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &message), "ERR_UNHANDLED_ERROR");
+    if (mal_value_is_object(vm->completion.value)) {
+        mal_intrinsic_define_data(vm, mal_value_to_object(vm->completion.value),
+            (const byte *) "context", reason, EE_WEC);
+    }
+}
+
 static bool ee_emit_key(
     MalVm *vm, MalValue receiver, MalKey event, MalValue type, const MalValue *args, i32 argc) {
     MalObject *events = ee_events(vm, receiver, false);
@@ -345,13 +377,7 @@ static bool ee_emit_key(
     u32 length = ee_listener_length(listeners);
     if (length == 0) {
         if (ee_event_is(vm, event, "error")) {
-            if (argc > 0) {
-                vm->completion =
-                    (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = args[0]};
-            } else {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                                   "Unhandled error event");
-            }
+            ee_throw_unhandled_error(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
         }
         return false;
     }

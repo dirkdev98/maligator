@@ -164,20 +164,44 @@ check(names.eventNames().length === 0, "removeAllListeners all");
 check(new EventEmitter().emit("absent") === false, "emit returns false");
 const errorEmitter = new EventEmitter();
 const sentinel = { sentinel: true };
-let thrown;
-try {
-	errorEmitter.emit("error", sentinel);
-} catch (error) {
-	thrown = error;
+const originalError = new TypeError("boom");
+function unhandled(...args) {
+	try {
+		errorEmitter.emit("error", ...args);
+	} catch (error) {
+		return error;
+	}
 }
-check(thrown === sentinel, "unhandled error throws argument");
-let generatedError = false;
-try {
-	errorEmitter.emit("error");
-} catch (error) {
-	generatedError = error instanceof Error;
+check(unhandled(originalError) === originalError, "unhandled Error preserves identity");
+function checkWrapped(args, inspected) {
+	const error = unhandled(...args);
+	check(
+		error instanceof Error &&
+			error.code === "ERR_UNHANDLED_ERROR" &&
+			error.message === `Unhandled error. (${inspected})` &&
+			Object.hasOwn(error, "context") &&
+			error.context === args[0],
+		"unhandled " + inspected,
+	);
 }
-check(generatedError, "unhandled error creates Error");
+checkWrapped([], "undefined");
+checkWrapped([undefined], "undefined");
+checkWrapped(["boom"], "'boom'");
+checkWrapped([sentinel], "{ sentinel: true }");
+checkWrapped([Symbol("reason")], "Symbol(reason)");
+checkWrapped(
+	[
+		{
+			[Symbol.for("nodejs.util.inspect.custom")]() {
+				throw new Error("inspect");
+			},
+			toString() {
+				return "fallback";
+			},
+		},
+	],
+	"fallback",
+);
 let handledError;
 errorEmitter.once("error", (error) => {
 	handledError = error;

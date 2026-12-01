@@ -84,3 +84,11 @@ emitter.emit(type, argument, 2);
 console.log("returned");
 process.nextTick(() => console.log("sibling tick"));
 Promise.resolve().then(() => console.log("sibling promise"));
+
+const unhandled = new EventEmitter({ captureRejections: true });
+const reason = { message: "rejected" };
+process.once("uncaughtException", (error) =>
+	console.log("unhandled rejection", error.code, error.message, error.context === reason),
+);
+unhandled.on("work", () => Promise.reject(reason));
+unhandled.emit("work");
