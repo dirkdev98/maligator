@@ -639,6 +639,22 @@ function immediateOnlyInstructions(
 	return omitted;
 }
 
+function guessesBuiltinCollection(
+	attributes: Readonly<Record<string, CoreAttributeValue>>,
+): boolean {
+	const known = attributes.knownBuiltinCall;
+	const operation =
+		known !== null && typeof known === "object" && !Array.isArray(known)
+			? (known as Readonly<Record<string, CoreAttributeValue>>).operation
+			: undefined;
+	return (
+		typeof operation === "string" &&
+		builtinOperationDescriptor(operation)?.lowerings.includes(
+			"guarded-native-collection",
+		) === true
+	);
+}
+
 function rebuildOperation(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
@@ -670,6 +686,11 @@ function rebuildOperation(
 	if (directEntryId !== undefined) selectedAttributes.directEntryId = directEntryId;
 	if (knownBuiltinCall !== undefined)
 		selectedAttributes.knownBuiltinCall = knownBuiltinCall;
+	// A native call tests a collection guess before any planned target, and the plan
+	// targets a call that guesses a collection only when it knows better: a proven
+	// callee, or a method of the object that holds the guessed functions.
+	else if (guardedTargets !== undefined && guessesBuiltinCollection(selectedAttributes))
+		delete selectedAttributes.knownBuiltinCall;
 	if (exactCollectionReceiver !== undefined) {
 		selectedAttributes.exactCollectionReceiver = exactCollectionReceiver;
 	}

@@ -152,8 +152,10 @@ function installedPrototypeOwner(
 }
 
 /**
- * Class methods by name, which guess the callee of a method call. The toolchain's own
- * classes guess only for toolchain code: their names say nothing about application calls.
+ * Functions that guess the callee of a call: prototype methods by name, from class
+ * bodies and `F.prototype.name = function` stores, functions objects and cells hold, and
+ * sibling methods of one object. The toolchain's own prototype methods guess only for
+ * toolchain code: their names say nothing about application calls.
  */
 export interface CoreInstanceMethodHints {
 	readonly toolchain: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
@@ -162,6 +164,21 @@ export interface CoreInstanceMethodHints {
 	readonly literalFunctions: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Methods of the one object literal a module or closure cell is ever assigned, by cell. */
 	readonly literalCells: ReadonlyMap<string, ReadonlyMap<number, CoreFunctionId>>;
+	/**
+	 * The function a module or closure cell holds when it is only ever assigned a required
+	 * CommonJS module that exports one function, or one function read from its exports.
+	 */
+	readonly functionCells: ReadonlyMap<string, CoreFunctionId>;
+	/**
+	 * For a function stored on an object, as a literal method or by `obj.name = function`,
+	 * the functions the same object holds by key.
+	 */
+	readonly siblingMethods: ReadonlyMap<
+		CoreFunctionId,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>;
+	/** Methods defined in class bodies, which class layouts may also resolve. */
+	readonly classMethods: ReadonlySet<CoreFunctionId>;
 }
 
 function cellKey(
@@ -215,11 +232,65 @@ function literalMethods(
 	return methods.size === 0 ? undefined : methods;
 }
 
+interface FunctionPropertyStore {
+	readonly fn: CoreFunctionStore;
+	readonly receiver: CoreValueId;
+	/** The constant key, absent for a computed one. */
+	readonly stringIndex: number | undefined;
+	readonly value: CoreValueId;
+}
+
+/**
+ * A property store whose value is created in place or read from a binding, either of
+ * which may be a function once every binding is known.
+ */
+function functionPropertyStore(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	opcode: "storePropertyStatic" | "storeProperty",
+): FunctionPropertyStore | undefined {
+	const operands = materializeInstructionOperands(fn, instruction);
+	const [receiver, key] = operands;
+	const value = opcode === "storeProperty" ? operands[2] : key;
+	const definition = value === undefined ? undefined : movedDefinition(fn, value);
+	const source =
+		definition === undefined ? undefined : fn.instructionOpcodeName(definition);
+	if (
+		receiver === undefined ||
+		value === undefined ||
+		(source !== "createFunction" && source !== "loadCaptured" && source !== "loadGlobal")
+	)
+		return undefined;
+	const stringIndex =
+		opcode === "storePropertyStatic"
+			? fn.instructionAttributes(instruction).stringIndex
+			: key === undefined
+				? undefined
+				: directStringIndex(fn, key);
+	return {
+		fn,
+		receiver,
+		stringIndex: typeof stringIndex === "number" ? stringIndex : undefined,
+		value,
+	};
+}
+
+function addHint(
+	hints: Map<number, Array<CoreFunctionId>>,
+	stringIndex: number,
+	target: CoreFunctionId,
+): void {
+	const targets = hints.get(stringIndex) ?? [];
+	if (!targets.includes(target)) targets.push(target);
+	hints.set(stringIndex, targets);
+}
+
 export function coreInstanceMethodHints(
 	program: CoreProgram,
 	context?: CoreCompilationContext,
 ): CoreInstanceMethodHints {
 	const hints = new Map<number, Array<CoreFunctionId>>();
+	const classMethods = new Set<CoreFunctionId>();
 	// A second assignment leaves the cell without one value to guess from.
 	const stored = new Map<
 		string,
@@ -229,6 +300,7 @@ export function coreInstanceMethodHints(
 		readonly fn: CoreFunctionStore;
 		readonly instruction: CoreInstructionId;
 	}> = [];
+	const propertyStores: Array<FunctionPropertyStore> = [];
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		for (const instruction of fn.instructionIds()) {
@@ -236,6 +308,11 @@ export function coreInstanceMethodHints(
 			const opcode = fn.instructionOpcodeName(instruction);
 			if (opcode === "createObjectShaped" && fn.metadata.toolchain !== true) {
 				literals.push({ fn, instruction });
+				continue;
+			}
+			if (opcode === "storePropertyStatic" || opcode === "storeProperty") {
+				const store = functionPropertyStore(fn, instruction, opcode);
+				if (store !== undefined) propertyStores.push(store);
 				continue;
 			}
 			if (opcode === "storeGlobal" || opcode === "storeCaptured") {
@@ -269,17 +346,9 @@ export function coreInstanceMethodHints(
 			const stringIndex = directStringIndex(fn, key);
 			const target = coreDirectCreatedFunction(fn, value);
 			if (stringIndex === undefined || target === undefined) continue;
-			const targets = hints.get(stringIndex) ?? [];
-			if (!targets.includes(target)) targets.push(target);
-			hints.set(stringIndex, targets);
+			addHint(hints, stringIndex, target);
+			classMethods.add(target);
 		}
-	}
-	const application = new Map<number, ReadonlyArray<CoreFunctionId>>();
-	for (const [stringIndex, targets] of hints) {
-		const owned = targets.filter(
-			(target) => program.function(target).metadata.toolchain !== true,
-		);
-		if (owned.length > 0) application.set(stringIndex, owned);
 	}
 	// A guess is only as good as its guard: a function declaration referenced by name, as
 	// in `{ run }` or `{ calculate: compute }`, keeps that one function unless reassigned.
@@ -301,7 +370,81 @@ export function coreInstanceMethodHints(
 			? coreFunctionId(target)
 			: undefined;
 	};
-	const exports = new Map<number, ReadonlyMap<number, CoreFunctionId> | undefined>();
+	// An object a binding holds is the one its single assignment created.
+	const objectKey = (fn: CoreFunctionStore, value: CoreValueId): string | undefined => {
+		const definition = movedDefinition(fn, value);
+		if (definition === undefined) return undefined;
+		const opcode = fn.instructionOpcodeName(definition);
+		if (opcode !== "loadGlobal" && opcode !== "loadCaptured")
+			return `${fn.id}:${definition}`;
+		const source = stored.get(cellKey(fn, definition) ?? "");
+		return source === undefined || source === null
+			? undefined
+			: `${source.fn.id}:${source.definition}`;
+	};
+	const objectMethods = new Map<string, Map<number, Array<CoreFunctionId>>>();
+	const methodObjects = new Map<CoreFunctionId, Set<string>>();
+	const addObjectMethod = (
+		object: string,
+		stringIndex: number | undefined,
+		target: CoreFunctionId,
+	) => {
+		const objects = methodObjects.get(target) ?? new Set<string>();
+		objects.add(object);
+		methodObjects.set(target, objects);
+		if (stringIndex === undefined) return;
+		const methods = objectMethods.get(object) ?? new Map<number, Array<CoreFunctionId>>();
+		addHint(methods, stringIndex, target);
+		objectMethods.set(object, methods);
+	};
+	for (const { fn, receiver, stringIndex, value } of propertyStores) {
+		const target = functionValue(fn, value);
+		if (target === undefined) continue;
+		const load = staticPropertyLoad(fn, receiver);
+		if (
+			load === undefined ||
+			!stringConstantEquals(program, load.stringIndex, "prototype")
+		) {
+			const object = objectKey(fn, receiver);
+			if (object !== undefined) addObjectMethod(object, stringIndex, target);
+			continue;
+		}
+		// A constructor declared as `function F() {}` and captured by its own methods is
+		// read back from its binding, so the owner resolves only once every binding is known.
+		if (
+			stringIndex !== undefined &&
+			coreDirectCreatedFunction(fn, value) !== undefined &&
+			functionValue(fn, load.receiver) !== undefined
+		)
+			addHint(hints, stringIndex, target);
+	}
+	for (const { fn, instruction } of literals)
+		for (const [key, target] of literalMethods(fn, instruction, functionValue) ?? [])
+			addObjectMethod(`${fn.id}:${instruction}`, key, target);
+	const siblingMethods = new Map<
+		CoreFunctionId,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>();
+	for (const [target, objects] of methodObjects) {
+		const [first] = objects;
+		let siblings = objects.size === 1 ? objectMethods.get(first!) : undefined;
+		if (objects.size > 1) {
+			const merged = new Map<number, Array<CoreFunctionId>>();
+			for (const object of objects)
+				for (const [stringIndex, methods] of objectMethods.get(object) ?? [])
+					for (const method of methods) addHint(merged, stringIndex, method);
+			siblings = merged;
+		}
+		if (siblings !== undefined && siblings.size > 0) siblingMethods.set(target, siblings);
+	}
+	const application = new Map<number, ReadonlyArray<CoreFunctionId>>();
+	for (const [stringIndex, targets] of hints) {
+		const owned = targets.filter(
+			(target) => program.function(target).metadata.toolchain !== true,
+		);
+		if (owned.length > 0) application.set(stringIndex, owned);
+	}
+	const exports = new Map<number, CommonJsExportFunctions | undefined>();
 	const moduleExports = (id: number) => {
 		if (!exports.has(id)) {
 			const wrapper = context?.data.cjsModuleFunctionIndices[id];
@@ -309,7 +452,7 @@ export function coreInstanceMethodHints(
 				id,
 				wrapper === undefined || !program.hasFunction(coreFunctionId(wrapper))
 					? undefined
-					: commonJsExportMethods(
+					: commonJsExportFunctions(
 							program,
 							program.function(coreFunctionId(wrapper)),
 							functionValue,
@@ -331,17 +474,38 @@ export function coreInstanceMethodHints(
 		if (opcode === "createObjectShaped")
 			return literalMethods(fn, definition, functionValue);
 		const required = coreCommonJsRequiredModule(fn, definition);
-		if (required !== undefined) return moduleExports(required);
+		if (required !== undefined) return moduleExports(required)?.methods;
 		const source =
 			opcode === "loadGlobal" || opcode === "loadCaptured"
 				? cellKey(fn, definition)
 				: undefined;
 		return source === undefined || hops === 0 ? undefined : cellMethods(source, hops - 1);
 	};
+	// `const parse = require("m")`, `const { parse } = require("m")` and
+	// `const parse = require("m").parse` all leave a cell one exported function.
+	const requiredFunction = (
+		fn: CoreFunctionStore,
+		definition: CoreInstructionId,
+	): CoreFunctionId | undefined => {
+		const required = coreCommonJsRequiredModule(fn, definition);
+		if (required !== undefined) return moduleExports(required)?.callable;
+		if (fn.instructionOpcodeName(definition) !== "loadPropertyStatic") return undefined;
+		const stringIndex = fn.instructionAttributes(definition).stringIndex;
+		const receiver = materializeInstructionOperands(fn, definition)[0];
+		const module = receiver === undefined ? undefined : movedDefinition(fn, receiver);
+		const id = module === undefined ? undefined : coreCommonJsRequiredModule(fn, module);
+		return id === undefined || typeof stringIndex !== "number"
+			? undefined
+			: moduleExports(id)?.methods?.get(stringIndex);
+	};
 	const literalCells = new Map<string, ReadonlyMap<number, CoreFunctionId>>();
-	for (const key of stored.keys()) {
+	const functionCells = new Map<string, CoreFunctionId>();
+	for (const [key, value] of stored) {
 		const methods = cellMethods(key, 1);
 		if (methods !== undefined) literalCells.set(key, methods);
+		const target =
+			value === null ? undefined : requiredFunction(value.fn, value.definition);
+		if (target !== undefined) functionCells.set(key, target);
 	}
 	const literalFunctions = new Map<number, Array<CoreFunctionId>>();
 	for (const { fn, instruction } of literals)
@@ -351,19 +515,36 @@ export function coreInstanceMethodHints(
 			if (!targets.includes(target)) targets.push(target);
 			literalFunctions.set(key, targets);
 		}
-	return { toolchain: hints, application, literalFunctions, literalCells };
+	return {
+		toolchain: hints,
+		application,
+		literalFunctions,
+		literalCells,
+		functionCells,
+		siblingMethods,
+		classMethods,
+	};
+}
+
+interface CommonJsExportFunctions {
+	/**
+	 * Functions the wrapper stores on its `exports` object, or puts in the literal it
+	 * assigns to `module.exports`, by key.
+	 */
+	readonly methods?: ReadonlyMap<number, CoreFunctionId>;
+	/** The function the wrapper's only assignment to `module.exports` stores. */
+	readonly callable?: CoreFunctionId;
 }
 
 /**
- * Functions a CommonJS module wrapper stores on its `exports` object, or puts in the
- * literal it assigns to `module.exports`, by key. The wrapper receives `module` and
- * `exports` as its first two parameters.
+ * The functions a CommonJS module exports. The wrapper receives `module` and `exports`
+ * as its first two parameters.
  */
-function commonJsExportMethods(
+function commonJsExportFunctions(
 	program: CoreProgram,
 	wrapper: CoreFunctionStore,
 	functionValue: CoreFunctionValueResolver,
-): ReadonlyMap<number, CoreFunctionId> | undefined {
+): CommonJsExportFunctions | undefined {
 	if (wrapper.parameterCount < 2) return undefined;
 	const module = wrapper.kernel.functionParameter(0);
 	const exportsObject = wrapper.kernel.functionParameter(1);
@@ -401,6 +582,7 @@ function commonJsExportMethods(
 			: undefined;
 	};
 	const methods = new Map<number, CoreFunctionId>();
+	const assigned: Array<CoreFunctionId | undefined> = [];
 	for (const instruction of wrapper.instructionIds()) {
 		if (
 			wrapper.instructionKind(instruction) !== "operation" ||
@@ -425,6 +607,7 @@ function commonJsExportMethods(
 			owner === module &&
 			stringConstantEquals(program, stringIndex, "exports")
 		) {
+			assigned.push(functionValue(wrapper, value));
 			const literal = movedDefinition(wrapper, value);
 			if (
 				literal !== undefined &&
@@ -434,7 +617,13 @@ function commonJsExportMethods(
 					methods.set(key, target);
 		}
 	}
-	return methods.size === 0 ? undefined : methods;
+	const callable = assigned.length === 1 ? assigned[0] : undefined;
+	return methods.size === 0 && callable === undefined
+		? undefined
+		: {
+				...(methods.size === 0 ? {} : { methods }),
+				...(callable === undefined ? {} : { callable }),
+			};
 }
 
 export interface CoreAccessorHints {
@@ -563,9 +752,10 @@ function accessorProbe(
 }
 
 /**
- * The functions a method call's name guesses. `literalFunctions` adds those object
- * literals hold under the name to the class methods, for a site that dispatches over
- * several guesses.
+ * The functions a call guesses: the function its callee's cell holds, or the functions
+ * a method call's name points to. `literalFunctions` adds those object literals hold
+ * under the name to the prototype methods, for a site that dispatches over several
+ * guesses.
  */
 export function coreInstanceMethodTargets(
 	fn: CoreFunctionStore,
@@ -580,6 +770,12 @@ export function coreInstanceMethodTargets(
 			canonicalMoveRoot(fn, accessor.receiver) === canonicalMoveRoot(fn, receiver)
 			? [accessor.target]
 			: undefined;
+	const calleeCell = movedDefinition(fn, callee);
+	const cellFunction =
+		calleeCell === undefined
+			? undefined
+			: hints.functionCells.get(cellKey(fn, calleeCell) ?? "");
+	if (cellFunction !== undefined) return [cellFunction];
 	const load = staticPropertyLoad(fn, callee);
 	if (
 		load === undefined ||
@@ -588,6 +784,16 @@ export function coreInstanceMethodTargets(
 	) {
 		return undefined;
 	}
+	const siblings = coreSiblingMethodTargets(fn, callee, receiver, hints);
+	if (siblings !== undefined) return siblings;
+	// `this` in a method of an object that lacks the name got the callee elsewhere, as
+	// its own property or by inheritance: an object literal's function is as good a guess
+	// as a prototype method.
+	const self = movedDefinition(fn, receiver);
+	const lackingMethod =
+		hints.siblingMethods.has(fn.id) &&
+		self !== undefined &&
+		fn.instructionOpcodeName(self) === "loadThis";
 	// A receiver read from a cell that only ever holds one literal names that literal's method.
 	const cell = movedDefinition(fn, load.receiver);
 	const cellMethod =
@@ -599,15 +805,39 @@ export function coreInstanceMethodTargets(
 		fn.metadata.toolchain === true ? hints.toolchain : hints.application
 	).get(load.stringIndex);
 	const held =
-		literalFunctions && fn.metadata.toolchain !== true
+		(literalFunctions || lackingMethod) && fn.metadata.toolchain !== true
 			? (hints.literalFunctions.get(load.stringIndex) ?? [])
 			: [];
 	const guesses = [...new Set([...(methods ?? []), ...held])];
-	// A name more classes or literals share guesses nothing; the class methods alone may.
+	// A name more prototypes or literals share guesses nothing; the prototype methods alone may.
 	const targets = guesses.length > 0 && guesses.length <= 4 ? guesses : methods;
 	return targets !== undefined && targets.length > 0 && targets.length <= 4
 		? targets
 		: undefined;
+}
+
+/**
+ * The functions `this.name()` calls in a method stored on an object, when that object
+ * also holds functions under `name`: mixins such as Express's `app` and `res` call their
+ * own methods this way.
+ */
+export function coreSiblingMethodTargets(
+	fn: CoreFunctionStore,
+	callee: CoreValueId,
+	receiver: CoreValueId | undefined,
+	hints: CoreInstanceMethodHints,
+): ReadonlyArray<CoreFunctionId> | undefined {
+	const load = staticPropertyLoad(fn, callee);
+	const self = receiver === undefined ? undefined : movedDefinition(fn, receiver);
+	if (
+		load === undefined ||
+		self === undefined ||
+		fn.instructionOpcodeName(self) !== "loadThis" ||
+		canonicalMoveRoot(fn, load.receiver) !== canonicalMoveRoot(fn, receiver!)
+	)
+		return undefined;
+	const targets = hints.siblingMethods.get(fn.id)?.get(load.stringIndex);
+	return targets !== undefined && targets.length <= 4 ? targets : undefined;
 }
 
 export function coreInstanceMethodHint(

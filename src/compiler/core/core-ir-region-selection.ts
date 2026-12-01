@@ -21,7 +21,9 @@ import {
 import {
 	coreInstanceMethodHints,
 	coreInstanceMethodTargets,
+	coreSiblingMethodTargets,
 } from "./core-instance-method-hints.ts";
+import type { CoreInstanceMethodHints } from "./core-instance-method-hints.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
 import {
 	coreDirectBuiltinCallbackTarget,
@@ -114,7 +116,7 @@ import { coreNumericParameterEntryOpportunities } from "./core-native-parameter-
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import { analyzeCoreRecordStorageWidths } from "./core-record-storage-widths.ts";
 import { buildCoreSpecializationRecipeTable } from "./core-specialization-recipes.ts";
-import type { CoreProgram } from "./core-store.ts";
+import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
 	clampCoreOptimizationLimit,
 	coreProgramTransformBudgets,
@@ -160,6 +162,8 @@ interface PendingDirectEntry {
 type PendingCandidate = CorePendingOptimizationCandidate | PendingDirectEntry;
 
 interface CorePlanningOpportunity extends CoreTransformDiscoveryOpportunity {
+	/** Admitted like an exact call: it spends none of the program budget. */
+	readonly unbudgeted?: true;
 	readonly resolve: () => ReadonlyArray<PendingCandidate>;
 }
 
@@ -1263,18 +1267,90 @@ function callSiteLoopDepth(
 	return coreBlockLoopDepth(cfg, program.function(caller).instructionBlock(instruction));
 }
 
+/** Core reads of what a body entry does not receive; `nativeBodyEntryShape` excludes them. */
+const BODY_ENTRY_EXCLUDED_OPCODES: ReadonlySet<string> = new Set([
+	"loadArgument",
+	"loadStaticArgument",
+	"loadDynamicArgument",
+	"createArgumentsObject",
+	"createRestArguments",
+	"createRestArgumentsState",
+	"callRestArguments",
+	"constructRestArguments",
+	"constructSuperForward",
+	"loadNewTarget",
+]);
+
+/** Register parameters of a body entry, including the argument count it may take. */
+const BODY_ENTRY_PARAMETERS = 4;
+
+/**
+ * Whether `target` can have a body entry, predicted from Core the way native lowering
+ * decides it. A guarded hit on such a target passes its parameters in registers instead
+ * of building an argument array for the ordinary entry.
+ */
+function coreTakesBodyEntry(program: CoreProgram, target: CoreFunctionId): boolean {
+	const fn = program.function(target);
+	if (
+		fn.isGenerator ||
+		fn.isAsync ||
+		fn.metadata.isClassConstructor ||
+		fn.metadata.isDerivedConstructor ||
+		fn.metadata.mappedArguments
+	)
+		return false;
+	let argumentCount = false;
+	for (const instruction of fn.instructionIds()) {
+		if (fn.instructionKind(instruction) !== "operation") continue;
+		const opcode = fn.instructionOpcodeName(instruction);
+		if (BODY_ENTRY_EXCLUDED_OPCODES.has(opcode)) return false;
+		if (opcode === "loadArgumentCount") argumentCount = true;
+	}
+	return fn.parameterCount + (argumentCount ? 1 : 0) <= BODY_ENTRY_PARAMETERS;
+}
+
+/** Whether a call guesses a Map, Set, WeakMap or WeakSet method by its name. */
+function guessesBuiltinCollection(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): boolean {
+	const known = fn.instructionAttributes(instruction).knownBuiltinCall;
+	const operation =
+		known !== null && typeof known === "object" && !Array.isArray(known)
+			? (known as Readonly<Record<string, unknown>>).operation
+			: undefined;
+	return (
+		typeof operation === "string" &&
+		builtinOperationDescriptor(operation)?.lowerings.includes(
+			"guarded-native-collection",
+		) === true
+	);
+}
+
 function guardedCallOpportunities(
 	program: CoreProgram,
 	summaries: CoreProgramSummaries,
 	liveFunctions: ReadonlyArray<CoreFunctionId>,
 	analyses: CoreAnalysisManager,
+	instanceMethodHints: CoreInstanceMethodHints,
 	localClaims: (caller: CoreFunctionId, instruction: CoreInstructionId) => boolean,
 ): ReadonlyArray<CorePlanningOpportunity> {
 	const candidates: Array<CorePlanningOpportunity> = [];
-	const instanceMethodHints = coreInstanceMethodHints(
-		program,
-		analyses.compilationContext,
-	);
+	const bodyEntries = new Map<CoreFunctionId, boolean>();
+	// Class layouts already guard a class method's calls wherever they resolve the
+	// receiver. Elsewhere a class method's name guesses at receivers nothing is known
+	// about, and admitting those outside loops adds thousands of guards to class-heavy
+	// programs such as the compiler itself. A method assigned to a prototype, or a module
+	// function, has no layout, so its name is its only route to a direct call.
+	const entersBodyWithoutLayout = (target: CoreFunctionId): boolean => {
+		if (instanceMethodHints.classMethods.has(target)) return false;
+		let takes = bodyEntries.get(target);
+		if (takes === undefined) {
+			takes = coreTakesBodyEntry(program, target);
+			bodyEntries.set(target, takes);
+		}
+		return takes;
+	};
 	for (const caller of liveFunctions) {
 		const fn = program.function(caller);
 		const targetSites = summaries.targets.outgoing(caller);
@@ -1326,13 +1402,37 @@ function guardedCallOpportunities(
 								instanceMethodHints,
 							)
 					: undefined;
-			// Small methods can inherit repetition from callers without containing a loop themselves.
+			// Small methods can inherit repetition from callers without containing a loop
+			// themselves. Elsewhere a hit pays only when it skips the argument array, so only
+			// guesses that all enter body entries qualify. An open target set, such as a
+			// required module's function, is a guess too.
+			const guessed = candidateHints ?? (site.open ? site.targets.functions : undefined);
+			const bodyEntryGuess =
+				guessed !== undefined &&
+				guessed.length > 0 &&
+				guessed.every(entersBodyWithoutLayout);
 			const hintedTargets =
-				loopDepth > 0 || smallMethod || candidateHints?.includes(caller) === true
+				loopDepth > 0 ||
+				smallMethod ||
+				candidateHints?.includes(caller) === true ||
+				bodyEntryGuess
 					? candidateHints
 					: undefined;
-			// A method name only guesses the callee; a local plan for the call knows more.
-			if (hintedTargets !== undefined && localClaims(caller, site.instruction)) continue;
+			// A method name only guesses the callee; a local plan for the call knows more, and
+			// so does the call's own collection guess, unless the caller is a method of the
+			// object that holds the guessed functions.
+			if (
+				hintedTargets !== undefined &&
+				(localClaims(caller, site.instruction) ||
+					(guessesBuiltinCollection(fn, site.instruction) &&
+						coreSiblingMethodTargets(
+							fn,
+							site.callee,
+							site.receiver,
+							instanceMethodHints,
+						) === undefined))
+			)
+				continue;
 			const targetFunctions = Object.freeze(
 				hintedTargets === undefined ? [...site.targets.functions] : [...hintedTargets],
 			);
@@ -1351,10 +1451,11 @@ function guardedCallOpportunities(
 				continue;
 			}
 			const exact = !site.open && targetFunctions.length === 1;
-			const generatedCode = exact ? 0 : targetFunctions.length;
+			const generatedCode = exact || bodyEntryGuess ? 0 : targetFunctions.length;
 			const compilerWork = exact ? 0 : 1;
 			candidates.push({
 				kind: exact ? "exact-call" : "guarded-call",
+				...(bodyEntryGuess ? { unbudgeted: true as const } : {}),
 				caller,
 				loopDepth,
 				generatedCodeCost: generatedCode,
@@ -2705,6 +2806,12 @@ export function buildCoreOptimizationPlan(
 		CoreFunctionId,
 		ReadonlyArray<CorePendingOptimizationCandidate>
 	>();
+	let instanceMethodHints: CoreInstanceMethodHints | undefined;
+	const methodHints = () =>
+		(instanceMethodHints ??= coreInstanceMethodHints(
+			program,
+			analyses.compilationContext,
+		));
 	const resolveLocal = (
 		functionId: CoreFunctionId,
 	): ReadonlyArray<CorePendingOptimizationCandidate> => {
@@ -2730,6 +2837,19 @@ export function buildCoreOptimizationPlan(
 			if (
 				candidate.kind === "stack-object" &&
 				(records.objectUses(functionId, candidate.allocation)?.passes?.length ?? 0) > 0
+			)
+				continue;
+			// `this.get()` in a method of an object that holds its own `get` calls that
+			// function, so the collection the name guesses gives way to it.
+			if (
+				candidate.kind === "builtin-collection-call-chain" &&
+				candidate.receiverBrand === undefined &&
+				coreSiblingMethodTargets(
+					fn,
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(candidate.call)),
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(candidate.call) + 1),
+					methodHints(),
+				) !== undefined
 			)
 				continue;
 			const planned = pendingLocalCandidate(
@@ -2761,6 +2881,7 @@ export function buildCoreOptimizationPlan(
 				summaries,
 				liveFunctions,
 				analyses,
+				methodHints(),
 				(caller, instruction) =>
 					resolveLocal(caller).some((candidate) =>
 						candidate.claims.claimedInstructions.includes(instruction),
@@ -2961,8 +3082,10 @@ export function buildCoreOptimizationPlan(
 	};
 	for (const opportunity of service.orderDiscovery(opportunities)) {
 		// A proven single target only replaces dispatch, so it neither grows code nor
-		// competes with speculative specializations for the program budget.
-		if (opportunity.kind === "exact-call") {
+		// competes with speculative specializations for the program budget. A guess that
+		// enters body entries adds only a compare and a direct call beside the dispatch
+		// it keeps, so it does not compete either.
+		if (opportunity.kind === "exact-call" || opportunity.unbudgeted === true) {
 			discovery.attempted++;
 			for (const candidate of opportunity.resolve()) {
 				if (isPendingDirectEntry(candidate) || !service.consider(candidate.budget))

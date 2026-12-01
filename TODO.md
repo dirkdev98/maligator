@@ -223,7 +223,8 @@ static generated-code size and helper counts do not establish runtime cost.
 - [ ] Dispatch callbacks stored in fields or passed on over the functions that reach
       them. Publishing a function makes its parameters opaque, so middleware calls such
       as `fn(req, res, next)`, `this.matchers[i](path)` and `next()` take runtime
-      dispatch: about 18 calls per request in the in-process Express census.
+      dispatch, and so do the disabled `debug` closures a module cell holds: about 22
+      calls per request in the in-process Express census, 8 of them `debug`.
 
 - [ ] Recognize built-ins read through an alias, such as `var isArray = Array.isArray`,
       once a workload calls them in a hot path. A static cell proof that requires an
@@ -267,23 +268,18 @@ static generated-code size and helper counts do not establish runtime cost.
       loops (capped at 128 iterations) made the header scanners succeed but cost about
       2,400 instructions per request, so loops stay out.
 
-- [ ] Make a guarded call to a script method cheaper than generic dispatch before
-      widening its hints. Hints for methods assigned to prototypes and mixin objects,
-      `this.m()` calls between methods of one object and small functions a loop calls
-      directly reach the hot Express calls (`layer.match`, `app.set`, `res.get` and
-      `res.set`), and a sibling target can replace the collection guess for
-      `get`/`set`/`has`, cutting generic calls from 114.8 to 82.2 per request. Express
-      instructions do not move, because a guarded direct call still enters the
-      target's ordinary compiled entry with an argument array and saves only the
-      call-cache lookup, about 6 instructions, while the extra admissions grow the
-      native self-compiler's `__text` by 3%. Inlining does not pay either: raising the
-      cross-call budget or ordering offers by measured exposure inlined the two
-      busiest eligible misses (5.1 and 4.5 calls per request) with no Express gain,
-      and a 2x budget costs native self-compile 3.1-3.4% more compile instructions
-      and 7.6% more generated code for 2.3% faster compiled output. Typed direct
-      entries that skip the argument array remain to try; `layer.match` (8.4 calls
-      per request) gets no inline offer, and `layer.handleRequest` in `trim_prefix`
-      has no loop weight.
+- [ ] Find why a guarded hit saves so little in Express. Static hints now guard
+      prototype methods, sibling methods of mixin objects such as `app` and `res`
+      (over the Map/Set guess), required module functions and open target sets at
+      any loop depth, outside the plan budget, when every guess takes a body entry.
+      Generic calls fell from 122.3 to 61.0 per request in the raw in-process census,
+      but instructions only 0.67%, about 14 per converted call. Measure a guarded
+      body-entry hit against `mal_vm_call_cached` before widening hints further.
+      Still guessed wrong: `app.handle` (1.0 per request); adding functions stored by
+      `obj.name = function` to name guesses fixes it but grew self-compile's
+      generated C by 0.5%. Class-method guesses stay limited to loops and small
+      methods: admitting them everywhere grew it by 2.6%. A 2x cross-call budget
+      inlined the two busiest misses with no Express gain and cost 7.6% more code.
 
 ## Interpreted development images
 

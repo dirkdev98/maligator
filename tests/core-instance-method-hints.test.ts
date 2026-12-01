@@ -109,7 +109,17 @@ function compile(
 			),
 		);
 	};
-	return { core, named, guessed, checked };
+	// The functions a planned guarded call in the function compares its callee against.
+	const guardedTargets = (functionName: string) =>
+		new Set(
+			projectCoreSpecializationRecipes(core.plan.recipes).flatMap((selection) =>
+				selection.function === named(functionName) &&
+				selection.kind === "guarded-direct-call"
+					? (selection.targetFunctions ?? [])
+					: [],
+			),
+		);
+	return { core, named, guessed, checked, guardedTargets };
 }
 
 describe("instance method hints", () => {
@@ -232,6 +242,148 @@ console.log(run(64));`,
 			{ modules: { "required-util.cjs": exports }, extension: "cjs" },
 		);
 		expect(guessed("run")).toBe(true);
+	});
+
+	it("guesses the method of its own object that a method calls on `this`, over a collection", () => {
+		const { named, guardedTargets } = compile(
+			"sibling",
+			`
+const response = {};
+response.set = function assign(field, value) { this.headers[field] = value; return this; };
+response.get = function lookup(field) { return this.headers[field]; };
+response.send = function send(body) {
+	if (this.get("type") === undefined) this.set("type", "text");
+	return body.length;
+};
+const instance = Object.create(response);
+instance.headers = {};
+console.log(instance.send("ok"));`,
+		);
+		expect(guardedTargets("send")).toEqual(new Set([named("lookup"), named("assign")]));
+	});
+
+	it("guesses an object literal's function for a name the method's own object lacks", () => {
+		const { named, guardedTargets } = compile(
+			"lacking",
+			`
+const response = {};
+response.send = function send(body) {
+	this.record(body);
+	return body.length;
+};
+function makeResponse(chunks) {
+	return Object.setPrototypeOf({ record(chunk) { chunks.push(chunk); } }, response);
+}
+const chunks = [];
+console.log(makeResponse(chunks).send("ok"), chunks.join());`,
+		);
+		expect(guardedTargets("send")).toEqual(new Set([named("record")]));
+	});
+
+	it.each([
+		["destructures it", "const { parse } = require('./parse.cjs');"],
+		["reads it from the module", "const parse = require('./parse.cjs').parse;"],
+	])("guesses a required module's function a binding %s", (_name, binding) => {
+		const { named, guardedTargets } = compile(
+			"required-function",
+			`${binding}
+function run(text) { return parse(text) * 2; }
+exports.run = run;
+console.log(run("abc"));`,
+			{
+				modules: {
+					"parse.cjs": "exports.parse = function parse(text) { return text.length; };",
+				},
+				extension: "cjs",
+			},
+		);
+		expect(guardedTargets("run")).toEqual(new Set([named("parse")]));
+	});
+
+	it.each([
+		["a static name", "Point.prototype.shift = function (by) {"],
+		["a constant computed key", 'Point.prototype["shift"] = function (by) {'],
+	])(
+		"guesses a method assigned to a constructor's prototype under %s",
+		(_name, method) => {
+			const { guessed } = compile(
+				"prototype-method",
+				`
+function Point(x) { this.x = x; }
+${method} return this.x + by; };
+function run(point, n) {
+	let acc = 0;
+	for (let i = 0; i < n; i++) acc = (acc + point.shift(i)) | 0;
+	return acc;
+}
+console.log(run(new Point(3), 64));`,
+			);
+			expect(guessed("run")).toBe(true);
+		},
+	);
+
+	it.each([
+		["reads only its parameters", "function (by) { return this.x + by; }", true],
+		["reads arguments", "function () { return this.x + arguments[0]; }", false],
+		["takes rest parameters", "function (...by) { return this.x + by[0]; }", false],
+	])(
+		"guesses a prototype method outside a loop only when it %s",
+		(_name, method, expected) => {
+			const { guessed } = compile(
+				"prototype-call",
+				`
+function Point(x) { this.x = x; }
+Point.prototype.shift = ${method};
+function run(point, values) {
+	let sum = 0;
+	for (let i = 0; i < values.length; i++) sum += values[i];
+	return point.shift(sum);
+}
+console.log(run(new Point(3), [1, 2, 3]));`,
+			);
+			expect(guessed("run")).toBe(expected);
+		},
+	);
+
+	it("does not guess a class method outside a loop", () => {
+		const { guessed } = compile(
+			"class-call",
+			`
+class Point {
+	constructor(x) { this.x = x; }
+	shift(by) { return this.x + by; }
+}
+function run(point, values) {
+	let sum = 0;
+	for (let i = 0; i < values.length; i++) sum += values[i];
+	return point.shift(sum);
+}
+console.log(run(new Point(3), [1, 2, 3]));`,
+		);
+		expect(guessed("run")).toBe(false);
+	});
+
+	it.each([
+		[
+			"an owner a call returns",
+			"function make() { return function (x) { this.x = x; }; }\nconst Point = make();\nPoint.prototype.shift = function (by) { return this.x + by; };",
+		],
+		[
+			"a method a call returns",
+			"function Point(x) { this.x = x; }\nfunction method() { return function (by) { return this.x + by; }; }\nPoint.prototype.shift = method();",
+		],
+	])("does not guess a prototype method from %s", (_name, source) => {
+		const { guessed } = compile(
+			"prototype-indirect",
+			`${source}
+function run(point, n) {
+	let acc = 0;
+	for (let i = 0; i < n; i++) acc = (acc + point.shift(i)) | 0;
+	return acc;
+}
+console.log(run(new Point(3), 64));`,
+		);
+		expect(guessed("run")).toBe(false);
 	});
 
 	it("does not guess from a binding assigned another value", () => {
