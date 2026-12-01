@@ -1007,9 +1007,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       entries. https agents with TLS options, Buffer `cert`/`key` and
       `pfx` for https requests, Node's `ERR_OSSL_*` codes for malformed
       credentials, and 'connection' on https.Server with TLSSocket-like sockets for
-      its 'tlsClientError'. http: move the shared header and body methods onto
-      OutgoingMessage.prototype so overriding them there reaches ServerResponse and
-      ClientRequest.
+      its 'tlsClientError'.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.

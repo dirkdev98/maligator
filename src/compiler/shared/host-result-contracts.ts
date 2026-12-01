@@ -3254,6 +3254,8 @@ function outgoingMethods(
 		...emitterMethods(kind),
 		...exportsWithContracts(
 			[hostObject(kind), "setHeader", "appendHeader", "destroy"],
+			[hostObject(kind, undefined, OBJECT | UNDEFINED), "end"],
+			[returned(BOOLEAN | UNDEFINED), "write"],
 			[returned(BOOLEAN), "hasHeader"],
 			[returned(UNDEFINED), "removeHeader"],
 			[
@@ -3884,23 +3886,14 @@ export const HOST_OBJECT_RESULTS: {
 		HttpServerResponse: new Map([
 			...outgoingMethods("HttpServerResponse"),
 			...exportsWithContracts(
-				[
-					hostObject("HttpServerResponse", undefined, OBJECT | UNDEFINED),
-					"writeHead",
-					"end",
-				],
-				[returned(BOOLEAN | UNDEFINED), "write"],
+				[hostObject("HttpServerResponse", undefined, OBJECT | UNDEFINED), "writeHead"],
 				[returned(UNDEFINED), "_implicitHeader"],
 			),
 		]),
 		HttpClientRequest: new Map([
 			...outgoingMethods("HttpClientRequest"),
 			...exportsWithContracts(
-				[
-					hostObject("HttpClientRequest", undefined, OBJECT | UNDEFINED),
-					"end",
-					"setTimeout",
-				],
+				[hostObject("HttpClientRequest", undefined, OBJECT | UNDEFINED), "setTimeout"],
 				[returned(BOOLEAN), "write"],
 				[returned(UNDEFINED), "abort"],
 			),

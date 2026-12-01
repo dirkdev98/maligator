@@ -379,6 +379,8 @@ typedef struct {
     void (*scan_roots)(MalVm *);
     void (*read_response)(MalVm *, MalValue, usize);
     bool (*destroy_response)(MalVm *, MalValue, const MalValue *, i32);
+    MalValue (*write_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
+    MalValue (*end_request)(MalVm *, MalNodeHttpClientState *, const MalValue *, i32);
 } MalNodeHttpClientHooks;
 
 // Value-holding lists belong to, and are traced on, their isolate's mutator.
@@ -2501,32 +2503,12 @@ static void http_response_rollback_enqueue(
 }
 
 static MalValue http_response_write(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-    if (http_outgoing_headers(vm, receiver) == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid ServerResponse receiver");
-        return mal_value_new_undefined();
-    }
-    MalNodeHttpRequestState *state = http_response_state(receiver);
-    if (state == nullptr && mal_value_is_object(receiver)) {
-        MalValue destroyed;
-        if (!mal_vm_get_property(
-                vm, receiver,
-                mal_intrinsic_static_string_key(vm, (const byte *) "destroyed"),
-                &destroyed)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_boolean(destroyed) && mal_value_to_boolean(destroyed)) {
-            return mal_value_new_boolean(false);
-        }
-    }
-    if (state != nullptr && state->response_failed) {
+    MalVm *vm, MalNodeHttpRequestState *state, const MalValue *args, i32 argc) {
+    MalValue receiver = state->response;
+    if (state->response_failed) {
         return mal_value_new_boolean(false);
     }
-    if (state == nullptr || state->ending || state->ended
-        || state->committing_headers) {
+    if (state->ending || state->ended || state->committing_headers) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                            "write after end");
         return mal_value_new_undefined();
@@ -3235,15 +3217,11 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
 }
 
 static MalValue http_client_write(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-    MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state != nullptr && state->cancelled) {
+    MalVm *vm, MalNodeHttpClientState *state, const MalValue *args, i32 argc) {
+    if (state->cancelled) {
         return mal_value_new_boolean(false);
     }
-    if (state == nullptr || state->ending || state->ended) {
+    if (state->ending || state->ended) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_boolean(false);
     }
@@ -3409,15 +3387,12 @@ static MalValue http_client_abort(
 }
 
 static MalValue http_client_end(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-    MalNodeHttpClientState *state = http_client_state(receiver);
-    if (state != nullptr && state->cancelled) {
+    MalVm *vm, MalNodeHttpClientState *state, const MalValue *args, i32 argc) {
+    MalValue receiver = state->request;
+    if (state->cancelled) {
         return receiver;
     }
-    if (state == nullptr || state->ending || state->ended) {
+    if (state->ending || state->ended) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_undefined();
     }
@@ -4143,30 +4118,10 @@ static void http_response_dispatch_terminal(
 }
 
 static MalValue http_response_end(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-    if (http_outgoing_headers(vm, receiver) == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid ServerResponse receiver");
-        return mal_value_new_undefined();
-    }
-    MalNodeHttpRequestState *state = http_response_state(receiver);
-    if (state == nullptr && mal_value_is_object(receiver)) {
-        MalValue destroyed;
-        if (!mal_vm_get_property(
-                vm, receiver,
-                mal_intrinsic_static_string_key(vm, (const byte *) "destroyed"),
-                &destroyed)) {
-            return mal_value_new_undefined();
-        }
-        if (mal_value_is_boolean(destroyed) && mal_value_to_boolean(destroyed)) {
-            return receiver;
-        }
-    }
-    if (state != nullptr && state->response_failed) return receiver;
-    if (state == nullptr || state->ending || state->ended
-        || state->committing_headers) {
+    MalVm *vm, MalNodeHttpRequestState *state, const MalValue *args, i32 argc) {
+    MalValue receiver = state->response;
+    if (state->response_failed) return receiver;
+    if (state->ending || state->ended || state->committing_headers) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_undefined();
     }
@@ -4225,6 +4180,57 @@ static MalValue http_response_end(
     http_define(vm, receiver, "finished", mal_value_new_boolean(true));
     http_define(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     return receiver;
+}
+
+static MalValue http_outgoing_body(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool end) {
+    if (http_outgoing_headers(vm, receiver) == nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid OutgoingMessage receiver");
+        return mal_value_new_undefined();
+    }
+    MalNodeHttpRequestState *response = http_response_state(receiver);
+    if (response != nullptr)
+        return end ? http_response_end(vm, response, args, argc)
+                   : http_response_write(vm, response, args, argc);
+    if (http_client_hooks != nullptr) {
+        MalNodeHttpClientState *client = http_client_state(receiver);
+        if (client != nullptr)
+            return end ? http_client_hooks->end_request(vm, client, args, argc)
+                       : http_client_hooks->write_request(vm, client, args, argc);
+    }
+    MalValue flag;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "destroyed", &flag))
+        return mal_value_new_undefined();
+    if (mal_value_is_truthy(flag)) return end ? receiver : mal_value_new_boolean(false);
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "finished", &flag))
+        return mal_value_new_undefined();
+    if (mal_value_is_truthy(flag)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
+        return mal_value_new_undefined();
+    }
+
+    MalValue implicit_header;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "_implicitHeader", &implicit_header))
+        return mal_value_new_undefined();
+    if (mal_value_is_undefined(implicit_header)) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "The _implicitHeader() method is not implemented", "ERR_METHOD_NOT_IMPLEMENTED");
+    } else if (mal_vm_call_value(vm, implicit_header, receiver, nullptr, 0).kind != MAL_COMPLETION_THROW) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "OutgoingMessage has no active transport");
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue http_outgoing_write(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    return http_outgoing_body(vm, receiver, args, argc, false);
+}
+
+static MalValue http_outgoing_end(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    return http_outgoing_body(vm, receiver, args, argc, true);
 }
 
 static void http_client_mark(MalNodeHttpClientState *state) {
@@ -7089,12 +7095,6 @@ static void http_client_install_constructors(MalVm *vm, MalObject *module, MalOb
     roots[0] = mal_value_from_object(mal_object_new(
         &vm->heap, outgoing_prototype));
     mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[0]), (const byte *) "write", 3,
-        http_client_write);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[0]), (const byte *) "end", 3,
-        http_client_end);
-    mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[0]), (const byte *) "destroy", 1,
         http_client_destroy);
     mal_intrinsic_define_method_n(
@@ -7158,6 +7158,8 @@ static const MalNodeHttpClientHooks http_client_operations = {
     .scan_roots = http_client_scan_roots,
     .read_response = http_client_read_response,
     .destroy_response = http_client_destroy_response,
+    .write_request = http_client_write,
+    .end_request = http_client_end,
 };
 
 static void http_install_drain(const MalNodeHttpClientHooks *client) {
@@ -7240,36 +7242,36 @@ static void http_install(
         mal_intrinsic_static_string_key(vm, (const byte *) "connection"),
         (const byte *) "get connection", 0, http_incoming_get_connection,
         (const byte *) "set connection", 1, http_incoming_set_connection, 0);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "setHeader", 2,
-        http_outgoing_set_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "appendHeader", 2,
-        http_outgoing_append_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "getHeader", 1,
-        http_outgoing_get_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "hasHeader", 1,
-        http_outgoing_has_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "removeHeader", 1,
-        http_outgoing_remove_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "getHeaders", 0,
-        http_outgoing_get_headers);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "getHeaderNames", 0,
-        http_outgoing_get_header_names);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "getRawHeaderNames", 0,
-        http_outgoing_get_raw_header_names);
+    static const struct {
+        const char *name;
+        i32 length;
+        MalNativeFunctionCallback callback;
+    } outgoing_methods[] = {
+        {"setHeader", 2, http_outgoing_set_header},
+        {"appendHeader", 2, http_outgoing_append_header},
+        {"getHeader", 1, http_outgoing_get_header},
+        {"hasHeader", 1, http_outgoing_has_header},
+        {"removeHeader", 1, http_outgoing_remove_header},
+        {"getHeaders", 0, http_outgoing_get_headers},
+        {"getHeaderNames", 0, http_outgoing_get_header_names},
+        {"getRawHeaderNames", 0, http_outgoing_get_raw_header_names},
+        {"destroy", 1, http_outgoing_destroy},
+        {"write", 3, http_outgoing_write},
+        {"end", 3, http_outgoing_end},
+    };
+    for (usize i = 0; i < countof(outgoing_methods); i++) {
+        roots[HTTP_EXPORT_METHOD] = mal_value_from_native_function_object(
+            mal_native_function_object_new_arity(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+                mal_intrinsic_static_ascii(vm, (const byte *) outgoing_methods[i].name),
+                outgoing_methods[i].length, outgoing_methods[i].callback));
+        http_define_own(vm, roots[HTTP_OUTGOING_PROTOTYPE], outgoing_methods[i].name,
+            roots[HTTP_EXPORT_METHOD]);
+    }
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
         mal_intrinsic_static_string_key(vm, (const byte *) "headersSent"),
         (const byte *) "get headersSent", 0, http_outgoing_headers_sent, nullptr, 0, nullptr,
         MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]), (const byte *) "destroy", 1,
-        http_outgoing_destroy);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
         mal_intrinsic_static_string_key(vm, (const byte *) "errored"),
         (const byte *) "get errored", 0, http_outgoing_errored, nullptr, 0, nullptr,
@@ -7282,12 +7284,6 @@ static void http_install(
     mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "_implicitHeader", 0,
         http_response_implicit_header);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "write", 3,
-        http_response_write);
-    mal_intrinsic_define_method_n(
-        vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "end", 3,
-        http_response_end);
     roots[HTTP_INCOMING] = http_constructor(vm, "IncomingMessage", 1,
                                 http_incoming_message_constructor, roots[HTTP_INCOMING_PROTOTYPE]);
     roots[HTTP_RESPONSE] = http_constructor(vm, "ServerResponse", 2,
