@@ -714,14 +714,27 @@ typedef union {
     MalMd5 md5;
 } MalNodeCryptoDigest;
 
+typedef enum {
+    CRYPTO_DIGEST_ACTIVE,
+    CRYPTO_DIGEST_FLUSHED,
+    CRYPTO_DIGEST_FINALIZED,
+    CRYPTO_DIGEST_COPIED_AFTER_FLUSH,
+} CryptoDigestPhase;
+
 typedef struct {
     MalNodeCryptoStateKind kind;
-    bool finalized;
-    /* An HMAC keeps its opad-absorbed context in `outer`; a plain hash leaves it unused. */
+    CryptoDigestPhase phase;
     bool hmac;
-    MalNodeCryptoDigest digest;
-    MalNodeCryptoDigest outer;
+    union {
+        MalNodeCryptoDigest digest;
+        u8 result[64];
+    };
 } MalNodeCryptoState;
+
+typedef struct {
+    MalNodeCryptoState inner;
+    MalNodeCryptoDigest outer;
+} CryptoHmac;
 
 static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest) {
     if (kind == MAL_NODE_CRYPTO_SHA1) {
@@ -783,7 +796,7 @@ static void crypto_digest_emit(MalNodeCryptoStateKind kind, MalNodeCryptoDigest 
 
 static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKind kind) {
     state->kind = kind;
-    state->finalized = false;
+    state->phase = CRYPTO_DIGEST_ACTIVE;
     state->hmac = false;
     crypto_digest_init(kind, &state->digest);
 }
@@ -796,8 +809,9 @@ static void crypto_digest_finish(MalNodeCryptoState *state, u8 *out) {
     }
     u8 inner[64];
     crypto_digest_emit(state->kind, &state->digest, inner);
-    crypto_digest_absorb(state->kind, &state->outer, inner, crypto_digest_size(state->kind));
-    crypto_digest_emit(state->kind, &state->outer, out);
+    CryptoHmac *hmac = (CryptoHmac *) state;
+    crypto_digest_absorb(state->kind, &hmac->outer, inner, crypto_digest_size(state->kind));
+    crypto_digest_emit(state->kind, &hmac->outer, out);
     mal_secure_scrub((byte *) inner, sizeof(inner));
 }
 
@@ -822,7 +836,7 @@ static bool crypto_digest_kind(const MalString *name, MalNodeCryptoStateKind *ki
 }
 
 /* Absorbs both pads once, so each later MAC costs only the message and two finals. */
-static void crypto_hmac_init(MalNodeCryptoState *state, MalNodeCryptoStateKind kind, const u8 *key, usize length) {
+static void crypto_hmac_init(CryptoHmac *state, MalNodeCryptoStateKind kind, const u8 *key, usize length) {
     usize block_size = crypto_digest_block_size(kind);
     u8 block[128] = {0};
     if (length > block_size) {
@@ -835,46 +849,35 @@ static void crypto_hmac_init(MalNodeCryptoState *state, MalNodeCryptoStateKind k
         memcpy(block, key, length);
     }
     u8 pad[128];
-    crypto_digest_start(state, kind);
-    state->hmac = true;
+    crypto_digest_start(&state->inner, kind);
+    state->inner.hmac = true;
     crypto_digest_init(kind, &state->outer);
     for (usize i = 0; i < block_size; i++) pad[i] = block[i] ^ 0x36;
-    crypto_digest_absorb(kind, &state->digest, pad, block_size);
+    crypto_digest_absorb(kind, &state->inner.digest, pad, block_size);
     for (usize i = 0; i < block_size; i++) pad[i] = block[i] ^ 0x5c;
     crypto_digest_absorb(kind, &state->outer, pad, block_size);
     mal_secure_scrub((byte *) block, sizeof(block));
     mal_secure_scrub((byte *) pad, sizeof(pad));
 }
 
-typedef MalNodeCryptoState CryptoHmac;
-
 static void crypto_hmac(const CryptoHmac *hmac, const u8 *a, usize a_length, const u8 *b,
     usize b_length, const u8 *c, usize c_length, u8 *out) {
-    MalNodeCryptoState context = *hmac;
-    if (a_length > 0) crypto_digest_absorb(context.kind, &context.digest, a, a_length);
-    if (b_length > 0) crypto_digest_absorb(context.kind, &context.digest, b, b_length);
-    if (c_length > 0) crypto_digest_absorb(context.kind, &context.digest, c, c_length);
-    crypto_digest_finish(&context, out);
+    CryptoHmac context = *hmac;
+    if (a_length > 0) crypto_digest_absorb(context.inner.kind, &context.inner.digest, a, a_length);
+    if (b_length > 0) crypto_digest_absorb(context.inner.kind, &context.inner.digest, b, b_length);
+    if (c_length > 0) crypto_digest_absorb(context.inner.kind, &context.inner.digest, c, c_length);
+    crypto_digest_finish(&context.inner, out);
     mal_secure_scrub((byte *) &context, sizeof(context));
-}
-
-static MalKey mal_node_crypto_state_key(MalValue callee) {
-    MalValue marker = mal_native_function_object_get_slot(
-        mal_value_to_native_function_object(callee), 0);
-    return (MalKey) {.kind = MAL_KEY_SYMBOL, .value = marker};
 }
 
 static MalNodeCryptoState *mal_node_crypto_read_state(
     MalVm *vm, MalValue receiver, MalValue callee
 ) {
     if (mal_value_is_object(receiver)) {
-        MalPropertyLookup lookup = mal_object_get_own(
-            mal_value_to_object(receiver), mal_node_crypto_state_key(callee));
-        if (lookup.present && mal_value_is_array_buffer_object(lookup.desc.value)) {
-            MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(lookup.desc.value);
-            if (!buffer->detached && buffer->byte_length == sizeof(MalNodeCryptoState)) {
-                return (MalNodeCryptoState *) buffer->data;
-            }
+        MalValue store;
+        MalValue marker = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+        if (mal_object_get_private(mal_value_to_object(receiver), mal_value_to_symbol(marker), &store)) {
+            return (MalNodeCryptoState *) mal_value_to_array_buffer_object(store)->data;
         }
     }
     crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -882,9 +885,9 @@ static MalNodeCryptoState *mal_node_crypto_read_state(
     return nullptr;
 }
 
-static bool mal_node_crypto_require_active(MalVm *vm, MalNodeCryptoState *state) {
-    if (!state->finalized) return true;
-    crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Digest already called");
+static bool crypto_require_unfinalized(MalVm *vm, MalNodeCryptoState *state) {
+    if (state->phase != CRYPTO_DIGEST_FINALIZED) return true;
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Digest already called", "ERR_CRYPTO_HASH_FINALIZED");
     return false;
 }
 
@@ -894,30 +897,63 @@ static void mal_node_crypto_state_update(
     crypto_digest_absorb(state->kind, &state->digest, data, length);
 }
 
-static MalValue mal_node_crypto_update(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target,
-    MalValue callee
-) {
-    (void) new_target;
-    MalNodeCryptoState *state = mal_node_crypto_read_state(vm, receiver, callee);
-    if (state == nullptr || !mal_node_crypto_require_active(vm, state)) {
+static MalValue crypto_update_bytes(MalVm *vm, MalValue receiver, MalNodeCryptoState *state,
+    const u8 *bytes, usize length) {
+    if (state->phase != CRYPTO_DIGEST_ACTIVE && (length != 0 || state->hmac)) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Hash update failed", "ERR_CRYPTO_HASH_UPDATE_FAILED");
         return mal_value_new_undefined();
     }
+    if (length != 0) mal_node_crypto_state_update(state, bytes, length);
+    return receiver;
+}
+
+static MalValue crypto_digest_update(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue callee, bool stream
+) {
+    MalNodeCryptoState *state = mal_node_crypto_read_state(vm, receiver, callee);
+    if (state == nullptr || (!stream && !crypto_require_unfinalized(vm, state))) return mal_value_new_undefined();
     MalValue data = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_string(data) && !crypto_is_byte_source(data)) {
+        crypto_throw_arg_type(vm, "data", "of type string or an instance of Buffer, TypedArray, or DataView", data);
+        return mal_value_new_undefined();
+    }
+    MalValue encoding = argc > 1 ? args[1] : mal_value_new_undefined();
+    MalBufferEncoding resolved = MAL_BUFFER_UTF8;
+    if (mal_value_is_string(data) && mal_value_is_string(encoding)) {
+        MalString *name = mal_value_to_string(encoding);
+        (void) mal_node_buffer_resolve_encoding(name, &resolved);
+        if (!stream && resolved == MAL_BUFFER_HEX && (mal_value_to_string(data)->length & 1) != 0) {
+            char spelling[4];
+            crypto_copy_string(name, spelling, sizeof(spelling));
+            char message[128];
+            snprintf(message, sizeof(message), "The argument 'encoding' is invalid for data of length %u. Received '%s'",
+                mal_value_to_string(data)->length, spelling);
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
+            return mal_value_new_undefined();
+        }
+    }
     if (mal_value_is_string(data)) {
-        // Any Buffer encoding is accepted; an unrecognized one falls back to
-        // UTF-8 rather than throwing, matching Node's StringBytes::Write.
-        MalValue encoding = argc > 1 ? args[1] : mal_value_new_undefined();
+        MalString *string = mal_value_to_string(data);
+        MalStringSegment segment;
+        if ((resolved == MAL_BUFFER_UTF8 || resolved == MAL_BUFFER_ASCII || resolved == MAL_BUFFER_LATIN1)
+            && mal_string_try_get_segment(string, 0, string->length, &segment) && segment.latin1) {
+            usize i = 0;
+            if (resolved == MAL_BUFFER_UTF8) {
+                while (i < segment.length && segment.latin1_units[i] < 0x80) i++;
+            }
+            if (resolved != MAL_BUFFER_UTF8 || i == segment.length) {
+                return crypto_update_bytes(vm, receiver, state, segment.latin1_units, segment.length);
+            }
+        }
         usize length = 0;
         byte *bytes = mal_node_buffer_decode_string(vm, data, encoding, &length);
         if (bytes == nullptr) {
             mal_vm_throw_allocation_error(vm);
             return mal_value_new_undefined();
         }
-        mal_node_crypto_state_update(state, (const u8 *) bytes, length);
-        // Absorbed, and this copy is ours. A passcode reaches HMAC through here.
+        MalValue result = crypto_update_bytes(vm, receiver, state, (const u8 *) bytes, length);
         crypto_scrub_free(bytes, length);
-        return receiver;
+        return result;
     }
 
     MalBufferSourceSpan span;
@@ -925,11 +961,48 @@ static MalValue mal_node_crypto_update(
     if (!crypto_byte_source_span(vm, data, "data", &span, &owned)) {
         return mal_value_new_undefined();
     }
-    if (span.length > 0) {
-        mal_node_crypto_state_update(state, (const u8 *) span.data, span.length);
-    }
+    MalValue result = crypto_update_bytes(vm, receiver, state, (const u8 *) span.data, span.length);
     crypto_scrub_free(owned, span.length);
-    return receiver;
+    return result;
+}
+
+static MalValue mal_node_crypto_update(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    return crypto_digest_update(vm, receiver, args, argc, callee, false);
+}
+
+static MalValue crypto_digest_result(MalVm *vm, MalNodeCryptoState *state, MalValue encoding, bool flush) {
+    if (state->hmac && state->phase != CRYPTO_DIGEST_ACTIVE) {
+        if (!flush) state->phase = CRYPTO_DIGEST_FINALIZED;
+        if (mal_value_is_truthy(encoding) &&
+            !(mal_value_is_string(encoding) && mal_string_equals_ascii(mal_value_to_string(encoding), "buffer"))) {
+            return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) ""));
+        }
+        return mal_node_buffer_from_owned_secret_bytes(vm, nullptr, 0);
+    }
+    if (!flush && !crypto_require_unfinalized(vm, state)) return mal_value_new_undefined();
+    if (state->phase == CRYPTO_DIGEST_COPIED_AFTER_FLUSH) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:030000BC:digital envelope routines::final error", "ERR_OSSL_EVP_FINAL_ERROR");
+        return mal_value_new_undefined();
+    }
+    usize length = crypto_digest_size(state->kind);
+    if (state->phase == CRYPTO_DIGEST_ACTIVE) {
+        u8 result[64];
+        crypto_digest_finish(state, result);
+        mal_secure_scrub(&state->digest, sizeof(state->digest));
+        if (state->hmac) mal_secure_scrub(&((CryptoHmac *) state)->outer, sizeof(MalNodeCryptoDigest));
+        memcpy(state->result, result, length);
+        mal_secure_scrub(result, sizeof(result));
+    }
+    // Flushing finishes the native computation. A direct digest consumes the JS handle too.
+    if (!flush) state->phase = CRYPTO_DIGEST_FINALIZED;
+    else if (state->phase == CRYPTO_DIGEST_ACTIVE) state->phase = CRYPTO_DIGEST_FLUSHED;
+    MalValue value = mal_node_buffer_encode_secret_bytes(vm, (const byte *) state->result, length, encoding, false);
+    if (state->hmac) mal_secure_scrub(state->result, length);
+    return value;
 }
 
 static MalValue mal_node_crypto_digest(
@@ -938,79 +1011,53 @@ static MalValue mal_node_crypto_digest(
 ) {
     (void) new_target;
     MalNodeCryptoState *state = mal_node_crypto_read_state(vm, receiver, callee);
-    if (state == nullptr || !mal_node_crypto_require_active(vm, state)) {
-        return mal_value_new_undefined();
-    }
-    state->finalized = true;
-    u8 result[64];
-    usize length = crypto_digest_size(state->kind);
-    crypto_digest_finish(state, result);
-    // `result` already holds the digest, so the absorbing state is spent. For
-    // HMAC it is the outer pad — the key XOR 0x5c, and so the key — which
-    // otherwise outlived the object in the freed backing store. Only the union
-    // is cleared: `kind` and `finalized` must survive to keep refusing a second
-    // digest() on this receiver.
-    mal_secure_scrub((byte *) &state->digest, sizeof(state->digest));
-    mal_secure_scrub((byte *) &state->outer, sizeof(state->outer));
-    MalValue encoding = argc > 0 ? args[0] : mal_value_new_undefined();
-    // Node's ParseEncoding falls back to BUFFER here, so an unrecognized
-    // encoding returns the raw digest instead of throwing. crypto.hash() below
-    // is the call site that does throw.
-    // A Buffer result is secret-bearing: an HMAC digest is an authentication
-    // tag, and a session token is exactly what this returns.
-    MalValue encoded = mal_node_buffer_encode_secret_bytes(
-        vm, (const byte *) result, length, encoding, false);
-    // The returned Buffer owns a separate sensitive store. Do not leave the tag
-    // in this native frame after it has been materialized (string results cannot
-    // be scrubbed, but this temporary copy still can).
-    mal_secure_scrub(result, sizeof(result));
-    return encoded;
+    return state == nullptr ? mal_value_new_undefined()
+        : crypto_digest_result(vm, state, argc > 0 ? args[0] : mal_value_new_undefined(), false);
 }
 
-/*
- * Publish a digest state as a fresh object holding it in a private-symbol slot.
- *
- * `initial` is the caller's stack copy and is scrubbed before this returns on
- * every path — for HMAC it is the outer pad, which is the key XOR 0x5c. Taking
- * it by non-const pointer and clearing it here is what keeps a caller from
- * forgetting: createHmac cannot leave the key on its frame.
- */
 static MalValue mal_node_crypto_new_state(
-    MalVm *vm, MalValue callee, MalNodeCryptoState *initial
+    MalVm *vm, MalValue callee, MalValue options, bool hmac, MalNodeCryptoState **state
 ) {
-    MalValue roots[] = {
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-        mal_native_function_object_get_slot(
-            mal_value_to_native_function_object(callee), 0),
-        mal_native_function_object_get_slot(
-            mal_value_to_native_function_object(callee), 1),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    // Sensitive: the store outlives the object only as freed memory otherwise,
-    // and for HMAC it holds the key-derived pads for the receiver's whole life.
+    // An abandoned digest may still contain plaintext or HMAC key material.
     MalArrayBufferObject *buffer = mal_array_buffer_object_new_sensitive(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]),
-        (u32) sizeof(*initial));
-    roots[0] = mal_value_from_array_buffer_object(buffer);
-    if (buffer->data == nullptr) {
-        mal_gc_unroot(&root);
-        mal_secure_scrub((byte *) initial, sizeof(*initial));
+        hmac ? sizeof(CryptoHmac) : sizeof(MalNodeCryptoState));
+    *state = (MalNodeCryptoState *) buffer->data;
+    if (*state == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    memcpy(buffer->data, initial, sizeof(*initial));
-    roots[1] = mal_value_from_object(
-        mal_object_new(&vm->heap, mal_value_to_object(roots[3])));
-    // JavaScript cannot reach a private brand, and only a writable one stays in the shape.
-    MalPropertyDesc state_desc = mal_intrinsic_data_desc(roots[0], MAL_PROPERTY_WRITABLE);
-    mal_object_define_own(mal_value_to_object(roots[1]),
-        (MalKey) {.kind = MAL_KEY_SYMBOL, .value = roots[2]}, &state_desc);
-    MalValue result = roots[1];
+    MalValue fields[] = {mal_value_from_array_buffer_object(buffer), options};
+    MalRootSpan root;
+    mal_gc_root(&root, fields, countof(fields));
+    MalNativeFunctionObject *factory = mal_value_to_native_function_object(callee);
+    MalObject *proto = mal_value_to_object(mal_native_function_object_get_slot(factory, 1));
+    MalObject *layout = mal_value_to_object(mal_native_function_object_get_slot(factory, 2));
+    MalObject *object = mal_object_new_shaped(&vm->heap, proto, layout->shape, fields, countof(fields));
     mal_gc_unroot(&root);
-    mal_secure_scrub((byte *) initial, sizeof(*initial));
-    return result;
+    return mal_value_from_object(object);
+}
+
+static MalValue mal_node_crypto_copy(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee
+) {
+    (void) new_target;
+    MalNodeCryptoState *source = mal_node_crypto_read_state(vm, receiver, callee);
+    if (source == nullptr || !crypto_require_unfinalized(vm, source)) return mal_value_new_undefined();
+    if (source->hmac) {
+        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Hash.copy requires a Hash");
+        return mal_value_new_undefined();
+    }
+    MalNodeCryptoState *copy;
+    MalValue value = mal_node_crypto_new_state(vm, callee, argc > 0 ? args[0] : mal_value_new_undefined(), false, &copy);
+    if (copy != nullptr) {
+        if (source->phase == CRYPTO_DIGEST_ACTIVE) *copy = *source;
+        else {
+            copy->kind = source->kind;
+            copy->phase = CRYPTO_DIGEST_COPIED_AFTER_FLUSH;
+        }
+    }
+    return value;
 }
 
 static MalValue mal_node_crypto_create_hash(
@@ -1024,15 +1071,16 @@ static MalValue mal_node_crypto_create_hash(
             "crypto.createHash: algorithm must be a string");
         return mal_value_new_undefined();
     }
-    MalNodeCryptoState state = {0};
     MalNodeCryptoStateKind kind;
     if (!crypto_digest_kind(mal_value_to_string(args[0]), &kind)) {
         crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "crypto.createHash: unsupported algorithm");
         return mal_value_new_undefined();
     }
-    crypto_digest_start(&state, kind);
-    return mal_node_crypto_new_state(vm, callee, &state);
+    MalNodeCryptoState *state;
+    MalValue value = mal_node_crypto_new_state(vm, callee, argc > 1 ? args[1] : mal_value_new_undefined(), false, &state);
+    if (state != nullptr) crypto_digest_start(state, kind);
+    return value;
 }
 
 /* Secret KeyObjects keep their bytes in a sensitive ArrayBuffer behind a
@@ -1069,8 +1117,14 @@ static bool crypto_secret_key_bytes(MalValue value, const byte **data, usize *le
 }
 
 static bool mal_node_crypto_hmac_init(
-    MalVm *vm, MalNodeCryptoState *state, MalNodeCryptoStateKind kind, MalValue key
+    MalVm *vm, CryptoHmac *state, MalNodeCryptoStateKind kind, MalValue key, MalValue options
 ) {
+    MalValue encoding = mal_value_new_undefined();
+    if (mal_value_is_object(options) && !mal_vm_get_static(vm, options, (const byte *) "encoding", &encoding)) return false;
+    if (!mal_value_is_nil(encoding) && !mal_value_is_string(encoding)) {
+        crypto_throw_property_type(vm, "options.encoding", "of type string", encoding);
+        return false;
+    }
     const byte *key_data;
     usize key_length;
     if (crypto_secret_key_bytes(key, &key_data, &key_length)) {
@@ -1078,9 +1132,16 @@ static bool mal_node_crypto_hmac_init(
         return true;
     }
     if (mal_value_is_string(key)) {
-        MalString *string = mal_value_to_string(key);
+        if (mal_value_is_string(encoding) && mal_value_to_string(encoding)->length != 0
+            && !mal_string_equals_ascii(mal_value_to_string(encoding), "buffer") && !mal_node_buffer_encoding_is_known(encoding)) {
+            char name[128], message[CRYPTO_MESSAGE_CAPACITY];
+            crypto_copy_string(mal_value_to_string(encoding), name, sizeof(name));
+            snprintf(message, sizeof(message), "Unknown encoding: %s", name);
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_ENCODING");
+            return false;
+        }
         usize length;
-        byte *bytes = mal_string_to_utf8(string, &length);
+        byte *bytes = mal_node_buffer_decode_string(vm, key, encoding, &length);
         if (bytes == nullptr) {
             mal_vm_throw_allocation_error(vm);
             return false;
@@ -1123,11 +1184,15 @@ static MalValue mal_node_crypto_create_hmac(
             "crypto.createHmac: key is required");
         return mal_value_new_undefined();
     }
-    MalNodeCryptoState state = {0};
-    if (!mal_node_crypto_hmac_init(vm, &state, kind, args[1])) {
-        return mal_value_new_undefined();
-    }
-    return mal_node_crypto_new_state(vm, callee, &state);
+    MalValue options = argc > 2 ? args[2] : mal_value_new_undefined();
+    MalNodeCryptoState *state;
+    MalValue value = mal_node_crypto_new_state(vm, callee, options, true, &state);
+    if (state == nullptr) return value;
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    bool ok = mal_node_crypto_hmac_init(vm, (CryptoHmac *) state, kind, args[1], options);
+    mal_gc_unroot(&root);
+    return ok ? value : mal_value_new_undefined();
 }
 
 /* ---------------------------------------------------------------------------
@@ -4083,7 +4148,7 @@ static bool crypto_web_hmac(MalVm *vm, MalValue promise, const MalValue *args, i
     CryptoHmac hmac;
     crypto_hmac_init(&hmac, kind, (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER, stored->byte_length - CRYPTO_WEB_KEY_HEADER);
     crypto_hmac(&hmac, (const u8 *) span.data, span.length, nullptr, 0, nullptr, 0, tag);
-    *tag_length = crypto_digest_size(hmac.kind);
+    *tag_length = crypto_digest_size(kind);
     mal_secure_scrub((byte *) &hmac, sizeof(hmac));
     return true;
 }
@@ -4412,6 +4477,8 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), storage, (u32) storage_size, true));
     mal_object_set(mal_value_to_object(roots[0]), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_cipher_symbol},
         roots[1]);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_options",
+        options, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -7043,7 +7110,7 @@ static MalValue crypto_digest_class(
     const MalValue *slots) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, 2);
+        mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, 3);
     mal_native_function_object_set_constructor(constructor);
     MalValue value = mal_value_from_native_function_object(constructor);
     MalRootSpan root;
@@ -7072,10 +7139,13 @@ static bool crypto_lazy_stream_init(MalVm *vm, MalValue receiver) {
     if (!mal_value_is_object(receiver)) return true;
     MalObject *object = mal_value_to_object(receiver);
     if (mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) "_readableState")).present) return true;
-    MalPropertyLookup options = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) "_options"));
-    MalValue roots[] = {receiver, options.present ? options.desc.value : mal_value_new_undefined()};
+    MalValue roots[] = {receiver, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_static_string_key(vm, (const byte *) "_options"), &roots[1])) {
+        mal_gc_unroot(&root);
+        return false;
+    }
     MalCompletion initialized = mal_vm_call_value(
         vm, vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR], roots[0], &roots[1], 1);
     bool ok = initialized.kind != MAL_COMPLETION_THROW;
@@ -7109,6 +7179,14 @@ static MalValue mal_node_crypto_lazy_stream_method(
     return result;
 }
 
+static MalValue mal_node_crypto_lazy_stream_get(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) args; (void) argc; (void) new_target;
+    MalValue getter = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    if (!crypto_lazy_stream_init(vm, receiver)) return mal_value_new_undefined();
+    return mal_vm_call_value(vm, getter, receiver, nullptr, 0).value;
+}
+
 static void crypto_lazy_call_back(MalVm *vm, MalValue callback, MalValue error) {
     if (!mal_value_is_callable(callback)) return;
     (void) mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, mal_value_is_undefined(error) ? 0 : 1);
@@ -7139,9 +7217,8 @@ static MalValue mal_node_crypto_digest_transform(
     MalValue roots[] = {receiver, argc > 2 ? args[2] : mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue update_args[] = {argc > 0 ? args[0] : mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined()};
-    MalCompletion updated = mal_vm_call_value(vm, mal_native_function_object_get_slot(self, 0), roots[0], update_args, 2);
-    if (updated.kind == MAL_COMPLETION_THROW) {
+    crypto_digest_update(vm, roots[0], args, argc, mal_native_function_object_get_slot(self, 0), true);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
         (void) crypto_lazy_take_error(vm);
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Hash update failed", "ERR_CRYPTO_HASH_UPDATE_FAILED");
         roots[2] = crypto_lazy_take_error(vm);
@@ -7158,11 +7235,16 @@ static MalValue mal_node_crypto_digest_flush(
     MalValue roots[] = {receiver, argc > 0 ? args[0] : mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalCompletion digested = mal_vm_call_value(vm, mal_native_function_object_get_slot(self, 1), roots[0], nullptr, 0);
-    if (digested.kind == MAL_COMPLETION_THROW) {
+    MalNodeCryptoState *state = mal_node_crypto_read_state(vm, roots[0], mal_native_function_object_get_slot(self, 1));
+    MalValue digested = state == nullptr ? mal_value_new_undefined()
+        : crypto_digest_result(vm, state, mal_value_new_undefined(), true);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
         roots[2] = crypto_lazy_take_error(vm);
-    } else if (!crypto_lazy_push(vm, roots[0], digested.value)) {
+    } else if (!crypto_lazy_push(vm, roots[0], digested)) {
         roots[2] = crypto_lazy_take_error(vm);
+    } else if (state->hmac) {
+        // A data listener can call update or digest synchronously during push.
+        state->phase = CRYPTO_DIGEST_FINALIZED;
     }
     crypto_lazy_call_back(vm, roots[1], roots[2]);
     mal_gc_unroot(&root);
@@ -7230,6 +7312,19 @@ static void crypto_lazy_transform_prototype(
             mal_intrinsic_ascii(vm, (const byte *) CRYPTO_LAZY_STREAM_METHODS[i]), length,
             mal_node_crypto_lazy_stream_method, &roots[1], 1));
         mal_intrinsic_define_data(vm, object, (const byte *) CRYPTO_LAZY_STREAM_METHODS[i], roots[3], hidden);
+    }
+    // The native stream getters read own state directly. A property read can be the first stream use.
+    static const char *const getters[] = {"readableHighWaterMark", "readableEncoding", "readableObjectMode",
+        "readableLength", "writableHighWaterMark", "writableObjectMode", "writableLength"};
+    for (usize i = 0; i < countof(getters); i++) {
+        MalKey key = mal_intrinsic_static_string_key(vm, (const byte *) getters[i]);
+        MalPropertyResolution base = mal_object_resolve_property(mal_object_get_prototype(object), key);
+        if (!base.found || !mal_value_is_callable(base.desc.getter)) continue;
+        roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_value_to_string(key.value), 0, mal_node_crypto_lazy_stream_get, &base.desc.getter, 1));
+        MalPropertyDesc desc = mal_intrinsic_accessor_desc(roots[1], mal_value_new_undefined(), MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(object, key, &desc);
     }
     MalValue methods[2];
     MalPropertyLookup update = mal_object_get_own(object, mal_intrinsic_string_key(vm, (const byte *) update_name));
@@ -7361,7 +7456,7 @@ static void crypto_install(
         return;
     }
 
-    MalValue roots[9];
+    MalValue roots[10];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -7389,8 +7484,16 @@ static void crypto_install(
         roots[2], method_flags);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[7]), (const byte *) "digest",
         roots[3], method_flags);
-    MalValue factory_slots[] = {roots[0], roots[1]};
-    MalValue hmac_slots[] = {roots[0], roots[7]};
+    // These two fields have the same order and attributes on every digest instance in this realm.
+    MalObject *layout = mal_object_new_reserved(&vm->heap, nullptr, 2);
+    roots[9] = mal_value_from_object(layout);
+    mal_object_add_private(layout, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = roots[0]}, mal_value_new_undefined());
+    mal_intrinsic_define_data(vm, layout, (const byte *) "_options", mal_value_new_undefined(), method_flags);
+    MalValue factory_slots[] = {roots[0], roots[1], roots[9]};
+    MalValue hmac_slots[] = {roots[0], roots[7], roots[9]};
+    roots[8] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
+        vm, "copy", 1, mal_node_crypto_copy, factory_slots, countof(factory_slots)));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "copy", roots[8], method_flags);
     roots[4] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
         vm, "createHash", 2, mal_node_crypto_create_hash, factory_slots,
         countof(factory_slots)));

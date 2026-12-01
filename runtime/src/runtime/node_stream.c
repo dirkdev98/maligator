@@ -191,6 +191,7 @@ static void stream_init_readable(MalVm *vm, MalValue receiver, MalValue options,
         || (duplex && mal_value_is_truthy(stream_option(vm, roots[1], "readableObjectMode")));
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
     MalValue option_hwm = stream_option(vm, roots[1], "highWaterMark");
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option(vm, roots[1], "readableHighWaterMark");
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) high_water_mark = floor(number);
@@ -254,6 +255,7 @@ static void stream_init_writable(MalVm *vm, MalValue receiver, MalValue options,
         || mal_value_to_boolean(decode_strings);
     f64 high_water_mark = stream_default_high_water_mark(vm, object_mode);
     MalValue option_hwm = stream_option(vm, roots[1], "highWaterMark");
+    if (duplex && mal_value_is_nil(option_hwm)) option_hwm = stream_option(vm, roots[1], "writableHighWaterMark");
     if (mal_ops_is_number(option_hwm)) {
         f64 number = mal_ops_number_as_f64(option_hwm);
         if (isfinite(number) && number >= 0) {
@@ -1547,8 +1549,6 @@ static void stream_start_write(
     MalValue kind = stream_own(vm, roots[0], "_malStreamKind");
     if (mal_value_is_int32(kind) && mal_value_to_i32(kind) == STREAM_TRANSFORM) {
         transform = true;
-        roots[2] = mal_value_from_string(
-            mal_intrinsic_static_ascii(vm, (const byte *) "buffer"));
         stream_get(vm, roots[0], "_transform", &roots[5]);
     } else {
         stream_get(vm, roots[0], "_write", &roots[5]);
@@ -1689,23 +1689,21 @@ static MalValue stream_write(
         return mal_value_new_undefined();
     }
     MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalValue encoding = mal_value_from_string(
-        mal_intrinsic_ascii(vm, mal_value_is_string(chunk)
-            ? (const byte *) "utf8"
-            : (const byte *) "buffer"));
+    MalValue encoding = argc > 1 ? args[1] : mal_value_new_undefined();
     MalValue callback = mal_value_new_undefined();
     if (argc > 1 && mal_value_is_callable(args[1])) {
         callback = args[1];
-    } else {
-        if (argc > 1 && mal_value_is_string(args[1])) {
-            encoding = args[1];
-        }
-        if (argc > 2 && mal_value_is_callable(args[2])) {
-            callback = args[2];
-        }
-    }
+        encoding = mal_value_new_null();
+    } else if (argc > 2 && mal_value_is_callable(args[2])) callback = args[2];
     MalValue state = stream_own(vm, receiver, "_writableState");
     bool object_mode = stream_truthy_own(vm, state, "objectMode");
+    if (!object_mode) {
+        if (!mal_value_is_string(chunk)) {
+            encoding = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "buffer"));
+        } else if (mal_value_is_nil(encoding)) {
+            encoding = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "utf8"));
+        }
+    }
     if (mal_value_is_null(chunk)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "May not write null values to stream");
@@ -1919,11 +1917,9 @@ static MalValue stream_end(
     bool has_chunk = argc > 0 && !mal_value_is_callable(args[0])
         && !mal_value_is_null(args[0]) && !mal_value_is_undefined(args[0]);
     if (has_chunk && vm->completion.kind != MAL_COMPLETION_THROW) {
-        i32 write_argc = argc;
-        while (write_argc > 1 && mal_value_is_callable(args[write_argc - 1])) {
-            write_argc--;
-        }
-        stream_write(vm, receiver, args, write_argc,
+        MalValue encoding = argc > 1 ? args[1] : mal_value_new_undefined();
+        MalValue write_args[] = {args[0], mal_value_is_callable(encoding) ? mal_value_new_null() : encoding};
+        stream_write(vm, receiver, write_args, countof(write_args),
                      mal_value_new_undefined(), mal_value_new_undefined());
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             return mal_value_new_undefined();

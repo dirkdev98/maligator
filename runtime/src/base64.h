@@ -29,7 +29,7 @@ usize mal_base64_encode(
     const byte *input, usize input_length, MalBase64Alphabet alphabet,
     bool padding, byte *output);
 
-/** Encode directly into one managed UTF-16 String allocation. */
+/** Encode bytes as a managed string in the selected alphabet. */
 struct MalString *mal_base64_encode_string(
     struct MalHeap *heap, const byte *input, usize input_length,
     MalBase64Alphabet alphabet, bool padding);

@@ -244,14 +244,14 @@ async function main() {
 	transform.on("end", () => transformOrder.push("end"));
 	transform.on("finish", () => transformOrder.push("finish"));
 	transform.write("one", () => transformOrder.push("write"));
-	transform.end("two", () => transformOrder.push("end-callback"));
+	transform.end("two", "latin1", () => transformOrder.push("end-callback"));
 	check(
 		transformed.length === 0 && transformOrder.length === 0,
 		"transform completion is deferred",
 	);
 	await settle();
 	check(
-		transform.calls.join(",") === "one:buffer,two:buffer" &&
+		transform.calls.join(",") === "one:null,two:latin1" &&
 			transformed.join(",") === "one!,two!,flush",
 		"iconv-style inherited transform",
 	);

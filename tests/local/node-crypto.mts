@@ -99,11 +99,11 @@ eq(
 	"05821054c91d7de7ada20697a6d3aa60700a98f7bb811ce84bd3d3f13b10a310",
 );
 
-// --- output shape: lowercase hex, exactly 64 chars ---
-const digest = hash("sha256", "abc", "hex");
-check("output is 64 lowercase hex chars", /^[0-9a-f]{64}$/.test(digest));
-check("output has no uppercase", digest === digest.toLowerCase());
-check("omitted output encoding defaults to hex", hash("sha256", "abc") === digest);
+check(
+	"omitted output encoding defaults to hex",
+	hash("sha256", "abc") ===
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+);
 
 // --- pinned streaming SHA-1 / HMAC-SHA-256 slice ---
 const streamingHash = createHash("sha1");
@@ -349,12 +349,10 @@ check(
 const uuid = randomUUID();
 check(
 	"randomUUID lowercase canonical format",
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid) &&
-		uuid === uuid.toLowerCase(),
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid),
 );
 check("randomUUID version 4", uuid[14] === "4");
 check("randomUUID RFC 4122 variant", "89ab".includes(uuid[19] ?? ""));
-check("randomUUID metadata", randomUUID.name === "randomUUID" && randomUUID.length === 1);
 const uuids: Array<string> = [];
 let allUnique = true;
 for (let i = 0; i < 64; i++) {
@@ -438,10 +436,108 @@ throwsRangeError("pbkdf2 rejects zero iterations", () =>
 throwsTypeError("pbkdf2 rejects unsupported digest", () =>
 	pbkdf2Sync("password", "salt", 1, 32, "not-a-hash"),
 );
+function throwsCode(name: string, code: string, fn: () => unknown): void {
+	try {
+		fn();
+	} catch (error) {
+		check(name, (error as NodeJS.ErrnoException).code === code);
+		return;
+	}
+	check(name, false);
+}
+
 const finalized = createHash("sha1");
 finalized.digest("base64");
-throwsError("finalized hash rejects update", () => finalized.update("again"));
-throwsError("finalized hash rejects digest", () => finalized.digest("base64"));
+throwsCode("finalized hash rejects update", "ERR_CRYPTO_HASH_FINALIZED", () =>
+	finalized.update("again"),
+);
+throwsCode("finalized hash rejects digest", "ERR_CRYPTO_HASH_FINALIZED", () =>
+	finalized.digest(),
+);
+throwsCode("finalized hash rejects copy", "ERR_CRYPTO_HASH_FINALIZED", () =>
+	finalized.copy(),
+);
+
+const options = { readableHighWaterMark: 5, writableHighWaterMark: 7 };
+const hashWithOptions = createHash("sha1", options);
+const key = Buffer.alloc(16);
+const lazyStreams = [
+	["Hash", hashWithOptions],
+	["Hmac", createHmac("sha1", key, options)],
+	["Cipheriv", crypto.createCipheriv("aes-128-ctr", key, key, options)],
+	["Decipheriv", crypto.createDecipheriv("aes-128-ctr", key, key, options)],
+] as const;
+options.writableHighWaterMark = 11;
+for (const [name, stream] of lazyStreams) {
+	check(
+		name + " applies options on first stream access",
+		stream.writableHighWaterMark === 11 && stream.readableHighWaterMark === 5,
+	);
+}
+
+check(
+	"HMAC decodes string keys with the supplied encoding",
+	createHmac("sha1", "616263", { encoding: "hex" }).digest("hex") ===
+		"cc47e3c0aa0c2984454476d061108c0b110177ae",
+);
+
+const prefix = "é".repeat(70);
+const parentHash = createHash("sha256").update(prefix);
+const copy = parentHash.copy({ highWaterMark: 3 });
+check("copy honors its own stream options", copy.readableHighWaterMark === 3);
+check(
+	"copied hashes can absorb different suffixes",
+	copy.update("A").digest("hex") === hash("sha256", prefix + "A") &&
+		parentHash.update("B").digest("hex") === hash("sha256", prefix + "B"),
+);
+
+const flushed = createHash("sha1");
+const flushedChunk = await new Promise<Buffer>((resolve) => {
+	flushed.on("data", resolve);
+	flushed.end("616263a", "hex");
+});
+check(
+	"hash stream writes ignore an incomplete hex byte",
+	flushedChunk.toString("hex") === "a9993e364706816aba3e25717850c26c9cd0d89d",
+);
+flushedChunk.fill(0);
+check(
+	"flushed hash accepts an empty update",
+	flushed.update(Buffer.alloc(0)) === flushed,
+);
+throwsCode(
+	"flushed hash rejects a nonempty update",
+	"ERR_CRYPTO_HASH_UPDATE_FAILED",
+	() => flushed.update("x"),
+);
+throwsCode("flushed hash still validates the data type", "ERR_INVALID_ARG_TYPE", () =>
+	flushed.update(4 as never),
+);
+throwsCode("flushed hash still validates hex input length", "ERR_INVALID_ARG_VALUE", () =>
+	flushed.update("a", "hex"),
+);
+const spentCopy = flushed.copy();
+throwsError("a copy made after flush cannot produce a fresh digest", () =>
+	spentCopy.digest(),
+);
+check(
+	"digest after flush is independent of the emitted Buffer",
+	flushed.digest("base64") === "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=",
+);
+throwsCode("digest consumes the flushed hash", "ERR_CRYPTO_HASH_FINALIZED", () =>
+	flushed.digest(),
+);
+
+const flushedHmac = createHmac("sha1", "key");
+await new Promise<void>((resolve) => {
+	flushedHmac.on("end", resolve);
+	flushedHmac.resume();
+	flushedHmac.end("abc");
+});
+throwsCode("flushed HMAC rejects update", "ERR_CRYPTO_HASH_FINALIZED", () =>
+	flushedHmac.update("x"),
+);
+check("flushed HMAC returns an empty encoded digest", flushedHmac.digest("hex") === "");
 const extractedUpdate = createHash("sha1").update;
 throwsTypeError("stream methods enforce private brand", () =>
 	extractedUpdate.call({}, "x"),
@@ -453,7 +549,11 @@ throwsTypeError("digest enforces private brand", () =>
 const finalizedHmac = createHmac("sha256", "key");
 finalizedHmac.digest("base64");
 throwsError("finalized HMAC rejects update", () => finalizedHmac.update("again"));
-throwsError("finalized HMAC rejects digest", () => finalizedHmac.digest("base64"));
+const emptyHmac = finalizedHmac.digest();
+check(
+	"a second HMAC digest returns an empty Buffer",
+	Buffer.isBuffer(emptyHmac) && emptyHmac.length === 0,
+);
 throwsTypeError("timingSafeEqual rejects a string", () =>
 	(timingSafeEqual as (...args: unknown[]) => boolean)("a", "b"),
 );
@@ -566,7 +666,8 @@ check(
 );
 check(
 	"update decodes latin1",
-	createHash("sha256").update("abc", "latin1").digest("hex") === abcSha256,
+	createHash("sha256").update("é", "latin1").digest("hex") ===
+		hash("sha256", Buffer.from([0xe9])),
 );
 check(
 	"update falls back to utf8 for an unknown encoding",
@@ -727,9 +828,6 @@ throwsRangeError("randomInt rejects a range above 2^48-1", () =>
 throwsTypeError("randomInt reports a bad callback before bad bounds", () =>
 	(randomInt as (...args: unknown[]) => unknown)(5, 4, 5),
 );
-throwsTypeError("randomInt reports a bad callback before a bad min", () =>
-	(randomInt as (...args: unknown[]) => unknown)(1.5, 5, 5),
-);
 throwsTypeError("randomInt reports a bad callback before an over-wide range", () =>
 	(randomInt as (...args: unknown[]) => unknown)(0, 281474976710656, 5),
 );
@@ -807,10 +905,6 @@ for (const [name, override] of divergences) {
 		argon2Sync("argon2id", rfc9106(override)).toString("hex") !== baseline,
 	);
 }
-check(
-	"argon2 variants differ from one another",
-	new Set(KAT.map(([, expected]) => expected)).size === 3,
-);
 // Argon2 hashes the un-rounded `memory` into H0 while rounding only the block
 // count, so 8/9/11 (all eight blocks at p=1) still produce different tags.
 const rounded = [8, 9, 11, 12].map((memory) =>

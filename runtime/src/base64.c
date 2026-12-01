@@ -83,11 +83,10 @@ MalString *mal_base64_encode_string(
             &output_length)) {
         return nullptr;
     }
-    if (output_length <= MAL_STRING_INLINE_CODE_UNITS) {
-        byte output[MAL_STRING_INLINE_CODE_UNITS];
-        usize written = mal_base64_encode(
-            input, input_length, alphabet, padding, output);
-        return mal_string_new_ascii(heap, output, written);
+    if (output_length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+        MalString *output = mal_string_new_latin1_cell(heap, output_length);
+        mal_base64_encode(input, input_length, alphabet, padding, (byte *) mal_string_inline_latin1(output));
+        return output;
     }
 
     c16 *output = mal_heap_alloc_raw_profiled(

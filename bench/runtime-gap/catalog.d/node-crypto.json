@@ -1,0 +1,18 @@
+{
+	"schema": 1,
+	"cases": [
+		{
+			"id": "node-crypto-etag",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-crypto",
+			"category": "api-builtins",
+			"mechanisms": ["digest-construction", "string-encoding"],
+			"inputShape": "Hash alternating short JSON response bodies as UTF-8 and encode each SHA-1 digest as base64.",
+			"unit": "digests",
+			"sourceSeam": "runtime/src/runtime/node_crypto.c",
+			"fixture": "cases/node-crypto-etag.mjs",
+			"controls": []
+		}
+	]
+}
