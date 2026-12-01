@@ -1133,10 +1133,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       Node enables alongside `import` and `require` now that `require()` loads ES
       modules. Test the general resolver rather than pinned dependency paths.
 
-- [ ] Complete observable node:http and node:net behavior beyond Express and
-      postgres.js. Run the outbound HTTP/1 codec over a supplied `net.Socket` or `Duplex`.
-      Accept sockets returned or passed by callback from `agent.createConnection` and the
-      `createConnection` request option. Expose transport reads and writes on `request.socket`.
+- [ ] Expose transport reads and writes on `request.socket` for host-created HTTP/1
+      connections. Implement `net.Socket.ref()` and `unref()` so idle supplied TCP and
+      TLS sockets let the process exit. Exercise proxy packages that override
+      `Agent.addRequest` or `Agent.createSocket`.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

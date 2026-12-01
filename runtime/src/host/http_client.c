@@ -71,6 +71,7 @@ typedef struct MalHttpClient {
     MalHttpCodec codec;
     byte *read_buffer;
     usize read_length;
+    usize read_offset;
     usize read_capacity;
     usize read_credit;
 
@@ -97,6 +98,7 @@ typedef struct MalHttpClient {
     bool retained_work;
     bool keep_alive;
     bool agent_managed;
+    bool supplied_stream;
     u32 keep_alive_msecs;
     char *local_address;
     bool response_reusable;
@@ -632,13 +634,6 @@ static void client_queue_write(
     client->write_tail = write;
 }
 
-static void client_consume_read(MalHttpClient *client, usize consumed) {
-    if (consumed == 0) return;
-    usize remaining = client->read_length - consumed;
-    memmove(client->read_buffer, client->read_buffer + consumed, remaining);
-    client->read_length = remaining;
-}
-
 static bool client_publish_head(
     MalHttpClient *client, MalHttpCodecHead *head) {
     MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
@@ -724,7 +719,10 @@ static void client_process_response(MalHttpClient *client) {
                 client_unref_if_read_blocked(client);
                 return;
             }
-            if (turn == MAL_HTTP_CLIENT_IO_TURN) break;
+            if (turn == MAL_HTTP_CLIENT_IO_TURN) {
+                if (!client->supplied_stream) break;
+                turn = 0;
+            }
         }
         usize supplied = client->read_length;
         if (supplied > MAL_HTTP_CODEC_BODY_MAX) supplied = MAL_HTTP_CODEC_BODY_MAX;
@@ -737,12 +735,13 @@ static void client_process_response(MalHttpClient *client) {
         }
         usize consumed = 0;
         MalHttpCodecResult result = mal_http_codec_execute(
-            &client->codec, client->read_buffer, supplied, &consumed);
+            &client->codec, supplied ? client->read_buffer + client->read_offset : nullptr, supplied, &consumed);
         if (consumed > supplied) {
             client_fail(client, "Malformed HTTP response");
             return;
         }
-        client_consume_read(client, consumed);
+        client->read_length -= consumed;
+        client->read_offset = client->read_length ? client->read_offset + consumed : 0;
         turn += consumed;
         if (result == MAL_HTTP_CODEC_ERROR) {
             if (client->codec.header_overflow) {
@@ -917,6 +916,10 @@ static void client_read_ready(void *data) {
         }
         return;
     }
+    if (client->read_offset) {
+        memmove(client->read_buffer, client->read_buffer + client->read_offset, client->read_length);
+        client->read_offset = 0;
+    }
     usize turn = 0;
     while (turn < MAL_HTTP_CLIENT_IO_TURN) {
         if (client->read_length == client->read_capacity) {
@@ -963,6 +966,129 @@ static void client_read_ready(void *data) {
     client_process_response(client);
     if (client_find(host, operation) == client && client->tls != nullptr)
         client_write_ready(client);
+}
+
+static bool client_finish_write(MalHttpClient *client, MalHttpClientWireWrite *write) {
+    client->write_head = write->next;
+    if (client->write_head == nullptr) client->write_tail = nullptr;
+    bool notify = write->notify;
+    bool end_stream = write->end_stream;
+    u64 token = write->token;
+    usize plain_length = write->plain_length;
+    free(write->bytes);
+    free(write);
+    if (notify) {
+        MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+        if (progress == nullptr) {
+            client_fail(client, "HTTP write completion allocation failed");
+            return false;
+        }
+        progress->kind = MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE;
+        progress->token = token;
+        progress->length = plain_length;
+        progress->end_stream = end_stream;
+        if (!client_progress(client, progress)) {
+            client_fail(client, "HTTP write completion queue failed");
+            return false;
+        }
+    }
+    if (end_stream) {
+        client->request_complete = true;
+        client_unref_if_read_blocked(client);
+        client_maybe_complete(client);
+        return false;
+    }
+    return true;
+}
+
+/* Only one write is outstanding on the Duplex. Its callback acknowledges the
+ * entire framed segment, including the chunk prefix and terminator. */
+static void client_stream_write(MalHttpClient *client) {
+    MalHttpClientWireWrite *write = client->write_head;
+    if (write == nullptr) return;
+    MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+    if (progress == nullptr) {
+        client_fail(client, "HTTP stream write allocation failed");
+        return;
+    }
+    progress->kind = MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE;
+    progress->length = write->prefix_length + write->length + write->suffix_length;
+    if (write->prefix_length == 0 && write->suffix_length == 0) {
+        progress->bytes = write->bytes;
+        write->bytes = nullptr;
+    } else {
+        progress->bytes = malloc(progress->length);
+        if (progress->bytes == nullptr) {
+            free(progress);
+            client_fail(client, "HTTP stream framing allocation failed");
+            return;
+        }
+        byte *dest = progress->bytes;
+        memcpy(dest, write->prefix, write->prefix_length);
+        if (write->length) memcpy(dest + write->prefix_length, write->bytes, write->length);
+        memcpy(dest + write->prefix_length + write->length, write->suffix, write->suffix_length);
+    }
+    if (!client_progress(client, progress)) client_fail(client, "Failed to queue HTTP stream write");
+}
+
+void mal_http_client_stream_written(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->supplied_stream || client->write_head == nullptr) return;
+    client->queued_plain_bytes -= client->write_head->plain_length;
+    if (client_finish_write(client, client->write_head)) client_stream_write(client);
+}
+
+bool mal_http_client_stream_blocked(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    return client != nullptr && client->response_waiting_for_credit;
+}
+
+bool mal_http_client_stream_reusable(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    return client != nullptr && client->response_reusable && !client->read_ended && !client->read_length;
+}
+
+void mal_http_client_stream_input(MalHost *host, MalHostHandle operation, byte *bytes, usize length) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->supplied_stream) { free(bytes); return; }
+    if (client->response_complete) {
+        if (length) client->response_reusable = false;
+        free(bytes);
+        return;
+    }
+    if (length && client->read_length) {
+        usize pending = client->read_length;
+        byte *joined = length > SIZE_MAX - pending ? nullptr : malloc(pending + length);
+        if (joined == nullptr) {
+            free(bytes);
+            client_fail(client, "HTTP response allocation failed");
+            return;
+        }
+        memcpy(joined, client->read_buffer + client->read_offset, pending);
+        memcpy(joined + pending, bytes, length);
+        free(bytes);
+        bytes = joined;
+        length += pending;
+    }
+    if (bytes != nullptr && length) {
+        free(client->read_buffer);
+        client->read_buffer = bytes;
+        client->read_offset = 0;
+        client->read_length = length;
+    } else free(bytes);
+    client_process_response(client);
+}
+
+MalHttpStreamEnd mal_http_client_stream_end(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->supplied_stream || client->read_ended) return MAL_HTTP_STREAM_END;
+    bool had_head = client->response_head_seen;
+    bool had_response = client->response_complete;
+    client->read_ended = true;
+    if (!client->response_complete) client_process_response(client);
+    else if (!client->request_complete) client_fail(client, "HTTP peer closed before request upload completed");
+    if (!had_head) return MAL_HTTP_STREAM_NO_RESPONSE;
+    return !had_response && client_find(host, operation) == nullptr ? MAL_HTTP_STREAM_TRUNCATED : MAL_HTTP_STREAM_END;
 }
 
 static void client_write_ready(void *data) {
@@ -1023,35 +1149,7 @@ static void client_write_ready(void *data) {
             bytes = write->suffix + write->suffix_offset;
             available = write->suffix_length - write->suffix_offset;
         } else {
-            client->write_head = write->next;
-            if (client->write_head == nullptr) client->write_tail = nullptr;
-            bool notify = write->notify;
-            bool end_stream = write->end_stream;
-            u64 token = write->token;
-            usize plain_length = write->plain_length;
-            free(write->bytes);
-            free(write);
-            if (notify) {
-                MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
-                if (progress == nullptr) {
-                    client_fail(client, "HTTP write completion allocation failed");
-                    return;
-                }
-                progress->kind = MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE;
-                progress->token = token;
-                progress->length = plain_length;
-                progress->end_stream = end_stream;
-                if (!client_progress(client, progress)) {
-                    client_fail(client, "HTTP write completion queue failed");
-                    return;
-                }
-            }
-            if (end_stream) {
-                client->request_complete = true;
-                client_unref_if_read_blocked(client);
-                client_maybe_complete(client);
-                return;
-            }
+            if (!client_finish_write(client, write)) return;
             continue;
         }
         if (available > MAL_HTTP_CLIENT_IO_TURN - turn) {
@@ -1137,8 +1235,9 @@ static bool client_queue_head(MalHttpClient *client, const byte *request_head, u
 bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, const byte *bytes, usize length,
     i64 content_length, bool keep_alive) {
     MalHttpClient *client = client_find(host, operation);
-    return client != nullptr && client_queue_head(client, bytes, length, content_length, keep_alive)
-        && (client->fd < 0 || client_arm_write(client));
+    if (client == nullptr || !client_queue_head(client, bytes, length, content_length, keep_alive)) return false;
+    if (client->supplied_stream) { client_stream_write(client); return true; }
+    return client->fd < 0 || client_arm_write(client);
 }
 
 static bool client_start(
@@ -1163,6 +1262,7 @@ static bool client_start(
     client->keep_alive = keep_alive;
     client->agent_managed = agent != nullptr;
     if (agent != nullptr) {
+        client->supplied_stream = agent->supplied_stream;
         client->keep_alive_msecs = agent->keep_alive_msecs;
         if (agent->local_address != nullptr) {
             client->local_address = client_copy(agent->local_address, strlen(agent->local_address));
@@ -1181,8 +1281,10 @@ static bool client_start(
                 ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, identity, false, &client->tls)
             != MAL_TLS_STATUS_OK) goto fail_client;
     }
-    if (!mal_reactor_retain_work(&host->reactor)) goto fail_client;
-    client->retained_work = true;
+    if (!client->supplied_stream) {
+        if (!mal_reactor_retain_work(&host->reactor)) goto fail_client;
+        client->retained_work = true;
+    }
     if (!mal_http_codec_init(&client->codec, HTTP_RESPONSE)) goto fail_client;
     mal_http_codec_set_skip_body(&client->codec, head_request);
     mal_http_codec_set_max_header_size(&client->codec, max_header_size);
@@ -1200,7 +1302,7 @@ static bool client_start(
         client_take_transport(client, agent->idle);
         reused = true;
     }
-    client->connecting = !reused;
+    client->connecting = !reused && !client->supplied_stream;
     if (!mal_host_operation_bind(
             &host->tasks, *operation, client)) {
         goto fail_client;
@@ -1211,7 +1313,9 @@ static bool client_start(
     client_arm_timeout(client);
     struct sockaddr_storage address;
     socklen_t address_length;
-    if (reused) {
+    if (client->supplied_stream) {
+        /* The stream already owns its connection and event-loop reference. */
+    } else if (reused) {
         if (!client_arm_write(client) || !client_arm_read(client)) goto fail_linked;
     } else if (mal_net_parse_ip(host_name, port, &address, &address_length)) {
         if (client_connect(client, (const struct sockaddr *) &address, address_length)
@@ -1393,7 +1497,10 @@ MalHttpClientWriteResult mal_http_client_write_owned(
     if (end_stream) client->request_final_queued = true;
     bool was_empty = client->write_tail == nullptr;
     client_queue_write(client, write);
-    if (was_empty && !client->connecting) client_write_ready(client);
+    if (was_empty && !client->connecting) {
+        if (client->supplied_stream) client_stream_write(client);
+        else client_write_ready(client);
+    }
     return MAL_HTTP_CLIENT_WRITE_ACCEPTED;
 }
 
@@ -1414,7 +1521,7 @@ bool mal_http_client_read_credit(
         || bytes > MAL_HTTP_CLIENT_READ_MAX - client->read_credit) {
         return false;
     }
-    if (!client->awaiting_addresses && !client->retained_work) {
+    if (!client->supplied_stream && !client->awaiting_addresses && !client->retained_work) {
         if (!mal_reactor_retain_work(&host->reactor)) return false;
         client->retained_work = true;
     }

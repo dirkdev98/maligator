@@ -80,6 +80,7 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"pipe",
 	"push",
 	"read",
+	"ref",
 	"removeEventListener",
 	"removeListener",
 	"resume",

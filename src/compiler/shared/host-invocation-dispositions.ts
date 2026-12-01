@@ -940,7 +940,7 @@ const memberGroups: ReadonlyArray<
 		"ref",
 		"unref",
 	],
-	[["HttpAgent", "HttpsAgent"], requestOptions, "getName"],
+	[["HttpAgent", "HttpsAgent"], requestOptions, "getName", "createConnection"],
 	[
 		[
 			"HttpAgent",

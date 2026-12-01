@@ -3348,6 +3348,7 @@ function httpAgentMethods(kind: "HttpAgent" | "HttpsAgent") {
 		...exportsWithContracts(
 			[returned(UNDEFINED), "destroy"],
 			[returned(STRING), "getName"],
+			[mutableDispatch, "createConnection"],
 		),
 	]);
 }

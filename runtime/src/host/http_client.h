@@ -53,6 +53,7 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY,
     MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE,
+    MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
 } MalHttpClientProgressKind;
@@ -120,6 +121,7 @@ typedef struct MalHttpAgentConnect {
     bool keep_alive;
     bool head_request;
     usize max_header_size;
+    bool supplied_stream;
     MalHttpClientIdle *idle;
 } MalHttpAgentConnect;
 
@@ -129,6 +131,17 @@ typedef bool MalHttpAgentConnectFn(MalHost *, const MalHttpAgentConnect *, MalHo
 MalHttpAgentConnectFn mal_http_agent_connect;
 MalHttpAgentConnectFn mal_https_agent_connect;
 bool mal_http_agent_send_head(MalHost *, MalHostHandle, const byte *, usize, i64, bool);
+/* A supplied stream owns its I/O. Feed one owned chunk,
+ * acknowledge its write callbacks, and pause it while the codec waits for credit. */
+void mal_http_client_stream_input(MalHost *, MalHostHandle, byte *bytes, usize length);
+typedef enum MalHttpStreamEnd {
+    MAL_HTTP_STREAM_END, MAL_HTTP_STREAM_NO_RESPONSE, MAL_HTTP_STREAM_TRUNCATED,
+} MalHttpStreamEnd;
+/* The stream close listener needs the decoder's EOF result before later socket listeners run. */
+MalHttpStreamEnd mal_http_client_stream_end(MalHost *, MalHostHandle);
+void mal_http_client_stream_written(MalHost *, MalHostHandle);
+bool mal_http_client_stream_blocked(MalHost *, MalHostHandle);
+bool mal_http_client_stream_reusable(MalHost *, MalHostHandle);
 bool mal_http_agent_endpoints(MalHost *, MalHostHandle, MalNetEndpoint *, MalNetEndpoint *);
 /* After upload and response consumption, finish the operation and optionally transfer
  * its connection to the Agent. The idle handle owns the socket until checkout or close. */

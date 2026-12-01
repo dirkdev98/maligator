@@ -19,6 +19,8 @@ MalValue mal_node_http_lookup(MalVm *vm, const char *hostname, u16 port, MalHost
 MalValue mal_node_http_lookup_error(MalValue callback);
 MalValue mal_node_http_connect_error(MalVm *vm, const MalHttpClientResult *result);
 
+bool mal_node_http_default_factory(MalValue factory, bool secure);
+void mal_node_http_install_connection_factory(MalVm *, MalObject *prototype, bool secure);
 MalValue mal_node_http_agent_constructor(MalVm *, MalValue, const MalValue *, i32, MalValue, MalValue);
 MalValue mal_node_https_agent_name(MalVm *, MalValue, const MalValue *, i32, MalValue, MalValue);
 MalValue mal_node_http_global_agent(MalVm *, MalValue constructor);

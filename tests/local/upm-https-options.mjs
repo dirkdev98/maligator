@@ -10,7 +10,6 @@ const constraints = [
 	"secureContext",
 	"secureOptions",
 	"ALPNProtocols",
-	"createConnection",
 	"psk",
 	"pskCallback",
 	"sessionIdContext",

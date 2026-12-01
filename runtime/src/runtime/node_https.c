@@ -28,7 +28,7 @@ bool mal_node_https_validate_options(MalVm *vm, MalValue options) {
         "pfx", "secureContext", "secureProtocol", "secureOptions",
         "minVersion", "maxVersion", "ciphers", "sigalgs", "ecdhCurve", "dhparam",
         "ALPNProtocols", "session", "clientCertEngine", "privateKeyIdentifier",
-        "privateKeyEngine", "honorCipherOrder", "crl", "requestOCSP", "createConnection",
+        "privateKeyEngine", "honorCipherOrder", "crl", "requestOCSP",
         "psk", "pskCallback", "sessionIdContext", "localPort",
     };
     for (usize i = 0; i < countof(unsupported); i++) {
@@ -47,7 +47,14 @@ bool mal_node_https_validate_options(MalVm *vm, MalValue options) {
 static MalValue node_https_agent(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    if (argc > 0 && !mal_node_https_validate_options(vm, args[0])) return mal_value_new_undefined();
+    if (argc > 0) {
+        MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
+        MalValue prototype = mal_vm_function_prototype(vm, target);
+        MalValue factory;
+        if (!mal_vm_get_static(vm, prototype, (const byte *) "createConnection", &factory)
+            || (mal_node_http_default_factory(factory, true) && !mal_node_https_validate_options(vm, args[0])))
+            return mal_value_new_undefined();
+    }
     MalValue agent = mal_node_http_agent_constructor(vm, receiver, args, argc, new_target, callee);
     if (mal_value_is_object(agent)) {
         MalObject *object = mal_value_to_object(agent);
@@ -151,6 +158,8 @@ void mal_host_install_node_https(
         &vm->heap, mal_value_to_object(mal_vm_function_prototype(vm, http_agent))));
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTPS_AGENT_PROTOTYPE]),
         (const byte *) "getName", 1, mal_node_https_agent_name);
+
+    mal_node_http_install_connection_factory(vm, mal_value_to_object(roots[HTTPS_AGENT_PROTOTYPE]), true);
 
     MalNativeFunctionObject *agent = mal_native_function_object_new_arity(
         &vm->heap,
