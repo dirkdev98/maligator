@@ -604,11 +604,17 @@ distinct when measuring text work.
       2.1k), measure the reducer and empty side-channel calls in the full parse.
       Borrowed own-property checks on ordinary records now do a presence lookup.
 
-- [ ] Bound the remaining one-chunk stream cost in Express POST bodies. The
-      `raw-body` read takes about 54.5k instructions against Node's 20.9k. A
-      Readable drained without the decoder or parser takes 29.7k against 11.2k.
-      Trace the state updates in that drain on a real IncomingMessage, which has
-      its own construction path, before changing stream storage.
+- [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
+      Above an empty handler that also drains the request, raw-body takes about
+      33.8k retired instructions per POST against Node's 12.3k and Bun's 11.3k
+      (eight in flight), and plain `data` and `end` listeners 8.7k against 0.9k.
+      A diagnostic build attributes about 4.3k to adding listeners, 5.4k to
+      removing them, 3.8k to Readable wrappers and resume, 2.0k to the decoder and
+      26.2k to event delivery including the JavaScript callbacks and `res.end`.
+      Cheaper listener deletion and forwarding sped up their own microbenchmarks
+      by 5-8% without moving the per-POST count, so start from event delivery and
+      from the iconv-lite decoder and AsyncResource callback, measured separately.
+      Keep gross and control-subtracted counts.
 
 - [ ] Bound remaining String and traversal costs before extending specialization:
       the reused-RegExp receiver check and matcher call, trimmed slices, numeric
