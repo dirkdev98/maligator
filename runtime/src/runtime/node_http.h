@@ -1,6 +1,8 @@
 #pragma once
 
 #include "vm.h"
+#include "node_net.h"
+#include "http_client.h"
 
 /* Express-compatible node:http surface backed by the host HTTP listener. */
 void mal_host_install_node_http(
@@ -10,6 +12,12 @@ void mal_host_install_node_http_without_websocket(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
 void mal_host_install_node_http_server(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch);
+
+/* Keeps the JS resolver and its result on the VM side of the host operation. */
+MalValue mal_node_http_lookup(MalVm *vm, const char *hostname, u16 port, MalHostHandle operation,
+    const MalNodeConnectOptions *options);
+MalValue mal_node_http_lookup_error(MalValue callback);
+MalValue mal_node_http_connect_error(MalVm *vm, const MalHttpClientResult *result);
 
 MalValue mal_node_https_request(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue new_target, MalValue callee);

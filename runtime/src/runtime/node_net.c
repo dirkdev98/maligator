@@ -2,6 +2,7 @@
 #include "node_net.h"
 
 #include <arpa/inet.h>
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <netdb.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include "ascii.h"
+#include "builtin_error.h"
 #include "async_context.h"
 #include "function_object.h"
 #include "gc.h"
@@ -76,6 +78,9 @@ typedef struct MalNodeNetSocketState {
     /* Owned UTF-8 Unix socket path for pipe connections, else null. */
     char *path;
     MalNodeNetAddress *addresses;
+    MalValue lookup_callback;
+    MalValue attempt_errors;
+    u32 attempt_timeout_ms;
     usize address_count;
     usize address_index;
     usize queued_write_bytes;
@@ -150,8 +155,10 @@ static MAL_ISOLATE_LOCAL MalNodeNetSocketState *net_sockets;
 static MAL_ISOLATE_LOCAL bool net_roots_installed;
 
 static void net_set(MalVm *vm, MalValue object, const char *name, MalValue value) {
-    mal_object_set(mal_value_to_object(object),
-        mal_intrinsic_string_key(vm, (const byte *) name), value);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    mal_object_set(mal_value_to_object(object), mal_intrinsic_string_key(vm, (const byte *) name), value);
+    mal_gc_unroot(&root);
 }
 
 static bool net_get(
@@ -164,9 +171,9 @@ static MalCompletion net_call_method(
     MalVm *vm, MalValue receiver, const char *name, const MalValue *args, i32 argc) {
     MalValue roots[] = {
         receiver, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
     };
-    if (argc > 3) argc = 3;
+    assert(argc <= 5);
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     for (i32 i = 0; i < argc; i++) roots[2 + i] = args[i];
@@ -183,13 +190,12 @@ static MalCompletion net_call_method(
 
 static bool net_emit(
     MalVm *vm, MalValue receiver, const char *event, const MalValue *args, i32 argc) {
-    MalValue values[] = {
-        mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) event)),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-    };
+    MalValue values[5] = {0};
+    assert(argc < (i32) countof(values));
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
-    for (i32 i = 0; i < argc && i < 2; i++) values[1 + i] = args[i];
+    for (i32 i = 0; i < argc; i++) values[1 + i] = args[i];
+    values[0] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) event));
     MalCompletion completion = net_call_method(vm, receiver, "emit", values, argc + 1);
     bool ok = completion.kind != MAL_COMPLETION_THROW;
     mal_gc_unroot(&root);
@@ -595,12 +601,11 @@ static bool net_start_address(
     return host->node_net_tls->connect(host, address, length, state->tls_config, &state->operation);
 }
 
-static bool net_start_next_address(MalNodeNetSocketState *state) {
-    while (state->address_index < state->address_count) {
-        const MalNodeNetAddress *address = &state->addresses[state->address_index++];
-        if (net_start_address(state, (const struct sockaddr *) &address->storage, address->length)) return true;
-    }
-    return false;
+static bool net_emit_attempt(MalNodeNetSocketState *state, const char *event, MalValue error) {
+    MalNetAddress *address = &state->addresses[state->address_index - 1];
+    MalValue args[] = {mal_value_from_string(mal_string_new_ascii(&state->vm->heap, (const byte *) address->text, strlen(address->text))),
+        mal_value_from_i32(state->port), mal_value_from_i32(address->storage.ss_family == AF_INET ? 4 : 6), error};
+    return net_emit(state->vm, state->receiver, event, args, mal_value_is_undefined(error) ? 3 : 4);
 }
 
 static bool net_pump_writes(MalNodeNetSocketState *state);
@@ -629,119 +634,192 @@ static MalValue net_destroy_task(
 static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallback callback, MalValue *slots, i32 count);
 static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 
-/* Slots: [socket, host, single]; lib/net.js emitLookup for lookupAndConnect and lookupAndConnectMultiple. */
+static bool net_still_resolving(MalValue socket) {
+    if (mal_value_is_undefined(socket)) return true;
+    MalNodeNetSocketState *state = net_state(socket);
+    return state != nullptr && !state->destroyed && state->resolving;
+}
+
+usize mal_node_net_read_addresses(MalVm *vm, MalValue socket, MalValue host, u16 port, bool single,
+    const MalValue *args, i32 argc, MalNetAddress **out, MalValue *error) {
+    MalValue undefined = mal_value_new_undefined();
+    MalValue records = argc > 1 ? args[1] : undefined;
+    *error = argc > 0 ? args[0] : undefined;
+    bool emit = !mal_value_is_undefined(socket);
+    if (single && emit) net_emit_lookup(vm, socket, *error, records, argc > 2 ? args[2] : undefined, host);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !net_still_resolving(socket)) return 0;
+    if (!mal_value_is_nil(*error)) {
+        if (!single && emit) net_emit_lookup(vm, socket, *error, undefined, undefined, host);
+        return 0;
+    }
+    usize total = 1;
+    MalValue roots[] = {undefined, records, argc > 2 ? args[2] : undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    usize count = 0;
+    if (!single) {
+        MalValue length;
+        if (!mal_value_is_object(records) || !net_get(vm, records, "length", &length)) goto invalid;
+        f64 n = mal_ops_is_number(length) ? mal_ops_number_as_f64(length) : 0;
+        total = n >= 1 && n <= 4096 ? (usize) n : 0;
+    }
+    if (total == 0) goto invalid;
+    *out = calloc(total, sizeof(**out));
+    if (*out == nullptr) goto oom;
+    for (usize i = 0; i < total; i++) {
+        if (!single) {
+            if (!mal_vm_get_property(vm, records, mal_key_index((u32) i), &roots[0])) goto failed;
+            if (!mal_value_is_object(roots[0])) continue;
+            if (!net_get(vm, roots[0], "address", &roots[1]) || !net_get(vm, roots[0], "family", &roots[2])) goto failed;
+            if (emit) net_emit_lookup(vm, socket, *error, roots[1], roots[2], host);
+            if (vm->completion.kind == MAL_COMPLETION_THROW || !net_still_resolving(socket)) goto failed;
+        }
+        int family = mal_node_dns_ip_literal(roots[1], AF_UNSPEC, port, &(*out)[count]);
+        if (family && mal_ops_is_number(roots[2]) && mal_ops_number_as_f64(roots[2]) == family) count++;
+    }
+    if (count == 0) goto invalid;
+    if (!mal_net_order_addresses(out, &count)) goto oom;
+    mal_gc_unroot(&root);
+    return count;
+oom:
+    mal_vm_throw_allocation_error(vm);
+    goto failed;
+invalid:
+    if (vm->completion.kind != MAL_COMPLETION_THROW) *error = net_coded_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Invalid IP address from lookup", "ERR_INVALID_IP_ADDRESS");
+failed:
+    free(*out);
+    *out = nullptr;
+    mal_gc_unroot(&root);
+    return 0;
+}
+
+static void net_start_attempt(MalNodeNetSocketState *state) {
+    MalVm *vm = state->vm;
+    MalNetAddress *address = &state->addresses[state->address_index++];
+    if (!net_emit_attempt(state, "connectionAttempt", mal_value_new_undefined()) || state->destroyed) return;
+    if (state->address_count > 1) {
+        MalValue attempted;
+        if (!net_get(vm, state->receiver, "autoSelectFamilyAttemptedAddresses", &attempted) || state->destroyed) return;
+        if (mal_value_is_array_object(attempted)) {
+            MalRootSpan root;
+            mal_gc_root(&root, &attempted, 1);
+            char endpoint[sizeof(address->text) + 7];
+            int length = snprintf(endpoint, sizeof endpoint, "%s:%u", address->text, state->port);
+            MalArrayObject *array = mal_value_to_array_object(attempted);
+            mal_array_object_set(array, mal_key_index(mal_array_object_length(array)),
+                mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) endpoint, (usize) length)));
+            mal_gc_unroot(&root);
+        }
+    }
+    if (!net_start_address(state, (struct sockaddr *) &address->storage, address->length)) {
+        MalValue error = net_error(vm, EIO);
+        net_next_tick(vm, state->receiver, net_destroy_task, &error, 1);
+        return;
+    }
+    state->resolving = false;
+    if (state->address_index < state->address_count)
+        mal_tcp_set_connect_deadline(mal_host(vm), state->operation, state->attempt_timeout_ms);
+    net_pump_writes(state);
+    net_maybe_shutdown_write(state);
+}
+
+static MalValue net_numeric_connect_task(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) vm; (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalValue socket = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    if (net_still_resolving(socket)) net_start_attempt(net_state(socket));
+    return mal_value_new_undefined();
+}
+
 static MalValue net_lookup_done(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target;
     MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
-    MalValue undefined = mal_value_new_undefined();
-    // [socket, host, error, addresses, item, address, family]
-    MalValue roots[] = {mal_native_function_object_get_slot(self, 0), mal_native_function_object_get_slot(self, 1),
-        argc > 0 ? args[0] : undefined, argc > 1 ? args[1] : undefined, undefined, undefined,
-        argc > 2 ? args[2] : undefined};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
+    MalValue socket = mal_native_function_object_get_slot(self, 0), host = mal_native_function_object_get_slot(self, 1);
     bool single = mal_value_is_truthy(mal_native_function_object_get_slot(self, 2));
-    MalNodeNetAddress *addresses = nullptr;
-    usize count = 0;
-    MalNodeNetSocketState *state = nullptr;
-    if (single) {
-        net_emit_lookup(vm, roots[0], roots[2], roots[3], roots[6], roots[1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    }
-    state = net_state(roots[0]);
-    if (state == nullptr || state->destroyed || !state->resolving) goto done;
-    if (!mal_value_is_nil(roots[2])) {
-        if (!single) {
-            net_emit_lookup(vm, roots[0], roots[2], undefined, undefined, roots[1]);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalNodeNetSocketState *state = net_state(socket);
+    if (state == nullptr || state->lookup_callback != callee) return mal_value_new_undefined();
+    state->lookup_callback = mal_value_new_undefined();
+    MalValue error = mal_value_new_undefined();
+    MalNetAddress *addresses = nullptr;
+    usize count = mal_node_net_read_addresses(vm, socket, host, state->port, single, args, argc, &addresses, &error);
+    if (count && !state->destroyed && state->address_index == 0) {
+        state->addresses = addresses;
+        state->address_count = count;
+        if (count > 1) {
+            state->attempt_errors = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+            net_set(vm, socket, "autoSelectFamilyAttemptedAddresses", mal_value_from_array_object(mal_intrinsic_new_array(vm, 0)));
         }
-        net_next_tick(vm, roots[0], net_destroy_task, &roots[2], 1);
-        goto done;
+        net_start_attempt(state);
+    } else {
+        free(addresses);
+        if (!mal_value_is_nil(error) && net_still_resolving(socket) && vm->completion.kind != MAL_COMPLETION_THROW)
+            net_next_tick(vm, socket, net_destroy_task, &error, 1);
     }
-    f64 total = 1;
-    if (!single) {
-        MalValue length_value;
-        if (!mal_value_is_object(roots[3]) || !net_get(vm, roots[3], "length", &length_value)) goto invalid;
-        total = mal_ops_is_number(length_value) ? mal_ops_number_as_f64(length_value) : 0;
-        if (!(total >= 0) || total > 4096) total = 0;
-    }
-    addresses = calloc(total > 0 ? (usize) total : 1, sizeof(*addresses));
-    if (addresses == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        goto done;
-    }
-    for (usize i = 0; i < (usize) total; i++) {
-        if (single) {
-            roots[5] = roots[3];
-        } else {
-            if (!mal_vm_get_property(vm, roots[3], mal_key_index((u32) i), &roots[4])
-                || !mal_value_is_object(roots[4]) || !net_get(vm, roots[4], "address", &roots[5])
-                || !net_get(vm, roots[4], "family", &roots[6])) {
-                if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-                continue;
-            }
-            net_emit_lookup(vm, roots[0], roots[2], roots[5], roots[6], roots[1]);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-            state = net_state(roots[0]);
-            if (state == nullptr || state->destroyed || !state->resolving) goto done;
-        }
-        if (mal_node_dns_ip_literal(roots[5], AF_UNSPEC, state->port, &addresses[count]) && mal_ops_is_number(roots[6])
-            && mal_ops_number_as_f64(roots[6]) == (addresses[count].storage.ss_family == AF_INET ? 4 : 6)) count++;
-    }
-    if (count == 0) goto invalid;
-    state->resolving = false;
-    state->addresses = addresses;
-    state->address_count = count;
-    addresses = nullptr;
-    if (!net_start_next_address(state)) {
-        roots[2] = net_error(vm, EIO);
-        net_next_tick(vm, roots[0], net_destroy_task, &roots[2], 1);
-        goto done;
-    }
-    net_pump_writes(state);
-    net_maybe_shutdown_write(state);
-    goto done;
-invalid:
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        roots[2] = net_coded_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid IP address: undefined",
-            "ERR_INVALID_IP_ADDRESS");
-        net_next_tick(vm, roots[0], net_destroy_task, &roots[2], 1);
-    }
-done:
-    free(addresses);
-    mal_gc_unroot(&root);
-    return undefined;
+    return mal_value_new_undefined();
 }
 
-/* lib/net.js lookupAndConnect: `lookup(host, { family, hints[, all] }, emitLookup)`, dns.lookup by default. */
-static bool net_socket_lookup(
-    MalVm *vm, MalValue socket, MalValue host, MalValue lookup, MalValue family, MalValue hints, bool auto_family) {
+bool mal_node_net_connect_options(MalVm *vm, MalValue options, bool numeric, MalNodeConnectOptions *out) {
     MalValue undefined = mal_value_new_undefined();
-    MalValue roots[] = {socket, host, lookup, family, undefined, undefined};
+    *out = (MalNodeConnectOptions) {.lookup = undefined, .family = undefined, .hints = mal_value_from_i32(AI_ADDRCONFIG),
+        .multiple = net_auto_select_family, .timeout_ms = (u32) net_auto_select_family_attempt_timeout};
+    if (!mal_value_is_object(options)) return true;
+    MalValue value;
+    if (!net_get(vm, options, "autoSelectFamily", &value)) return false;
+    if (!mal_value_is_nil(value)) {
+        if (!mal_value_is_boolean(value)) {
+            mal_node_throw_invalid_arg_type(vm, "options.autoSelectFamily", "of type boolean", value);
+            return false;
+        }
+        out->multiple = mal_value_is_truthy(value);
+    }
+    if (!net_get(vm, options, "autoSelectFamilyAttemptTimeout", &value)) return false;
+    if (!mal_value_is_nil(value)) {
+        f64 timeout;
+        if (!mal_node_validate_integer(vm, value, "options.autoSelectFamilyAttemptTimeout", 1, INT32_MAX, &timeout))
+            return false;
+        out->timeout_ms = timeout < 10 ? 10 : (u32) timeout;
+    }
+    if (numeric) return true;
+    MalValue roots[] = {undefined, undefined, undefined};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (mal_value_is_string(family)) {
-        if (mal_string_equals_ascii(mal_value_to_string(family), "IPv4")) roots[3] = mal_value_from_i32(4);
-        else if (mal_string_equals_ascii(mal_value_to_string(family), "IPv6")) roots[3] = mal_value_from_i32(6);
+    bool ok = false;
+    if (!net_get(vm, options, "lookup", &roots[0])) goto done;
+    if (!mal_value_is_nil(roots[0]) && !mal_value_is_callable(roots[0])) {
+        mal_node_throw_invalid_arg_type(vm, "options.lookup", "of type function", roots[0]);
+        goto done;
     }
-    bool fixed_family = mal_ops_is_number(roots[3])
-        && (mal_ops_number_as_f64(roots[3]) == 4 || mal_ops_number_as_f64(roots[3]) == 6);
-    MalObject *options = mal_intrinsic_new_object(vm);
-    roots[4] = mal_value_from_object(options);
-    mal_intrinsic_define_data(vm, options, (const byte *) "family", roots[3], NET_VISIBLE);
-    MalValue hint_value = mal_value_is_truthy(hints) ? hints : mal_value_from_i32(0);
-    if (!fixed_family && !mal_value_is_truthy(hints)) hint_value = mal_value_from_i32(AI_ADDRCONFIG);
-    mal_intrinsic_define_data(vm, options, (const byte *) "hints", hint_value, NET_VISIBLE);
-    bool single = fixed_family || !auto_family;
-    if (!single) mal_intrinsic_define_data(vm, options, (const byte *) "all", mal_value_new_boolean(true), NET_VISIBLE);
-    MalValue slots[] = {socket, host, mal_value_new_boolean(single)};
-    roots[5] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) "emitLookup"), net_lookup_done, slots, countof(slots)));
-    mal_node_dns_call_lookup(vm, roots[2], false, roots[1], roots[4], roots[5]);
+    if (!net_get(vm, options, "family", &roots[1]) || !net_get(vm, options, "hints", &roots[2])
+        || !net_get(vm, options, "localAddress", &value)) goto done;
+    if (mal_value_is_string(roots[1])) {
+        if (mal_string_equals_ascii(mal_value_to_string(roots[1]), "IPv4")) roots[1] = mal_value_from_i32(4);
+        else if (mal_string_equals_ascii(mal_value_to_string(roots[1]), "IPv6")) roots[1] = mal_value_from_i32(6);
+    }
+    bool fixed = mal_ops_is_number(roots[1])
+        && (mal_ops_number_as_f64(roots[1]) == 4 || mal_ops_number_as_f64(roots[1]) == 6);
+    if (fixed || mal_value_is_truthy(value)) out->multiple = false;
+    out->lookup = roots[0];
+    out->family = roots[1];
+    out->hints = mal_value_is_truthy(roots[2]) ? roots[2] : mal_value_from_i32(fixed ? 0 : AI_ADDRCONFIG);
+    ok = true;
+done:
     mal_gc_unroot(&root);
-    return vm->completion.kind != MAL_COMPLETION_THROW;
+    return ok;
+}
+
+void mal_node_net_lookup(MalVm *vm, MalValue host, const MalNodeConnectOptions *options, MalValue callback) {
+    MalValue roots[] = {callback, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *obj = mal_value_to_object(roots[1]);
+    mal_intrinsic_define_data(vm, obj, "family", options->family, NET_VISIBLE);
+    mal_intrinsic_define_data(vm, obj, "hints", options->hints, NET_VISIBLE);
+    if (options->multiple) mal_intrinsic_define_data(vm, obj, "all", mal_value_new_boolean(true), NET_VISIBLE);
+    mal_node_dns_call_lookup(vm, options->lookup, false, host, roots[1], roots[0]);
+    mal_gc_unroot(&root);
 }
 
 static MalValue net_socket_connect_config(
@@ -761,7 +839,8 @@ static MalValue net_socket_connect_config(
     MalValue result = undefined;
     char *path = nullptr;
     MalNodeNetAddress numeric;
-    bool is_numeric = false, auto_family = true;
+    bool is_numeric = false;
+    MalNodeConnectOptions options = {0};
     // lib/net.js normalizeArgs: an options object, a pipe name, or port[, host].
     if (mal_value_is_object(args[0])) {
         if (!net_get(vm, roots[0], "path", &roots[3]) || !net_get(vm, roots[0], "port", &roots[1])
@@ -808,27 +887,10 @@ static MalValue net_socket_connect_config(
             }
         }
         is_numeric = mal_node_dns_ip_literal(roots[2], AF_UNSPEC, (u16) port_number, &numeric);
-        if (mal_value_is_object(roots[0])) {
-            MalValue option;
-            if (!net_get(vm, roots[0], "autoSelectFamily", &option)) goto done;
-            if (!mal_value_is_nil(option)) {
-                if (!mal_value_is_boolean(option)) {
-                    mal_node_throw_invalid_arg_type(vm, "options.autoSelectFamily", "of type boolean", option);
-                    goto done;
-                }
-                auto_family = mal_value_is_truthy(option);
-            }
-            if (!is_numeric) {
-                if (!net_get(vm, roots[0], "lookup", &roots[4])) goto done;
-                if (!mal_value_is_nil(roots[4]) && !mal_value_is_callable(roots[4])) {
-                    mal_node_throw_invalid_arg_type(vm, "options.lookup", "of type function", roots[4]);
-                    goto done;
-                }
-                if (!net_get(vm, roots[0], "family", &roots[5]) || !net_get(vm, roots[0], "hints", &roots[6])
-                    || !net_get(vm, roots[0], "localAddress", &option)) goto done;
-                if (mal_value_is_truthy(option)) auto_family = false;
-            }
-        }
+        if (!mal_node_net_connect_options(vm, roots[0], is_numeric, &options)) goto done;
+        roots[4] = options.lookup;
+        roots[5] = options.family;
+        roots[6] = options.hints;
     }
     MalNodeNetSocketState *state = calloc(1, sizeof(MalNodeNetSocketState));
     if (state == nullptr) {
@@ -839,6 +901,8 @@ static MalValue net_socket_connect_config(
     state->receiver = receiver;
     state->idle_timeout = net_timeout_task_for(vm, receiver);
     state->async_context = mal_async_context_capture(vm);
+    state->attempt_timeout_ms = options.timeout_ms;
+    state->attempt_errors = undefined;
     state->tls_config = config;
     state->tls_context = config == nullptr ? nullptr : state->async_context;
     config = nullptr;
@@ -862,7 +926,8 @@ static MalValue net_socket_connect_config(
                 state->addresses[0] = numeric;
                 state->address_count = 1;
             }
-            started = net_start_next_address(state);
+            started = state->addresses != nullptr;
+            state->resolving = true;
         } else {
             state->resolving = true;
             lookup = true;
@@ -890,13 +955,21 @@ static MalValue net_socket_connect_config(
         net_call_method(vm, receiver, "once", once_args, 2);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
-    if (lookup && !net_socket_lookup(vm, receiver, roots[2], roots[4], roots[5], roots[6], auto_family)) {
-        // A resolver can throw before handing its callback to any host operation.
-        if (net_state(receiver) == state && state->resolving) {
-            *net_state_link(state) = state->next;
-            net_state_free(state);
+    if (is_numeric) net_next_tick(vm, receiver, net_numeric_connect_task, nullptr, 0);
+    if (lookup) {
+        MalValue slots[] = {receiver, roots[2], mal_value_new_boolean(!options.multiple)};
+        MalValue callback = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) "emitLookup"), net_lookup_done, slots, countof(slots)));
+        state->lookup_callback = callback;
+        mal_node_net_lookup(vm, roots[2], &options, callback);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            if (net_state(receiver) == state && state->resolving && !state->destroyed) {
+                *net_state_link(state) = state->next;
+                net_state_free(state);
+            }
+            goto done;
         }
-        goto done;
     }
     result = receiver;
 done:
@@ -1057,7 +1130,7 @@ static MalValue net_socket_end(
 static void net_dispatch_terminal(
     MalVm *vm, MalNodeNetSocketState *state, MalHostTask *task, MalTcpTerminal *terminal);
 
-/* Slots: [socket]; a socket destroyed during its lookup has no host operation to cancel. */
+/* Between transports there is no host terminal to deliver close after destroy. */
 static MalValue net_resolving_close_task(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
@@ -1066,8 +1139,9 @@ static MalValue net_resolving_close_task(
     if (state == nullptr || !state->resolving) return mal_value_new_undefined();
     MalNodeNetSocketState **link = net_state_link(state);
     if (*link == state) *link = state->next;
+    MalValue values[] = {socket, state->destroy_error};
     MalRootSpan root;
-    mal_gc_root(&root, &socket, 1);
+    mal_gc_root(&root, values, countof(values));
     MalHostTask cancelled = {.kind = MAL_HOST_TASK_TERMINAL, .result = MAL_HOST_TERMINAL_CANCELLED};
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, state->async_context);
@@ -1132,6 +1206,7 @@ static MalValue net_socket_destroy(
     state->destroyed = true;
     state->destroy_error = argc > 0 ? args[0] : mal_value_new_undefined();
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
+    net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
     // The error follows _destroy's callback. The close still comes from the transport.
     if (!mal_value_is_nil(state->destroy_error)) {
         net_next_tick(vm, receiver, net_destroy_error_task, &state->destroy_error, 1);
@@ -1301,6 +1376,8 @@ static void net_scan_roots(MalVm *vm, void *data) {
         if (state->vm != vm) continue;
         mal_gc_mark_value(state->receiver);
         mal_gc_mark_value(state->destroy_error);
+        mal_gc_mark_value(state->lookup_callback);
+        mal_gc_mark_value(state->attempt_errors);
         mal_gc_mark_value(state->server);
         mal_gc_mark_value(
             mal_async_internal_value((MalHeapHeader *) state->async_context));
@@ -1675,6 +1752,9 @@ static void net_dispatch_progress_in_context(
             if (vm->completion.kind == MAL_COMPLETION_THROW) return;
         }
         state->connected = true;
+        free(state->addresses);
+        state->addresses = nullptr;
+        state->attempt_errors = mal_value_new_undefined();
         net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
         net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
         net_set(vm, state->receiver, "readyState", mal_value_from_string(
@@ -1685,7 +1765,7 @@ static void net_dispatch_progress_in_context(
         }
         net_pump_writes(state);
         net_maybe_shutdown_write(state);
-        net_emit(vm, state->receiver, "connect", nullptr, 0);
+        if (net_emit(vm, state->receiver, "connect", nullptr, 0)) net_emit(vm, state->receiver, "ready", nullptr, 0);
         return;
     }
     if (progress->kind == MAL_TCP_WRITE_COMPLETE) {
@@ -2702,6 +2782,47 @@ static MalValue net_create_server(
     return net_server_new(vm, mal_value_to_object(net_server_prototype), args, argc);
 }
 
+MalValue mal_node_net_aggregate_error(MalVm *vm, MalValue errors) {
+    MalValue roots[] = {errors, mal_builtin_new_aggregate_error(vm, errors), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_value_is_object(roots[1]) && mal_vm_get_property(vm, errors, mal_key_index(0), &roots[2])
+        && net_get(vm, roots[2], "code", &roots[2])) net_set(vm, roots[1], "code", roots[2]);
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
+static void net_attempt_failure(MalNodeNetSocketState *state, const MalTcpTerminal *terminal) {
+    MalVm *vm = state->vm;
+    const MalNetAddress *address = &state->addresses[state->address_index - 1];
+    int code = terminal == nullptr ? EIO : terminal->error;
+    bool timeout = terminal != nullptr && terminal->attempt_timed_out;
+    MalValue error = mal_node_socket_error(vm, code, "connect", address->text, state->port);
+    MalRootSpan root;
+    mal_gc_root(&root, &error, 1);
+    // Between attempts a listener can destroy the socket before a new handle exists.
+    state->operation = 0;
+    state->resolving = true;
+    if (state->address_count > 1) {
+        MalArrayObject *errors = mal_value_to_array_object(state->attempt_errors);
+        mal_array_object_set(errors, mal_key_index(mal_array_object_length(errors)), error);
+    }
+    if (state->address_count == 1) net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
+    bool ok = net_emit_attempt(state, timeout ? "connectionAttemptTimeout" : "connectionAttemptFailed",
+        timeout ? mal_value_new_undefined() : error);
+    if (ok && !state->destroyed) {
+        if (code != ECANCELED && state->address_index < state->address_count) {
+            state->write_in_flight = false;
+            state->active_segment = 0;
+            net_start_attempt(state);
+        } else {
+            if (state->address_count > 1) error = mal_node_net_aggregate_error(vm, state->attempt_errors);
+            net_call_method(vm, state->receiver, "destroy", &error, 1);
+        }
+    }
+    mal_gc_unroot(&root);
+}
+
 bool mal_node_net_drain(MalVm *vm) {
     MalHost *host = mal_host(vm);
     if (host == nullptr || mal_host_tasks_pending(&host->tasks) == 0) return false;
@@ -2722,35 +2843,10 @@ bool mal_node_net_drain(MalVm *vm) {
 #endif
     MalAsyncContextScope async_scope;
     mal_async_context_scope_enter(vm, &async_scope, state->async_context);
-    if (task.kind == MAL_HOST_TASK_TERMINAL
-        && task.result == MAL_HOST_TERMINAL_ERROR && !state->connected
-        && state->address_index < state->address_count && !state->destroyed) {
-        mal_tcp_terminal_free(data);
-        mal_host_task_release(&host->tasks, &task);
-        // The failed transport owned only the copied segment; the logical write is still queued.
-        state->write_in_flight = false;
-        state->active_segment = 0;
-        if (net_start_next_address(state)) {
-            net_pump_writes(state);
-            net_maybe_shutdown_write(state);
-#if MAL_REALMS
-            mal_realm_switch(vm, saved_realm);
-#endif
-            mal_async_context_scope_exit(vm, &async_scope);
-            return true;
-        }
-        MalTcpTerminal terminal = {.error = EHOSTUNREACH};
-        MalNodeNetSocketState **link = net_state_link(state);
-        if (*link == state) *link = state->next;
-        net_dispatch_terminal(vm, state, &task, &terminal);
-        net_state_free(state);
-#if MAL_REALMS
-        mal_realm_switch(vm, saved_realm);
-#endif
-        mal_async_context_scope_exit(vm, &async_scope);
-        return true;
-    }
-    if (task.kind == MAL_HOST_TASK_PROGRESS) {
+    if (task.kind == MAL_HOST_TASK_TERMINAL && task.result == MAL_HOST_TERMINAL_ERROR
+        && !state->connected && !state->destroyed && state->address_index != 0) {
+        net_attempt_failure(state, data);
+    } else if (task.kind == MAL_HOST_TASK_PROGRESS) {
         net_dispatch_progress(vm, state, data);
     } else {
         MalNodeNetSocketState **link = net_state_link(state);

@@ -844,7 +844,7 @@ completions.
 
 ## Active host work
 
-- [ ] Finish H1 with Happy Eyeballs racing, bounded teardown for resolvers stuck in
+- [ ] Finish H1 with bounded teardown for resolvers stuck in
       getaddrinfo, a public one-turn pump, embedder access to the wake source, and
       runtime-owned timer state.
 
@@ -999,12 +999,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       changes as 'rename'), fs.openAsBlob, readdir's
       `encoding: "buffer"` and lchmod on macOS.
 
-- [ ] net and dgram: http2 servers and allowHalfOpen. Client sockets try resolved
-      addresses one after another instead of Node's happy-eyeballs attempts (no
-      250 ms attempt timer, no `connectionAttempt*` events, no family interleaving).
-      Over-long Unix socket paths should report an asynchronous EINVAL for listen and
-      connect. Also dgram source-specific membership and collection
-      of sockets that are never closed.
+- [ ] net and dgram: http2 servers and allowHalfOpen. Over-long Unix socket paths should
+      report an asynchronous EINVAL for listen and connect. Apply local bind and
+      BlockList options to outbound sockets, including per-address bind and policy
+      errors. Also dgram source-specific membership and collection of sockets that
+      are never closed.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
       signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted
@@ -1072,9 +1071,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] node:net: extend `BlockList` with bulk, CIDR, removal and JSON operations,
       and implement `SocketAddress`
-      (lib/internal/socketaddress.js, `parse` through WHATWG URL parsing); make
-      connect() honour getDefaultAutoSelectFamily() and its attempt timeout, which
-      are module state only today. util.throttle as Node 26 defines it. url.parse
+      (lib/internal/socketaddress.js, `parse` through WHATWG URL parsing).
+      util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
 - [ ] Carry the resolved Node entry module format into the runtime image. ES module
@@ -1115,9 +1113,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       and error ordering over shared transport. Known differences: the HTTP client
       keeps one idle pool for every Agent, so a new keep-alive Agent can report
       `reusedSocket` on its first request and `agent.destroy()` closes every idle
-      connection; it tries one address per request where Node falls back and
-      reports an AggregateError (`localhost` with nothing listening); https agents
-      reject pooling options.
+      connection. Expose the connecting socket on outbound requests and support
+      HTTPS Agent pooling options.
 
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep

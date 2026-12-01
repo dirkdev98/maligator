@@ -46,7 +46,12 @@ typedef struct MalHttpClient {
     MalHostHandle operation;
     int fd;
     MalHttpClientDns *resolution;
-    MalDnsResult *connect_addresses;
+    MalNetAddress *connect_addresses;
+    usize address_count;
+    MalHttpConnectFailure *attempts;
+    bool awaiting_addresses;
+    MalTimer attempt_timer;
+    u32 attempt_timeout_ms;
     usize next_address;
     bool tls_read_retry;
     const char *tls_error;
@@ -78,8 +83,6 @@ typedef struct MalHttpClient {
     bool read_ended;
     bool read_failed;
     int read_error;
-    // The address being connected, so that a failure can name it.
-    struct sockaddr_storage peer;
     // A connect that failed before the operation went live, reported from the timer.
     int connect_error;
     bool request_chunked;
@@ -248,6 +251,7 @@ static char *client_copy(const char *bytes, usize length) {
 void mal_http_client_result_free(void *data) {
     MalHttpClientResult *result = data;
     if (result == nullptr) return;
+    free(result->attempts);
     free(result->error);
     free(result);
 }
@@ -274,6 +278,7 @@ static void client_destroy(MalHttpClient *client) {
     if (*link == client) *link = client->next;
     // The single teardown path for every terminal, cancel and failed-start route,
     // so the deadline can never outlive the transport it was guarding.
+    mal_reactor_cancel_timer(&client->host->reactor, &client->attempt_timer);
     mal_reactor_cancel_timer(&client->host->reactor, &client->timeout);
     (void) mal_reactor_cancel_op(&client->host->reactor, &client->read_op);
     (void) mal_reactor_cancel_op(&client->host->reactor, &client->write_op);
@@ -283,7 +288,8 @@ static void client_destroy(MalHttpClient *client) {
         mal_dns_cancel(client->host, client->resolution->operation);
     }
     if (client->fd >= 0) mal_net_close(client->fd);
-    mal_dns_result_release(client->connect_addresses);
+    free(client->attempts);
+    free(client->connect_addresses);
     client_release_tls(client);
     free(client->tls_input);
     free(client->tls_ciphertext);
@@ -358,19 +364,13 @@ static void client_fail_connect(MalHttpClient *client, int error) {
     if (result != nullptr) {
         result->error_number = error;
         result->syscall = "connect";
-        if (client->connect_addresses == nullptr) {
-            // Node reports a supplied IP literal with its original spelling.
-            snprintf(result->address, sizeof result->address, "%s", client->host_name);
-            result->port = client->port;
-        } else if (client->peer.ss_family == AF_INET6) {
-            const struct sockaddr_in6 *peer = (const struct sockaddr_in6 *) &client->peer;
-            inet_ntop(AF_INET6, &peer->sin6_addr, result->address, sizeof(result->address));
-            result->port = ntohs(peer->sin6_port);
-        } else {
-            const struct sockaddr_in *peer = (const struct sockaddr_in *) &client->peer;
-            inet_ntop(AF_INET, &peer->sin_addr, result->address, sizeof(result->address));
-            result->port = ntohs(peer->sin_port);
-        }
+        const char *address = client->next_address == 0 ? client->host_name
+            : client->connect_addresses[client->next_address - 1].text;
+        snprintf(result->address, sizeof result->address, "%s", address);
+        result->port = client->port;
+        result->attempts = client->attempts;
+        result->attempt_count = client->attempts == nullptr ? 0 : client->next_address;
+        client->attempts = nullptr;
     }
     client_complete(client, MAL_HOST_TERMINAL_ERROR, result);
 }
@@ -384,25 +384,74 @@ static void client_fail_resolution(MalHttpClient *client, MalDnsError error) {
 
 static bool client_connect(
     MalHttpClient *client, const struct sockaddr *address, socklen_t length) {
-    memcpy(&client->peer, address, length);
     client->fd = mal_net_connect_address(address, length);
     client->connect_error = client->fd < 0 ? errno : 0;
     return client->fd >= 0;
 }
 
-static bool client_connect_next(MalHttpClient *client) {
-    (void) mal_reactor_cancel_op(&client->host->reactor, &client->read_op);
+static bool client_arm_write(MalHttpClient *client);
+
+static void client_record_failure(MalHttpClient *client, int error) {
+    client->connect_error = error;
+    if (client->attempts == nullptr) return;
+    usize i = client->next_address - 1;
+    client->attempts[i].error = error;
+    memcpy(client->attempts[i].address, client->connect_addresses[i].text, sizeof client->attempts[i].address);
+}
+
+static void client_connect_next(MalHttpClient *client) {
+    mal_reactor_cancel_timer(&client->host->reactor, &client->attempt_timer);
     (void) mal_reactor_cancel_op(&client->host->reactor, &client->write_op);
-    if (client->fd >= 0) mal_net_close(client->fd);
+    mal_net_close(client->fd);
     client->fd = -1;
-    while (client->connect_addresses != nullptr
-        && client->next_address < mal_dns_result_address_count(client->connect_addresses)) {
-        socklen_t length;
-        const struct sockaddr *address = mal_dns_result_address(
-            client->connect_addresses, client->next_address++, &length);
-        if (client_connect(client, address, length)) return true;
+    while (client->next_address < client->address_count && client->connect_error != ECANCELED) {
+        const MalNetAddress *address = &client->connect_addresses[client->next_address++];
+        if (!client_connect(client, (const struct sockaddr *) &address->storage, address->length)) {
+            client_record_failure(client, client->connect_error);
+            continue;
+        }
+        if (client->next_address < client->address_count)
+            mal_reactor_rearm_timer(&client->host->reactor, &client->attempt_timer,
+                mal_reactor_now_ns() + (i64) client->attempt_timeout_ms * 1000000);
+        if (!client_arm_write(client)) client_fail(client, "Failed to wait for HTTP connection");
+        return;
     }
-    return false;
+    client_fail_connect(client, client->connect_error);
+}
+
+static void client_attempt_timeout(void *data) {
+    MalHttpClient *client = data;
+    client_record_failure(client, ETIMEDOUT);
+    client_connect_next(client);
+}
+
+bool mal_http_client_awaiting_addresses(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    return client != nullptr && client->awaiting_addresses;
+}
+
+void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddress *addresses, usize count) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->awaiting_addresses) { free(addresses); return; }
+    client->awaiting_addresses = false;
+    client->connect_addresses = addresses;
+    client->address_count = count;
+    if (count == 0) {
+        client_fail_resolution(client, (MalDnsError) {.kind = MAL_DNS_ERROR_RESOLVER, .resolver_code = EAI_NONAME});
+        return;
+    }
+    if (!client->retained_work) {
+        if (!mal_reactor_retain_work(&host->reactor)) {
+            client_fail(client, "Failed to retain HTTP connection");
+            return;
+        }
+        client->retained_work = true;
+    }
+    if (count > 1) {
+        client->attempts = calloc(count, sizeof(*client->attempts));
+        if (client->attempts == nullptr) { client_fail(client, "Failed to allocate HTTP connection attempts"); return; }
+    }
+    client_connect_next(client);
 }
 
 /*
@@ -826,15 +875,20 @@ static void client_read_ready(void *data) {
 static void client_write_ready(void *data) {
     MalHttpClient *client = data;
     if (client->connecting) {
-        int error = mal_net_socket_error(client->fd);
-        if (error != 0) {
-            client->connect_error = error;
-            if (client_connect_next(client)) {
-                if (!client_arm_write(client)) client_fail(client, "Failed to wait for HTTP connection");
-            } else client_fail_connect(client, client->connect_error);
+        if (client->attempt_timer.heap_index >= 0 && mal_reactor_now_ns() >= client->attempt_timer.deadline_ns) {
+            client_attempt_timeout(client);
             return;
         }
-        mal_dns_result_release(client->connect_addresses);
+        int error = mal_net_socket_error(client->fd);
+        if (error != 0) {
+            client_record_failure(client, error);
+            client_connect_next(client);
+            return;
+        }
+        mal_reactor_cancel_timer(&client->host->reactor, &client->attempt_timer);
+        free(client->attempts);
+        client->attempts = nullptr;
+        free(client->connect_addresses);
         client->connect_addresses = nullptr;
         client->connecting = false;
         client_arm_timeout(client);
@@ -946,7 +1000,8 @@ static bool client_start(
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
     bool keep_alive, byte *request_head,
     usize request_head_len, i64 content_length, bool head_request,
-    u32 timeout_ms, usize max_header_size, MalHostHandle *operation, bool *reused_out) {
+    u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
+    MalHostHandle *operation, bool *reused_out) {
     if (host == nullptr || host_name == nullptr || request_head == nullptr
         || request_head_len == 0 || content_length < -1 || operation == nullptr
         || reused_out == nullptr || !mal_host_operation_start(&host->tasks, operation)) {
@@ -958,6 +1013,8 @@ static bool client_start(
     client->operation = *operation;
     client->fd = -1;
     client->timeout.heap_index = -1;
+    client->attempt_timeout_ms = attempt_timeout_ms;
+    client->attempt_timer = (MalTimer) {.heap_index = -1, .waker = {.fn = client_attempt_timeout, .data = client}};
     client->keep_alive = keep_alive;
     client->port = port;
     client->host_name = client_copy(host_name, strlen(host_name));
@@ -1028,7 +1085,13 @@ static bool client_start(
             && !client_arm_write(client)) {
             goto fail_linked;
         }
+    } else if (external_lookup) {
+        // A JS lookup may never invoke its callback. Its own work keeps the loop alive.
+        client->awaiting_addresses = true;
+        mal_reactor_release_work(&host->reactor);
+        client->retained_work = false;
     } else {
+        client->awaiting_addresses = true;
         MalHttpClientDns *resolution = calloc(1, sizeof(*resolution));
         if (resolution == nullptr) goto fail_linked;
         char service[6];
@@ -1080,20 +1143,22 @@ bool mal_http_client_start(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
-    bool head_request, u32 timeout_ms, usize max_header_size, MalHostHandle *operation, bool *reused_out) {
+    bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
+    MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, identity,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, operation, reused_out);
+        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out);
 }
 
 bool mal_http_client_start_tls(
     MalHost *host, const char *host_name, u16 port,
     const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
-    bool head_request, u32 timeout_ms, usize max_header_size, MalHostHandle *operation, bool *reused_out) {
+    bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
+    MalHostHandle *operation, bool *reused_out) {
     return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, identity,
         keep_alive, request_head, request_head_len, content_length, head_request,
-        timeout_ms, max_header_size, operation, reused_out);
+        timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out);
 }
 
 bool mal_http_client_drain_dns(MalHost *host) {
@@ -1112,9 +1177,21 @@ bool mal_http_client_drain_dns(MalHost *host) {
             || result == nullptr) {
             client_fail_resolution(client, mal_dns_result_error(result));
         } else {
-            client->connect_addresses = mal_host_task_take_data(&host->tasks, &task);
-            if (!client_connect_next(client)) client_fail_connect(client, client->connect_error);
-            else if (!client_arm_write(client)) client_fail(client, "Failed to wait for HTTP connection");
+            usize count = mal_dns_result_address_count(result);
+            MalNetAddress *addresses = calloc(count, sizeof(*addresses));
+            if (addresses != nullptr) {
+                for (usize i = 0; i < count; i++) {
+                    const struct sockaddr *addr = mal_dns_result_address(result, i, &addresses[i].length);
+                    memcpy(&addresses[i].storage, addr, addresses[i].length);
+                    const void *ip = addr->sa_family == AF_INET ? (const void *) &((const struct sockaddr_in *) addr)->sin_addr
+                        : (const void *) &((const struct sockaddr_in6 *) addr)->sin6_addr;
+                    inet_ntop(addr->sa_family, ip, addresses[i].text, sizeof addresses[i].text);
+                }
+            }
+            if (addresses == nullptr || !mal_net_order_addresses(&addresses, &count)) {
+                free(addresses);
+                client_fail(client, "Failed to allocate HTTP connection attempts");
+            } else mal_http_client_resolved(host, client->operation, addresses, count);
         }
     }
     mal_host_task_release(&host->tasks, &task);
@@ -1188,7 +1265,7 @@ bool mal_http_client_read_credit(
         || bytes > MAL_HTTP_CLIENT_READ_MAX - client->read_credit) {
         return false;
     }
-    if (!client->retained_work) {
+    if (!client->awaiting_addresses && !client->retained_work) {
         if (!mal_reactor_retain_work(&host->reactor)) return false;
         client->retained_work = true;
     }

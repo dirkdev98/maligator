@@ -3301,6 +3301,21 @@ const socketProperties = exportsWithContracts(
 		"localFamily",
 	],
 );
+const clientSocketProperties = new Map([
+	...socketProperties,
+	...exportsWithContracts([
+		{
+			kind: "return",
+			value: {
+				mask: OBJECT | UNDEFINED,
+				brand: "Array",
+				contentsUnavailable:
+					"The public attempt history can be mutated by socket listeners.",
+			},
+		},
+		"autoSelectFamilyAttemptedAddresses",
+	]),
+]);
 const outgoingProperties = exportsWithContracts(
 	[returned(BOOLEAN), "headersSent"],
 	[dynamic("Stores an arbitrary error supplied by the caller."), "errored"],
@@ -4687,8 +4702,8 @@ export const HOST_OBJECT_RESULTS: {
 		NetBlockList: exportsWithContracts([strings, "rules"]),
 		NetServer: exportsWithContracts([returned(BOOLEAN), "listening"]),
 		TlsServer: exportsWithContracts([returned(BOOLEAN), "listening"]),
-		NetSocket: socketProperties,
-		TlsSocket: new Map([...socketProperties, ["encrypted", returned(BOOLEAN)]]),
+		NetSocket: clientSocketProperties,
+		TlsSocket: new Map([...clientSocketProperties, ["encrypted", returned(BOOLEAN)]]),
 		SocketAddress: exportsWithContracts(
 			[returned(STRING), "address", "family"],
 			[integerResult(compilerIntegerRange(0, 0xffff)), "port"],

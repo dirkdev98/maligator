@@ -1,5 +1,7 @@
 #include "net.h"
 
+#include <stdlib.h>
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -8,6 +10,35 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+bool mal_net_order_addresses(MalNetAddress **addresses, usize *count) {
+    if (*count < 2) return true;
+    MalNetAddress *input = *addresses;
+    MalNetAddress *ordered = calloc(*count, sizeof(*ordered));
+    if (ordered == nullptr) return false;
+    int first_family = input[0].storage.ss_family;
+    usize cursor[2] = {0, 0}, used = 0;
+    while (cursor[0] < *count || cursor[1] < *count) {
+        for (usize group = 0; group < 2; group++) {
+            while (cursor[group] < *count) {
+                MalNetAddress *candidate = &input[cursor[group]++];
+                if ((candidate->storage.ss_family != first_family) != (group == 1)) continue;
+                bool duplicate = false;
+                for (usize i = 0; i < used; i++) {
+                    if (ordered[i].storage.ss_family == candidate->storage.ss_family
+                        && strcmp(ordered[i].text, candidate->text) == 0) { duplicate = true; break; }
+                }
+                if (duplicate) continue;
+                ordered[used++] = *candidate;
+                break;
+            }
+        }
+    }
+    free(input);
+    *addresses = ordered;
+    *count = used;
+    return true;
+}
 
 static int mal_net_set_nonblock(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);

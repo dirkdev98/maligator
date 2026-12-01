@@ -18,6 +18,7 @@
 #include "mal_url.h"
 #include "mal_zlib.h"
 #include "node_module.h"
+#include "node_http.h"
 #include "object.h"
 #include "object_ops.h"
 #include "promise_object.h"
@@ -59,6 +60,7 @@ typedef struct FetchClient {
     MalValue request;
     MalValue signal;
     MalValue abort;
+    MalValue lookup_callback;
     MalValue reader;
     MalValue controller;
     void *url;
@@ -103,6 +105,7 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->request);
         mal_gc_mark_value(client->signal);
         mal_gc_mark_value(client->abort);
+        mal_gc_mark_value(client->lookup_callback);
         mal_gc_mark_value(client->reader);
         // A read promise can outlive its reader. Keep its controller until the read settles.
         if (mal_value_is_promise_object(client->promise)
@@ -576,14 +579,17 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     client->upload_complete = false;
     client->write_in_flight = false;
     client->body_offset = 0;
+    MalNodeConnectOptions options;
+    mal_node_net_connect_options(vm, mal_value_new_undefined(), false, &options);
     MalHttpClientStart *start = secure ? mal_http_client_start_tls : mal_http_client_start;
     if (!start(mal_host(vm), hostname, port, nullptr, 0, nullptr, true,
-            head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, 0, 0,
+            head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, 0, 0, options.timeout_ms, vm->host_node,
             &client->operation, &reused)) {
         client->operation = 0;
         fetch_fail(vm, client, fetch_failure(vm, "the request could not be started"));
         goto done;
     }
+    if (vm->host_node) client->lookup_callback = mal_node_http_lookup(vm, hostname, port, client->operation, &options);
     head.data = nullptr;
     ok = true;
 done:
@@ -890,9 +896,9 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
     if (!client->aborted && task->result != MAL_HOST_TERMINAL_OK) {
         const char *reason = result != nullptr && result->error != nullptr ? result->error
             : task->result == MAL_HOST_TERMINAL_CANCELLED ? "the request was cancelled" : "network error";
-        MalValue cause = result != nullptr && result->failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
-            ? mal_node_socket_error(vm, result->error_number, result->syscall, result->address, result->port)
-            : fetch_cause(vm, reason);
+        MalValue cause = mal_node_http_lookup_error(client->lookup_callback);
+        if (mal_value_is_nil(cause)) cause = result != nullptr && result->failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
+            ? mal_node_http_connect_error(vm, result) : fetch_cause(vm, reason);
         fetch_fail(vm, client, fetch_type_error(vm, client->head_seen ? "terminated" : "fetch failed", cause));
     } else if (!client->aborted && !client->head_seen) {
         fetch_fail(vm, client, fetch_failure(vm, "the connection closed before a response"));

@@ -4,6 +4,7 @@
 
 #include "./defaults.h"
 #include "dns.h"
+#include "net.h"
 #include "host_task.h"
 #include "http_codec.h"
 
@@ -31,13 +32,20 @@ typedef enum MalHttpClientFailure {
     MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW,
 } MalHttpClientFailure;
 
+typedef struct MalHttpConnectFailure {
+    char address[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
+    int error;
+} MalHttpConnectFailure;
+
 typedef struct MalHttpClientResult {
+    MalHttpConnectFailure *attempts;
+    usize attempt_count;
     char *error;
     MalHttpClientFailure failure;
     int error_number;
     const char *syscall;
     MalDnsError resolution;
-    char address[INET6_ADDRSTRLEN];
+    char address[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
     u16 port;
 } MalHttpClientResult;
 
@@ -72,7 +80,9 @@ typedef enum MalHttpClientWriteResult {
  * timeout_ms bounds inactivity across connect, response headers, and every gap
  * between reads; zero disables the inactivity deadline.
  * max_header_size bounds response header bytes as Node's maxHeaderSize; zero
- * selects 16 KiB. */
+ * selects 16 KiB. When external_lookup is set, a cache miss for a hostname
+ * awaits mal_http_client_resolved. Each address except the last gets its own
+ * attempt_timeout_ms, independent of the inactivity deadline. */
 typedef bool MalHttpClientStart(
     MalHost *host,
     const char *host_name,
@@ -87,11 +97,17 @@ typedef bool MalHttpClientStart(
     bool head_request,
     u32 timeout_ms,
     usize max_header_size,
+    u32 attempt_timeout_ms,
+    bool external_lookup,
     MalHostHandle *operation,
     bool *reused);
 
 MalHttpClientStart mal_http_client_start;
 MalHttpClientStart mal_http_client_start_tls;
+
+bool mal_http_client_awaiting_addresses(MalHost *host, MalHostHandle operation);
+/* Consumes sorted addresses, including after cancellation. A null list reports lookup failure. */
+void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddress *addresses, usize count);
 
 /* Retune the inactivity deadline of a running request (zero disables it).
  * The new window starts now. False means the operation is no longer active. */

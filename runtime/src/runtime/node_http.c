@@ -324,6 +324,8 @@ typedef struct MalNodeHttpClientState {
     u16 port;
     bool secure;
     MalHttpClientStart *start;
+    MalNodeConnectOptions connect_options;
+    MalValue lookup_callback;
     bool keep_alive;
     /* https `ca`; null trusts the host roots. */
     char *ca;
@@ -3079,6 +3081,97 @@ static void http_client_rollback_enqueue(
     free(write);
 }
 
+enum {
+    HTTP_LOOKUP_HIGH, HTTP_LOOKUP_LOW, HTTP_LOOKUP_HOST, HTTP_LOOKUP_PORT, HTTP_LOOKUP_MULTIPLE,
+    HTTP_LOOKUP_ERROR, HTTP_LOOKUP_FN, HTTP_LOOKUP_FAMILY, HTTP_LOOKUP_HINTS,
+};
+
+static MalHostHandle http_lookup_operation(MalNativeFunctionObject *callback) {
+    u32 hi = (u32) mal_value_to_i32(mal_native_function_object_get_slot(callback, HTTP_LOOKUP_HIGH));
+    u32 lo = (u32) mal_value_to_i32(mal_native_function_object_get_slot(callback, HTTP_LOOKUP_LOW));
+    return ((u64) hi << 32) | lo;
+}
+
+static MalValue http_lookup_done(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalNativeFunctionObject *callback = mal_value_to_native_function_object(callee);
+    MalHostHandle operation = http_lookup_operation(callback);
+    if (!mal_http_client_awaiting_addresses(mal_host(vm), operation)) return mal_value_new_undefined();
+    MalValue host = mal_native_function_object_get_slot(callback, HTTP_LOOKUP_HOST);
+    u16 port = (u16) mal_value_to_i32(mal_native_function_object_get_slot(callback, HTTP_LOOKUP_PORT));
+    bool single = !mal_value_is_truthy(mal_native_function_object_get_slot(callback, HTTP_LOOKUP_MULTIPLE));
+    MalValue error = mal_value_new_undefined();
+    MalNetAddress *addresses = nullptr;
+    usize count = mal_node_net_read_addresses(vm, mal_value_new_undefined(), host, port, single,
+        args, argc, &addresses, &error);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        error = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    }
+    if (mal_http_client_awaiting_addresses(mal_host(vm), operation))
+        mal_native_function_object_set_slot(callback, HTTP_LOOKUP_ERROR, error);
+    mal_http_client_resolved(mal_host(vm), operation, addresses, count);
+    return mal_value_new_undefined();
+}
+
+static void http_lookup_start(MalVm *vm, void *data, MalValue done, bool is_reject) {
+    (void) data; (void) is_reject;
+    MalNativeFunctionObject *callback = mal_value_to_native_function_object(done);
+    MalHostHandle operation = http_lookup_operation(callback);
+    if (!mal_http_client_awaiting_addresses(mal_host(vm), operation)) return;
+    MalNodeConnectOptions options = {
+        .lookup = mal_native_function_object_get_slot(callback, HTTP_LOOKUP_FN),
+        .family = mal_native_function_object_get_slot(callback, HTTP_LOOKUP_FAMILY),
+        .hints = mal_native_function_object_get_slot(callback, HTTP_LOOKUP_HINTS),
+        .multiple = mal_value_is_truthy(mal_native_function_object_get_slot(callback, HTTP_LOOKUP_MULTIPLE)),
+    };
+    mal_node_net_lookup(vm, mal_native_function_object_get_slot(callback, HTTP_LOOKUP_HOST), &options, done);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        MalValue error = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        http_lookup_done(vm, mal_value_new_undefined(), &error, 1, mal_value_new_undefined(), done);
+    }
+}
+
+MalValue mal_node_http_lookup(MalVm *vm, const char *hostname, u16 port, MalHostHandle operation,
+    const MalNodeConnectOptions *options) {
+    if (!mal_http_client_awaiting_addresses(mal_host(vm), operation)) return mal_value_new_undefined();
+    MalValue slots[] = {mal_value_from_i32((i32) (operation >> 32)), mal_value_from_i32((i32) operation),
+        http_ascii_value(vm, hostname, strlen(hostname)), mal_value_from_i32(port),
+        mal_value_new_boolean(options->multiple), mal_value_new_undefined(), options->lookup, options->family, options->hints};
+    MalRootSpan root;
+    mal_gc_root(&root, slots, countof(slots));
+    MalValue done = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "emitLookup"),
+        http_lookup_done, slots, countof(slots)));
+    mal_vm_enqueue_next_tick_job(vm, http_lookup_start, nullptr, done);
+    mal_gc_unroot(&root);
+    return done;
+}
+
+MalValue mal_node_http_lookup_error(MalValue callback) {
+    return mal_value_is_native_function_object(callback)
+        ? mal_native_function_object_get_slot(mal_value_to_native_function_object(callback), HTTP_LOOKUP_ERROR)
+        : mal_value_new_undefined();
+}
+
+MalValue mal_node_http_connect_error(MalVm *vm, const MalHttpClientResult *result) {
+    if (result->attempts == nullptr) return mal_node_socket_error(vm, result->error_number, "connect",
+        result->address, result->port);
+    MalValue errors = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+    MalRootSpan root;
+    mal_gc_root(&root, &errors, 1);
+    for (usize i = 0; i < result->attempt_count; i++) {
+        const MalHttpConnectFailure *attempt = &result->attempts[i];
+        MalValue error = mal_node_socket_error(vm, attempt->error, "connect", attempt->address, result->port);
+        mal_array_object_set(mal_value_to_array_object(errors), mal_key_index((u32) i), error);
+    }
+    MalValue aggregate = mal_node_net_aggregate_error(vm, errors);
+    mal_gc_unroot(&root);
+    return aggregate;
+}
+
 static bool http_client_start_request(
     MalVm *vm, MalNodeHttpClientState *state, i64 automatic_length, bool streaming) {
     if (state->headers_committed) return true;
@@ -3143,11 +3236,12 @@ static bool http_client_start_request(
             (const byte *) state->ca, state->ca_len, &identity, keep_alive,
             request, request_length, content_length,
             state->method_len == 4 && memcmp(state->method, "HEAD", 4) == 0,
-            state->timeout_ms, state->max_header_size, &state->operation, &reused)) {
+            state->timeout_ms, state->max_header_size, state->connect_options.timeout_ms, true, &state->operation, &reused)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to start HTTP request");
         goto done;
     }
     request = nullptr;
+    state->lookup_callback = mal_node_http_lookup(vm, state->host, state->port, state->operation, &state->connect_options);
     state->headers_committed = true;
     http_outgoing_flag(vm, owner, HTTP_OUTGOING_COMMITTED, true);
     http_define(vm, owner, "reusedSocket", mal_value_new_boolean(reused));
@@ -4222,6 +4316,10 @@ static MalValue http_outgoing_end(
 }
 
 static void http_client_mark(MalNodeHttpClientState *state) {
+    mal_gc_mark_value(state->connect_options.lookup);
+    mal_gc_mark_value(state->connect_options.family);
+    mal_gc_mark_value(state->connect_options.hints);
+    mal_gc_mark_value(state->lookup_callback);
     mal_gc_mark_value(state->request);
     mal_gc_mark_value(state->response);
     mal_gc_mark_value(state->end_callback);
@@ -4591,13 +4689,14 @@ static MalValue http_client_failure_error(
         return http_client_coded_error(vm, result->error, "HPE_HEADER_OVERFLOW");
     }
     if (failure == MAL_HTTP_CLIENT_FAILURE_CONNECT) {
-        return mal_node_socket_error(
-            vm, result->error_number, result->syscall, result->address, result->port);
+        return mal_node_http_connect_error(vm, result);
     }
     if (failure == MAL_HTTP_CLIENT_FAILURE_SOCKET) {
         return mal_node_socket_error(vm, result->error_number, result->syscall, nullptr, 0);
     }
     if (failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION) {
+        MalValue error = mal_node_http_lookup_error(state->lookup_callback);
+        if (!mal_value_is_nil(error)) return error;
         return mal_node_dns_system_error(vm, "getaddrinfo", result->resolution.kind == MAL_DNS_ERROR_SYSTEM
             ? EAI_SYSTEM : result->resolution.resolver_code, result->resolution.system_errno, state->host);
     }
@@ -6486,6 +6585,7 @@ static MalValue http_request_common(
         options, callback, mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -6556,6 +6656,13 @@ static MalValue http_request_common(
             goto fail_endpoint;
         }
     }
+    struct sockaddr_storage numeric;
+    socklen_t numeric_length;
+    if (!mal_node_net_connect_options(vm, options, mal_net_parse_ip(state->host, 0, &numeric, &numeric_length),
+            &state->connect_options)) goto fail_endpoint;
+    roots[8] = state->connect_options.lookup;
+    roots[9] = state->connect_options.family;
+    roots[10] = state->connect_options.hints;
     state->secure = secure;
     state->start = start;
     if (!http_client_option(vm, roots[0], "port", &roots[4])) goto fail_endpoint;

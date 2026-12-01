@@ -32,6 +32,7 @@ typedef struct MalTcpProgress {
 
 typedef struct MalTcpTerminal {
     int error;
+    bool attempt_timed_out;
     /* OpenSSL's reason text for an EPROTO TLS failure with a known cause, else empty. */
     char tls_failure[48];
 } MalTcpTerminal;
@@ -49,6 +50,8 @@ bool mal_tcp_connect_address_start(
 bool mal_tcp_connect_tls_address_start(
     MalHost *host, const struct sockaddr *address, socklen_t length,
     const MalTlsClientConfig *config, MalHostHandle *operation);
+/* Only bounds the TCP handshake. A completed connect or cancellation disarms it. */
+void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
 bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 write_token);

@@ -2,10 +2,21 @@
 
 #include "./defaults.h"
 
+#include <net/if.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 
 #define MAL_NET_ADDRESS_MAX 46
+
+typedef struct MalNetAddress {
+    struct sockaddr_storage storage;
+    socklen_t length;
+    char text[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
+} MalNetAddress;
+
+/* Stable family alternation, starting with the first record. Duplicate spellings
+ * within a family produce only one attempt. Replaces the owned array on success. */
+bool mal_net_order_addresses(MalNetAddress **addresses, usize *count);
 
 typedef enum MalNetAddressFamily {
     MAL_NET_ADDRESS_UNKNOWN = 0,

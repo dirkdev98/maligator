@@ -41,6 +41,8 @@ typedef struct MalTcpConnection {
     usize tls_ciphertext_length;
     usize tls_ciphertext_offset;
     usize queued_write_bytes;
+    MalTimer connect_deadline;
+    bool attempt_timed_out;
     bool connecting;
     bool tls_connected_reported;
     bool read_paused;
@@ -79,6 +81,7 @@ static void tcp_destroy(MalTcpConnection *connection) {
     MalTcpConnection **link = &connection->host->tcp_connections;
     while (*link != nullptr && *link != connection) link = &(*link)->next;
     if (*link == connection) *link = connection->next;
+    mal_reactor_cancel_timer(&connection->host->reactor, &connection->connect_deadline);
     (void) mal_reactor_cancel_op(&connection->host->reactor, &connection->read_op);
     (void) mal_reactor_cancel_op(&connection->host->reactor, &connection->write_op);
     mal_net_close(connection->fd);
@@ -98,6 +101,7 @@ static void tcp_complete(
     MalTcpTerminal *terminal = malloc(sizeof(MalTcpTerminal));
     if (terminal != nullptr) {
         terminal->error = error;
+        terminal->attempt_timed_out = connection->attempt_timed_out;
         terminal->tls_failure[0] = '\0';
         if (error == EPROTO && connection->tls != nullptr) {
             intptr_t length = connection->tls_operations->session_info(connection->tls, MAL_TLS_INFO_FAILURE,
@@ -297,14 +301,22 @@ static bool tcp_arm_read(MalTcpConnection *connection) {
     return mal_reactor_add_op(&connection->host->reactor, &connection->read_op);
 }
 
+static void tcp_connect_deadline(void *data);
+
 static void tcp_write_ready(void *data) {
     MalTcpConnection *connection = data;
     if (connection->connecting) {
+        // The reactor can dispatch fd readiness before an already-due timer in the same turn.
+        if (connection->connect_deadline.deadline_ns && mal_reactor_now_ns() >= connection->connect_deadline.deadline_ns) {
+            tcp_connect_deadline(connection);
+            return;
+        }
         int error = mal_net_socket_error(connection->fd);
         if (error != 0) {
             tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, error);
             return;
         }
+        mal_reactor_cancel_timer(&connection->host->reactor, &connection->connect_deadline);
         connection->connecting = false;
         MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
         if (progress == nullptr) {
@@ -567,6 +579,20 @@ bool mal_tcp_connect_start(
         && mal_net_parse_ip(numeric_host, port, &address, &length)
         && mal_tcp_connect_address_start(
             host, (const struct sockaddr *) &address, length, operation);
+}
+
+static void tcp_connect_deadline(void *data) {
+    MalTcpConnection *connection = data;
+    connection->attempt_timed_out = true;
+    tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ETIMEDOUT);
+}
+
+void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection == nullptr || !connection->connecting) return;
+    connection->connect_deadline.waker = (MalWaker) {.fn = tcp_connect_deadline, .data = connection};
+    mal_reactor_rearm_timer(&host->reactor, &connection->connect_deadline,
+        mal_reactor_now_ns() + (i64) timeout_ms * 1000000);
 }
 
 bool mal_tcp_write_owned(

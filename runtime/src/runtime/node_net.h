@@ -1,10 +1,27 @@
 #pragma once
 
 #include "vm.h"
+#include "node_dns_address.h"
 
 void mal_host_install_node_net(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch);
+
+typedef struct MalNodeConnectOptions {
+    MalValue lookup;
+    MalValue family;
+    MalValue hints;
+    bool multiple;
+    u32 timeout_ms;
+} MalNodeConnectOptions;
+
+bool mal_node_net_connect_options(MalVm *vm, MalValue options, bool numeric, MalNodeConnectOptions *out);
+void mal_node_net_lookup(MalVm *vm, MalValue host, const MalNodeConnectOptions *options, MalValue callback);
+/* Takes one lookup callback result. A socket receives lookup events as records arrive.
+ * Returns zero on resolver error, cancellation or a pending JS exception. */
+usize mal_node_net_read_addresses(MalVm *vm, MalValue socket, MalValue host, u16 port, bool single,
+    const MalValue *args, i32 argc, MalNetAddress **out, MalValue *error);
+MalValue mal_node_net_aggregate_error(MalVm *vm, MalValue errors);
 
 bool mal_node_net_drain(MalVm *vm);
 void mal_node_net_install_tls(MalVm *vm);
@@ -37,7 +54,6 @@ bool mal_node_net_tls_config(
     MalVm *vm, MalValue server, MalTlsServerConfig **config, bool *without_cert);
 MalValue mal_node_net_listen_error(MalVm *vm, int error, const char *host, i32 port);
 
-typedef struct MalNodeNetAddress MalNodeNetAddress;
 /* Start with the IPv6 wildcard. After a failed attempt, select IPv4 only when
  * the host cannot bind IPv6; a port conflict belongs to the attempted family. */
 bool mal_node_net_listen_wildcard(MalNodeNetAddress *address, u16 port, int ipv6_error);
