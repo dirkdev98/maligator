@@ -122,15 +122,26 @@ static generated-code size and helper counts do not establish runtime cost.
       named read and with at most one element read now expand at their class-cell sites,
       and a site right after the class-cell load of its method takes that load's guard;
       the others keep one shared copy, since expanding them too grew `__text` 1.35%
-      without a larger self-compile gain. Other class-method calls still call: guarded candidates
-      never get a turn because the cross-call program budget goes first to
-      array-iteration and exact inlines, ranked by priority class whatever their loop
-      frequency. In the 256-block dominance kernel the whole budget, about 1,400 units,
-      is spent before any of its guarded candidates (`exitOf`, `successorAt`,
-      `CoreControlEdges.to`, `from` and `kind`), and `checkedId` behind `coreBlockId`
-      (cost 13, or 9 with its throw moved out of line) stays about 33k direct calls per
-      iteration. Sites outside loops in callers the small-method gate excludes and names
-      with more than four defining classes stay generic too. Guarded direct calls alone
+      without a larger self-compile gain. Other class-method calls still call: the
+      cross-call budget is spent within the first per-caller round, so each caller gets
+      only its best offer, and guarded offers rank after every array-iteration and exact
+      one. Static loop depth can't fix that ranking, because it orders sites within a
+      function but doesn't tell hot functions from cold ones. A global score order with
+      guarded and exact offers in one class cost 1.0% to 2.9% frozen self-compile
+      instructions and 2.5% `__text` at the same budget: it moved budget from
+      straight-line array-callback inlines (450 to 193) to loops in cold code such as
+      plan verification and profile metadata. Keeping the rounds and letting
+      single-target guarded offers compete within each caller was neutral (-0.1% to
+      +0.9%, `__text` flat). Ranking across callers needs a heat signal first, such as a
+      static entry frequency from the call graph. One class must still keep a guarded
+      constructor that merges its consumer's method guard ahead of that method's own
+      offer. In the 256-block dominance kernel the guarded calls that matter are medium
+      bodies (`successorAt` 57 units, `successorCount` 47) or sit outside loops in their
+      callees (`exitOf`, `CoreControlEdges.to`), where no guess is offered, and
+      `checkedId` behind `coreBlockId` (cost 13, or 9 with its throw moved out of line)
+      stays about 33k direct calls per iteration. Sites outside loops in callers the
+      small-method gate excludes and names with more than four defining classes stay
+      generic too. Guarded direct calls alone
       don't pay: `mal_vm_call_cached` already saves all but about 10 instructions per
       call, and converting 354M calls made self-compile 0.5% slower with 3.6% more code.
       Inlining saves 99 to 137 per call on small bodies. Exact calls whose inlined body
@@ -139,8 +150,7 @@ static generated-code size and helper counts do not establish runtime cost.
       `coreBlockId` free, moved self-compile by less than its noise, and broke the
       embedded eval compiler under mutable primordials (`Unavailable primordial
       descriptor` while evaluating `build-config-error.ts`); the cause is not traced.
-      Guarded inlines keep the fallback call. Rank those sites by what copying the body
-      saves.
+      Guarded inlines keep the fallback call.
 
 - [ ] Carry the leased Int32Array kind and predecessor index through CFG calls.
       Keep the block-indexed dominance table and check the view's current extent.
