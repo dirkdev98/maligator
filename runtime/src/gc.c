@@ -310,6 +310,8 @@ typedef struct MalGcWorker {
     u64 batch_object_traces;
     u64 batch_array_traces;
     u64 batch_array_slots;
+    // Element slots of arrays whose read found no heap value.
+    u64 batch_primitive_array_slots;
 } MalGcWorker;
 void (*mal_gc_test_trace_env_hook)(MalEnv *env) = nullptr;
 void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell) = nullptr;
@@ -394,6 +396,22 @@ static const char *const mal_gc_pause_reason_names[MAL_GC_PAUSE_REASON_COUNT] = 
     "minor", "major_slice", "explicit", "finish_pending", "backstop",
     "stress_minor", "stress_major", "deferred_sweep",
 };
+
+typedef enum MalGcRememberedKind {
+    MAL_GC_REMEMBERED_ARRAY,
+    MAL_GC_REMEMBERED_OBJECT,
+    MAL_GC_REMEMBERED_ENV,
+    MAL_GC_REMEMBERED_COLLECTION,
+    MAL_GC_REMEMBERED_OTHER,
+    MAL_GC_REMEMBERED_KIND_COUNT,
+} MalGcRememberedKind;
+
+typedef struct MalGcRememberedKindStats {
+    u64 owners;
+    u64 slots;
+    u64 discoveries;
+    u64 ns;
+} MalGcRememberedKindStats;
 
 struct MalGcState {
     MalVm *vm;
@@ -552,15 +570,6 @@ struct MalGcState {
     u64 deferred_sample_clock_ns;
     u64 minor_cells_inspected;
     u64 minor_blocks_inspected;
-    u64 minor_remembered_owners;
-    u64 minor_remembered_container_slots;
-    u64 minor_remembered_discoveries;
-    u64 minor_remembered_array_owners;
-    u64 minor_remembered_array_slots;
-    u64 minor_remembered_array_discoveries;
-    u64 minor_remembered_map_owners;
-    u64 minor_remembered_map_slots;
-    u64 minor_remembered_map_discoveries;
     usize peak_live_bytes;
     usize allocated_bytes;
     MalHeapUsage heap_usage_before_teardown;
@@ -634,6 +643,29 @@ struct MalGcState {
     u64 weak_pending_links_visited;
     usize weak_pending_peak_bytes;
     u64 weak_pass_ns;
+    // Minor pauses by phase: roots, remembered owners by kind, the drain of young
+    // survivors and the weak pass. The sweep is minor_sweep_ns.
+    u64 minor_root_ns;
+    u64 minor_root_stack_ns;
+    u64 minor_root_shape_ns;
+    u64 minor_remembered_ns;
+    MalGcRememberedKindStats minor_remembered_kinds[MAL_GC_REMEMBERED_KIND_COUNT];
+    u64 minor_drain_ns;
+    u64 minor_weak_ns;
+    // Young survivors the minor drain traced, counted before tracing. The census time is
+    // part of the pause but not of minor_drain_ns.
+    u64 minor_survivors[MAL_HEAP_TYPE_COUNT];
+    u64 minor_survivor_bytes[MAL_HEAP_TYPE_COUNT];
+    u64 minor_survivor_array_slots;
+    u64 minor_survivor_array_heap_slots;
+    u64 minor_survivor_primitive_arrays;
+    u64 minor_survivor_primitive_array_slots;
+    u64 minor_census_ns;
+    // Mutator major array traces (in mark steps) and helper array reads whose elements
+    // held no heap value.
+    u64 major_array_heap_slots;
+    u64 major_primitive_array_slots;
+    u64 concurrent_primitive_array_slots;
 };
 
 #if !defined(__wasi__)
@@ -846,6 +878,7 @@ static void mal_gc_deferred_stats_start(MalGcState *g) {
 }
 
 static void mal_gc_print_deferred_types(const MalGcState *g);
+static void mal_gc_print_minor_phases(const MalGcState *g);
 
 static void mal_gc_print_stats_now(void) {
     MalGcState *g = g_gc_stats_state;
@@ -862,6 +895,15 @@ static void mal_gc_print_stats_now(void) {
 #if !defined(__wasi__)
     worker_limit = g->worker_limit;
 #endif
+    const MalGcRememberedKindStats *remembered_array =
+        &g->minor_remembered_kinds[MAL_GC_REMEMBERED_ARRAY];
+    const MalGcRememberedKindStats *remembered_collection =
+        &g->minor_remembered_kinds[MAL_GC_REMEMBERED_COLLECTION];
+    MalGcRememberedKindStats remembered_all = {0};
+    for (usize kind = 0; kind < MAL_GC_REMEMBERED_KIND_COUNT; ++kind) {
+        remembered_all.owners += g->minor_remembered_kinds[kind].owners;
+        remembered_all.discoveries += g->minor_remembered_kinds[kind].discoveries;
+    }
     fprintf(stderr,
             "[gc-stats] collections=%llu minor=%llu major=%llu pauses=%llu total_ms=%.3f "
             "max_pause_ms=%.3f peak_live_bytes=%llu allocated_bytes=%llu "
@@ -940,15 +982,15 @@ static void mal_gc_print_stats_now(void) {
             (double) g->deferred_sweep_ns / 1.0e6,
             (unsigned long long) g->minor_cells_inspected,
             (unsigned long long) g->minor_blocks_inspected,
-            (unsigned long long) g->minor_remembered_owners,
-            (unsigned long long) g->minor_remembered_container_slots,
-            (unsigned long long) g->minor_remembered_discoveries,
-            (unsigned long long) g->minor_remembered_array_owners,
-            (unsigned long long) g->minor_remembered_array_slots,
-            (unsigned long long) g->minor_remembered_array_discoveries,
-            (unsigned long long) g->minor_remembered_map_owners,
-            (unsigned long long) g->minor_remembered_map_slots,
-            (unsigned long long) g->minor_remembered_map_discoveries,
+            (unsigned long long) remembered_all.owners,
+            (unsigned long long) (remembered_array->slots + remembered_collection->slots),
+            (unsigned long long) remembered_all.discoveries,
+            (unsigned long long) remembered_array->owners,
+            (unsigned long long) remembered_array->slots,
+            (unsigned long long) remembered_array->discoveries,
+            (unsigned long long) remembered_collection->owners,
+            (unsigned long long) remembered_collection->slots,
+            (unsigned long long) remembered_collection->discoveries,
             (unsigned long long) g->worker_traces,
             (unsigned long long) g->worker_drain_traces,
             (unsigned long long) g->minor_worker_batches,
@@ -987,6 +1029,7 @@ static void mal_gc_print_stats_now(void) {
             (unsigned long long) g->weak_pending_links_visited,
             (unsigned long long) g->weak_pending_peak_bytes,
             (double) g->weak_pass_ns / 1.0e6);
+    mal_gc_print_minor_phases(g);
 #if !defined(__wasi__)
     if (g->concurrent_objects) {
         fprintf(stderr,
@@ -1266,6 +1309,63 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_WEAK_SET_OBJECT] = "weak_set",
     [MAL_HEAP_PROMISE_COMBINATOR_STATE] = "promise_combinator_state",
 };
+
+/* Minor pause phases, remembered owners by kind, and the young survivors the drain
+ * traced, by heap type. */
+static void mal_gc_print_minor_phases(const MalGcState *g) {
+    fprintf(stderr,
+        " minor_root_ms=%.3f minor_root_stack_ms=%.3f minor_root_shape_ms=%.3f "
+        "minor_remembered_ms=%.3f minor_drain_ms=%.3f minor_weak_ms=%.3f "
+        "minor_census_ms=%.3f",
+        (double) g->minor_root_ns / 1.0e6, (double) g->minor_root_stack_ns / 1.0e6,
+        (double) g->minor_root_shape_ns / 1.0e6, (double) g->minor_remembered_ns / 1.0e6,
+        (double) g->minor_drain_ns / 1.0e6, (double) g->minor_weak_ns / 1.0e6,
+        (double) g->minor_census_ns / 1.0e6);
+    static const char *const kind_names[MAL_GC_REMEMBERED_KIND_COUNT] = {
+        [MAL_GC_REMEMBERED_ARRAY] = "array",
+        [MAL_GC_REMEMBERED_OBJECT] = "object",
+        [MAL_GC_REMEMBERED_ENV] = "env",
+        [MAL_GC_REMEMBERED_COLLECTION] = "map",
+        [MAL_GC_REMEMBERED_OTHER] = "other",
+    };
+    for (usize kind = 0; kind < MAL_GC_REMEMBERED_KIND_COUNT; ++kind) {
+        const MalGcRememberedKindStats *stats = &g->minor_remembered_kinds[kind];
+        const char *name = kind_names[kind];
+        if (kind == MAL_GC_REMEMBERED_ARRAY || kind == MAL_GC_REMEMBERED_COLLECTION) {
+            fprintf(stderr, " remembered_%s_ms=%.3f", name, (double) stats->ns / 1.0e6);
+            continue;
+        }
+        fprintf(stderr, " remembered_%s_owners=%llu remembered_%s_slots=%llu "
+            "remembered_%s_discoveries=%llu remembered_%s_ms=%.3f",
+            name, (unsigned long long) stats->owners, name,
+            (unsigned long long) stats->slots, name,
+            (unsigned long long) stats->discoveries, name, (double) stats->ns / 1.0e6);
+    }
+    fprintf(stderr,
+        " minor_survivor_array_slots=%llu minor_survivor_array_heap_slots=%llu "
+        "minor_survivor_primitive_arrays=%llu minor_survivor_primitive_array_slots=%llu "
+        "major_array_heap_slots=%llu major_primitive_array_slots=%llu "
+        "concurrent_primitive_array_slots=%llu",
+        (unsigned long long) g->minor_survivor_array_slots,
+        (unsigned long long) g->minor_survivor_array_heap_slots,
+        (unsigned long long) g->minor_survivor_primitive_arrays,
+        (unsigned long long) g->minor_survivor_primitive_array_slots,
+        (unsigned long long) g->major_array_heap_slots,
+        (unsigned long long) g->major_primitive_array_slots,
+        (unsigned long long) g->concurrent_primitive_array_slots);
+    for (usize type = 0; type < MAL_HEAP_TYPE_COUNT; ++type) {
+        if (g->minor_survivors[type] == 0) continue;
+        char name[48];
+        if (mal_gc_census_type_names[type] != nullptr) {
+            snprintf(name, sizeof(name), "%s", mal_gc_census_type_names[type]);
+        } else {
+            snprintf(name, sizeof(name), "type_%zu", type);
+        }
+        fprintf(stderr, " minor_survivor_%s_cells=%llu minor_survivor_%s_block_bytes=%llu",
+            name, (unsigned long long) g->minor_survivors[type], name,
+            (unsigned long long) g->minor_survivor_bytes[type]);
+    }
+}
 
 /* Per heap type: deferred owners finalized, those that released RAW storage and its
  * bytes, and their estimated finalizer time. The rest of deferred_sweep_ms is block
@@ -1957,12 +2057,17 @@ MAL_GC_RACY_READER static void mal_gc_shade_racy(MalGcThreadContext *ctx, MalVal
     mal_gc_shade_slow(ctx, cell);
 }
 
-MAL_GC_RACY_READER static void mal_gc_shade_racy_values(
+/* Returns how many of the values were heap values. */
+MAL_GC_RACY_READER static u32 mal_gc_shade_racy_values(
     MalGcThreadContext *ctx, const MalValue *values, u32 count
 ) {
+    u32 heap_values = 0;
     for (u32 i = 0; i < count; i++) {
-        mal_gc_shade_racy(ctx, mal_gc_racy_value(&values[i]));
+        MalValue value = mal_gc_racy_value(&values[i]);
+        heap_values += mal_value_is_heap(value);
+        mal_gc_shade_racy(ctx, value);
     }
+    return heap_values;
 }
 
 /* Reads and shades an object's or array's prototype, named fields and dense elements.
@@ -2030,14 +2135,16 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
         mal_gc_shade_racy_values(ctx, fields, count);
     }
     if (is_array) {
+        u32 heap_values = 0;
         for (u32 start = 0; start < element_count; start += MAL_GC_CONCURRENT_ARRAY_STRIDE) {
             if (atomic_load_explicit(&ctx->gc->worker_stop, memory_order_relaxed)) return false;
             u32 rest = element_count - start;
-            mal_gc_shade_racy_values(ctx, elements + start,
+            heap_values += mal_gc_shade_racy_values(ctx, elements + start,
                 rest < MAL_GC_CONCURRENT_ARRAY_STRIDE ? rest : MAL_GC_CONCURRENT_ARRAY_STRIDE);
         }
         ctx->trace_worker->batch_array_traces++;
         ctx->trace_worker->batch_array_slots += element_count;
+        if (heap_values == 0) ctx->trace_worker->batch_primitive_array_slots += element_count;
     } else {
         ctx->trace_worker->batch_object_traces++;
     }
@@ -2203,6 +2310,12 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
                 }
                 if (measure) {
                     u64 elapsed = mal_monotonic_now_ns() - start_ns;
+                    u64 heap_slots = 0;
+                    for (u32 i = 0; i < slots; ++i) {
+                        heap_slots += mal_value_is_heap(array->elements[i]);
+                    }
+                    ctx->gc->major_array_heap_slots += heap_slots;
+                    if (heap_slots == 0) ctx->gc->major_primitive_array_slots += slots;
                     ctx->gc->major_array_trace_slots += slots;
                     ctx->gc->major_array_trace_ns += elapsed;
                     if (elapsed > ctx->gc->max_major_array_trace_ns) {
@@ -2670,14 +2783,22 @@ bool mal_gc_native_stack_clear_due(MalVm *vm) {
 #endif
 
 static void mal_gc_scan_roots(MalVm *vm) {
+    bool measure = g_gc->stats_enabled && !g_gc->major_collection && !g_gc_verifying;
+    u64 lap_ns = measure ? mal_monotonic_now_ns() : 0;
 #if !defined(__wasi__)
     if (vm->runtime_image->conservative_stack_roots && !mal_gc_test_precise_stack_roots) {
         mal_gc_scan_native_stacks(vm);
     }
 #endif
+    if (measure) {
+        u64 now = mal_monotonic_now_ns();
+        g_gc->minor_root_stack_ns += now - lap_ns;
+        lap_ns = now;
+    }
     // The heap-owned transition tree retains keys even when no live object
     // currently owns an intermediate shape.
     mal_shape_visit_transition_keys(&vm->heap, mal_gc_mark_value);
+    if (measure) g_gc->minor_root_shape_ns += mal_monotonic_now_ns() - lap_ns;
     mal_gc_mark_string(vm->heap.native_function_length_key);
     mal_gc_mark_string(vm->heap.native_function_name_key);
     if (vm->tiny_string_cache != nullptr) {
@@ -3458,6 +3579,7 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
         g->workers[i].batch_object_traces = 0;
         g->workers[i].batch_array_traces = 0;
         g->workers[i].batch_array_slots = 0;
+        g->workers[i].batch_primitive_array_slots = 0;
     }
     atomic_store_explicit(&g->worker_stop, false, memory_order_relaxed);
     if (concurrent && g->concurrent_objects) {
@@ -3567,6 +3689,7 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
         g->concurrent_object_traces += worker->batch_object_traces;
         g->concurrent_array_traces += worker->batch_array_traces;
         g->concurrent_array_slots += worker->batch_array_slots;
+        g->concurrent_primitive_array_slots += worker->batch_primitive_array_slots;
         if (worker->discovered_count > 0) {
             // Every worker has acknowledged this batch; their private queues
             // cannot change until the next dispatch.
@@ -3620,8 +3743,42 @@ static bool mal_gc_workers_trace_batch(MalGcState *g, usize count, bool drain) {
 #define MAL_GC_PARKED_TRACE_BATCH_SIZE 2048
 #define MAL_GC_PARALLEL_BATCH_MIN 64
 
+/* Counts the young survivors a minor batch is about to trace, and the element slots of
+ * their arrays the trace will scan. */
+static void mal_gc_count_minor_survivors(usize count) {
+    u64 start_ns = mal_monotonic_now_ns();
+    for (usize i = 0; i < count; ++i) {
+        MalHeapHeader *cell = g_gc->batch[i];
+        g_gc->minor_survivors[cell->type]++;
+        if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) != 0) {
+            g_gc->minor_survivor_bytes[cell->type] +=
+                mal_heap_class_cell_size(mal_heap_cell_block(cell)->size_class);
+        }
+        if (cell->type != MAL_HEAP_ARRAY_OBJECT) continue;
+        const MalArrayObject *array = (const MalArrayObject *) cell;
+        if (array->elements == nullptr) continue;
+        u32 scan_start = array->minor_scan_start <= array->dense_count
+            ? array->minor_scan_start : 0;
+        u64 heap_slots = 0;
+        for (u32 j = scan_start; j < array->dense_count; ++j) {
+            heap_slots += mal_value_is_heap(array->elements[j]);
+        }
+        u64 slots = array->dense_count - scan_start;
+        g_gc->minor_survivor_array_slots += slots;
+        g_gc->minor_survivor_array_heap_slots += heap_slots;
+        if (heap_slots == 0 && slots != 0) {
+            g_gc->minor_survivor_primitive_arrays++;
+            g_gc->minor_survivor_primitive_array_slots += slots;
+        }
+    }
+    g_gc->minor_census_ns += mal_monotonic_now_ns() - start_ns;
+}
+
 static void mal_gc_trace_parked_batch(usize count, bool drain) {
     MalGcThreadContext *ctx = &g_gc_thread;
+    if (g_gc->stats_enabled && !g_gc->major_collection && !g_gc_verifying) {
+        mal_gc_count_minor_survivors(count);
+    }
     usize safe_count = 0;
     for (usize i = 0; i < count; ++i) {
         MalHeapHeader *cell = g_gc->batch[i];
@@ -4184,6 +4341,72 @@ static usize mal_gc_advance_trigger(MalVm *vm) {
 }
 
 /* A major flips color; a minor traces young cells from roots and remembered owners. */
+/* Charges the time since `since_ns` to a minor phase, less the survivor census it ran.
+ * Returns the clock reading that starts the next phase. */
+static u64 mal_gc_minor_lap(u64 *phase_total, u64 since_ns, u64 *census_ns) {
+    u64 now = mal_monotonic_now_ns();
+    u64 census = g_gc->minor_census_ns - *census_ns;
+    *census_ns = g_gc->minor_census_ns;
+    *phase_total += now - since_ns - census;
+    return now;
+}
+
+/* Traces one remembered owner as a minor does and charges it to its kind. Returns the
+ * clock reading at its end. */
+static u64 mal_gc_trace_remembered_counted(MalHeapHeader *owner, u64 start_ns) {
+    MalGcRememberedKind kind = MAL_GC_REMEMBERED_OTHER;
+    u64 slots = 0;
+    switch (owner->type) {
+        case MAL_HEAP_ARRAY_OBJECT: {
+            MalArrayObject *array = (MalArrayObject *) owner;
+            u32 scan_start = array->minor_scan_start <= array->dense_count
+                ? array->minor_scan_start : 0;
+            kind = MAL_GC_REMEMBERED_ARRAY;
+            slots = mal_gc_remembered_object_slots(&array->object) +
+                (array->elements == nullptr ? 0 : array->dense_count - scan_start);
+            break;
+        }
+        case MAL_HEAP_MAP_OBJECT: {
+            MalMapObject *map = (MalMapObject *) owner;
+            kind = MAL_GC_REMEMBERED_COLLECTION;
+            slots = mal_gc_remembered_object_slots(&map->object) +
+                mal_map_storage_traced_slots(map->entries);
+            break;
+        }
+        case MAL_HEAP_SET_OBJECT: {
+            MalSetObject *set = (MalSetObject *) owner;
+            kind = MAL_GC_REMEMBERED_COLLECTION;
+            slots = mal_gc_remembered_object_slots(&set->object) +
+                mal_set_storage_traced_slots(set->entries);
+            break;
+        }
+        case MAL_HEAP_WEAK_MAP_OBJECT:
+        case MAL_HEAP_WEAK_SET_OBJECT:
+            kind = MAL_GC_REMEMBERED_COLLECTION;
+            slots = mal_gc_remembered_object_slots((MalObject *) owner);
+            break;
+        case MAL_HEAP_OBJECT:
+            kind = MAL_GC_REMEMBERED_OBJECT;
+            slots = mal_gc_remembered_object_slots((MalObject *) owner);
+            break;
+        case MAL_HEAP_ENV:
+            kind = MAL_GC_REMEMBERED_ENV;
+            slots = (u64) ((MalEnv *) owner)->slot_count;
+            break;
+        default:
+            break;
+    }
+    usize grey_before = g_gc->grey_count;
+    mal_gc_trace_cell(owner);
+    u64 end_ns = mal_monotonic_now_ns();
+    MalGcRememberedKindStats *stats = &g_gc->minor_remembered_kinds[kind];
+    stats->owners++;
+    stats->slots += slots;
+    stats->discoveries += g_gc->grey_count - grey_before;
+    stats->ns += end_ns - start_ns;
+    return end_ns;
+}
+
 static void mal_gc_collect_sync(MalVm *vm, bool major) {
     usize live_before = vm->heap.live_bytes;
     u64 minor_mark_start = g_gc->stats_enabled && !major ? mal_monotonic_now_ns() : 0;
@@ -4200,7 +4423,12 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     }
     // Both collection kinds promote their survivors to old.
 
+    u64 phase_ns = minor_mark_start;
+    u64 census_ns = g_gc->minor_census_ns;
     mal_gc_scan_roots(vm);
+    if (minor_mark_start != 0) {
+        phase_ns = mal_gc_minor_lap(&g_gc->minor_root_ns, phase_ns, &census_ns);
+    }
     if (!major) {
         // Trace each remembered old cell's edges to reach (and mark) its young
         // children; the old cell itself stays claimed, so the old
@@ -4213,53 +4441,22 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
                 mal_gc_trace_cell_in(ctx, g_gc->remembered[i]);
             }
         } else {
+            u64 lap_ns = mal_monotonic_now_ns();
             for (usize i = 0; i < g_gc->remembered_count; ++i) {
-                MalHeapHeader *owner = g_gc->remembered[i];
-                u32 array_scan_start = owner->type == MAL_HEAP_ARRAY_OBJECT
-                    ? ((MalArrayObject *) owner)->minor_scan_start : 0;
-                usize grey_before = g_gc->grey_count;
-                mal_gc_trace_cell(owner);
-                u64 discoveries = g_gc->grey_count - grey_before;
-                g_gc->minor_remembered_owners++;
-                g_gc->minor_remembered_discoveries += discoveries;
-                if (owner->type == MAL_HEAP_ARRAY_OBJECT) {
-                    MalArrayObject *array = (MalArrayObject *) owner;
-                    u64 slots = mal_gc_remembered_object_slots(&array->object) +
-                        (array->elements == nullptr ? 0 : array->dense_count -
-                            (array_scan_start <= array->dense_count ? array_scan_start : 0));
-                    g_gc->minor_remembered_container_slots += slots;
-                    g_gc->minor_remembered_array_owners++;
-                    g_gc->minor_remembered_array_slots += slots;
-                    g_gc->minor_remembered_array_discoveries += discoveries;
-                } else if (owner->type == MAL_HEAP_MAP_OBJECT) {
-                    MalMapObject *map = (MalMapObject *) owner;
-                    u64 slots = mal_gc_remembered_object_slots(&map->object) +
-                        mal_map_storage_traced_slots(map->entries);
-                    g_gc->minor_remembered_container_slots += slots;
-                    g_gc->minor_remembered_map_owners++;
-                    g_gc->minor_remembered_map_slots += slots;
-                    g_gc->minor_remembered_map_discoveries += discoveries;
-                } else if (owner->type == MAL_HEAP_SET_OBJECT) {
-                    MalSetObject *set = (MalSetObject *) owner;
-                    u64 slots = mal_gc_remembered_object_slots(&set->object) +
-                        mal_set_storage_traced_slots(set->entries);
-                    g_gc->minor_remembered_container_slots += slots;
-                    g_gc->minor_remembered_map_owners++;
-                    g_gc->minor_remembered_map_slots += slots;
-                    g_gc->minor_remembered_map_discoveries += discoveries;
-                } else if (owner->type == MAL_HEAP_WEAK_MAP_OBJECT || owner->type == MAL_HEAP_WEAK_SET_OBJECT) {
-                    u64 slots = mal_gc_remembered_object_slots((MalObject *) owner);
-                    g_gc->minor_remembered_container_slots += slots;
-                    g_gc->minor_remembered_map_owners++;
-                    g_gc->minor_remembered_map_slots += slots;
-                    g_gc->minor_remembered_map_discoveries += discoveries;
-                }
+                lap_ns = mal_gc_trace_remembered_counted(g_gc->remembered[i], lap_ns);
             }
+        }
+        if (minor_mark_start != 0) {
+            phase_ns = mal_gc_minor_lap(&g_gc->minor_remembered_ns, phase_ns, &census_ns);
         }
     }
     mal_gc_drain();
+    if (minor_mark_start != 0) {
+        phase_ns = mal_gc_minor_lap(&g_gc->minor_drain_ns, phase_ns, &census_ns);
+    }
 
     mal_gc_weak_pass();
+    if (minor_mark_start != 0) mal_gc_minor_lap(&g_gc->minor_weak_ns, phase_ns, &census_ns);
 
     u64 minor_sweep_start = g_gc->stats_enabled && !major ? mal_monotonic_now_ns() : 0;
     if (minor_sweep_start != 0) g_gc->minor_mark_ns += minor_sweep_start - minor_mark_start;
