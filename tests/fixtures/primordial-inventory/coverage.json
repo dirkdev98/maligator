@@ -20153,6 +20153,23 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"]\",\"isPartialDeepStrictEqual\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"]",
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:util\"]",
+				"mal_host_install_node_sys:default",
+				"mal_host_install_node_util:default"
+			],
+			"key": "isPartialDeepStrictEqual",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"]\",\"markPromiseAsHandled\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"]",
 			"ownerPaths": [
@@ -24970,6 +24987,34 @@
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isObject",
 				"mal_host_install_node_sys:isObject",
 				"mal_host_install_node_util:isObject"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"].isPartialDeepStrictEqual\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+				"mal_host_install_node_sys:isPartialDeepStrictEqual",
+				"mal_host_install_node_util:isPartialDeepStrictEqual"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"].isPartialDeepStrictEqual\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+				"mal_host_install_node_sys:isPartialDeepStrictEqual",
+				"mal_host_install_node_util:isPartialDeepStrictEqual"
 			],
 			"key": "name",
 			"kind": "data",
@@ -158254,6 +158299,38 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isObject"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"].isPartialDeepStrictEqual\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+				"mal_host_install_node_sys:isPartialDeepStrictEqual",
+				"mal_host_install_node_util:isPartialDeepStrictEqual"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:sys\\\"].isPartialDeepStrictEqual\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+				"mal_host_install_node_sys:isPartialDeepStrictEqual",
+				"mal_host_install_node_util:isPartialDeepStrictEqual"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -306571,6 +306648,18 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_sys:isPartialDeepStrictEqual\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_sys:isPartialDeepStrictEqual",
+			"kind": "binding",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_sys:isString\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -307517,6 +307606,18 @@
 			"key": "mal_host_install_node_util:isObject",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isObject"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_util:isPartialDeepStrictEqual\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_util:isPartialDeepStrictEqual",
+			"kind": "binding",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -311150,6 +311251,12 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isObject",
 			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isObject"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isPartialDeepStrictEqual"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sys\"].isString",
