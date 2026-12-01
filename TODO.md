@@ -178,8 +178,10 @@ static generated-code size and helper counts do not establish runtime cost.
       calling compiled code saves all ten register pairs. `preserve_none` also needs
       clang 19 or later (no GCC or Wasm), and with ASan Apple clang 21 miscompiles an
       ordinary function that uses x19 as its stack base pointer and calls
-      `preserve_none` code. Left: `preserve_most` on more runtime helpers that never call
-      user code, and fewer values live across calls in call-heavy bodies.
+      `preserve_none` code. Six more `preserve_most` store and array helpers left all
+      375 callee-saved store instructions in raw Express's 60 hottest generated functions
+      in place. The static store helper also gained a frame around its former tail call.
+      Reduce the values live across calls in the callers themselves.
 
 - [ ] Extend the String method chain's guarded direct form to the guarded String sites
       it still misses (43 of 287 on Express: span exclusions, method loads in another
