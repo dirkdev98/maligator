@@ -391,8 +391,8 @@ static void mal_vm_settle_reaction_capability(
         vm, is_reject ? cap_reject : cap_resolve, argument);
 }
 
-/** PromiseReactionJob: run the handler (or default), then settle the dependent. */
-static void mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
+/* False when the callback threw and there is no dependent promise to reject. */
+static bool mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
     MalCompletion result;
     if (mal_value_is_callable(job->as.reaction.handler)) {
         vm->completion = mal_completion_normal();
@@ -403,6 +403,12 @@ static void mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
             &job->as.reaction.argument,
             1
         );
+        if (result.kind == MAL_COMPLETION_THROW &&
+            mal_value_is_undefined(job->as.reaction.cap_resolve) &&
+            mal_value_is_undefined(job->as.reaction.cap_reject)) {
+            vm->completion = result;
+            return false;
+        }
     } else if (job->is_reject) {
         // Default reject handler rethrows the reason.
         result = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = job->as.reaction.argument};
@@ -418,28 +424,10 @@ static void mal_vm_run_reaction_job(MalVm *vm, MalJob *job) {
         result = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = job->as.reaction.argument};
     }
 
-    if (result.kind == MAL_COMPLETION_THROW) {
-        // Capability-less observers may synthesize rejection; only an invoked callback can be uncaught.
-        if (vm->errors_forwarded && mal_value_is_callable(job->as.reaction.handler) &&
-            mal_value_is_undefined(job->as.reaction.cap_resolve) &&
-            mal_value_is_undefined(job->as.reaction.cap_reject)) {
-            vm->completion = result;
-            return;
-        }
-        mal_vm_settle_reaction_capability(
-            vm,
-            job->as.reaction.cap_resolve,
-            job->as.reaction.cap_reject,
-            true,
-            result.value);
-    } else {
-        mal_vm_settle_reaction_capability(
-            vm,
-            job->as.reaction.cap_resolve,
-            job->as.reaction.cap_reject,
-            false,
-            result.value);
-    }
+    mal_vm_settle_reaction_capability(
+        vm, job->as.reaction.cap_resolve, job->as.reaction.cap_reject,
+        result.kind == MAL_COMPLETION_THROW, result.value);
+    return true;
 }
 
 /** Async await fulfillment/rejection reaction without materialized callbacks. */
@@ -627,9 +615,10 @@ void mal_vm_drain_microtasks(MalVm *vm) {
         if (job->has_async_context || async_scope_active || vm->async_context != nullptr) {
             mal_vm_enter_job_context(vm, job, &async_scope, &async_scope_active, caller_context);
         }
+        bool completed = true;
         switch (job->kind) {
             case MAL_JOB_PROMISE_REACTION:
-                mal_vm_run_reaction_job(vm, job);
+                completed = mal_vm_run_reaction_job(vm, job);
                 break;
             case MAL_JOB_PROMISE_COMBINATOR: {
 #if MAL_REALMS
@@ -664,11 +653,13 @@ void mal_vm_drain_microtasks(MalVm *vm) {
                 break;
             case MAL_JOB_HOST_CALLBACK:
                 job->as.host.fn(vm, job->as.host.data, job->as.host.argument, job->is_reject);
+                completed = vm->completion.kind != MAL_COMPLETION_THROW;
                 break;
         }
         mal_job_recycle(vm, job);
 
-        if (vm->errors_forwarded && vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW &&
+            (vm->errors_forwarded || (!completed && !mal_vm_report_uncaught(vm)))) break;
 
         // A job must not leave a pending throw behind to poison the next job's
         // calls; settlement of dependents has already captured anything it

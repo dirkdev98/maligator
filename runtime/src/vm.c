@@ -4500,7 +4500,7 @@ void mal_vm_note_unhandled_rejection(MalVm *vm, MalValue promise) {
 }
 
 void mal_vm_report_unhandled_rejections(MalVm *vm) {
-    if (vm->errors_forwarded && vm->completion.kind == MAL_COMPLETION_THROW) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
         vm->unhandled_count = 0;
         return;
     }
@@ -4537,8 +4537,6 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
 void mal_vm_run(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = &vm->runtime_image->functions[entry_index];
-    MalCompletion script_completion;
-
     if (entry->compiled != nullptr) {
         mal_vm_ensure_function_caches(vm, entry_index);
         // Native-backend entry: invoke directly (no interpreter frame). It returns
@@ -4568,9 +4566,6 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
             if (entry->kind == MAL_FUNCTION_KIND_ASYNC) {
                 vm->entry_async_promise = value;
             }
-            script_completion = vm->completion.kind == MAL_COMPLETION_THROW
-                ? vm->completion
-                : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
         }
     } else {
         // The entry function takes no arguments, so the marshaling region is empty.
@@ -4582,29 +4577,18 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
             , vm->current_realm
 #endif
         );
-        script_completion = vm->completion;
     }
 
-    // The top-level script has run to completion; capture its result, then run
-    // the microtask queue to empty (promise reactions, await resumptions). The
-    // drain happens at a baseline frame count so reaction handlers re-enter the
-    // interpreter without nesting on a partial activation.
-    MalRootSpan script_result_root;
-    mal_gc_root(&script_result_root, &script_completion.value, 1);
+    // A synchronous throw reaches the host before any callbacks queued by the script.
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        if (vm->errors_forwarded || !mal_vm_report_uncaught(vm)) return;
+    }
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {
         mal_value_to_promise_object(vm->entry_async_promise)->is_handled = true;
     }
     mal_vm_drain_microtasks(vm);
-    mal_gc_unroot(&script_result_root);
-
-    if (script_completion.kind == MAL_COMPLETION_THROW) {
-        vm->completion = script_completion;
-        if (!vm->errors_forwarded) mal_vm_report_uncaught(vm);
-        return;
-    }
-
-    mal_vm_check_entry_evaluation(vm);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_check_entry_evaluation(vm);
 }
 
 bool mal_vm_check_entry_evaluation(MalVm *vm) {
