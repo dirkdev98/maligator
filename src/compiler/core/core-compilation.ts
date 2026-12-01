@@ -101,6 +101,7 @@ export interface CoreProgramData {
 	}>;
 	readonly sourceCallSites?: ReadonlyArray<SourceCallSite>;
 	readonly entrypointPath: string;
+	readonly moduleEntry?: true;
 	readonly moduleEvaluationOrder: ReadonlyArray<string>;
 	/** Source text retained for stable profile-site identities and diagnostics. */
 	readonly sourceFiles: ReadonlyArray<{
@@ -405,10 +406,17 @@ export function coreClosedCapturedValueSlots(
 /** Normalize the only semantic-program fields retained after frontend lowering. */
 export function coreProgramDataFromSemantic(
 	semantic: Pick<SemanticProgram, "entrypointPath" | "files" | "graph">,
-	data: Omit<CoreProgramData, "entrypointPath" | "moduleEvaluationOrder" | "sourceFiles">,
+	data: Omit<
+		CoreProgramData,
+		"entrypointPath" | "moduleEntry" | "moduleEvaluationOrder" | "sourceFiles"
+	>,
 ): CoreProgramData {
+	const goal =
+		semantic.graph?.modules.get(semantic.entrypointPath)?.goal ??
+		semantic.files.find((file) => file.path === semantic.entrypointPath)?.type;
 	return {
 		entrypointPath: semantic.entrypointPath,
+		...(goal === "module" ? { moduleEntry: true as const } : {}),
 		moduleEvaluationOrder: [
 			...(semantic.graph?.evaluationOrder ?? [semantic.entrypointPath]),
 		],

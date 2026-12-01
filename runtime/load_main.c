@@ -194,7 +194,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         MalCallable *spliced_callable = mal_vm_create_callable(&vm, entry);
-        mal_vm_run(&vm, spliced_callable);
+        mal_vm_run_image_entry(&vm, spliced_callable, program->module_entry);
         code = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
         if (getenv("MAL_GC_AT_EXIT") != nullptr) {
             mal_vm_free_callable(spliced_callable);

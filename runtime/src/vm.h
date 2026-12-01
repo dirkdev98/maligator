@@ -1348,6 +1348,8 @@ typedef struct MalRuntimeImage {
     bool conservative_stack_roots;
     /** Fixed native rows are widened once when the VM adopts the image. */
     bool native_function_rows;
+    /** The entry evaluates inside the ES module loader's microtask checkpoint. */
+    bool module_entry;
     /** The stack reader decodes these positions, and splicing widens the table. */
     bool compact_source_position_rows;
 
@@ -3330,6 +3332,8 @@ bool mal_vm_push_function_frame(
 );
 
 void mal_vm_run(MalVm *vm, MalCallable *callable);
+/** A spliced entry uses its own image's format even when the root image has a different one. */
+void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry);
 void mal_vm_interpret(MalVm *vm, i32 target_frame_count
 #if MAL_REALMS
     , MalRealm *outer_realm

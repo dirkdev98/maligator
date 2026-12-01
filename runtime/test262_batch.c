@@ -16,14 +16,15 @@
 extern const MalRuntimeImage *const mal_test262_artifact_images[];
 extern const int mal_test262_plan_image_indices[];
 extern const int mal_test262_plan_entry_indices[];
+extern const unsigned char mal_test262_plan_module_entries[];
 extern const int mal_test262_plan_helper_offsets[];
 extern const int mal_test262_plan_helper_indices[];
 extern const unsigned char mal_test262_plan_can_block[];
 extern const int mal_test262_plan_count;
 
-static int mal_test262_run_entry(MalVm *vm, int function_index) {
+static int mal_test262_run_entry(MalVm *vm, int function_index, bool module_entry) {
     MalCallable *callable = mal_vm_create_callable(vm, function_index);
-    mal_vm_run(vm, callable);
+    mal_vm_run_image_entry(vm, callable, module_entry);
     mal_vm_free_callable(callable);
     return vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
 }
@@ -37,13 +38,13 @@ static int mal_test262_run_single(int index) {
     int helper_start = mal_test262_plan_helper_offsets[index];
     int helper_end = mal_test262_plan_helper_offsets[index + 1];
     for (int i = helper_start; i < helper_end; i++) {
-        if (mal_test262_run_entry(&vm, mal_test262_plan_helper_indices[i]) != 0) {
+        if (mal_test262_run_entry(&vm, mal_test262_plan_helper_indices[i], false) != 0) {
             mal_test262_report_completion(&vm, "harness");
             return 1;
         }
     }
 
-    mal_test262_run_entry(&vm, mal_test262_plan_entry_indices[index]);
+    mal_test262_run_entry(&vm, mal_test262_plan_entry_indices[index], mal_test262_plan_module_entries[index] != 0);
     mal_test262_run_event_loop(&vm);
     mal_test262_report_completion(&vm, "runtime");
     return vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;

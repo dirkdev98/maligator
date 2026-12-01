@@ -352,6 +352,8 @@ export interface VmShapeCaseCandidate {
 export interface RuntimeImage {
 	/** Absolute source entry used for Node-compatible process.argv[1]. */
 	entrypointPath: string;
+	/** ES module entries evaluate inside a microtask checkpoint. */
+	moduleEntry?: true;
 	/**
 	 * Language features the build's engine policy allows, absent when it allows them
 	 * all. Every runtime archive contains both, so the image carries the policy
@@ -3826,6 +3828,7 @@ export function buildVerifiedRuntimeProducts<T>(
 	};
 	const runtime: RuntimeImage = {
 		entrypointPath: context.data.entrypointPath,
+		...(context.data.moduleEntry ? { moduleEntry: true } : {}),
 		...(enginePolicy.regexp && enginePolicy.eval ? {} : { enginePolicy }),
 		functionCount: functions.length,
 		functions,

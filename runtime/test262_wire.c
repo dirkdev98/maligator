@@ -116,13 +116,15 @@ static int mal_test262_run_wire_plan(const char *plan_path) {
     int completed_index = -1;
     for (int index = 0; index < wire_count; index++) {
         i32 entry = 0;
+        const MalRuntimeImage *program = vm.runtime_image;
         if (index > 0) {
             MalLoadedRuntimeImage *fragment = mal_test262_load_wire(wires[index]);
             if (fragment == nullptr) {
                 vm.completion.kind = MAL_COMPLETION_THROW;
                 break;
             }
-            entry = mal_vm_splice_runtime_image(&vm, mal_loaded_runtime_image_get(fragment));
+            program = mal_loaded_runtime_image_get(fragment);
+            entry = mal_vm_splice_runtime_image(&vm, program);
             if (entry < 0) {
                 mal_loaded_runtime_image_free(fragment);
                 vm.completion.kind = MAL_COMPLETION_THROW;
@@ -131,7 +133,7 @@ static int mal_test262_run_wire_plan(const char *plan_path) {
             mal_vm_retain_loaded_runtime_image(&vm, fragment);
         }
         callables[index] = mal_vm_create_callable(&vm, entry);
-        mal_vm_run(&vm, callables[index]);
+        mal_vm_run_image_entry(&vm, callables[index], program->module_entry);
         completed_index = index;
         if (vm.completion.kind == MAL_COMPLETION_THROW) break;
     }

@@ -4541,6 +4541,10 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
 }
 
 void mal_vm_run(MalVm *vm, MalCallable *callable) {
+    mal_vm_run_image_entry(vm, callable, vm->runtime_image->module_entry);
+}
+
+void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = &vm->runtime_image->functions[entry_index];
     if (entry->compiled != nullptr) {
@@ -4593,6 +4597,7 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {
         mal_value_to_promise_object(vm->entry_async_promise)->is_handled = true;
     }
+    if (module_entry) mal_vm_finish_module_microtasks(vm);
     mal_vm_drain_microtasks(vm);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_check_entry_evaluation(vm);
 }

@@ -1268,6 +1268,7 @@ export async function test262RunBatch(
 		`const int mal_test262_artifact_image_count = ${physicalImages.length};`,
 		`const int mal_test262_plan_image_indices[] = { ${entries.map((entry) => entry.imageIndex).join(", ")} };`,
 		`const int mal_test262_plan_entry_indices[] = { ${entries.map((entry) => entry.entryFunctionIndex).join(", ")} };`,
+		`const unsigned char mal_test262_plan_module_entries[] = { ${entries.map((entry) => (entry.image.runtime.moduleEntry ? 1 : 0)).join(", ")} };`,
 		`const int mal_test262_plan_helper_offsets[] = { ${helperOffsets.join(", ")} };`,
 		`const int mal_test262_plan_helper_indices[] = { ${helperIndices.length > 0 ? helperIndices.join(", ") : "0"} };`,
 		`const unsigned char mal_test262_plan_can_block[] = { ${entries.map((entry) => (test262MainAgentCanBlock(entry.file) ? 1 : 0)).join(", ")} };`,

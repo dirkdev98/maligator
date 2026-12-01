@@ -693,6 +693,10 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     }
 }
 
+void mal_vm_finish_module_microtasks(MalVm *vm) {
+    if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
+}
+
 void mal_vm_drain_microtasks(MalVm *vm) {
     // Ticks queued by microtasks wait for the entire microtask checkpoint.
     while ((mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0) &&

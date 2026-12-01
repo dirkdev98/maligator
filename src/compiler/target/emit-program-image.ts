@@ -3447,6 +3447,7 @@ function malRuntimeImageStruct(
 		`    .${compactFunctions ? "native_functions" : "functions"} = mal_functions${suffix},`,
 		...(compactFunctions ? ["    .native_function_rows = true,"] : []),
 		`    .engine_policy = ${enginePolicyBits(runtime)},`,
+		`    .module_entry = ${runtime.moduleEntry === true},`,
 		`    .interpret = ${needsInterpreter ? "mal_vm_interpret" : "nullptr"},`,
 		`    .conservative_stack_roots = ${conservativeStackRoots},`,
 		"    .initialize_generated_data = nullptr,",

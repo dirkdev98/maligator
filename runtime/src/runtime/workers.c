@@ -2769,7 +2769,7 @@ static void *worker_thread_main(void *arg) {
                 mal_vm_free_callable(callable);
                 callable = mal_vm_create_callable(vm, entry_index);
                 vm->entry_async_promise = mal_value_new_undefined();
-                mal_vm_run(vm, callable);
+                mal_vm_run_image_entry(vm, callable, program->module_entry);
             }
             if (!thrown(vm) && application_entry_fulfilled(vm) && !worker_termination_check(vm)) {
                 worker_post_event(thread, THREAD_READY);

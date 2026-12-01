@@ -190,7 +190,7 @@ static int run_images(
         else mal_vm_run_program_host_installs(&vm, program, &launch);
         if (vm.completion.kind == MAL_COMPLETION_THROW) break;
         callables[index] = mal_vm_create_callable(&vm, entry);
-        mal_vm_run(&vm, callables[index]);
+        mal_vm_run_image_entry(&vm, callables[index], program->module_entry);
         if (vm.completion.kind == MAL_COMPLETION_THROW) break;
         if (index + 1 < wire_count) {
             // Later images may import what this one's top-level await initializes,

@@ -50,7 +50,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 110;
+export const WIRE_VERSION = 111;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -326,6 +326,7 @@ const INTRINSIC_TAG = new Map<string, number>(
 );
 
 const FLAG_HAS_DEBUG = 1;
+const FLAG_MODULE_ENTRY = 2;
 
 /** Growable little-endian buffer writer. */
 export class Writer {
@@ -585,7 +586,7 @@ export function writeRuntimeImage(
 
 	w.fixedU32(magic);
 	w.fixedU32(version);
-	w.u32(debug ? FLAG_HAS_DEBUG : 0);
+	w.u32((debug ? FLAG_HAS_DEBUG : 0) | (def.moduleEntry ? FLAG_MODULE_ENTRY : 0));
 	w.u32(enginePolicyBits(def));
 	w.u32(def.globalCount);
 	const entrypoint = utf8Encode(def.entrypointPath);
@@ -1575,7 +1576,8 @@ export function readRuntimeImage(
 			`program-image-codec: version ${version}, expected ${expectedVersion}`,
 		);
 	}
-	const debug = (r.u32() & FLAG_HAS_DEBUG) !== 0;
+	const flags = r.u32();
+	const debug = (flags & FLAG_HAS_DEBUG) !== 0;
 	const policyBits = r.u32();
 	if ((policyBits & ~(ENGINE_POLICY_NO_REGEXP | ENGINE_POLICY_NO_EVAL)) !== 0)
 		throw new Error(`program-image-codec: unknown engine policy ${policyBits}`);
@@ -1763,6 +1765,7 @@ export function readRuntimeImage(
 
 	const runtimeImage: RuntimeImage = {
 		entrypointPath,
+		...((flags & FLAG_MODULE_ENTRY) !== 0 ? { moduleEntry: true as const } : {}),
 		...(enginePolicy === undefined ? {} : { enginePolicy }),
 		functionCount,
 		functions,

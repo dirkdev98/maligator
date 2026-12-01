@@ -17,8 +17,9 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 110u
+#define WIRE_VERSION 111u
 #define WIRE_FLAG_HAS_DEBUG 1u
+#define WIRE_FLAG_MODULE_ENTRY 2u
 
 static const MalBuiltinMemberList *const wire_builtin_members[MAL_BUILTIN_MEMBER_GROUP_COUNT] = {
 #define MAL_BUILTIN_MEMBER_GROUP(group, family) \
@@ -2857,6 +2858,7 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         goto fail;
     }
     def->engine_policy = engine_policy;
+    def->module_entry = (flags & WIRE_FLAG_MODULE_ENTRY) != 0;
     def->interpret = mal_vm_interpret;
     def->builtin_member_lists = wire_builtin_members;
     u32 global_count = rd_u32(&r);

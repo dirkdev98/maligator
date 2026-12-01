@@ -219,3 +219,6 @@ bool mal_vm_has_pending_jobs(const MalVm *vm);
  * baseline frame count so handlers re-enter the interpreter without nesting drains.
  */
 void mal_vm_drain_microtasks(MalVm *vm);
+
+/** Finish the checkpoint in which the ES module entry was evaluated before servicing ticks. */
+void mal_vm_finish_module_microtasks(MalVm *vm);
