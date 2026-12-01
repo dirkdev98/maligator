@@ -35,6 +35,7 @@ tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-transport-socket.test.ts
 tests/native/node-http.test.ts
 tests/native/node-https-servername.test.ts
+tests/native/node-https-sni-session.test.ts
 tests/native/node-net-family-selection.test.ts
 tests/native/node-net-server.test.ts
 tests/native/node-net.test.ts

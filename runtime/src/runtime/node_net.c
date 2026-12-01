@@ -125,12 +125,7 @@ typedef struct MalNodeNetServerState {
     /* Until its terminal task drains: the head-only drain needs this state to consume it. */
     bool listener_live;
     bool tls_without_cert;
-    /* Configs built from SNI-selected SecureContexts, reused while the context object lives. */
-    struct {
-        MalValue context;
-        MalTlsServerConfig *config;
-    } sni_cache[4];
-    u32 sni_cache_next;
+    MalNodeSniCache *sni_cache;
     struct MalNodeNetServerState *next;
 } MalNodeNetServerState;
 
@@ -138,6 +133,7 @@ typedef struct MalNodeNetTls {
     typeof(mal_tls_client_config_free) *free_client_config;
     typeof(mal_tcp_connect_tls_address_start) *connect;
     typeof(mal_tls_server_config_free) *free_server_config;
+    typeof(mal_node_sni_cache_free) *free_sni_cache;
     typeof(mal_node_net_tls_config) *server_config;
     bool (*accept)(MalVm *, MalValue, MalNodeNetSocketState *, MalTlsServerConfig *);
     void (*hello)(MalVm *, MalNodeNetSocketState *, MalTcpProgress *);
@@ -152,8 +148,7 @@ static void net_release_server_config(MalNodeNetServerState *server) {
     if (server->tls_config == nullptr) return;
     const MalNodeNetTls *tls = mal_host(server->vm)->node_net_tls;
     tls->free_server_config(&server->tls_config);
-    for (usize i = 0; i < countof(server->sni_cache); i++)
-        tls->free_server_config(&server->sni_cache[i].config);
+    tls->free_sni_cache(&server->sni_cache);
 }
 
 // Sockets and their root registration belong to this mutator's isolate.
@@ -1676,8 +1671,6 @@ static void net_tls_describe(MalVm *vm, MalNodeNetSocketState *state) {
     mal_gc_unroot(&root);
 }
 
-static bool net_tls_config_from(
-    MalVm *vm, MalValue server, MalValue creds, MalTlsServerConfig **config, bool *without_cert);
 
 bool mal_node_net_server_uses_sni(MalVm *vm, MalValue server) {
     MalValue value;
@@ -1703,29 +1696,12 @@ static bool net_sni_matches(const c16 *pattern, usize pattern_length, const byte
     return a == b && net_sni_matches(pattern + 1, pattern_length - 1, name + 1, name_length - 1);
 }
 
-static MalTlsServerConfig *net_sni_config(MalVm *vm, MalNodeNetServerState *server, MalValue context) {
-    if (!mal_value_is_object(context)) return server->tls_config;
-    for (usize i = 0; i < countof(server->sni_cache); i++) {
-        if (server->sni_cache[i].config != nullptr && server->sni_cache[i].context == context) {
-            return server->sni_cache[i].config;
-        }
-    }
-    MalTlsServerConfig *config = nullptr;
-    bool without_cert = false;
-    if (!net_tls_config_from(vm, server->receiver, context, &config, &without_cert) || config == nullptr) {
-        return nullptr;
-    }
-    usize slot = server->sni_cache_next++ % countof(server->sni_cache);
-    mal_tls_server_config_free(&server->sni_cache[slot].config);
-    server->sni_cache[slot].context = context;
-    server->sni_cache[slot].config = config;
-    return config;
-}
-
 static void net_sni_select(MalVm *vm, MalNodeNetSocketState *state, MalValue context) {
     state->sni_pending = false;
     MalNodeNetServerState *server = net_server_state(state->server);
-    MalTlsServerConfig *config = server == nullptr ? nullptr : net_sni_config(vm, server, context);
+    if (server == nullptr) return;
+    MalTlsServerConfig *config = mal_value_is_object(context)
+        ? mal_node_net_context_config(vm, server->receiver, context, &server->sni_cache) : server->tls_config;
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     (void) mal_tcp_tls_select(mal_host(vm), state->operation, config);
 }
@@ -1783,13 +1759,6 @@ MalValue mal_node_net_sni_match(MalVm *vm, MalValue server, const byte *name, us
         if (net_sni_matches(mal_string_code_units(text), mal_string_length(text), name, length)) return context;
     }
     return mal_value_new_undefined();
-}
-
-MalTlsServerConfig *mal_node_net_context_config(MalVm *vm, MalValue server, MalValue context) {
-    MalTlsServerConfig *config = nullptr;
-    bool without_cert = false;
-    if (!net_tls_config_from(vm, server, context, &config, &without_cert)) return nullptr;
-    return config;
 }
 
 static void net_sni_hello(MalVm *vm, MalNodeNetSocketState *state, MalTcpProgress *progress) {
@@ -2054,9 +2023,7 @@ static void net_scan_servers(MalVm *vm) {
         if (state->vm != vm) continue;
         mal_gc_mark_value(state->receiver);
         mal_gc_mark_value(mal_async_internal_value((MalHeapHeader *) state->async_context));
-        for (usize i = 0; i < countof(state->sni_cache); i++) {
-            if (state->sni_cache[i].config != nullptr) mal_gc_mark_value(state->sni_cache[i].context);
-        }
+        mal_node_sni_cache_mark(state->sni_cache);
     }
 }
 
@@ -2332,19 +2299,90 @@ MalValue mal_node_net_listen_error(MalVm *vm, int error, const char *host, i32 p
     return roots[0];
 }
 
-static bool net_utf8_property(MalVm *vm, MalValue object, const char *name, byte **bytes, usize *length) {
-    *bytes = nullptr;
-    *length = 0;
-    MalValue value;
-    if (!net_get(vm, object, name, &value)) return false;
-    if (!mal_value_is_string(value)) return true;
-    *bytes = mal_string_to_utf8(mal_value_to_string(value), length);
-    if (*bytes == nullptr) mal_vm_throw_allocation_error(vm);
-    return *bytes != nullptr;
+enum { SNI_CONTEXT, SNI_CERT, SNI_KEY, SNI_CA, SNI_ALPN, SNI_REQUEST_CERT, SNI_REJECT, SNI_FIELDS };
+
+typedef struct {
+    MalValue fields[SNI_FIELDS];
+    MalTlsServerConfig *config;
+} MalNodeSniEntry;
+
+struct MalNodeSniCache {
+    MalNodeSniEntry entries[4];
+    u32 next;
+};
+
+void mal_node_sni_cache_mark(const MalNodeSniCache *cache) {
+    if (cache == nullptr) return;
+    for (usize i = 0; i < countof(cache->entries); i++) {
+        if (cache->entries[i].config != nullptr) mal_gc_mark_values(cache->entries[i].fields, SNI_FIELDS);
+    }
 }
 
-static bool net_tls_config_from(
-    MalVm *vm, MalValue server, MalValue creds, MalTlsServerConfig **config, bool *without_cert);
+void mal_node_sni_cache_free(MalNodeSniCache **cache) {
+    if (*cache == nullptr) return;
+    for (usize i = 0; i < countof((*cache)->entries); i++)
+        mal_tls_server_config_free(&(*cache)->entries[i].config);
+    free(*cache);
+    *cache = nullptr;
+}
+
+static MalTlsServerConfig *net_server_config(MalVm *vm, MalValue server, MalValue context,
+    MalNodeSniCache **slot, bool *without_cert) {
+    MalValue fields[SNI_FIELDS] = {[SNI_CONTEXT] = context};
+    MalRootSpan root;
+    mal_gc_root(&root, fields, countof(fields));
+    MalTlsServerConfig *config = nullptr;
+    byte *pem[4] = {nullptr};
+    usize lengths[4] = {0};
+    static const char *const names[] = {"_malCert", "_malKey", "_malCa", "_malAlpn", "requestCert", "rejectUnauthorized"};
+    for (usize i = 0; i < countof(names); i++) {
+        if (!net_get(vm, i < 3 ? context : server, names[i], &fields[i + 1])) goto done;
+        if (i < 4 && !mal_value_is_string(fields[i + 1])) fields[i + 1] = mal_value_new_undefined();
+    }
+    fields[SNI_REQUEST_CERT] = mal_value_new_boolean(mal_value_is_truthy(fields[SNI_REQUEST_CERT]));
+    fields[SNI_REJECT] = mal_value_new_boolean(mal_value_is_truthy(fields[SNI_REJECT]));
+    if (slot != nullptr && *slot != nullptr) {
+        for (usize i = 0; i < countof((*slot)->entries); i++) {
+            MalNodeSniEntry *entry = &(*slot)->entries[i];
+            if (entry->config != nullptr && memcmp(entry->fields, fields, sizeof(fields)) == 0) {
+                config = entry->config;
+                goto done;
+            }
+        }
+    }
+    for (usize i = 0; i < countof(pem); i++) {
+        if (!mal_value_is_string(fields[i + 1])) continue;
+        pem[i] = mal_string_to_utf8(mal_value_to_string(fields[i + 1]), &lengths[i]);
+        if (pem[i] == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
+    }
+    if (mal_tls_server_config_create(pem[0], lengths[0], pem[1], lengths[1], pem[2], lengths[2],
+        pem[3], lengths[3], mal_value_is_truthy(fields[SNI_REQUEST_CERT]), mal_value_is_truthy(fields[SNI_REJECT]),
+        &config) != MAL_TLS_STATUS_OK) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to create TLS server context");
+        goto done;
+    }
+    if (without_cert != nullptr) *without_cert = lengths[0] == 0 || lengths[1] == 0;
+    if (slot != nullptr) {
+        if (*slot == nullptr && (*slot = calloc(1, sizeof(**slot))) == nullptr) {
+            mal_tls_server_config_free(&config);
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+        MalNodeSniEntry *entry = &(*slot)->entries[(*slot)->next++ % countof((*slot)->entries)];
+        mal_tls_server_config_free(&entry->config);
+        memcpy(entry->fields, fields, sizeof(fields));
+        entry->config = config;
+    }
+done:
+    for (usize i = 0; i < countof(pem); i++) free(pem[i]);
+    mal_gc_unroot(&root);
+    return config;
+}
+
+MalTlsServerConfig *mal_node_net_context_config(
+    MalVm *vm, MalValue server, MalValue context, MalNodeSniCache **cache) {
+    return net_server_config(vm, server, context, cache, nullptr);
+}
 
 bool mal_node_net_tls_config(
     MalVm *vm, MalValue server, MalTlsServerConfig **config, bool *without_cert) {
@@ -2352,36 +2390,8 @@ bool mal_node_net_tls_config(
     *without_cert = false;
     MalValue creds;
     if (!net_get(vm, server, "_sharedCreds", &creds)) return false;
-    return net_tls_config_from(vm, server, creds, config, without_cert);
-}
-
-static bool net_tls_config_from(
-    MalVm *vm, MalValue server, MalValue creds, MalTlsServerConfig **config, bool *without_cert) {
-    *config = nullptr;
-    *without_cert = false;
-    if (!mal_value_is_object(creds)) return true;
-    MalRootSpan root;
-    mal_gc_root(&root, &creds, 1);
-    byte *pem[4] = {nullptr, nullptr, nullptr, nullptr};
-    usize lengths[4] = {0, 0, 0, 0};
-    static const char *const names[] = {"_malCert", "_malKey", "_malCa", "_malAlpn"};
-    bool ok = true;
-    for (usize i = 0; ok && i < 3; i++) ok = net_utf8_property(vm, creds, names[i], &pem[i], &lengths[i]);
-    if (ok) ok = net_utf8_property(vm, server, names[3], &pem[3], &lengths[3]);
-    MalValue request_cert = mal_value_new_undefined(), reject = mal_value_new_undefined();
-    if (ok) ok = net_get(vm, server, "requestCert", &request_cert) && net_get(vm, server, "rejectUnauthorized", &reject);
-    if (ok) {
-        int status = mal_tls_server_config_create(pem[0], lengths[0], pem[1], lengths[1], pem[2], lengths[2],
-            pem[3], lengths[3], mal_value_is_truthy(request_cert), mal_value_is_truthy(reject), config);
-        *without_cert = lengths[0] == 0 || lengths[1] == 0;
-        if (status != MAL_TLS_STATUS_OK) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, (const byte *) "Failed to create TLS server context");
-            ok = false;
-        }
-    }
-    for (usize i = 0; i < countof(pem); i++) free(pem[i]);
-    mal_gc_unroot(&root);
-    return ok;
+    if (mal_value_is_object(creds)) *config = net_server_config(vm, server, creds, nullptr, without_cert);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 bool mal_node_net_server_refresh_tls(MalVm *vm, MalValue server) {
@@ -2424,6 +2434,7 @@ void mal_node_net_install_tls(MalVm *vm) {
         .free_client_config = mal_tls_client_config_free,
         .connect = mal_tcp_connect_tls_address_start,
         .free_server_config = mal_tls_server_config_free,
+        .free_sni_cache = mal_node_sni_cache_free,
         .server_config = mal_node_net_tls_config,
         .accept = net_accept_tls,
         .hello = net_sni_hello,

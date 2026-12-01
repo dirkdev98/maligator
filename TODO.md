@@ -1063,8 +1063,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       fields, issuerCertificate, and the DEP0179/DEP0181 warnings of the Hash and Hmac
       constructors.
 
-- [ ] tls and https: Cache SNI-selected configs on https.Server as tls.Server does.
-      Give HTTPS server request sockets `authorized`, `authorizationError` and
+- [ ] tls and https: Give HTTPS server request sockets `authorized`, `authorizationError` and
       `getPeerCertificate()`. Support deferred start with `new tls.TLSSocket(socket, options)`
       and implement `setDefaultCACertificates`. rootCertificates uses the system store
       rather than Node's NSS list, and no certificate compression is offered. Plain

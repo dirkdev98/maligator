@@ -138,6 +138,7 @@ typedef struct MalNodeHttpServerState {
     MalAsyncContext *async_context;
     MalHttpServer *native;
     const struct MalNodeHttpServerTls *tls_operations;
+    MalNodeSniCache *sni_cache;
     u16 port;
     char host[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
     u32 headers_timeout_ms;
@@ -170,6 +171,7 @@ typedef struct MalNodeHttpServerTls {
     bool (*attach)(MalNodeHttpServerState *, MalTlsServerConfig *, bool);
     bool (*drain)(MalVm *, MalNodeHttpServerState *);
     typeof(mal_tls_server_config_free) *free_config;
+    typeof(mal_node_sni_cache_free) *free_sni_cache;
 } MalNodeHttpServerTls;
 
 typedef struct MalNodeHttpTlsError {
@@ -3000,6 +3002,7 @@ static void http_cleanup(MalVm *vm) {
             }
         }
         *server_link = state->next;
+        if (state->sni_cache != nullptr) state->tls_operations->free_sni_cache(&state->sni_cache);
         free(state);
     }
     if (host != nullptr) {
@@ -5410,6 +5413,7 @@ static void http_scan_roots(MalVm *vm, void *data) {
     for (MalNodeHttpServerState *state = http_servers; state != nullptr;
          state = state->next) {
         if (state->vm == vm) {
+            mal_node_sni_cache_mark(state->sni_cache);
             mal_gc_mark_value(state->receiver);
             mal_gc_mark_value(mal_async_internal_value(
                 (MalHeapHeader *) state->async_context));
@@ -6363,6 +6367,7 @@ static bool http_server_drain_tasks(MalVm *vm) {
             mal_gc_root(&root, &receiver, 1);
             *link = state->next;
             http_server_free_tls_errors(state);
+            if (state->sni_cache != nullptr) state->tls_operations->free_sni_cache(&state->sni_cache);
             free(state);
             MalAsyncContextScope scope;
             mal_async_context_scope_enter(vm, &scope, async_context);
@@ -6906,12 +6911,12 @@ static MalValue http_sni_callback(
     if (mal_value_is_truthy(roots[2])) {
         http_sni_fail(vm, state, roots[0], roots[1], roots[2]);
     } else {
-        MalTlsServerConfig *config = mal_value_is_object(roots[3])
-            ? mal_node_net_context_config(vm, roots[1], roots[3]) : nullptr;
+        MalNodeHttpServerState *server = http_server_state(roots[1]);
+        MalTlsServerConfig *config = server != nullptr && mal_value_is_object(roots[3])
+            ? mal_node_net_context_config(vm, roots[1], roots[3], &server->sni_cache) : nullptr;
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
             (void) mal_http_conn_tls_select(state->conn, config);
         }
-        mal_tls_server_config_free(&config);
     }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -6954,9 +6959,8 @@ static bool http_server_drain_hello(MalVm *vm, MalNodeHttpServerState *server) {
         state->hello_pending = false;
         roots[2] = mal_node_net_sni_match(vm, roots[0], (const byte *) state->hello_name, state->hello_name_length);
         MalTlsServerConfig *config = mal_value_is_object(roots[2])
-            ? mal_node_net_context_config(vm, roots[0], roots[2]) : nullptr;
+            ? mal_node_net_context_config(vm, roots[0], roots[2], &server->sni_cache) : nullptr;
         if (vm->completion.kind != MAL_COMPLETION_THROW) (void) mal_http_conn_tls_select(conn, config);
-        mal_tls_server_config_free(&config);
     }
     mal_async_context_scope_exit(vm, &scope);
     mal_gc_unroot(&root);
@@ -7048,6 +7052,7 @@ static const MalNodeHttpServerTls http_server_tls_operations = {
     .attach = http_server_attach_tls,
     .drain = http_server_drain_tls,
     .free_config = mal_tls_server_config_free,
+    .free_sni_cache = mal_node_sni_cache_free,
 };
 
 bool mal_node_http_server_replace_tls(MalValue server, MalTlsServerConfig *config) {
