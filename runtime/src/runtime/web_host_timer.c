@@ -34,6 +34,9 @@ static MAL_ISOLATE_LOCAL MalHostImmediateDrain mal_host_immediate_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
 static MAL_ISOLATE_LOCAL MalHostTerminationCheck mal_host_termination_check;
+// The previous turn's record can serve a timer with as many or fewer arguments.
+// Keep at most one record and bound its argument storage to the header size.
+static MAL_ISOLATE_LOCAL MalHostTimer *spare_timer;
 
 void mal_host_set_immediate_drain(MalHostImmediateDrain drain) {
     mal_host_immediate_drain = drain;
@@ -141,7 +144,13 @@ static void mal_host_unlink_timer(MalHost *host, MalHostTimer *t) {
 static MalHostTimer *mal_host_add_timer(
     MalVm *vm, MalValue callback, i64 delay_ms, const MalValue *args, i32 arg_count,
     bool repeating) {
-    MalHostTimer *t = malloc(sizeof(*t) + (usize) arg_count * sizeof(MalValue));
+    MalHostTimer *t;
+    if (spare_timer != nullptr && arg_count <= spare_timer->arg_count) {
+        t = spare_timer;
+        spare_timer = nullptr;
+    } else {
+        t = malloc(sizeof(*t) + (usize) arg_count * sizeof(MalValue));
+    }
     if (t == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return nullptr;
@@ -242,7 +251,12 @@ static bool mal_host_run_one_ready(MalVm *vm) {
             mal_reactor_add_timer(&host->reactor, &t->timer);
         } else {
             mal_host_unlink_timer(host, t);
-            free(t);
+            if (t->arg_count <= sizeof(*t) / sizeof(*t->args)) {
+                MalHostTimer *previous = spare_timer;
+                spare_timer = t;
+                t = previous;
+            }
+            if (t != nullptr) free(t);
         }
         return true;
     }
@@ -261,6 +275,11 @@ static bool mal_host_has_referenced_work(MalVm *vm) {
         || host->reactor.pending_ops > host->reactor.unreferenced_ops
         || atomic_load_explicit(&host->reactor.retained_work, memory_order_acquire) > 0
         || atomic_load_explicit(&host->reactor.wake_pending, memory_order_acquire);
+}
+
+static bool mal_host_drain_ready_timer(MalVm *vm) {
+    return mal_host(vm)->ready_timers != nullptr &&
+        mal_host_has_referenced_work(vm) && mal_host_run_one_ready(vm);
 }
 
 /* A macrotask's throw goes to the uncaught handler once; true when the loop may continue. */
@@ -313,7 +332,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
         }
         bool finished_immediates = immediate_cutoff != 0;
         immediate_cutoff = 0;
-        if (prefer_reactor && mal_host_has_referenced_work(vm) && mal_host_run_one_ready(vm)) {
+        if (prefer_reactor && mal_host_drain_ready_timer(vm)) {
             progressed = true;
             prefer_reactor = false;
             macrotasks_since_poll++;
@@ -327,7 +346,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             if (mal_gc_poll) mal_gc_safepoint(vm);
             continue;
         }
-        if (mal_host_has_referenced_work(vm) && mal_host_run_one_ready(vm)) {
+        if (mal_host_drain_ready_timer(vm)) {
             progressed = true;
             prefer_reactor = false;
             macrotasks_since_poll++;
@@ -358,6 +377,10 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             break;
         }
         if (mal_gc_poll) mal_gc_safepoint(vm);
+    }
+    if (spare_timer != nullptr) {
+        free(spare_timer);
+        spare_timer = nullptr;
     }
     mal_gc_set_mutator_busy(vm, false);
 }

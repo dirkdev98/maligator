@@ -1174,11 +1174,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Once `URL.createObjectURL` exists, buffer.resolveObjectURL must look up registered
       `blob:nodedata:` ids.
 
-- [ ] Extend async_hooks to nextTick, fs and net resources, await continuations,
-      Promise species and combinators. Report timer, immediate and Promise
-      destruction. Resolve the instruction overhead on serial timer chains with
-      async hooks disabled. perf_hooks reports no GC, http or dns entries and no
-      loop idle time, since the reactor does not expose its wait time.
+- [ ] Trace nextTick, filesystem requests, TCP handles, connects and asynchronous
+      writes in async_hooks. Cover await continuations, Promise species and
+      combinators. Match the Timeout and Immediate resource constructor names.
+      Report resource destruction, including GC-driven Promise destruction.
+      perf_hooks reports no GC, http or dns entries and no loop idle time, since
+      the reactor does not expose its wait time.
 
 - [ ] Extend HTTPS transport with protocol and cipher selection, IPv6 DNS address
       selection. Forward session events through wrappers that delegate to
