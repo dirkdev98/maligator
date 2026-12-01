@@ -58,3 +58,46 @@ it.each([
 		}
 	},
 );
+
+it.each(["dependency", "entry"])(
+	"evaluates linked images in Node's order with top-level await in the %s",
+	(suspends) => {
+		const root = path.join(directory, `linked-${suspends}`);
+		const dependency = path.join(root, "node_modules", "entry-dependency");
+		mkdirSync(dependency, { recursive: true });
+		writeFileSync(path.join(dependency, "package.json"), '{"exports":"./index.mjs"}');
+		writeFileSync(
+			path.join(dependency, "index.mjs"),
+			`console.log("dependency");
+queueMicrotask(() => console.log("microtask"));
+process.nextTick(() => console.log("tick"));
+${suspends === "dependency" ? 'await 0; console.log("resumed");' : ""}
+`,
+		);
+		writeFileSync(path.join(root, "sibling.mjs"), 'console.log("sibling");\n');
+		writeFileSync(
+			path.join(root, "entry.mjs"),
+			`import "entry-dependency";
+import "./sibling.mjs";
+console.log("entry");
+${suspends === "entry" ? 'await 0; console.log("resumed");' : ""}
+`,
+		);
+		const config = "maligator.build.mjs";
+		writeFileSync(
+			path.join(root, config),
+			"export default { engine: { eval: false, realms: false } };",
+		);
+		const cli = path.resolve(import.meta.dirname, "../../src/index.ts");
+		const options = { cwd: root, encoding: "utf8" as const, timeout: 300_000 };
+		const expected = execFileSync(process.execPath, ["entry.mjs"], options);
+		const args = ["entry.mjs", "--config", config];
+		expect(execFileSync(process.execPath, [cli, "run", ...args], options)).toBe(expected);
+		const binary = execFileSync(
+			process.execPath,
+			[cli, "build", ...args],
+			options,
+		).trim();
+		expect(execFileSync(binary, [], options)).toBe(expected);
+	},
+);

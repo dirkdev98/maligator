@@ -4545,6 +4545,14 @@ void mal_vm_run(MalVm *vm, MalCallable *callable) {
 }
 
 void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry) {
+    mal_vm_evaluate_image_entry(vm, callable);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    if (module_entry) mal_vm_finish_module_microtasks(vm);
+    mal_vm_drain_microtasks(vm);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_check_entry_evaluation(vm);
+}
+
+void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
     i32 entry_index = callable->function_index;
     const MalFunction *entry = &vm->runtime_image->functions[entry_index];
     if (entry->compiled != nullptr) {
@@ -4597,9 +4605,6 @@ void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry)
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {
         mal_value_to_promise_object(vm->entry_async_promise)->is_handled = true;
     }
-    if (module_entry) mal_vm_finish_module_microtasks(vm);
-    mal_vm_drain_microtasks(vm);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_check_entry_evaluation(vm);
 }
 
 bool mal_vm_check_entry_evaluation(MalVm *vm) {

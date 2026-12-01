@@ -190,6 +190,11 @@ static int run_images(
         else mal_vm_run_program_host_installs(&vm, program, &launch);
         if (vm.completion.kind == MAL_COMPLETION_THROW) break;
         callables[index] = mal_vm_create_callable(&vm, entry);
+        if (index + 1 < wire_count && vm.runtime_image->functions[entry].kind != MAL_FUNCTION_KIND_ASYNC) {
+            mal_vm_evaluate_image_entry(&vm, callables[index]);
+            if (vm.completion.kind == MAL_COMPLETION_THROW) break;
+            continue;
+        }
         mal_vm_run_image_entry(&vm, callables[index], program->module_entry);
         if (vm.completion.kind == MAL_COMPLETION_THROW) break;
         if (index + 1 < wire_count) {

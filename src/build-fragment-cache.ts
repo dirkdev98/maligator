@@ -134,6 +134,11 @@ function commonJsDependencyRoots(
 export function assertDependenciesPrecedeImporters(graph: ModuleGraph): void {
 	for (const record of graph.modules.values()) {
 		if (!isExternalModule(record.path) || record.external !== undefined) continue;
+		if (hasTopLevelAwait(record)) {
+			throw new UnsupportedLinkedImagesError(
+				"a dependency with top-level await must evaluate alongside its importing graph",
+			);
+		}
 		if (
 			record.dependencies.some(
 				(dependency) =>

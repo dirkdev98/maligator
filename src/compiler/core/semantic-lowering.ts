@@ -2474,7 +2474,9 @@ function coreModuleLinks(program: CoreFrontendContext): CoreModuleLinks | undefi
 		for (const [name, slot] of slots)
 			imports.push({ kind: "binding", module: lowering.module, name, slot });
 	}
-	if (imports.length === 0 && exports.length === 0) return undefined;
+	// A side-effect import still needs its owning image to publish the module identity.
+	if (imports.length === 0 && exports.length === 0 && interfaces.length === 0)
+		return undefined;
 	return {
 		imports: imports.sort(compareModuleLinks),
 		exports: exports.sort(compareModuleLinks),

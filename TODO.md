@@ -1144,11 +1144,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
-- [ ] Preserve the ES module checkpoint across linked development images. When a
-      synchronous dependency queues a microtask or nextTick, Node evaluates its
-      importer before either callback runs. The development runner drains both
-      queues between images.
-
 - [ ] node:stream: middle generator stages in pipeline receive the previous
       Readable itself, where Node wraps it with fromReadable.
 

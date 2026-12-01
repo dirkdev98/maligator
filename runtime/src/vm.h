@@ -3332,6 +3332,8 @@ bool mal_vm_push_function_frame(
 );
 
 void mal_vm_run(MalVm *vm, MalCallable *callable);
+/** Evaluate a linked image in the current job, leaving callbacks queued for its importer. */
+void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable);
 /** A spliced entry uses its own image's format even when the root image has a different one. */
 void mal_vm_run_image_entry(MalVm *vm, MalCallable *callable, bool module_entry);
 void mal_vm_interpret(MalVm *vm, i32 target_frame_count
