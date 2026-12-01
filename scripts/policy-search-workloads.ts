@@ -3,6 +3,7 @@ import {
 	copyFileSync,
 	cpSync,
 	mkdirSync,
+	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	existsSync,
@@ -74,7 +75,19 @@ export interface RuntimeSample extends Resources {
 export interface WorkloadSamples {
 	id: Workload;
 	compile: Array<CompileSample>;
+	firstLaunch: RuntimeSample;
 	runtime: Array<RuntimeSample>;
+	oracleDigest?: string;
+}
+
+type Side = "base" | "candidate";
+
+interface WorkloadProgram {
+	binary: string;
+	revision: string;
+	work: string;
+	prefix: string;
+	compile: Array<CompileSample>;
 	oracleDigest?: string;
 }
 
@@ -335,120 +348,169 @@ async function build(
 	};
 }
 
-export async function measureWorkloads(
+async function buildWorkload(
 	context: WorkloadContext,
 	revision: string,
+	id: Workload,
 	selfInput: string | undefined,
-	samples: number,
-	isBase: boolean,
-): Promise<Array<WorkloadSamples>> {
-	const { abort, env, websiteAssets, logs, scratch, set } = context;
-	if (websiteAssets !== undefined) {
-		for (const directory of siteDirectories) {
-			cpSync(
-				path.join(websiteAssets.directory, directory),
-				path.join(revision, directory),
-				{
-					recursive: true,
-				},
+	side: Side,
+): Promise<WorkloadProgram> {
+	const { abort, env, logs, scratch } = context;
+	const prefix = side === "base" ? `base-${id}` : id;
+	let oracleDigest: string | undefined;
+	if (id === "self-compile" && selfInput !== undefined) {
+		const output = path.join(scratch, "node-oracle");
+		try {
+			await run(
+				process.execPath,
+				[entries[id], selfInput, output],
+				revision,
+				env,
+				logs,
+				`${prefix}-oracle`,
+				abort,
+				false,
 			);
+			oracleDigest = fileDigest(output, ["."]);
+		} finally {
+			rmSync(output, { recursive: true, force: true });
 		}
 	}
-	const results: Array<WorkloadSamples> = [];
-	for (const id of workloads[set]) {
-		const result: WorkloadSamples = {
-			id,
-			compile: [],
-			runtime: [],
-			oracleDigest: undefined,
-		};
-		const coldBuilds = isBase ? 3 : 1;
-		const runtimeCount = isBase ? Math.max(samples, 3) : samples;
-		const prefix = isBase ? `base-${id}` : id;
-		if (id === "self-compile" && selfInput !== undefined) {
-			const output = path.join(scratch, "node-oracle");
-			try {
-				await run(
-					process.execPath,
-					[entries[id], selfInput, output],
-					revision,
-					env,
-					logs,
-					`${prefix}-oracle`,
-					abort,
-					false,
+	const buildCold = async (index: number) => {
+		const work = mkdtempSync(path.join(scratch, "build-"));
+		const label = `${prefix}-build-${index}`;
+		process.stderr.write(`[policy-search] ${label}\n`);
+		try {
+			return { ...(await build(context, revision, id, label, work)), work };
+		} finally {
+			rmSync(index === 1 ? path.join(work, "cache") : work, {
+				recursive: true,
+				force: true,
+			});
+			rmSync(path.join(revision, ".cache/mal-build"), { recursive: true, force: true });
+		}
+	};
+	const first = await buildCold(1);
+	const compile = [first.compile];
+	if (side === "base") {
+		compile.push((await buildCold(2)).compile, (await buildCold(3)).compile);
+	}
+	return {
+		binary: first.binary,
+		revision,
+		work: first.work,
+		prefix,
+		compile,
+		oracleDigest,
+	};
+}
+
+async function launch(
+	{ abort, env, logs }: WorkloadContext,
+	id: Workload,
+	{ binary, revision, work }: WorkloadProgram,
+	selfInput: string | undefined,
+	label: string,
+): Promise<RuntimeSample> {
+	if (id === "website") {
+		const { resources, outputDigest } = await runWebsite(
+			binary,
+			revision,
+			env,
+			logs,
+			label,
+			abort,
+		);
+		return { ...resources, outputDigest };
+	}
+	const output = path.join(work, "output");
+	const args = id === "self-compile" ? [selfInput!, output] : [];
+	try {
+		const measured = await run(
+			binary,
+			args,
+			revision,
+			{ ...env, ...expressEnv },
+			logs,
+			label,
+			abort,
+		);
+		if (id === "self-compile") {
+			return {
+				...measured.resources!,
+				outputDigest: fileDigest(output, ["."]),
+				generatedCDigest: digestSelfCompileOutput(output, [
+					path.dirname(path.dirname(selfInput!)),
+				]),
+			};
+		}
+		return { ...measured.resources!, outputDigest: fixtureDigest(id, measured.stdout) };
+	} catch (error) {
+		if (error instanceof CommandExitError)
+			throw new OutputMismatchError(error.message, { cause: error });
+		throw error;
+	} finally {
+		rmSync(output, { recursive: true, force: true });
+	}
+}
+
+export async function measureWorkloads(
+	context: WorkloadContext,
+	revisions: Partial<Record<Side, string>>,
+	selfInput: string | undefined,
+	samples: number,
+): Promise<Record<Side, Array<WorkloadSamples>>> {
+	const { websiteAssets, set } = context;
+	if (websiteAssets !== undefined) {
+		for (const revision of Object.values(revisions)) {
+			for (const directory of siteDirectories) {
+				cpSync(
+					path.join(websiteAssets.directory, directory),
+					path.join(revision, directory),
+					{ recursive: true },
 				);
-				result.oracleDigest = fileDigest(output, ["."]);
-			} finally {
-				rmSync(output, { recursive: true, force: true });
 			}
 		}
-		for (let index = 0; index < coldBuilds; index++) {
-			const work = path.join(scratch, "build");
-			mkdirSync(work);
-			const label = `${prefix}-build-${index + 1}`;
-			process.stderr.write(`[policy-search] ${label}\n`);
-			try {
-				const { binary, compile } = await build(context, revision, id, label, work);
-				result.compile.push(compile);
-				for (let runIndex = index; runIndex < runtimeCount; runIndex += coldBuilds) {
-					const runLabel = `${prefix}-run-${runIndex + 1}`;
-					if (id === "website") {
-						const website = await runWebsite(
-							binary,
-							revision,
-							env,
-							logs,
-							runLabel,
-							abort,
-						);
-						result.runtime.push({
-							...website.resources,
-							outputDigest: website.outputDigest,
-						});
-					} else {
-						const output = path.join(work, "output");
-						const args = id === "self-compile" ? [selfInput!, output] : [];
-						try {
-							const measured = await run(
-								binary,
-								args,
-								revision,
-								{ ...env, ...expressEnv },
-								logs,
-								runLabel,
-								abort,
-							);
-							const outputDigest =
-								id === "self-compile"
-									? fileDigest(output, ["."])
-									: fixtureDigest(id, measured.stdout);
-							result.runtime.push({
-								...measured.resources!,
-								outputDigest,
-								...(id === "self-compile"
-									? {
-											generatedCDigest: digestSelfCompileOutput(output, [
-												path.dirname(path.dirname(selfInput!)),
-											]),
-										}
-									: {}),
-							});
-						} catch (error) {
-							if (error instanceof CommandExitError)
-								throw new OutputMismatchError(error.message, { cause: error });
-							throw error;
-						} finally {
-							rmSync(output, { recursive: true, force: true });
-						}
-					}
+	}
+	const results: Record<Side, Array<WorkloadSamples>> = { base: [], candidate: [] };
+	for (const id of workloads[set]) {
+		const programs: Array<{
+			side: Side;
+			program: WorkloadProgram;
+			launches: Array<RuntimeSample>;
+		}> = [];
+		try {
+			for (const side of ["base", "candidate"] as const) {
+				const revision = revisions[side];
+				if (revision !== undefined) {
+					const program = await buildWorkload(context, revision, id, selfInput, side);
+					programs.push({ side, program, launches: [] });
 				}
-			} finally {
-				rmSync(work, { recursive: true, force: true });
-				rmSync(path.join(revision, ".cache/mal-build"), { recursive: true, force: true });
+			}
+			for (let index = 0; index <= samples; index++) {
+				for (const { program, launches } of programs) {
+					const label =
+						index === 0
+							? `${program.prefix}-first-launch`
+							: `${program.prefix}-run-${index}`;
+					launches.push(await launch(context, id, program, selfInput, label));
+				}
+			}
+			for (const { side, program, launches } of programs) {
+				const [firstLaunch, ...runtime] = launches;
+				results[side].push({
+					id,
+					compile: program.compile,
+					firstLaunch: firstLaunch!,
+					runtime,
+					oracleDigest: program.oracleDigest,
+				});
+			}
+		} finally {
+			for (const { program } of programs) {
+				rmSync(program.work, { recursive: true, force: true });
 			}
 		}
-		results.push(result);
 	}
 	return results;
 }

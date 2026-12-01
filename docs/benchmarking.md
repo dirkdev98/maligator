@@ -399,9 +399,17 @@ request count. The report records raw samples, medians, output digests, and
 percentage changes from the base. It measures retired instructions in the program,
 Node compiler, Clang, and linker, program peak memory footprint, generated C bytes,
 and executable `__text` bytes. The Node, Clang, and linker counts make up compile
-cost. Wall times are indicative. The base has three cold builds per workload to
-measure the spread. Candidates build once and run three times by default. Use
-`--samples N` to set the runtime sample count and `--plan=json` to inspect a run.
+cost. Wall times are indicative. The report's total wall time covers the whole
+evaluation, including both sides when they run together.
+
+The base builds each workload three times to measure the spread in compile cost.
+Each candidate builds once. For runtime, each side uses only its first binary. The
+report records its first launch as `firstLaunch` and uses the repeat launches in
+`runtime` for medians, deltas, and base spread. When both sides build in one
+evaluation, the runner alternates base and candidate launches, starting with their
+first launches. A saved base report supplies repeat samples for later comparisons.
+Use `--samples N` to set the number of repeat launches per side (default 3) and
+`--plan=json` to inspect a run.
 
 Identical overlay paths and bytes reuse the saved result for the same base, host,
 and measurement settings. The frontier considers valid training results only. It
@@ -409,6 +417,7 @@ compares equally weighted geometric means of the per-workload ratios to the base
 Training output must match the base after removing timing fields.
 
 Judge selected members on the frozen self-compile graph and the website server.
+The holdout uses the same cold builds and runtime sampling.
 The emitted C and wire from each native self-compiler must match its Node-hosted
 counterpart. The website build uses the real server with archived pages, plain
 documentation, and generated Explorer bundles and WASM. The first holdout run

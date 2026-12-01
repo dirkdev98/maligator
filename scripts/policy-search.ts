@@ -36,12 +36,15 @@ import { cleanTestEnvironment } from "./test-environment.ts";
 const root = path.resolve(import.meta.dirname, "..");
 const archive = path.join(root, ".cache/policy-search");
 const store = path.join(archive, ".store");
+const reportSchema = 2;
 const help = `npm run bench:policy -- evaluate [--overlay src/path.ts=FILE]... --set training|holdout --output .cache/policy-search/ID
 npm run bench:policy -- front
 npm run bench:policy -- judge --member ID [--member ID]... [--output .cache/policy-search/ID]
 
-An empty overlay measures the base three times. All commands accept --base REF
-(default HEAD), --samples N (default 3), and --plan=json. Only training reports enter the Pareto archive.`;
+An empty overlay measures the base. The base builds three times per workload.
+Each side records the first launch and measures --samples N repeat launches
+(default 3) of one binary. All commands accept --base REF (default HEAD) and
+--plan=json. Only training reports enter the Pareto archive.`;
 
 interface Overlay {
 	target: string;
@@ -95,7 +98,7 @@ interface WorkloadReport extends WorkloadSamples {
 }
 
 interface Evaluation {
-	schema: 1;
+	schema: typeof reportSchema;
 	id: string;
 	set: WorkloadSet;
 	base: string;
@@ -144,7 +147,8 @@ function spread(values: Array<number>): Spread {
 }
 
 function summarize(samples: WorkloadSamples, baseline?: WorkloadReport): WorkloadReport {
-	const { id, compile, runtime } = samples;
+	const { id, compile, firstLaunch, runtime } = samples;
+	const launches = [firstLaunch, ...runtime];
 	const metricSamples = {
 		nodeInstructions: compile.map((sample) => sample.nodeInstructions),
 		clangInstructions: compile.map((sample) => sample.clangInstructions),
@@ -162,16 +166,16 @@ function summarize(samples: WorkloadSamples, baseline?: WorkloadReport): Workloa
 		series.map(([key, values]) => [key, median(values)]),
 	) as unknown as Metrics;
 	const oracleDigest =
-		samples.oracleDigest ?? baseline?.oracleDigest ?? runtime[0]!.outputDigest;
+		samples.oracleDigest ?? baseline?.oracleDigest ?? firstLaunch.outputDigest;
 	return {
 		...samples,
 		oracleDigest,
 		metrics,
-		outputMatchesOracle: runtime.every((sample) => sample.outputDigest === oracleDigest),
+		outputMatchesOracle: launches.every((sample) => sample.outputDigest === oracleDigest),
 		...(id === "self-compile" && baseline !== undefined
 			? {
-					generatedCMatchesHead: runtime.every(
-						(sample) => sample.generatedCDigest === baseline.runtime[0]?.generatedCDigest,
+					generatedCMatchesHead: launches.every(
+						(sample) => sample.generatedCDigest === baseline.firstLaunch.generatedCDigest,
 					),
 				}
 			: {}),
@@ -205,7 +209,7 @@ function score(report: Evaluation): Objectives {
 	) as Objectives;
 }
 
-function saveReport(file: string, report: unknown, exclusive = false): void {
+function saveReport(file: string, report: unknown, exclusive = false): boolean {
 	mkdirSync(path.dirname(file), { recursive: true });
 	const temporary = path.join(path.dirname(file), `.report-${randomUUID()}.tmp`);
 	try {
@@ -215,15 +219,22 @@ function saveReport(file: string, report: unknown, exclusive = false): void {
 				linkSync(temporary, file);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				return false;
 			}
 		} else renameSync(temporary, file);
+		return true;
 	} finally {
 		rmSync(temporary, { force: true });
 	}
 }
 
 function readReport(file: string): Evaluation {
-	return JSON.parse(readFileSync(file, "utf8")) as Evaluation;
+	const report = JSON.parse(readFileSync(file, "utf8")) as Evaluation;
+	if (report.schema !== reportSchema)
+		throw new Error(
+			`Unsupported policy report schema in ${file}. Use a new --output directory.`,
+		);
+	return report;
 }
 
 function resultFile(context: Context, id: string): string {
@@ -406,7 +417,7 @@ async function evaluate(
 	const baseline = resultFile(context, "base");
 	if (existsSync(cached)) return readReport(cached);
 	const report: Evaluation = {
-		schema: 1,
+		schema: reportSchema,
 		id,
 		set: context.set,
 		base: context.base,
@@ -427,7 +438,22 @@ async function evaluate(
 	mkdirSync(logs, { recursive: true });
 	const scratch = mkdtempSync(path.join(archive, ".work-"));
 	try {
-		const revision = exportSource(context.base, path.join(scratch, "revision"));
+		let control =
+			id !== "base" && existsSync(baseline) ? readReport(baseline) : undefined;
+		const revision = exportSource(
+			context.base,
+			path.join(scratch, id === "base" ? "revision" : "overlaid"),
+		);
+		materialize(overlays, revision);
+		const revisions =
+			id === "base"
+				? { base: revision }
+				: {
+						candidate: revision,
+						...(control === undefined
+							? { base: exportSource(context.base, path.join(scratch, "revision")) }
+							: {}),
+					};
 		const frozen =
 			context.set === "holdout"
 				? exportSource(context.base, path.join(scratch, "frozen"))
@@ -441,43 +467,34 @@ async function evaluate(
 			abort,
 		};
 		const prepared = await prepareWorkloads(workloadContext);
-		if (id !== "base" && !existsSync(baseline)) {
-			const base: Evaluation = {
+		const measured = await measureWorkloads(
+			workloadContext,
+			revisions,
+			prepared,
+			context.runtimeSamples,
+		);
+		if (id !== "base" && control === undefined) {
+			control = {
 				...report,
 				id: "base",
 				overlays: [],
-				workloads: [],
+				workloads: measured.base.map((samples) => summarize(samples)),
 			};
-			const headStart = performance.now();
-			base.workloads = (
-				await measureWorkloads(
-					workloadContext,
-					revision,
-					prepared,
-					context.runtimeSamples,
-					true,
-				)
-			).map((samples) => summarize(samples));
-			finishReport(base, headStart);
-			if (base.status !== "valid") {
-				saveReport(path.join(output, "base-report.json"), base);
+			finishReport(control, start);
+			if (control.status !== "valid") {
+				saveReport(path.join(output, "base-report.json"), control);
 				throw new Error(
 					`Base output failed repeatability checks; see ${output}/base-report.json`,
 				);
 			}
-			saveReport(baseline, base, true);
+			if (!saveReport(baseline, control, true)) {
+				// A concurrent evaluation can publish the shared base while these launches are paired.
+				report.baseline = path.join(path.dirname(cached), `base-${randomUUID()}.json`);
+				control.baseline = report.baseline;
+				saveReport(report.baseline, control, true);
+			}
 		}
-		const control = id === "base" ? undefined : readReport(baseline);
-		materialize(overlays, revision);
-		report.workloads = (
-			await measureWorkloads(
-				workloadContext,
-				revision,
-				prepared,
-				context.runtimeSamples,
-				id === "base",
-			)
-		).map((samples) =>
+		report.workloads = measured[id === "base" ? "base" : "candidate"].map((samples) =>
 			summarize(
 				samples,
 				control?.workloads.find((workload) => workload.id === samples.id),
@@ -510,6 +527,7 @@ function finishReport(report: Evaluation, start: number): void {
 		(total, result) =>
 			total +
 			result.compile.reduce((sum, sample) => sum + sample.compileInstructions, 0) +
+			result.firstLaunch.instructions +
 			result.runtime.reduce((sum, sample) => sum + sample.instructions, 0),
 		0,
 	);
@@ -637,6 +655,10 @@ async function main(): Promise<void> {
 						mode === "front" || (mode === "evaluate" && values.overlay.length === 0)
 							? 0
 							: 1,
+					runtime:
+						mode === "front"
+							? undefined
+							: { binariesPerSide: 1, firstLaunches: 1, repeatLaunches: samples },
 					archive: "training only",
 				},
 				null,
@@ -711,7 +733,7 @@ async function main(): Promise<void> {
 				results.push(report);
 			}
 			saveReport(summary, {
-				schema: 1,
+				schema: reportSchema,
 				base: holdout.base,
 				baseline: resultFile(holdout, "base"),
 				members: results.map((report) => ({
@@ -719,6 +741,7 @@ async function main(): Promise<void> {
 					status: report.status,
 					error: report.error,
 					report: path.join(output, report.id, "report.json"),
+					baseline: report.baseline,
 					workloads: report.workloads.map((workload) => ({
 						id: workload.id,
 						deltaPercent: workload.deltaPercent,
