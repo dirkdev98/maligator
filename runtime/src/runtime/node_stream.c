@@ -5158,9 +5158,10 @@ done:
     return result;
 }
 
-/* stream.compose, translated from Node 26 lib/internal/streams/compose.js for Node
- * stream stages. Every hook closes over one state object (slot 0) that holds d, head,
- * tail and the ondrain/onfinish/onclose continuations, as the JS closure does. */
+static MalValue df_from_web(MalVm *vm, MalNativeFunctionCallback converter, MalValue body) {
+    return converter(vm, mal_value_new_undefined(), &body, 1, mal_value_new_undefined(), mal_value_new_undefined());
+}
+
 static bool stream_predicate_true(MalVm *vm, MalValue value, StreamPredicate kind) {
     return mal_value_is_truthy(stream_predicate(vm, value, kind));
 }
@@ -5190,6 +5191,9 @@ static MalValue stream_compose_onfinished(MalVm *vm, MalValue self, const MalVal
         stream_compose_call(vm, roots[2], &roots[1], 1);
     } else if (mal_value_is_truthy(roots[1])) {
         stream_call_method(vm, stream_own(vm, roots[0], "d"), "destroy", &roots[1], 1);
+    } else if (stream_truthy_own(vm, roots[0], "webSink") && mal_value_is_callable(stream_own(vm, roots[0], "onfinish"))) {
+        roots[2] = stream_compose_take(vm, roots[0], "onfinish");
+        stream_compose_call(vm, roots[2], nullptr, 0);
     } else if (!mal_value_is_truthy(stream_own(vm, roots[0], "readable"))
         && !mal_value_is_truthy(stream_own(vm, roots[0], "writable"))) {
         stream_call_method(vm, stream_own(vm, roots[0], "d"), "destroy", nullptr, 0);
@@ -5282,7 +5286,7 @@ static MalValue stream_compose_destroy(MalVm *vm, MalValue self, const MalValue 
     if (!mal_value_is_truthy(roots[1]) && !closed) roots[1] = stream_abort_error(vm, mal_value_new_undefined());
     stream_set(vm, roots[0], "ondrain", mal_value_new_null());
     stream_set(vm, roots[0], "onfinish", mal_value_new_null());
-    MalValue tail = stream_own(vm, roots[0], "tail");
+    MalValue tail = stream_own(vm, roots[0], "pipelineTail");
     if (stream_is_node_stream(vm, tail)) stream_call_method(vm, tail, "destroy", &roots[1], 1);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         if (closed) stream_compose_call(vm, roots[2], &roots[1], 1);
@@ -5301,11 +5305,46 @@ static bool stream_compose_listen(MalVm *vm, MalValue target, const char *event,
     return added.kind != MAL_COMPLETION_THROW;
 }
 
+static MalValue stream_compose_adapter_error(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) self; (void) nt;
+    MalValue duplex = stream_own(vm, pl_slot(callee, 0), "d");
+    return stream_call_method(vm, duplex, "destroy", args, argc).value;
+}
+
+static MalValue stream_compose_web_side(MalVm *vm, MalValue state, MalValue transform, const char *side,
+    MalNativeFunctionCallback converter) {
+    MalValue roots[] = {state, transform, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (stream_get(vm, transform, side, &roots[2])) {
+        roots[2] = df_from_web(vm, converter, roots[2]);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            roots[3] = stream_slot_function(vm, "", 1, stream_compose_adapter_error, &roots[0], 1);
+            stream_compose_listen(vm, roots[2], "error", roots[3]);
+        }
+    }
+    mal_gc_unroot(&root);
+    return roots[2];
+}
+
 static void stream_compose_invalid(MalVm *vm, i32 index, MalValue value, const char *reason) {
     char name[32];
     snprintf(name, sizeof name, "streams[%d]", index);
     char received[256];
-    if (!mal_node_describe_received(vm, value, received, sizeof received)) return;
+    if (stream_is_web_readable(value)) {
+        MalReadableStreamObject *stream = mal_value_to_readable_stream_object(value);
+        const char *state = stream->as.stream.state == MAL_READABLE_STREAM_CLOSED ? "closed"
+            : stream->as.stream.state == MAL_READABLE_STREAM_ERRORED ? "errored" : "readable";
+        snprintf(received, sizeof received, "ReadableStream { locked: %s, state: '%s', supportsBYOB: %s }",
+            mal_readable_stream_is_locked(value) ? "true" : "false", state, stream->as.stream.byte_stream ? "true" : "false");
+    } else if (mal_writable_stream_is_stream(value)) {
+        MalReadableStreamState status = mal_value_to_readable_stream_object(value)->as.writable_stream.state;
+        const char *state = status == MAL_READABLE_STREAM_CLOSED ? "closed"
+            : status == MAL_READABLE_STREAM_ERRORED ? "errored" : "writable";
+        snprintf(received, sizeof received, "WritableStream { locked: %s, state: '%s' }",
+            mal_writable_stream_is_locked(value) ? "true" : "false", state);
+    } else if (!mal_node_describe_received(vm, value, received, sizeof received)) return;
     char message[400];
     snprintf(message, sizeof message, "The argument '%s' %s. Received %s", name, reason, received);
     mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
@@ -5341,28 +5380,46 @@ static MalValue stream_compose(MalVm *vm, MalValue self, const MalValue *args, i
     }
     for (i32 n = 0; n < argc; n++) {
         MalValue stage = stream_array_at(stage_array, (u32) n);
-        if (!pl_is_node_stream(vm, stage)) continue;
-        if (n < argc - 1 && !stream_predicate_true(vm, stage, STREAM_IS_READABLE)) {
+        bool node = pl_is_node_stream(vm, stage);
+        bool web_readable = !node && pl_is_web_readable(vm, stage);
+        bool web_writable = !node && pl_is_web_writable(vm, stage);
+        if (!node && ((!web_readable && !web_writable) || pl_is_web_transform(vm, stage))) continue;
+        if (n < argc - 1 && !(node ? stream_predicate_true(vm, stage, STREAM_IS_READABLE) : web_readable)) {
             stream_compose_invalid(vm, n, args[n], "must be readable");
             goto done;
         }
-        if (n > 0 && !stream_predicate_true(vm, stage, STREAM_IS_WRITABLE)) {
+        if (n > 0 && !(node ? stream_predicate_true(vm, stage, STREAM_IS_WRITABLE) : web_writable)) {
             stream_compose_invalid(vm, n, args[n], "must be writable");
             goto done;
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
     MalValue head = stream_array_at(stage_array, 0);
-    stream_set(vm, roots[0], "head", head);
     stream_set(vm, roots[0], "onclose", mal_value_new_undefined());
     roots[1] = stream_slot_function(vm, "onfinished", 1, stream_compose_onfinished, &roots[0], 1);
     MalValue tail = pl_needs_general(vm, roots[6]) ? pl_pipeline(vm, roots[6], roots[1], true, mal_value_new_undefined())
         : stream_pipeline_common(vm, &roots[6], 1, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     roots[2] = tail;
-    stream_set(vm, roots[0], "tail", tail);
+    // Pipeline owns the inward sides. Only a Web transform exposes another side to the Duplex.
     bool writable = stream_predicate_true(vm, head, STREAM_IS_WRITABLE);
     bool readable = stream_predicate_true(vm, tail, STREAM_IS_READABLE);
+    if (pl_is_web_transform(vm, head)) {
+        head = stream_compose_web_side(vm, roots[0], head, "writable", stream_writable_from_web);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        writable = true;
+    }
+    stream_set(vm, roots[0], "head", head);
+    stream_set(vm, roots[0], "pipelineTail", tail);
+    bool web_sink = pl_is_web_writable(vm, tail);
+    if (pl_is_web_transform(vm, tail)) {
+        roots[2] = stream_compose_web_side(vm, roots[0], tail, "readable", stream_readable_from_web);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        tail = roots[2];
+        readable = true;
+    }
+    stream_set(vm, roots[0], "webSink", mal_value_new_boolean(web_sink));
+    stream_set(vm, roots[0], "tail", tail);
     stream_set(vm, roots[0], "writable", mal_value_new_boolean(writable));
     stream_set(vm, roots[0], "readable", mal_value_new_boolean(readable));
     roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
@@ -5386,11 +5443,13 @@ static MalValue stream_compose(MalVm *vm, MalValue self, const MalValue *args, i
         MalValue drain_slots[] = {roots[0], mal_value_from_i32(0)};
         roots[5] = stream_slot_function(vm, "", 0, stream_compose_continue, drain_slots, 2);
         if (!stream_compose_listen(vm, head, "drain", roots[5])) goto done;
-        MalValue finish_slots[] = {roots[0], mal_value_from_i32(1)};
-        roots[5] = stream_slot_function(vm, "", 0, stream_compose_continue, finish_slots, 2);
-        MalValue eos_args[] = {tail, roots[5]};
-        stream_finished(vm, mal_value_new_undefined(), eos_args, 2, mal_value_new_undefined(), mal_value_new_undefined());
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        if (!web_sink) {
+            MalValue finish_slots[] = {roots[0], mal_value_from_i32(1)};
+            roots[5] = stream_slot_function(vm, "", 0, stream_compose_continue, finish_slots, 2);
+            MalValue eos_args[] = {tail, roots[5]};
+            stream_finished(vm, mal_value_new_undefined(), eos_args, 2, mal_value_new_undefined(), mal_value_new_undefined());
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        }
     }
     if (readable) {
         roots[5] = stream_slot_function(vm, "_read", 0, stream_compose_read, &roots[0], 1);
@@ -6157,10 +6216,6 @@ static MalValue df_from_promise(MalVm *vm, MalValue body, MalValue then) {
     }
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[3];
-}
-
-static MalValue df_from_web(MalVm *vm, MalNativeFunctionCallback converter, MalValue body) {
-    return converter(vm, mal_value_new_undefined(), &body, 1, mal_value_new_undefined(), mal_value_new_undefined());
 }
 
 static MalValue df_duplexify(MalVm *vm, MalValue body, const char *name) {

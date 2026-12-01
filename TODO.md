@@ -1150,9 +1150,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
 
-- [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
-      a TransformStream in the middle already works.
-
 - [ ] Once `URL.createObjectURL` exists, buffer.resolveObjectURL must look up registered
       `blob:nodedata:` ids.
 

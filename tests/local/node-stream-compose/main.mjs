@@ -119,3 +119,113 @@ console.log(
 );
 const modes = new Duplex({ readableObjectMode: true });
 console.log(modes.readableObjectMode, modes.writableObjectMode);
+function webSource(chunk) {
+	return new ReadableStream({
+		start(controller) {
+			controller.enqueue(chunk);
+			controller.close();
+		},
+	});
+}
+
+const token = { id: "object" };
+const webHead = webSource(token);
+const readableOnly = compose(webHead, new PassThrough({ objectMode: true }));
+const collected = [];
+for await (const chunk of readableOnly) collected.push(chunk === token);
+console.log("web source", readableOnly.writable, collected.join(","), webHead.locked);
+
+function webSink(chunks) {
+	return new WritableStream({
+		write(chunk) {
+			chunks.push(chunk);
+		},
+		close() {
+			chunks.push("closed");
+		},
+	});
+}
+
+const written = [];
+const writableOnly = compose(new PassThrough({ objectMode: true }), webSink(written));
+const finished = new Promise((resolve, reject) => {
+	writableOnly.on("finish", resolve);
+	writableOnly.on("error", reject);
+});
+writableOnly.end(token);
+await finished;
+console.log("web sink", writableOnly.readable, written[0] === token, written[1]);
+
+const transferred = [];
+const input = webSource(token);
+const destination = webSink(transferred);
+const joined = compose(input, destination);
+console.log(
+	"web pair",
+	joined.readable,
+	joined.writable,
+	input.locked,
+	destination.locked,
+);
+await new Promise((resolve, reject) => {
+	joined.on("close", resolve);
+	joined.on("error", reject);
+});
+console.log(
+	"web transfer",
+	transferred[0] === token,
+	transferred[1],
+	input.locked,
+	destination.locked,
+);
+
+const duplexWeb = compose(new TransformStream(), new TransformStream());
+const duplexOutput = collect(duplexWeb);
+duplexWeb.end("bytes");
+console.log("web transforms", await duplexOutput);
+
+for (const stages of [
+	[new WritableStream(), new PassThrough()],
+	[new PassThrough(), webSource("x")],
+	[webSource("x"), new WritableStream(), new PassThrough()],
+	[webSource("x"), new ReadableStream(), new WritableStream()],
+]) {
+	try {
+		compose(...stages);
+		console.log("unexpected compose");
+	} catch (error) {
+		console.log("invalid web", error.name, error.code, error.message, stages[0].locked);
+	}
+}
+
+const endpointError = new Error("endpoint failed");
+function failingTransform() {
+	return new TransformStream({
+		transform() {
+			throw endpointError;
+		},
+	});
+}
+
+const failedSource = new ReadableStream({
+	start(controller) {
+		controller.error(endpointError);
+	},
+});
+const failedSink = new WritableStream({
+	write() {
+		throw endpointError;
+	},
+});
+for (const [failedEnd, head, tail] of [
+	["source", failedSource, new PassThrough()],
+	["sink", new PassThrough(), failedSink],
+	["head transform", failingTransform(), new PassThrough()],
+	["tail transform", new PassThrough(), failingTransform()],
+]) {
+	const failed = compose(head, tail);
+	const reason = new Promise((resolve) => failed.on("error", resolve));
+	failed.resume();
+	if (failed.writable) failed.end("chunk");
+	console.log(failedEnd, (await reason) === endpointError, failed.destroyed);
+}
