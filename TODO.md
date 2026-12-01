@@ -632,7 +632,9 @@ distinct when measuring text work.
       Keep gross and control-subtracted counts.
 
 - [ ] Bound remaining String and traversal costs before extending specialization:
-      the reused-RegExp receiver check and matcher call, trimmed slices, numeric
+      RegExp literal creation on short replacement misses and repeat scanning
+      on hits (two matching bracket replacements cost about 0.41k extra
+      instructions), the reused-RegExp receiver check and matcher call, trimmed slices, numeric
       template-string conversion and joining, escaping loop-capture owners, and
       generic `for...in` and entries-pair iteration. Use existing consumers and preserve
       protocol observation, identity and coercion order.

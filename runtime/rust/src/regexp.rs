@@ -2055,6 +2055,22 @@ fn collect_fast<U: SubjectUnit>(
     (slots, start, attempts)
 }
 
+/// A required prefix unit can rule out a match without running the plan or touching
+/// its captures. A case-folded unit alone cannot prove absence of its other spelling.
+#[no_mangle]
+pub unsafe extern "C" fn mal_regexp_lacks_prefix_byte(
+    handle: *const core::ffi::c_void,
+    subject: *const u8,
+    len: usize,
+) -> bool {
+    let pattern = unsafe { &*handle.cast::<CompiledPattern>() };
+    let Some(prefix) = pattern.fast.as_ref().and_then(|fast| fast.prefix.first()) else {
+        return false;
+    };
+    prefix.fold == 0
+        && u8::find_unit(unsafe { nullable_slice(subject, len) }, 0, prefix.unit).is_none()
+}
+
 /// Collects only plans whose matching and empty-match advancement use code units.
 /// The caller owns protocol effects and consumes each batch before any reentry.
 #[no_mangle]

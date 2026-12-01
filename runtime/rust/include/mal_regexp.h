@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -99,6 +100,9 @@ int32_t mal_regexp_exec_fast(void *handle, const uint16_t *subject, size_t subje
                              size_t start, int32_t *caps_out);
 int32_t mal_regexp_exec_fast_latin1(void *handle, const uint8_t *subject,
                                     size_t subject_len, size_t start, int32_t *caps_out);
+
+/* True when a mandatory first byte is absent from the Latin-1 subject. */
+bool mal_regexp_lacks_prefix_byte(const void *handle, const uint8_t *subject, size_t len);
 
 /* Collect nonoverlapping matches of an allocation-free, code-unit plan. Returns
  * its group count, or 0 without changing matcher state when no such plan exists.

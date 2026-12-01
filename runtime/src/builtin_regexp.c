@@ -3774,6 +3774,24 @@ bool mal_regexp_try_exact_string_dispatch(
     MalRegExpObject *canonical;
     bool cached = vm->regexp_protocol_methods[protocol].prototype == prototype &&
         regexp_canonical_instance(vm, regexp, &canonical);
+    // A global replace resets the canonical writable lastIndex before searching.
+    // Short flat Latin-1 subjects bound the extra scan on a hit; a miss runs no JS.
+    if (cached && symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE && extra_count == 1 &&
+        (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 &&
+        mal_value_is_string(string) && mal_value_is_string(extra[0])) {
+        MalString *s = mal_value_to_string(string);
+        if (s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
+            mal_regexp_require_engine()->lacks_prefix_byte(
+                canonical->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
+            MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
+            MAL_PERF_COUNT(regexp_exec_calls);
+            MAL_PERF_COUNT(regexp_fast_exec_calls);
+            MAL_PERF_COUNT(regexp_latin1_exec_calls);
+            mal_object_field_store_shaped(object, 0, mal_value_from_i32(0));
+            *out = string;
+            return true;
+        }
+    }
 #endif
     if (!cached) {
         if (mal_object_get_prototype(object) != prototype) {

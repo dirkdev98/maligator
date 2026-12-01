@@ -2617,6 +2617,20 @@
 			"controls": []
 		},
 		{
+			"id": "regexp-replace-short-miss",
+			"features": ["regexp"],
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "short global RegExp replacements",
+			"category": "api-builtins",
+			"mechanisms": ["regexp-replace"],
+			"inputShape": "Short Latin-1 subjects with a case-insensitive literal hit once in four calls.",
+			"unit": "replacement",
+			"sourceSeam": "runtime/src/builtin_regexp.c",
+			"controls": ["forwarded-regexp-replacer"],
+			"fixture": "cases/regexp-replace-short-miss.mjs"
+		},
+		{
 			"id": "object-has-own-string",
 			"group": "runtime",
 			"suite": "runtime",

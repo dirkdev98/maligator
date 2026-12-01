@@ -9,6 +9,7 @@ static const MalRegExpEngine regexp_engine = {
     .exec_latin1 = mal_regexp_exec_latin1,
     .exec_fast_utf16 = mal_regexp_exec_fast,
     .exec_fast_latin1 = mal_regexp_exec_fast_latin1,
+    .lacks_prefix_byte = mal_regexp_lacks_prefix_byte,
     .collect_fast = mal_regexp_collect_fast,
     .copy_captures = mal_regexp_copy_captures,
     .capture_name_count = mal_regexp_capture_name_count,

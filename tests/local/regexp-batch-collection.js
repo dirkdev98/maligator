@@ -29,6 +29,32 @@ replace("ab b ab", /(a)?(b)/g, "$2:$1");
 replace("aabczabz", /(([a-c]{1,3})z)/g, "$2/$1");
 replace("xabccc", /((ab)(c+))$/g, "$3/$2/$1");
 replace("bab", /((a{0})b)/g, "$2/$1");
+replace("plain text", /%ab/gi, "$&");
+replace("a%Ab", /%ab/gi, "!");
+replace("ABC", /abc/gi, "!");
+replace("b", /a?b/g, "!");
+const customExec = /%ab/g;
+let execCalls = 0;
+Object.defineProperty(customExec, "exec", {
+	value() {
+		execCalls++;
+		return execCalls === 1 ? { 0: "x", index: 0, length: 1 } : null;
+	},
+});
+observations.push("xyz".replace(customExec, "!"), execCalls);
+class CustomReplace extends RegExp {
+	[Symbol.replace](source) {
+		return source.length;
+	}
+}
+observations.push("plain text".replace(new CustomReplace("%ab", "g"), "!"));
+const readOnly = /%ab/g;
+Object.defineProperty(readOnly, "lastIndex", { writable: false });
+try {
+	observations.push("plain text".replace(readOnly, "!"));
+} catch (error) {
+	observations.push(error.name);
+}
 const wideCaptures = new RegExp("(a)".repeat(24), "g");
 replace("a".repeat(48), wideCaptures, "$24/$1");
 
