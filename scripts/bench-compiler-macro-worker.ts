@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Config from "../src/build-config.ts";
@@ -178,6 +178,16 @@ if (mode === "capture-target") {
 		writeFileSync(path.join(output, "image.malbc"), serializeCompilerArtifact(image));
 		console.log(JSON.stringify({ functions: image.runtime.functions.length }));
 	} else if (mode === "build") {
+		const expectedRuntimeDirectory = path.join(realpathSync(source), "runtime");
+		const checkRuntimeDirectory = (directory: string) => {
+			const resolved = realpathSync(directory);
+			if (resolved !== expectedRuntimeDirectory)
+				throw new Error(
+					`Native macro build resolved runtime directory ${resolved}, expected ${expectedRuntimeDirectory}`,
+				);
+			return resolved;
+		};
+		checkRuntimeDirectory(path.resolve("runtime"));
 		const { buildNativeProgramImageResult } = (await load(
 			"src/test-harness.ts",
 		)) as typeof Harness;
@@ -188,12 +198,14 @@ if (mode === "capture-target") {
 			config,
 			production: true,
 		});
+		const runtimeDirectory = checkRuntimeDirectory(result.context.runtimeDirectory);
 		const entries = image.native.functions.flatMap((fn) => fn.directEntries);
 		const specializations: Record<string, number> = {};
 		for (const fn of image.native.functions)
 			for (const region of fn.specializations)
 				specializations[region.kind] = (specializations[region.kind] ?? 0) + 1;
 		const mechanisms = {
+			runtimeDirectory,
 			toolchain: {
 				tools: result.context.toolchain.tools,
 				target: result.context.toolchain.target,

@@ -327,13 +327,17 @@ try {
 					if (command === undefined) {
 						const buildOutput = path.join(output, key);
 						const built = json<{ binary: string }>(
-							run(process.execPath, [
-								worker,
-								"build",
+							run(
+								process.execPath,
+								[
+									worker,
+									"build",
+									source,
+									bundled ? path.join(source, "bench/compiler-macros/work.mts") : fixture,
+									buildOutput,
+								],
 								source,
-								bundled ? path.join(source, "bench/compiler-macros/work.mts") : fixture,
-								buildOutput,
-							]),
+							),
 						);
 						command = { executable: built.binary, args: [] };
 						nativeCommands.set(key, command);
