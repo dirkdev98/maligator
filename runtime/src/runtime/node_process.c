@@ -1,4 +1,5 @@
 #include "node_process.h"
+#include "node_warning.h"
 #include "node_process_env.h"
 #include "node_child_process_ipc.h"
 
@@ -777,6 +778,10 @@ static MalValue mal_process_emit_warning(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "The \"warning\" argument is required");
         return mal_value_new_undefined();
+    }
+    if (argc >= 2 && mal_value_is_string(args[0]) && mal_value_is_string(args[1])) {
+        mal_node_queue_warning(vm, args[0], args[1]);
+        return MAL_VALUE_UNDEFINED;
     }
     MalString *warning;
     if (!mal_vm_to_string(vm, args[0], &warning)) {

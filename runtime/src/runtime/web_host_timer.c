@@ -13,6 +13,7 @@
 #include "host.h"
 #include "intrinsics.h"
 #include "microtask.h"
+#include "node_warning.h"
 #include "object.h"
 #include "object_ops.h"
 #include "property_store.h"
@@ -29,9 +30,14 @@ static MAL_ISOLATE_LOCAL MalHostMacrotaskDrain
 static MAL_ISOLATE_LOCAL i32 mal_host_macrotask_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_priority_drain_count;
 static MAL_ISOLATE_LOCAL i32 mal_host_macrotask_cursor;
+static MAL_ISOLATE_LOCAL MalHostImmediateDrain mal_host_immediate_drain;
 static MAL_ISOLATE_LOCAL MalHostIdleNotify mal_host_idle_notify;
 static MAL_ISOLATE_LOCAL MalHostExitNotify mal_host_exit_notify;
 static MAL_ISOLATE_LOCAL MalHostTerminationCheck mal_host_termination_check;
+
+void mal_host_set_immediate_drain(MalHostImmediateDrain drain) {
+    mal_host_immediate_drain = drain;
+}
 
 void mal_host_set_termination_check(MalHostTerminationCheck check) {
     mal_host_termination_check = check;
@@ -309,6 +315,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
     // Seeded true so the first drain always notifies.
     bool progressed = true;
     bool prefer_reactor = false;
+    i64 immediate_cutoff = 0;
     i32 macrotasks_since_poll = MAL_HOST_REACTOR_POLL_INTERVAL;
     MalHost *host = mal_host(vm);
     for (;;) {
@@ -336,6 +343,14 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             // Server wakers can enter JS, so their jobs precede the next macrotask.
             continue;
         }
+        if (mal_host_immediate_drain != nullptr && mal_host_immediate_drain(vm, &immediate_cutoff)) {
+            progressed = true;
+            macrotasks_since_poll++;
+            if (mal_gc_poll) mal_gc_safepoint(vm);
+            continue;
+        }
+        bool finished_immediates = immediate_cutoff != 0;
+        immediate_cutoff = 0;
         if (prefer_reactor && mal_host_has_referenced_work(vm) && mal_host_run_one_ready(vm)) {
             progressed = true;
             prefer_reactor = false;
@@ -357,6 +372,8 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             if (mal_gc_poll) mal_gc_safepoint(vm);
             continue;
         }
+        // A nested immediate needs another check phase, even when the reactor is idle.
+        if (finished_immediates) continue;
         if (mal_gc_finish_pending_cycle(vm)) {
             continue;
         }
@@ -401,24 +418,51 @@ void mal_host_timers_free(MalVm *vm) {
     mal_host(vm)->ready_timers_tail = nullptr;
 }
 
-/* --- native globals ------------------------------------------------------- */
+static void mal_host_warn_timer_delay(MalVm *vm, f64 delay, const char *name, const char *suffix) {
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = mal_value_from_string(mal_ops_to_string(&vm->heap, mal_ops_number_value(delay)));
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) suffix));
+    roots[0] = mal_vm_concat_primitive_strings(vm, roots[0], roots[1]);
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name));
+    MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
+    if (mal_value_is_object(process)) {
+        if (mal_vm_get_property(vm, process, mal_intrinsic_string_key(vm, "emitWarning"), &roots[2]))
+            mal_vm_call_value(vm, roots[2], process, roots, 2);
+    } else {
+        // The global timers are also installed in programs that never import process.
+        mal_node_queue_warning(vm, roots[0], roots[1]);
+    }
+    mal_gc_unroot(&root);
+}
 
-/* Shared setTimeout/setInterval body: (callback, delay, ...args). Returns the id,
- * or 0 for a non-callable first argument. Copies the extra args to a heap buffer
- * the timer takes ownership of. */
 static i64 mal_host_schedule_native(MalVm *vm, const MalValue *args, i32 arg_count, bool repeat) {
     if (arg_count < 1 || !mal_value_is_callable(args[0])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Timer callback must be a function");
         return 0;
     }
-    i64 delay = 0;
-    if (arg_count >= 2) {
+    i64 delay = 1;
+    if (arg_count >= 2 && !mal_value_is_undefined(args[1])) {
         f64 d;
         if (!mal_vm_to_number(vm, args[1], &d)) return 0;
-        if (isfinite(d) && d > 0 && d <= INT32_MAX) {
+        MalHost *host = mal_host(vm);
+        if (d >= 1 && d <= INT32_MAX) {
             delay = (i64) d;
+        } else if (d > INT32_MAX) {
+            mal_host_warn_timer_delay(vm, d, "TimeoutOverflowWarning",
+                " does not fit into a 32-bit signed integer.\nTimeout duration was set to 1.");
+        } else if (d < 0 && !host->warned_negative_delay) {
+            host->warned_negative_delay = true;
+            mal_host_warn_timer_delay(vm, d, "TimeoutNegativeWarning",
+                " is a negative number.\nTimeout duration was set to 1.");
+        } else if (isnan(d) && !host->warned_nan_delay) {
+            host->warned_nan_delay = true;
+            mal_host_warn_timer_delay(vm, d, "TimeoutNaNWarning",
+                " is not a number.\nTimeout duration was set to 1.");
         }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return 0;
     }
     i32 extra = arg_count > 2 ? arg_count - 2 : 0;
     MalValue *extra_args = nullptr;

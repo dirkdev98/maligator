@@ -969,9 +969,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] Complete Console, timers, Performance, base64 (curate
       `html/webappapis/atob/base64.any.js`), global aliases, and remaining descriptors.
-      Keep clocks and timer state isolate-owned. In the zero-delay timer chain,
-      consecutive `setTimeout(0)` callbacks ran about 0.27 microseconds apart in Maligator,
-      against 1.28 ms on Node and 1.26 ms on Bun.
+      Keep clocks and timer state isolate-owned. Check timer ordering after
+      `fs.readFile` once its callback runs as an I/O completion. It currently
+      runs in a promise reaction, so nested promises precede next ticks.
 
 - [ ] Complete EventTarget, event subclasses, MessageChannel, and MessagePort. Include
       listener options, entanglement, transfer, task delivery, reentrancy, and lifetime.

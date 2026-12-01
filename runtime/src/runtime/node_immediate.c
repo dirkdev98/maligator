@@ -65,10 +65,12 @@ static void node_immediate_scan_roots(MalVm *vm, void *data) {
     }
 }
 
-static bool node_immediate_drain(MalVm *vm) {
+static bool node_immediate_drain(MalVm *vm, i64 *cutoff) {
     MalNodeImmediate *immediate = node_immediates;
     while (immediate != nullptr && immediate->vm != vm) immediate = immediate->next;
     if (immediate == nullptr) return false;
+    if (*cutoff == 0) *cutoff = node_immediates_tail->id;
+    if (immediate->id > *cutoff) return false;
     node_immediate_unlink(immediate);
 
     MalValue frame[] = {immediate->callback, immediate->handle};
@@ -256,7 +258,7 @@ static MalValue node_clear_immediate(
 void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {
     if (!node_immediate_roots_installed) {
         mal_gc_register_root_source(node_immediate_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(node_immediate_drain, false);
+        mal_host_set_immediate_drain(node_immediate_drain);
         node_immediate_roots_installed = true;
     }
     immediate_prototype_install(vm);

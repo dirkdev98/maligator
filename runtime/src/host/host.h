@@ -41,6 +41,8 @@ typedef struct MalHost {
     struct MalNodeHttpRequestState *ready_http_requests_tail;
     usize pending_http_completions;
     i64 timer_next_id;
+    bool warned_negative_delay;
+    bool warned_nan_delay;
     // A supervised development generation: its listening sockets outlive it.
     bool retain_listeners;
 } MalHost;

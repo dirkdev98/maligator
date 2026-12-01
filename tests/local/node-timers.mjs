@@ -1,3 +1,4 @@
+import { lookup } from "node:dns";
 import timers from "node:timers";
 import { scheduler, setImmediate, setInterval, setTimeout } from "node:timers/promises";
 
@@ -53,4 +54,93 @@ show("aborted interval", await iterator.next().catch((error) => error.name));
 const badInterval = setInterval(1, "x", { ref: "no" });
 show("bad interval options", await badInterval.next().catch(errorShape));
 show("returned interval", await setInterval(1).return("done"));
+const warnings = [];
+process.on("warning", (warning) => {
+	warnings.push([warning instanceof Error, warning.name, warning.message]);
+});
+for (const schedule of [timers.setTimeout, timers.setInterval]) {
+	for (const delay of [
+		undefined,
+		0,
+		-5,
+		NaN,
+		"invalid",
+		"2",
+		0.25,
+		2147483647,
+		2147483647.5,
+		Infinity,
+	]) {
+		timers.clearTimeout(schedule(() => {}, delay));
+	}
+}
+await setTimeout(2147483648);
+show("delay warnings", warnings);
+
+for (const delay of [0, -1, NaN, "invalid", "0", 0.5]) {
+	const start = performance.now();
+	for (let i = 0; i < 8; i++)
+		await new Promise((resolve) => timers.setTimeout(resolve, delay));
+	show(`minimum timeout ${delay}`, performance.now() - start >= 5);
+	const intervalStart = performance.now();
+	await new Promise((resolve) => {
+		let ticks = 0;
+		const interval = timers.setInterval(() => {
+			if (++ticks === 8) {
+				timers.clearInterval(interval);
+				resolve();
+			}
+		}, delay);
+	});
+	show(`minimum interval ${delay}`, performance.now() - intervalStart >= 5);
+}
+
+function waitUntilTimerIsDue() {
+	const until = performance.now() + 3;
+	while (performance.now() < until) {}
+}
+
+function scheduleInsideCallback(resolve) {
+	const events = [];
+	timers.setTimeout(() => {
+		events.push("timeout");
+		if (events.length === 4) resolve(events);
+	}, 0);
+	timers.setImmediate(() => {
+		events.push("immediate");
+		if (events.length === 4) resolve(events);
+	});
+	Promise.resolve().then(() => events.push("promise"));
+	process.nextTick(() => events.push("nextTick"));
+	waitUntilTimerIsDue();
+}
+show(
+	"inside I/O",
+	await new Promise((resolve, reject) => {
+		lookup("localhost", (error) => {
+			if (error) reject(error);
+			else scheduleInsideCallback(resolve);
+		});
+	}),
+);
+show(
+	"inside a timer",
+	await new Promise((resolve) => timers.setTimeout(scheduleInsideCallback, 1, resolve)),
+);
+show(
+	"nested immediates yield to due timers after queued siblings",
+	await new Promise((resolve) => {
+		const events = [];
+		function mark(label) {
+			events.push(label);
+			if (events.length === 3) resolve(events);
+		}
+		timers.setImmediate(() => {
+			timers.setTimeout(() => mark("timeout"), 0);
+			timers.setImmediate(() => mark("nested"));
+			waitUntilTimerIsDue();
+		});
+		timers.setImmediate(() => mark("sibling"));
+	}),
+);
 console.log(lines.join("\n"));

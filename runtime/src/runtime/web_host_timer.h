@@ -8,6 +8,9 @@ typedef struct MalVm MalVm;
 typedef struct MalObject MalObject;
 typedef struct MalAsyncContext MalAsyncContext;
 typedef bool (*MalHostMacrotaskDrain)(MalVm *vm);
+// A zero cutoff opens a check phase. Nested immediates belong to the next phase.
+typedef bool (*MalHostImmediateDrain)(MalVm *vm, i64 *cutoff);
+void mal_host_set_immediate_drain(MalHostImmediateDrain drain);
 typedef bool (*MalHostIdleNotify)(MalVm *vm);
 typedef int (*MalHostExitNotify)(MalVm *vm, int default_code);
 typedef bool (*MalHostTerminationCheck)(MalVm *vm);
