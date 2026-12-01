@@ -988,8 +988,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       equal to an empty Buffer and returns an empty subarray. Detaching the
       backing changes the subarray result to a construction error.
 
-- [ ] Profile the remaining Buffer allocation and method lookup costs on routed
-      requests. Dense byte arrays still take about 186 CPU ns per conversion,
+- [ ] Measure how much a watched-prototype method call can save by retaining the
+      resolved native target across argument evaluation. A warm Buffer read still
+      spends 57 instructions on the property guard. Preserve the selected callee
+      when an argument replaces the method or reenters the same call site.
+- [ ] Profile dense byte-array conversion, short UTF-8 conversion and Buffer writes
+      on routed requests. Dense byte arrays take about 186 CPU ns per conversion,
       against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
       Node by about 54 and 93 ns respectively on the shared laptop.
 

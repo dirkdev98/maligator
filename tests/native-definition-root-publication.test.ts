@@ -69,7 +69,7 @@ describe("native cached-definition root publication", () => {
 		const key = emitted.indexOf("r4 = mal_value_from_string(", load);
 		const probe = emitted.indexOf("mal_vm_try_define_property_static_cached(", load);
 		const fallback = emitted.indexOf("mal_vm_op_define_property_static_cached(", probe);
-		const call = emitted.indexOf("mal_vm_call_cached(", fallback);
+		const call = emitted.indexOf("MalCompletion call_result_", fallback);
 		expect(load).toBeGreaterThanOrEqual(0);
 		expect(key).toBeGreaterThan(load);
 		expect(probe).toBeGreaterThan(key);

@@ -11061,7 +11061,7 @@ function profileDecisionsForInstruction(
 			decisions.push(
 				decision("call.direct-compiled", "guarded", "callee-identity-guard"),
 			);
-		} else if (source.includes("mal_vm_call_cached(")) {
+		} else if (/mal_vm_call_cached(?:_method)?\(/.test(source)) {
 			decisions.push(
 				decision(
 					`${operation}.runtime-dispatch`,
@@ -15709,10 +15709,9 @@ class NativeInstructionEmission {
 		const callPlan =
 			this.context.nativePlan?.kind === "call" ? this.context.nativePlan : undefined;
 		const args = instruction.arguments;
+		const boxedArgs = args.map(this.boxedOperand.bind(this));
 		const argsExpr =
-			args.length === 0
-				? "nullptr"
-				: `((MalValue[]){ ${args.map(this.boxedOperand.bind(this)).join(", ")} })`;
+			args.length === 0 ? "nullptr" : `((MalValue[]){ ${boxedArgs.join(", ")} })`;
 		const tmp = `call_result_${this.ip}`;
 		const callResult = (value: string): string => this.callValue(instruction.dst, value);
 		const superCollectionCall = this.context.superCollectionCallAction;
@@ -17192,11 +17191,14 @@ class NativeInstructionEmission {
 				this.guardedCallPoll(),
 			];
 		}
-		// A per-site polymorphic call cache: exact native callees and ordinary compiled
-		// closures sharing a function index skip the dispatch chain. Bound, proxy, and
-		// interpreted callees stay on the slow path.
+		const callee = this.boxedOperand(instruction.callee);
+		const receiver = this.boxedOperand(instruction.thisValue);
+		const call =
+			decodeVmValueOperand(instruction.thisValue).kind === "undefined"
+				? `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`
+				: `mal_vm_call_cached_method(vm, ((MalValue[]){ ${[callee, receiver, ...boxedArgs].join(", ")} }), ${args.length})`;
 		return [
-			`MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
+			`MalCompletion ${tmp} = ${this.profileCall("call", call)};`,
 			`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 			`r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 			this.callPoll(),
@@ -21052,7 +21054,7 @@ function classAccessorCall(
 		!emission.classLayoutsEnabled ||
 		emission.coro !== null ||
 		// Only a generic call pays for the arms; direct and guarded calls are cheaper.
-		!call.some((line) => line.includes("mal_vm_call_cached("))
+		!call.some((line) => /mal_vm_call_cached(?:_method)?\(/.test(line))
 	)
 		return call;
 	const { ip } = emission;

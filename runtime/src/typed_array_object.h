@@ -128,6 +128,9 @@ const byte *mal_typed_array_name(MalTypedArrayKind kind);
  */
 u32 mal_typed_array_object_length(const MalTypedArrayObject *array);
 
+/** Capture the current length and distinguish an empty view from an invalid one. */
+bool mal_typed_array_object_extent(const MalTypedArrayObject *array, u32 *length);
+
 /**
  * IsTypedArrayOutOfBounds: true when the view's buffer is detached, or a
  * resizable buffer shrank below a length-tracking view's offset or a fixed-length

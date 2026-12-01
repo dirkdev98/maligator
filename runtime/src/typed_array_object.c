@@ -73,7 +73,7 @@ MalTypedArrayObject *mal_typed_array_object_new(
     return array;
 }
 
-static bool mal_typed_array_object_extent(
+bool mal_typed_array_object_extent(
     const MalTypedArrayObject *array, u32 *length) {
     MalArrayBufferObject *buffer = array->buffer;
     if (buffer == nullptr || buffer->detached) {

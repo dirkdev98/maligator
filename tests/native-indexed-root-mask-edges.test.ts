@@ -243,7 +243,7 @@ describe("native numeric indexed-property root publication", () => {
 			const priorEnd = source.indexOf("\n    }", priorMiss);
 			expect(source.slice(priorEnd, probe)).not.toContain(publication);
 			const end = source.indexOf("\n    }", miss);
-			const nextCall = source.indexOf("mal_vm_call_cached(", end);
+			const nextCall = source.indexOf("MalCompletion call_result_", end);
 			expect(nextCall).toBeGreaterThan(end);
 			expect(source.slice(end, nextCall)).toContain(publication);
 		},
@@ -371,7 +371,7 @@ describe("native numeric indexed-property root publication", () => {
 		const slot = privateSlot(source, 3);
 		const create = source.indexOf("r3 = mal_vm_op_create_function(");
 		const publication = source.indexOf(`__gc_slots[${slot}] = r3;`, create);
-		const invoke = source.indexOf("mal_vm_call_cached(", create);
+		const invoke = source.indexOf("MalCompletion call_result_", create);
 		expect(create).toBeGreaterThan(-1);
 		expect(publication).toBeGreaterThan(create);
 		expect(invoke).toBeGreaterThan(publication);
@@ -505,7 +505,7 @@ describe("native numeric indexed-property root publication", () => {
 		);
 		const miss = source.indexOf("mal_vm_indexed_fast_load_index(");
 		const end = source.indexOf("\n    }", miss);
-		const nextCall = source.indexOf("mal_vm_call_cached(", end);
+		const nextCall = source.indexOf("MalCompletion call_result_", end);
 		expect(nextCall).toBeGreaterThan(end);
 		expect(source.slice(source.lastIndexOf("} else {", miss), miss)).toContain(
 			"MAL_ROOT_MASK(0x28)",

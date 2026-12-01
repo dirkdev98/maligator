@@ -3390,13 +3390,17 @@ MalValue mal_vm_call_cached_value(
     i32 arg_count
 );
 
+/** The callee, receiver and arguments occupy one contiguous root span. */
+MalValue mal_vm_call_method_operands(MalVm *vm, MalValue *operands, i32 arg_count);
+
 static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_dispatch(
     MalVm *vm,
     MalValue callee,
     MalValue this_value,
     const MalValue *args,
     i32 arg_count,
-    bool check_completion
+    bool check_completion,
+    MalValue *method_operands
 ) {
     (void) check_completion;
     MalValue value;
@@ -3420,7 +3424,9 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_di
     } else
 #endif
     {
-        value = mal_vm_call_cached_value(vm, callee, this_value, args, arg_count);
+        value = method_operands != nullptr
+            ? mal_vm_call_method_operands(vm, method_operands, arg_count)
+            : mal_vm_call_cached_value(vm, callee, this_value, args, arg_count);
     }
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
@@ -3438,7 +3444,15 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached(
     const MalValue *args,
     i32 arg_count
 ) {
-    return mal_vm_call_cached_dispatch(vm, callee, this_value, args, arg_count, false);
+    return mal_vm_call_cached_dispatch(vm, callee, this_value, args, arg_count, false, nullptr);
+}
+
+/** A fixed-arity method call has already evaluated its receiver, property and arguments. */
+static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_method(
+    MalVm *vm, MalValue *operands, i32 arg_count
+) {
+    return mal_vm_call_cached_dispatch(vm, operands[0], operands[1],
+        arg_count == 0 ? nullptr : operands + 2, arg_count, false, operands);
 }
 
 /** For runtime callers outside the generated dispatch contract. */
@@ -3449,7 +3463,7 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_ch
     const MalValue *args,
     i32 arg_count
 ) {
-    return mal_vm_call_cached_dispatch(vm, callee, this_value, args, arg_count, true);
+    return mal_vm_call_cached_dispatch(vm, callee, this_value, args, arg_count, true, nullptr);
 }
 
 /**

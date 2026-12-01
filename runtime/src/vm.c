@@ -5521,7 +5521,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     i32 arg_count
 );
 
-// Out of line so link-time inlining does not copy the front into every runtime caller.
 static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count);
 
@@ -5704,12 +5703,13 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     return completion;
 }
 
-static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
-    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
+// Capture the callback before publishing roots so the compiler can reuse the dispatch check.
+static inline __attribute__((always_inline)) MalValue mal_vm_invoke_native(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalNativeFunctionCallback callback
 ) {
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
     MAL_PROFILE_NATIVE_CALL(vm, native_function);
-    MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
     if (mal_perf_stats_enabled) {
         MalString *native_name = mal_native_function_object_name(native_function);
         if (native_name != nullptr) mal_perf_native_call_name(native_name);
@@ -5718,8 +5718,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
-    MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(&ncr, this_value, mal_value_new_undefined(), callee, args, arg_count);
     vm->gc_native_frames++;
 #if MAL_PROFILE && MAL_PERF_STATS
     i32 saved_profile_site = vm->profile_current_site_id;
@@ -5729,10 +5727,21 @@ static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
     vm->profile_current_site_id = saved_profile_site;
 #endif
     vm->gc_native_frames--;
-    mal_gc_callee_roots_end(&ncr);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
+    return value;
+}
+
+static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
+) {
+    MalNativeFunctionCallback callback = mal_native_function_object_callback(
+        mal_value_to_native_function_object(callee));
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(&roots, this_value, MAL_VALUE_UNDEFINED, callee, args, arg_count);
+    MalValue value = mal_vm_invoke_native(vm, callee, this_value, args, arg_count, callback);
+    mal_gc_callee_roots_end(&roots);
     return value;
 }
 
@@ -5847,6 +5856,30 @@ __attribute__((noinline)) MAL_SCALAR_COPIES static MalValue mal_vm_call_bound_va
     return value;
 }
 
+static inline bool mal_vm_is_plain_native_call(const MalVm *vm, MalValue callee) {
+    return mal_value_is_native_function_object(callee) &&
+        callee != vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
+            mal_builtin_function_prototype_apply;
+}
+
+MalValue mal_vm_call_method_operands(MalVm *vm, MalValue *operands, i32 arg_count) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue callee = operands[0], receiver = operands[1];
+    const MalValue *args = arg_count == 0 ? nullptr : operands + 2;
+    if (!mal_vm_is_plain_native_call(vm, callee))
+        return mal_vm_call_cached_value(vm, callee, receiver, args, arg_count);
+    MAL_PERF_COUNT(call_cache_probes);
+    MAL_PERF_COUNT(call_cache_native_dispatches);
+    MalNativeFunctionCallback callback = mal_native_function_object_callback(
+        mal_value_to_native_function_object(callee));
+    MalRootSpan roots;
+    mal_gc_root(&roots, operands, arg_count + 2);
+    MalValue value = mal_vm_invoke_native(vm, callee, receiver, args, arg_count, callback);
+    mal_gc_unroot(&roots);
+    return value;
+}
+
 __attribute__((noinline)) static MalValue mal_vm_call_cached_value_fallback(
     MalVm *vm,
     MalValue callee,
@@ -5856,10 +5889,7 @@ __attribute__((noinline)) static MalValue mal_vm_call_cached_value_fallback(
 ) {
     // A plain native is the common miss of the compiled-function probe; only the call and
     // apply builtins, which forward to their receiver, and non-natives go further.
-    if (mal_value_is_native_function_object(callee) &&
-        callee != vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-            mal_builtin_function_prototype_apply) {
+    if (mal_vm_is_plain_native_call(vm, callee)) {
         MAL_PERF_COUNT(call_cache_native_dispatches);
         MalValue value = mal_vm_call_native_value(vm, callee, this_value, args, arg_count);
         return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;

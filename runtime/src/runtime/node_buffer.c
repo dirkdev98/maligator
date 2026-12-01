@@ -13,6 +13,7 @@
 #include "builtin_bigint.h"
 #include "builtin_data_view.h"
 #include "checked_size.h"
+#include "endian.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -669,7 +670,7 @@ byte *mal_node_buffer_decode_string(
 }
 
 /* Node 26's methods work on any Uint8Array receiver, not only Buffers. */
-static MalTypedArrayObject *mal_buffer_receiver(MalVm *vm, MalValue value) {
+static MalTypedArrayObject *mal_buffer_receiver_length(MalVm *vm, MalValue value, u32 *length) {
     if (!mal_value_is_typed_array_object(value) ||
         mal_value_to_typed_array_object(value)->kind != MAL_TA_UINT8) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -677,12 +678,17 @@ static MalTypedArrayObject *mal_buffer_receiver(MalVm *vm, MalValue value) {
         return nullptr;
     }
     MalTypedArrayObject *array = mal_value_to_typed_array_object(value);
-    if (mal_typed_array_object_is_out_of_bounds(array)) {
+    if (!mal_typed_array_object_extent(array, length)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "Buffer is detached or out of bounds");
         return nullptr;
     }
     return array;
+}
+
+static MalTypedArrayObject *mal_buffer_receiver(MalVm *vm, MalValue value) {
+    u32 length;
+    return mal_buffer_receiver_length(vm, value, &length);
 }
 
 static byte *mal_buffer_view_data(MalTypedArrayObject *array) {
@@ -1808,6 +1814,19 @@ static void mal_buffer_bounds_error(MalVm *vm, MalValue value, i64 last, const c
     mal_node_throw_out_of_range(vm, name == nullptr ? "offset" : name, range, value);
 }
 
+// Error formatting otherwise makes the successful integer check enter a protected stack frame.
+static __attribute__((noinline)) bool mal_buffer_access_offset_slow(
+    MalVm *vm, MalValue value, u32 length, u32 width, u32 *out) {
+    if (!mal_node_validate_number(vm, value, "offset")) return false;
+    f64 number = mal_ops_number_as_f64(value);
+    if (number >= 0 && trunc(number) == number && number + width <= length) {
+        *out = (u32) number;
+        return true;
+    }
+    mal_buffer_bounds_error(vm, value, (i64) length - width, nullptr);
+    return false;
+}
+
 static bool mal_buffer_access_offset(
     MalVm *vm, MalValue value, u32 length, u32 width, u32 *out) {
     if (mal_value_is_int32(value)) {
@@ -1817,14 +1836,7 @@ static bool mal_buffer_access_offset(
             return true;
         }
     }
-    if (!mal_node_validate_number(vm, value, "offset")) return false;
-    f64 number = mal_ops_number_as_f64(value);
-    if (number >= 0 && trunc(number) == number && number + width <= length) {
-        *out = (u32) number;
-        return true;
-    }
-    mal_buffer_bounds_error(vm, value, (i64) length - width, nullptr);
-    return false;
+    return mal_buffer_access_offset_slow(vm, value, length, width, out);
 }
 
 static bool mal_buffer_access_byte_length(MalVm *vm, MalValue value, u32 *out) {
@@ -1844,12 +1856,27 @@ static i32 mal_buffer_access_descriptor(MalValue callee) {
         mal_value_to_native_function_object(callee), 1));
 }
 
+static u64 mal_buffer_read_bits(const u8 *at, u32 width, bool little) {
+    switch (width) {
+        case 1: return at[0];
+        case 2: return little ? mal_load_u16_le(at) : mal_load_u16_be(at);
+        case 4: return little ? mal_load_u32_le(at) : mal_load_u32_be(at);
+        case 8: return little ? mal_load_u64_le(at) : mal_load_u64_be(at);
+        default: {
+            u64 bits = 0;
+            for (u32 i = 0; i < width; i++) bits = (bits << 8) | at[little ? width - 1 - i : i];
+            return bits;
+        }
+    }
+}
+
 static MalValue mal_buffer_read_number(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt;
     i32 access = mal_buffer_access_descriptor(callee);
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    u32 length;
+    MalTypedArrayObject *array = mal_buffer_receiver_length(vm, self, &length);
     if (array == nullptr) return mal_value_new_undefined();
     MalValue offset_value = argc > 0 ? args[0] : mal_value_new_undefined();
     u32 width = MAL_BUFFER_ACCESS_WIDTH(access);
@@ -1866,15 +1893,19 @@ static MalValue mal_buffer_read_number(
         offset_value = mal_value_from_i32(0);
     }
     u32 offset;
-    if (!mal_buffer_access_offset(
-            vm, offset_value, mal_typed_array_object_length(array), width, &offset)) {
+    // A growable shared backing may have changed since the receiver check.
+    if (array->buffer->shared_memory != nullptr && array->buffer->resizable)
+        length = mal_typed_array_object_length(array);
+    if (!mal_buffer_access_offset(vm, offset_value, length, width, &offset)) {
         return mal_value_new_undefined();
     }
-    byte data[8];
-    mal_buffer_view_read(array, offset, data, width);
-    bool little = MAL_BUFFER_ACCESS_LITTLE(access);
-    u64 bits = 0;
-    for (u32 i = 0; i < width; i++) bits = (bits << 8) | (u8) data[little ? width - 1 - i : i];
+    const byte *at = mal_buffer_view_data(array) + offset;
+    byte snapshot[8];
+    if (mal_buffer_view_shared(array)) {
+        mal_shared_bytes_read(snapshot, at, width);
+        at = snapshot;
+    }
+    u64 bits = mal_buffer_read_bits((const u8 *) at, width, MAL_BUFFER_ACCESS_LITTLE(access));
     switch (MAL_BUFFER_ACCESS_KIND(access)) {
         case MAL_BUFFER_NUMBER_UINT:
             return width <= 4 ? mal_value_from_u32((u32) bits) : mal_value_from_f64((f64) bits);
