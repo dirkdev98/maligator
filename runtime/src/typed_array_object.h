@@ -41,6 +41,9 @@ typedef struct MalTypedArrayObject {
     // Node Buffer branding. Buffers otherwise use the ordinary Uint8Array layout
     // and the same ArrayBuffer backing store.
     bool is_buffer;
+    // A numeric kind for writable, unshared fixed storage, MAL_TA_KIND_COUNT otherwise.
+    // Backing bytes can still move or detach, so element operations reload buffer->data.
+    u8 fixed_element_kind;
     // Stateless internal compiler buffers memoize their already-spliced runtime entry.
     i32 runtime_image_entry;
 } MalTypedArrayObject;
@@ -153,11 +156,8 @@ bool mal_typed_array_object_span(
 void mal_typed_array_copy_bytes(
     byte *dst, bool dst_shared, const byte *src, bool src_shared, usize length);
 
-/**
- * Numeric element read for a shared-backed view, out of line so inline VM fast
- * paths refresh a growable backing's length and stay race-free.
- */
-MalValue mal_typed_array_object_shared_numeric_load(
+/** Read a numeric element with the current extent and the backing store's sharing mode. */
+MalValue mal_typed_array_object_numeric_load(
     const MalTypedArrayObject *array, u32 index);
 
 /** Load/store an element's raw storage bits from a validated span. */

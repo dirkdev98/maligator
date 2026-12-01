@@ -130,6 +130,12 @@ static generated-code size and helper counts do not establish runtime cost.
       no Core code now leave the caller's expansion slots available. Guarded inlines
       keep the fallback call. Rank those sites by what copying the body saves.
 
+- [ ] Carry typed-array receiver and index proofs through scratch leases in CFG loops.
+      The two order reads in `intersect` receive boxed keys and receivers of unknown
+      kind. Keep the current extent check across calls that can detach or resize the
+      buffer. Price edge-index arithmetic separately: `CoreControlEdges.#ordinary`
+      holds a plain Array, and `row * 4 + 1` can exceed the uint32 range.
+
 - [ ] Make exact typed-array element loads cheap enough to use for int32 columns. An
       `Int32Array` load still returns a boxed `number | undefined`, so a `?? default`
       and every consumer's number check stay, and the exact load checks the buffer's

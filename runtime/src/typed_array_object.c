@@ -68,6 +68,10 @@ MalTypedArrayObject *mal_typed_array_object_new(
     array->length = length;
     array->length_tracking = length_tracking;
     array->is_buffer = false;
+    array->fixed_element_kind = buffer != nullptr && !buffer->resizable &&
+        !buffer->shared && !buffer->immutable && !length_tracking && kind < MAL_TA_BIGINT64 &&
+        (u64) byte_offset + (u64) length * mal_typed_array_sizes[kind] <= buffer->byte_length
+        ? (u8) kind : MAL_TA_KIND_COUNT;
     array->runtime_image_entry = -1;
 
     return array;
@@ -193,7 +197,7 @@ void mal_typed_array_span_store_bits(
 }
 
 
-MalValue mal_typed_array_object_shared_numeric_load(
+MalValue mal_typed_array_object_numeric_load(
     const MalTypedArrayObject *array, u32 index) {
     MalTypedArraySpan span;
     if (!mal_typed_array_object_span(array, &span) || index >= span.length) {

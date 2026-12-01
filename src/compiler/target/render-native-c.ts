@@ -12172,6 +12172,34 @@ class NativeInstructionEmission {
 			: undefined;
 	}
 
+	typedArrayIndex(key: number, numericKey: string | null, elementSize: number): string {
+		const integer = this.exactInt32Operand(key);
+		if (integer !== undefined)
+			return `mal_vm_typed_array_int32_index(${integer}, ${elementSize})`;
+		return numericKey === null
+			? `mal_vm_typed_array_boxed_numeric_index(${this.boxed(key)}, ${elementSize})`
+			: `mal_vm_typed_array_numeric_index(${numericKey})`;
+	}
+
+	typedArrayElementProbe(
+		instruction: Extract<
+			BytecodeInstruction,
+			{ opcode: "LOAD_PROPERTY" | "STORE_PROPERTY" }
+		>,
+		numericKey: string | null,
+		int32Key: string | null,
+	): string {
+		const load = instruction.opcode === "LOAD_PROPERTY";
+		const args = load ? `&__v_${this.ip}` : this.boxed(instruction.value);
+		const helper = `mal_vm_typed_array_try_${load ? "get" : "set"}`;
+		const object = this.boxed(instruction.object);
+		if (int32Key !== null)
+			return `${helper}_element(${object}, mal_vm_typed_array_int32_index(${int32Key}, 1), ${args})`;
+		if (numericKey !== null) return `${helper}_index(${object}, ${numericKey}, ${args})`;
+		const index = `__typed_index_${this.ip}`;
+		return `mal_vm_int32_index(${this.boxed(instruction.key)}, &${index}) && ${helper}_element(${object}, ${index}, ${args})`;
+	}
+
 	nativeBooleanOperand(operand: number): string | null {
 		const decoded = decodeVmValueOperand(operand);
 		if (decoded.kind === "register") {
@@ -12904,16 +12932,19 @@ class NativeInstructionEmission {
 				return [
 					`MalArrayObject *${receiverName} = ${arrayReceiver};`,
 					`MalValue __v_${this.ip};`,
+					...(!exactArray && numericKey === null
+						? [`u32 __typed_index_${this.ip};`]
+						: []),
 					int32Key !== null
 						? `if (${arrayPresent}${indexBound}mal_vm_array_try_get_proven_index(${receiverName}, (u32) ${int32Key}, &__v_${this.ip})) {`
 						: numericKey !== null
 							? `if (${arrayPresent}mal_vm_array_try_get_index(${receiverName}, ${numericKey}, &__v_${this.ip})) {`
 							: `if (${arrayPresent}mal_vm_array_try_get_value_index(${receiverName}, ${this.boxed(instruction.key)}, &__v_${this.ip})) {`,
 					`  r${instruction.dst} = ${this.callValue(instruction.dst, `__v_${this.ip}`)};`,
-					...(numericKey === null || exactArray
+					...(exactArray
 						? []
 						: [
-								`} else if (${receiverName} == nullptr && mal_vm_typed_array_try_get_index(${this.boxed(instruction.object)}, ${numericKey}, &__v_${this.ip})) {`,
+								`} else if (${receiverName} == nullptr && ${this.typedArrayElementProbe(instruction, numericKey, int32Key)}) {`,
 								`  r${instruction.dst} = ${this.callValue(instruction.dst, `__v_${this.ip}`)};`,
 							]),
 					`} else {`,
@@ -17280,7 +17311,6 @@ class NativeInstructionEmission {
 		const arrayReceiver = exactArray
 			? `mal_value_to_array_object(${this.boxed(instruction.object)})`
 			: `mal_vm_as_array(${this.boxed(instruction.object)})`;
-		const arrayPresent = exactArray ? "" : `${receiverName} && `;
 		if (instruction.opcode === "STORE_PROPERTY") {
 			const numericKey = this.nativeNumberOperand(instruction.key);
 			const int32Key =
@@ -17317,13 +17347,20 @@ class NativeInstructionEmission {
 						0
 				)
 					return fallback(position);
+				const store =
+					int32Key !== null
+						? `${indexBound}mal_vm_array_try_store_proven_index(${receiverName}, (u32) ${int32Key}, ${this.boxed(instruction.value)})`
+						: numericKey !== null
+							? `mal_vm_array_try_store(${receiverName}, ${numericKey}, ${this.boxed(instruction.value)})`
+							: `mal_vm_array_try_store_value_index(${receiverName}, ${key}, ${this.boxed(instruction.value)})`;
 				return [
 					`MalArrayObject *${receiverName} = ${arrayReceiver};`,
-					int32Key !== null
-						? `if (!(${arrayPresent}${indexBound}mal_vm_array_try_store_proven_index(${receiverName}, (u32) ${int32Key}, ${this.boxed(instruction.value)}))) {`
-						: numericKey !== null
-							? `if (!(${arrayPresent}mal_vm_array_try_store(${receiverName}, ${numericKey}, ${this.boxed(instruction.value)}))) {`
-							: `if (!(${arrayPresent}mal_vm_array_try_store_value_index(${receiverName}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.value)}))) {`,
+					...(!exactArray && numericKey === null
+						? [`u32 __typed_index_${this.ip};`]
+						: []),
+					exactArray
+						? `if (!(${store})) {`
+						: `if (!(${receiverName} ? (${store}) : (${this.typedArrayElementProbe(instruction, numericKey, int32Key)}))) {`,
 					...fallback(position),
 					`}`,
 				];
@@ -17346,7 +17383,7 @@ class NativeInstructionEmission {
 				return [
 					`if (__indexed_length_${id}_kind == 1 && ${numericKeyGuard}mal_vm_array_try_store(__indexed_length_${id}_array, ${numericKey}, ${this.boxed(instruction.value)})) {`,
 					`} else if (__indexed_length_${id}_kind == 2) {`,
-					`  mal_vm_numeric_typed_array_store_known_receiver(vm, __indexed_length_${id}_typed_array, ${numericKey}, ${this.boxed(instruction.value)}, ${this.strict});`,
+					`  mal_vm_numeric_typed_array_store_known_receiver(vm, __indexed_length_${id}_typed_array, mal_vm_typed_array_numeric_index(${numericKey}), ${this.boxed(instruction.value)}, ${this.strict}, __indexed_length_${id}_typed_array->kind);`,
 					`  ${this.throwCheck()}`,
 					`} else {`,
 					...ordinary().map((line) => `  ${line}`),
@@ -20675,7 +20712,7 @@ function emitInstruction(
 					emission.storeNumber(instruction.dst, `(f64)(${value})`),
 				];
 			}
-			const exactLoad = `${nativePlan.kind === "contained-fixed-typed-array-element" ? "mal_vm_contained_fixed_numeric_typed_array_load" : "mal_vm_exact_numeric_typed_array_load"}(mal_value_to_typed_array_object(${emission.boxed(instruction.object)}), mal_vm_typed_array_numeric_index(${index}), ${kind}, ${elementSize})`;
+			const exactLoad = `${nativePlan.kind === "contained-fixed-typed-array-element" ? "mal_vm_contained_fixed_numeric_typed_array_load" : "mal_vm_exact_numeric_typed_array_load"}(mal_value_to_typed_array_object(${emission.boxed(instruction.object)}), ${emission.typedArrayIndex(instruction.key, numericKey, elementSize)}, ${kind}, ${elementSize})`;
 			if (numericKey !== null) {
 				emission.elideFramePosition();
 				return [
@@ -20733,7 +20770,7 @@ function emitInstruction(
 					...(nativePlan.inBounds ? [] : [`}`]),
 				];
 			}
-			const exactStore = `mal_vm_numeric_typed_array_store_known_receiver(vm, mal_value_to_typed_array_object(${emission.boxed(instruction.object)}), ${key}, ${emission.boxed(instruction.value)}, ${strict});`;
+			const exactStore = `mal_vm_numeric_typed_array_store_known_receiver(vm, mal_value_to_typed_array_object(${emission.boxed(instruction.object)}), ${emission.typedArrayIndex(instruction.key, numericKey, elementSize)}, ${emission.boxed(instruction.value)}, ${strict}, ${kind});`;
 			if (numericKey !== null) return [exactStore, emission.throwCheck()];
 			if (
 				((emission.operandKind(instruction.key) ?? COMPILER_VALUE_KIND_TOP) &
