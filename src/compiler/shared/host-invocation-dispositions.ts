@@ -949,6 +949,11 @@ const memberGroups: ReadonlyArray<
 		"createConnection",
 	],
 	[
+		["HttpsAgent"],
+		"Reads the Agent's mutable session cache for the given name.",
+		"_getSession",
+	],
+	[
 		[
 			"HttpAgent",
 			"HttpsAgent",

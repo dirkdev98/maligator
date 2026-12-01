@@ -3357,6 +3357,14 @@ function httpAgentMethods(kind: "HttpAgent" | "HttpsAgent") {
 			[returned(STRING), "getName"],
 			[mutableDispatch, "createConnection"],
 		),
+		...(kind === "HttpsAgent"
+			? exportsWithContracts([
+					dynamic(
+						"Returns the session Buffer cached under the name, which callers can replace through _sessionCache.",
+					),
+					"_getSession",
+				])
+			: []),
 	]);
 }
 const httpServerProperties = exportsWithContracts(
