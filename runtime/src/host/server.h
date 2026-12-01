@@ -66,6 +66,11 @@ MalHttpServer *mal_http_server_start_stream_handler(
     MalHttpServerStreamHandler handler,
     void *data);
 
+/* An already resolved endpoint retains the resolver's IPv6 scope ID when binding. */
+MalHttpServer *mal_http_server_start_address(
+    MalVm *vm, const struct sockaddr *address, socklen_t length, int backlog, bool ipv6_only,
+    MalHttpServerStreamHandler handler, void *data);
+
 bool mal_http_server_configure_limits(
     MalHttpServer *server, const MalHttpServerLimits *limits);
 

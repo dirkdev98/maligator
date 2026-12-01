@@ -36,3 +36,22 @@ typedef struct MalTlsServerConfig MalTlsServerConfig;
 bool mal_node_net_tls_config(
     MalVm *vm, MalValue server, MalTlsServerConfig **config, bool *without_cert);
 MalValue mal_node_net_listen_error(MalVm *vm, int error, const char *host, i32 port);
+
+typedef struct MalNodeNetAddress MalNodeNetAddress;
+typedef struct MalNodeNetListen {
+    MalValue server;
+    MalValue id;
+    u16 port;
+    int backlog;
+    bool ipv6_only;
+} MalNodeNetListen;
+
+bool mal_node_net_advance_listening_id(MalVm *vm, MalValue server, MalValue *id);
+bool mal_node_net_listen_is_current(MalVm *vm, const MalNodeNetListen *listen);
+void mal_node_net_throw_already_listening(MalVm *vm);
+void mal_node_net_lookup_and_listen(MalVm *vm, MalValue host, const MalNodeNetListen *listen,
+    MalNativeFunctionCallback callback);
+/* Returns a bindable endpoint only for the current listen. Resolver errors reach the server's listeners. */
+bool mal_node_net_read_listen_lookup(MalVm *vm, MalValue callee, const MalValue *args, i32 argc,
+    MalNodeNetListen *listen, MalNodeNetAddress *address);
+bool mal_node_net_server_uses_sni(MalVm *vm, MalValue server);

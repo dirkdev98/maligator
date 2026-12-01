@@ -13,8 +13,7 @@ const server = app.listen(0, "127.0.0.1", () => {
 	checks.push(Number.isInteger(address.port) && address.port > 0);
 });
 
-const immediateAddress = server.address();
-checks.push(immediateAddress !== null && immediateAddress.port > 0);
+checks.push(server.address() === null);
 server.on("listening", () => {
 	order.push("listening-event");
 	const closeResult = server.close(() => {

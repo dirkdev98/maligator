@@ -1496,7 +1496,7 @@ static void net_tls_describe(MalVm *vm, MalNodeNetSocketState *state) {
 static bool net_tls_config_from(
     MalVm *vm, MalValue server, MalValue creds, MalTlsServerConfig **config, bool *without_cert);
 
-static bool net_server_uses_sni(MalVm *vm, MalValue server) {
+bool mal_node_net_server_uses_sni(MalVm *vm, MalValue server) {
     MalValue value;
     if (!net_get(vm, server, "_malSNICallback", &value)) return false;
     if (mal_value_is_callable(value)) return true;
@@ -2222,7 +2222,7 @@ bool mal_node_net_server_refresh_tls(MalVm *vm, MalValue server) {
 static bool net_accept_tls(
     MalVm *vm, MalValue server, MalNodeNetSocketState *socket, MalTlsServerConfig *config) {
     MalHost *host = mal_host(vm);
-    if (!(net_server_uses_sni(vm, server)
+    if (!(mal_node_net_server_uses_sni(vm, server)
             ? mal_tcp_start_tls_server_sni(host, socket->operation)
             : mal_tcp_start_tls_server(host, socket->operation, config))) {
         (void) mal_tcp_cancel(host, socket->operation);
@@ -2332,7 +2332,7 @@ static bool net_server_bind(MalVm *vm, MalValue receiver, struct sockaddr_storag
     return true;
 }
 
-static bool net_advance_listening_id(MalVm *vm, MalValue server, MalValue *id) {
+bool mal_node_net_advance_listening_id(MalVm *vm, MalValue server, MalValue *id) {
     MalValue previous;
     if (!net_get(vm, server, "_listeningId", &previous)) return false;
     f64 number;
@@ -2342,27 +2342,51 @@ static bool net_advance_listening_id(MalVm *vm, MalValue server, MalValue *id) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-/* A later listen or close supersedes this lookup before a listener owns a handle. */
-static MalValue net_server_lookup_done(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver; (void) new_target;
-    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
-    MalValue server = mal_native_function_object_get_slot(self, 0);
+bool mal_node_net_listen_is_current(MalVm *vm, const MalNodeNetListen *listen) {
     MalValue id;
-    if (!net_get(vm, server, "_listeningId", &id)
-        || id != mal_native_function_object_get_slot(self, 4)) return mal_value_new_undefined();
+    return net_get(vm, listen->server, "_listeningId", &id) && id == listen->id;
+}
+
+void mal_node_net_throw_already_listening(MalVm *vm) {
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "Listen method has been called more than once without closing.", "ERR_SERVER_ALREADY_LISTEN");
+}
+
+void mal_node_net_lookup_and_listen(MalVm *vm, MalValue host, const MalNodeNetListen *listen,
+    MalNativeFunctionCallback callback) {
+    MalValue slots[] = {listen->server, listen->id, mal_value_from_i32(listen->port),
+        mal_value_from_i32(listen->backlog), mal_value_new_boolean(listen->ipv6_only)};
+    MalValue roots[] = {host, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "doListen"), callback, slots, countof(slots)));
+    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    net_set(vm, roots[2], "all", mal_value_new_boolean(true));
+    mal_node_dns_call_lookup(vm, mal_value_new_undefined(), true, host, roots[2], roots[1]);
+    mal_gc_unroot(&root);
+}
+
+bool mal_node_net_read_listen_lookup(MalVm *vm, MalValue callee, const MalValue *args, i32 argc,
+    MalNodeNetListen *listen, MalNodeNetAddress *selected) {
+    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    *listen = (MalNodeNetListen) {
+        .server = mal_native_function_object_get_slot(self, 0),
+        .id = mal_native_function_object_get_slot(self, 1),
+        .port = (u16) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 2)),
+        .backlog = (int) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 3)),
+        .ipv6_only = mal_value_is_truthy(mal_native_function_object_get_slot(self, 4)),
+    };
+    if (!mal_node_net_listen_is_current(vm, listen)) return false;
     if (argc > 0 && mal_value_is_truthy(args[0])) {
         MalValue error = args[0];
-        net_emit(vm, server, "error", &error, 1);
-        return mal_value_new_undefined();
+        net_emit(vm, listen->server, "error", &error, 1);
+        return false;
     }
-    u16 port = (u16) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 1));
-    int backlog = (int) mal_ops_number_as_f64(mal_native_function_object_get_slot(self, 2));
-    bool ipv6_only = mal_value_is_truthy(mal_native_function_object_get_slot(self, 3));
     MalValue entry = mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, &entry, 1);
-    MalNodeNetAddress selected;
     bool found = false;
     if (argc > 1 && mal_value_is_array_object(args[1])) {
         u32 count = mal_array_object_length(mal_value_to_array_object(args[1]));
@@ -2371,22 +2395,31 @@ static MalValue net_server_lookup_done(
             if (!mal_vm_get_property(vm, args[1], mal_key_index(i), &entry)
                 || !net_get(vm, entry, "address", &ip)) goto done;
             MalNodeNetAddress candidate;
-            if (!mal_node_dns_ip_literal(ip, AF_UNSPEC, port, &candidate)) break;
+            if (!mal_node_dns_ip_literal(ip, AF_UNSPEC, listen->port, &candidate)) break;
             bool link_local = candidate.storage.ss_family == AF_INET6
                 && IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6 *) &candidate.storage)->sin6_addr);
-            if (!found || !link_local) selected = candidate;
+            if (!found || !link_local) *selected = candidate;
             found = true;
             if (!link_local) break;
         }
     }
     if (!found) mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid IP address from lookup");
-    else if (net_get(vm, server, "_listeningId", &id) && id == mal_native_function_object_get_slot(self, 4)
-        && net_server_state(server) == nullptr) {
-        (void) net_server_bind(vm, server, &selected.storage, selected.length, backlog, ipv6_only, false,
-            selected.text, port, &(char *) {nullptr});
-    }
 done:
     mal_gc_unroot(&root);
+    // Reading a resolver-supplied record can itself close or restart the listener.
+    return vm->completion.kind != MAL_COMPLETION_THROW && found && mal_node_net_listen_is_current(vm, listen);
+}
+
+static MalValue net_server_lookup_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalNodeNetListen listen;
+    MalNodeNetAddress address;
+    if (mal_node_net_read_listen_lookup(vm, callee, args, argc, &listen, &address)
+        && net_server_state(listen.server) == nullptr) {
+        (void) net_server_bind(vm, listen.server, &address.storage, address.length, listen.backlog,
+            listen.ipv6_only, false, address.text, listen.port, &(char *) {nullptr});
+    }
     return mal_value_new_undefined();
 }
 
@@ -2401,8 +2434,7 @@ static MalValue net_server_listen(
     MalValue result = undefined;
     char *path = nullptr;
     if (net_server_state(receiver) != nullptr) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "Listen method has been called more than once without closing.", "ERR_SERVER_ALREADY_LISTEN");
+        mal_node_net_throw_already_listening(vm);
         goto done;
     }
     i32 count = argc;
@@ -2439,7 +2471,7 @@ static MalValue net_server_listen(
     u16 port = 0;
     bool default_host = false;
     MalValue id;
-    if (!net_advance_listening_id(vm, receiver, &id)) goto done;
+    if (!mal_node_net_advance_listening_id(vm, receiver, &id)) goto done;
     struct sockaddr_storage address;
     socklen_t length;
     if (!mal_value_is_undefined(roots[5])) {
@@ -2456,14 +2488,8 @@ static MalValue net_server_listen(
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     }
     if (!default_host && path == nullptr) {
-        MalValue slots[] = {receiver, mal_value_from_i32(port), mal_value_from_i32(backlog),
-            mal_value_new_boolean(ipv6_only), id};
-        roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "doListen"), net_server_lookup_done, slots, countof(slots)));
-        roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
-        net_set(vm, roots[3], "all", mal_value_new_boolean(true));
-        mal_node_dns_call_lookup(vm, undefined, true, roots[4], roots[3], roots[2]);
+        MalNodeNetListen listen = {.server = receiver, .id = id, .port = port, .backlog = backlog, .ipv6_only = ipv6_only};
+        mal_node_net_lookup_and_listen(vm, host_value, &listen, net_server_lookup_done);
         if (vm->completion.kind != MAL_COMPLETION_THROW) result = receiver;
         goto done;
     }
@@ -2517,7 +2543,7 @@ static MalValue net_server_close(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) new_target; (void) callee;
     MalValue id;
-    if (!net_advance_listening_id(vm, receiver, &id)) return mal_value_new_undefined();
+    if (!mal_node_net_advance_listening_id(vm, receiver, &id)) return mal_value_new_undefined();
     MalValue callback = argc > 0 && mal_value_is_callable(args[0]) ? args[0] : mal_value_new_undefined();
     MalNodeNetServerState *state = net_server_state(receiver);
     if (state == nullptr || !state->handle_open) {

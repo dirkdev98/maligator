@@ -86,47 +86,6 @@ static MalValue node_https_agent_destroy(
     return receiver;
 }
 
-static MalValue node_https_server_listen(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) new_target; (void) callee;
-    MalValue roots[] = {receiver, mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalValue result = mal_value_new_undefined();
-    MalTlsServerConfig *config = nullptr;
-    bool without_cert = false;
-    if (!mal_node_net_tls_config(vm, roots[0], &config, &without_cert)) goto done;
-    if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_SERVER_PROTOTYPE],
-            mal_intrinsic_string_key(vm, (const byte *) "listen"), &roots[1])) {
-        goto done;
-    }
-    MalCompletion listened = mal_vm_call_value(vm, roots[1], roots[0], args, argc);
-    if (listened.kind == MAL_COMPLETION_THROW) goto done;
-    roots[1] = listened.value;
-    // The HTTP listener cannot accept before this call yields, so no plaintext connection slips in.
-    if (config != nullptr && !mal_node_http_server_set_tls(roots[0], config)) {
-        mal_tls_server_config_free(&config);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "https.Server: failed to start TLS");
-        goto done;
-    }
-    config = nullptr;
-    {
-        MalValue callback = mal_value_new_undefined(), contexts = mal_value_new_undefined();
-        if (mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "_malSNICallback"), &callback)
-            && mal_vm_get_property(vm, roots[0], mal_intrinsic_string_key(vm, (const byte *) "_contexts"), &contexts)
-            && (mal_value_is_callable(callback)
-                || (mal_value_is_array_object(contexts)
-                    && mal_array_object_length(mal_value_to_array_object(contexts)) > 0))) {
-            mal_node_http_server_enable_sni(roots[0]);
-        }
-    }
-    result = roots[1];
-done:
-    mal_tls_server_config_free(&config);
-    mal_gc_unroot(&root);
-    return result;
-}
-
 static MalValue node_https_server_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver;
@@ -167,7 +126,7 @@ static void node_https_install_server(MalVm *vm, MalObject *module) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "listen", 3,
-        node_https_server_listen);
+        mal_node_https_server_listen);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "setSecureContext", 1,
         mal_node_tls_server_set_secure_context);
     mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "addContext", 2,

@@ -1433,17 +1433,13 @@ static void server_accept_cb(void *data) {
     }
 }
 
-static MalHttpServer *server_start(
-    MalVm *vm, const char *host, u16 port, int backlog, bool ipv6_only,
-    MalHttpServerStreamHandler stream_handler,
-    void *handler_data) {
-    struct sockaddr_storage address;
-    socklen_t length;
-    const char *numeric_host = host == nullptr || host[0] == '\0' ? "0.0.0.0" : host;
-    if (!mal_net_parse_ip(numeric_host, port, &address, &length)) { errno = EINVAL; return nullptr; }
+MalHttpServer *mal_http_server_start_address(
+    MalVm *vm, const struct sockaddr *address, socklen_t length, int backlog, bool ipv6_only,
+    MalHttpServerStreamHandler stream_handler, void *handler_data) {
+    if (stream_handler == nullptr) return nullptr;
     MalHost *owner = mal_host(vm);
     int fd = mal_listener_pool_listen(owner->retain_listeners ? owner : nullptr,
-        (const struct sockaddr *) &address, length, backlog, ipv6_only);
+        address, length, backlog, ipv6_only);
     if (fd < 0) {
         return nullptr;
     }
@@ -1488,7 +1484,7 @@ static void server_fixed_handler(
 }
 
 MalHttpServer *mal_http_server_start(MalVm *vm, const char *host, u16 port) {
-    return server_start(vm, host, port, 128, false, server_fixed_handler, nullptr);
+    return mal_http_server_start_stream_handler(vm, host, port, 128, false, server_fixed_handler, nullptr);
 }
 
 MalHttpServer *mal_http_server_start_stream_handler(
@@ -1499,8 +1495,12 @@ MalHttpServer *mal_http_server_start_stream_handler(
     bool ipv6_only,
     MalHttpServerStreamHandler handler,
     void *data) {
-    if (handler == nullptr) return nullptr;
-    return server_start(vm, host, port, backlog, ipv6_only, handler, data);
+    struct sockaddr_storage address;
+    socklen_t length;
+    const char *numeric_host = host == nullptr || host[0] == '\0' ? "0.0.0.0" : host;
+    if (!mal_net_parse_ip(numeric_host, port, &address, &length)) { errno = EINVAL; return nullptr; }
+    return mal_http_server_start_address(vm, (const struct sockaddr *) &address, length, backlog, ipv6_only,
+        handler, data);
 }
 
 bool mal_http_server_configure_limits(

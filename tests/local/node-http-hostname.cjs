@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const dns = require("node:dns");
 const http = require("node:http");
 const https = require("node:https");
 const tls = require("node:tls");
@@ -65,7 +66,7 @@ function exchange(protocol, address) {
 	});
 }
 
-async function main() {
+async function systemLookup() {
 	for (const protocol of [http, https]) {
 		const server =
 			protocol === https
@@ -92,38 +93,119 @@ async function main() {
 			await close(server);
 		}
 	}
+}
 
-	const cancelled = http.createServer();
-	cancelled.on("error", (error) => {
-		throw error;
-	});
-	const oldListener = () => {
-		throw new Error("cancelled lookup started listening");
-	};
-	cancelled.listen(0, "maligator-test.invalid", oldListener);
-	await new Promise((resolve) =>
-		cancelled.close((error) => {
-			assert.equal(error.code, "ERR_SERVER_NOT_RUNNING");
-			resolve();
-		}),
-	);
-	cancelled.removeListener("listening", oldListener);
-	await context.run("listen-context", () => listen(cancelled, "localhost"));
-	await close(cancelled);
-
-	const failed = http.createServer();
-	let synchronous = true;
-	await new Promise((resolve) => {
-		failed.once("error", (error) => {
-			assert.equal(synchronous, false);
-			assert.equal(error.code, "ENOTFOUND");
-			assert.equal(error.syscall, "getaddrinfo");
-			assert.equal(failed.address(), null);
-			resolve();
+const records = [{ address: "127.0.0.1", family: 4 }];
+const cases = {
+	system: systemLookup,
+	async systemError(server) {
+		let synchronous = true;
+		await new Promise((resolve) => {
+			server.once("error", (error) => {
+				assert.equal(synchronous, false);
+				assert.equal(error.code, "ENOTFOUND");
+				assert.equal(error.syscall, "getaddrinfo");
+				assert.equal(server.address(), null);
+				resolve();
+			});
+			server.listen(0, "service.invalid");
+			synchronous = false;
 		});
-		failed.listen(0, "maligator-test.invalid");
-		synchronous = false;
-	});
+	},
+	async lookup(server) {
+		let first;
+		dns.lookup = function (host, options, done) {
+			assert.equal(this, dns);
+			assert.equal(host, "service.example");
+			assert.deepEqual(options, { all: true });
+			first = done;
+		};
+		server.listen({ host: "service.example", port: 0 });
+		first(null, [{ address: "fe80::1", family: 6 }, ...records]);
+		assert.equal(server.address().address, "127.0.0.1");
+		await close(server);
+	},
+	async alreadyListening(server) {
+		dns.lookup = (_host, _options, done) => done(null, records);
+		server.listen(0, "service.example");
+		assert.throws(() => server.listen(0, "other.example"), {
+			code: "ERR_SERVER_ALREADY_LISTEN",
+		});
+		await close(server);
+	},
+	async supersede(server) {
+		let first;
+		dns.lookup = (_host, _options, done) => {
+			first = done;
+		};
+		server.listen(0, "old.example");
+		let second;
+		dns.lookup = (_host, _options, done) => {
+			second = done;
+		};
+		server.listen(0, "service.example");
+		first(null, records);
+		assert.equal(server.address(), null);
+		second(null, records);
+		assert.equal(server.address().address, "127.0.0.1");
+		await close(server);
+	},
+	invalidPort(server) {
+		let finish;
+		dns.lookup = (_host, _options, done) => {
+			finish = done;
+		};
+		server.listen(0, "service.example");
+		assert.throws(() => server.listen(-1), { code: "ERR_SOCKET_BAD_PORT" });
+		finish(null, records);
+		assert.equal(server.address(), null);
+	},
+	async cancel(server) {
+		let finish;
+		dns.lookup = (_host, _options, done) => {
+			finish = done;
+		};
+		server.listen(0, "service.example");
+		const closed = new Promise((resolve) => server.close(resolve));
+		finish(new Error("superseded"));
+		assert.equal((await closed).code, "ERR_SERVER_NOT_RUNNING");
+		assert.equal(server.address(), null);
+	},
+	async error(server) {
+		const failure = new Error("unavailable");
+		let received;
+		server.once("error", (error) => {
+			received = error;
+		});
+		dns.lookup = (_host, _options, done) => done(failure);
+		assert.equal(server.listen(0, "service.example"), server);
+		assert.equal(received, failure);
+		assert.equal(server.address(), null);
+	},
+	thrownError(server) {
+		const failure = new Error("unavailable");
+		dns.lookup = () => {
+			throw failure;
+		};
+		assert.throws(
+			() => server.listen(0, "service.example"),
+			(error) => error === failure,
+		);
+	},
+};
+
+async function main() {
+	const selected = process.env.MAL_HTTP_HOSTNAME_CASE;
+	const original = dns.lookup;
+	for (const name of selected ? [selected] : Object.keys(cases)) {
+		try {
+			if (name === "system") await systemLookup();
+			else
+				for (const protocol of [http, https]) await cases[name](protocol.createServer());
+		} finally {
+			dns.lookup = original;
+		}
+	}
 	console.log("HTTP HOSTNAME PASS");
 }
 

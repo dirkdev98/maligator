@@ -24,6 +24,7 @@
 #include "intrinsics.h"
 #include "microtask.h"
 #include "node_dns.h"
+#include "node_dns_address.h"
 #include "node_events.h"
 #include "node_inspect.h"
 #include "node_module.h"
@@ -134,15 +135,9 @@ typedef struct MalNodeHttpServerState {
     MalValue receiver;
     MalAsyncContext *async_context;
     MalHttpServer *native;
-    MalValue pending_lookup;
     const struct MalNodeHttpServerTls *tls_operations;
-    MalTlsServerConfig *pending_tls;
     u16 port;
-    int backlog;
-    bool ipv6_only;
-    char host[MAL_NET_ADDRESS_MAX];
-    bool sni_enabled;
-    bool startup_failed;
+    char host[MAL_NET_ADDRESS_MAX + IF_NAMESIZE];
     u32 headers_timeout_ms;
     u32 request_timeout_ms;
     u32 keep_alive_timeout_ms;
@@ -169,14 +164,11 @@ typedef struct MalNodeHttpServerState {
 } MalNodeHttpServerState;
 
 typedef struct MalNodeHttpServerTls {
-    bool (*attach)(MalNodeHttpServerState *, MalHttpServer *);
+    bool (*prepare)(MalVm *, MalValue, MalTlsServerConfig **, bool *);
+    bool (*attach)(MalNodeHttpServerState *, MalTlsServerConfig *, bool);
     bool (*drain)(MalVm *, MalNodeHttpServerState *);
     typeof(mal_tls_server_config_free) *free_config;
 } MalNodeHttpServerTls;
-
-static void http_server_free_pending_tls(MalNodeHttpServerState *state) {
-    if (state->pending_tls != nullptr) state->tls_operations->free_config(&state->pending_tls);
-}
 
 typedef struct MalNodeHttpTlsError {
     int error;
@@ -2903,7 +2895,6 @@ static void http_cleanup(MalVm *vm) {
             }
         }
         *server_link = state->next;
-        http_server_free_pending_tls(state);
         free(state);
     }
     if (host != nullptr) {
@@ -4267,7 +4258,6 @@ static void http_scan_roots(MalVm *vm, void *data) {
          state = state->next) {
         if (state->vm == vm) {
             mal_gc_mark_value(state->receiver);
-            mal_gc_mark_value(state->pending_lookup);
             mal_gc_mark_value(mal_async_internal_value(
                 (MalHeapHeader *) state->async_context));
         }
@@ -5087,7 +5077,6 @@ static bool http_server_drain_tasks(MalVm *vm) {
             mal_gc_root(&root, &receiver, 1);
             *link = state->next;
             http_server_free_tls_errors(state);
-            http_server_free_pending_tls(state);
             free(state);
             MalAsyncContextScope scope;
             mal_async_context_scope_enter(vm, &scope, async_context);
@@ -5424,15 +5413,6 @@ static MalValue http_server_set_timeout(
     return receiver;
 }
 
-static bool http_server_push_inactivity_timeout(MalVm *vm, MalNodeHttpServerState *state) {
-    MalValue timeout;
-    f64 milliseconds;
-    if (!mal_vm_get_static(vm, state->receiver, (const byte *) "timeout", &timeout) ||
-        !http_timeout_duration(vm, timeout, &milliseconds)) return false;
-    mal_http_server_set_inactivity_timeout(state->native, milliseconds, http_server_inactivity_event, state);
-    return true;
-}
-
 /* Read the limits the application configured (constructor options or plain
  * assignment) into the state that backs the accessors installed afterwards. */
 static bool http_server_collect_limits(
@@ -5452,20 +5432,6 @@ static bool http_server_collect_limits(
         }
         *http_limit_field(state, (MalNodeHttpLimit) i) = parsed;
     }
-    return true;
-}
-
-static bool http_listen_host(MalValue value, char *out, usize capacity) {
-    if (!mal_value_is_string(value)) return false;
-    MalString *string = mal_value_to_string(value);
-    usize length = mal_string_length(string);
-    if (length == 0 || length >= capacity) return false;
-    const c16 *units = mal_string_code_units(string);
-    for (usize i = 0; i < length; i++) {
-        if (units[i] == 0 || units[i] > 0x7f) return false;
-        out[i] = (char) units[i];
-    }
-    out[length] = '\0';
     return true;
 }
 
@@ -5614,7 +5580,6 @@ static void http_server_tls_hello(void *data, MalHttpConn *conn, const byte *nam
 void mal_node_http_server_enable_sni(MalValue server) {
     MalNodeHttpServerState *state = http_server_state(server);
     if (state == nullptr || state->closing) return;
-    state->sni_enabled = true;
     if (state->native != nullptr) mal_http_server_set_tls_hello(state->native, http_server_tls_hello);
 }
 
@@ -5634,8 +5599,8 @@ static void http_sni_fail(
     mal_gc_root(&root, emitted, countof(emitted));
     // The error is reported here, so the close that follows must not report a hang-up too.
     mal_http_conn_tls_mark_reported(state->conn);
+    http_socket_destroy(vm, socket, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
     (void) http_call_method(vm, server, "emit", emitted, 3);
-    mal_http_conn_abort(state->conn);
     mal_gc_unroot(&root);
 }
 
@@ -5779,16 +5744,21 @@ static bool http_server_drain_tls(MalVm *vm, MalNodeHttpServerState *state) {
     return true;
 }
 
-static bool http_server_attach_tls(MalNodeHttpServerState *state, MalHttpServer *native) {
-    if (state->pending_tls != nullptr
-        && !mal_http_server_set_tls(native, state->pending_tls, http_server_tls_event, state))
-        return false;
-    state->pending_tls = nullptr;
-    if (state->sni_enabled) mal_http_server_set_tls_hello(native, http_server_tls_hello);
+static bool http_server_prepare_tls(MalVm *vm, MalValue server, MalTlsServerConfig **config, bool *sni) {
+    bool without_cert;
+    if (!mal_node_net_tls_config(vm, server, config, &without_cert)) return false;
+    *sni = mal_node_net_server_uses_sni(vm, server);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+static bool http_server_attach_tls(MalNodeHttpServerState *state, MalTlsServerConfig *config, bool sni) {
+    if (!mal_http_server_set_tls(state->native, config, http_server_tls_event, state)) return false;
+    if (sni) mal_http_server_set_tls_hello(state->native, http_server_tls_hello);
     return true;
 }
 
 static const MalNodeHttpServerTls http_server_tls_operations = {
+    .prepare = http_server_prepare_tls,
     .attach = http_server_attach_tls,
     .drain = http_server_drain_tls,
     .free_config = mal_tls_server_config_free,
@@ -5796,32 +5766,8 @@ static const MalNodeHttpServerTls http_server_tls_operations = {
 
 bool mal_node_http_server_replace_tls(MalValue server, MalTlsServerConfig *config) {
     MalNodeHttpServerState *state = http_server_state(server);
-    if (state == nullptr || state->closing) return false;
-    state->tls_operations = &http_server_tls_operations;
-    if (state->native != nullptr) return mal_http_server_replace_tls(state->native, config);
-    http_server_free_pending_tls(state);
-    state->pending_tls = config;
-    return true;
-}
-
-bool mal_node_http_server_set_tls(MalValue server, MalTlsServerConfig *config) {
-    MalNodeHttpServerState *state = http_server_state(server);
-    if (state == nullptr || state->closing) return false;
-    state->tls_operations = &http_server_tls_operations;
-    if (state->native != nullptr) return mal_http_server_set_tls(state->native, config, http_server_tls_event, state);
-    http_server_free_pending_tls(state);
-    state->pending_tls = config;
-    return true;
-}
-
-static void http_server_remove_start(MalNodeHttpServerState *state) {
-    MalNodeHttpServerState **link = &http_servers;
-    while (*link != nullptr && *link != state) link = &(*link)->next;
-    if (*link == state) *link = state->next;
-    mal_gc_write_barrier(state->pending_lookup);
-    http_server_free_pending_tls(state);
-    http_server_free_tls_errors(state);
-    free(state);
+    return state != nullptr && !state->closing && state->native != nullptr
+        && mal_http_server_replace_tls(state->native, config);
 }
 
 static MalValue http_server_emit_task(
@@ -5831,15 +5777,12 @@ static MalValue http_server_emit_task(
     MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
     MalValue server = mal_native_function_object_get_slot(task, 0);
     MalValue error = mal_native_function_object_get_slot(task, 1);
-    MalNodeHttpServerState *state = http_server_state(server);
-    if (state != nullptr && state->startup_failed && !state->closing && state->pending_lookup == callee)
-        http_server_remove_start(state);
     if (mal_value_is_undefined(error)) http_emit(vm, server, "close");
     else http_emit_error(vm, server, error);
     return mal_value_new_undefined();
 }
 
-static MalValue http_server_queue_event(MalVm *vm, MalValue server, MalValue error) {
+static void http_server_queue_event(MalVm *vm, MalValue server, MalValue error) {
     MalValue roots[] = {server, error, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -5847,84 +5790,94 @@ static MalValue http_server_queue_event(MalVm *vm, MalValue server, MalValue err
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, "serverEvent"), http_server_emit_task, roots, 2));
     mal_vm_enqueue_next_tick(vm, roots[2]);
-    MalValue task = roots[2];
     mal_gc_unroot(&root);
-    return task;
 }
 
-static void http_server_fail_start(MalVm *vm, MalNodeHttpServerState *state, MalValue error) {
-    state->listening_pending = false;
-    state->startup_failed = true;
-    mal_gc_write_barrier(state->pending_lookup);
-    state->pending_lookup = http_server_queue_event(vm, state->receiver, error);
+static bool http_server_handle_open(MalValue server) {
+    MalNodeHttpServerState *state = http_server_state(server);
+    return state != nullptr && state->native != nullptr && !state->closing;
 }
 
-static bool http_server_bind(MalVm *vm, MalNodeHttpServerState *state, const char *host) {
-    MalHttpServer *native = mal_http_server_start_stream_handler(
-        vm, host, state->port, state->backlog, state->ipv6_only, http_queue_request, state);
-    if (native == nullptr) {
-        MalValue error = mal_node_net_listen_error(vm, errno, host, state->port);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) http_server_fail_start(vm, state, error);
-        return false;
+static void http_server_bind(MalVm *vm, const MalNodeNetListen *listen, const MalNodeNetAddress *address,
+    const MalNodeHttpServerTls *tls) {
+    MalNodeHttpServerState *state = calloc(1, sizeof(*state));
+    if (state == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return;
     }
-    state->native = native;
+    MalTlsServerConfig *config = nullptr;
+    bool sni = false;
+    MalValue timeout;
+    f64 milliseconds;
+    // Option and credential getters can restart or close this listen before it owns a handle.
+    if (!http_server_collect_limits(vm, listen->server, state)
+        || !mal_vm_get_static(vm, listen->server, (const byte *) "timeout", &timeout)
+        || !http_timeout_duration(vm, timeout, &milliseconds)
+        || (tls != nullptr && !tls->prepare(vm, listen->server, &config, &sni))
+        || !mal_node_net_listen_is_current(vm, listen) || http_server_handle_open(listen->server))
+        goto discard;
+    state->vm = vm;
+    state->receiver = listen->server;
+    state->tls_operations = tls;
+    state->async_context = mal_async_context_capture(vm);
+#if MAL_REALMS
+    state->realm = vm->current_realm;
+#endif
+    state->native = mal_http_server_start_address(vm, (const struct sockaddr *) &address->storage,
+        address->length, listen->backlog, listen->ipv6_only, http_queue_request, state);
+    if (state->native == nullptr) {
+        MalValue error = mal_node_net_listen_error(vm, errno, address->text, listen->port);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_server_queue_event(vm, listen->server, error);
+        goto discard;
+    }
+    if (!http_server_push_limits(state) || (tls != nullptr && !tls->attach(state, config, sni))) {
+        mal_http_server_close(state->native, nullptr, nullptr);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to configure the HTTP listener");
+        goto discard;
+    }
+    mal_http_server_set_inactivity_timeout(state->native, milliseconds, http_server_inactivity_event, state);
     MalNetEndpoint endpoint;
-    if (mal_http_server_local_endpoint(native, &endpoint)) {
+    if (mal_http_server_local_endpoint(state->native, &endpoint)) {
         state->port = endpoint.port;
-        memcpy(state->host, endpoint.address, sizeof(state->host));
+        memcpy(state->host, endpoint.address, sizeof(endpoint.address));
     } else {
-        state->port = mal_http_server_port(native);
-        memcpy(state->host, host, strlen(host) + 1);
-    }
-    if (!http_server_push_limits(state)
-        || !http_server_push_inactivity_timeout(vm, state)
-        || (state->tls_operations != nullptr && !state->tls_operations->attach(state, native))) {
-        // No accept can run before this native call yields, so close completes synchronously.
-        mal_http_server_close(native, http_native_close_complete, state);
-        state->close_ready = false;
-        if (vm->completion.kind != MAL_COMPLETION_THROW)
-            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to configure the HTTP listener");
-        MalValue error = vm->completion.value;
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined()};
-        http_server_fail_start(vm, state, error);
-        return false;
+        state->port = mal_http_server_port(state->native);
+        memcpy(state->host, address->text, strlen(address->text) + 1);
     }
     state->listening_pending = true;
-    return true;
+    state->next = http_servers;
+    http_servers = state;
+    http_server_install_limit_accessors(vm, listen->server);
+    return;
+discard:
+    if (config != nullptr) tls->free_config(&config);
+    free(state);
 }
 
-static MalValue http_server_lookup_done(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver; (void) new_target;
-    MalValue server = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    MalNodeHttpServerState *state = http_server_state(server);
-    if (state == nullptr || state->closing || state->pending_lookup != callee)
-        return mal_value_new_undefined();
-    mal_gc_write_barrier(state->pending_lookup);
-    state->pending_lookup = mal_value_new_undefined();
-    if (argc > 0 && !mal_value_is_nil(args[0])) {
-        http_server_fail_start(vm, state, args[0]);
-        return mal_value_new_undefined();
-    }
-    char host[MAL_NET_ADDRESS_MAX];
-    struct sockaddr_storage address;
-    socklen_t length;
-    if (argc < 2 || !http_listen_host(args[1], host, sizeof(host))
-        || !mal_net_parse_ip(host, state->port, &address, &length)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid IP address from lookup");
-        return mal_value_new_undefined();
-    }
-    (void) http_server_bind(vm, state, host);
+static MalValue http_server_finish_lookup(MalVm *vm, const MalValue *args, i32 argc, MalValue callee,
+    const MalNodeHttpServerTls *tls) {
+    MalNodeNetListen listen;
+    MalNodeNetAddress address;
+    if (mal_node_net_read_listen_lookup(vm, callee, args, argc, &listen, &address)
+        && !http_server_handle_open(listen.server)) http_server_bind(vm, &listen, &address, tls);
     return mal_value_new_undefined();
 }
 
+static MalValue http_server_lookup_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    return http_server_finish_lookup(vm, args, argc, callee, nullptr);
+}
+
+static MalValue https_server_lookup_done(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    return http_server_finish_lookup(vm, args, argc, callee, &http_server_tls_operations);
+}
+
 typedef struct MalNodeHttpListenOptions {
-    u16 port;
-    int backlog;
-    bool ipv6_only;
-    char host[256];
+    MalNodeNetListen listen;
+    MalValue host;
     MalValue callback;
 } MalNodeHttpListenOptions;
 
@@ -5970,7 +5923,6 @@ static bool http_listen_backlog(MalVm *vm, MalValue value, int *out) {
 }
 
 static bool http_parse_listen_options(MalVm *vm, const MalValue *args, i32 argc, MalNodeHttpListenOptions *out) {
-    *out = (MalNodeHttpListenOptions) {.backlog = 511, .host = "0.0.0.0", .callback = mal_value_new_undefined()};
     MalValue first = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_object(first) && !mal_value_is_callable(first)) {
         MalValue value;
@@ -5987,16 +5939,13 @@ static bool http_parse_listen_options(MalVm *vm, const MalValue *args, i32 argc,
             value = mal_value_from_i32(0);
             if (!mal_vm_set_property(vm, first, port_key, value, first)) return false;
         }
-        if (!http_listen_port(vm, value, &out->port)) return false;
+        if (!http_listen_port(vm, value, &out->listen.port)) return false;
         if (!mal_vm_get_static(vm, first, (const byte *) "host", &value)) return false;
-        if (mal_value_is_truthy(value) && !http_listen_host(value, out->host, sizeof(out->host))) {
-            mal_node_throw_invalid_arg_type(vm, "options.host", "of type string", value);
-            return false;
-        }
+        out->host = value;
         if (!mal_vm_get_static(vm, first, (const byte *) "backlog", &value)) return false;
-        if (!mal_value_is_undefined(value) && !http_listen_backlog(vm, value, &out->backlog)) return false;
+        if (!mal_value_is_undefined(value) && !http_listen_backlog(vm, value, &out->listen.backlog)) return false;
         if (!mal_vm_get_static(vm, first, (const byte *) "ipv6Only", &value)) return false;
-        out->ipv6_only = mal_value_is_boolean(value) && mal_value_is_truthy(value);
+        out->listen.ipv6_only = mal_value_is_boolean(value) && mal_value_is_truthy(value);
         static const char *unsupported[] = {"path", "fd", "signal", "reusePort"};
         for (usize i = 0; i < countof(unsupported); i++) {
             if (!mal_vm_get_static(vm, first, (const byte *) unsupported[i], &value)) return false;
@@ -6008,15 +5957,12 @@ static bool http_parse_listen_options(MalVm *vm, const MalValue *args, i32 argc,
         if (argc > 1) out->callback = args[1];
     } else {
         if (mal_value_is_callable(first)) out->callback = first;
-        else if (!mal_value_is_nil(first) && !http_listen_port(vm, first, &out->port)) return false;
+        else if (!mal_value_is_nil(first) && !http_listen_port(vm, first, &out->listen.port)) return false;
         for (i32 i = 1; i < argc; i++) {
             if (mal_value_is_string(args[i])) {
-                if (!http_listen_host(args[i], out->host, sizeof(out->host))) {
-                    mal_node_throw_invalid_arg_type(vm, "host", "of type string", args[i]);
-                    return false;
-                }
+                out->host = args[i];
             } else if (mal_ops_is_number(args[i])) {
-                if (!http_listen_backlog(vm, args[i], &out->backlog)) return false;
+                if (!http_listen_backlog(vm, args[i], &out->listen.backlog)) return false;
             } else if (!mal_value_is_nil(args[i])) out->callback = args[i];
         }
     }
@@ -6028,81 +5974,50 @@ static bool http_parse_listen_options(MalVm *vm, const MalValue *args, i32 argc,
     return true;
 }
 
-static MalValue http_server_listen(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
+static MalValue http_server_start_listen(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    const MalNodeHttpServerTls *tls, MalNativeFunctionCallback lookup_done) {
+    MalValue undefined = mal_value_new_undefined();
     if (!mal_value_is_object(receiver)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Invalid HTTP server receiver");
-        return mal_value_new_undefined();
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid HTTP server receiver");
+        return undefined;
     }
-    MalNodeHttpServerState *previous = http_server_state(receiver);
-    if (previous != nullptr && previous->startup_failed && !previous->closing) {
-        http_server_remove_start(previous);
-        previous = nullptr;
+    if (http_server_handle_open(receiver)) {
+        mal_node_net_throw_already_listening(vm);
+        return undefined;
     }
-    if (previous != nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "Listen method has been called more than once");
-        return mal_value_new_undefined();
+    MalNodeHttpListenOptions options = {.listen = {.server = receiver, .backlog = 511},
+        .host = undefined, .callback = undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, &options.host, 1);
+    if (!mal_node_net_advance_listening_id(vm, receiver, &options.listen.id)
+        || !http_parse_listen_options(vm, args, argc, &options)) goto done;
+    if (http_server_handle_open(receiver)) {
+        mal_node_net_throw_already_listening(vm);
+        goto done;
     }
-
-    MalNodeHttpListenOptions options;
-    if (!http_parse_listen_options(vm, args, argc, &options)) return mal_value_new_undefined();
-    if (http_server_state(receiver) != nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Listen method has been called more than once");
-        return mal_value_new_undefined();
-    }
-
-    MalNodeHttpServerState *state = calloc(1, sizeof(MalNodeHttpServerState));
-    if (state == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "Failed to allocate server state");
-        return mal_value_new_undefined();
-    }
-    state->vm = vm;
-    state->receiver = receiver;
-    state->pending_lookup = mal_value_new_undefined();
-    state->port = options.port;
-    state->backlog = options.backlog;
-    state->ipv6_only = options.ipv6_only;
-    state->async_context = mal_async_context_capture(vm);
-#if MAL_REALMS
-    state->realm = vm->current_realm;
-#endif
-    if (!http_server_collect_limits(vm, receiver, state)) {
-        free(state);
-        return mal_value_new_undefined();
-    }
-    state->next = http_servers;
-    http_servers = state;
-    http_server_install_limit_accessors(vm, receiver);
-
-    if (!mal_value_is_undefined(options.callback)
-        && !http_once(vm, receiver, "listening", options.callback)) {
-        http_server_remove_start(state);
-        return mal_value_new_undefined();
-    }
-    if (state->closing) return receiver;
-    struct sockaddr_storage address;
-    socklen_t length;
-    if (mal_net_parse_ip(options.host, state->port, &address, &length)) {
-        (void) http_server_bind(vm, state, options.host);
+    if (!mal_value_is_undefined(options.callback) && !http_once(vm, receiver, "listening", options.callback)) goto done;
+    if (mal_value_is_truthy(options.host)) {
+        mal_node_net_lookup_and_listen(vm, options.host, &options.listen, lookup_done);
     } else {
-        state->pending_lookup = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, "lookupAndListen"), http_server_lookup_done, &receiver, 1));
-        MalValue lookup_args[] = {http_ascii_value(vm, options.host, strlen(options.host)), state->pending_lookup};
-        MalRootSpan lookup_root;
-        mal_gc_root(&lookup_root, lookup_args, countof(lookup_args));
-        (void) mal_node_dns_lookup(vm, lookup_args, 2);
-        mal_gc_unroot(&lookup_root);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) http_server_remove_start(state);
+        MalNodeNetAddress address = {.text = "0.0.0.0"};
+        (void) mal_net_parse_ip(address.text, options.listen.port, &address.storage, &address.length);
+        http_server_bind(vm, &options.listen, &address, tls);
     }
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
-    return receiver;
+done:
+    mal_gc_unroot(&root);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? undefined : receiver;
+}
+
+static MalValue http_server_listen(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return http_server_start_listen(vm, receiver, args, argc, nullptr, http_server_lookup_done);
+}
+
+MalValue mal_node_https_server_listen(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return http_server_start_listen(vm, receiver, args, argc, &http_server_tls_operations, https_server_lookup_done);
 }
 
 static MalValue http_server_address(
@@ -6161,12 +6076,10 @@ static MalValue http_server_close(
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
+    MalValue id;
+    if (!mal_node_net_advance_listening_id(vm, receiver, &id)) return mal_value_new_undefined();
     MalNodeHttpServerState *state = http_server_state(receiver);
-    if (state == nullptr || state->closing) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "Server is not running");
-        return mal_value_new_undefined();
-    }
+    bool running = state != nullptr && !state->closing && state->native != nullptr;
     if (argc > 0 && !mal_value_is_undefined(args[0])) {
         if (!mal_value_is_callable(args[0])) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
@@ -6174,7 +6087,7 @@ static MalValue http_server_close(
             return mal_value_new_undefined();
         }
         MalValue callback = args[0];
-        if (state->native == nullptr) {
+        if (!running) {
             callback = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
                 &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
                 mal_intrinsic_ascii(vm, "closeCallback"), http_server_pending_close_callback, &callback, 1));
@@ -6186,12 +6099,13 @@ static MalValue http_server_close(
             return mal_value_new_undefined();
         }
     }
+    if (!running) {
+        if (state == nullptr || state->native == nullptr) http_server_queue_event(vm, receiver, mal_value_new_undefined());
+        return receiver;
+    }
     state->closing = true;
     state->listening_pending = false;
-    mal_gc_write_barrier(state->pending_lookup);
-    state->pending_lookup = mal_value_new_undefined();
-    if (state->native == nullptr) state->close_ready = true;
-    else mal_http_server_close(state->native, http_native_close_complete, state);
+    mal_http_server_close(state->native, http_native_close_complete, state);
     return receiver;
 }
 
@@ -6408,6 +6322,7 @@ static MalValue http_server_constructor(
         vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR],
         roots[4], nullptr, 0);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        http_define_own(vm, roots[4], "_listeningId", mal_value_from_i32(1));
         http_server_install_timeout(vm, roots[4]);
         for (usize i = 0; i < countof(http_limit_names); i++) {
             http_define_own(vm, roots[4], http_limit_names[i],

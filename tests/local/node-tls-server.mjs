@@ -409,11 +409,9 @@ async function sniCase(label, server, servername) {
 // An SNICallback that throws fails that connection instead of leaving its handshake pending.
 async function throwingSni(label, server) {
 	const events = [];
-	server.on("tlsClientError", (error, socket) =>
-		events.push(
-			`tlsClientError ${error.message} ${label === "tls" ? socket.destroyed : "-"}`,
-		),
-	);
+	server.on("tlsClientError", (error, socket) => {
+		events.push(`tlsClientError ${error.message} ${socket.destroyed}`);
+	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const socket = await connectClient(server.address().port, {
 		servername: "attacker.example",

@@ -840,9 +840,6 @@ completions.
       Rustls. Keep TLS cancellation and teardown correct under GC stress and partial
       connection failure.
 
-- [ ] Give the https socket facade `destroyed`, so a throwing SNICallback reports true
-      in `tlsClientError` listeners.
-
 - [ ] Confirm SNI context matching against CVE-2026-48928 once details are published,
       and SQLite 3.53.3 against CVE-2026-69867.
 

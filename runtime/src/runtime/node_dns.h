@@ -10,9 +10,6 @@ void mal_host_install_node_dns_promises(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch);
 
-/* Callback-style dns.lookup(hostname, options, callback), for modules that resolve names as Node's call it. */
-MalValue mal_node_dns_lookup(MalVm *vm, const MalValue *args, i32 argc);
-
 /* A missing override selects the current dns.lookup export. Server and datagram
  * lookups call it as a method; client sockets call the detached function. */
 void mal_node_dns_call_lookup(MalVm *vm, MalValue lookup, bool method, MalValue hostname,

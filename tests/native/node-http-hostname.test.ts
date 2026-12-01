@@ -21,18 +21,26 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-it.each(["compiled", "interpreted"] as const)(
-	"resolves HTTP and HTTPS listeners and cancels pending lookups in %s code",
-	(backend) => {
-		expect(runToStdout(binaries[backend])).toContain("HTTP HOSTNAME PASS");
-	},
-);
+const cases = [
+	["system", "serves requests after system DNS resolution in the listen context"],
+	["systemError", "reports a system DNS failure asynchronously"],
+	["lookup", "binds the first non-link-local address returned by the current dns.lookup"],
+	["alreadyListening", "rejects a second listen once the handle is open"],
+	["supersede", "uses the latest resolver when a second listen supersedes a lookup"],
+	["invalidPort", "invalidates a pending lookup when another listen rejects its port"],
+	["cancel", "discards a resolver error after close"],
+	["error", "emits the original error during the resolver callback"],
+	["thrownError", "propagates an exception thrown by the resolver"],
+];
 
-it.each(["compiled", "interpreted"] as const)(
-	"retains pending listeners, TLS configuration and async context under GC stress in %s code",
-	(backend) => {
-		expect(runToStdout(binaries[backend], { env: STRESS_ENV })).toContain(
-			"HTTP HOSTNAME PASS",
-		);
-	},
-);
+for (const backend of ["compiled", "interpreted"] as const) {
+	it.each(cases)(`%s: %s in ${backend} code`, (selection) => {
+		for (const stress of [{}, STRESS_ENV]) {
+			expect(
+				runToStdout(binaries[backend], {
+					env: { ...stress, MAL_HTTP_HOSTNAME_CASE: selection },
+				}),
+			).toContain("HTTP HOSTNAME PASS");
+		}
+	});
+}

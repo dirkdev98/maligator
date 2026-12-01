@@ -1350,10 +1350,6 @@ static MalValue dns_lookup(
     return dns_lookup_impl(vm, args, argc, false);
 }
 
-MalValue mal_node_dns_lookup(MalVm *vm, const MalValue *args, i32 argc) {
-    return dns_lookup_impl(vm, args, argc, false);
-}
-
 void mal_node_dns_call_lookup(MalVm *vm, MalValue lookup, bool method, MalValue hostname,
     MalValue options, MalValue callback) {
     MalValue undefined = mal_value_new_undefined();

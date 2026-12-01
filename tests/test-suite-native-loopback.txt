@@ -33,6 +33,7 @@ tests/native/node-net.test.ts
 tests/native/node-socket-resolver.test.ts
 tests/native/node-stream-finished-legacy.test.ts
 tests/native/node-process-events.test.ts
+tests/native/node-tls-server.test.ts
 tests/native/node-tls.test.ts
 tests/native/postgres-auth.test.ts
 tests/native/server.test.ts
