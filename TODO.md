@@ -481,11 +481,12 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       about 5.7% of self-compile's retired instructions (about 9% of cycles) and 5.3%
       of Express's. Freeing the side buffers dead cells own costs 151 to 210
       instructions each inside the sweeps (0.9% of self-compile, mostly Sets, Maps and
-      iterators; 2.2% of Express, objects and arrays with out-of-line storage); inline
-      small storage or let the sweep free buffers with their owner. A young empty Map
-      or Set owns no storage and a finished iterator no pin, but a non-empty or old
-      Map or Set keeps its entries in a separate descriptor even when it holds one to
-      four, and an iterator abandoned before it finishes keeps its pin and finalizer.
+      iterators; 2.2% of Express, objects and arrays with out-of-line storage).
+      Measure GC-managed entry storage that keeps hashed lookups on their current path
+      and preserves storage pins for live iterators. On the frozen one-file compiler,
+      75% of Maps and 83% of Sets held at most one entry. A tagged inline singleton
+      cut deferred owners from 3.88M to 1.82M, but slowed Map and Set operations by 3%
+      to 6% and raised total GC pause time.
       Object literals with conditional spreads start with one slot though their
       maximum size is known, and some array literals grow past their length while
       being built. Sizing objects per allocation site is stable (p95 equals max at
@@ -1254,8 +1255,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       mutator runs them in allocation-paced safepoint steps, prefetching each owner's
       cell and first owned buffer a few owners ahead, since most of their cost is
       cache misses on owners last touched a nursery earlier. `MAL_GC_STATS` splits the
-      steps by type (`deferred_<type>_*`). Map and Set owners still miss on the
-      payload and slots behind their storage descriptor. Owned-only finalizers
+      steps by type (`deferred_<type>_*`). Measure the cost of the second cache miss
+      on Map and Set payloads and hash slots behind the descriptor. Compare total
+      pause time and minor survivor visits alongside deferred sweep time. Owned-only finalizers
       (strings, arrays, objects without prototype or captured-stack flags) could run on
       a worker once RAW buffers have a free path safe against the mutator's allocator,
       such as per-block remote free lists merged at safepoints, but the mutator would
