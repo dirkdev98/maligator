@@ -1146,6 +1146,7 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT] = "node_sqlite_database",
     [MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT] = "node_sqlite_statement",
     [MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT] = "node_fs_file_handle",
+    [MAL_HEAP_NODE_FS_DIR_OBJECT] = "node_fs_dir",
     [MAL_HEAP_FFI_HANDLE_OBJECT] = "ffi_handle",
     [MAL_HEAP_ASYNC_CONTEXT] = "async_context",
     [MAL_HEAP_ASYNC_LOCAL_STORAGE_STATE] = "async_local_storage_state",

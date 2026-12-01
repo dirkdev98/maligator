@@ -541,6 +541,8 @@ typedef enum MalHeapType : u8 {
     MAL_HEAP_WEAK_SET_OBJECT,
     /** Private aggregation state retained by typed Promise.all reactions. */
     MAL_HEAP_PROMISE_COMBINATOR_STATE,
+    /** A node:fs Dir with a finalizable directory stream and its buffered entries. */
+    MAL_HEAP_NODE_FS_DIR_OBJECT,
 
     /**
      * Sentinel: number of distinct heap types. Must stay last. Sizes the baked

@@ -1070,6 +1070,7 @@ static MalProfileAllocationFamily mal_profile_family_for_heap_type(MalHeapType t
         case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
         case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
         case MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT:
+        case MAL_HEAP_NODE_FS_DIR_OBJECT:
         case MAL_HEAP_FFI_HANDLE_OBJECT:
         case MAL_HEAP_ASYNC_CONTEXT:
         case MAL_HEAP_ASYNC_LOCAL_STORAGE_STATE:

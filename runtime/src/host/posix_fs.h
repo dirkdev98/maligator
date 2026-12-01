@@ -1,6 +1,7 @@
 #pragma once
 
 #include "./defaults.h"
+#include <dirent.h>
 
 /*
  * Synchronous filesystem primitives (host layer). Thin, engine-neutral wrappers
@@ -193,6 +194,10 @@ int mal_posix_fs_utimes(const char *path,
 
 /* lstat(2) `path` into `*out` (does not follow symlinks). */
 int mal_posix_fs_lstat(const char *path, MalPosixStat *out);
+
+/* Read at most limit entries from an open stream, skipping dot entries. An empty
+ * batch means EOF. The caller owns the stream and releases each successful batch. */
+int mal_posix_fs_readdir_batch(DIR *dir, usize limit, MalPosixDirent **out_entries, usize *out_count);
 
 /* Read the directory at `path` into a fresh malloc'd array (*out_entries,
  * *out_count), skipping "." and "..". Each entry's `type` is the entry's own type

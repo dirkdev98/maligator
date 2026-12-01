@@ -639,16 +639,12 @@ static bool posix_append_dirent(MalPosixDirent **entries, usize *capacity, usize
     return true;
 }
 
-int mal_posix_fs_readdir(const char *path, MalPosixDirent **out_entries, usize *out_count) {
-    DIR *dir = opendir(path);
-    if (dir == nullptr) {
-        return errno;
-    }
+int mal_posix_fs_readdir_batch(DIR *dir, usize limit, MalPosixDirent **out_entries, usize *out_count) {
     usize cap = 0;
     usize count = 0;
     MalPosixDirent *arr = nullptr;
     int err = 0;
-    for (;;) {
+    while (count < limit) {
         errno = 0; // readdir returns null both at end-of-stream and on error
         struct dirent *de = readdir(dir);
         if (de == nullptr) {
@@ -664,9 +660,6 @@ int mal_posix_fs_readdir(const char *path, MalPosixDirent **out_entries, usize *
         }
         count++;
     }
-    if (closedir(dir) != 0 && err == 0) {
-        err = errno;
-    }
     if (err != 0) {
         mal_posix_fs_free_dirents(arr, count);
         return err;
@@ -674,6 +667,21 @@ int mal_posix_fs_readdir(const char *path, MalPosixDirent **out_entries, usize *
     *out_entries = arr;
     *out_count = count;
     return 0;
+}
+
+int mal_posix_fs_readdir(const char *path, MalPosixDirent **out_entries, usize *out_count) {
+    DIR *dir = opendir(path);
+    if (dir == nullptr) {
+        return errno;
+    }
+    int err = mal_posix_fs_readdir_batch(dir, SIZE_MAX, out_entries, out_count);
+    if (closedir(dir) != 0 && err == 0) {
+        err = errno;
+        mal_posix_fs_free_dirents(*out_entries, *out_count);
+        *out_entries = nullptr;
+        *out_count = 0;
+    }
+    return err;
 }
 
 static char *posix_join_path(const char *parent, const char *name) {
