@@ -590,6 +590,10 @@ distinct when measuring text work.
       the one-cell result (about 140) and capture substrings (about 105). Misses pay
       the same entry frame (80 of 166), and results with `d`-flag `indices` still
       build through reserve and appends.
+      Raw Express makes five route RegExp calls per request, with 0.9 hits and 0.1 captured
+      parameters. A straight-line matcher saved 142 instructions per request in a replay
+      of those calls. Raw Express measured -0.35% over 18 pairs, below the 0.8% target.
+      Look for callers that hit the result and capture paths more often.
 
 - [ ] Reuse one-unit strings above 0xFF. `mal_intrinsic_code_unit` caches units up to
       0xFF only, so `str[i]`, `charAt`, `for...of` and the String iterator allocate a
