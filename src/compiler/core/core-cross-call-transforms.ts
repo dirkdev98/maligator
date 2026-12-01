@@ -2513,6 +2513,12 @@ function offerFunctionCandidates(
 			!open &&
 			!readAccessor &&
 			synchronousCallback === undefined;
+		const replacesCallWithoutGrowth =
+			invocation === "call" &&
+			!open &&
+			!readAccessor &&
+			synchronousCallback === undefined &&
+			generatedCodeCost === 0;
 		const offered = service.offer(
 			Object.freeze({
 				kind:
@@ -2573,7 +2579,7 @@ function offerFunctionCandidates(
 									callbackInline!.function.valueCapacity)) +
 						consumerDuplication +
 						(open ? 4 : 1),
-				expansive: localCaptureContext === undefined,
+				expansive: localCaptureContext === undefined && !replacesCallWithoutGrowth,
 				...(target === functionId
 					? { unsupportedReason: "recursive" as const }
 					: inline === undefined

@@ -126,8 +126,9 @@ static generated-code size and helper counts do not establish runtime cost.
       with more than four defining classes. Guarded direct calls alone don't pay:
       `mal_vm_call_cached` already saves all but about 10 instructions per call, and
       converting 354M calls made self-compile 0.5% slower with 3.6% more code. Inlining
-      saves 99 to 137 per call on small bodies, so the open question is which sites
-      deserve the budget.
+      saves 99 to 137 per call on small bodies. Exact calls whose inlined body adds
+      no Core code now leave the caller's expansion slots available. Guarded inlines
+      keep the fallback call. Rank those sites by what copying the body saves.
 
 - [ ] Make exact typed-array element loads cheap enough to use for int32 columns. An
       `Int32Array` load still returns a boxed `number | undefined`, so a `?? default`
