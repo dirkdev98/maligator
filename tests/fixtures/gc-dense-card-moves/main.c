@@ -7,8 +7,8 @@
 
 extern const MalRuntimeImage mal_runtime_image;
 
-static MalObject *targets[6];
-static u32 finalized[6];
+static MalObject *targets[7];
+static u32 finalized[7];
 
 static void count_finalized(MalHeapHeader *cell) {
     for (usize i = 0; i < countof(targets); i++) {
@@ -22,8 +22,8 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
-    MalArrayObject *arrays[4];
-    MalValue roots[4];
+    MalArrayObject *arrays[5];
+    MalValue roots[5];
     for (usize i = 0; i < countof(arrays); i++) {
         arrays[i] = mal_array_object_new(&vm.heap, nullptr);
         roots[i] = mal_value_from_array_object(arrays[i]);
@@ -39,6 +39,14 @@ int main(void) {
         if (!mal_heap_mark_is_old(arrays[i]->object.header.mark)) return 2;
     }
     if (arrays[2]->object.header.dirty || arrays[3]->object.header.dirty) return 2;
+    // A minor that traces the array through its card moves its scan frontier to the end,
+    // so the next young append records a range starting there.
+    if (!mal_array_object_fresh_dense_append(
+        arrays[4], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 2;
+    vm.heap.next_gc_at = 1;
+    mal_gc_poll = true;
+    mal_gc_safepoint(&vm);
+    if (arrays[4]->minor_scan_start != arrays[4]->dense_count) return 2;
     for (usize i = 0; i < countof(targets); i++) {
         targets[i] = mal_object_new(&vm.heap, nullptr);
     }
@@ -60,10 +68,12 @@ int main(void) {
     };
     if (!mal_array_object_dense_splice(arrays[3], 1, 1, spliced, countof(spliced)) ||
         !mal_array_object_dense_splice(arrays[3], 5, 1, nullptr, 0)) return 4;
+    if (!mal_array_object_fresh_dense_append(arrays[4], mal_value_from_object(targets[6]))) return 4;
+    mal_array_object_dense_reverse(arrays[4]);
     MalArrayObject *owners[] = {
-        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3],
+        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3], arrays[4],
     };
-    const u32 positions[] = {0, 0, 1, 2, 2, 3};
+    const u32 positions[] = {0, 0, 1, 2, 2, 3, 0};
     for (usize i = 0; i < countof(targets); i++) {
         if (owners[i]->elements[positions[i]] != mal_value_from_object(targets[i])) return 5;
     }

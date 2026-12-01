@@ -546,13 +546,16 @@ bool mal_array_object_dense_unshift_many(
 
 void mal_array_object_dense_reverse(MalArrayObject *array) {
     u32 count = array->dense_count;
-    // No safepoint interrupts this permutation; whole-array tracing and owner cards see the same edges.
+    // No safepoint interrupts this permutation, so whole-array tracing sees the same edges.
     for (u32 left = 0; left < count / 2; left++) {
         u32 right = count - 1 - left;
         MalValue swap = array->elements[left];
         array->elements[left] = array->elements[right];
         array->elements[right] = swap;
     }
+    // A range card holds young elements only from the scan frontier up; reversing moves
+    // them below it, so the next minor scans the whole array.
+    if (array->object.header.dirty == MAL_REMEMBERED_ARRAY_RANGE) array->minor_scan_start = 0;
     mal_perf_collection_mutation(array, array->length);
 }
 
