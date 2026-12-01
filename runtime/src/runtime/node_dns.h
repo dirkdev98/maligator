@@ -17,6 +17,6 @@ MalValue mal_node_dns_lookup(MalVm *vm, const MalValue *args, i32 argc);
  * 'hostname'" or "The property 'options.host'". */
 void mal_node_dns_throw_null_bytes(MalVm *vm, const char *subject, MalValue value);
 
-/** Node's code and libuv's UV_EAI_* errno for a getaddrinfo `status`; EAI_SYSTEM reports
- * `system_errno`'s code instead. */
-void mal_node_dns_error_code(int status, int system_errno, const char **code, int *errno_out);
+/* Node's DNSException for a system resolver failure, including the hostname looked up. */
+MalValue mal_node_dns_system_error(
+    MalVm *vm, const char *syscall, int status, int system_errno, const char *hostname);

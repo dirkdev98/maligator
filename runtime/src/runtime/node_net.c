@@ -56,6 +56,12 @@ typedef struct MalNodeNetWrite {
     struct MalNodeNetWrite *next;
 } MalNodeNetWrite;
 
+typedef struct MalNodeNetAddress {
+    struct sockaddr_storage storage;
+    socklen_t length;
+    char text[MAL_NET_ADDRESS_MAX];
+} MalNodeNetAddress;
+
 typedef struct MalNodeNetSocketState {
     MalVm *vm;
     MalValue receiver;
@@ -74,8 +80,7 @@ typedef struct MalNodeNetSocketState {
     MalNodeNetWrite *write_tail;
     /* Owned UTF-8 Unix socket path for pipe connections, else null. */
     char *path;
-    struct sockaddr_storage *addresses;
-    socklen_t *address_lengths;
+    MalNodeNetAddress *addresses;
     usize address_count;
     usize address_index;
     usize queued_write_bytes;
@@ -343,7 +348,6 @@ static void net_state_free(MalNodeNetSocketState *state) {
         write = next;
     }
     free(state->addresses);
-    free(state->address_lengths);
     net_release_client_config(state->vm, &state->tls_config);
     free(state->path);
     free(state);
@@ -385,31 +389,6 @@ static MalValue net_error(MalVm *vm, int error) {
 
 static MalValue net_utf8_value(MalVm *vm, const char *text) {
     return mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) text, strlen(text)));
-}
-
-/* Node's UVExceptionWithHostPort for a pipe: `connect ENOENT /path` with errno, syscall and address. */
-static MalValue net_pipe_error(MalVm *vm, int error, const char *syscall, const char *path) {
-    MalValue roots[] = {net_error(vm, error), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (mal_value_is_object(roots[0])) {
-        const char *code = net_errno_code(error);
-        usize capacity = strlen(syscall) + strlen(code) + strlen(path) + 3;
-        char *message = malloc(capacity);
-        if (message != nullptr) {
-            snprintf(message, capacity, "%s %s %s", syscall, code, path);
-            roots[1] = net_utf8_value(vm, message);
-            free(message);
-            net_set(vm, roots[0], "message", roots[1]);
-        }
-        net_set(vm, roots[0], "errno", mal_value_from_i32(-error));
-        roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) syscall));
-        net_set(vm, roots[0], "syscall", roots[1]);
-        roots[1] = net_utf8_value(vm, path);
-        net_set(vm, roots[0], "address", roots[1]);
-    }
-    mal_gc_unroot(&root);
-    return roots[0];
 }
 
 /* lib/net.js isPipeName: a string that does not convert to a non-negative number. */
@@ -725,34 +704,10 @@ static bool net_start_address(
 
 static bool net_start_next_address(MalNodeNetSocketState *state) {
     while (state->address_index < state->address_count) {
-        usize index = state->address_index++;
-        if (net_start_address(state, (const struct sockaddr *) &state->addresses[index],
-                state->address_lengths[index])) {
-            state->resolving = false;
-            return true;
-        }
+        const MalNodeNetAddress *address = &state->addresses[state->address_index++];
+        if (net_start_address(state, (const struct sockaddr *) &address->storage, address->length)) return true;
     }
     return false;
-}
-
-static bool net_store_addresses(
-    MalNodeNetSocketState *state, const struct sockaddr_storage *addresses, const socklen_t *lengths, usize count) {
-    struct sockaddr_storage *stored = calloc(count, sizeof(*stored));
-    socklen_t *stored_lengths = calloc(count, sizeof(*stored_lengths));
-    if (stored == nullptr || stored_lengths == nullptr) {
-        free(stored);
-        free(stored_lengths);
-        return false;
-    }
-    memcpy(stored, addresses, count * sizeof(*stored));
-    memcpy(stored_lengths, lengths, count * sizeof(*stored_lengths));
-    free(state->addresses);
-    free(state->address_lengths);
-    state->addresses = stored;
-    state->address_lengths = stored_lengths;
-    state->address_count = count;
-    state->address_index = 0;
-    return true;
 }
 
 static bool net_pump_writes(MalNodeNetSocketState *state);
@@ -782,22 +737,21 @@ static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallbac
 static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 
 static bool net_lookup_address(MalValue address, MalValue family, u16 port,
-    struct sockaddr_storage *out, socklen_t *length) {
+    MalNodeNetAddress *out) {
     if (!mal_value_is_string(address) || !mal_ops_is_number(family)) return false;
     f64 number = mal_ops_number_as_f64(family);
     if (number != 4 && number != 6) return false;
-    char text[MAL_NET_ADDRESS_MAX + 1];
     MalString *string = mal_value_to_string(address);
     usize count = mal_string_length(string);
-    if (count > MAL_NET_ADDRESS_MAX) return false;
+    if (count >= sizeof out->text) return false;
     const c16 *units = mal_string_code_units(string);
     for (usize i = 0; i < count; i++) {
-        if (units[i] > 0x7f) return false;
-        text[i] = (char) units[i];
+        if (units[i] == 0 || units[i] > 0x7f) return false;
+        out->text[i] = (char) units[i];
     }
-    text[count] = '\0';
-    return mal_net_parse_ip(text, port, out, length)
-        && out->ss_family == (number == 4 ? AF_INET : AF_INET6);
+    out->text[count] = '\0';
+    return mal_net_parse_ip(out->text, port, &out->storage, &out->length)
+        && out->storage.ss_family == (number == 4 ? AF_INET : AF_INET6);
 }
 
 /* Slots: [socket, host, single]; lib/net.js emitLookup for lookupAndConnect and lookupAndConnectMultiple. */
@@ -813,8 +767,7 @@ static MalValue net_lookup_done(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool single = mal_value_is_truthy(mal_native_function_object_get_slot(self, 2));
-    struct sockaddr_storage *addresses = nullptr;
-    socklen_t *lengths = nullptr;
+    MalNodeNetAddress *addresses = nullptr;
     usize count = 0;
     MalNodeNetSocketState *state = nullptr;
     if (single) {
@@ -839,8 +792,7 @@ static MalValue net_lookup_done(
         if (!(total >= 0) || total > 4096) total = 0;
     }
     addresses = calloc(total > 0 ? (usize) total : 1, sizeof(*addresses));
-    lengths = calloc(total > 0 ? (usize) total : 1, sizeof(*lengths));
-    if (addresses == nullptr || lengths == nullptr) {
+    if (addresses == nullptr) {
         mal_vm_throw_allocation_error(vm);
         goto done;
     }
@@ -859,10 +811,14 @@ static MalValue net_lookup_done(
             state = net_state(roots[0]);
             if (state == nullptr || state->destroyed || !state->resolving) goto done;
         }
-        if (net_lookup_address(roots[5], roots[6], state->port, &addresses[count], &lengths[count])) count++;
+        if (net_lookup_address(roots[5], roots[6], state->port, &addresses[count])) count++;
     }
     if (count == 0) goto invalid;
-    if (!net_store_addresses(state, addresses, lengths, count) || !net_start_next_address(state)) {
+    state->resolving = false;
+    state->addresses = addresses;
+    state->address_count = count;
+    addresses = nullptr;
+    if (!net_start_next_address(state)) {
         roots[2] = net_error(vm, EIO);
         net_next_tick(vm, roots[0], net_destroy_task, &roots[2], 1);
         goto done;
@@ -878,7 +834,6 @@ invalid:
     }
 done:
     free(addresses);
-    free(lengths);
     mal_gc_unroot(&root);
     return undefined;
 }
@@ -999,11 +954,16 @@ static MalValue net_socket_connect_config(
         started = net_start_address(state, (const struct sockaddr *) &pipe_address, pipe_length);
     } else {
         state->port = (u16) port_number;
-        struct sockaddr_storage numeric;
-        socklen_t numeric_length;
+        MalNodeNetAddress numeric;
         // lib/net.js lookupAndConnect: an IP host connects without any lookup.
-        if (mal_net_parse_ip(host, state->port, &numeric, &numeric_length)) {
-            started = net_store_addresses(state, &numeric, &numeric_length, 1) && net_start_next_address(state);
+        if (mal_net_parse_ip(host, state->port, &numeric.storage, &numeric.length)) {
+            snprintf(numeric.text, sizeof numeric.text, "%s", host);
+            state->addresses = malloc(sizeof numeric);
+            if (state->addresses != nullptr) {
+                state->addresses[0] = numeric;
+                state->address_count = 1;
+            }
+            started = net_start_next_address(state);
         } else {
             state->resolving = true;
             lookup = true;
@@ -1915,8 +1875,12 @@ static void net_dispatch_terminal(
         error = mal_value_new_undefined();
     } else if (task->result == MAL_HOST_TERMINAL_ERROR && mal_value_is_nil(error)) {
         int code = terminal == nullptr ? EIO : terminal->error;
-        error = state->path != nullptr && !state->connected
-            ? net_pipe_error(vm, code, "connect", state->path) : net_error(vm, code);
+        if (!state->connected && (state->path != nullptr || state->address_index != 0)) {
+            const char *address = state->path != nullptr ? state->path : state->addresses[state->address_index - 1].text;
+            error = mal_node_socket_error(vm, code, "connect", address, state->port);
+        } else {
+            error = net_error(vm, code);
+        }
     }
     if (mal_value_is_nil(state->destroy_error) && !mal_value_is_nil(error))
         net_emit(vm, state->receiver, "error", &error, 1);

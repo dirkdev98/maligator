@@ -17,6 +17,7 @@
 #include "intrinsics.h"
 #include "mal_url.h"
 #include "mal_zlib.h"
+#include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
 #include "promise_object.h"
@@ -889,8 +890,10 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
     if (!client->aborted && task->result != MAL_HOST_TERMINAL_OK) {
         const char *reason = result != nullptr && result->error != nullptr ? result->error
             : task->result == MAL_HOST_TERMINAL_CANCELLED ? "the request was cancelled" : "network error";
-        if (!client->head_seen) fetch_fail(vm, client, fetch_failure(vm, reason));
-        else fetch_fail(vm, client, fetch_type_error(vm, "terminated", fetch_cause(vm, reason)));
+        MalValue cause = result != nullptr && result->failure == MAL_HTTP_CLIENT_FAILURE_CONNECT
+            ? mal_node_socket_error(vm, result->error_number, result->syscall, result->address, result->port)
+            : fetch_cause(vm, reason);
+        fetch_fail(vm, client, fetch_type_error(vm, client->head_seen ? "terminated" : "fetch failed", cause));
     } else if (!client->aborted && !client->head_seen) {
         fetch_fail(vm, client, fetch_failure(vm, "the connection closed before a response"));
     }

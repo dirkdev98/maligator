@@ -182,7 +182,7 @@ static int dns_ip_family(const char *text) {
     return 0;
 }
 
-void mal_node_dns_error_code(int status, int system_errno, const char **code, int *errno_out) {
+static void dns_error_code(int status, int system_errno, const char **code, int *errno_out) {
     switch (status) {
         case EAI_NONAME:
 #if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
@@ -258,6 +258,14 @@ static MalValue dns_exception_n(MalVm *vm, const char *syscall, const char *code
 static MalValue dns_exception(MalVm *vm, const char *syscall, const char *code, int errno_value,
     const char *hostname) {
     return dns_exception_n(vm, syscall, code, errno_value, hostname, hostname == nullptr ? 0 : strlen(hostname));
+}
+
+MalValue mal_node_dns_system_error(
+    MalVm *vm, const char *syscall, int status, int system_errno, const char *hostname) {
+    const char *code;
+    int errno_value;
+    dns_error_code(status, system_errno, &code, &errno_value);
+    return dns_exception(vm, syscall, code, errno_value, hostname);
 }
 
 static void dns_job_free(void *data) {
@@ -969,11 +977,8 @@ static bool dns_drain(MalVm *vm) {
             roots[2] = dns_exception(vm, state->syscall, code, 0, state->host);
         }
     } else if (task.result == MAL_HOST_TERMINAL_CANCELLED || job == nullptr || job->status != 0) {
-        const char *code;
-        int errno_value;
-        mal_node_dns_error_code(job == nullptr ? EAI_FAIL : job->status,
-            job == nullptr ? 0 : job->system_errno, &code, &errno_value);
-        roots[2] = dns_exception(vm, state->syscall, code, errno_value, state->host);
+        roots[2] = mal_node_dns_system_error(vm, state->syscall, job == nullptr ? EAI_FAIL : job->status,
+            job == nullptr ? 0 : job->system_errno, state->host);
     } else {
         count = dns_success_values(vm, state, job, roots + 3);
     }

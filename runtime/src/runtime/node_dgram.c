@@ -28,7 +28,6 @@
 #include "microtask.h"
 #include "object.h"
 #include "object_ops.h"
-#include "posix_fs.h"
 #include "promise_object.h"
 #include "reactor.h"
 #include "utf8.h"
@@ -159,27 +158,8 @@ static bool dgram_throw(MalVm *vm, MalIntrinsic prototype, const char *message, 
     return false;
 }
 
-/* Node's ExceptionWithHostPort / ErrnoException: "syscall CODE address:port" or "syscall CODE". */
-static MalValue dgram_system_error(MalVm *vm, int error, const char *syscall, const char *address, i32 port) {
-    char message[256];
-    const char *code = mal_posix_fs_errno_name(error);
-    if (address != nullptr && port > 0) snprintf(message, sizeof(message), "%s %s %s:%d", syscall, code, address, port);
-    else if (address != nullptr) snprintf(message, sizeof(message), "%s %s %s", syscall, code, address);
-    else snprintf(message, sizeof(message), "%s %s", syscall, code);
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
-    MalValue value = dgram_take_error(vm);
-    MalRootSpan root;
-    mal_gc_root(&root, &value, 1);
-    dgram_set(vm, value, "errno", mal_value_from_i32(-error));
-    dgram_set(vm, value, "syscall", dgram_ascii(vm, syscall));
-    if (address != nullptr) dgram_set(vm, value, "address", dgram_ascii(vm, address));
-    if (port > 0) dgram_set(vm, value, "port", mal_value_from_i32(port));
-    mal_gc_unroot(&root);
-    return value;
-}
-
 static bool dgram_throw_system(MalVm *vm, int error, const char *syscall) {
-    MalValue value = dgram_system_error(vm, error, syscall, nullptr, 0);
+    MalValue value = mal_node_socket_error(vm, error, syscall, nullptr, 0);
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = value};
     return false;
 }
@@ -342,7 +322,7 @@ static void dgram_report_send(MalVm *vm, MalDgramSocket *state, MalValue callbac
     if (sent >= 0) {
         dgram_next_tick(vm, state->receiver, callback, mal_value_new_null(), mal_value_from_i32((i32) sent));
     } else {
-        MalValue exception = dgram_system_error(vm, error, "send", address[0] != '\0' ? address : nullptr, port);
+        MalValue exception = mal_node_socket_error(vm, error, "send", address[0] != '\0' ? address : nullptr, port);
         dgram_next_tick(vm, state->receiver, callback, exception, mal_value_new_undefined());
     }
     mal_gc_unroot(&root);
@@ -535,7 +515,7 @@ static bool dgram_resolve(MalVm *vm, MalDgramSocket *state, MalValue value, bool
         if (strcmp(text, "localhost") == 0) strcpy(text, state->family == AF_INET6 ? "::1" : "127.0.0.1");
     }
     if (!mal_net_parse_ip(text, port, address, length) || address->ss_family != state->family) {
-        MalValue error = dgram_system_error(vm, EINVAL, "getaddrinfo", text, 0);
+        MalValue error = mal_node_socket_error(vm, EINVAL, "getaddrinfo", text, 0);
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
         return false;
     }
@@ -636,7 +616,7 @@ static bool dgram_bind_to(MalVm *vm, MalDgramSocket *state, MalValue address_val
     }
     if (error != 0) {
         state->bound = false;
-        MalValue exception = dgram_system_error(vm, error, "bind", text, port);
+        MalValue exception = mal_node_socket_error(vm, error, "bind", text, port);
         dgram_emit_later(vm, state->receiver, "error", exception);
         return true;
     }
@@ -978,7 +958,7 @@ static MalValue dgram_send(
     if (!dgram_healthy(vm, state)) goto done;
     if (state->fd < 0) {
         if (mal_value_is_callable(roots[1])) {
-            MalValue error = dgram_system_error(vm, EBADF, "send", text, port_number);
+            MalValue error = mal_node_socket_error(vm, EBADF, "send", text, port_number);
             dgram_next_tick(vm, receiver, roots[1], error, undefined);
         }
         goto done;
@@ -1037,7 +1017,7 @@ static MalValue dgram_connect(
             state->connected = true;
             dgram_emit_later(vm, receiver, "connect", undefined);
         } else {
-            MalValue error = dgram_system_error(vm, state->fd < 0 ? EBADF : errno, "connect", text, port);
+            MalValue error = mal_node_socket_error(vm, state->fd < 0 ? EBADF : errno, "connect", text, port);
             dgram_emit_later(vm, receiver, "error", error);
         }
     }

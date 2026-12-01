@@ -471,6 +471,36 @@ static void mal_node_define_utf8(MalVm *vm, MalObject *object, const char *name,
     mal_gc_unroot(&root);
 }
 
+MalValue mal_node_socket_error(MalVm *vm, int err, const char *syscall, const char *address, u16 port) {
+    const char *code = mal_posix_fs_errno_name(err);
+    usize capacity = strlen(syscall) + strlen(code) + (address == nullptr ? 0 : strlen(address)) + 9;
+    char *message = malloc(capacity);
+    if (message == nullptr) return vm->allocation_error;
+    if (address == nullptr) snprintf(message, capacity, "%s %s", syscall, code);
+    else if (port == 0) snprintf(message, capacity, "%s %s %s", syscall, code, address);
+    else snprintf(message, capacity, "%s %s %s:%u", syscall, code, address, (unsigned) port);
+    MalString *string = mal_string_from_utf8(&vm->heap, (const byte *) message, strlen(message));
+    free(message);
+    if (string == nullptr) return vm->allocation_error;
+    MalValue value = mal_value_from_string(string);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    mal_vm_throw_error_value(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, value);
+    value = vm->completion.value;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    if (mal_value_is_object(value)) {
+        MalObject *error = mal_value_to_object(value);
+        MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        mal_intrinsic_define_data(vm, error, (const byte *) "errno", mal_value_from_i32(-err), flags);
+        mal_node_define_utf8(vm, error, "code", code);
+        mal_node_define_utf8(vm, error, "syscall", syscall);
+        if (address != nullptr) mal_node_define_utf8(vm, error, "address", address);
+        if (port != 0) mal_intrinsic_define_data(vm, error, (const byte *) "port", mal_value_from_i32(port), flags);
+    }
+    mal_gc_unroot(&root);
+    return value;
+}
+
 void mal_node_throw_errno(
     MalVm *vm, int err, const char *syscall, const char *path, const char *dest) {
     const char *code = mal_posix_fs_errno_name(err);

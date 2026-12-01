@@ -969,12 +969,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       250 ms attempt timer, no `connectionAttempt*` events, no family interleaving),
       and `autoSelectFamily: false` is not read. net and dgram call the internal
       lookup, so a patched `dns.lookup` is not seen; dgram ignores
-      `createSocket({ lookup })`. TCP connect errors lack Node's
-      `connect ECONNREFUSED host:port` message and `address`/`port`/`errno`/`syscall`
-      fields. A second `listen()` during a pending named-host lookup does not throw
-      ERR_SERVER_ALREADY_LISTEN, and an over-long Unix socket path throws a generic
-      Error. Also dgram source-specific membership and collection of sockets that
-      are never closed.
+      `createSocket({ lookup })`. A second `listen()` during a pending named-host lookup
+      does not throw ERR_SERVER_ALREADY_LISTEN, and an over-long Unix socket path
+      throws a generic Error. Also dgram source-specific membership and collection
+      of sockets that are never closed.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
       signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted

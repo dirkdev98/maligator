@@ -358,7 +358,11 @@ static void client_fail_connect(MalHttpClient *client, int error) {
     if (result != nullptr) {
         result->error_number = error;
         result->syscall = "connect";
-        if (client->peer.ss_family == AF_INET6) {
+        if (client->connect_addresses == nullptr) {
+            // Node reports a supplied IP literal with its original spelling.
+            snprintf(result->address, sizeof result->address, "%s", client->host_name);
+            result->port = client->port;
+        } else if (client->peer.ss_family == AF_INET6) {
             const struct sockaddr_in6 *peer = (const struct sockaddr_in6 *) &client->peer;
             inet_ntop(AF_INET6, &peer->sin6_addr, result->address, sizeof(result->address));
             result->port = ntohs(peer->sin6_port);

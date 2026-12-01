@@ -29,7 +29,6 @@
 #include "node_module.h"
 #include "node_net.h"
 #include "node_tls.h"
-#include "posix_fs.h"
 #include "mal_tls.h"
 #include "node_stream.h"
 #include "node_buffer.h"
@@ -4591,11 +4590,6 @@ static MalValue http_client_coded_error(MalVm *vm, const char *message, const ch
     return roots[0];
 }
 
-/* Node's error for a failed exchange: a peer that hangs up before any response gives
- * "socket hang up" with ECONNRESET, a failed socket call gives libuv's
- * "connect ECONNREFUSED 127.0.0.1:80" or "read ECONNRESET" with errno, code and
- * syscall, a failed lookup gives "getaddrinfo ENOTFOUND host", and a deadline gives
- * ETIMEDOUT. */
 static MalValue http_client_failure_error(
     MalVm *vm, const MalNodeHttpClientState *state, bool hung_up,
     const MalHttpClientResult *result) {
@@ -4608,50 +4602,18 @@ static MalValue http_client_failure_error(
     if (failure == MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW) {
         return http_client_coded_error(vm, result->error, "HPE_HEADER_OVERFLOW");
     }
-    if (failure != MAL_HTTP_CLIENT_FAILURE_SOCKET
-        && failure != MAL_HTTP_CLIENT_FAILURE_CONNECT
-        && failure != MAL_HTTP_CLIENT_FAILURE_RESOLUTION) {
-        return http_client_error(vm, result == nullptr ? nullptr : result->error);
-    }
-    const char *code;
-    const char *syscall = result->syscall;
-    int error_number = -result->error_number;
-    char message[512];
-    if (failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION) {
-        mal_node_dns_error_code(
-            result->resolution.kind == MAL_DNS_ERROR_SYSTEM
-                ? EAI_SYSTEM : result->resolution.resolver_code,
-            result->resolution.system_errno, &code, &error_number);
-        syscall = "getaddrinfo";
-        snprintf(message, sizeof message, "%s %s %s", syscall, code, state->host);
-    } else {
-        code = mal_posix_fs_errno_name(result->error_number);
-        if (failure == MAL_HTTP_CLIENT_FAILURE_CONNECT) {
-            snprintf(message, sizeof message, "%s %s %s:%u", syscall, code,
-                     result->address, (unsigned) result->port);
-        } else {
-            snprintf(message, sizeof message, "%s %s", syscall, code);
-        }
-    }
-    MalValue roots[] = {http_client_error(vm, message), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    http_define(vm, roots[0], "errno", mal_value_from_i32(error_number));
-    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) code));
-    http_define(vm, roots[0], "code", roots[1]);
-    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) syscall));
-    http_define(vm, roots[0], "syscall", roots[1]);
     if (failure == MAL_HTTP_CLIENT_FAILURE_CONNECT) {
-        roots[1] = http_ascii_value(vm, result->address, strlen(result->address));
-        http_define(vm, roots[0], "address", roots[1]);
-        http_define(vm, roots[0], "port", mal_value_from_i32(result->port));
-    } else if (failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION) {
-        roots[1] = mal_value_from_string(mal_string_from_utf8(
-            &vm->heap, (const byte *) state->host, strlen(state->host)));
-        http_define(vm, roots[0], "hostname", roots[1]);
+        return mal_node_socket_error(
+            vm, result->error_number, result->syscall, result->address, result->port);
     }
-    mal_gc_unroot(&root);
-    return roots[0];
+    if (failure == MAL_HTTP_CLIENT_FAILURE_SOCKET) {
+        return mal_node_socket_error(vm, result->error_number, result->syscall, nullptr, 0);
+    }
+    if (failure == MAL_HTTP_CLIENT_FAILURE_RESOLUTION) {
+        return mal_node_dns_system_error(vm, "getaddrinfo", result->resolution.kind == MAL_DNS_ERROR_SYSTEM
+            ? EAI_SYSTEM : result->resolution.resolver_code, result->resolution.system_errno, state->host);
+    }
+    return http_client_error(vm, result == nullptr ? nullptr : result->error);
 }
 
 static bool http_client_response_headers(

@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
@@ -59,3 +60,18 @@ it("notifies on idle sockets and rearms on activity without keeping the process 
 			expect(runToStdout(binary, { env, timeoutMs: 15_000 })).toBe(reference);
 	}
 }, 120_000);
+
+it("reports the refused endpoint through socket errors and the fetch rejection cause", () => {
+	const fixture = "tests/local/node-connect-errors.mjs";
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "node-connect-errors",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		for (const env of [{}, STRESS_ENV]) {
+			expect(runToStdout(binary, { env }).trim()).toBe("connect errors match");
+		}
+	}
+});

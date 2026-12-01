@@ -69,6 +69,10 @@ MalValue mal_node_inspect_custom_symbol(MalVm *vm);
 /** Node's AbortError ("The operation was aborted", code ABORT_ERR) with `cause`, returned unthrown. */
 MalValue mal_node_abort_error(MalVm *vm, MalValue cause);
 
+/* Socket syscall failure as exposed by Node. A missing address omits the endpoint,
+ * and port zero omits the port property and message suffix. */
+MalValue mal_node_socket_error(MalVm *vm, int err, const char *syscall, const char *address, u16 port);
+
 /** Node's validateNumber: a number primitive, without coercion. */
 bool mal_node_validate_number(MalVm *vm, MalValue value, const char *name);
 
