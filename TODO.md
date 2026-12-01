@@ -1147,8 +1147,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
-- [ ] node:stream: middle generator stages in pipeline receive the previous
-      Readable itself, where Node wraps it with fromReadable.
+- [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
+      async-generator brand. `util.types.isGeneratorObject(source)` should return true.
 
 - [ ] node:stream: `compose()` with a Web Stream at either end needs endpoint adapters;
       a TransformStream in the middle already works.

@@ -304,3 +304,171 @@ await pipelinePromise(
 	collector(duplexed),
 );
 console.log("duplex from web transform", duplexed.join(","));
+
+async function observeGeneratorInput(label, input, start) {
+	const payload = { label };
+	let transformSignal;
+	let transformed;
+	const done = pipelinePromise(
+		input,
+		(source, { signal }) => {
+			transformSignal = signal;
+			console.log(label, "input", source === input, typeof source.next);
+			transformed = (async function* () {
+				for await (const chunk of source) yield chunk;
+			})();
+			return transformed;
+		},
+		async (source, { signal }) => {
+			console.log(label, "chain", source === transformed, signal === transformSignal);
+			let received;
+			for await (const chunk of source) received = chunk;
+			return received;
+		},
+	);
+	start(payload);
+	console.log(label, "result", (await done) === payload, transformSignal.aborted);
+}
+
+const readableInput = new Readable({ objectMode: true, read() {} });
+await observeGeneratorInput("readable", readableInput, (chunk) => {
+	readableInput.push(chunk);
+	readableInput.push(null);
+});
+const duplexInput = new PassThrough({ objectMode: true });
+await observeGeneratorInput("duplex", duplexInput, (chunk) => duplexInput.end(chunk));
+const nonIterable = new PassThrough({ objectMode: true });
+nonIterable[Symbol.asyncIterator] = undefined;
+await observeGeneratorInput("non-iterable duplex", nonIterable, (chunk) =>
+	nonIterable.end(chunk),
+);
+
+const { EventEmitter } = await import("node:events");
+const legacyInput = new EventEmitter();
+legacyInput.readable = true;
+legacyInput.pipe = () => {};
+await observeGeneratorInput("legacy", legacyInput, (chunk) => {
+	legacyInput.emit("data", chunk);
+	legacyInput.readable = false;
+	legacyInput.emit("end");
+});
+
+const proxyChunks = [];
+const lastGenerator = await new Promise((resolve, reject) => {
+	const proxy = pipeline(
+		Readable.from([1, 2]),
+		async function* (source) {
+			for await (const number of source) yield { number };
+			return "generator return";
+		},
+		(error, value) => (error ? reject(error) : resolve(value)),
+	);
+	proxy.on("data", (chunk) => proxyChunks.push(chunk.number));
+});
+console.log("generator destination", proxyChunks.join(","), lastGenerator);
+const retainedOutput = new PassThrough({ objectMode: true });
+await pipelinePromise(
+	Readable.from([1]),
+	async function* (source) {
+		for await (const chunk of source) yield chunk + 1;
+	},
+	retainedOutput,
+	{ end: false },
+);
+console.log("open generator sink", retainedOutput.writableEnded, retainedOutput.read());
+retainedOutput.end();
+
+for (const failingSide of ["source", "transform", "iteration", "sink", "abort"]) {
+	const failure = new Error(failingSide);
+	const outer = new AbortController();
+	const destroys = [];
+	function observeDestroy(side) {
+		return (error, callback) => {
+			destroys.push(`${side}:${error === failure ? "failure" : error?.code}`);
+			callback(error);
+		};
+	}
+	const src = new Readable({
+		objectMode: true,
+		read() {},
+		destroy: observeDestroy("source"),
+	});
+	const dst = new Writable({
+		objectMode: true,
+		write(chunk, encoding, callback) {
+			if (failingSide === "abort") outer.abort(failure);
+			callback(failingSide === "sink" ? failure : undefined);
+		},
+		destroy: observeDestroy("sink"),
+	});
+	src[Symbol.asyncIterator] = undefined;
+	let stageSignal;
+	const piped = pipelinePromise(
+		src,
+		async function* (source, { signal }) {
+			stageSignal = signal;
+			try {
+				if (failingSide === "transform") throw failure;
+				for await (const chunk of source) {
+					if (failingSide === "iteration") throw failure;
+					yield chunk;
+				}
+			} finally {
+				destroys.push("finally");
+			}
+		},
+		dst,
+		{ signal: outer.signal },
+	);
+	if (failingSide === "source") src.destroy(failure);
+	else src.push(failingSide);
+	const error = await piped.catch((cause) => cause);
+	console.log(
+		"failure",
+		failingSide,
+		error === failure || error.cause === failure,
+		stageSignal.aborted,
+		destroys.join(","),
+	);
+}
+
+let unusedReason;
+const unused = new Readable({
+	read() {},
+	destroy(error, callback) {
+		unusedReason = error;
+		callback(error);
+	},
+});
+unused[Symbol.asyncIterator] = null;
+const earlyValue = await pipelinePromise(unused, async (source) => {
+	const result = await source.return("early");
+	console.log("unstarted iterator", result.done, unused.destroyed);
+	return result.value;
+});
+console.log("unused source", earlyValue, unused.destroyed, unusedReason?.code);
+
+const queuedSource = new PassThrough({ objectMode: true });
+queuedSource[Symbol.asyncIterator] = null;
+const queued = pipelinePromise(queuedSource, async (source) => {
+	const next = source.next();
+	const stop = source.return("stopped");
+	queuedSource.write("queued");
+	console.log(
+		"queued return",
+		(await next).value,
+		(await stop).value,
+		(await source.next()).done,
+	);
+});
+await queued;
+
+const proxyError = new Promise((resolve) => process.once("uncaughtException", resolve));
+const openProxyValue = await pipelinePromise(
+	[1],
+	async function* (source) {
+		for await (const chunk of source) yield chunk;
+	},
+	{ end: false },
+);
+console.log("open generator proxy", openProxyValue, (await proxyError).code);
