@@ -44962,26 +44962,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"write\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
-			"key": "write",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"end\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
-			"key": "end",
-			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"destroy\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
@@ -45064,26 +45044,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout",
 			"ownerPaths": [
@@ -45101,26 +45061,6 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout"
 			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -47243,36 +47183,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"write\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
-				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
-			],
-			"key": "write",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"end\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
-				"MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_PROTOTYPE"
-			],
-			"key": "end",
-			"kind": "data",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype",
 			"ownerPaths": [
@@ -47421,21 +47331,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"headersSent\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
-			],
-			"key": "headersSent",
-			"kind": "accessor",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].headersSent<get>"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"destroy\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
 			"ownerPaths": [
@@ -47446,6 +47341,51 @@
 			"kind": "data",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].destroy"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"write\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "write",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"end\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "end",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]\",\"headersSent\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]]",
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].constructor.prototype"
+			],
+			"key": "headersSent",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].headersSent<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -47548,6 +47488,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].destroy",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].destroy"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
 			],
 			"key": "name",
 			"kind": "data",
@@ -47772,6 +47736,30 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader",
 			"ownerPaths": [
@@ -47788,54 +47776,6 @@
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
 			],
 			"key": "name",
 			"kind": "data",
@@ -167460,26 +167400,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout",
 			"ownerPaths": [
@@ -167504,26 +167424,6 @@
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout"
 			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168024,6 +167924,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>",
 			"ownerPaths": [
@@ -168276,6 +168204,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader",
 			"ownerPaths": [
@@ -168299,62 +168255,6 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
-			],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
-			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -309674,18 +309574,10 @@
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end",
-			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.end"]
-		},
-		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout"
 			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write",
-			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.write"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.createServer",
@@ -309774,6 +309666,12 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].end"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].errored<get>"
@@ -309828,21 +309726,15 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.[[Prototype]].write"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype._implicitHeader"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.end"
-			]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_HTTP_SERVER_RESPONSE_CONSTRUCTOR%.prototype.write"
 			]
 		},
 		{
