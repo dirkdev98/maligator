@@ -28,7 +28,9 @@ function invoke(args: Array<string>) {
 			env: { ...process.env, MALIGATOR_CACHE_DIR: cacheDirectory },
 			encoding: "utf-8",
 			maxBuffer: 32 * 1024 * 1024,
-			timeout: 280_000,
+			// The first command builds the runtime and its Rust components from scratch,
+			// competing with the rest of a loaded CI shard.
+			timeout: 540_000,
 		},
 	);
 }
@@ -92,5 +94,5 @@ describe("cold external project", () => {
 		const ran = invoke(["run", "main.ts", "--config", "maligator.build.ts"]);
 		expect(ran.status, ran.stderr || ran.stdout).toBe(0);
 		expect(ran.stdout).toBe("Hello, external project!\n");
-	}, 300_000);
+	}, 600_000);
 });
