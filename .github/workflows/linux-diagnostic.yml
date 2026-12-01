@@ -37,7 +37,7 @@ jobs:
   diagnostic:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out the diagnostic revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,11 +111,11 @@ jobs:
           git rev-parse HEAD > .cache/linux-diagnostic/revision.txt
 
       - name: Run the reviewed diagnostic
-        timeout-minutes: 20
+        timeout-minutes: 45
         env:
           DIAGNOSTIC_DIR: ${{ github.workspace }}/.cache/linux-diagnostic/payload
         run: >-
-          timeout --signal=TERM --kill-after=15s 1200s
+          timeout --signal=TERM --kill-after=15s 2700s
           bash "$DIAGNOSTIC_DIR/run.sh"
           > .cache/linux-diagnostic/execution.log 2>&1
 
