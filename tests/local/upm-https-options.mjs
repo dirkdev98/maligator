@@ -1,6 +1,5 @@
 import https from "node:https";
 const constraints = [
-	"servername",
 	"rejectUnauthorized",
 	"checkServerIdentity",
 	"pfx",

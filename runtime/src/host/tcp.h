@@ -62,13 +62,14 @@ void mal_tcp_set_referenced(MalHost *host, MalHostHandle operation, bool referen
 bool mal_tcp_set_keep_alive(
     MalHost *host, MalHostHandle operation, MalNetKeepAlive options);
 bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled);
-/* A client certificate chain and its private key; empty halves present no certificate. */
-typedef struct MalTlsClientIdentity {
+typedef struct MalTlsClientOptions {
+    /* A client certificate is presented only with both halves configured. */
     const byte *cert_pem;
     usize cert_pem_length;
     const byte *key_pem;
     usize key_pem_length;
-} MalTlsClientIdentity;
+    bool omit_sni;
+} MalTlsClientOptions;
 
 /* The leaf peer certificate's DER length (copying at most `capacity`), or -1 without one. */
 i64 mal_tcp_tls_peer_certificate(MalHost *host, MalHostHandle operation, byte *output, usize capacity);
@@ -80,7 +81,7 @@ bool mal_tcp_start_tls(
     MalHost *host, MalHostHandle operation,
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure);
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure);
 /* Starts the server role on an accepted connection; the session borrows `config`. */
 bool mal_tcp_start_tls_server(
     MalHost *host, MalHostHandle operation, const MalTlsServerConfig *config);
@@ -108,10 +109,10 @@ bool mal_tcp_connection_endpoints(
 int mal_tcp_tls_create_client_config(
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
     MalTlsClientConfig **out);
 int mal_tcp_tls_create_client(
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
     MalTlsClient **out);

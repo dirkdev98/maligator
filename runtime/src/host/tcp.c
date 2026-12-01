@@ -668,16 +668,16 @@ bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled) 
 int mal_tcp_tls_create_client_config(
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
     MalTlsClientConfig **out) {
-    static const MalTlsClientIdentity anonymous = {0};
-    if (identity == nullptr) identity = &anonymous;
+    static const MalTlsClientOptions anonymous = {0};
+    if (tls_options == nullptr) tls_options = &anonymous;
     // Insecure clients still load the default roots: authorizationError reports their verdict.
     if (ca_pem != nullptr) {
         return mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
             (const uint8_t *)ca_pem, ca_pem_length, (const uint8_t *)alpn, alpn_length,
-            identity->cert_pem, identity->cert_pem_length,
-            identity->key_pem, identity->key_pem_length, insecure ? 1 : 0, out);
+            tls_options->cert_pem, tls_options->cert_pem_length,
+            tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni, out);
     }
     static const char *bundles[] = {
         "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
@@ -697,7 +697,7 @@ int mal_tcp_tls_create_client_config(
         }
         MalTlsClientConfig *validation = nullptr;
         int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
-            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, &validation);
+            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, &validation);
         mal_tls_client_config_free(&validation);
         if (status != MAL_TLS_STATUS_OK || roots_length == SIZE_MAX || extra_length > SIZE_MAX - roots_length - 1) {
             free(extra); free(roots); return MAL_TLS_STATUS_ERROR;
@@ -712,8 +712,8 @@ int mal_tcp_tls_create_client_config(
     }
     int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
         (const uint8_t *)roots, roots_length, (const uint8_t *)alpn, alpn_length,
-        identity->cert_pem, identity->cert_pem_length,
-        identity->key_pem, identity->key_pem_length, insecure ? 1 : 0, out);
+        tls_options->cert_pem, tls_options->cert_pem_length,
+        tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni, out);
     free(roots);
     return status;
 }
@@ -721,13 +721,13 @@ int mal_tcp_tls_create_client_config(
 int mal_tcp_tls_create_client(
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
     MalTlsClient **out) {
     if (out == nullptr) return -1;
     *out = nullptr;
     MalTlsClientConfig *config = nullptr;
     int status = mal_tcp_tls_create_client_config(server_name, server_name_length,
-        ca_pem, ca_pem_length, alpn, alpn_length, identity, insecure, &config);
+        ca_pem, ca_pem_length, alpn, alpn_length, tls_options, insecure, &config);
     if (status == MAL_TLS_STATUS_OK) status = mal_tls_client_from_config(config, out);
     mal_tls_client_config_free(&config);
     return status;
@@ -737,7 +737,7 @@ static bool tcp_start_tls_session(
     MalHost *host, MalHostHandle operation, bool client,
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
     const MalTlsServerConfig *server_config) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
     if (connection == nullptr || connection->connecting || connection->tls != nullptr) {
@@ -745,7 +745,7 @@ static bool tcp_start_tls_session(
     }
     int status = client
         ? mal_tcp_tls_create_client(server_name, server_name_length,
-            ca_pem, ca_pem_length, alpn, alpn_length, identity, insecure, &connection->tls)
+            ca_pem, ca_pem_length, alpn, alpn_length, tls_options, insecure, &connection->tls)
         : mal_tls_server_create(server_config, &connection->tls);
     if (status != MAL_TLS_STATUS_OK) return false;
     connection->tls_operations = &tcp_tls_operations;
@@ -761,10 +761,10 @@ bool mal_tcp_start_tls(
     MalHost *host, MalHostHandle operation,
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure) {
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure) {
     if (server_name == nullptr || server_name_length == 0) return false;
     return tcp_start_tls_session(host, operation, true, server_name, server_name_length,
-        ca_pem, ca_pem_length, alpn, alpn_length, identity, insecure, nullptr);
+        ca_pem, ca_pem_length, alpn, alpn_length, tls_options, insecure, nullptr);
 }
 
 bool mal_tcp_start_tls_server(

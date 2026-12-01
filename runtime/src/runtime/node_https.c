@@ -24,7 +24,7 @@
 bool mal_node_https_validate_options(MalVm *vm, MalValue options) {
     if (!mal_value_is_object(options)) return true;
     static const char *unsupported[] = {
-        "servername", "rejectUnauthorized", "checkServerIdentity",
+        "rejectUnauthorized", "checkServerIdentity",
         "pfx", "secureContext", "secureProtocol", "secureOptions",
         "minVersion", "maxVersion", "ciphers", "sigalgs", "ecdhCurve", "dhparam",
         "ALPNProtocols", "session", "clientCertEngine", "privateKeyIdentifier",

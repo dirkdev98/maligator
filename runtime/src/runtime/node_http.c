@@ -368,6 +368,7 @@ typedef struct MalNodeHttpClientState {
     MalNodeConnectOptions connect_options;
     MalValue lookup_callback;
     bool keep_alive;
+    char *server_name;
     /* https `ca`; null trusts the host roots. */
     char *ca;
     usize ca_len;
@@ -2929,6 +2930,7 @@ static void http_client_free(MalNodeHttpClientState *state) {
     free(state->host);
     free(state->local_address);
     free(state->pending_head);
+    free(state->server_name);
     free(state->ca);
     free(state->cert);
     free(state->key);
@@ -3861,6 +3863,7 @@ static MalNodeHttpAgentSocket *http_agent_new_socket(MalNodeHttpClientState *sta
         MalValue proto = mal_vm_function_prototype(vm, http_agent_field(vm, tls, "TLSSocket"));
         if (mal_value_is_object(proto)) mal_object_set_prototype(mal_value_to_object(s->socket), mal_value_to_object(proto));
         http_define(vm, s->socket, "encrypted", mal_value_new_boolean(true));
+        http_define(vm, s->socket, "servername", mal_value_new_null());
     }
     http_define(vm, s->socket, "connecting", mal_value_new_boolean(true));
     http_define(vm, s->socket, "readyState", http_ascii_value(vm, "opening", 7));
@@ -3944,10 +3947,14 @@ static bool http_stream_listen(MalNodeHttpAgentSocket *s) {
 
 static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSocket *s, bool handoff, MalValue supplied) {
     MalVm *vm = state->vm;
-    MalTlsClientIdentity identity = {(const byte *) state->cert, state->cert_len, (const byte *) state->key, state->key_len};
+    MalTlsClientOptions tls_options = {
+        .cert_pem = (const byte *) state->cert, .cert_pem_length = state->cert_len,
+        .key_pem = (const byte *) state->key, .key_pem_length = state->key_len,
+        .omit_sni = state->server_name == nullptr,
+    };
     double delay = http_agent_number(vm, state->agent, "keepAliveMsecs");
     MalHttpAgentConnect options = {.host_name = state->host, .local_address = state->local_address,
-        .port = state->port, .ca = (const byte *) state->ca, .ca_length = state->ca_len, .identity = &identity,
+        .server_name = state->server_name, .port = state->port, .ca = (const byte *) state->ca, .ca_length = state->ca_len, .tls_options = &tls_options,
         .timeout_ms = http_timer_delay(state->timeout_ms), .attempt_timeout_ms = state->connect_options.timeout_ms,
         .keep_alive_msecs = delay >= 0 && delay <= UINT32_MAX ? (u32) delay : 0,
         .keep_alive = state->tcp_keep_alive, .head_request = strcmp(state->method, "HEAD") == 0,
@@ -4048,19 +4055,25 @@ void mal_node_http_install_connection_factory(MalVm *vm, MalObject *prototype, b
 static bool http_factory_servername(MalNodeHttpClientState *state) {
     MalVm *vm = state->vm;
     MalValue options = state->connection_options;
-    if (mal_value_is_string(http_agent_field(vm, options, "servername"))) return true;
+    MalValue explicit = http_agent_field(vm, options, "servername");
+    if (mal_value_is_string(explicit) || mal_value_is_truthy(explicit)) return true;
     MalArrayObject *headers = http_outgoing_headers(vm, state->request);
     i64 index = http_outgoing_header_byte_index(headers, "host", 4, HTTP_OUTGOING_ENTRIES);
-    MalValue host = index < 0 ? http_agent_field(vm, options, "host") : http_outgoing_slot(headers, (u32) index + 1);
+    MalValue header = index < 0 ? mal_value_new_undefined() : http_outgoing_slot(headers, (u32) index + 1);
+    bool from_header = mal_value_is_truthy(header);
+    if (from_header && !mal_value_is_string(header)) {
+        mal_node_throw_invalid_arg_type(vm, "options.headers.host", "of type string", header);
+        return false;
+    }
+    MalValue host = from_header ? header : http_agent_field(vm, options, "host");
     char *text;
     usize length;
     if (!http_client_ascii_string(vm, host, &text, &length)) return false;
     char *name = text;
-    if (name[0] == '[') {
-        name++;
+    if (from_header && name[0] == '[') {
         char *end = strchr(name, ']');
-        if (end != nullptr) *end = 0;
-    } else {
+        if (end != nullptr) { name++; *end = 0; }
+    } else if (from_header) {
         char *port = strchr(name, ':');
         if (port != nullptr) *port = 0;
     }
@@ -4239,6 +4252,7 @@ static MalValue http_agent_add_request(MalVm *vm, MalValue agent, const MalValue
     if (vm->completion.kind == MAL_COMPLETION_THROW) return undefined;
     MalValue socket_path = http_agent_field(vm, options, "socketPath");
     if (mal_value_is_truthy(socket_path)) http_define(vm, options, "path", socket_path);
+    if (state->secure && !http_factory_servername(state)) return undefined;
     MalValue get_name = http_agent_field(vm, agent, "getName");
     MalCompletion name = mal_vm_call_value(vm, get_name, agent, &options, 1);
     if (name.kind != MAL_COMPLETION_THROW) {
@@ -5674,6 +5688,15 @@ static MalValue http_client_failure_error(
     if (failure == MAL_HTTP_CLIENT_FAILURE_TIMEOUT) {
         return http_client_coded_error(vm, result->error, "ETIMEDOUT");
     }
+    if (failure == MAL_HTTP_CLIENT_FAILURE_TLS_NAME) {
+        const char *name = state->server_name != nullptr ? state->server_name : state->host;
+        MalValue error = http_client_coded_error(vm, "Hostname/IP does not match certificate's altnames", "ERR_TLS_CERT_ALTNAME_INVALID");
+        MalRootSpan root;
+        mal_gc_root(&root, &error, 1);
+        http_define(vm, error, "host", http_ascii_value(vm, name, strlen(name)));
+        mal_gc_unroot(&root);
+        return error;
+    }
     if (failure == MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW) {
         return http_client_coded_error(vm, result->error, "HPE_HEADER_OVERFLOW");
     }
@@ -5894,6 +5917,14 @@ static void http_client_dispatch_progress(
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT) {
         if (state->assigned != nullptr) http_emit(vm, state->assigned->socket, "timeout");
+        return;
+    }
+    if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED) {
+        MalValue socket = state->assigned->socket;
+        http_define(vm, socket, "servername", state->server_name == nullptr ? mal_value_new_boolean(false)
+            : http_ascii_value(vm, state->server_name, strlen(state->server_name)));
+        http_define(vm, socket, "authorized", mal_value_new_boolean(true));
+        http_emit(vm, socket, "secureConnect");
         return;
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_CONNECTED) {
@@ -7910,14 +7941,6 @@ static MalValue http_request_common(
     http_define_own(vm, state->request, "agent", roots[11]);
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
-    if (!direct_factory && !overridden) {
-        MalValue get_name = http_agent_field(vm, state->agent, "getName");
-        MalCompletion name = mal_vm_call_value(vm, get_name, state->agent, &roots[12], 1);
-        if (name.kind == MAL_COMPLETION_THROW) goto fail_state;
-        MalString *name_string;
-        if (!mal_vm_to_string(vm, name.value, &name_string)) goto fail_state;
-        state->name = roots[13] = mal_value_from_string(name_string);
-    } else state->name = mal_value_new_undefined();
     if (!http_outgoing_merge_headers(vm, roots[4], roots[3], nullptr)) goto fail_state;
     if (!http_client_option(vm, roots[0], "setHost", &roots[6])) goto fail_state;
     bool set_host = true;
@@ -7945,6 +7968,34 @@ static MalValue http_request_common(
         MalValue name = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "Host"));
         if (!http_outgoing_store_header(vm, roots[4], name, roots[6], false)) goto fail_state;
     }
+
+    if (secure && !direct_factory && !overridden) {
+        if (!http_factory_servername(state)) goto fail_state;
+        MalValue name = http_agent_field(vm, roots[12], "servername");
+        if (host_transport && mal_value_is_truthy(name)) {
+            if (!mal_value_is_string(name)) {
+                mal_node_throw_invalid_arg_type(vm, "name", "of type string", name);
+                goto fail_state;
+            }
+            usize length;
+            if (!http_client_ascii_string(vm, name, &state->server_name, &length)) goto fail_state;
+            struct sockaddr_storage address;
+            socklen_t address_length;
+            if (mal_net_parse_ip(state->server_name, 0, &address, &address_length)) {
+                mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "Setting options.servername to an IP address is not permitted", "ERR_INVALID_ARG_VALUE");
+                goto fail_state;
+            }
+        }
+    }
+    if (!direct_factory && !overridden) {
+        MalValue get_name = http_agent_field(vm, state->agent, "getName");
+        MalCompletion name = mal_vm_call_value(vm, get_name, state->agent, &roots[12], 1);
+        if (name.kind == MAL_COMPLETION_THROW) goto fail_state;
+        MalString *name_string;
+        if (!mal_vm_to_string(vm, name.value, &name_string)) goto fail_state;
+        state->name = roots[13] = mal_value_from_string(name_string);
+    } else state->name = mal_value_new_undefined();
 
     if (!http_client_option(vm, roots[12], "host", &roots[6])) goto fail_state;
     if (!http_client_replace_string(vm, roots[6], &state->host, &host_len)) goto fail_state;

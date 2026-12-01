@@ -225,7 +225,8 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    if ((!mal_value_is_truthy(roots[2]) && !node_tls_get(vm, roots[0], "host", &roots[2]))
+    bool omit_sni = !mal_value_is_truthy(roots[2]);
+    if ((omit_sni && !node_tls_get(vm, roots[0], "host", &roots[2]))
         || (!direct && !mal_value_is_truthy(roots[2])
             && !node_tls_get(vm, roots[1], "host", &roots[2]))) {
         mal_gc_unroot(&root);
@@ -300,12 +301,12 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    MalTlsClientIdentity identity = {cert_pem, cert_pem_length, key_pem, key_pem_length};
+    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni};
     bool started = false;
     if (direct) {
         MalTlsClientConfig *config = nullptr;
         if (mal_tcp_tls_create_client_config(server_name, server_name_length,
-                ca_pem, ca_pem_length, alpn, alpn_length, &identity, insecure, &config)
+                ca_pem, ca_pem_length, alpn, alpn_length, &tls_options, insecure, &config)
             == MAL_TLS_STATUS_OK) {
             MalCompletion socket = mal_vm_construct_value(vm,
                 vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
@@ -322,7 +323,7 @@ static MalValue node_tls_connect(
     } else {
         started = mal_node_net_start_tls(vm, roots[1],
             server_name, server_name_length, ca_pem, ca_pem_length,
-            alpn, alpn_length, &identity, insecure);
+            alpn, alpn_length, &tls_options, insecure);
     }
     free(server_name);
     free(ca_pem);

@@ -1863,13 +1863,13 @@ bool mal_node_net_start_tls(
     MalVm *vm, MalValue socket,
     const byte *server_name, usize server_name_length,
     const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientIdentity *identity, bool insecure) {
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure) {
     MalNodeNetSocketState *state = net_state(socket);
     if (state == nullptr || state->vm != vm || !state->connected
         || state->destroyed || state->resolving
         || !mal_tcp_start_tls(mal_host(vm), state->operation,
             server_name, server_name_length, ca_pem, ca_pem_length,
-            alpn, alpn_length, identity, insecure)) {
+            alpn, alpn_length, tls_options, insecure)) {
         return false;
     }
     /* TLSWrap is a new async resource even though this adapter reuses the

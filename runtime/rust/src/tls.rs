@@ -24,6 +24,7 @@ pub const MAL_TLS_STATUS_BAD_CERT: i32 = -3;
 pub const MAL_TLS_STATUS_BAD_KEY: i32 = -4;
 pub const MAL_TLS_STATUS_KEY_MISMATCH: i32 = -5;
 pub const MAL_TLS_STATUS_BAD_CA: i32 = -6;
+pub const MAL_TLS_STATUS_NAME_MISMATCH: i32 = -7;
 
 pub const MAL_TLS_INFO_ALPN: i32 = 0;
 pub const MAL_TLS_INFO_PROTOCOL: i32 = 1;
@@ -75,8 +76,6 @@ impl ServerCertVerifier for DeferredServerVerifier {
     }
 }
 
-type ServerVerdict = (Option<Arc<rustls::client::WebPkiServerVerifier>>, ServerName<'static>);
-
 fn self_signed(certificate: &[u8]) -> bool {
     crate::x509::self_issued(certificate)
 }
@@ -111,7 +110,8 @@ pub struct MalTlsClient {
     /// Judges a client certificate the handshake admitted without verifying it.
     client_verifier: Option<Arc<dyn ClientCertVerifier>>,
     /// Judges a server certificate under `rejectUnauthorized: false`.
-    server_verdict: Option<ServerVerdict>,
+    server_verdict: Option<Option<Arc<rustls::client::WebPkiServerVerifier>>>,
+    client_name: Option<ServerName<'static>>,
     seen_ciphertext: bool,
     peer_closed: bool,
     config_id: u64,
@@ -134,7 +134,7 @@ impl MalTlsClient {
                 .err()
                 .map(|error| verify_code(&error, chain));
         }
-        if let Some((verifier, name)) = &self.server_verdict {
+        if let (Some(verifier), Some(name)) = (&self.server_verdict, &self.client_name) {
             let (leaf, intermediates) = chain.split_first()?;
             let Some(verifier) = verifier else {
                 return Some(verify_code(&rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer), chain));
@@ -180,8 +180,9 @@ struct CachedConfig {
 }
 
 impl CachedConfig {
-    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool) -> bool {
+    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool) -> bool {
         self.insecure == insecure
+            && self.policy.config.enable_sni == enable_sni
             && self.ca_pem == ca_pem
             && self.alpn == alpn
             && self.cert_pem == cert_pem
@@ -224,13 +225,14 @@ fn client_config(
     cert_pem: &[u8],
     key_pem: &[u8],
     insecure: bool,
+    enable_sni: bool,
 ) -> Result<ClientPolicy, i32> {
     let cache = CONFIGS.get_or_init(|| Mutex::new(VecDeque::new()));
     {
         let entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni))
         {
             return Ok(entry.policy.clone());
         }
@@ -272,6 +274,7 @@ fn client_config(
             .map_err(|_| MAL_TLS_STATUS_KEY_MISMATCH)?,
         None => builder.with_no_client_auth(),
     };
+    config.enable_sni = enable_sni;
     if !alpn.is_empty() {
         config.alpn_protocols.push(alpn.to_vec());
     }
@@ -288,7 +291,7 @@ fn client_config(
         let mut entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni))
         {
             return Ok(entry.policy.clone());
         }
@@ -364,6 +367,7 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     key_pem: *const u8,
     key_pem_len: usize,
     insecure: i32,
+    enable_sni: i32,
     out_handle: *mut *mut MalTlsClientConfig,
 ) -> i32 {
     if out_handle.is_null() {
@@ -390,7 +394,7 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     else {
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
-    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0) {
+    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0) {
         Ok(policy) => policy,
         Err(status) => return status,
     };
@@ -438,6 +442,7 @@ pub unsafe extern "C" fn mal_tls_client_create(
             key_pem,
             key_pem_len,
             insecure,
+            1,
             &mut config,
         )
     };
@@ -476,10 +481,8 @@ pub unsafe extern "C" fn mal_tls_client_from_config(
     };
     let session = new_session(Connection::Client(connection), policy.id, None);
     unsafe {
-        (*session).server_verdict = policy
-            .deferred
-            .clone()
-            .map(|verifier| (verifier, config.server_name.clone()));
+        (*session).server_verdict = policy.deferred.clone();
+        (*session).client_name = Some(config.server_name.clone());
         *out_handle = session;
     }
     MAL_TLS_STATUS_OK
@@ -509,6 +512,7 @@ fn new_session(
         failure: None,
         client_verifier,
         server_verdict: None,
+        client_name: None,
         seen_ciphertext: false,
         peer_closed: false,
         config_id,
@@ -928,6 +932,13 @@ pub unsafe extern "C" fn mal_tls_client_config_id(handle: *const MalTlsClient) -
 
 #[no_mangle]
 /// # Safety
+/// Both handles must point to live TLS connections.
+pub unsafe extern "C" fn mal_tls_client_can_reuse(a: &MalTlsClient, b: &MalTlsClient) -> i32 {
+    i32::from(a.config_id != 0 && a.config_id == b.config_id && a.client_name == b.client_name)
+}
+
+#[no_mangle]
+/// # Safety
 /// A non-null handle must remain valid for the duration of the call.
 pub unsafe extern "C" fn mal_tls_client_has_pending_input(handle: *const MalTlsClient) -> i32 {
     if handle.is_null() {
@@ -967,6 +978,11 @@ pub unsafe extern "C" fn mal_tls_client_read_ciphertext(
         Ok(state) => client.peer_closed = state.peer_has_closed(),
         Err(error) => {
             client.failure = failure_reason(&error, first.then_some(input));
+            if matches!(error, rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. }
+            )) {
+                return MAL_TLS_STATUS_NAME_MISMATCH;
+            }
             return MAL_TLS_STATUS_ERROR;
         }
     }

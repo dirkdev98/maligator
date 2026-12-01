@@ -18,6 +18,7 @@ extern "C" {
 #define MAL_TLS_STATUS_BAD_KEY -4
 #define MAL_TLS_STATUS_KEY_MISMATCH -5
 #define MAL_TLS_STATUS_BAD_CA -6
+#define MAL_TLS_STATUS_NAME_MISMATCH -7
 
 #define MAL_TLS_INFO_ALPN 0
 #define MAL_TLS_INFO_PROTOCOL 1
@@ -83,7 +84,7 @@ int32_t mal_tls_client_config_create(
     const uint8_t *alpn, size_t alpn_len,
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
-    int32_t insecure, MalTlsClientConfig **out_config);
+    int32_t insecure, int32_t enable_sni, MalTlsClientConfig **out_config);
 int32_t mal_tls_client_from_config(const MalTlsClientConfig *config, MalTlsClient **out_handle);
 void mal_tls_client_config_free(MalTlsClientConfig **config);
 int32_t mal_tls_client_read_ciphertext(
@@ -101,6 +102,8 @@ int32_t mal_tls_client_write_ciphertext(
 int32_t mal_tls_client_peer_closed(const MalTlsClient *handle);
 /* Equal nonzero identities denote the same verified trust and ALPN policy. */
 uint64_t mal_tls_client_config_id(const MalTlsClient *handle);
+/* An idle connection must match both the authenticated name and the handshake policy. */
+int32_t mal_tls_client_can_reuse(const MalTlsClient *a, const MalTlsClient *b);
 int32_t mal_tls_client_has_pending_input(const MalTlsClient *handle);
 int32_t mal_tls_client_is_handshaking(const MalTlsClient *handle);
 int32_t mal_tls_client_wants_write(const MalTlsClient *handle);

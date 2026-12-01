@@ -8,7 +8,7 @@
 #include "host_task.h"
 #include "http_codec.h"
 
-typedef struct MalTlsClientIdentity MalTlsClientIdentity;
+typedef struct MalTlsClientOptions MalTlsClientOptions;
 
 typedef struct MalHost MalHost;
 
@@ -29,6 +29,7 @@ typedef enum MalHttpClientFailure {
     MAL_HTTP_CLIENT_FAILURE_RESOLUTION,
     /* The response head or trailers reached the request's header budget. */
     MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW,
+    MAL_HTTP_CLIENT_FAILURE_TLS_NAME,
 } MalHttpClientFailure;
 
 typedef struct MalHttpConnectFailure {
@@ -55,6 +56,7 @@ typedef enum MalHttpClientProgressKind {
     MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE,
     MAL_HTTP_CLIENT_PROGRESS_STREAM_WRITE,
     MAL_HTTP_CLIENT_PROGRESS_CONNECTED,
+    MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_TIMEOUT,
     MAL_HTTP_CLIENT_PROGRESS_SOCKET_DATA,
 } MalHttpClientProgressKind;
@@ -92,7 +94,7 @@ typedef bool MalHttpClientStart(
     u16 port,
     const byte *ca_pem,
     usize ca_pem_length,
-    const MalTlsClientIdentity *identity,
+    const MalTlsClientOptions *tls_options,
     bool keep_alive,
     byte *request_head,
     usize request_head_len,
@@ -111,11 +113,12 @@ MalHttpClientStart mal_http_client_start_tls;
 typedef struct MalHttpClientIdle MalHttpClientIdle;
 typedef struct MalHttpAgentConnect {
     const char *host_name;
+    const char *server_name;
     const char *local_address;
     u16 port;
     const byte *ca;
     usize ca_length;
-    const MalTlsClientIdentity *identity;
+    const MalTlsClientOptions *tls_options;
     u32 timeout_ms;
     u32 attempt_timeout_ms;
     u32 keep_alive_msecs;

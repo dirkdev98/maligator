@@ -1129,8 +1129,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       at the enclosing resource. perf_hooks reports no GC, http or dns entries and
       no loop idle time, since the reactor does not expose its wait time.
 
-- [ ] Extend HTTPS transport with custom TLS policy and IPv6 DNS address selection.
-      Cover SNI overrides, protocol and cipher selection, and TLS session caching.
+- [ ] Extend HTTPS transport with custom certificate checks, protocol and cipher
+      selection, IPv6 DNS address selection, and Agent-owned TLS session caching.
+      Rustls also trims a trailing dot from SNI names sent on the wire.
 
 - [ ] Decide whether package resolution matches Node's `module-sync` condition, which
       Node enables alongside `import` and `require` now that `require()` loads ES

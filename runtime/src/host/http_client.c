@@ -55,6 +55,7 @@ typedef struct MalHttpClient {
     usize next_address;
     bool tls_read_retry;
     const char *tls_error;
+    MalHttpClientFailure tls_failure;
     const struct MalHttpClientTls *tls_operations;
     MalTlsClient *tls;
     byte *tls_input;
@@ -81,6 +82,7 @@ typedef struct MalHttpClient {
     i64 request_remaining;
 
     bool connecting;
+    bool notify_secure;
     bool read_ended;
     bool read_failed;
     int read_error;
@@ -112,7 +114,7 @@ typedef struct MalHttpClient {
 typedef struct MalHttpClientTls {
     typeof(mal_tcp_tls_create_client) *create;
     typeof(mal_tls_client_free) *free;
-    typeof(mal_tls_client_config_id) *config_id;
+    typeof(mal_tls_client_can_reuse) *can_reuse;
     typeof(mal_tls_client_is_handshaking) *is_handshaking;
     bool (*clean)(MalHttpClient *);
     int (*flush)(MalHttpClient *);
@@ -122,7 +124,6 @@ typedef struct MalHttpClientTls {
 
 typedef struct MalHttpClientIdle {
     MalHttpClient transport;
-    u64 tls_config_id;
     i64 expires_ns;
     void (*on_close)(void);
     struct MalHttpClientIdle *next;
@@ -162,8 +163,10 @@ static void client_release_tls(MalHttpClient *client) {
     if (client->tls != nullptr) client->tls_operations->free(&client->tls);
 }
 
-static u64 client_tls_config_id(MalHttpClient *client) {
-    return client->tls == nullptr ? 0 : client->tls_operations->config_id(client->tls);
+static bool client_matches_idle(MalHttpClient *client, MalHttpClientIdle *idle) {
+    return idle->transport.port == client->port && strcmp(idle->transport.host_name, client->host_name) == 0
+        && (client->tls == nullptr ? idle->transport.tls == nullptr :
+            idle->transport.tls != nullptr && client->tls_operations->can_reuse(client->tls, idle->transport.tls));
 }
 
 static void client_idle_unwatch(MalHttpClientIdle *idle) {
@@ -242,13 +245,10 @@ static void client_take_transport(MalHttpClient *client, MalHttpClientIdle *idle
 
 static bool client_idle_take(MalHttpClient *client) {
     client_idle_prune(client->host);
-    u64 config_id = client_tls_config_id(client);
     MalHttpClientIdle **link = &client->host->http_idle_clients;
     while (*link != nullptr) {
         MalHttpClientIdle *idle = *link;
-        if (idle->transport.port == client->port && idle->tls_config_id == config_id
-            && (idle->transport.tls != nullptr) == (client->tls != nullptr)
-            && strcmp(idle->transport.host_name, client->host_name) == 0) {
+        if (client_matches_idle(client, idle)) {
             *link = idle->next;
             client_take_transport(client, idle);
             free(idle->transport.host_name);
@@ -280,7 +280,6 @@ static MalHttpClientIdle *client_detach_transport(MalHttpClient *client) {
     idle->transport.tls_input_offset = client->tls_input_offset;
     idle->transport.host_name = client->host_name;
     idle->transport.port = client->port;
-    idle->tls_config_id = client_tls_config_id(client);
     idle->expires_ns = mal_reactor_now_ns() + MAL_HTTP_CLIENT_IDLE_NS;
     client->fd = -1;
     client->tls = nullptr;
@@ -413,7 +412,7 @@ static void client_fail_read(MalHttpClient *client) {
         && client->tls != nullptr && !client->tls_operations->is_handshaking(client->tls)) {
         client_fail_as(client, "HTTP peer closed before responding", MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
     } else if (client->tls_error != nullptr) {
-        client_fail(client, client->tls_error);
+        client_fail_as(client, client->tls_error, client->tls_failure);
     } else {
         client_fail_socket(client, "HTTP response read failed", "read", client->read_error);
     }
@@ -880,10 +879,12 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
         if (client->tls_input_offset < client->tls_input_length) {
             usize consumed = 0;
             usize available = client->tls_input_length - client->tls_input_offset;
-            if (mal_tls_client_read_ciphertext(client->tls,
+            int status = mal_tls_client_read_ciphertext(client->tls,
                     (const uint8_t *)client->tls_input + client->tls_input_offset,
-                    available, &consumed) != MAL_TLS_STATUS_OK || consumed > available || consumed == 0) {
-                client->tls_error="TLS record or certificate verification failed";
+                    available, &consumed);
+            if (status != MAL_TLS_STATUS_OK || consumed > available || consumed == 0) {
+                if (status == MAL_TLS_STATUS_NAME_MISMATCH) client->tls_failure = MAL_HTTP_CLIENT_FAILURE_TLS_NAME;
+                client->tls_error = "TLS record or certificate verification failed";
                 errno = EPROTO; return -1;
             }
             client->tls_input_offset += consumed;
@@ -1212,6 +1213,15 @@ static void client_write_ready(void *data) {
             return;
         }
         if (client->tls != nullptr && client->tls_operations->is_handshaking(client->tls) != 0) return;
+        if (client->notify_secure) {
+            client->notify_secure = false;
+            MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
+            if (progress != nullptr) progress->kind = MAL_HTTP_CLIENT_PROGRESS_SECURE_CONNECTED;
+            if (progress == nullptr || !client_progress(client, progress)) {
+                client_fail(client, "Failed to notify TLS connection");
+                return;
+            }
+        }
         if (client->write_head == nullptr || turn >= MAL_HTTP_CLIENT_IO_TURN) break;
         MalHttpClientWireWrite *write = client->write_head;
         byte *bytes;
@@ -1321,7 +1331,7 @@ bool mal_http_agent_send_head(MalHost *host, MalHostHandle operation, const byte
 
 static bool client_start(
     MalHost *host, const char *host_name, u16 port, const MalHttpClientTls *tls,
-    const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
+    const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head,
     usize request_head_len, i64 content_length, bool head_request,
     u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
@@ -1357,8 +1367,9 @@ static bool client_start(
     client->head_request = head_request;
     client->tls_operations = tls;
     if (tls != nullptr) {
-        if (tls->create((const byte *)host_name, strlen(host_name),
-                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, identity, false, &client->tls)
+        const char *verify_name = agent != nullptr && agent->server_name != nullptr ? agent->server_name : host_name;
+        if (tls->create((const byte *)verify_name, strlen(verify_name),
+                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, tls_options, false, &client->tls)
             != MAL_TLS_STATUS_OK) goto fail_client;
     }
     if (!client->supplied_stream) {
@@ -1375,14 +1386,13 @@ static bool client_start(
     if (agent == nullptr) {
         reused = keep_alive && client_idle_take(client);
     } else if (agent->idle != nullptr && agent->idle->transport.fd >= 0
-        && agent->idle->tls_config_id == client_tls_config_id(client)
-        && (agent->idle->transport.tls != nullptr) == (tls != nullptr)
-        && agent->idle->transport.port == port && strcmp(host_name, agent->idle->transport.host_name) == 0
+        && client_matches_idle(client, agent->idle)
         && client_transport_clean(&agent->idle->transport)) {
         client_take_transport(client, agent->idle);
         reused = true;
     }
     client->connecting = !reused && !client->supplied_stream;
+    client->notify_secure = !reused && tls != nullptr && agent != nullptr;
     if (!mal_host_operation_bind(
             &host->tasks, *operation, client)) {
         goto fail_client;
@@ -1448,7 +1458,7 @@ fail:
 static const MalHttpClientTls client_tls_operations = {
     .create = mal_tcp_tls_create_client,
     .free = mal_tls_client_free,
-    .config_id = mal_tls_client_config_id,
+    .can_reuse = mal_tls_client_can_reuse,
     .is_handshaking = mal_tls_client_is_handshaking,
     .clean = client_tls_clean,
     .flush = client_flush_tls,
@@ -1458,22 +1468,22 @@ static const MalHttpClientTls client_tls_operations = {
 
 bool mal_http_client_start(
     MalHost *host, const char *host_name, u16 port,
-    const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
+    const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
     bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
     MalHostHandle *operation, bool *reused_out) {
-    return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, identity,
+    return client_start(host, host_name, port, nullptr, ca_pem, ca_pem_length, tls_options,
         keep_alive, request_head, request_head_len, content_length, head_request,
         timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
 
 bool mal_http_client_start_tls(
     MalHost *host, const char *host_name, u16 port,
-    const byte *ca_pem, usize ca_pem_length, const MalTlsClientIdentity *identity,
+    const byte *ca_pem, usize ca_pem_length, const MalTlsClientOptions *tls_options,
     bool keep_alive, byte *request_head, usize request_head_len, i64 content_length,
     bool head_request, u32 timeout_ms, usize max_header_size, u32 attempt_timeout_ms, bool external_lookup,
     MalHostHandle *operation, bool *reused_out) {
-    return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, identity,
+    return client_start(host, host_name, port, &client_tls_operations, ca_pem, ca_pem_length, tls_options,
         keep_alive, request_head, request_head_len, content_length, head_request,
         timeout_ms, max_header_size, attempt_timeout_ms, external_lookup, operation, reused_out, nullptr);
 }
@@ -1481,7 +1491,7 @@ bool mal_http_client_start_tls(
 static bool client_agent_connect(MalHost *host, const MalHttpAgentConnect *options, const MalHttpClientTls *tls,
     MalHostHandle *operation, bool *reused) {
     return client_start(host, options->host_name, options->port, tls, options->ca, options->ca_length,
-        options->identity, options->keep_alive, nullptr, 0, 0, options->head_request, options->timeout_ms,
+        options->tls_options, options->keep_alive, nullptr, 0, 0, options->head_request, options->timeout_ms,
         options->max_header_size, options->attempt_timeout_ms, true, operation, reused, options);
 }
 
