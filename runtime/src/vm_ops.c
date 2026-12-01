@@ -3693,25 +3693,38 @@ mal_vm_property_try_load_static_remaining(
     return mal_vm_property_try_load_static_mode(vm, receiver, object, ic);
 }
 
-#undef MAL_STATIC_PROBE_TAIL
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_rows_full(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+);
 
+// These two row hits need no calls. Leaving misses through a tail call keeps the
+// full search's preserve_most register saves off both hit paths.
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_rows(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
 ) {
-    // Only ordinary objects reach here with an object pointer from the inline probe.
-    if (object == nullptr) {
+    MalValue value;
+    if (object != nullptr ? mal_vm_object_try_load_polymorphic(object, ic->key, ic, &value)
+                          : mal_vm_function_metadata_try_load(receiver, ic, &value)) {
+        return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
+    }
+    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+}
+
+#undef MAL_STATIC_PROBE_TAIL
+
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_rows_full(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    if (object == nullptr && ic->mode == MAL_IC_MODE_SHAPE) {
         MalValue value;
-        if (mal_vm_function_metadata_try_load(receiver, ic, &value)) {
+        const MalObject *own = mal_vm_as_own_slot_object(receiver);
+        if (own != nullptr &&
+            (mal_vm_object_try_load_monomorphic(own, ic->key, ic, &value) ||
+             mal_vm_object_try_load_polymorphic(own, ic->key, ic, &value))) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
-        }
-        if (ic->mode == MAL_IC_MODE_SHAPE) {
-            const MalObject *own = mal_vm_as_own_slot_object(receiver);
-            if (own != nullptr &&
-                (mal_vm_object_try_load_monomorphic(own, ic->key, ic, &value) ||
-                 mal_vm_object_try_load_polymorphic(own, ic->key, ic, &value))) {
-                return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
-            }
         }
     }
     // A method site that alternates between classes misses its one row for every class
@@ -3744,13 +3757,6 @@ mal_vm_property_try_load_static_rows(
         mal_vm_watched_row_current(vm, ic->watched_epoch)) {
         MAL_PERF_COUNT(ic_load_watched_hits);
         return (MalStaticPropertyProbeResult) { .hit = true, .value = ic->value };
-    }
-    // Alternate shapes are the hottest miss of the inline monomorphic probe; the
-    // special modes below never coexist with a shape-mode cache.
-    MalValue polymorphic_value;
-    if (object != nullptr &&
-        mal_vm_object_try_load_polymorphic(object, ic->key, ic, &polymorphic_value)) {
-        return (MalStaticPropertyProbeResult) { .hit = true, .value = polymorphic_value };
     }
     // A megamorphic site otherwise reaches this shared stub only after the collecting
     // slow path has rooted its operands and re-derived the key.

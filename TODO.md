@@ -594,15 +594,15 @@ distinct when measuring text work.
       repeated record/list/query routes with matched layout before changing admission.
 
 - [ ] Close the in-process Express gap. `bench/http/express-in-process.cjs` in raw mode
-      retires about 125.4k instructions per request on the shared laptop, against
-      Node's 93.0k and Bun's 91.1k. Missing rows now cover the receiver shapes
-      that alternate under one prototype proof. This removed 9.9 shared fallback
-      lookups per request and cut raw Express instructions by 0.80% across three
-      images per side. Of the 180 static loads that leave the inline probe,
-      about 27 reach `mal_vm_property_try_load_static_rows`, including 16.9
-      polymorphic own rows and 5.4 function metadata reads. Size a frameless
-      path for those hits. The 20.5 callable shape hits already use a dedicated
-      tier. Own getters such as `debug.enabled` still call their getter about
+      retires about 124.6k instructions per request on the shared laptop, against
+      Node's 92.9k and Bun's 91.7k. Missing rows cover alternate receiver shapes
+      under one prototype proof. Of the 27 loads per request that reach the shared
+      row search, 14.45 hit an alternate own slot and 5.4 read function metadata
+      without building the full frame. Size the 5.5 remaining own-shape fallback
+      hits, including 2.4 where the alternate rows miss. The Express app accounts
+      for 16.2 callable table reads per request. Trace where copying descriptors
+      moves it to table storage before changing the layout. Own getters such
+      as `debug.enabled` still call their getter about
       9 times per request. Generated code
       takes about 37k, spread thinly over more than 40 functions: cached property
       hits are a fifth of it (19 instructions per hit), function entry and exit
