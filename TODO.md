@@ -399,6 +399,10 @@ Runtime eval may remove source closure without invalidating authority closure.
       owners on the frozen self-compile. Keep names where they form part of a diagnostic
       or a lowering contract. Price further conversions against the whole compiler.
 
+- [ ] Measure a single numeric discriminator per target instruction, deriving names
+      for diagnostics and readers that need them. Storing both fields cut frozen
+      self-compile instructions by 0.2%, below the 0.7% landing threshold.
+
 ## Iteration and loop regions
 
 An existing iterator cursor is not, by itself, permission to delete its language
