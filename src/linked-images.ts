@@ -363,6 +363,10 @@ export function linkedImageIdentity(
 						dependency.importType,
 						dependency.catchableMissing,
 					]),
+					importMetaScope: record.importMetaScope && {
+						...record.importMetaScope,
+						manifest: located(record.importMetaScope.manifest),
+					},
 					importMetaResolutions: record.importMetaResolutions?.map((resolution) =>
 						"path" in resolution
 							? { ...resolution, path: located(resolution.path) }

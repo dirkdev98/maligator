@@ -1105,9 +1105,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] modules: createRequire with a computed specifier, or a base other than
       `import.meta.url`, resolves only what the module graph bundled from literal
-      specifiers. import.meta.resolve does not resolve `#` package imports, does not
-      realpath symlinked files, and resolves a computed bare specifier only when the
-      module imports it or resolves it literally.
+      specifiers. A computed bare specifier in import.meta.resolve, including one
+      produced by a package import pattern, needs a resolution recorded in that
+      module's ahead-of-time image. Invalid package import targets, configurations and
+      wildcard captures still differ from Node in their error codes or messages.
 
 - [ ] dns: resolveAny sends no query (ENOTIMP); decide whether to match Node 26's
       irregular cares_wrap output. resolve4/resolve6 still use getaddrinfo, so

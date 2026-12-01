@@ -4312,10 +4312,10 @@ function importMetaResolveUse(
 ): ImportMetaResolveUse {
 	let use = importMetaResolveUses.get(file);
 	if (use !== undefined) return use;
-	const resolutions = new Map(
-		(program.semantic.graph?.modules.get(file.path)?.importMetaResolutions ?? []).map(
-			(resolution) => [resolution.specifier, resolution],
-		),
+	const resolutions = new Set(
+		(program.semantic.graph?.modules.get(file.path)?.importMetaResolutions ?? [])
+			.filter((r) => !("missing" in r))
+			.map((r) => r.specifier),
 	);
 	const literalCalls: Array<ESTree.CallExpression> = [];
 	let closed = true;
@@ -4417,6 +4417,32 @@ function emitImportMetaResolveFunction(
 				: compileStaticString(program, fn, cursor, target.path),
 		);
 	}
+	const scope = record?.importMetaScope;
+	const manifest = scope
+		? compileModulePath(program, fn, cursor, scope.manifest, "path")
+		: compileUndefined(fn, cursor);
+	const base = scope
+		? compileModulePath(program, fn, cursor, scope.manifest, "url")
+		: compileUndefined(fn, cursor);
+	const patterns = nextCoreVariable(fn);
+	const rules = scope?.rules.flat() ?? [];
+	cursor.block.emitter.emit({
+		type: "createArray",
+		registers: [patterns],
+		length: rules.length,
+	});
+	for (const [index, rule] of rules.entries()) {
+		const key = compileNumberLiteral(fn, cursor, index);
+		const value =
+			rule === null
+				? compileUndefined(fn, cursor)
+				: compileStaticString(program, fn, cursor, rule);
+		cursor.block.emitter.emit({
+			type: "defineProperty",
+			registers: [patterns, key, value],
+			enumerable: true,
+		});
+	}
 	const create = nextCoreVariable(fn);
 	cursor.block.emitter.emit({
 		type: "loadIntrinsic",
@@ -4427,7 +4453,17 @@ function emitImportMetaResolveFunction(
 	const resolve = nextCoreVariable(fn);
 	cursor.block.emitter.emit({
 		type: "call",
-		registers: [resolve, create, thisRegister, url, filename, table],
+		registers: [
+			resolve,
+			create,
+			thisRegister,
+			url,
+			filename,
+			table,
+			manifest,
+			base,
+			patterns,
+		],
 	});
 	return resolve;
 }
@@ -4438,9 +4474,15 @@ function importMetaResolution(
 	cursor: CoreFrontendCursor,
 	resolution: ImportMetaResolution,
 ): number {
-	return "path" in resolution
-		? compileModulePath(program, fn, cursor, resolution.path, "url")
-		: compileStaticString(program, fn, cursor, resolution.url);
+	if ("missing" in resolution) return compileUndefined(fn, cursor);
+	if ("url" in resolution)
+		return compileStaticString(program, fn, cursor, resolution.url);
+	const base = compileModulePath(program, fn, cursor, resolution.path, "url");
+	if (resolution.suffix === undefined) return base;
+	const suffix = compileStaticString(program, fn, cursor, resolution.suffix);
+	const value = nextCoreVariable(fn);
+	cursor.block.emitter.emit({ type: "concatStrings", registers: [value, base, suffix] });
+	return value;
 }
 
 function tryCompileImportMetaResolveCall(

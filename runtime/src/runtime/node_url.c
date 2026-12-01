@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "ascii.h"
@@ -448,20 +449,16 @@ static void url_buffer_ascii(UrlBuffer *buffer, const char *ascii) {
 }
 
 static void url_append_file_path(UrlBuffer *buffer, const c16 *units, usize length) {
+    static const char hex[] = "0123456789ABCDEF";
     for (usize i = 0; i < length; i++) {
-        switch (units[i]) {
-            case '%':
-                url_buffer_ascii(buffer, "%25");
-                break;
-            case '#':
-                url_buffer_ascii(buffer, "%23");
-                break;
-            case '?':
-                url_buffer_ascii(buffer, "%3F");
-                break;
-            default:
-                url_buffer_char(buffer, units[i]);
-                break;
+        c16 unit = units[i];
+        if (unit < 128 && !mal_ascii_is_alphanumeric(unit) &&
+            (unit == 0 || strchr("!$&'()*+,-./:;=@_", (int) unit) == nullptr)) {
+            url_buffer_char(buffer, '%');
+            url_buffer_char(buffer, hex[unit >> 4]);
+            url_buffer_char(buffer, hex[unit & 15]);
+        } else {
+            url_buffer_char(buffer, unit);
         }
     }
 }
@@ -542,6 +539,89 @@ static bool url_file_path_error(
     return false;
 }
 
+static bool url_decode_file_path(MalVm *vm, bool silent, byte *encoded, usize encoded_length,
+    char **out, usize *out_length) {
+    byte *decoded = malloc(encoded_length + 1);
+    if (decoded == nullptr) {
+        free(encoded);
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    usize decoded_length = 0;
+    for (usize i = 0; i < encoded_length; i++) {
+        if (encoded[i] != '%') {
+            decoded[decoded_length++] = encoded[i];
+            continue;
+        }
+        if (i + 2 >= encoded_length) {
+            free(decoded);
+            free(encoded);
+            return url_file_path_error(
+                vm, silent, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, "URI malformed", nullptr);
+        }
+        i32 high = url_hex_value(encoded[i + 1]);
+        i32 low = url_hex_value(encoded[i + 2]);
+        if (high < 0 || low < 0 || (high * 16 + low) == '/') {
+            free(decoded);
+            free(encoded);
+            return url_file_path_error(vm, silent,
+                (high < 0 || low < 0) ? MAL_INTRINSIC_URI_ERROR_PROTOTYPE
+                                      : MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                (high < 0 || low < 0) ? "URI malformed"
+                                      : "File URL path must not include encoded / characters",
+                (high < 0 || low < 0) ? nullptr : "ERR_INVALID_FILE_URL_PATH");
+        }
+        decoded[decoded_length++] = (byte) (high * 16 + low);
+        i += 2;
+    }
+    free(encoded);
+
+    if (!mal_utf8_is_valid(decoded, decoded_length)) {
+        free(decoded);
+        return url_file_path_error(
+            vm, silent, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, "URI malformed", nullptr);
+    }
+    decoded[decoded_length] = '\0';
+    *out = (char *) decoded;
+    *out_length = decoded_length;
+    return true;
+}
+
+bool mal_node_realpath_file_url(MalVm *vm, void *url) {
+    u8 scheme[5];
+    if (mal_url_protocol(url, scheme, 5) != 5 || memcmp(scheme, "file:", 5) != 0 ||
+        mal_url_hostname(url, nullptr, 0) != 0) return true;
+    i32 length = mal_url_pathname(url, nullptr, 0);
+    byte *encoded = malloc((usize) length + 1);
+    if (encoded == nullptr) { mal_vm_throw_allocation_error(vm); return false; }
+    mal_url_pathname(url, encoded, length);
+    char *filename;
+    usize size;
+    if (!url_decode_file_path(vm, false, encoded, (usize) length, &filename, &size)) return false;
+    struct stat status;
+    char *actual = memchr(filename, 0, size) == nullptr && stat(filename, &status) == 0 && S_ISREG(status.st_mode)
+        ? realpath(filename, nullptr) : nullptr;
+    free(filename);
+    if (actual == nullptr) return true;
+    MalString *path = mal_string_from_utf8(&vm->heap, (const byte *) actual, strlen(actual));
+    free(actual);
+    if (path == nullptr) { mal_vm_throw_allocation_error(vm); return false; }
+    MalValue value = mal_value_from_string(path);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    UrlBuffer escaped = {.heap = &vm->heap};
+    url_append_file_path(&escaped, mal_string_code_units(path), mal_string_length(path));
+    mal_gc_unroot(&root);
+    if (escaped.status != MAL_TEXT_BUFFER_OK) {
+        mal_text_buffer_dispose(&escaped);
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    MalString *pathname = mal_text_buffer_finish(&vm->heap, &escaped);
+    mal_url_set_pathname(url, mal_string_code_units(pathname), mal_string_length(pathname), false);
+    return true;
+}
+
 bool mal_node_file_url_to_path_bytes(
     MalVm *vm, MalValue value, bool silent, char **out, usize *out_length) {
     *out = nullptr;
@@ -594,55 +674,8 @@ bool mal_node_file_url_to_path_bytes(
         mal_vm_throw_allocation_error(vm);
         return false;
     }
-    byte *decoded = malloc(encoded_length + 1);
-    if (decoded == nullptr) {
-        free(encoded);
-        mal_gc_unroot(&root);
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    usize decoded_length = 0;
-    for (usize i = 0; i < encoded_length; i++) {
-        if (encoded[i] != '%') {
-            decoded[decoded_length++] = encoded[i];
-            continue;
-        }
-        if (i + 2 >= encoded_length) {
-            free(decoded);
-            free(encoded);
-            mal_gc_unroot(&root);
-            return url_file_path_error(
-                vm, silent, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, "URI malformed", nullptr);
-        }
-        i32 high = url_hex_value(encoded[i + 1]);
-        i32 low = url_hex_value(encoded[i + 2]);
-        if (high < 0 || low < 0 || (high * 16 + low) == '/') {
-            free(decoded);
-            free(encoded);
-            mal_gc_unroot(&root);
-            return url_file_path_error(vm, silent,
-                (high < 0 || low < 0) ? MAL_INTRINSIC_URI_ERROR_PROTOTYPE
-                                      : MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                (high < 0 || low < 0) ? "URI malformed"
-                                      : "File URL path must not include encoded / characters",
-                (high < 0 || low < 0) ? nullptr : "ERR_INVALID_FILE_URL_PATH");
-        }
-        decoded[decoded_length++] = (byte) (high * 16 + low);
-        i += 2;
-    }
-    free(encoded);
-
-    if (!mal_utf8_is_valid(decoded, decoded_length)) {
-        free(decoded);
-        mal_gc_unroot(&root);
-        return url_file_path_error(
-            vm, silent, MAL_INTRINSIC_URI_ERROR_PROTOTYPE, "URI malformed", nullptr);
-    }
-    decoded[decoded_length] = '\0';
-    *out = (char *) decoded;
-    *out_length = decoded_length;
     mal_gc_unroot(&root);
-    return true;
+    return url_decode_file_path(vm, silent, encoded, encoded_length, out, out_length);
 }
 
 static MalValue url_file_url_to_path(

@@ -8,6 +8,10 @@
 #include <unistd.h>
 
 #include "array_object.h"
+#include "ascii.h"
+#include "builtin_uri.h"
+#include "text_buffer.h"
+#include "node_url.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -172,9 +176,8 @@ static MalValue node_module_require_resolve(
     return mal_value_new_undefined();
 }
 
-// Slots of a module's import.meta.resolve: its URL and filename, and the specifiers the
-// build resolved for it, keyed as written.
-enum { META_RESOLVE_URL, META_RESOLVE_FILENAME, META_RESOLVE_TABLE, META_RESOLVE_SLOT_COUNT };
+enum { META_RESOLVE_URL, META_RESOLVE_FILENAME, META_RESOLVE_TABLE, META_RESOLVE_MANIFEST,
+    META_RESOLVE_SCOPE_URL, META_RESOLVE_PATTERNS, META_RESOLVE_SLOT_COUNT };
 
 static bool node_module_has_prefix(MalString *string, const char *prefix) {
     const c16 *units = mal_string_code_units(string);
@@ -187,6 +190,10 @@ static bool node_module_has_prefix(MalString *string, const char *prefix) {
 }
 
 static MalValue node_module_url_href(MalVm *vm, void *url) {
+    if (!mal_node_realpath_file_url(vm, url)) {
+        mal_url_free(url);
+        return mal_value_new_undefined();
+    }
     i32 length = mal_url_href(url, nullptr, 0);
     u8 *bytes = malloc(length > 0 ? (usize) length : 1);
     if (bytes == nullptr) {
@@ -201,7 +208,9 @@ static MalValue node_module_url_href(MalVm *vm, void *url) {
     return href;
 }
 
-static void node_module_throw_unresolved(MalVm *vm, MalString *specifier, MalValue filename) {
+static void node_module_throw_unresolved(MalVm *vm, MalString *specifier, MalValue callee, bool computed) {
+    MalNativeFunctionObject *resolve = mal_value_to_native_function_object(callee);
+    MalValue filename = mal_native_function_object_get_slot(resolve, META_RESOLVE_FILENAME);
     char *text = nullptr;
     char *from = nullptr;
     usize length = 0;
@@ -213,42 +222,121 @@ static void node_module_throw_unresolved(MalVm *vm, MalString *specifier, MalVal
     const char *name = text == nullptr ? "" : text;
     char message[1024];
     if (name[0] == '#') {
-        snprintf(message, sizeof message, "Package import specifier \"%s\" is not defined imported from %s", name,
-            from == nullptr ? "" : from);
+        char *scope = nullptr;
+        MalValue manifest = mal_native_function_object_get_slot(resolve, META_RESOLVE_MANIFEST);
+        if (mal_value_is_string(manifest)) mal_string_to_utf8_c_string(mal_value_to_string(manifest), &scope, &length);
+        const char *code = "ERR_PACKAGE_IMPORT_NOT_DEFINED";
+        if (strcmp(name, "#") == 0 || name[strlen(name) - 1] == '/') {
+            code = "ERR_INVALID_MODULE_SPECIFIER";
+            snprintf(message, sizeof message, "Invalid module \"%s\" is not a valid internal imports specifier name imported from %s", name, from == nullptr ? "" : from);
+        } else {
+            snprintf(message, sizeof message, "Package import specifier \"%s\" is not defined%s%s imported from %s", name,
+                scope == nullptr ? "" : " in package ", scope == nullptr ? "" : scope, from == nullptr ? "" : from);
+        }
         free(text);
         free(from);
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_PACKAGE_IMPORT_NOT_DEFINED");
+        free(scope);
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, code);
         return;
     }
     // Node names the package, not the subpath: `@scope/name` or the first segment.
     const char *slash = strchr(name, '/');
     if (name[0] == '@' && slash != nullptr) slash = strchr(slash + 1, '/');
     i32 package_length = slash == nullptr ? (i32) strlen(name) : (i32) (slash - name);
-    snprintf(message, sizeof message, "Cannot find package '%.*s' imported from %s", package_length, name,
-        from == nullptr ? "" : from);
+    snprintf(message, sizeof message, "Cannot find package '%.*s' imported from %s%s", package_length, name,
+        from == nullptr ? "" : from, computed ? ": this ahead-of-time image only resolves bare specifiers imported or resolved literally by this module" : "");
     free(text);
     free(from);
     mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
 }
 
-// A computed specifier answers like Node's import.meta.resolve where that needs no
-// package lookup: what the build resolved, built-ins, then paths and URLs against
-// the module URL. A missing file still yields its URL, as in Node.
-static MalValue node_module_import_meta_resolve(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) new_target;
-    MalString *specifier = nullptr;
-    if (!mal_vm_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &specifier)) {
+// A wildcard capture stays within the package after URL parsing and percent decoding.
+static bool node_module_valid_capture(MalVm *vm, MalString *specifier, usize start, usize length) {
+    MalString *capture = mal_string_new_slice(&vm->heap, specifier, start, length);
+    MalValue decoded = mal_builtin_uri_decode_known(vm, capture, false);
+    if (!mal_value_is_string(decoded)) return false;
+    MalString *text = mal_value_to_string(decoded);
+    const c16 *units = mal_string_code_units(text);
+    usize input_length = mal_string_length(text);
+    usize segment = 0;
+    for (usize i = 0; i <= input_length; i++) {
+        if (i < input_length && units[i] != '/' && units[i] != '\\') continue;
+        usize n = i - segment;
+        if ((n == 1 && units[segment] == '.') ||
+            (n == 2 && units[segment] == '.' && units[segment + 1] == '.') ||
+            (n == 12 && mal_ascii_units_equal_ci(units + segment, n, "node_modules"))) return false;
+        segment = i + 1;
+    }
+    return true;
+}
+
+static MalValue node_module_import_pattern(MalVm *vm, MalValue callee, MalString *specifier) {
+    MalNativeFunctionObject *resolve = mal_value_to_native_function_object(callee);
+    MalValue rules = mal_native_function_object_get_slot(resolve, META_RESOLVE_PATTERNS);
+    if (!mal_value_is_array_object(rules)) return mal_value_new_undefined();
+    MalArrayObject *patterns = mal_value_to_array_object(rules);
+    usize input_length = mal_string_length(specifier);
+    for (u32 i = 0; i + 1 < mal_array_object_length(patterns); i += 2) {
+        MalValue key, replacement;
+        if (!mal_array_object_dense_get(patterns, i, &key) || !mal_value_is_string(key)) continue;
+        MalString *pattern = mal_value_to_string(key);
+        usize length = mal_string_length(pattern);
+        if (input_length < length) continue;
+        const c16 *units = mal_string_code_units(pattern);
+        usize star = 0;
+        while (star < length && units[star] != '*') star++;
+        if (star == length) continue;
+        usize tail = length - star - 1;
+        const c16 *input = mal_string_code_units(specifier);
+        if (memcmp(input, units, star * sizeof(c16)) != 0 ||
+            memcmp(input + input_length - tail, units + star + 1, tail * sizeof(c16)) != 0) continue;
+        if (!mal_array_object_dense_get(patterns, i + 1, &replacement) || !mal_value_is_string(replacement)) break;
+        usize capture_length = input_length - star - tail;
+        if (!node_module_valid_capture(vm, specifier, star, capture_length)) {
+            if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Invalid package import subpath", "ERR_INVALID_MODULE_SPECIFIER");
+            return mal_value_new_undefined();
+        }
+        MalString *target = mal_value_to_string(replacement);
+        MalTextBuffer expanded = {.heap = &vm->heap};
+        for (usize j = 0; j < mal_string_length(target); j++) {
+            c16 unit = mal_string_code_unit_at(target, j);
+            if (unit == '*') mal_text_buffer_append_range(&expanded, specifier, star, capture_length);
+            else mal_text_buffer_push(&expanded, unit);
+        }
+        if (expanded.status != MAL_TEXT_BUFFER_OK) {
+            mal_text_buffer_dispose(&expanded);
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
+        }
+        return mal_value_from_string(mal_text_buffer_finish(&vm->heap, &expanded));
+    }
+    return mal_value_new_undefined();
+}
+
+static MalValue node_module_resolve_specifier(MalVm *vm, MalValue callee, MalValue *id) {
+    MalString *specifier = mal_value_to_string(*id);
+    MalNativeFunctionObject *resolve = mal_value_to_native_function_object(callee);
+    MalValue base = mal_native_function_object_get_slot(resolve, META_RESOLVE_URL);
+    MalValue resolved;
+    if (node_module_table_lookup(callee, META_RESOLVE_TABLE, mal_value_from_string(specifier), &resolved)) {
+        if (mal_value_is_string(resolved)) return resolved;
+        node_module_throw_unresolved(vm, specifier, callee, false);
         return mal_value_new_undefined();
     }
-    MalNativeFunctionObject *resolve = mal_value_to_native_function_object(callee);
-    MalValue table = mal_native_function_object_get_slot(resolve, META_RESOLVE_TABLE);
-    if (mal_value_is_object(table)) {
-        MalPropertyLookup found =
-            mal_object_get_own(mal_value_to_object(table), mal_key_from_value(mal_value_from_string(specifier)));
-        if (found.present) return found.desc.value;
+    if (node_module_has_prefix(specifier, "#")) {
+        usize length = mal_string_length(specifier);
+        MalValue target = mal_string_code_unit_at(specifier, length - 1) == '/' ? mal_value_new_undefined() :
+            node_module_import_pattern(vm, callee, specifier);
+        if (!mal_value_is_string(target) && vm->completion.kind != MAL_COMPLETION_THROW)
+            node_module_throw_unresolved(vm, specifier, callee, false);
+        if (!mal_value_is_string(target)) return mal_value_new_undefined();
+        *id = target;
+        specifier = mal_value_to_string(target);
+        base = mal_native_function_object_get_slot(resolve, META_RESOLVE_SCOPE_URL);
+        if (!node_module_has_prefix(specifier, "./") &&
+            node_module_table_lookup(callee, META_RESOLVE_TABLE, target, &resolved) && mal_value_is_string(resolved))
+            return resolved;
     }
     if (node_module_has_prefix(specifier, "node:")) return mal_value_from_string(specifier);
     for (usize i = 0; i < countof(node_module_builtin_names); i++) {
@@ -272,7 +360,6 @@ static MalValue node_module_import_meta_resolve(
         || (length == 2 && units[0] == '.' && units[1] == '.');
     void *url = nullptr;
     if (relative) {
-        MalValue base = mal_native_function_object_get_slot(resolve, META_RESOLVE_URL);
         if (mal_value_is_string(base)) {
             MalString *base_string = mal_value_to_string(base);
             url = mal_url_parse(units, length, mal_string_code_units(base_string), mal_string_length(base_string),
@@ -282,9 +369,22 @@ static MalValue node_module_import_meta_resolve(
         url = mal_url_parse(units, length, nullptr, 0, false);
     }
     if (url != nullptr) return node_module_url_href(vm, url);
-    node_module_throw_unresolved(
-        vm, specifier, mal_native_function_object_get_slot(resolve, META_RESOLVE_FILENAME));
+    node_module_throw_unresolved(vm, specifier, callee, true);
     return mal_value_new_undefined();
+}
+
+static MalValue node_module_import_meta_resolve(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    MalString *specifier;
+    if (!mal_vm_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &specifier)) return mal_value_new_undefined();
+    MalValue id = mal_value_from_string(specifier);
+    MalRootSpan root;
+    mal_gc_root(&root, &id, 1);
+    MalValue result = node_module_resolve_specifier(vm, callee, &id);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue node_module_create_import_meta_resolve(
@@ -293,11 +393,8 @@ static MalValue node_module_create_import_meta_resolve(
     (void) receiver;
     (void) new_target;
     (void) callee;
-    MalValue slots[META_RESOLVE_SLOT_COUNT] = {
-        argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 1 ? args[1] : mal_value_new_undefined(),
-        argc > 2 ? args[2] : mal_value_new_undefined(),
-    };
+    MalValue slots[META_RESOLVE_SLOT_COUNT];
+    for (i32 i = 0; i < META_RESOLVE_SLOT_COUNT; i++) slots[i] = i < argc ? args[i] : mal_value_new_undefined();
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
     MalValue resolve = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
@@ -747,7 +844,7 @@ void mal_host_install_node_module(
         vm->intrinsics[MAL_INTRINSIC_CREATE_IMPORT_META_RESOLVE] = mal_value_from_native_function_object(
             mal_native_function_object_new_arity(&vm->heap,
                 mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-                mal_intrinsic_ascii(vm, ""), 3, node_module_create_import_meta_resolve));
+                mal_intrinsic_ascii(vm, ""), META_RESOLVE_SLOT_COUNT, node_module_create_import_meta_resolve));
         mal_gc_unroot(&root);
     }
     mal_node_module_publish(vm, "node:module", slots, count, module);

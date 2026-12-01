@@ -1,5 +1,5 @@
 import { hash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isParseError } from "meriyah";
@@ -38,7 +38,7 @@ import {
 	supportedHostModuleIds,
 	unsupportedHostApi,
 } from "./host-modules.ts";
-import { isImportMetaResolveCall } from "./import-meta.ts";
+import { isImportMeta, isImportMetaResolveCall } from "./import-meta.ts";
 import { staticModuleClosure } from "./module-closure.ts";
 import { dynamicImportType, moduleImportType } from "./module-import-type.ts";
 import type { ModuleImportType } from "./module-import-type.ts";
@@ -106,8 +106,15 @@ export interface ModuleDependency {
 
 /** What a literal `import.meta.resolve(specifier)` answers: a file, or any other URL. */
 export type ImportMetaResolution =
-	| { specifier: string; path: string }
-	| { specifier: string; url: string };
+	| { specifier: string; path: string; suffix?: string }
+	| { specifier: string; url: string }
+	| { specifier: string; missing: true };
+
+interface ImportMetaScope {
+	manifest: string;
+	/** Wildcard keys in Node pattern precedence order. Exact keys live in the lookup table. */
+	rules: Array<[key: string, target: string | null]>;
+}
 
 export interface ModuleRecord {
 	sourcePath?: string;
@@ -120,8 +127,9 @@ export interface ModuleRecord {
 	source: string;
 	parsed: Pick<SemanticFile, "type" | "strict" | "ast">;
 	dependencies: Array<ModuleDependency>;
-	/** Literal `import.meta.resolve` specifiers that resolve; the rest throw at run time. */
+	/** The module's build-time import.meta.resolve results, including literal package misses. */
 	importMetaResolutions?: ReadonlyArray<ImportMetaResolution>;
+	importMetaScope?: ImportMetaScope;
 	/**
 	 * Set for a `node:*` host built-in resolved from the static catalog
 	 * (host-modules.ts) rather than read from disk. Carries the planned export
@@ -220,6 +228,7 @@ export interface PersistedModuleLoad {
 	strict: boolean;
 	dependencies: Array<ModuleDependency>;
 	importMetaResolutions?: Array<ImportMetaResolution>;
+	importMetaScope?: ImportMetaScope;
 	observations: Array<[string, string]>;
 }
 
@@ -232,6 +241,7 @@ interface MemoizedModuleLoad {
 	parsed: ModuleRecord["parsed"];
 	dependencies: ReadonlyArray<ModuleDependency>;
 	importMetaResolutions: ReadonlyArray<ImportMetaResolution>;
+	importMetaScope?: ImportMetaScope;
 	observations: ReadonlyArray<readonly [string, string]>;
 }
 
@@ -477,6 +487,8 @@ function exportConditions(
 }
 
 interface ResolveContext {
+	/** Resolve-only exports and imports name URLs even when the file is absent. */
+	importMeta?: boolean;
 	conditions: ReadonlySet<string>;
 	/** The build's own conditions, without the edge's `import`/`require` and `default`. */
 	configuredConditions: ReadonlyArray<string>;
@@ -729,8 +741,7 @@ export function buildModuleGraph(
 		const observationsHold = (observations: ReadonlyArray<readonly [string, string]>) =>
 			observations.every(
 				([key, observation]) =>
-					observe(key.startsWith("json") ? "json" : "kind", key.slice(5), ctx) ===
-					observation,
+					observe(observationKind(key), key.slice(5), ctx) === observation,
 			);
 		const resolvesLocally = (dependencies: ReadonlyArray<ModuleDependency>) =>
 			!dependencies.some(
@@ -769,6 +780,7 @@ export function buildModuleGraph(
 			parsed: ModuleRecord["parsed"];
 			dependencies: Array<ModuleDependency>;
 			importMetaResolutions: ReadonlyArray<ImportMetaResolution>;
+			importMetaScope?: ImportMetaScope;
 		};
 		let resolvedThroughExternal = false;
 		if (reusable || restored !== undefined) options.parseCache!.countReusedLoad();
@@ -779,6 +791,7 @@ export function buildModuleGraph(
 						parsed: memo.parsed,
 						dependencies: memo.dependencies.map((dependency) => ({ ...dependency })),
 						importMetaResolutions: memo.importMetaResolutions,
+						importMetaScope: memo.importMetaScope,
 					}
 				: restored !== undefined
 					? (() => {
@@ -800,6 +813,7 @@ export function buildModuleGraph(
 									...dependency,
 								})),
 								importMetaResolutions: restored.importMetaResolutions ?? [],
+								importMetaScope: restored.importMetaScope,
 							};
 						})()
 					: recordObservations(memoKey !== undefined, () => {
@@ -859,6 +873,13 @@ export function buildModuleGraph(
 										? resolveImportMeta(dependency.specifier, sourcePath ?? filePath, ctx)
 										: [],
 							);
+							const importer = sourcePath ?? filePath;
+							const observesResolver = parsedModule.dependencies.some(
+								(d) => d.kind === "import-meta-scope",
+							);
+							const importMetaScope = observesResolver
+								? importMetaPackageScope(importer, ctx, importMetaResolutions)
+								: undefined;
 							const resolutionError = (
 								dependency: Pick<ModuleDependency, "specifierLocation">,
 								message: string,
@@ -870,7 +891,11 @@ export function buildModuleGraph(
 								);
 							const dependencies = parsedModule.dependencies.flatMap(
 								(dependency): Array<ModuleDependency> => {
-									if (dependency.kind === "import-meta-resolve") return [];
+									if (
+										dependency.kind === "import-meta-resolve" ||
+										dependency.kind === "import-meta-scope"
+									)
+										return [];
 									if (dependency.specifier === null) {
 										// A computed import/require cannot be resolved while building the
 										// graph. Preserve the edge for later lowering/runtime handling.
@@ -1025,7 +1050,36 @@ export function buildModuleGraph(
 									];
 								},
 							);
-							return { sourcePath, parsed, dependencies, importMetaResolutions };
+							if (observesResolver) {
+								const seen = new Set(importMetaResolutions.map((r) => r.specifier));
+								for (const d of dependencies) {
+									if (
+										(d.kind !== "import" &&
+											d.kind !== "export" &&
+											d.kind !== "dynamic") ||
+										d.specifier === null ||
+										d.resolvedPath === null ||
+										!path.isAbsolute(d.resolvedPath) ||
+										d.importType !== undefined ||
+										seen.has(d.specifier)
+									)
+										continue;
+									seen.add(d.specifier);
+									const canonical = observe("real", d.resolvedPath, ctx);
+									if (canonical !== "-" && canonical !== d.resolvedPath)
+										importMetaResolutions.push({
+											specifier: d.specifier,
+											path: canonical,
+										});
+								}
+							}
+							return {
+								sourcePath,
+								parsed,
+								dependencies,
+								importMetaResolutions,
+								importMetaScope,
+							};
 						});
 		} catch (error) {
 			// A module the entry reaches only through `import()` fails when that import
@@ -1041,7 +1095,8 @@ export function buildModuleGraph(
 			});
 			return;
 		}
-		const { sourcePath, parsed, dependencies, importMetaResolutions } = analyzed;
+		const { sourcePath, parsed, dependencies, importMetaResolutions, importMetaScope } =
+			analyzed;
 		const canonicalSyntax =
 			canonicalSourceRoot &&
 			(options.stripTypes === stripCompactTypes ||
@@ -1094,6 +1149,7 @@ export function buildModuleGraph(
 				parsed,
 				dependencies: dependencies.map((dependency) => ({ ...dependency })),
 				importMetaResolutions,
+				importMetaScope,
 				observations,
 			});
 			if (
@@ -1107,6 +1163,7 @@ export function buildModuleGraph(
 					type: parsed.type,
 					strict: parsed.strict,
 					dependencies: dependencies.map((dependency) => ({ ...dependency })),
+					...(importMetaScope === undefined ? {} : { importMetaScope }),
 					...(importMetaResolutions.length === 0
 						? {}
 						: { importMetaResolutions: [...importMetaResolutions] }),
@@ -1124,6 +1181,7 @@ export function buildModuleGraph(
 			source,
 			parsed,
 			dependencies,
+			...(importMetaScope === undefined ? {} : { importMetaScope }),
 			...(importMetaResolutions.length === 0 ? {} : { importMetaResolutions }),
 			...(virtual ? { virtual: true as const } : {}),
 			...(canonicalPlatformSource === undefined ? {} : { canonicalPlatformSource }),
@@ -1555,7 +1613,8 @@ function dataModuleSource(bytes: Buffer, importType: ModuleImportType): string {
 type ExtractedDependency =
 	| Omit<ModuleDependency, "resolvedPath">
 	// Asks for a resolution only; nothing is loaded for it.
-	| { specifier: string; kind: "import-meta-resolve" };
+	| { specifier: string; kind: "import-meta-resolve" }
+	| { specifier: null; kind: "import-meta-scope" };
 
 function dependencySpecifier(node: ESTree.Node | undefined): {
 	specifier: string | null;
@@ -1612,9 +1671,22 @@ function extractDependencies(
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const requireCallees = goal === "cjs" ? undefined : createRequireCallees(ast);
 
+	let observesResolver = false;
 	traverseEstree(ast.body, (node, { parent }) => {
 		if (parent) parents.set(node, parent);
 		switch (node.type) {
+			case "MetaProperty":
+				if (
+					isImportMeta(node) &&
+					!(
+						parent?.type === "MemberExpression" &&
+						!parent.computed &&
+						parent.property.type === "Identifier" &&
+						parent.property.name !== "resolve"
+					)
+				)
+					observesResolver = true;
+				break;
 			case "ImportDeclaration":
 				dependencies.push({
 					...dependencySpecifier(node.source),
@@ -1695,6 +1767,7 @@ function extractDependencies(
 				break;
 		}
 	});
+	if (observesResolver) dependencies.push({ kind: "import-meta-scope", specifier: null });
 	return dependencies;
 }
 
@@ -1777,29 +1850,87 @@ function isRelativeSpecifier(specifier: string): boolean {
 	);
 }
 
-// What Node's import.meta.resolve answers. Paths and URLs resolve without touching
-// the disk (a missing file still yields its URL), built-ins name their `node:` URL,
-// and packages resolve with the import conditions. A package that does not resolve
-// is left to the run-time ERR_MODULE_NOT_FOUND.
+function importMetaPackageScope(
+	importer: string,
+	ctx: ResolveContext,
+	resolutions: Array<ImportMetaResolution>,
+): ImportMetaScope | undefined {
+	const dir = lookupPackageScope(path.dirname(importer), ctx);
+	if (dir === null) return undefined;
+	const manifest = path.join(dir, "package.json");
+	const imports = readPackageJson(manifest, ctx)?.imports;
+	const rules: ImportMetaScope["rules"] = [];
+	if (isExportsObject(imports)) {
+		const known = new Set(resolutions.map((r) => r.specifier));
+		const keys = Object.keys(imports).filter((key) => key.startsWith("#") && key !== "#");
+		for (const key of keys.filter((key) => !key.includes("*"))) {
+			if (!known.has(key)) resolutions.push(...resolveImportMeta(key, importer, ctx));
+		}
+		for (const key of keys
+			.filter((key) => key.includes("*") && key.indexOf("*") === key.lastIndexOf("*"))
+			.sort(comparePatternKeys)) {
+			try {
+				const target = resolveTarget(dir, imports[key]!, "*", true, {
+					...ctx,
+					importMeta: true,
+				});
+				rules.push([
+					key,
+					typeof target === "string"
+						? `./${target.slice(pathToFileURL(dir + path.sep).href.length)}`
+						: (target?.bare ?? null),
+				]);
+			} catch (error) {
+				if (!(error instanceof PackageResolutionError)) throw error;
+				rules.push([key, null]);
+			}
+		}
+	}
+	return { manifest, rules };
+}
+
 function resolveImportMeta(
 	specifier: string,
 	importerPath: string,
 	ctx: ResolveContext,
 ): Array<ImportMetaResolution> {
+	let url: URL;
 	if (isRelativeSpecifier(specifier) || URL.canParse(specifier)) {
-		const url = new URL(specifier, pathToFileURL(importerPath));
-		if (url.protocol === "file:" && url.search === "" && url.hash === "") {
-			return [{ specifier, path: fileURLToPath(url) }];
-		}
-		return [{ specifier, url: url.href }];
+		url = new URL(specifier, pathToFileURL(importerPath));
+	} else {
+		const builtin = canonicalNodeBuiltinId(specifier);
+		if (builtin !== undefined) return [{ specifier, url: builtin }];
+		const resolved = resolveSpecifier(specifier, importerPath, {
+			...ctx,
+			importMeta: true,
+			conditions: exportConditions(ctx.configuredConditions, "import"),
+		});
+		if ("host" in resolved) return [{ specifier, url: resolved.host.id }];
+		if (!("path" in resolved)) return [{ specifier, missing: true }];
+		url = URL.canParse(resolved.path)
+			? new URL(resolved.path)
+			: pathToFileURL(resolved.path);
 	}
-	const builtin = canonicalNodeBuiltinId(specifier);
-	if (builtin !== undefined) return [{ specifier, url: builtin }];
-	const resolved = resolveSpecifier(specifier, importerPath, {
-		...ctx,
-		conditions: exportConditions(ctx.configuredConditions, "import"),
-	});
-	return "path" in resolved ? [{ specifier, path: resolved.path }] : [];
+	if (url.protocol !== "file:") return [{ specifier, url: url.href }];
+	// Node returns the original URL for a directory or missing file, and the real path
+	// of an existing file. The graph must notice even a link retargeted to another file.
+	let filename: string;
+	try {
+		filename = fileURLToPath(url);
+	} catch {
+		return [];
+	}
+	const canonical = observe("real", filename, ctx);
+	const suffix = url.href.match(/[?#].*$/s)?.[0];
+	if (canonical === "-" && pathToFileURL(filename).href + (suffix ?? "") !== url.href)
+		return [{ specifier, url: url.href }];
+	return [
+		{
+			specifier,
+			path: canonical === "-" ? filename : canonical,
+			...(suffix ? { suffix } : {}),
+		},
+	];
 }
 
 /**
@@ -2161,7 +2292,7 @@ function checkedFile(
 	request: string,
 	ctx: ResolveContext,
 ): ResolveResult {
-	return isFile(resolved, ctx)
+	return ctx.importMeta || isFile(resolved, ctx)
 		? { path: resolved }
 		: { error: `cannot find module '${resolved}' for '${request}'` };
 }
@@ -2175,7 +2306,10 @@ function resolvePackageImports(
 	importerDir: string,
 	ctx: ResolveContext,
 ): ResolveResult {
-	if (specifier === "#" || specifier.startsWith("#/"))
+	if (
+		specifier === "#" ||
+		(ctx.importMeta ? specifier.endsWith("/") : specifier.startsWith("#/"))
+	)
 		return { error: `invalid package import specifier '${specifier}'` };
 	const scope = lookupPackageScope(importerDir, ctx);
 	const imports =
@@ -2185,6 +2319,10 @@ function resolvePackageImports(
 	if (scope !== null && isExportsObject(imports)) {
 		const resolved = resolveImportsExports(specifier, imports, scope, true, ctx);
 		if (resolved !== null && resolved !== undefined) {
+			if (ctx.importMeta && typeof resolved !== "string") {
+				const builtin = canonicalNodeBuiltinId(resolved.bare);
+				if (builtin !== undefined) return { path: builtin };
+			}
 			return typeof resolved === "string"
 				? checkedFile(resolved, specifier, ctx)
 				: resolveBareSpecifier(resolved.bare, scope, ctx);
@@ -2335,17 +2473,20 @@ function resolveTarget(
 			)
 				throw new InvalidPackageTarget(target, packageDir);
 			return {
-				bare: patternMatch === null ? target : target.replaceAll("*", patternMatch),
+				bare: patternMatch === null ? target : target.replaceAll("*", () => patternMatch),
 			};
 		}
 		if (hasInvalidSegment(target.slice(2)))
 			throw new InvalidPackageTarget(target, packageDir);
-		if (patternMatch === null) return path.resolve(packageDir, target);
-		if (hasInvalidSegment(patternMatch))
+		if (patternMatch !== null && hasInvalidSegment(patternMatch))
 			throw new PackageResolutionError(
 				`invalid subpath '${patternMatch}' for target '${target}' in ${path.join(packageDir, "package.json")}`,
 			);
-		return path.resolve(packageDir, target.replaceAll("*", patternMatch));
+		const relative =
+			patternMatch === null ? target : target.replaceAll("*", () => patternMatch);
+		return ctx.importMeta
+			? new URL(relative, pathToFileURL(packageDir + path.sep)).href
+			: path.resolve(packageDir, relative);
 	}
 	if (Array.isArray(target)) {
 		if (target.length === 0) return null;
@@ -2547,9 +2688,16 @@ function readPackageJson(
 	return parsed;
 }
 
-function statObservation(kind: "kind" | "json", target: string): string {
+type ObservationKind = "kind" | "json" | "real";
+
+function observationKind(key: string): ObservationKind {
+	return key.startsWith("json") ? "json" : key.startsWith("real") ? "real" : "kind";
+}
+
+function statObservation(kind: ObservationKind, target: string): string {
 	const stats = statSync(target, { throwIfNoEntry: false });
 	if (stats === undefined) return "-";
+	if (kind === "real") return stats.isFile() ? realpathSync.native(target) : "-";
 	if (kind === "json") {
 		return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
 	}
@@ -2563,15 +2711,14 @@ export function moduleResolutionInputUnchanged(input: unknown): boolean {
 		input.length !== 2 ||
 		typeof input[0] !== "string" ||
 		typeof input[1] !== "string" ||
-		(!input[0].startsWith("kind\0") && !input[0].startsWith("json\0"))
+		(!input[0].startsWith("kind\0") &&
+			!input[0].startsWith("json\0") &&
+			!input[0].startsWith("real\0"))
 	)
 		return false;
 	let current: string;
 	try {
-		current = statObservation(
-			input[0].startsWith("kind") ? "kind" : "json",
-			input[0].slice(5),
-		);
+		current = statObservation(observationKind(input[0]), input[0].slice(5));
 	} catch {
 		current = "-";
 	}
@@ -2583,7 +2730,7 @@ export function moduleResolutionInputUnchanged(input: unknown): boolean {
  * records every observation, cached or not, so its memoized load stays valid
  * exactly while they all repeat.
  */
-function observe(kind: "kind" | "json", target: string, ctx: ResolveContext): string {
+function observe(kind: ObservationKind, target: string, ctx: ResolveContext): string {
 	const key = `${kind}\0${target}`;
 	let observation = ctx.observed.get(key);
 	if (observation === undefined) {

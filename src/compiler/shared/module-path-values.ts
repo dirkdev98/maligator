@@ -10,11 +10,11 @@ export function moduleFileUrl(filePath: string): string {
  * of `directory` followed by the encoded suffix when the suffix starts at a separator.
  */
 export function moduleFileUrlSuffix(filePath: string): string {
-	return filePath
-		.replaceAll("\\", "/")
-		.split("/")
-		.map((segment) => encodeURIComponent(segment))
-		.join("/");
+	const pathname = filePath.startsWith("/") ? filePath : filePath.replaceAll("\\", "/");
+	return encodeURI(pathname)
+		.replaceAll("?", "%3F")
+		.replaceAll("#", "%23")
+		.replaceAll("~", "%7E");
 }
 
 export function moduleDirname(filePath: string): string {
