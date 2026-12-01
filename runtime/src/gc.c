@@ -341,6 +341,16 @@ typedef struct MalGcQuantiles {
     u64 count;
 } MalGcQuantiles;
 
+/* Owners of one heap type that deferred steps finalized. `owning` released RAW storage;
+ * the sampled owners were timed alone (see mal_gc_finalize_deferred_counted). */
+typedef struct MalGcDeferredTypeStats {
+    u64 cells;
+    u64 owning;
+    u64 raw_bytes;
+    u64 sampled;
+    u64 sampled_ns;
+} MalGcDeferredTypeStats;
+
 static void mal_gc_record_quantile(MalGcQuantiles *quantiles, u64 elapsed_ns) {
     usize bin = 0;
     if (elapsed_ns >= 16) {
@@ -534,6 +544,11 @@ struct MalGcState {
     u64 deferred_deadline_cells;
     u64 deferred_idle_cells;
     u64 deferred_sweep_ns;
+    MalGcDeferredTypeStats deferred_types[MAL_HEAP_TYPE_COUNT];
+    u64 deferred_blocks;
+    u32 deferred_sample_countdown;
+    // What one sampled interval adds by reading the clock, measured when stats start.
+    u64 deferred_sample_clock_ns;
     u64 minor_cells_inspected;
     u64 minor_blocks_inspected;
     u64 minor_remembered_owners;
@@ -813,6 +828,21 @@ static void mal_gc_print_latency(const char *name, const MalGcLatency *latency) 
         (unsigned long long) latency->max_ns, name, (double) latency->total_ns / 1.0e6);
 }
 
+/* One owner in this many is timed alone, so statistics charge the others nothing but
+ * counters; the samples, less the clock's own cost, scale to a per-type estimate. */
+#define MAL_GC_DEFERRED_SAMPLE_EVERY 16u
+
+static void mal_gc_deferred_stats_start(MalGcState *g) {
+    g->deferred_sample_countdown = MAL_GC_DEFERRED_SAMPLE_EVERY;
+    enum { reads = 64 };
+    u64 first = mal_monotonic_now_ns();
+    u64 last = first;
+    for (u32 i = 0; i < reads; i++) last = mal_monotonic_now_ns();
+    g->deferred_sample_clock_ns = (last - first) / reads;
+}
+
+static void mal_gc_print_deferred_types(const MalGcState *g);
+
 static void mal_gc_print_stats_now(void) {
     MalGcState *g = g_gc_stats_state;
     if (g == nullptr) {
@@ -1005,6 +1035,7 @@ static void mal_gc_print_stats_now(void) {
     fprintf(stderr, " deferred_sweep_p50_ms=%.3f deferred_sweep_p99_ms=%.3f",
         mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.5),
         mal_gc_quantile_ms(&g->deferred_sweep_quantiles, 0.99));
+    mal_gc_print_deferred_types(g);
     fprintf(stderr,
         " init_mark_total_ms=%.3f remark_total_ms=%.3f remarks=%llu "
         "sweep_step_total_ms=%.3f sweep_steps=%llu inline_worker_cpu_ms=%.3f "
@@ -1228,6 +1259,35 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_PROMISE_COMBINATOR_STATE] = "promise_combinator_state",
 };
 
+/* Per heap type: deferred owners finalized, those that released RAW storage and its
+ * bytes, and their estimated finalizer time. The rest of deferred_sweep_ms is block
+ * walking, settling and placement. */
+static void mal_gc_print_deferred_types(const MalGcState *g) {
+    double finalize_ms = 0;
+    for (usize type = 0; type < MAL_HEAP_TYPE_COUNT; ++type) {
+        const MalGcDeferredTypeStats *stats = &g->deferred_types[type];
+        if (stats->cells == 0) continue;
+        u64 clock_ns = stats->sampled * g->deferred_sample_clock_ns;
+        double estimate_ms = stats->sampled == 0 || stats->sampled_ns <= clock_ns ? 0
+            : (double) (stats->sampled_ns - clock_ns) / 1.0e6 *
+                (double) stats->cells / (double) stats->sampled;
+        finalize_ms += estimate_ms;
+        char name[48];
+        if (mal_gc_census_type_names[type] != nullptr) {
+            snprintf(name, sizeof(name), "%s", mal_gc_census_type_names[type]);
+        } else {
+            snprintf(name, sizeof(name), "type_%zu", type);
+        }
+        fprintf(stderr, " deferred_%s_cells=%llu deferred_%s_owning=%llu "
+            "deferred_%s_raw_bytes=%llu deferred_%s_est_ms=%.3f",
+            name, (unsigned long long) stats->cells, name,
+            (unsigned long long) stats->owning, name,
+            (unsigned long long) stats->raw_bytes, name, estimate_ms);
+    }
+    fprintf(stderr, " deferred_finalize_est_ms=%.3f deferred_blocks=%llu", finalize_ms,
+        (unsigned long long) g->deferred_blocks);
+}
+
 static void mal_gc_census_print_classes(
     const MalHeapCensus *census, const u64 *counts, u64 large_bytes
 ) {
@@ -1377,6 +1437,7 @@ void mal_gc_init(MalVm *vm) {
     if (getenv("MAL_GC_STATS") != nullptr) {
         g->stats_enabled = true;
         mal_gc_stats_claim(g);
+        mal_gc_deferred_stats_start(g);
     }
     g->census_enabled = getenv("MAL_HEAP_CENSUS") != nullptr;
     if (g->census_enabled) mal_gc_census_claim_exit();
@@ -3061,6 +3122,56 @@ static void mal_gc_finalize_cell(MalHeapHeader *cell) {
     mal_gc_finalize_cell_owned(cell);
 }
 
+static inline void mal_gc_prefetch_raw(const void *buffer) {
+    if (buffer == nullptr) return;
+    // Freeing writes the buffer's first word and updates its RAW block's header. A
+    // large buffer has no block, and prefetching an unrelated address is harmless.
+    __builtin_prefetch(buffer, 1, 3);
+    __builtin_prefetch((const void *) ((uptr) buffer & ~(uptr) (MAL_GC_BLOCK_SIZE - 1)), 1, 3);
+}
+
+/* The first storage each common owner's finalizer releases or reads. Anything further
+ * along a pointer chain would need the prefetched line, which has not arrived yet. */
+static void mal_gc_prefetch_owned(const MalHeapHeader *cell) {
+    switch (cell->type) {
+        case MAL_HEAP_STRING: {
+            const MalString *string = (const MalString *) cell;
+            if (string->storage == MAL_STRING_STORAGE_OWNED ||
+                    string->storage == MAL_STRING_STORAGE_PREPARED_UTF8 ||
+                    string->storage == MAL_STRING_STORAGE_BUILDER) {
+                mal_gc_prefetch_raw(string->code_units);
+            }
+            return;
+        }
+        case MAL_HEAP_ARRAY_OBJECT: {
+            const MalArrayObject *array = (const MalArrayObject *) cell;
+            if (array->elements != nullptr && !mal_array_object_elements_inline(array)) {
+                mal_gc_prefetch_raw(mal_array_object_elements_base(array));
+            }
+            if (array->object.storage_kind == MAL_OBJECT_EXTERNAL) {
+                __builtin_prefetch(mal_object_storage_const(&array->object), 1, 3);
+            }
+            return;
+        }
+        case MAL_HEAP_OBJECT:
+        case MAL_HEAP_FUNCTION_OBJECT: {
+            const MalObject *object = (const MalObject *) cell;
+            if (object->storage_kind == MAL_OBJECT_EXTERNAL && !mal_object_storage_is_borrowed(object)) {
+                __builtin_prefetch(mal_object_storage_const(object), 1, 3);
+            }
+            return;
+        }
+        case MAL_HEAP_MAP_OBJECT:
+            __builtin_prefetch(((const MalMapObject *) cell)->entries, 1, 3);
+            return;
+        case MAL_HEAP_SET_OBJECT:
+            __builtin_prefetch(((const MalSetObject *) cell)->entries, 1, 3);
+            return;
+        default:
+            return;
+    }
+}
+
 // --- Mark / weak / verify --------------------------------------------------
 
 /** Verify visitor: re-trace a survivor's edges (in verify mode shading aborts on
@@ -3976,6 +4087,29 @@ static void mal_gc_rebase_array_buffer_trigger(MalVm *vm) {
     vm->heap.next_array_buffer_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
 }
 
+static void mal_gc_finalize_deferred_counted(MalHeapHeader *cell) {
+    MalHeap *heap = &g_gc_vm->heap;
+    usize raw_before = heap->current_usage.raw_owned_bytes;
+    bool sample = --g_gc->deferred_sample_countdown == 0;
+    u64 start_ns = 0;
+    if (sample) {
+        g_gc->deferred_sample_countdown = MAL_GC_DEFERRED_SAMPLE_EVERY;
+        start_ns = mal_monotonic_now_ns();
+    }
+    // The clock starts before the finalizer reads the cell, so a sample includes any miss.
+    mal_gc_finalize_cell(cell);
+    MalGcDeferredTypeStats *stats = &g_gc->deferred_types[cell->type];
+    if (sample) {
+        stats->sampled_ns += mal_monotonic_now_ns() - start_ns;
+        stats->sampled++;
+    }
+    stats->cells++;
+    if (heap->current_usage.raw_owned_bytes < raw_before) {
+        stats->owning++;
+        stats->raw_bytes += raw_before - heap->current_usage.raw_owned_bytes;
+    }
+}
+
 /* Finalizers run with the snapshot barrier off, as in the sweep that deferred them: a
  * dead young cell's edges belong to no major snapshot, and the cells they reach may
  * already be reclaimed and reused. Returns the owners finalized. */
@@ -3984,7 +4118,9 @@ static usize mal_gc_sweep_deferred(MalVm *vm, usize max_cells) {
     usize buffers = vm->heap.current_usage.array_buffer_bytes;
     bool marking = mal_gc_marking_active;
     mal_gc_marking_active = false;
-    bool done = mal_heap_sweep_deferred(&vm->heap, mal_gc_finalize_cell, max_cells);
+    bool done = mal_heap_sweep_deferred(&vm->heap,
+        g_gc->stats_enabled ? mal_gc_finalize_deferred_counted : mal_gc_finalize_cell,
+        mal_gc_prefetch_owned, max_cells);
     mal_gc_marking_active = marking;
     if (vm->heap.current_usage.array_buffer_bytes < buffers) {
         g_gc->deferred_array_buffer_released += buffers - vm->heap.current_usage.array_buffer_bytes;
@@ -4001,6 +4137,7 @@ static void mal_gc_deferred_sweep_pause(MalVm *vm, usize max_cells, u64 *finaliz
     if (!g_gc->stats_enabled) return;
     u64 elapsed = mal_monotonic_now_ns() - start_ns;
     *finalized += cells;
+    g_gc->deferred_blocks = vm->heap.deferred_blocks_swept;
     g_gc->deferred_steps++;
     g_gc->deferred_sweep_ns += elapsed;
     g_gc->pause_count++;

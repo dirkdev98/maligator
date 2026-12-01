@@ -777,6 +777,7 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->gc_stats = false;
     heap->minor_cells_inspected = 0;
     heap->minor_blocks_inspected = 0;
+    heap->deferred_blocks_swept = 0;
     mal_shape_heap_init(heap);
     heap->native_function_length_key = nullptr;
     heap->native_function_name_key = nullptr;
@@ -879,6 +880,7 @@ void mal_heap_free(MalHeap *heap) {
     heap->gc_stats = false;
     heap->minor_cells_inspected = 0;
     heap->minor_blocks_inspected = 0;
+    heap->deferred_blocks_swept = 0;
 }
 
 MalHeapUsage mal_heap_usage(const MalHeap *heap) {
@@ -1283,6 +1285,18 @@ static inline void mal_gc_poison_cell(u8 *cell, u32 cell_size, usize start) {
     }
 }
 
+/* Return one word's dead cells, their owners already finalized, to the bitmap. */
+static void mal_heap_settle_finalized(MalHeap *heap, MalGcBlock *block, usize word, u64 dead) {
+    if (heap->poison_on_free) {
+        for (u64 rest = dead; rest != 0; rest &= rest - 1) {
+            mal_gc_poison_cell((u8 *) mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)),
+                block->cell_size, sizeof(MalHeapHeader));
+        }
+    }
+    block->finalizable[word] &= ~dead;
+    block->free_cells[word] |= dead;
+}
+
 /* Finalize the owners among one word's dead cells and return them all to the bitmap.
  * Verification also proves no dead cell without the finalizable bit owned anything. */
 static void mal_heap_settle_dead(
@@ -1303,14 +1317,7 @@ static void mal_heap_settle_dead(
     for (; owners != 0; owners &= owners - 1) {
         finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(owners)));
     }
-    if (heap->poison_on_free) {
-        for (u64 rest = dead; rest != 0; rest &= rest - 1) {
-            mal_gc_poison_cell((u8 *) mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)),
-                block->cell_size, sizeof(MalHeapHeader));
-        }
-    }
-    block->finalizable[word] &= ~dead;
-    block->free_cells[word] |= dead;
+    mal_heap_settle_finalized(heap, block, word, dead);
 }
 
 static void mal_gc_defer_block(MalHeap *heap, MalGcBlock *block) {
@@ -1322,21 +1329,103 @@ static void mal_gc_defer_block(MalHeap *heap, MalGcBlock *block) {
     if (heap->cell_blocks[block->size_class] == block) heap->cell_blocks[block->size_class] = nullptr;
 }
 
+/* How far ahead of the owner being finalized the deferred sweep reaches. A deferred
+ * owner was last touched before the minor that left it, often a whole nursery of
+ * allocation earlier, so its finalizer would begin with a cache miss on the cell and
+ * then another on the storage the cell points to. The sweep prefetches the cells of
+ * later owners and, once those have arrived, the storage they point to, so the misses
+ * of several owners overlap instead of stalling one after another. */
+#define MAL_HEAP_DEFERRED_CELL_AHEAD 12u
+#define MAL_HEAP_DEFERRED_STORAGE_AHEAD 6u
+
+/* Walks dead owners in the order the deferred sweep finalizes them. With a heap it
+ * continues into the block the sweep takes next: the following one on the list, or the
+ * list's head once the sweep has unlinked the current block. */
+typedef struct MalHeapOwnerCursor {
+    const MalHeap *heap;
+    const MalGcBlock *block;
+    usize word;
+    u64 bits;
+} MalHeapOwnerCursor;
+
+static inline MalHeapOwnerCursor mal_heap_owner_cursor(const MalHeap *heap, const MalGcBlock *block) {
+    return (MalHeapOwnerCursor) {.heap = heap, .block = block, .word = 0, .bits = block->young_cells[0]};
+}
+
+static inline MalHeapHeader *mal_heap_owner_cursor_next(MalHeapOwnerCursor *cursor) {
+    while (cursor->bits == 0) {
+        if (cursor->word + 1 < MAL_GC_BLOCK_WORDS) {
+            cursor->bits = cursor->block->young_cells[++cursor->word];
+            continue;
+        }
+        const MalGcBlock *next = cursor->heap == nullptr ? nullptr
+            : cursor->block->deferred ? cursor->block->next_deferred : cursor->heap->deferred_blocks;
+        if (next == nullptr || next == cursor->block) return nullptr;
+        *cursor = mal_heap_owner_cursor(cursor->heap, next);
+    }
+    MalHeapHeader *cell =
+        mal_heap_block_cell(cursor->block, cursor->word * 64 + (usize) __builtin_ctzll(cursor->bits));
+    cursor->bits &= cursor->bits - 1;
+    return cell;
+}
+
+typedef struct MalHeapOwnerPrefetch {
+    MalHeapOwnerCursor cells;
+    MalHeapOwnerCursor storage;
+    MalHeapPrefetchFn prefetch;
+} MalHeapOwnerPrefetch;
+
+static inline void mal_heap_owner_prefetch_advance(MalHeapOwnerPrefetch *ahead) {
+    MalHeapHeader *cell = mal_heap_owner_cursor_next(&ahead->cells);
+    // Finalizers clear the pointers they release, so the line is wanted for writing.
+    if (cell != nullptr) __builtin_prefetch(cell, 1, 3);
+    if (ahead->prefetch == nullptr) return;
+    cell = mal_heap_owner_cursor_next(&ahead->storage);
+    if (cell != nullptr) ahead->prefetch(cell);
+}
+
+/* Start both cursors at `block` and run them to their distances ahead. */
+static void mal_heap_owner_prefetch_start(
+    MalHeapOwnerPrefetch *ahead, const MalHeap *heap, const MalGcBlock *block,
+    MalHeapPrefetchFn prefetch
+) {
+    ahead->cells = mal_heap_owner_cursor(heap, block);
+    ahead->storage = ahead->cells;
+    ahead->prefetch = nullptr;
+    for (u32 i = MAL_HEAP_DEFERRED_STORAGE_AHEAD; i < MAL_HEAP_DEFERRED_CELL_AHEAD; i++) {
+        mal_heap_owner_prefetch_advance(ahead);
+    }
+    ahead->prefetch = prefetch;
+    for (u32 i = 0; i < MAL_HEAP_DEFERRED_STORAGE_AHEAD; i++) mal_heap_owner_prefetch_advance(ahead);
+}
+
 /* Finalize a deferred block's dead owners and return them to its bitmap. The caller
- * decides where the block goes next. */
-static usize mal_gc_sweep_deferred_block(MalHeap *heap, MalGcBlock *block, MalHeapFinalizeFn finalize) {
+ * decides where the block goes next. The cursors read owner bits only of words and
+ * blocks the loop has not reached, so it clears each word once its owners are done. */
+static usize mal_gc_sweep_deferred_block(
+    MalHeap *heap, MalGcBlock *block, MalHeapFinalizeFn finalize, MalHeapOwnerPrefetch *ahead
+) {
     if (block->prev_deferred != nullptr) block->prev_deferred->next_deferred = block->next_deferred;
     else heap->deferred_blocks = block->next_deferred;
     if (block->next_deferred != nullptr) block->next_deferred->prev_deferred = block->prev_deferred;
     block->next_deferred = nullptr;
     block->prev_deferred = nullptr;
     block->deferred = 0;
+    MalHeapOwnerPrefetch local;
+    if (ahead == nullptr) {
+        mal_heap_owner_prefetch_start(&local, nullptr, block, nullptr);
+        ahead = &local;
+    }
     usize finalized = 0;
     for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
         u64 owners = block->young_cells[word];
         if (owners == 0) continue;
+        for (u64 rest = owners; rest != 0; rest &= rest - 1) {
+            mal_heap_owner_prefetch_advance(ahead);
+            finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
+        }
         block->young_cells[word] = 0;
-        mal_heap_settle_dead(heap, block, word, owners, finalize);
+        mal_heap_settle_finalized(heap, block, word, owners);
         finalized += (usize) __builtin_popcountll(owners);
     }
     usize freed = finalized * block->cell_size;
@@ -1356,7 +1445,7 @@ static void mal_heap_sweep_block(
         return;
     }
     // Dead owners a minor deferred are unmarked garbage the major must not count.
-    if (block->deferred) mal_gc_sweep_deferred_block(heap, block, finalize);
+    if (block->deferred) mal_gc_sweep_deferred_block(heap, block, finalize, nullptr);
     const u64 *starts = g_class_cell_starts[block->size_class];
     usize block_live = 0;
     usize dead_count = 0;
@@ -1501,11 +1590,17 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
     }
 }
 
-bool mal_heap_sweep_deferred(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_cells) {
+bool mal_heap_sweep_deferred(
+    MalHeap *heap, MalHeapFinalizeFn finalize, MalHeapPrefetchFn prefetch, usize max_cells
+) {
+    if (heap->deferred_blocks == nullptr) return true;
+    MalHeapOwnerPrefetch ahead;
+    mal_heap_owner_prefetch_start(&ahead, heap, heap->deferred_blocks, prefetch);
     usize finalized = 0;
     while (heap->deferred_blocks != nullptr && finalized < max_cells) {
         MalGcBlock *block = heap->deferred_blocks;
-        finalized += mal_gc_sweep_deferred_block(heap, block, finalize);
+        finalized += mal_gc_sweep_deferred_block(heap, block, finalize, &ahead);
+        if (heap->gc_stats) heap->deferred_blocks_swept++;
         mal_gc_place_swept_block(heap, block, true);
     }
     return heap->deferred_blocks == nullptr;

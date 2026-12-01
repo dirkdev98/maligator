@@ -197,6 +197,7 @@ typedef struct MalHeap {
     bool gc_stats;
     u64 minor_cells_inspected;
     u64 minor_blocks_inspected;
+    u64 deferred_blocks_swept;
     /** Flipped at each major start; matching cells survived the current major. */
     u8 mark_color;
     /** Fresh cells remain live while an incremental sweep is in flight. Changed only
@@ -751,6 +752,10 @@ void *mal_heap_try_realloc_raw_profiled(
 /** Finalizer applied to a dead cell during the sweep (frees owned buffers). */
 typedef void (*MalHeapFinalizeFn)(MalHeapHeader *cell);
 
+/** Prefetches the storage a dead owner's finalizer releases first. It may read the
+ * owner's own cell, never anything it points to, and writes nothing. */
+typedef void (*MalHeapPrefetchFn)(const MalHeapHeader *cell);
+
 /**
  * Reclaim managed cells whose major color does not match. Finalize dead cells,
  * return block cells to their bitmaps, and release managed large cells. Matching
@@ -773,9 +778,11 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize);
  * remain. A deferred owner is unreachable, so it may wait across later minors; a major
  * sweep finalizes the deferred owners of every block it reaches. Finalizers run here
  * outside a collection, so they must not dereference other managed cells, which may
- * already have been reclaimed and reused.
+ * already have been reclaimed and reused. `prefetch` runs on each owner a few owners
+ * before its finalizer.
  */
-bool mal_heap_sweep_deferred(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_cells);
+bool mal_heap_sweep_deferred(
+    MalHeap *heap, MalHeapFinalizeFn finalize, MalHeapPrefetchFn prefetch, usize max_cells);
 
 /**
  * Begin an incremental sweep: bump the epoch (before any

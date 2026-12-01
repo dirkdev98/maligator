@@ -1197,16 +1197,20 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Validate native worker capacity under live constrained and nested CPU quotas.
       Synthetic v1/v2 mounted-path and visible-ancestor fixtures pass; hidden
       namespace ancestors cannot be inferred. Keep the inline capacity fallback.
-- [ ] Run the finalizers minors defer on the GC workers. Minors now leave dead owners
-      for safepoint steps paced by allocation, but the mutator still runs every
-      finalizer while both workers idle. Owned-only finalizers (strings, arrays, objects
-      without prototype or captured-stack flags, typed arrays, weak storage) could run
-      on a worker once RAW buffers have a free path that is safe against the mutator's
-      allocator, such as per-block remote free lists merged at safepoints. Map and Set
-      storage pins, iterator unpins, ArrayBuffer and process accounting, stack-trace
-      release, prototype invalidation, the coroutine, job and FinalizationRegistry
-      pools, and host finalizers stay on the mutator. Require lower main-thread time
-      without a total-CPU regression.
+- [ ] Decide whether the finalizers minors defer should move to the GC workers. The
+      mutator runs them in allocation-paced safepoint steps, prefetching each owner's
+      cell and first owned buffer a few owners ahead, since most of their cost is
+      cache misses on owners last touched a nursery earlier. `MAL_GC_STATS` splits the
+      steps by type (`deferred_<type>_*`). Map and Set owners still miss on the
+      payload and slots behind their storage descriptor. Owned-only finalizers
+      (strings, arrays, objects without prototype or captured-stack flags) could run on
+      a worker once RAW buffers have a free path safe against the mutator's allocator,
+      such as per-block remote free lists merged at safepoints, but the mutator would
+      then reuse freed cells and buffers from the worker's cache. Map and Set storage
+      pins, iterator unpins, ArrayBuffer and process accounting, stack-trace release,
+      prototype invalidation, the coroutine, job and FinalizationRegistry pools, and
+      host finalizers stay on the mutator. Require lower main-thread time without a
+      total-CPU regression.
 
 ### Concurrent generational GC experiments
 
