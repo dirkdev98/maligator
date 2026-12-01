@@ -15796,6 +15796,20 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype\",\"createConnection\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype"
+			],
+			"key": "createConnection",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype",
 			"ownerPaths": [
@@ -15804,6 +15818,30 @@
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.createConnection\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.createConnection\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -37348,7 +37386,7 @@
 			],
 			"key": "opendir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -37363,7 +37401,7 @@
 			],
 			"key": "opendirSync",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -37993,7 +38031,7 @@
 			],
 			"key": "link",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38203,7 +38241,7 @@
 			],
 			"key": "readFile",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38233,7 +38271,7 @@
 			],
 			"key": "readlink",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38278,7 +38316,7 @@
 			],
 			"key": "readdir",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38293,7 +38331,7 @@
 			],
 			"key": "readdirSync",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38443,7 +38481,7 @@
 			],
 			"key": "stat",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.stat"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38473,7 +38511,7 @@
 			],
 			"key": "symlink",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -38638,7 +38676,7 @@
 			],
 			"key": "write",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.write"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -46232,12 +46270,104 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"addRequest\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
+			"key": "addRequest",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"createSocket\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
+			"key": "createSocket",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"createConnection\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
+			"key": "createConnection",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -58548,6 +58678,70 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"ref\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.[[Prototype]].prototype",
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+				"MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE"
+			],
+			"key": "ref",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"unref\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.[[Prototype]].prototype",
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+				"MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE"
+			],
+			"key": "unref",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"bytesRead\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.[[Prototype]].prototype",
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+				"MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE"
+			],
+			"key": "bytesRead",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"bytesWritten\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.[[Prototype]].prototype",
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
+				"MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE"
+			],
+			"key": "bytesWritten",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]",
 			"ownerPaths": [
@@ -58578,6 +58772,54 @@
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]._destroy",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]]._destroy"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -58674,6 +58916,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].pause",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].pause"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
 			],
 			"key": "name",
 			"kind": "data",
@@ -58794,6 +59060,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].setTimeout",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].setTimeout"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
 			],
 			"key": "name",
 			"kind": "data",
@@ -154328,6 +154618,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.createConnection\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.createConnection\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.getName\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"ownerPaths": [
@@ -167064,7 +167382,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167077,7 +167395,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167418,7 +167736,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167431,7 +167749,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167444,7 +167762,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167457,7 +167775,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167518,7 +167836,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167531,7 +167849,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167596,7 +167914,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167609,7 +167927,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167622,7 +167940,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167635,7 +167953,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167648,7 +167966,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167661,7 +167979,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168024,7 +168342,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.stat"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168037,7 +168355,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.stat"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168130,7 +168448,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168143,7 +168461,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168424,7 +168742,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.write"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -168437,7 +168755,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.write"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -169552,6 +169870,70 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -174406,6 +174788,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].connect\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].connect",
 			"ownerPaths": [
@@ -174513,6 +174951,34 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].pause"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -174653,6 +175119,34 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].setTimeout"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -302334,7 +302828,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:link",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302464,7 +302958,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:opendir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302474,7 +302968,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:opendirSync",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302504,7 +302998,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:readFile",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readFile"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302534,7 +303028,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:readdir",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302544,7 +303038,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:readdirSync",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chownSync"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302554,7 +303048,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:readlink",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302674,7 +303168,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:stat",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.stat"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302714,7 +303208,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:symlink",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.link"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302824,7 +303318,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_fs:write",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.write"],
+			"operations": ["%MAL_INTRINSIC_NODE_FS_MODULE%.chmod"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -309958,6 +310452,13 @@
 			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.createConnection",
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createConnection"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
@@ -311600,19 +312101,27 @@
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.ftruncate",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.futimes",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.lchown",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.link",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.lstat",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.lutimes",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.mkdir",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.open",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.opendir",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.read",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.readFile",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.readdir",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.readlink",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.readv",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.realpath",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.realpath.native",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.rm",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.rmdir",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.stat",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.statfs",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.symlink",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.truncate",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.utimes",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.write",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.writev"
 			]
 		},
@@ -311631,6 +312140,8 @@
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.lchownSync",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.lutimesSync",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.mkdirSync",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync",
+				"%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.realpathSync.native",
 				"%MAL_INTRINSIC_NODE_FS_MODULE%.truncateSync"
 			]
@@ -311683,16 +312194,6 @@
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.globSync"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.link",
-			"identities": [
-				"%MAL_INTRINSIC_NODE_FS_MODULE%.link",
-				"%MAL_INTRINSIC_NODE_FS_MODULE%.opendir",
-				"%MAL_INTRINSIC_NODE_FS_MODULE%.readdir",
-				"%MAL_INTRINSIC_NODE_FS_MODULE%.readlink",
-				"%MAL_INTRINSIC_NODE_FS_MODULE%.symlink"
-			]
-		},
-		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.linkSync",
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.linkSync"]
 		},
@@ -311717,16 +312218,8 @@
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.openSync"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.opendirSync"]
-		},
-		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.promises<get>",
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.promises<get>"]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.readFile",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readFile"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.readFileSync",
@@ -311735,10 +312228,6 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.readSync",
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readSync"]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.readdirSync"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.readlinkSync",
@@ -311766,10 +312255,6 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.rmdirSync",
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.rmdirSync"]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.stat",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.stat"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.statSync",
@@ -311802,10 +312287,6 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.watchFile",
 			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.watchFile"]
-		},
-		{
-			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.write",
-			"identities": ["%MAL_INTRINSIC_NODE_FS_MODULE%.write"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_FS_MODULE%.writeFileSync",
@@ -311913,6 +312394,14 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent",
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest",
+			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.addRequest"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket",
+			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.createSocket"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy",
@@ -312705,6 +313194,18 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesRead<get>"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].bytesWritten<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].connect",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].connect"
@@ -312726,6 +313227,12 @@
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].pause",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].pause"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].ref"
 			]
 		},
 		{
@@ -312756,6 +313263,12 @@
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].setTimeout",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].setTimeout"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.[[Prototype]].unref"
 			]
 		},
 		{
