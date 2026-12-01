@@ -366,12 +366,11 @@ Runtime eval may remove source closure without invalidating authority closure.
       exhaustion. Add only counters needed to prove limits and require end-to-end evidence
       before narrowing indexes or growing caches.
 
-- [ ] Recompute program-scope analyses from the functions whose bodies changed. Any
-      body edit invalidates them, so the numeric captured-cell proof recomputes about
-      2,100 times in a cold Express compile and walks every function each time, even
-      though unchanged bodies reuse their scan. A store-level body-change log would let
-      it visit only edited functions; the walk costs about 1.5% of cold Express compile
-      instructions (indicative, measured under load).
+- [ ] Update the remaining whole-program captured-slot walks from the program-flow log,
+      as the numeric captured-cell proof does. `coreClosedCapturedValueSlots` (call-target
+      cell sets) and generator fusion's privacy index still visit every function after
+      any body edit, reusing only per-function scans. Neither shows as its own owner in
+      the self-compile owner sample, so price them before changing them.
 
 ## Iteration and loop regions
 

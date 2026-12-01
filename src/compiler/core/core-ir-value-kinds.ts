@@ -37,6 +37,7 @@ import type {
 	CompilerOperatorInputKindMasks,
 	CompilerValueKindMask,
 } from "../shared/compiler-value-kinds.ts";
+import { debugEnabled } from "../shared/debug-env.ts";
 import { NO_EFFECT_SUMMARY } from "../shared/effect-summary.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import {
@@ -53,11 +54,11 @@ import {
 	coreBuiltinCallInput,
 	coreBuiltinResultProjection,
 } from "./core-builtin-result-projections.ts";
-import {
-	coreClosedGlobalSlotMembership,
-	coreInitializedCapturedReadMembership,
+import { coreClosedGlobalSlotMembership } from "./core-compilation.ts";
+import type {
+	CoreCompilationContext,
+	CoreInitializedCapturedRead,
 } from "./core-compilation.ts";
-import type { CoreCompilationContext } from "./core-compilation.ts";
 import { analyzeCoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
 import type { CoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
 import { coreNumericTypedArrayKind } from "./core-heap-brands.ts";
@@ -95,12 +96,13 @@ import { analyzeCoreValueClasses } from "./core-ir-value-classes.ts";
 import type { CoreValueClassAnalysis } from "./core-ir-value-classes.ts";
 import type {
 	CoreBlockId,
+	CoreFunctionId,
 	CoreInstructionEffects,
 	CoreInstructionId,
 	CoreOpcodeRegistry,
 	CoreValueId,
 } from "./core-ir.ts";
-import { coreInstructionId } from "./core-ir.ts";
+import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
 import {
 	coreEvaluatorGlobalWrites,
 	coreModuleGlobalLoadInitialized,
@@ -135,6 +137,7 @@ import {
 	coreReturnedRecordKinds,
 } from "./core-record-value-kinds.ts";
 import { coreExactArrayFromCallResult } from "./core-static-values.ts";
+import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
 	coreWeakCollectionKey,
@@ -1819,34 +1822,60 @@ export interface CoreNumericCapturedCells {
 	loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId): boolean;
 }
 
+/**
+ * A captured cell: its owner and slot index packed into one number. Owners are
+ * function indices, or negative program-wide ids of block scopes.
+ */
+type CapturedCell = number;
+
 /** A store keeps its cell numeric when every listed cell is numeric; `null` never does. */
 interface CapturedNumberStore {
-	readonly cell: string;
-	readonly requires: ReadonlyArray<string> | null;
+	readonly cell: CapturedCell;
+	readonly requires: ReadonlyArray<CapturedCell> | null;
 }
 
-/** One function's part of the proof. A rescan with equal content keeps the old object. */
+/** One function's part of the proof. */
 interface CapturedNumberContribution {
 	readonly dynamicScope: boolean;
-	readonly aliased: ReadonlyArray<string>;
+	readonly aliased: ReadonlyArray<CapturedCell>;
 	readonly stores: ReadonlyArray<CapturedNumberStore>;
 }
 
-interface CapturedNumberScan {
-	readonly bodyVersion: number;
-	readonly initializedReads: ReadonlySet<string>;
-	readonly contribution: CapturedNumberContribution;
+/** The cells each function reads only after their initialization, by function id. */
+type InitializedCapturedReads = ReadonlyMap<number, ReadonlySet<CapturedCell>>;
+
+interface ProvenNumericCapturedCells {
+	readonly numeric: ReadonlySet<CapturedCell>;
+	readonly cells: CoreNumericCapturedCells;
 }
 
+/**
+ * The proof of one program generation, brought up to date from the program-flow
+ * log: only functions whose bodies changed since `revision` are rescanned.
+ */
 interface NumericCapturedCellProof {
-	readonly initializedReads: ReadonlySet<string>;
-	readonly contributions: ReadonlyArray<CapturedNumberContribution>;
-	readonly cells: CoreNumericCapturedCells;
+	readonly generation: number;
+	readonly initializedReads: InitializedCapturedReads;
+	revision: number;
+	/** Function ids at or above this were created after the last scan. */
+	functionCapacity: number;
+	/** Non-empty contributions only, so a re-proof never visits the other functions. */
+	readonly contributions: Map<CoreFunctionId, CapturedNumberContribution>;
+	/** Functions scanned under an open editor; their edits reach the log only at commit. */
+	provisional: Set<CoreFunctionId>;
+	proven: ProvenNumericCapturedCells;
 }
 
 const NO_NUMERIC_CAPTURED_CELLS: CoreNumericCapturedCells = Object.freeze({
 	loadIsNumber: () => false,
 });
+const NO_PROVEN_NUMERIC_CAPTURED_CELLS: ProvenNumericCapturedCells = Object.freeze({
+	numeric: new Set<CapturedCell>(),
+	cells: NO_NUMERIC_CAPTURED_CELLS,
+});
+// Both limits lie far beyond any program the compiler can hold, and keep the packed cell exact.
+const CAPTURED_CELL_INDEX_LIMIT = 2 ** 26;
+const CAPTURED_CELL_OWNER_LIMIT = 2 ** 26;
 const NUMBER_PRESERVING_UNARY_OPERATORS: ReadonlySet<string> = new Set([
 	"increment",
 	"decrement",
@@ -1872,12 +1901,18 @@ const NO_CAPTURED_NUMBER_CONTRIBUTION: CapturedNumberContribution = Object.freez
 	aliased: [],
 	stores: [],
 });
-// Any body edit in the program invalidates the proof, and the optimizer edits often. An
-// unchanged body keeps its scan, and unchanged contributions keep the previous proof.
-const capturedNumberScans = new WeakMap<CoreFunctionStore, CapturedNumberScan>();
+// The optimizer edits bodies thousands of times per program, and each edit invalidates
+// the analysis, so the proof is kept per program and updated from the edited functions.
 const numericCapturedCellProofs = new WeakMap<CoreProgram, NumericCapturedCellProof>();
+const initializedCapturedReadsBySource = new WeakMap<
+	ReadonlyArray<CoreInitializedCapturedRead>,
+	InitializedCapturedReads
+>();
 
-function sameStrings(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+function sameCells(
+	left: ReadonlyArray<CapturedCell>,
+	right: ReadonlyArray<CapturedCell>,
+): boolean {
 	return (
 		left.length === right.length && left.every((value, index) => value === right[index])
 	);
@@ -1889,7 +1924,7 @@ function sameCapturedNumberContribution(
 ): boolean {
 	return (
 		left.dynamicScope === right.dynamicScope &&
-		sameStrings(left.aliased, right.aliased) &&
+		sameCells(left.aliased, right.aliased) &&
 		left.stores.length === right.stores.length &&
 		left.stores.every((store, index) => {
 			const other = right.stores[index]!;
@@ -1897,23 +1932,57 @@ function sameCapturedNumberContribution(
 				store.cell === other.cell &&
 				(store.requires === null || other.requires === null
 					? store.requires === other.requires
-					: sameStrings(store.requires, other.requires))
+					: sameCells(store.requires, other.requires))
 			);
 		})
 	);
 }
 
-function capturedCellKey(fn: CoreFunctionStore, instruction: CoreInstructionId): string {
+function packCapturedCell(owner: number, index: number): CapturedCell {
+	if (
+		!(Math.abs(owner) < CAPTURED_CELL_OWNER_LIMIT) ||
+		!(index >= 0 && index < CAPTURED_CELL_INDEX_LIMIT)
+	)
+		throw new Error(`Captured cell ${owner}:${index} exceeds the packed cell range`);
+	return owner * CAPTURED_CELL_INDEX_LIMIT + index;
+}
+
+function capturedCell(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+): CapturedCell {
 	const attributes = fn.instructionAttributes(instruction);
-	return `${attributes.functionIndex as number}:${attributes.index as number}`;
+	return packCapturedCell(attributes.functionIndex as number, attributes.index as number);
+}
+
+function initializedCapturedReads(
+	context: CoreCompilationContext,
+): InitializedCapturedReads | undefined {
+	const reads = context.data.initializedCapturedReads;
+	if (reads === undefined || reads.length === 0) return undefined;
+	let membership = initializedCapturedReadsBySource.get(reads);
+	if (membership === undefined) {
+		const cells = new Map<number, Set<CapturedCell>>();
+		for (const read of reads) {
+			let functionCells = cells.get(read.function);
+			if (functionCells === undefined) {
+				functionCells = new Set();
+				cells.set(read.function, functionCells);
+			}
+			functionCells.add(packCapturedCell(read.owner, read.index));
+		}
+		membership = cells;
+		initializedCapturedReadsBySource.set(reads, membership);
+	}
+	return membership;
 }
 
 function capturedLoadInitialized(
 	fn: CoreFunctionStore,
 	load: CoreInstructionId,
-	initializedReads: ReadonlySet<string>,
+	initializedReads: InitializedCapturedReads,
 ): boolean {
-	return initializedReads.has(`${fn.id}:${capturedCellKey(fn, load)}`);
+	return initializedReads.get(fn.id)?.has(capturedCell(fn, load)) === true;
 }
 
 function isCapturedEmptyInitialization(
@@ -1941,13 +2010,13 @@ function isCapturedEmptyInitialization(
 function capturedNumberRequirements(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
-	initializedReads: ReadonlySet<string>,
-	memo: Map<CoreValueId, ReadonlyArray<string> | null>,
-): ReadonlyArray<string> | null {
+	initializedReads: InitializedCapturedReads,
+	memo: Map<CoreValueId, ReadonlyArray<CapturedCell> | null>,
+): ReadonlyArray<CapturedCell> | null {
 	const known = memo.get(value);
 	if (known !== undefined) return known;
 	// Instruction results form a DAG; parameters and block parameters stay unproven.
-	let result: ReadonlyArray<string> | null = null;
+	let result: ReadonlyArray<CapturedCell> | null = null;
 	if (fn.kernel.valueDefinitionKind(value) === 1) {
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 		const opcode = fn.instructionOpcodeName(definition);
@@ -1964,7 +2033,7 @@ function capturedNumberRequirements(
 		else if (opcode === "move") result = operand(0);
 		else if (opcode === "loadCaptured")
 			result = capturedLoadInitialized(fn, definition, initializedReads)
-				? [capturedCellKey(fn, definition)]
+				? [capturedCell(fn, definition)]
 				: null;
 		else if (opcode === "loadPropertyStatic")
 			result =
@@ -1998,37 +2067,16 @@ function capturedNumberRequirements(
 	return result;
 }
 
-function scanCapturedNumberStores(
-	fn: CoreFunctionStore,
-	initializedReads: ReadonlySet<string>,
-): CapturedNumberContribution {
-	// An open editor's edits move no version until it commits.
-	const bodyVersion = fn.hasActiveEditor ? undefined : fn.version("body");
-	const cached = capturedNumberScans.get(fn);
-	const previous = cached?.initializedReads === initializedReads ? cached : undefined;
-	if (previous !== undefined && previous.bodyVersion === bodyVersion)
-		return previous.contribution;
-	const scanned = capturedNumberContribution(fn, initializedReads);
-	const contribution =
-		previous !== undefined &&
-		sameCapturedNumberContribution(previous.contribution, scanned)
-			? previous.contribution
-			: scanned;
-	if (bodyVersion !== undefined)
-		capturedNumberScans.set(fn, { bodyVersion, initializedReads, contribution });
-	return contribution;
-}
-
 function capturedNumberContribution(
 	fn: CoreFunctionStore,
-	initializedReads: ReadonlySet<string>,
+	initializedReads: InitializedCapturedReads,
 ): CapturedNumberContribution {
 	let dynamicScope = false;
-	const aliased = fn.metadata.mappedArgumentSlots
-		.filter((index) => index >= 0)
-		.map((index) => `${fn.id}:${index}`);
+	const aliased: Array<CapturedCell> = [];
+	for (const index of fn.metadata.mappedArgumentSlots)
+		if (index >= 0) aliased.push(packCapturedCell(fn.id, index));
 	const stores: Array<CapturedNumberStore> = [];
-	const memo = new Map<CoreValueId, ReadonlyArray<string> | null>();
+	const memo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
 	for (const instruction of fn.instructionIds()) {
 		const header = fn.instructionHeader(instruction);
 		if (typeof header === "string") continue;
@@ -2037,12 +2085,12 @@ function capturedNumberContribution(
 		else if (opcode === "createPrivateNames") {
 			const attributes = fn.instructionAttributes(instruction);
 			for (const index of attributes.capturedIndices as ReadonlyArray<number>)
-				aliased.push(`${attributes.functionIndex as number}:${index}`);
+				aliased.push(packCapturedCell(attributes.functionIndex as number, index));
 		} else if (opcode === "storeCaptured") {
 			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
 			if (isCapturedEmptyInitialization(fn, value)) continue;
 			stores.push({
-				cell: capturedCellKey(fn, instruction),
+				cell: capturedCell(fn, instruction),
 				requires: capturedNumberRequirements(fn, value, initializedReads, memo),
 			});
 		}
@@ -2066,36 +2114,125 @@ export function analyzeCoreNumericCapturedCells(
 ): CoreNumericCapturedCells {
 	if (context.facts.closure.sourceClosure.kind !== "known")
 		return NO_NUMERIC_CAPTURED_CELLS;
-	const initializedReads = coreInitializedCapturedReadMembership(context);
-	if (initializedReads.size === 0) return NO_NUMERIC_CAPTURED_CELLS;
-	const contributions: Array<CapturedNumberContribution> = [];
-	for (const functionId of program.functionIds())
-		contributions.push(
-			scanCapturedNumberStores(program.function(functionId), initializedReads),
-		);
-	const previous = numericCapturedCellProofs.get(program);
+	const initializedReads = initializedCapturedReads(context);
+	if (initializedReads === undefined) return NO_NUMERIC_CAPTURED_CELLS;
+	let proof = numericCapturedCellProofs.get(program);
 	if (
-		previous?.initializedReads === initializedReads &&
-		previous.contributions.length === contributions.length &&
-		previous.contributions.every(
-			(contribution, index) => contribution === contributions[index],
-		)
+		proof?.generation === program.generation &&
+		proof.initializedReads === initializedReads
 	)
-		return previous.cells;
-	const cells = proveNumericCapturedCells(contributions, initializedReads);
-	numericCapturedCellProofs.set(program, { initializedReads, contributions, cells });
-	return cells;
+		refreshNumericCapturedCellProof(program, proof);
+	else {
+		proof = scanNumericCapturedCellProof(program, initializedReads);
+		numericCapturedCellProofs.set(program, proof);
+	}
+	if (debugEnabled) checkNumericCapturedCellProof(program, proof);
+	return proof.proven.cells;
+}
+
+function scanNumericCapturedCellProof(
+	program: CoreProgram,
+	initializedReads: InitializedCapturedReads,
+): NumericCapturedCellProof {
+	const contributions = new Map<CoreFunctionId, CapturedNumberContribution>();
+	const provisional = new Set<CoreFunctionId>();
+	for (const functionId of program.functionIds()) {
+		const fn = program.function(functionId);
+		if (fn.hasActiveEditor) provisional.add(functionId);
+		const contribution = capturedNumberContribution(fn, initializedReads);
+		if (contribution !== NO_CAPTURED_NUMBER_CONTRIBUTION)
+			contributions.set(functionId, contribution);
+	}
+	return {
+		generation: program.generation,
+		initializedReads,
+		revision: program.programFlowRevision,
+		functionCapacity: program.functionCapacity,
+		contributions,
+		provisional,
+		proven: proveNumericCapturedCells(contributions.values(), initializedReads),
+	};
+}
+
+/**
+ * Rescan the functions whose bodies changed since the proof's log revision, and
+ * prove again only when one of their contributions changed. Metadata such as
+ * mapped argument slots changes with the body domain, so the body log covers it.
+ */
+function refreshNumericCapturedCellProof(
+	program: CoreProgram,
+	proof: NumericCapturedCellProof,
+): void {
+	const dirty = proof.provisional;
+	proof.provisional = new Set();
+	const revision = program.programFlowRevision;
+	for (let entry = proof.revision; entry < revision; entry++)
+		if ((program.programFlowDomainMaskAt(entry) & CORE_PROGRAM_FLOW_BODY) !== 0)
+			dirty.add(program.programFlowFunctionAt(entry));
+	proof.revision = revision;
+	for (const functionId of program.editingFunctions) dirty.add(functionId);
+	for (let id = proof.functionCapacity; id < program.functionCapacity; id++)
+		dirty.add(coreFunctionId(id));
+	proof.functionCapacity = program.functionCapacity;
+	let changed = false;
+	for (const functionId of dirty) {
+		const previous =
+			proof.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION;
+		let scanned = NO_CAPTURED_NUMBER_CONTRIBUTION;
+		if (program.hasFunction(functionId)) {
+			const fn = program.function(functionId);
+			if (fn.hasActiveEditor) proof.provisional.add(functionId);
+			scanned = capturedNumberContribution(fn, proof.initializedReads);
+		}
+		if (sameCapturedNumberContribution(previous, scanned)) continue;
+		if (scanned === NO_CAPTURED_NUMBER_CONTRIBUTION)
+			proof.contributions.delete(functionId);
+		else proof.contributions.set(functionId, scanned);
+		changed = true;
+	}
+	if (changed)
+		proof.proven = proveNumericCapturedCells(
+			proof.contributions.values(),
+			proof.initializedReads,
+		);
+}
+
+/**
+ * Debug builds compare the incremental proof with one built from scratch, since
+ * an edit the log missed would leave a stale Number proof and wrong unboxed code.
+ */
+function checkNumericCapturedCellProof(
+	program: CoreProgram,
+	proof: NumericCapturedCellProof,
+): void {
+	const fresh = scanNumericCapturedCellProof(program, proof.initializedReads);
+	for (const functionId of program.functionIds())
+		if (
+			!sameCapturedNumberContribution(
+				proof.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION,
+				fresh.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION,
+			)
+		)
+			throw new Error(
+				`Numeric captured-cell proof kept a stale scan of Core function ${functionId}`,
+			);
+	const { numeric } = proof.proven;
+	if (
+		numeric.size !== fresh.proven.numeric.size ||
+		[...fresh.proven.numeric].some((cell) => !numeric.has(cell))
+	)
+		throw new Error("Numeric captured-cell proof differs from a full recomputation");
 }
 
 function proveNumericCapturedCells(
-	contributions: ReadonlyArray<CapturedNumberContribution>,
-	initializedReads: ReadonlySet<string>,
-): CoreNumericCapturedCells {
-	const aliased = new Set<string>();
-	const stores = new Map<string, Array<ReadonlyArray<string>>>();
-	const rejected = new Set<string>();
+	contributions: Iterable<CapturedNumberContribution>,
+	initializedReads: InitializedCapturedReads,
+): ProvenNumericCapturedCells {
+	const aliased = new Set<CapturedCell>();
+	const stores = new Map<CapturedCell, Array<ReadonlyArray<CapturedCell>>>();
+	const rejected = new Set<CapturedCell>();
 	for (const scan of contributions) {
-		if (scan.dynamicScope) return NO_NUMERIC_CAPTURED_CELLS;
+		if (scan.dynamicScope) return NO_PROVEN_NUMERIC_CAPTURED_CELLS;
 		for (const cell of scan.aliased) aliased.add(cell);
 		for (const store of scan.stores) {
 			if (store.requires === null) rejected.add(store.cell);
@@ -2106,7 +2243,7 @@ function proveNumericCapturedCells(
 			}
 		}
 	}
-	const numeric = new Set<string>();
+	const numeric = new Set<CapturedCell>();
 	for (const cell of stores.keys())
 		if (!rejected.has(cell) && !aliased.has(cell)) numeric.add(cell);
 	for (let changed = true; changed;) {
@@ -2121,15 +2258,18 @@ function proveNumericCapturedCells(
 				changed = true;
 			}
 	}
-	if (numeric.size === 0) return NO_NUMERIC_CAPTURED_CELLS;
+	if (numeric.size === 0) return NO_PROVEN_NUMERIC_CAPTURED_CELLS;
 	return Object.freeze({
-		loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId) {
-			return (
-				fn.instructionOpcodeName(load) === "loadCaptured" &&
-				numeric.has(capturedCellKey(fn, load)) &&
-				capturedLoadInitialized(fn, load, initializedReads)
-			);
-		},
+		numeric,
+		cells: Object.freeze({
+			loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId) {
+				return (
+					fn.instructionOpcodeName(load) === "loadCaptured" &&
+					numeric.has(capturedCell(fn, load)) &&
+					capturedLoadInitialized(fn, load, initializedReads)
+				);
+			},
+		}),
 	});
 }
 

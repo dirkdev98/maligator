@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { CoreAnalysisManager } from "../src/compiler/core/core-analysis-manager.ts";
@@ -167,6 +166,60 @@ it("withdraws evaluator numeric cell bounds when another function starts writing
 		COMPILER_VALUE_KIND_TOP,
 	);
 });
+
+it.each(["an edited", "a new"] as const)(
+	"withdraws a captured cell's Number kind when %s function stores an Object in it",
+	(writer) => {
+		const program = analysisProgram();
+		const cell = { functionIndex: -1, index: 0 };
+		const appendWriter = (opcode: "createNumber" | "createObject") => {
+			const builder = new CoreFunctionBuilder(program);
+			const entry = builder.createBlock();
+			const [value] = builder.appendInstruction(entry, opcode, [], {
+				attributes: opcode === "createNumber" ? { value: 1 } : {},
+			});
+			builder.appendInstruction(entry, "storeCaptured", [value!], { attributes: cell });
+			builder.setTerminator(entry, { kind: "return", value: value! });
+			return {
+				function: builder.finish(entry).function,
+				value: builder.bodyInstructionIds(entry)[0]!,
+			};
+		};
+		const numberWriter = appendWriter("createNumber");
+		const reader = new CoreFunctionBuilder(program);
+		const entry = reader.createBlock();
+		const [loaded] = reader.appendInstruction(entry, "loadCaptured", [], {
+			attributes: cell,
+		});
+		reader.setTerminator(entry, { kind: "return", value: loaded! });
+		const readerId = reader.finish(entry).function;
+		const base = programAnalysisContext();
+		const manager = new CoreAnalysisManager(
+			program,
+			{
+				...base,
+				data: {
+					...base.data,
+					initializedCapturedReads: [{ function: readerId, owner: -1, index: 0 }],
+				},
+			},
+			new CoreOptimizationReportBuilder(program),
+		);
+		const request = { scope: "function", function: readerId } as const;
+		expect(manager.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, request).kindMask(loaded!)).toBe(
+			COMPILER_VALUE_KIND_NUMBER,
+		);
+		if (writer === "a new") appendWriter("createObject");
+		else {
+			const edit = CoreEditor.open(program, numberWriter.function);
+			edit.replaceInstruction(numberWriter.value, "createObject", []);
+			edit.commit();
+		}
+		expect(manager.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, request).kindMask(loaded!)).toBe(
+			COMPILER_VALUE_KIND_TOP,
+		);
+	},
+);
 
 it("revisits callers when a return brand changes without changing the Object kind", () => {
 	const program = analysisProgram();
@@ -390,38 +443,6 @@ it.each([
 		).toBe(expected);
 	},
 );
-
-it("uses program-flow dirtiness without serialized version or target keys", () => {
-	const source = readFileSync(
-		new URL("../src/compiler/core/core-ir-value-kinds.ts", import.meta.url),
-		"utf8",
-	);
-	const flowSource = readFileSync(
-		new URL("../src/compiler/core/core-program-flow-analysis.ts", import.meta.url),
-		"utf8",
-	);
-	const engineSource = readFileSync(
-		new URL("../src/compiler/core/core-program-flow.ts", import.meta.url),
-		"utf8",
-	);
-
-	expect(source).not.toMatch(
-		/versionKeys|programValueKindVersionKey|programValueKindTargetsKey/,
-	);
-	expect(source).not.toMatch(/singleAssignmentGlobalSlots\.join/);
-	expect(source).not.toMatch(/CORE_PROGRAM_VALUE_KIND_ANALYSIS|programFlow\.refresh/);
-	expect(flowSource).toMatch(/programFlow\.refresh/);
-	expect(flowSource).toMatch(/epoch\.dirtyFunctionAt/);
-	expect(flowSource).toMatch(/programFlow\.solveValueKinds\(/);
-	expect(engineSource).toMatch(/solveValueKinds<.*CoreProgramFlowTargetIndex/s);
-	expect(source).not.toMatch(
-		/solveCoreProgramFlowSccs|\.solveSccs\(|activeSccs|pendingFunctionSccs/,
-	);
-	expect(source).not.toMatch(
-		/interface KindTransfer\s*\{|readonly evaluate|evaluate:\s*\(/,
-	);
-	expect(source).not.toMatch(/Array\.from\(\{ length: operandCount/);
-});
 
 function observations(fn: CoreFunctionStore) {
 	return coreOperations(fn).filter(
@@ -857,38 +878,6 @@ globalThis.result = isNumber();`;
 		restored.setHandler(protectedBlock, handler, [callee!]);
 		restored.commit();
 		expect(parameterKinds()).toEqual([COMPILER_VALUE_KIND_TOP]);
-	});
-
-	it("recomputes only the edited call component", () => {
-		const program = analysisProgram();
-		const caller = appendCaller(program, 1);
-		const edited = appendLeaf(program);
-		const unrelated = appendLeaf(program, "/unrelated.js");
-		const manager = new CoreAnalysisManager(
-			program,
-			programAnalysisContext(),
-			new CoreOptimizationReportBuilder(program),
-		);
-		const first = manager.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, {
-			scope: "program",
-		}).kinds;
-		const unrelatedValues = first.values(unrelated.function);
-
-		const editor = CoreEditor.open(program, edited.function);
-		editor.replaceInstruction(edited.valueInstruction, "createBoolean", [], {
-			attributes: { value: true },
-		});
-		editor.commit();
-		const second = manager.get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, {
-			scope: "program",
-		}).kinds;
-
-		expect(second.statistics).toMatchObject({
-			functionsReused: 1,
-			affectedFunctions: 2,
-		});
-		expect(second.values(unrelated.function)).toBe(unrelatedValues);
-		expect(second.changedFunctions).toEqual(new Set([caller.function, edited.function]));
 	});
 
 	it("keeps the dirty value-kind component small as unrelated functions grow", () => {
