@@ -1125,10 +1125,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       at the enclosing resource. perf_hooks reports no GC, http or dns entries and
       no loop idle time, since the reactor does not expose its wait time.
 
-- [ ] Preserve partially consumed ciphertext in direct node:tls socket reads;
-      the Rust TLS input ABI can accept less than one socket-read buffer. Exercise
-      large encrypted bodies beyond the existing ping fixtures.
-
 - [ ] Extend HTTPS transport with custom TLS policy and IPv6 DNS address selection.
       Cover SNI overrides, protocol and cipher selection, and TLS session caching.
 

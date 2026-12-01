@@ -142,6 +142,42 @@ static void tcp_tls_send_alert(MalTcpConnection *connection) {
     if (produced > 0) (void) mal_net_write(connection->fd, alert, produced);
 }
 
+static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
+    if (!connection->tls_connected_reported
+        && mal_tls_client_is_handshaking(connection->tls) == 0) {
+        MalTcpProgress *secure = calloc(1, sizeof(MalTcpProgress));
+        if (secure == nullptr) return ENOMEM;
+        secure->kind = MAL_TCP_SECURE_CONNECTED;
+        connection->tls_connected_reported = true;
+        if (!tcp_progress(connection, secure)) return ENOMEM;
+    }
+    for (;;) {
+        byte *plain = malloc(MAL_TCP_IO_TURN);
+        if (plain == nullptr) return ENOMEM;
+        usize produced = 0;
+        int status = mal_tls_client_read_plaintext(
+            connection->tls, plain, MAL_TCP_IO_TURN, &produced);
+        if (status != MAL_TLS_STATUS_OK) {
+            free(plain);
+            return EPROTO;
+        }
+        if (produced == 0) {
+            free(plain);
+            break;
+        }
+        MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
+        if (progress == nullptr) {
+            free(plain);
+            return ENOMEM;
+        }
+        progress->kind = MAL_TCP_DATA;
+        progress->bytes = plain;
+        progress->length = produced;
+        if (!tcp_progress(connection, progress)) return ENOMEM;
+    }
+    return 0;
+}
+
 static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count) {
     if (connection->tls_acceptor != nullptr) {
         int status = mal_tls_acceptor_read(connection->tls_acceptor, bytes, count);
@@ -179,60 +215,26 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
         }
         return;
     }
-    usize consumed = 0;
-    int status = mal_tls_client_read_ciphertext(
-        connection->tls, bytes, count, &consumed);
-    free(bytes);
-    if (status != MAL_TLS_STATUS_OK || consumed != count) {
-        tcp_tls_send_alert(connection);
-        tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, EPROTO);
-        return;
-    }
-    if (!connection->tls_connected_reported
-        && mal_tls_client_is_handshaking(connection->tls) == 0) {
-        MalTcpProgress *secure = calloc(1, sizeof(MalTcpProgress));
-        if (secure == nullptr) {
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-            return;
-        }
-        secure->kind = MAL_TCP_SECURE_CONNECTED;
-        connection->tls_connected_reported = true;
-        if (!tcp_progress(connection, secure)) {
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-            return;
-        }
-    }
-    for (;;) {
-        byte *plain = malloc(MAL_TCP_IO_TURN);
-        if (plain == nullptr) {
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-            return;
-        }
-        usize produced = 0;
-        status = mal_tls_client_read_plaintext(
-            connection->tls, plain, MAL_TCP_IO_TURN, &produced);
-        if (status != MAL_TLS_STATUS_OK) {
-            free(plain);
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, EPROTO);
-            return;
-        }
-        if (produced == 0) {
-            free(plain);
+    usize offset = 0;
+    int error = 0;
+    while (offset < count) {
+        usize consumed = 0;
+        usize available = count - offset;
+        if (mal_tls_client_read_ciphertext(connection->tls, bytes + offset, available, &consumed)
+                != MAL_TLS_STATUS_OK || consumed == 0 || consumed > available) {
+            tcp_tls_send_alert(connection);
+            error = EPROTO;
             break;
         }
-        MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
-        if (progress == nullptr) {
-            free(plain);
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-            return;
-        }
-        progress->kind = MAL_TCP_DATA;
-        progress->bytes = plain;
-        progress->length = produced;
-        if (!tcp_progress(connection, progress)) {
-            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
-            return;
-        }
+        offset += consumed;
+        // Rustls can accept another prefix once its pending plaintext has been drained.
+        error = tcp_tls_publish_plaintext(connection);
+        if (error != 0) break;
+    }
+    free(bytes);
+    if (error != 0) {
+        tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, error);
+        return;
     }
     if (!tcp_flush(connection)
         || (!connection->read_paused && !tcp_arm_read(connection))) {

@@ -167,6 +167,9 @@ typedef struct MalHttpConn {
     byte *tls_out;
     usize tls_out_length;
     usize tls_out_offset;
+    byte *tls_pending;
+    usize tls_pending_offset;
+    usize tls_pending_length;
     /* The last plaintext read filled its buffer, so the session may hold more. */
     bool tls_maybe_buffered;
     bool tls_secure;
@@ -387,8 +390,8 @@ static bool conn_arm_read(MalHttpConn *c) {
     c->read_op.fd = c->fd;
     c->read_op.interest = MAL_IO_READ;
     c->read_op.waker = (MalWaker) {.fn = conn_read_cb, .data = c};
-    // Plaintext buffered inside the session never makes the socket readable.
-    if (c->tls != nullptr && c->tls_maybe_buffered) {
+    // Neither decrypted bytes nor ciphertext already read from the fd cause another readiness.
+    if (c->tls != nullptr && (c->tls_maybe_buffered || c->tls_pending != nullptr)) {
         return mal_reactor_defer_op(conn_reactor(c), &c->read_op);
     }
     return mal_reactor_add_op(conn_reactor(c), &c->read_op);
@@ -1100,18 +1103,39 @@ static ssize_t conn_tls_read(MalHttpConn *c, char *out, usize length) {
         if (total > 0) return (ssize_t) total;
         if (mal_tls_client_peer_closed(c->tls)) return 0;
         byte cipher[16384];
-        ssize_t n = read(c->fd, cipher, sizeof(cipher));
-        if (n <= 0) return n;
-        conn_refresh_inactivity_timeout(c);
+        const byte *input = cipher;
+        usize available;
+        if (c->tls_pending != nullptr) {
+            input = c->tls_pending + c->tls_pending_offset;
+            available = c->tls_pending_length - c->tls_pending_offset;
+        } else {
+            ssize_t n = read(c->fd, cipher, sizeof(cipher));
+            if (n <= 0) return n;
+            conn_refresh_inactivity_timeout(c);
+            available = (usize) n;
+        }
         usize consumed = 0;
-        int status = mal_tls_client_read_ciphertext(c->tls, cipher, (usize) n, &consumed);
-        // The handshake replies, or the alert explaining a failure, go out before reading on.
-        bool flushed = conn_tls_flush(c);
-        if (status != MAL_TLS_STATUS_OK || consumed != (usize) n) {
+        int status = mal_tls_client_read_ciphertext(c->tls, input, available, &consumed);
+        if (status != MAL_TLS_STATUS_OK || consumed == 0 || consumed > available) {
+            (void) conn_tls_flush(c); // Send the alert before closing.
             c->tls_error = EPROTO;
             errno = EPROTO;
             return -1;
         }
+        if (c->tls_pending != nullptr) {
+            c->tls_pending_offset += consumed;
+            if (consumed == available) {
+                free(c->tls_pending);
+                c->tls_pending = nullptr;
+            }
+        } else if (consumed < available) {
+            c->tls_pending_length = available - consumed;
+            c->tls_pending_offset = 0;
+            c->tls_pending = malloc(c->tls_pending_length);
+            if (c->tls_pending == nullptr) { errno = ENOMEM; return -1; }
+            memcpy(c->tls_pending, input + consumed, c->tls_pending_length);
+        }
+        bool flushed = conn_tls_flush(c);
         if (!c->tls_secure && mal_tls_client_is_handshaking(c->tls) == 0) {
             c->tls_secure = true;
             conn_refresh_inactivity_timeout(c);
@@ -1148,6 +1172,7 @@ static ssize_t conn_tls_writev(MalHttpConn *c, const struct iovec *iov, int coun
 }
 
 static void conn_tls_free(MalHttpConn *c) {
+    free(c->tls_pending);
     mal_tls_client_free(&c->tls);
     mal_tls_acceptor_free(&c->tls_acceptor);
 }
