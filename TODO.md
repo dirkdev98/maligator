@@ -449,8 +449,8 @@ object. Retained loop experiments preserve effects, authoritative state and fall
 
 - [ ] Shorten cold eval builds and cover the remaining runtime variants in native CI.
       Measure eval component preparation separately from fixture compilation. Extend
-      declarations to CLI subprocesses, including the shared `maligator run` runtime,
-      and wire-only, profiling, and production builds. Measure restore size and time
+      declarations to CLI subprocesses with their own configurations, and to
+      wire-only, profiling, and production builds. Measure restore size and time
       before sharing variants that only a non-owner shard publishes.
 
 - [ ] Remove aggregate transport-size ceilings from root-compiler requests,

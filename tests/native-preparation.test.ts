@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import type * as childProcess from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import ts from "typescript-v6-api";
@@ -21,6 +23,10 @@ vi.mock("../src/native-build-context.ts", () => ({
 	resolveNativeBuildContext: vi.fn((options: NativeBuildContextOptions) => options),
 }));
 vi.mock("../src/runtime-build.ts", () => ({ ensureNativeArtifacts: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal<typeof childProcess>()),
+	spawnSync: vi.fn(() => ({ status: 0, signal: null, stdout: "ready\n", stderr: "" })),
+}));
 
 function selectedProject(...files: Array<string>): TestProject {
 	return {
@@ -317,20 +323,8 @@ describe("native runtime preparation", () => {
 		expect(ensureNativeArtifacts).toHaveBeenCalledTimes(2);
 	});
 
-	it("prepares the realms-disabled profile before its timed hook", () => {
-		setup(selectedProject("realms-disabled.test.ts"));
-		const contexts = preparedContexts();
-		expect(contexts.map((context) => context.features?.realmsEnabled)).toEqual([
-			true,
-			false,
-		]);
-		expect(contexts.at(-1)?.features).toMatchObject({
-			usesHost: true,
-		});
-		expect(ensureNativeArtifacts).toHaveBeenCalledWith(contexts.at(-1));
-	});
-
 	it.each([
+		{ file: "realms-disabled.test.ts", locked: false, realms: false },
 		{ file: "primitive-numeric.test.ts", locked: false, realms: false },
 		{ file: "shadow-realm.test.ts", locked: false, realms: false },
 		{ file: "development-fragments.test.ts", locked: true, realms: false },
@@ -435,6 +429,14 @@ describe("native runtime preparation", () => {
 				CARGO_BUILD_JOBS: "2",
 			});
 		}
+	});
+
+	it("prepares the shared maligator run runtime once for CLI tests on the shared cache", () => {
+		setup(selectedProject("development-runner.test.ts", "cli-driver.test.ts"));
+		const runs = vi
+			.mocked(spawnSync)
+			.mock.calls.filter(([, args]) => args?.includes("run") === true);
+		expect(runs).toHaveLength(1);
 	});
 
 	it("honors disabled prewarming even when an instrumented fixture is selected", () => {

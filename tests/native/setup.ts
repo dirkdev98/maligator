@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { TestProject } from "vitest/node";
 import { buildDerivationFromConfig, resolveBuildConfig } from "../../src/build-config.ts";
@@ -38,11 +41,45 @@ const compilerBake = {
 		}),
 };
 
-interface Preparation {
-	environment: NodeJS.ProcessEnv;
-	label: string;
-	config: ResolvedBuildConfig;
-	production?: boolean;
+type Preparation =
+	| {
+			environment: NodeJS.ProcessEnv;
+			label: string;
+			config: ResolvedBuildConfig;
+			production?: boolean;
+	  }
+	| { environment: NodeJS.ProcessEnv; label: string; cliRun: true };
+
+/**
+ * The shared `maligator run` runner depends on the project's configuration, not its
+ * program, so running a one-line project through the CLI reproduces the exact runtime,
+ * Rust and binary identities that CLI tests on the shared cache would otherwise build
+ * inside their own deadlines.
+ */
+function prepareSharedDevelopmentRunner(environment: NodeJS.ProcessEnv): void {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-prepare-runner-"));
+	try {
+		writeFileSync(path.join(directory, "entry.mjs"), 'console.log("ready");\n');
+		writeFileSync(path.join(directory, "maligator.build.mjs"), "export default {};\n");
+		const result = spawnSync(
+			process.execPath,
+			[
+				path.resolve("src/index.ts"),
+				"run",
+				"entry.mjs",
+				"--config",
+				"maligator.build.mjs",
+			],
+			{ cwd: directory, env: environment, encoding: "utf-8" },
+		);
+		if (result.status !== 0 || result.stdout.trim() !== "ready") {
+			throw new Error(
+				`maligator run preparation exited with ${result.status ?? result.signal}:\n${result.stderr}`,
+			);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 }
 
 export function setup(project: TestProject): void {
@@ -105,20 +142,28 @@ export function setup(project: TestProject): void {
 						production: true,
 					},
 				];
+			case "development-runner":
+				return [
+					{ environment, label: "maligator run development runtime", cliRun: true },
+				];
 		}
 	});
 	const progress = new CommandProgress("native-prepare", { cacheLease: false });
 	for (const [index, variant] of variants.entries()) {
 		progress.stage(index + 1, variants.length, variant.label);
 		try {
-			ensureNativeArtifacts(
-				resolveNativeBuildContext({
-					features: buildDerivationFromConfig(variant.config).features,
-					production: variant.production,
-					compilerBake,
-					environment: variant.environment,
-				}),
-			);
+			if ("cliRun" in variant) {
+				prepareSharedDevelopmentRunner(variant.environment);
+			} else {
+				ensureNativeArtifacts(
+					resolveNativeBuildContext({
+						features: buildDerivationFromConfig(variant.config).features,
+						production: variant.production,
+						compilerBake,
+						environment: variant.environment,
+					}),
+				);
+			}
 			progress.stagePassed(index + 1, variants.length, variant.label);
 		} catch (error) {
 			progress.stageFailed(index + 1, variants.length, variant.label);

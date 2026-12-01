@@ -116,7 +116,9 @@ assert exact counts only when the count itself is the contract, such as a handcr
 cache probe sequence. Semantic output checks already verify loop results.
 
 Native global setup prepares the shared eval runtimes before timed hooks, including
-the web-disabled variant only when its fixture is selected. Specialized runtimes
+the web-disabled variant only when its fixture is selected. When a selected test runs
+the CLI on the shared cache, it also prepares the shared `maligator run` runtime
+through the CLI itself. Specialized runtimes
 belong in preparation rather than consuming an execution timeout. Native Vitest tests
 and hooks default to a 20-minute cold-build budget, because which file first builds a
 runtime variant depends on scheduling and sharding. Child execution deadlines stay
