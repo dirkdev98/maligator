@@ -3523,6 +3523,17 @@ static inline bool mal_vm_constant_getter_row_try_read(
         mal_vm_constant_getter_try_read(ic->value, out);
 }
 
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_getter(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    (void) vm, (void) object;
+    MalValue value;
+    return mal_vm_constant_getter_row_try_read(receiver, ic, &value)
+        ? (MalStaticPropertyProbeResult) {.hit = true, .value = value}
+        : (MalStaticPropertyProbeResult) {.hit = false};
+}
+
 /**
  * A native getter's result for `receiver` without its call: a constant getter's slot,
  * or the registered reader's answer.
@@ -3634,10 +3645,13 @@ mal_vm_property_try_load_static_mode(
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_own_table(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_INHERITED_GETTER) {
-        MalValue value;
-        return mal_vm_constant_getter_row_try_read(receiver, ic, &value)
-            ? (MalStaticPropertyProbeResult) {.hit = true, .value = value}
-            : (MalStaticPropertyProbeResult) {.hit = false};
+        // A compact primary receiver has no overflow that could shadow the getter.
+        if (object != nullptr && object->storage_kind == MAL_OBJECT_COMPACT &&
+            object->shape == ic->shape && ic->slot != MAL_IC_VALUE_SLOT &&
+            mal_object_prototype(object) == ic->proto_object[0]) {
+            return (MalStaticPropertyProbeResult) {.hit = true, .value = mal_object_field_load_shaped(object, ic->slot)};
+        }
+        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_getter(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_OWN_GETTER) return (MalStaticPropertyProbeResult) {.hit = false};
     if (mode == MAL_IC_MODE_SHAPE && (receiver & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
@@ -8180,6 +8194,15 @@ static bool mal_ic_try_record_inherited_getter(
     ic->key = key_value;
     ic->value = resolution.desc.getter;
     ic->slot = MAL_IC_VALUE_SLOT;
+    if (object->header.type == MAL_HEAP_OBJECT && mal_value_is_native_function_object(ic->value)) {
+        MalNativeFunctionObject *getter = mal_value_to_native_function_object(ic->value);
+        if (mal_native_function_object_callback(getter) == mal_vm_native_private_getter) {
+            MalKey private_key = mal_key_from_value(getter->slots[getter->slot_count - 1]);
+            i32 index = mal_shape_find(object->shape, private_key, MAL_SHAPE_FIND_GET_OWN);
+            if (index >= 0 && object->shape->props[index].slot < MAL_IC_VALUE_SLOT)
+                ic->slot = (u8) object->shape->props[index].slot;
+        }
+    }
     ic->prim_kind = 0;
     ic->megamorphic = false;
     ic->mode = MAL_IC_MODE_INHERITED_GETTER;
@@ -11572,6 +11595,14 @@ MalValue mal_vm_op_load_private(MalVm *vm, MalValue object_value, MalValue key_v
     }
 
     return value;
+}
+
+MalValue mal_vm_native_private_getter(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee
+) {
+    (void) args, (void) argc, (void) new_target;
+    MalNativeFunctionObject *getter = mal_value_to_native_function_object(callee);
+    return mal_vm_op_load_private(vm, receiver, getter->slots[getter->slot_count - 1]);
 }
 
 void mal_op_load_private(MalCallable *callable, const MalInstruction *instruction) {

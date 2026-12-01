@@ -2,8 +2,6 @@
 #include "node_diagnostics_channel.h"
 
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "array_object.h"
 #include "builtin_promise.h"
@@ -15,7 +13,7 @@
 #include "object.h"
 #include "object_ops.h"
 #include "promise_object.h"
-#include "utf8.h"
+#include "text_buffer.h"
 #include "value.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -24,16 +22,18 @@
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 #define DC_METHOD (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
 
-/* Slots of the module state carried in every function's slot 0. */
+static const char *const dc_trace_events[] = {"start", "end", "asyncStart", "asyncEnd", "error"};
+enum { DC_WINDOW_CHANNELS = countof(dc_trace_events) - 1 };
+
+/* Module state is carried in slot 0 of each exported function and trace callback. */
 enum {
     DC_CHANNEL_PROTOTYPE,
     DC_ACTIVE_PROTOTYPE,
     DC_TRACING_PROTOTYPE,
     DC_CHANNELS,
-    DC_STATE_SLOTS,
+    DC_WINDOW_KEYS,
+    DC_STATE_SLOTS = DC_WINDOW_KEYS + DC_WINDOW_CHANNELS,
 };
-
-static const char *const dc_trace_events[] = {"start", "end", "asyncStart", "asyncEnd", "error"};
 
 static MalNativeFunctionObject *dc_state(MalValue callee) {
     return mal_value_to_native_function_object(
@@ -415,8 +415,9 @@ static MalValue dc_module_unsubscribe(
     return dc_channel_unsubscribe(vm, channel, &subscription, 1, mal_value_new_undefined(), callee);
 }
 
-static MalValue dc_trace_channel(MalVm *vm, MalValue tracing, i32 index) {
-    return dc_get(vm, tracing, dc_trace_events[index]);
+static MalValue dc_trace_channel(MalVm *vm, MalValue callee, MalValue tracing, i32 index) {
+    if (index == DC_WINDOW_CHANNELS) return dc_get(vm, tracing, "error");
+    return mal_vm_op_load_private(vm, tracing, dc_state_slot(callee, DC_WINDOW_KEYS + index));
 }
 
 static bool dc_channel_active(MalVm *vm, MalValue callee, MalValue channel) {
@@ -427,7 +428,8 @@ static bool dc_channel_active(MalVm *vm, MalValue callee, MalValue channel) {
 
 static bool dc_tracing_active(MalVm *vm, MalValue callee, MalValue tracing) {
     for (usize i = 0; i < countof(dc_trace_events); i++) {
-        if (dc_channel_active(vm, callee, dc_trace_channel(vm, tracing, (i32) i))) return true;
+        if (dc_channel_active(vm, callee, dc_trace_channel(vm, callee, tracing, (i32) i))) return true;
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     }
     return false;
 }
@@ -446,7 +448,8 @@ static MalValue dc_tracing_toggle(MalVm *vm, MalValue tracing, MalValue handlers
     for (usize i = 0; i < countof(dc_trace_events) && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
         roots[2] = dc_get(vm, roots[1], dc_trace_events[i]);
         if (mal_value_is_undefined(roots[2])) continue;
-        roots[3] = dc_trace_channel(vm, roots[0], (i32) i);
+        roots[3] = dc_trace_channel(vm, callee, roots[0], (i32) i);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         MalValue result = subscribe
             ? dc_channel_subscribe(vm, roots[3], &roots[2], 1, mal_value_new_undefined(), callee)
             : dc_channel_unsubscribe(vm, roots[3], &roots[2], 1, mal_value_new_undefined(), callee);
@@ -477,7 +480,7 @@ static void dc_trace_publish(MalVm *vm, MalNativeFunctionObject *self, i32 event
     MalValue context = mal_native_function_object_get_slot(self, DC_TRACE_CONTEXT);
     MalCompletion saved = vm->completion;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    MalValue roots[] = {saved.value, dc_trace_channel(vm, tracing, event)};
+    MalValue roots[] = {saved.value, dc_trace_channel(vm, mal_value_from_native_function_object(self), tracing, event)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     dc_publish(vm, roots[1], context);
@@ -563,6 +566,7 @@ static MalValue dc_trace(MalVm *vm, MalValue receiver, const MalValue *args, i32
     }
     MalValue this_arg = argc > 2 ? args[2] : mal_value_new_undefined();
     if (!dc_tracing_active(vm, callee, receiver)) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         MalCompletion completion = mal_vm_call_value(vm, fn, this_arg, argc > 3 ? args + 3 : nullptr, argc > 3 ? argc - 3 : 0);
         if (completion.kind == MAL_COMPLETION_THROW) vm->completion = completion;
         return completion.value;
@@ -582,7 +586,7 @@ static MalValue dc_trace(MalVm *vm, MalValue receiver, const MalValue *args, i32
         (u32) (argc > 3 ? argc - 3 : 0)));
     slots[DC_TRACE_PROMISE] = promise ? mal_value_new_boolean(true) : mal_value_new_undefined();
     MalValue body = dc_function(vm, "", 0, dc_trace_body, slots, DC_TRACE_SLOTS);
-    MalValue start = dc_trace_channel(vm, receiver, 0);
+    MalValue start = dc_trace_channel(vm, callee, receiver, 0);
     MalValue run_roots[] = {body, start};
     MalRootSpan run_root;
     mal_gc_root(&run_root, run_roots, countof(run_roots));
@@ -613,41 +617,46 @@ static MalValue dc_module_tracing_channel(
         mal_node_throw_invalid_arg_type(vm, "nameOrChannels", "of type string or an instance of TracingChannel or Object", spec);
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {spec, mal_value_from_object(mal_object_new(&vm->heap,
-        mal_value_to_object(dc_state_slot(callee, DC_TRACING_PROTOTYPE)))), mal_value_new_undefined(),
-        mal_value_new_undefined()};
+    MalValue channels[countof(dc_trace_events)] = {0};
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
+    mal_gc_root(&root, channels, countof(channels));
+    MalShape *shape = mal_shape_root(&vm->heap);
     for (usize i = 0; i < countof(dc_trace_events) && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
-        if (mal_value_is_string(roots[0])) {
-            usize length = 0;
-            byte *utf8 = mal_string_to_utf8(mal_value_to_string(roots[0]), &length);
-            usize capacity = length + 32;
-            char *name = malloc(capacity);
-            if (name != nullptr) snprintf(name, capacity, "tracing:%.*s:%s", (int) length, (const char *) utf8, dc_trace_events[i]);
-            free(utf8);
-            MalString *string = name == nullptr ? nullptr : mal_string_from_utf8(&vm->heap, (const byte *) name, strlen(name));
-            free(name);
+        if (mal_value_is_string(spec)) {
+            MalTextBuffer name = {.heap = &vm->heap};
+            mal_text_buffer_append_ascii(&name, (const byte *) "tracing:");
+            mal_text_buffer_append_string(&name, mal_value_to_string(spec));
+            mal_text_buffer_push(&name, ':');
+            mal_text_buffer_append_ascii(&name, (const byte *) dc_trace_events[i]);
+            MalString *string = mal_text_buffer_finish(&vm->heap, &name);
             if (string == nullptr) {
                 mal_vm_throw_allocation_error(vm);
                 break;
             }
-            roots[2] = dc_channel_for(vm, callee, mal_value_from_string(string));
+            channels[i] = mal_value_from_string(string);
+            channels[i] = dc_channel_for(vm, callee, channels[i]);
         } else {
-            roots[2] = dc_get(vm, roots[0], dc_trace_events[i]);
-            if (!dc_is_channel(vm, roots[2], callee)) {
+            channels[i] = dc_get(vm, spec, dc_trace_events[i]);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+            if (!dc_is_channel(vm, channels[i], callee)) {
                 char name[32];
                 snprintf(name, sizeof name, "nameOrChannels.%s", dc_trace_events[i]);
-                mal_node_throw_invalid_arg_type(vm, name, "an instance of Channel", roots[2]);
+                mal_node_throw_invalid_arg_type(vm, name, "an instance of Channel", channels[i]);
                 break;
             }
         }
-        MalPropertyDesc desc = mal_intrinsic_data_desc(roots[2], MAL_PROPERTY_NONE);
-        mal_object_define_own(mal_value_to_object(roots[1]),
-            mal_intrinsic_string_key(vm, (const byte *) dc_trace_events[i]), &desc);
+        MalKey key = i < DC_WINDOW_CHANNELS
+            ? mal_key_from_value(dc_state_slot(callee, DC_WINDOW_KEYS + (i32) i))
+            : mal_intrinsic_string_key(vm, (const byte *) "error");
+        shape = mal_shape_add_property(shape, key, MAL_PROPERTY_NONE);
+    }
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        result = mal_value_from_object(mal_object_new_shaped(&vm->heap,
+            mal_value_to_object(dc_state_slot(callee, DC_TRACING_PROTOTYPE)), shape, channels, countof(channels)));
     }
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[1];
+    return result;
 }
 
 static MalValue dc_illegal_constructor(
@@ -743,6 +752,11 @@ void mal_host_install_node_diagnostics_channel(
         MalValue active_ctor = dc_function(vm, "ActiveChannel", 1, dc_illegal_constructor, &state, 1);
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "constructor", active_ctor, DC_METHOD);
         MalObject *tracing = mal_value_to_object(roots[3]);
+        for (i32 i = 0; i < DC_WINDOW_CHANNELS; i++) {
+            MalValue key = mal_vm_op_create_private_name(vm);
+            mal_native_function_object_set_slot(mal_value_to_native_function_object(state), DC_WINDOW_KEYS + i, key);
+            dc_define_getter(vm, tracing, dc_trace_events[i], mal_vm_native_private_getter, state, key);
+        }
         dc_define(vm, tracing, "subscribe", 1, dc_tracing_subscribe, state, DC_METHOD);
         dc_define(vm, tracing, "unsubscribe", 1, dc_tracing_unsubscribe, state, DC_METHOD);
         dc_define(vm, tracing, "traceSync", 4, dc_trace_sync, state, DC_METHOD);

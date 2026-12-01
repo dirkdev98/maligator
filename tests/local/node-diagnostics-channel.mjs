@@ -64,8 +64,68 @@ show(
 	stored.runStores("payload", (a, b) => [a, b, store.getStore()], null, 1, 2),
 );
 show("unbindStore", [stored.unbindStore(store), stored.unbindStore(store)]);
-const tc = tracingChannel("op");
+const traceName = "op\0tail";
+const tc = tracingChannel(traceName);
 show("tracing", [Object.keys(tc), tc.start.name, tc.error.name, tc.hasSubscribers]);
+const channelNames = ["start", "end", "asyncStart", "asyncEnd", "error"];
+const supplied = Object.fromEntries(
+	channelNames.map((name) => [name, channel("given:" + name)]),
+);
+const grouped = tracingChannel(supplied);
+const prototype = Object.getPrototypeOf(tc);
+function readStart(group) {
+	return group.start;
+}
+for (const group of [tc, grouped]) {
+	const fromMap = group === grouped;
+	show("fields", [
+		Reflect.ownKeys(group),
+		channelNames.map((name) => {
+			const desc =
+				Object.getOwnPropertyDescriptor(group, name) ??
+				Object.getOwnPropertyDescriptor(prototype, name);
+			const expected = fromMap ? supplied[name] : channel(`tracing:${traceName}:${name}`);
+			return [
+				group[name] === expected,
+				desc.enumerable,
+				desc.configurable,
+				desc.writable,
+				typeof desc.get,
+				Reflect.set(group, name, null),
+			];
+		}),
+	]);
+}
+const startDescriptor = Object.getOwnPropertyDescriptor(prototype, "start");
+show("receiver slots", [
+	readStart(grouped) === supplied.start,
+	readStart(tc) === channel(`tracing:${traceName}:start`),
+]);
+Object.defineProperty(prototype, "start", { configurable: true, get: () => 1 });
+show("replaced getter", readStart(grouped));
+const onStart = (value) => show("map subscriber", value);
+const handlers = { start: onStart };
+grouped.subscribe(handlers);
+supplied.start.publish("mapped");
+show("map subscription", [
+	grouped.hasSubscribers,
+	tc.hasSubscribers,
+	grouped.unsubscribe(handlers),
+	grouped.hasSubscribers,
+	grouped.unsubscribe(handlers),
+]);
+delete prototype.start;
+show("deleted getter", readStart(tc) === undefined);
+Object.defineProperty(prototype, "start", startDescriptor);
+Object.defineProperty(grouped, "start", { configurable: true, value: 2 });
+show("shadowed getter", readStart(grouped));
+delete grouped.start;
+show("restored getter", readStart(grouped) === supplied.start);
+try {
+	startDescriptor.get.call(Object.create(prototype));
+} catch (error) {
+	show("unbranded getter", error instanceof TypeError);
+}
 const events = [];
 tc.subscribe({
 	start: (context) => events.push(["start", context.value]),

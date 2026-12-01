@@ -4905,6 +4905,10 @@ void mal_vm_op_init_private_fields(
     MalVm *vm, MalValue object_value, i32 count, const MalValue *keys
 );
 
+/** Reads the receiver's private field named by the getter's final internal slot. */
+MalValue mal_vm_native_private_getter(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
+
 /** PrivateGet; an unbranded receiver throws (sets vm->completion). */
 MalValue mal_vm_op_load_private(MalVm *vm, MalValue object_value, MalValue key_value);
 
