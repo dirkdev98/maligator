@@ -988,10 +988,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       equal to an empty Buffer and returns an empty subarray. Detaching the
       backing changes the subarray result to a construction error.
 
-- [ ] Measure how much a watched-prototype method call can save by retaining the
-      resolved native target across argument evaluation. A warm Buffer read still
-      spends 57 instructions on the property guard. Preserve the selected callee
-      when an argument replaces the method or reenters the same call site.
+- [ ] Reduce the 81-instruction warm dispatch of a native method on a watched
+      prototype only together with a workload that pays. A receiver-identity row
+      cut the 57-instruction lookup to 35 and buffer-frame-parser instructions by
+      3.7%, but frame time stayed within 0.3% and raw Express (5.8 of 21.45
+      watched calls hit) moved +0.21% (interval -0.33..+0.31%), so it was dropped.
 - [ ] Profile dense byte-array conversion, short UTF-8 conversion and Buffer writes
       on routed requests. Dense byte arrays take about 186 CPU ns per conversion,
       against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
