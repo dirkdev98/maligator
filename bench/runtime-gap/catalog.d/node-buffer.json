@@ -1,0 +1,18 @@
+{
+	"schema": 1,
+	"cases": [
+		{
+			"id": "buffer-frame-parser",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-buffer",
+			"category": "api-builtins",
+			"mechanisms": ["binary-framing", "buffer-method-lookup"],
+			"inputShape": "Parse length-prefixed UTF-8 records with signed deltas and byte tags from a shared packet.",
+			"unit": "frames",
+			"sourceSeam": "runtime/src/runtime/node_buffer.c",
+			"fixture": "cases/buffer-frame-parser.mjs",
+			"controls": []
+		}
+	]
+}

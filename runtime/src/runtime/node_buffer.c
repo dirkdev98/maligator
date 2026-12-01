@@ -2758,6 +2758,9 @@ void mal_node_buffer_ensure(MalVm *vm) {
     mal_intrinsic_define_data(vm, (MalObject *) constructor, "poolSize", mal_value_from_i32(65536),
         MAL_BUFFER_VISIBLE);
 
+    // Install every method before watching the prototype so lookup can reuse the
+    // typed-array chain without treating initialization as a JavaScript mutation.
+    prototype->watched_method_proto = true;
     vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR] = roots[1];
     vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE] = roots[0];
     mal_intrinsic_define_data(vm,

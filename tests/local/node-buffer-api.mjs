@@ -267,3 +267,32 @@ show("File text", () => [
 ]);
 show("File missing args", () => new File(["a"]));
 show("named exports", () => [typeof bufferAtob, INSPECT_MAX_BYTES]);
+
+show("Buffer method lookup observes prototype replacement and instance shadowing", () => {
+	const bytes = Buffer.from([17]);
+	const original = Buffer.prototype.readUInt8;
+	const results = [];
+	const changes = [
+		() => {
+			Buffer.prototype.readUInt8 = () => 21;
+		},
+		() => {
+			bytes.readUInt8 = () => 42;
+		},
+		() => {
+			delete bytes.readUInt8;
+		},
+		() => {
+			Buffer.prototype.readUInt8 = original;
+		},
+	];
+	try {
+		for (let i = 0; i <= changes.length; i++) {
+			results.push(bytes.readUInt8());
+			if (i < changes.length) changes[i]();
+		}
+		return results;
+	} finally {
+		Buffer.prototype.readUInt8 = original;
+	}
+});

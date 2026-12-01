@@ -983,6 +983,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 # Node and ecosystem compatibility
 
+- [ ] Match Node's Buffer methods on detached and out-of-bounds views. A fixed
+      view over a shrunken backing reads as `ERR_BUFFER_OUT_OF_BOUNDS`, compares
+      equal to an empty Buffer and returns an empty subarray. Detaching the
+      backing changes the subarray result to a construction error.
+
 - [ ] Profile the remaining Buffer allocation and method lookup costs on routed
       requests. Dense byte arrays still take about 186 CPU ns per conversion,
       against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
