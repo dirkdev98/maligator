@@ -984,7 +984,7 @@ static MalValue crypto_digest_result(MalVm *vm, MalNodeCryptoState *state, MalVa
     }
     if (!flush && !crypto_require_unfinalized(vm, state)) return mal_value_new_undefined();
     if (state->phase == CRYPTO_DIGEST_COPIED_AFTER_FLUSH) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:030000BC:digital envelope routines::final error", "ERR_OSSL_EVP_FINAL_ERROR");
         return mal_value_new_undefined();
     }
@@ -1176,7 +1176,7 @@ static MalValue mal_node_crypto_create_hmac(
         crypto_copy_string(mal_value_to_string(args[0]), name, sizeof(name));
         char message[CRYPTO_MESSAGE_CAPACITY];
         snprintf(message, sizeof(message), "Invalid digest: %s", name);
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
         return mal_value_new_undefined();
     }
     if (argc < 2) {
@@ -1764,7 +1764,7 @@ static bool crypto_async_arguments(
     if (state->kind == CRYPTO_ASYNC_KDF) {
         CryptoKdfJob *job = mal_blocking_work_result_data(data);
         if (task->result != MAL_HOST_TERMINAL_OK || job == nullptr || !job->ok) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed",
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed",
                 "ERR_CRYPTO_OPERATION_FAILED");
             return false;
         }
@@ -2707,7 +2707,7 @@ static MalValue crypto_kdf_finish(MalVm *vm, CryptoKdfJob *job, MalValue callbac
         crypto_kdf_run(job);
         if (!job->ok) {
             crypto_kdf_job_free(job);
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed",
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed",
                 "ERR_CRYPTO_OPERATION_FAILED");
             return mal_value_new_undefined();
         }
@@ -2734,7 +2734,7 @@ static MalValue crypto_kdf_finish(MalVm *vm, CryptoKdfJob *job, MalValue callbac
         mal_blocking_work_reservation_release(&reservation);
         crypto_kdf_job_free(job);
         free(state);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "crypto work could not be scheduled", "EAGAIN");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "crypto work could not be scheduled", "EAGAIN");
         return mal_value_new_undefined();
     }
     crypto_async_link(state, operation);
@@ -2758,7 +2758,7 @@ static bool crypto_digest_arg(MalVm *vm, MalValue value, MalNodeCryptoStateKind 
     crypto_copy_string(mal_value_to_string(value), name, sizeof(name));
     char message[CRYPTO_MESSAGE_CAPACITY];
     snprintf(message, sizeof(message), "Invalid digest: %s", name);
-    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
     return false;
 }
 
@@ -2828,7 +2828,7 @@ static MalValue crypto_scrypt_entry(MalVm *vm, const MalValue *args, i32 argc, b
                 if (!mal_ops_is_number(value) || mal_ops_number_as_f64(value) < 0
                     || trunc(mal_ops_number_as_f64(value)) != mal_ops_number_as_f64(value)) {
                     crypto_kdf_job_free(job);
-                    mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                    mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
                         "Invalid scrypt params: invalid parameter", "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
                     return undefined;
                 }
@@ -2840,14 +2840,14 @@ static MalValue crypto_scrypt_entry(MalVm *vm, const MalValue *args, i32 argc, b
         && job->r * job->p < (1u << 30) && job->n < (1ull << 32) && job->r < (1u << 24);
     if (!valid) {
         crypto_kdf_job_free(job);
-        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "Invalid scrypt params",
             "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
         return undefined;
     }
     if (128 * job->n * job->r + 128 * job->r * job->p > maxmem) {
         crypto_kdf_job_free(job);
-        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "Invalid scrypt params: error:030000AC:digital envelope routines::memory limit exceeded",
             "ERR_CRYPTO_INVALID_SCRYPT_PARAMS");
         return undefined;
@@ -2898,7 +2898,7 @@ static MalValue crypto_hkdf_entry(MalVm *vm, const MalValue *args, i32 argc, boo
     }
     if (length > 255 * crypto_digest_size(job->digest)) {
         crypto_kdf_job_free(job);
-        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key length",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key length",
             "ERR_CRYPTO_INVALID_KEYLEN");
         return undefined;
     }
@@ -4342,32 +4342,27 @@ static MalCipher *crypto_cipher_state(CryptoCipherHeader *header) {
     return (MalCipher *) ((byte *) header + CRYPTO_CIPHER_HEADER_BYTES);
 }
 
-static void crypto_throw_coded(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
-    if (code == nullptr) crypto_throw(vm, prototype, message);
-    else mal_node_throw_code(vm, prototype, message, code);
-}
-
 static void crypto_cipher_throw_status(MalVm *vm, i32 status) {
     switch (status) {
         case MAL_CIPHER_INVALID_KEY:
-            crypto_throw_coded(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key length", "ERR_CRYPTO_INVALID_KEYLEN");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key length", "ERR_CRYPTO_INVALID_KEYLEN");
             break;
         case MAL_CIPHER_INVALID_IV:
-            crypto_throw_coded(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
             break;
         case MAL_CIPHER_BAD_DECRYPT:
-            crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1C800064:Provider routines::bad decrypt",
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1C800064:Provider routines::bad decrypt",
                 "ERR_OSSL_BAD_DECRYPT");
             break;
         case MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH:
-            crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:1C80006B:Provider routines::wrong final block length", "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH");
             break;
         case MAL_CIPHER_AUTH_FAILED:
             crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported state or unable to authenticate data");
             break;
         default:
-            crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid state", "ERR_CRYPTO_INVALID_STATE");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid state", "ERR_CRYPTO_INVALID_STATE");
             break;
     }
 }
@@ -4408,7 +4403,7 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
         if (argc < 1 || !mal_value_is_string(args[0])) {
             crypto_throw_arg_type(vm, "cipher", "of type string", argc > 0 ? args[0] : undefined);
         } else {
-            crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown cipher", "ERR_CRYPTO_UNKNOWN_CIPHER");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown cipher", "ERR_CRYPTO_UNKNOWN_CIPHER");
         }
         return undefined;
     }
@@ -4427,7 +4422,7 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
                 if (!crypto_number_text(vm, requested, text, sizeof(text))) return undefined;
                 char message[CRYPTO_MESSAGE_CAPACITY];
                 snprintf(message, sizeof(message), "Invalid authentication tag length: %s", text);
-                crypto_throw_coded(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_AUTH_TAG");
+                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_AUTH_TAG");
                 return undefined;
             }
             tag_length = (u32) number;
@@ -4441,7 +4436,7 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
     MalValue iv_value = argc > 2 ? args[2] : undefined;
     if (mal_value_is_nil(iv_value)) {
         crypto_scrub_free(owned_key, key.length);
-        crypto_throw_coded(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
         return undefined;
     }
     if (!crypto_cipher_bytes(vm, iv_value, undefined, "iv", &iv, &owned_iv)) {
@@ -4586,7 +4581,7 @@ static MalValue mal_node_crypto_cipher_final(
     CryptoCipherHeader *header = crypto_cipher_header(vm, receiver);
     if (header == nullptr) return mal_value_new_undefined();
     if (header->finalized) {
-        crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported state", "ERR_CRYPTO_INVALID_STATE");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported state", "ERR_CRYPTO_INVALID_STATE");
         return mal_value_new_undefined();
     }
     header->finalized = true;
@@ -4615,7 +4610,7 @@ static MalValue mal_node_crypto_cipher_final(
 static void crypto_cipher_invalid_state(MalVm *vm, const char *operation) {
     char message[96];
     snprintf(message, sizeof(message), "Invalid state for operation %s", operation);
-    crypto_throw_coded(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_STATE");
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_STATE");
 }
 
 static MalValue mal_node_crypto_cipher_set_auto_padding(
@@ -4688,7 +4683,7 @@ static MalValue mal_node_crypto_cipher_set_auth_tag(
         free(owned);
         char message[96];
         snprintf(message, sizeof(message), "Invalid authentication tag length: %zu", span.length);
-        crypto_throw_coded(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_AUTH_TAG");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_AUTH_TAG");
         return mal_value_new_undefined();
     }
     i32 status = header->finalized || header->tag_set || !crypto_cipher_is_aead(header->spec)
@@ -4791,11 +4786,11 @@ static bool crypto_string_is(MalValue value, const char *ascii) {
 static void crypto_throw_pkey_status(MalVm *vm, i32 status) {
     switch (status) {
     case MAL_PKEY_BAD_DECRYPT:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:1C800064:Provider routines::bad decrypt", "ERR_OSSL_BAD_DECRYPT");
         return;
     case MAL_PKEY_PASSPHRASE_REQUIRED:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:07880109:common libcrypto routines::interrupted or cancelled", "ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED");
         return;
     case MAL_PKEY_ENCRYPTED:
@@ -4803,7 +4798,7 @@ static void crypto_throw_pkey_status(MalVm *vm, i32 status) {
             "Legacy encrypted PEM keys are not supported by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
         return;
     case MAL_PKEY_UNSUPPORTED:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported crypto operation",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported crypto operation",
             "ERR_CRYPTO_UNSUPPORTED_OPERATION");
         return;
     case MAL_PKEY_NOT_PRIVATE:
@@ -4811,7 +4806,7 @@ static void crypto_throw_pkey_status(MalVm *vm, i32 status) {
             "Invalid key object type public, expected private.", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE");
         return;
     default:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1E08010C:DECODER routines::unsupported",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1E08010C:DECODER routines::unsupported",
             "ERR_OSSL_UNSUPPORTED");
         return;
     }
@@ -4954,7 +4949,7 @@ static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key) 
     if (ok) {
         i32 status = mal_pkey_import_jwk(kind, (const u8 *const *) parts, lengths, 8, private_key, &key);
         if (status != MAL_PKEY_OK) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid JWK data", "ERR_CRYPTO_INVALID_JWK");
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid JWK data", "ERR_CRYPTO_INVALID_JWK");
             key = nullptr;
         }
     }
@@ -5221,7 +5216,7 @@ static MalValue mal_node_crypto_pkey_export(
 static bool crypto_sign_hash(MalVm *vm, MalValue algorithm, u32 *hash) {
     MalNodeCryptoStateKind kind;
     if (!mal_value_is_string(algorithm) || !crypto_digest_kind(mal_value_to_string(algorithm), &kind)) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid digest", "ERR_CRYPTO_INVALID_DIGEST");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid digest", "ERR_CRYPTO_INVALID_DIGEST");
         return false;
     }
     switch (kind) {
@@ -5321,7 +5316,7 @@ static bool crypto_signer_state(MalVm *vm, MalValue receiver, MalArrayBufferObje
     *buffer = mal_value_to_array_buffer_object(data.desc.value);
     f64 packed = mal_ops_number_as_f64(meta.desc.value);
     if (packed < 0) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Not initialised", "ERR_CRYPTO_INVALID_STATE");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Not initialised", "ERR_CRYPTO_INVALID_STATE");
         return false;
     }
     *used = (usize) (packed / 4);
@@ -5602,7 +5597,7 @@ static bool crypto_key_pair_plan(
         else if (crypto_string_is(roots[2], "P-384") || crypto_string_is(roots[2], "secp384r1"))
             job->kind = MAL_PKEY_EC_P384;
         else {
-            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "Invalid EC curve name", "ERR_CRYPTO_INVALID_CURVE");
             goto done;
         }
@@ -5739,7 +5734,7 @@ static MalValue mal_node_crypto_generate_key_pair(
         mal_blocking_work_reservation_release(&reservation);
         crypto_key_pair_free(job);
         free(state);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "crypto work could not be scheduled", "EAGAIN");
     } else {
         crypto_async_link(state, operation);
@@ -6578,10 +6573,10 @@ static MalValue mal_node_crypto_x509_constructor(
     free(bytes);
     if (der == nullptr) {
         if (der_length == -1) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:0480006C:PEM routines::no start line", "ERR_OSSL_PEM_NO_START_LINE");
         } else if (der_length == -2) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:0680007B:asn1 encoding routines::header too long", "ERR_OSSL_ASN1_HEADER_TOO_LONG");
         } else {
             mal_vm_throw_allocation_error(vm);
@@ -6598,7 +6593,7 @@ static MalValue mal_node_crypto_x509_constructor(
     if (mal_value_is_undefined(roots[1])) {
         free(der);
         mal_gc_unroot(&root);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:0680007B:asn1 encoding routines::header too long", "ERR_OSSL_ASN1_HEADER_TOO_LONG");
         return mal_value_new_undefined();
     }
@@ -6651,7 +6646,7 @@ static MalValue mal_node_crypto_x509_public_key(
     if (!mal_x509_part(der, length, MAL_X509_PART_SPKI, &offset, &spki_length)
         || mal_pkey_import(der + offset, spki_length, MAL_PKEY_FORMAT_DER, MAL_PKEY_TYPE_SPKI, false, nullptr, 0, &key)
             != MAL_PKEY_OK) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:03000072:digital envelope routines::decode error", "ERR_OSSL_EVP_DECODE_ERROR");
         return mal_value_new_undefined();
     }

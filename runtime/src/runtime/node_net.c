@@ -632,7 +632,6 @@ static MalValue net_destroy_task(
 }
 
 static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallback callback, MalValue *slots, i32 count);
-static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 
 static bool net_still_resolving(MalValue socket) {
     if (mal_value_is_undefined(socket)) return true;
@@ -685,7 +684,7 @@ oom:
     mal_vm_throw_allocation_error(vm);
     goto failed;
 invalid:
-    if (vm->completion.kind != MAL_COMPLETION_THROW) *error = net_coded_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+    if (vm->completion.kind != MAL_COMPLETION_THROW) *error = mal_node_code_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
         "Invalid IP address from lookup", "ERR_INVALID_IP_ADDRESS");
 failed:
     free(*out);
@@ -1249,7 +1248,7 @@ static MalValue net_socket_reset_and_destroy(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (state == nullptr || state->destroyed) {
-        roots[1] = net_coded_error(
+        roots[1] = mal_node_code_error(
             vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Socket is closed", "ERR_SOCKET_CLOSED");
         (void) net_call_method(vm, roots[0], "destroy", &roots[1], 1);
     } else if (state->path != nullptr || state->secure || state->tls_server) {
@@ -1646,7 +1645,7 @@ static MalValue net_sni_callback(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (!state->sni_pending) {
-        roots[1] = net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Callback called multiple times",
+        roots[1] = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Callback called multiple times",
             "ERR_MULTIPLE_CALLBACK");
         (void) net_call_method(vm, roots[0], "destroy", &roots[1], 1);
     } else if (mal_value_is_truthy(roots[1])) {
@@ -1849,11 +1848,11 @@ static void net_dispatch_terminal(
         }
         error = code != EPROTO ? net_error(vm, code)
             : terminal->tls_failure[0] != '\0'
-            ? net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, terminal->tls_failure, failure_code)
+            ? mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, terminal->tls_failure, failure_code)
             : server != nullptr && server->tls_without_cert
-            ? net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "no suitable signature algorithm",
+            ? mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "no suitable signature algorithm",
                 "ERR_SSL_NO_SUITABLE_SIGNATURE_ALGORITHM")
-            : net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "TLS handshake failed",
+            : mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "TLS handshake failed",
                 "ERR_SSL_SSL_HANDSHAKE_FAILURE");
         MalValue args[] = {error, state->receiver};
         net_emit(vm, state->server, "tlsClientError", args, 2);
@@ -1956,12 +1955,6 @@ static MalNodeNetServerState *net_server_state(MalValue receiver) {
     return nullptr;
 }
 
-static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
-    mal_node_throw_code(vm, prototype, message, code);
-    MalValue error = vm->completion.value;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    return error;
-}
 
 static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallback callback, MalValue *slots, i32 count) {
     MalValue values[3] = {receiver, count > 0 ? slots[0] : mal_value_new_undefined(),
@@ -2212,7 +2205,7 @@ MalValue mal_node_net_listen_error(MalVm *vm, int error, const char *host, i32 p
     }
     if (port < 0) snprintf(message, capacity, "listen %s: %s %s", code, description, host);
     else snprintf(message, capacity, "listen %s: %s %s:%d", code, description, host, (int) port);
-    MalValue roots[] = {net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code), mal_value_new_undefined()};
+    MalValue roots[] = {mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code), mal_value_new_undefined()};
     free(message);
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -2614,7 +2607,7 @@ static MalValue net_server_not_running_task(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
     MalValue callback = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1);
-    MalValue error = net_coded_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Server is not running.",
+    MalValue error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Server is not running.",
         "ERR_SERVER_NOT_RUNNING");
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);

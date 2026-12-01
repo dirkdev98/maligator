@@ -979,11 +979,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 # Node and ecosystem compatibility
 
-- [ ] Format Node's coded errors with their code. Node prints
-      `Error [ERR_UNHANDLED_ERROR]: Unhandled error. ('boom')` from `String(error)` and
-      the first stack line of every error it creates with a code; errors from
-      `mal_node_throw_code*` print `Error: Unhandled error. ('boom')`, so uncaught
-      reports and logged errors differ for every Node error code.
+- [ ] Match Node's coded error prototypes under reflection and explicit stack
+      recapture. Node exposes a constructor getter, an internal brand symbol and an
+      extra prototype for errors that hide internal frames. `Error.captureStackTrace`
+      on a coded error preserves the code in its replacement stack. The separate
+      `AssertionError` constructor also needs Node's coded `toString()` method.
 
 - [ ] Match Node's invalid-argument diagnostic inspection, including custom inspect
       hooks and thrown-hook precedence. Buffer validators and copyBytesFrom currently

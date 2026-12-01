@@ -857,15 +857,15 @@ static bool node_tls_validate_credentials(MalVm *vm, const MalValue *values) {
         mal_tls_server_config_free(&config);
         // OpenSSL's codes and messages, which callers match on.
         if (status == MAL_TLS_STATUS_BAD_CERT || status == MAL_TLS_STATUS_BAD_CA) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:0480006C:PEM routines::no start line", "ERR_OSSL_PEM_NO_START_LINE");
             ok = false;
         } else if (status == MAL_TLS_STATUS_BAD_KEY) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:1E08010C:DECODER routines::unsupported", "ERR_OSSL_UNSUPPORTED");
             ok = false;
         } else if (status == MAL_TLS_STATUS_KEY_MISMATCH) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "error:05800074:x509 certificate routines::key values mismatch",
                 "ERR_OSSL_X509_KEY_VALUES_MISMATCH");
             ok = false;

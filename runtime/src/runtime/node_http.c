@@ -3041,7 +3041,7 @@ static bool http_client_parse_url(
     value = mal_value_from_string(source);
     url = mal_url_parse(mal_string_code_units(source), mal_string_length(source), nullptr, 0, false);
     if (url == nullptr) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
         goto done;
     }
     if (mal_url_username(url, nullptr, 0) != 0 || mal_url_password(url, nullptr, 0) != 0) {
@@ -3075,7 +3075,7 @@ static bool http_client_parse_url(
     char port_bytes[6];
     i32 port_length = mal_url_port(url, (uint8_t *) port_bytes, sizeof(port_bytes));
     if (port_length < 0 || port_length >= (i32) sizeof(port_bytes)) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
         goto done;
     }
     u16 port = strcmp(protocol, "https:") == 0 ? 443 : 80;
@@ -6274,7 +6274,7 @@ static void http_server_free_tls_errors(MalNodeHttpServerState *server) {
 
 static MalValue http_tls_client_error(MalVm *vm, int error, const char *failure) {
     if (error == ECONNRESET) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "socket hang up", "ECONNRESET");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "socket hang up", "ECONNRESET");
     } else if (failure[0] != '\0') {
         char code[64];
         usize length = (usize) snprintf(code, sizeof(code), "ERR_SSL_%s", failure);
@@ -6282,10 +6282,10 @@ static MalValue http_tls_client_error(MalVm *vm, int error, const char *failure)
             char c = code[i];
             code[i] = c == ' ' ? '_' : c >= 'a' && c <= 'z' ? (char) (c - 32) : c;
         }
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, failure, code);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, failure, code);
     } else {
         // Without a known cause, every protocol failure shares one code.
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "TLS handshake failed",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "TLS handshake failed",
             "ERR_SSL_SSL_HANDSHAKE_FAILURE");
     }
     MalValue value = vm->completion.value;

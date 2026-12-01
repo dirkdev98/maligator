@@ -100,7 +100,7 @@ static void node_module_throw_not_found(MalVm *vm, MalString *id, const char *de
     char message[512];
     snprintf(message, sizeof message, "Cannot find module '%s'%s", text == nullptr ? "" : text, detail);
     free(text);
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
 }
 
 // A created require's slots: the compiler-attached [table, filenames] of its module.
@@ -561,7 +561,7 @@ static MalValue module_find_package_json(
     }
     if (!mal_value_is_string(specifier)) {
         // Node coerces the specifier into a URL against a data: base, which fails.
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
         return mal_value_new_undefined();
     }
     if (!mal_value_is_undefined(base) && !mal_value_is_string(base)) {

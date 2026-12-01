@@ -1639,11 +1639,11 @@ static void mal_node_exec_finish(MalVm *vm, MalNodeChild *child, MalValue code, 
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     bool failed = !child->result.exited || child->result.exit_status != 0;
     if (child->buffer_exceeded) {
-        roots[1] = mal_node_child_error_with(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            (const byte *) (child->pipes[1].captured_len >= child->max_buffer && child->max_buffer > 0
-                ? "stdout maxBuffer length exceeded" : "stderr maxBuffer length exceeded"));
-        mal_object_set(mal_value_to_object(roots[1]), mal_ncp_name_key(vm, "code"),
-            mal_ncp_string(vm, "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"));
+        roots[1] = mal_node_code_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            child->pipes[1].captured_len >= child->max_buffer && child->max_buffer > 0
+                ? "stdout maxBuffer length exceeded" : "stderr maxBuffer length exceeded",
+            "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     } else if (failed) {
         byte *err = nullptr;
         usize err_len = 0;
@@ -1850,7 +1850,7 @@ static MalValue mal_node_child_abort_task(
     mal_gc_root(&root, roots, countof(roots));
     mal_object_set(mal_value_to_object(roots[0]), mal_ncp_name_key(vm, "killed"), mal_value_new_boolean(true));
     if (!mal_vm_get_property(vm, roots[1], mal_ncp_name_key(vm, "reason"), &roots[3])) goto done;
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
     roots[2] = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "name",

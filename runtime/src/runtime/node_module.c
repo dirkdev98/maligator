@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "builtin_error.h"
 #include "heap_bigint.h"
 #include "heap_symbol.h"
 #include "intern_store.h"
@@ -15,6 +16,7 @@
 #include "gc.h"
 #include "heap_string.h"
 #include "posix_fs.h"
+#include "text_buffer.h"
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -119,36 +121,167 @@ void mal_node_module_install_selected(
 MalNodeBrandCheck mal_node_key_object_brand;
 MalNodeBrandCheck mal_node_crypto_key_brand;
 
-void mal_node_throw_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
-    MalString *text = mal_string_from_utf8(&vm->heap, (const byte *) message, strlen(message));
-    if (text == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return;
-    }
-    mal_node_throw_code_string(vm, prototype, text, code);
+static bool node_error_append_field(MalVm *vm, MalValue error, const byte *key, MalTextBuffer *out) {
+    MalValue field;
+    MalString *string;
+    if (!mal_vm_get_property(vm, error, mal_intrinsic_string_key(vm, key), &field)
+        || !mal_vm_to_string(vm, field, &string)) return false;
+    mal_text_buffer_append_string(out, string);
+    return true;
 }
 
-void mal_node_throw_code_string(
-    MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code) {
-    if (message == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return;
+static MalValue node_error_to_string(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    MalTextBuffer out = {.heap = &vm->heap};
+    if (!node_error_append_field(vm, receiver, "name", &out)) goto failed;
+    mal_text_buffer_append_ascii(&out, " [");
+    // The class method closes over its code. Node's default stack header reads the instance field.
+    if (mal_value_is_undefined(callee)) {
+        if (!node_error_append_field(vm, receiver, "code", &out)) goto failed;
+    } else {
+        MalValue code = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+        mal_text_buffer_append_string(&out, mal_value_to_string(code));
     }
-    MalValue text_value = mal_value_from_string(message);
-    MalRootSpan text_root;
-    mal_gc_root(&text_root, &text_value, 1);
-    mal_vm_throw_error_value(vm, prototype, text_value);
-    mal_gc_unroot(&text_root);
-    MalValue roots[] = {
-        vm->completion.value, mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) code)),
-    };
+    mal_text_buffer_append_ascii(&out, "]: ");
+    if (!node_error_append_field(vm, receiver, "message", &out)) goto failed;
+    if (out.status == MAL_TEXT_BUFFER_LENGTH_OVERFLOW) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+        goto failed;
+    }
+    MalString *result = mal_text_buffer_finish(&vm->heap, &out);
+    if (result != nullptr) return mal_value_from_string(result);
+    mal_vm_throw_allocation_error(vm);
+failed:
+    mal_text_buffer_dispose(&out);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue node_error_stack_get(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    MalValue key = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue stack;
+    if (!mal_value_is_object(receiver) ||
+        !mal_object_get_private(mal_value_to_object(receiver), mal_value_to_symbol(key), &stack)) {
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (mal_value_is_empty(stack)) {
+        // A prepareStackTrace hook can read the same stack while formatting it.
+        mal_vm_op_store_private(vm, receiver, key, MAL_VALUE_UNDEFINED);
+        stack = mal_builtin_error_format_captured_stack(vm, receiver, node_error_to_string);
+        mal_vm_op_store_private(vm, receiver, key,
+            vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_EMPTY : stack);
+    }
+    return stack;
+}
+
+static MalValue node_error_stack_set(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue nt, MalValue callee) {
+    MalValue key = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue previous;
+    if (mal_value_is_object(receiver) &&
+        mal_object_get_private(mal_value_to_object(receiver), mal_value_to_symbol(key), &previous)) {
+        mal_vm_op_store_private(vm, receiver, key, argc ? args[0] : MAL_VALUE_UNDEFINED);
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue node_error_method(MalVm *vm, const char *name, i32 length,
+    MalNativeFunctionCallback callback, MalValue capture) {
+    return mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, name), length, callback, &capture, 1));
+}
+
+static MalObject *node_error_classes(MalVm *vm) {
+    MalValue existing = mal_node_module_get_cached(vm, "nodeErrorClasses");
+    if (mal_value_is_object(existing)) return mal_value_to_object(existing);
+    MalObject *classes = mal_object_new(&vm->heap, nullptr);
+    MalValue roots[] = {mal_value_from_object(classes), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (mal_value_is_object(roots[0])) {
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "code",
-            roots[1], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    roots[1] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    mal_intrinsic_define_data(vm, classes, "stackValue", roots[1], MAL_PROPERTY_NONE);
+    roots[2] = node_error_method(vm, "get stack", 0, node_error_stack_get, roots[1]);
+    MalValue setter = node_error_method(vm, "set stack", 1, node_error_stack_set, roots[1]);
+    MalPropertyDesc stack = mal_intrinsic_accessor_desc(roots[2], setter, MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(classes, mal_intrinsic_string_key(vm, "stack"), &stack);
+    node_module_publish(vm, "nodeErrorClasses", nullptr, 0, roots[0], false);
+    mal_gc_unroot(&root);
+    return classes;
+}
+
+static MalObject *node_error_prototype(MalVm *vm, MalObject *classes, MalIntrinsic base, MalValue code) {
+    MalKey base_key = mal_key_index((u32) base);
+    MalPropertyLookup found = mal_object_get_own(classes, base_key);
+    MalObject *by_code;
+    if (found.present) {
+        by_code = mal_value_to_object(found.desc.value);
+    } else {
+        by_code = mal_object_new(&vm->heap, nullptr);
+        MalPropertyDesc desc = mal_intrinsic_data_desc(mal_value_from_object(by_code), MAL_PROPERTY_NONE);
+        mal_object_define_own(classes, base_key, &desc);
+    }
+    MalKey key = mal_key_from_value(code);
+    found = mal_object_get_own(by_code, key);
+    if (found.present) return mal_value_to_object(found.desc.value);
+    MalObject *prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[base]));
+    MalPropertyDesc desc = mal_intrinsic_data_desc(mal_value_from_object(prototype), MAL_PROPERTY_NONE);
+    mal_object_define_own(by_code, key, &desc);
+    mal_intrinsic_define_data(vm, prototype, "toString", node_error_method(vm, "toString", 0, node_error_to_string, code),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    return prototype;
+}
+
+static MalValue node_new_error(MalVm *vm, MalIntrinsic base, MalString *message, const char *code, bool node_class) {
+    if (message == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalValue roots[] = {mal_value_from_string(message), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, code));
+    MalObject *classes = node_class ? node_error_classes(vm) : nullptr;
+    MalObject *prototype = node_class ? node_error_prototype(vm, classes, base, roots[1])
+        : mal_value_to_object(vm->intrinsics[base]);
+    roots[2] = mal_builtin_new_error(vm, prototype, roots[0], node_class);
+    if (mal_value_is_object(roots[2])) {
+        MalObject *error = mal_value_to_object(roots[2]);
+        if (node_class) {
+            MalValue key = mal_object_get_own_static(vm, classes, "stackValue").desc.value;
+            mal_object_add_private(error, mal_key_from_value(key), MAL_VALUE_EMPTY);
+            MalPropertyDesc stack = mal_object_get_own_static(vm, classes, "stack").desc;
+            mal_object_define_own(error, mal_intrinsic_string_key(vm, "stack"), &stack);
+        }
+        mal_intrinsic_define_data(vm, error, "code", roots[1],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
     mal_gc_unroot(&root);
+    return roots[2];
+}
+
+static void node_throw_error(MalVm *vm, MalValue error) {
+    if (!mal_value_is_undefined(error)) vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
+}
+
+MalValue mal_node_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
+    return node_new_error(vm, prototype, mal_string_from_utf8(&vm->heap, message, strlen(message)), code, true);
+}
+
+void mal_node_throw_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
+    node_throw_error(vm, mal_node_code_error(vm, prototype, message, code));
+}
+
+void mal_node_throw_code_string(MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code) {
+    node_throw_error(vm, node_new_error(vm, prototype, message, code, true));
+}
+
+MalValue mal_node_plain_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
+    return node_new_error(vm, prototype, mal_string_from_utf8(&vm->heap, message, strlen(message)), code, false);
+}
+
+void mal_node_throw_plain_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
+    node_throw_error(vm, mal_node_plain_code_error(vm, prototype, message, code));
 }
 
 static void mal_node_copy_utf8(const MalString *string, char *out, usize capacity) {
@@ -420,7 +553,7 @@ MalValue mal_node_inspect_custom_symbol(MalVm *vm) {
 }
 
 MalValue mal_node_abort_error(MalVm *vm, MalValue cause) {
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
     MalValue roots[] = {vm->completion.value, cause};
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     MalRootSpan root;

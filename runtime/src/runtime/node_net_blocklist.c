@@ -89,7 +89,7 @@ static bool blocklist_address(MalVm *vm, MalValue value, int family, bool checki
     // A common mapped-address space lets IPv6 rules also match IPv4 peers.
     if (family == AF_INET) out[10] = out[11] = 255;
     valid = valid && used > 0 && inet_pton(family, text, out + (family == AF_INET ? 12 : 0)) == 1;
-    if (!valid && !checking) mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+    if (!valid && !checking) mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
         "Invalid socket address", "ERR_INVALID_ADDRESS");
     return valid;
 }

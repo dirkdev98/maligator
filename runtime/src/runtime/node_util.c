@@ -772,21 +772,7 @@ static bool util_parse_throw(MalVm *vm, const char *message) {
 
 static bool util_parse_throw_code(
     MalVm *vm, const char *message, const char *code) {
-    mal_vm_throw_error(
-        vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
-    if (vm->completion.kind == MAL_COMPLETION_THROW
-        && mal_value_is_object(vm->completion.value)) {
-        MalValue roots[] = {
-            vm->completion.value,
-            mal_value_from_string(
-                mal_intrinsic_ascii(vm, (const byte *) code)),
-        };
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
-            (const byte *) "code", roots[1], UTIL_VISIBLE);
-        mal_gc_unroot(&root);
-    }
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, code);
     return false;
 }
 
@@ -1982,13 +1968,13 @@ static MalValue util_callbackify_settled(
     bool rejected = mal_value_to_i32(mal_native_function_object_get_slot(function, 1)) == 1;
     if (rejected) {
         if (!mal_value_is_truthy(roots[1])) {
-            MalObject *error = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]));
-            roots[2] = mal_value_from_object(error);
-            mal_intrinsic_define_data(vm, error, (const byte *) "message",
-                util_string_value(vm, "Promise was rejected with falsy value"), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-            mal_intrinsic_define_data(vm, error, (const byte *) "code",
-                util_string_value(vm, "ERR_FALSY_VALUE_REJECTION"), UTIL_VISIBLE);
-            mal_intrinsic_define_data(vm, error, (const byte *) "reason", roots[1], UTIL_VISIBLE);
+            roots[2] = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Promise was rejected with falsy value", "ERR_FALSY_VALUE_REJECTION");
+            if (!mal_value_is_object(roots[2])) {
+                mal_gc_unroot(&root);
+                return MAL_VALUE_UNDEFINED;
+            }
+            mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "reason", roots[1], UTIL_VISIBLE);
             roots[1] = roots[2];
         }
         mal_vm_call_value(vm, roots[0], mal_value_new_undefined(), &roots[1], 1);

@@ -39,12 +39,17 @@ typedef bool (*MalNodeBrandCheck)(MalValue value);
 extern MalNodeBrandCheck mal_node_key_object_brand;
 extern MalNodeBrandCheck mal_node_crypto_key_brand;
 
-/** Throw `prototype` with `message` and a Node `code` property such as ERR_INVALID_ARG_TYPE. */
+/** NodeError classes format their code in strings and stack traces. */
+MalValue mal_node_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 void mal_node_throw_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 
 /** mal_node_throw_code with a message the engine already holds as a string. */
 void mal_node_throw_code_string(
     MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code);
+
+/** Native binding and system errors carry an enumerable code on a regular Error subclass. */
+MalValue mal_node_plain_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
+void mal_node_throw_plain_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 
 /** Node's "Received ..." clause for `value`, as ERR_INVALID_ARG_TYPE renders it. */
 bool mal_node_describe_received(MalVm *vm, MalValue value, char *out, usize capacity);

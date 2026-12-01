@@ -1121,7 +1121,7 @@ static MalValue mal_buffer_transcode(
         const char *code = status == MAL_U_ILLEGAL_ARGUMENT_ERROR ? "U_ILLEGAL_ARGUMENT_ERROR" : "U_INVALID_CHAR_FOUND";
         char message[96];
         snprintf(message, sizeof message, "Unable to transcode Buffer [%s]", code);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
         MalValue error = vm->completion.value;
         if (mal_value_is_object(error)) {
             MalRootSpan root;
@@ -2419,7 +2419,7 @@ static bool mal_buffer_write_index(MalVm *vm, MalValue value, u64 fallback, u64 
     f64 number;
     if (!mal_buffer_to_integer(vm, value, &number)) return false;
     if (number < 0) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Index out of range", "ERR_OUT_OF_RANGE");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Index out of range", "ERR_OUT_OF_RANGE");
         return false;
     }
     *out = number > (f64) UINT32_MAX ? UINT32_MAX : (u64) number;
@@ -2433,7 +2433,7 @@ static MalValue mal_buffer_encoding_write(
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     if (argc < 1 || !mal_value_is_string(args[0])) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "argument must be a string",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "argument must be a string",
             "ERR_INVALID_ARG_TYPE");
         return mal_value_new_undefined();
     }
@@ -2442,9 +2442,15 @@ static MalValue mal_buffer_encoding_write(
     if (!mal_buffer_write_index(vm, argc > 1 ? args[1] : mal_value_new_undefined(), 0, &offset)) {
         return mal_value_new_undefined();
     }
+    MalBufferEncoding encoding = mal_buffer_slot_encoding(callee);
     if (offset > length) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "\"offset\" is outside of buffer bounds", "ERR_BUFFER_OUT_OF_BOUNDS");
+        const char *message = "\"offset\" is outside of buffer bounds";
+        // Node validates these encodings in JavaScript before entering its native writer.
+        if (encoding == MAL_BUFFER_UTF8 || encoding == MAL_BUFFER_ASCII || encoding == MAL_BUFFER_LATIN1) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_BUFFER_OUT_OF_BOUNDS");
+        } else {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_BUFFER_OUT_OF_BOUNDS");
+        }
         return mal_value_new_undefined();
     }
     if (!mal_buffer_write_index(vm, argc > 2 ? args[2] : mal_value_new_undefined(),
@@ -2453,7 +2459,6 @@ static MalValue mal_buffer_encoding_write(
     }
     if (max_length > length - offset) max_length = length - offset;
     if (max_length == 0) return mal_value_from_i32(0);
-    MalBufferEncoding encoding = mal_buffer_slot_encoding(callee);
     byte *data = mal_buffer_view_data(array) + offset;
     if (!mal_buffer_view_shared(array)) {
         return mal_value_from_u32((u32) mal_buffer_write_string(

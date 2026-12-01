@@ -130,34 +130,19 @@ static NodeFsPathResult node_fs_path_bytes(
     return NODE_FS_PATH_OK;
 }
 
-static void node_fs_throw_code(
-    MalVm *vm, MalIntrinsic prototype, const byte *message, const byte *code
-) {
-    mal_vm_throw_error(vm, prototype, message);
-    MalValue roots[] = {
-        vm->completion.value,
-        mal_value_from_string(mal_intrinsic_ascii(vm, code)),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "code", roots[1],
-        NODE_FS_VISIBLE);
-    mal_gc_unroot(&root);
-}
-
 /* Validate a PathLike and return its malloc-owned C path. */
 static char *node_fs_path_cstr(MalVm *vm, MalValue value) {
     char *path;
     NodeFsPathResult result = node_fs_path_bytes(vm, value, false, &path);
     if (result == NODE_FS_PATH_INVALID_TYPE) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) return nullptr;
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "filesystem path must be a string, Uint8Array, or file URL",
             "ERR_INVALID_ARG_TYPE");
         return nullptr;
     }
     if (result == NODE_FS_PATH_EMBEDDED_NUL) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "filesystem path must not contain null bytes", "ERR_INVALID_ARG_VALUE");
         return nullptr;
     }
@@ -491,13 +476,13 @@ static bool node_fs_access_mode(MalVm *vm, MalValue value, u32 *mode) {
     *mode = 0;
     if (mal_value_is_nil(value)) return true;
     if (!mal_ops_is_number(value)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "access mode must be a number or null", "ERR_INVALID_ARG_TYPE");
         return false;
     }
     f64 number = trunc(mal_ops_number_as_f64(value));
     if (!isfinite(number) || number < 0 || number > 7) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "access mode must truncate to an integer from 0 through 7", "ERR_OUT_OF_RANGE");
         return false;
     }
@@ -796,13 +781,13 @@ static MalValue node_fs_append_file_sync(
 
 static bool node_fs_fd(MalVm *vm, MalValue value, int *fd) {
     if (!mal_ops_is_number(value)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "file descriptor must be a number", "ERR_INVALID_ARG_TYPE");
         return false;
     }
     f64 number = mal_ops_number_as_f64(value);
     if (!isfinite(number) || number < 0 || number > INT_MAX || trunc(number) != number) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "file descriptor must be a non-negative integer", "ERR_OUT_OF_RANGE");
         return false;
     }
@@ -1872,19 +1857,19 @@ static bool node_fs_copy_mode(MalVm *vm, MalValue value, u32 *out) {
     *out = 0;
     if (mal_value_is_undefined(value) || mal_value_is_null(value)) return true;
     if (!mal_ops_is_number(value)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "mode must be int32 or null/undefined", "ERR_INVALID_ARG_TYPE");
         return false;
     }
     f64 mode = mal_ops_number_as_f64(value);
     if (!isfinite(mode)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "mode is out of range",
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "mode is out of range",
             "ERR_OUT_OF_RANGE");
         return false;
     }
     mode = trunc(mode);
     if (mode < 0 || mode > 7) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "mode is out of range: >= 0 && <= 7", "ERR_OUT_OF_RANGE");
         return false;
     }
@@ -1958,7 +1943,7 @@ static bool node_fs_mkdtemp_options(MalVm *vm, MalValue *options) {
         if (!mal_string_equals_ascii(mal_value_to_string(temporary), "buffer")
             && mal_value_is_truthy(temporary) && !mal_node_buffer_encoding_is_known(temporary)) goto invalid_encoding;
     } else if (!mal_value_is_object(*options)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The options argument must be a string or object", "ERR_INVALID_ARG_TYPE");
         ok = false;
     } else {
@@ -1976,7 +1961,7 @@ static bool node_fs_mkdtemp_options(MalVm *vm, MalValue *options) {
                     && mal_vm_has_property(vm, temporary, mal_intrinsic_string_key(vm, "aborted"));
                 if (vm->completion.kind == MAL_COMPLETION_THROW) goto failed;
                 if (!present) {
-                    node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                         "The signal option must be an AbortSignal", "ERR_INVALID_ARG_TYPE");
                     goto failed;
                 }
@@ -1986,7 +1971,7 @@ static bool node_fs_mkdtemp_options(MalVm *vm, MalValue *options) {
     mal_gc_unroot(&root);
     return ok;
  invalid_encoding:
-    node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
         "The encoding option is invalid", "ERR_INVALID_ARG_VALUE");
  failed:
     mal_gc_unroot(&root);
@@ -3236,19 +3221,19 @@ static void node_fs_dir_finalize(MalHeapHeader *cell) {
 
 static NodeFsDir *node_fs_dir_handle(MalVm *vm, MalValue self) {
     if (mal_value_is_heap_type(self, MAL_HEAP_NODE_FS_DIR_OBJECT)) return (NodeFsDir *) mal_value_to_heap(self);
-    node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value of this must be of type Dir", "ERR_INVALID_THIS");
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value of this must be of type Dir", "ERR_INVALID_THIS");
     return nullptr;
 }
 
 static void node_fs_dir_throw_closed(MalVm *vm) {
-    node_fs_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Directory handle was closed", "ERR_DIR_CLOSED");
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Directory handle was closed", "ERR_DIR_CLOSED");
 }
 
 static bool node_fs_dir_sync_available(MalVm *vm, NodeFsDir *dir) {
     if (dir == nullptr) return false;
     if (dir->closed) node_fs_dir_throw_closed(vm);
     else if (!mal_value_is_undefined(dir->queue))
-        node_fs_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot do synchronous work on directory handle with concurrent asynchronous operations",
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot do synchronous work on directory handle with concurrent asynchronous operations",
             "ERR_DIR_CONCURRENT_OPERATION");
     else return true;
     return false;
@@ -3295,7 +3280,7 @@ static bool node_fs_dir_callback_argument(MalVm *vm, const MalValue *args, i32 a
     MalValue *callback) {
     *callback = argc > 0 ? args[0] : mal_value_new_undefined();
     if (mal_value_is_undefined(*callback) || mal_value_is_callable(*callback)) return true;
-    node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
         "The \"callback\" argument must be of type function", "ERR_INVALID_ARG_TYPE");
     return false;
 }
@@ -3578,7 +3563,7 @@ static MalValue node_fs_opendir_sync(
 static MalValue node_fs_dir_constructor(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) args; (void) argc; (void) nt; (void) callee;
-    node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
         "The \"handle\" argument must be specified", "ERR_MISSING_ARGS");
     return mal_value_new_undefined();
 }
@@ -3918,7 +3903,7 @@ static void node_fs_job_throw(MalVm *vm, NodeFsJob *job) {
             return;
         }
         snprintf(message, length, "%s%s", prefix, job->path);
-        node_fs_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, (const byte *) message,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, (const byte *) message,
             "ERR_FS_EISDIR");
         free(message);
         MalObject *error = mal_value_to_object(vm->completion.value);
@@ -4188,7 +4173,7 @@ static MalValue node_fs_path_callback(
     if (!mal_value_is_callable(roots[1])) {
         free(path);
         free(destination);
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The callback argument must be a function", "ERR_INVALID_ARG_TYPE");
         goto failed;
     }
@@ -4262,7 +4247,7 @@ static MalValue node_fs_sync_callback(
         roots[0] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
     }
     if (!mal_value_is_callable(roots[1])) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The callback argument must be a function", "ERR_INVALID_ARG_TYPE");
         goto failed;
     }
@@ -4297,7 +4282,7 @@ static MalValue node_fs_mkdtemp_callback(
     roots[2] = mal_value_is_callable(roots[1]) ? roots[1]
         : argc > 2 ? args[2] : mal_value_new_undefined();
     if (!mal_value_is_callable(roots[2])) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The callback argument must be a function", "ERR_INVALID_ARG_TYPE");
         goto failed;
     }
@@ -4410,7 +4395,7 @@ static void node_fs_cp_throw(MalVm *vm, const NodeFsCp *cp) {
     }
     const char *message = cp->message == nullptr ? "" : cp->message;
     if (cp->prefix == nullptr) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, cp->code);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, cp->code);
         return;
     }
     const char *path = cp->path == nullptr ? "" : cp->path;
@@ -4903,13 +4888,13 @@ enum {
 
 static bool node_fs_owner_id(MalVm *vm, MalValue value, u32 *id) {
     if (!mal_ops_is_number(value)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "owner id must be an integer", "ERR_INVALID_ARG_TYPE");
         return false;
     }
     f64 number = mal_ops_number_as_f64(value);
     if (!isfinite(number) || trunc(number) != number || number < -1 || number > 4294967295.0) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
             "owner id must be an integer from -1 through 4294967295", "ERR_OUT_OF_RANGE");
         return false;
     }
@@ -4939,7 +4924,7 @@ static bool node_fs_job_mkdir_options(MalVm *vm, NodeFsJob *job, MalValue option
         return false;
     }
     if (!mal_value_is_undefined(option) && !mal_value_is_boolean(option)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"options.recursive\" property must be of type boolean", "ERR_INVALID_ARG_TYPE");
         return false;
     }
@@ -4987,7 +4972,7 @@ static bool node_fs_job_read_arguments(
     MalBufferSourceSpan span;
     if ((!mal_value_is_typed_array_object(buffer) && !mal_value_is_data_view_object(buffer))
         || mal_buffer_source_span(buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
             "ERR_INVALID_ARG_TYPE");
         return false;
@@ -5036,7 +5021,7 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, MalPosixIoVec **
     if (!valid) {
         free(*vectors);
         *vectors = nullptr;
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"buffers\" argument must be an instance of ArrayBufferView[]",
             "ERR_INVALID_ARG_TYPE");
         return false;
@@ -5305,7 +5290,7 @@ static MalValue node_fs_job_callback(
     if (!mal_value_is_callable(callback)
         && !(job->kind == NODE_FS_JOB_CLOSE && mal_value_is_undefined(callback))) {
         node_fs_job_free(job);
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"cb\" argument must be of type function", "ERR_INVALID_ARG_TYPE");
         goto failed;
     }
@@ -5402,7 +5387,7 @@ static MalValue node_fs_write_file_callback(
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
     if (!mal_value_is_callable(values[3])) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"cb\" argument must be of type function", "ERR_INVALID_ARG_TYPE");
     } else {
         if (mal_value_is_callable(values[2])) values[2] = mal_value_new_undefined();
@@ -7179,7 +7164,7 @@ static MalValue node_fs_watch_new_emitter(MalVm *vm, MalValue *proto_slot, const
     const MalNativeFunctionCallback *callbacks, usize method_count) {
     MalValue emitter_proto = vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE];
     if (!mal_value_is_object(emitter_proto)) {
-        node_fs_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, (const byte *) "node:events is unavailable",
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, (const byte *) "node:events is unavailable",
             (const byte *) "ERR_INTERNAL_ASSERTION");
         return mal_value_new_undefined();
     }

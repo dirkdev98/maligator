@@ -831,19 +831,26 @@ static i32 mal_error_trace_constructor_skip(MalVm *vm, const MalStackTrace *trac
     return logical_count;
 }
 
-static MalValue mal_builtin_error_captured_stack_getter(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) arg_count;
-    (void) new_target;
-    (void) callee;
+static MalStackTrace *mal_error_stored_trace(MalVm *vm, MalObject *error) {
+    MalPropertyLookup lookup = mal_object_get_own(error, mal_error_stack_key(vm));
+    return lookup.present ? mal_vm_stored_stack_trace(vm, mal_value_to_i32(lookup.desc.value)) : nullptr;
+}
+
+static i32 mal_error_frame_limit(MalValue value) {
+    if (!mal_ops_is_number(value)) return -2;
+    f64 limit = mal_ops_number_as_f64(value);
+    if (isnan(limit) || limit <= 0) return 0;
+    return limit >= INT_MAX ? INT_MAX : (i32) trunc(limit);
+}
+
+MalValue mal_builtin_error_format_captured_stack(
+    MalVm *vm, MalValue this_value, MalNativeFunctionCallback format_header) {
     if (!mal_value_is_object(this_value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Error stack getter called on non-object");
         return mal_value_new_undefined();
     }
-    MalPropertyLookup lookup = mal_object_get_own(mal_value_to_object(this_value), mal_error_stack_key(vm));
-    MalStackTrace *trace = lookup.present
-        ? mal_vm_stored_stack_trace(vm, mal_value_to_i32(lookup.desc.value))
-        : nullptr;
+    MalObject *error = mal_value_to_object(this_value);
+    MalStackTrace *trace = mal_error_stored_trace(vm, error);
     if (trace != nullptr && trace->frame_limit == -2) {
         return mal_value_new_undefined();
     }
@@ -856,6 +863,8 @@ static MalValue mal_builtin_error_captured_stack_getter(MalVm *vm, MalValue this
             &prepare)) {
         return mal_value_new_undefined();
     }
+    // Reading prepareStackTrace or the error fields may recapture and release the old trace.
+    trace = mal_error_stored_trace(vm, error);
     if (mal_value_is_callable(prepare)) {
         MalArrayObject *sites = trace != nullptr
             ? mal_error_callsite_array(vm, trace)
@@ -872,15 +881,24 @@ static MalValue mal_builtin_error_captured_stack_getter(MalVm *vm, MalValue this
             : mal_value_new_undefined();
     }
 
-    MalValue header = mal_builtin_error_prototype_to_string(
+    MalValue header = format_header(
         vm, this_value, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined()
     );
     if (vm->completion.kind == MAL_COMPLETION_THROW || trace == nullptr) {
         return header;
     }
+    trace = mal_error_stored_trace(vm, error);
+    if (trace == nullptr) return header;
+    MalRootSpan root;
+    mal_gc_root(&root, &header, 1);
     MalString *frames = mal_vm_format_stack_frames(vm, trace);
     MalValue result = mal_vm_add(vm, header, mal_value_from_string(frames));
+    mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result;
+}
+
+static MalValue mal_builtin_error_captured_stack_getter(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    return mal_builtin_error_format_captured_stack(vm, this_value, mal_builtin_error_prototype_to_string);
 }
 
 static MalValue mal_builtin_error_captured_stack_setter(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -937,14 +955,7 @@ static MalValue mal_builtin_error_capture_stack_trace(MalVm *vm, MalValue this_v
     if (trace == nullptr) {
         return mal_value_new_undefined();
     }
-    if (!mal_ops_is_number(limit_value)) {
-        trace->frame_limit = -2;
-    } else {
-        f64 limit = mal_ops_number_as_f64(limit_value);
-        trace->frame_limit = isnan(limit) || limit <= 0
-            ? 0
-            : (isinf(limit) || limit >= INT_MAX ? INT_MAX : (i32) trunc(limit));
-    }
+    trace->frame_limit = mal_error_frame_limit(limit_value);
     if (arg_count >= 2 && mal_value_is_function_object(args[1])) {
         trace->frame_skip = mal_error_trace_constructor_skip(
             vm,
@@ -1215,20 +1226,36 @@ void mal_vm_throw_error(MalVm *vm, MalIntrinsic prototype_slot, const byte *mess
 }
 
 void mal_vm_throw_error_value(MalVm *vm, MalIntrinsic prototype_slot, MalValue message) {
-    // Build the error object directly so internal throws never re-enter the
-    // observable ToString/cause machinery (the message is already a string).
-    MalObject *error = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[prototype_slot]));
+    MalValue error = mal_builtin_new_error(vm, mal_value_to_object(vm->intrinsics[prototype_slot]), message, false);
+    if (!mal_value_is_undefined(error)) {
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
+    }
+}
+
+MalValue mal_builtin_new_error(MalVm *vm, MalObject *prototype, MalValue message, bool node_stack) {
+    MalObject *error = mal_object_new(&vm->heap, prototype);
+    MalValue value = mal_value_from_object(error);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
     mal_error_mark_error_data(error);
     if (!mal_error_capture_stack(vm, error)) {
-        return;
+        value = MAL_VALUE_UNDEFINED;
+    } else {
+        if (node_stack && error->has_captured_stack) {
+            MalPropertyLookup limit = mal_object_get_own_static(vm,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR]), "stackTraceLimit");
+            MalValue value = limit.present ? limit.desc.value : MAL_VALUE_UNDEFINED;
+            if (limit.desc.flags & MAL_PROPERTY_LOCKED_SETTER) {
+                value = vm->intrinsics[MAL_INTRINSIC_ERROR_STACK_TRACE_LIMIT_VALUE];
+            }
+            mal_error_stored_trace(vm, error)->frame_limit = mal_error_frame_limit(value);
+        }
+        if (!mal_value_is_undefined(message)) {
+            mal_intrinsic_define_data(vm, error, "message", message, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        }
     }
-    if (!mal_value_is_undefined(message)) {
-        mal_intrinsic_define_data(vm, error, "message", message, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
-    vm->completion = (MalCompletion) {
-        .kind = MAL_COMPLETION_THROW,
-        .value = mal_value_from_object(error),
-    };
+    mal_gc_unroot(&root);
+    return value;
 }
 
 void mal_vm_throw_allocation_error(MalVm *vm) {

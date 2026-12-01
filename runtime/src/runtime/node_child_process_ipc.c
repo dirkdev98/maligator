@@ -91,12 +91,6 @@ static void ipc_set(MalVm *vm, MalValue target, const char *name, MalValue value
         MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_WRITABLE);
 }
 
-static MalValue ipc_error(MalVm *vm, const char *message, const char *code) {
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
-    MalValue error = vm->completion.value;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-    return error;
-}
 
 static void ipc_emit_message(MalVm *vm, MalValue target, const char *event, MalValue message) {
     MalValue args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) event)), message, MAL_VALUE_UNDEFINED};
@@ -286,7 +280,7 @@ static MalValue ipc_disconnect(MalVm *vm, MalValue self, const MalValue *args, i
     (void) args; (void) argc; (void) nt; (void) callee;
     IpcChannel *c = ipc_find(vm, self);
     if (!c || c->closing) {
-        MalValue error = ipc_error(vm, "IPC channel is already disconnected", "ERR_IPC_DISCONNECTED");
+        MalValue error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "IPC channel is already disconnected", "ERR_IPC_DISCONNECTED");
         mal_node_events_emit_named(vm, self, "error", &error);
     } else {
         if (c->parent_disconnect) *c->parent_disconnect = true;
@@ -300,7 +294,7 @@ static void ipc_write_done(IpcChannel *c, IpcWrite *w, int error) {
     MalValue result = mal_value_new_null();
     if (error) {
         const char *code = error == ECONNRESET ? "ECONNRESET" : "EPIPE";
-        result = ipc_error(c->vm, error == ECONNRESET ? "write ECONNRESET" : "write EPIPE", code);
+        result = mal_node_plain_code_error(c->vm, MAL_INTRINSIC_ERROR_PROTOTYPE, error == ECONNRESET ? "write ECONNRESET" : "write EPIPE", code);
     }
     if (mal_value_is_callable(w->callback)) ipc_queue_tick(c->vm, w->callback, nullptr, result);
     else if (error) ipc_queue_tick(c->vm, c->target, "error", result);
@@ -396,7 +390,7 @@ static MalValue ipc_send(MalVm *vm, MalValue self, const MalValue *args, i32 arg
     return mal_value_new_boolean(c->queued_bytes < 128 * 1024);
 
 closed:;
-    MalValue error = ipc_error(vm, "Channel closed", "ERR_IPC_CHANNEL_CLOSED");
+    MalValue error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Channel closed", "ERR_IPC_CHANNEL_CLOSED");
     if (mal_value_is_callable(callback)) ipc_queue_tick(vm, callback, nullptr, error);
     else ipc_queue_tick(vm, self, "error", error);
     return mal_value_new_boolean(false);

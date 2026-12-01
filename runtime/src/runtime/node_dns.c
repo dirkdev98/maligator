@@ -1113,7 +1113,7 @@ static MalValue dns_start(MalVm *vm, NodeDnsJob *job, NodeDnsPending *state, boo
         mal_blocking_work_reservation_release(&reservation);
         dns_job_free(job);
         dns_pending_free(state);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "DNS work could not be scheduled", "EAGAIN");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "DNS work could not be scheduled", "EAGAIN");
         return mal_value_new_undefined();
     }
     state->next = dns_pending;

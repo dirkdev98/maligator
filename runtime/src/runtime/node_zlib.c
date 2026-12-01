@@ -209,7 +209,7 @@ static void zlib_throw_status(MalVm *vm, i32 status, usize max_output) {
         : status == MAL_ZLIB_STATUS_DATA_ERROR ? "Z_DATA_ERROR" : "Z_STREAM_ERROR";
     i32 errno_value = status == MAL_ZLIB_STATUS_TRUNCATED ? -5
         : status == MAL_ZLIB_STATUS_DATA_ERROR ? -3 : -2;
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
     MalValue error = vm->completion.value;
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
@@ -327,7 +327,7 @@ static i32 zlib_open(
 }
 
 static void zlib_throw_init(MalVm *vm) {
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Initialization failed",
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Initialization failed",
         "ERR_ZLIB_INITIALIZATION_FAILED");
 }
 
@@ -607,7 +607,7 @@ static MalValue zlib_async(
         mal_blocking_work_reservation_release(&reservation);
         zlib_job_free(job);
         free(state);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "zlib work could not be scheduled", "EAGAIN");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "zlib work could not be scheduled", "EAGAIN");
         return mal_value_new_undefined();
     }
     state->next = zlib_pending;
@@ -942,7 +942,7 @@ static MalValue zlib_process_chunk(MalVm *vm, MalValue receiver, const MalValue 
     }
     MalNodeZlibObject *state = (MalNodeZlibObject *) mal_value_to_heap(roots[1]);
     if (state->handle == nullptr) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "zlib binding closed", "ERR_ZLIB_BINDING_CLOSED");
         goto done;
     }
@@ -968,7 +968,7 @@ static MalValue zlib_process_chunk(MalVm *vm, MalValue receiver, const MalValue 
     if (!asynchronous && !zlib_option_range(vm, roots[0], "_maxOutputLength", "maxOutputLength", 1,
             ZLIB_MAX_LENGTH, ZLIB_MAX_LENGTH, &maximum)) goto done;
     if (state->handle == nullptr) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "zlib binding closed", "ERR_ZLIB_BINDING_CLOSED");
         goto done;
     }
@@ -1135,7 +1135,7 @@ static MalValue zlib_method_reset(MalVm *vm, MalValue receiver, const MalValue *
     MalNodeZlibObject *state = zlib_this_state(vm, receiver);
     if (state == nullptr) return mal_value_new_undefined();
     if (state->handle == nullptr || mal_zlib_reset(state->handle) < 0)
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "zlib binding closed", "ERR_ZLIB_BINDING_CLOSED");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "zlib binding closed", "ERR_ZLIB_BINDING_CLOSED");
     return mal_value_new_undefined();
 }
 

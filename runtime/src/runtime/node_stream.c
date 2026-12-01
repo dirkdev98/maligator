@@ -2341,23 +2341,6 @@ static void stream_array_push_value(MalArrayObject *array, MalValue value) {
         array, mal_key_index(mal_array_object_length(array)), value);
 }
 
-static MalValue stream_new_error(
-    MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
-    mal_vm_throw_error(vm, prototype, (const byte *) message);
-    MalValue error = vm->completion.value;
-    MalRootSpan root;
-    mal_gc_root(&root, &error, 1);
-    stream_clear_completion(vm);
-    if (code != nullptr && mal_value_is_object(error)) {
-        stream_set(
-            vm, error, "code",
-            mal_value_from_string(
-                mal_intrinsic_ascii(vm, (const byte *) code)));
-    }
-    mal_gc_unroot(&root);
-    return error;
-}
-
 static void stream_complete_lifecycle(MalVm *vm, MalValue state) {
     MalRootSpan root;
     mal_gc_root(&root, &state, 1);
@@ -2545,7 +2528,7 @@ static bool stream_finished_side_done(
 static MalValue stream_finished_close_error(MalVm *vm, MalValue stream, bool done) {
     MalValue error = stream_own(vm, stream, "_malStreamError");
     if (!done && mal_value_is_nil(error)) {
-        error = stream_new_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        error = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "Premature close", "ERR_STREAM_PREMATURE_CLOSE");
     }
     return error;
@@ -2765,7 +2748,7 @@ static MalValue stream_lifecycle_listener(
             ? stream_array_at(mal_value_to_array_object(roots[2]), (u32) index)
             : mal_value_new_undefined();
         if (!stream_pipeline_role_complete(vm, stream, index, count)) {
-            MalValue error = stream_new_error(
+            MalValue error = mal_node_code_error(
                 vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                 "Premature close", "ERR_STREAM_PREMATURE_CLOSE");
             stream_pipeline_fail(vm, roots[0], error);
@@ -3240,7 +3223,7 @@ static MalValue pl_pump_result(MalVm *vm, MalValue self, const MalValue *args, i
     MalValue writable = stream_own(vm, roots[0], "writable");
     MalValue done = mal_value_new_undefined();
     if (!mal_value_is_object(roots[1])) {
-        roots[2] = stream_new_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object",
+        roots[2] = mal_node_code_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object",
             "ERR_INVALID_RETURN_VALUE");
         pl_pump_fail(vm, mal_value_new_undefined(), &roots[2], 1, mal_value_new_undefined(), callee);
         goto done;
