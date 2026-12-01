@@ -2631,6 +2631,19 @@
 			"fixture": "cases/regexp-replace-short-miss.mjs"
 		},
 		{
+			"id": "string-search-single-unit",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "flat single-unit searches",
+			"category": "api-builtins",
+			"mechanisms": ["string-search"],
+			"inputShape": "One-code-unit searches from zero or one in short strings with equal hits and misses.",
+			"unit": "search",
+			"sourceSeam": "runtime/src/builtin_string.c",
+			"controls": ["string-search-repetitive"],
+			"fixture": "cases/string-search-single-unit.mjs"
+		},
+		{
 			"id": "object-has-own-string",
 			"group": "runtime",
 			"suite": "runtime",

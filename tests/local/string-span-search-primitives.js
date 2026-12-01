@@ -171,6 +171,8 @@ if (mode !== "fallback") {
 	rows.push(visit(wrap("suffix"), 7, 0, null));
 } else {
 	const visit = globalThis.searchRange;
+	rows.push(visit("!a!b!", "!", 2, null));
+	rows.push(visit("ΩaΩbΩ", "Ω", 2, null));
 	rows.push(globalThis.searchAbsent("LundefinedR"));
 	rows.push(globalThis.searchOmitted("LundefinedR", undefined));
 	rows.push(globalThis.searchOmitted("L1212R", 12));
