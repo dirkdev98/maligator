@@ -29,8 +29,9 @@ void mal_host_install_node_stream_web(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch);
 
-/* Complete a host-backed readable after its final queued chunk was delivered. */
-void mal_node_stream_end_readable(MalVm *vm, MalValue receiver);
+/* Host-backed writes finish once the transport has flushed the last chunk. */
+void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver);
+void mal_node_stream_append_end_callback(MalVm *vm, MalValue receiver, MalValue callback);
 
 /* Finish destruction and queue its events after the current callback returns. */
 void mal_node_stream_destroy_complete(MalVm *vm, MalValue stream, MalValue error);

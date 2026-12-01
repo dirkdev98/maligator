@@ -1073,11 +1073,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       changes as 'rename'), fs.openAsBlob, readdir's
       `encoding: "buffer"` and lchmod on macOS.
 
-- [ ] net and dgram: http2 servers and allowHalfOpen. Over-long Unix socket paths should
-      report an asynchronous EINVAL for listen and connect. Apply local bind and
-      BlockList options to outbound sockets, including per-address bind and policy
-      errors. Also dgram source-specific membership and collection of sockets that
-      are never closed.
+- [ ] Support http2 servers. Apply local bind and BlockList options to outbound
+      sockets, including per-address bind and policy errors. Add dgram
+      source-specific membership and collection of sockets that are never closed.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
       signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted

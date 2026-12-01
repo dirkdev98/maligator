@@ -198,3 +198,47 @@ for (const [label, run] of [
 		console.log(label, error.name, error.code, JSON.stringify(error.message));
 	}
 }
+
+for (const mode of ["automatic", "server reply", "client reply", "destroy"]) {
+	const clientReplies = mode === "client reply";
+	let text = "";
+	const events = [];
+	function receiveFin(socket) {
+		socket.resume();
+		socket.on("end", () => {
+			events.push(`end ${socket.readable} ${socket.writable} ${socket.readyState}`);
+			process.nextTick(() => events.push(`tick ${socket.writable}`));
+			if (mode !== "automatic")
+				setImmediate(() => {
+					if (mode === "destroy") socket.destroy();
+					else socket.end("after FIN", () => events.push("end callback"));
+					events.push(`done ${socket.readable} ${socket.writable} ${socket.destroyed}`);
+				});
+		});
+		socket.on("finish", () => events.push("finish"));
+		socket.on("close", () => events.push("close"));
+	}
+	const listener = createServer({ allowHalfOpen: mode !== "automatic" }, (socket) => {
+		if (clientReplies) {
+			socket.on("data", (chunk) => {
+				text += chunk;
+			});
+			socket.end();
+		} else receiveFin(socket);
+	});
+	await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+	const socket = new net.Socket({ allowHalfOpen: clientReplies });
+	if (clientReplies) receiveFin(socket);
+	else
+		socket.on("data", (chunk) => {
+			text += chunk;
+		});
+	await new Promise((resolve) => {
+		socket.once("close", resolve);
+		socket.connect(listener.address().port, "127.0.0.1", () => {
+			if (!clientReplies) socket.end();
+		});
+	});
+	await new Promise((resolve) => listener.close(resolve));
+	console.log(mode, events.join(", "), text);
+}

@@ -16,6 +16,7 @@ typedef enum MalTcpProgressKind {
     MAL_TCP_SECURE_CONNECTED,
     MAL_TCP_DATA,
     MAL_TCP_WRITE_COMPLETE,
+    MAL_TCP_READ_END,
     /* A listener accepted a connection, now live on `accepted` with reads paused. */
     MAL_TCP_ACCEPTED,
     /* A ClientHello awaits mal_tcp_tls_select; `bytes` holds its server name, null when absent. */
@@ -56,6 +57,8 @@ bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 write_token);
 bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation);
+/* A stream consumer handles peer FIN and owns the final close after both halves end. */
+void mal_tcp_report_read_end(MalHost *host, MalHostHandle operation);
 bool mal_tcp_read_pause(MalHost *host, MalHostHandle operation);
 bool mal_tcp_read_resume(MalHost *host, MalHostHandle operation);
 void mal_tcp_set_referenced(MalHost *host, MalHostHandle operation, bool referenced);

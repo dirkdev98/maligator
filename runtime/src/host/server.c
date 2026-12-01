@@ -146,7 +146,8 @@ typedef struct MalHttpConn {
     bool response_chunked;
     bool response_ended;
     bool read_ended;
-    bool abort_on_peer_end;
+    void (*peer_end)(void *);
+    void *peer_end_data;
     bool in_handler;
     bool close_pending;
     MalHttpResponseCompleteCallback response_callback;
@@ -399,7 +400,11 @@ static bool conn_arm_read(MalHttpConn *c) {
 
 static void conn_wait_response(MalHttpConn *c) {
     if (c->read_ended) {
-        if (c->request_released && c->abort_on_peer_end && !c->response_ended) conn_close(c);
+        if (c->request_released && c->peer_end != nullptr) {
+            void (*notify)(void *) = c->peer_end;
+            c->peer_end = nullptr;
+            notify(c->peer_end_data);
+        }
         return;
     }
     // Keep disconnects observable without buffering an unbounded pipelined request.
@@ -718,8 +723,9 @@ void mal_http_conn_abort(MalHttpConn *c) {
     if (c != nullptr) conn_close(c);
 }
 
-void mal_http_conn_abort_on_peer_end(MalHttpConn *conn, bool enabled) {
-    if (conn != nullptr) conn->abort_on_peer_end = enabled;
+void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data) {
+    conn->peer_end = notify;
+    conn->peer_end_data = data;
 }
 
 void mal_http_conn_on_request_stream(
@@ -831,6 +837,8 @@ static void conn_stream_error(MalHttpConn *c) {
 }
 
 static void conn_stream_reset_request(MalHttpConn *c) {
+    c->peer_end = nullptr;
+    c->peer_end_data = nullptr;
     c->request_read_credit = 0;
     c->request_stream_open = false;
     c->request_message_complete = false;

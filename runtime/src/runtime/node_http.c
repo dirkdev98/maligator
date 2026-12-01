@@ -273,6 +273,7 @@ typedef struct MalNodeHttpRequestState {
     bool request_terminal_delivered;
     bool request_end_success;
     bool request_end_counted;
+    bool peer_end_pending;
     bool request_read_started;
     bool request_auto_discard;
     bool request_detached_destroyed;
@@ -743,7 +744,7 @@ static void http_request_schedule_response(MalNodeHttpRequestState *request) {
 
 static void http_request_schedule_read(MalNodeHttpRequestState *request) {
     if (request->ready_kind == HTTP_REQUEST_READY_NONE
-        && (request->body_head != nullptr
+        && (request->peer_end_pending || request->body_head != nullptr
             || (request->request_transport_complete
                 && !request->request_terminal_delivered))) {
         (void) http_request_enqueue_ready(request, HTTP_REQUEST_READY_READ);
@@ -890,6 +891,12 @@ done:
     return receiver;
 }
 
+static void http_queue_peer_end(void *data) {
+    MalNodeHttpRequestState *state = data;
+    state->peer_end_pending = true;
+    http_request_schedule_read(state);
+}
+
 static void http_queue_request(
     void *data,
     MalVm *vm,
@@ -966,7 +973,7 @@ static void http_queue_request(
     mal_http_conn_on_request_stream(
         conn, http_queue_request_body, http_queue_request_end, state);
     mal_http_conn_on_response_complete(conn, http_response_complete, state);
-    mal_http_conn_abort_on_peer_end(conn, true);
+    mal_http_conn_on_peer_end(conn, http_queue_peer_end, state);
     (void) http_request_enqueue_ready(state, HTTP_REQUEST_READY_DISPATCH);
     return;
 
@@ -1362,7 +1369,7 @@ static void http_socket_release(void *data) {
     free(state);
 }
 
-static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn) {
+static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn, MalValue server) {
     MalNodeHttpSocketState *state = mal_http_conn_context(conn);
     if (state != nullptr && !mal_value_is_undefined(state->receiver)) {
         MAL_PERF_COUNT(http_socket_context_reuses);
@@ -1487,6 +1494,8 @@ static MalValue http_server_socket_facade(MalVm *vm, MalHttpConn *conn) {
         http_sockets = state;
         MAL_PERF_COUNT(http_socket_context_creations);
     }
+    if (mal_vm_get_property(vm, server, mal_intrinsic_static_string_key(vm, "allowHalfOpen"), &roots[1]))
+        http_define_own(vm, roots[0], "allowHalfOpen", mal_value_new_boolean(mal_value_is_truthy(roots[1])));
     mal_gc_unroot(&root);
     return roots[0];
 }
@@ -5142,11 +5151,24 @@ static void http_request_deliver_read(
                 http_incoming_destroy_complete(vm, state->request, state->request_destroy_error);
             }
         }
-        if (conn != nullptr && state->request_end_success) {
+        if (conn != nullptr && state->request_end_success)
             mal_http_conn_request_release(conn);
-        }
         if (state->response_transport_complete) state->conn = nullptr;
         http_request_maybe_complete(state);
+    } else if (state->peer_end_pending) {
+        state->peer_end_pending = false;
+        if (state->conn == nullptr) return;
+        MalValue socket = http_server_socket_facade(vm, state->conn, state->server_receiver);
+        MalRootSpan root;
+        mal_gc_root(&root, &socket, 1);
+        MalValue half_open = http_agent_field(vm, state->server_receiver, "httpAllowHalfOpen");
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            http_define(vm, socket, "readable", mal_value_new_boolean(false));
+            if (!mal_value_is_truthy(half_open)) http_define(vm, socket, "writable", mal_value_new_boolean(false));
+            if (!mal_value_is_truthy(half_open) && !state->ended) mal_http_conn_abort(state->conn);
+            http_emit(vm, socket, "end");
+        }
+        mal_gc_unroot(&root);
     }
 }
 
@@ -5299,7 +5321,6 @@ static MalValue http_response_end(
         return mal_value_new_undefined();
     }
     state->ended = true;
-    mal_http_conn_abort_on_peer_end(state->conn, false);
     http_define(vm, receiver, "finished", mal_value_new_boolean(true));
     http_define(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     return receiver;
@@ -5619,7 +5640,7 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         mal_gc_unroot(&root);
         goto fail;
     }
-    roots[4] = http_server_socket_facade(vm, state->conn);
+    roots[4] = http_server_socket_facade(vm, state->conn, state->server_receiver);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&root);
         goto fail;
@@ -6442,11 +6463,6 @@ static bool http_server_drain_tasks(MalVm *vm) {
             http_request_schedule_write(request);
             http_request_schedule_response(request);
             http_request_schedule_read(request);
-            if (request->finish_pending
-                && request->ready_kind == HTTP_REQUEST_READY_NONE) {
-                (void) http_request_enqueue_ready(
-                    request, HTTP_REQUEST_READY_COMPLETION);
-            }
         } else if (kind == HTTP_REQUEST_READY_RESPONSE) {
 #if MAL_REALMS
             MalRealm *saved_realm = vm->current_realm;
@@ -6464,6 +6480,9 @@ static bool http_server_drain_tasks(MalVm *vm) {
             MAL_PERF_COUNT(http_completion_dequeues);
             http_request_remove(request);
         }
+        if (kind != HTTP_REQUEST_READY_COMPLETION && request->finish_pending
+            && request->ready_kind == HTTP_REQUEST_READY_NONE)
+            (void) http_request_enqueue_ready(request, HTTP_REQUEST_READY_COMPLETION);
         mal_async_context_scope_exit(vm, &async_scope);
         return true;
     }
@@ -6798,7 +6817,7 @@ static bool http_server_drain_timeout(MalVm *vm, MalNodeHttpServerState *server)
     mal_gc_root(&root, roots, countof(roots));
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, server->async_context);
-    roots[1] = http_server_socket_facade(vm, socket->conn);
+    roots[1] = http_server_socket_facade(vm, socket->conn, server->receiver);
     bool handled = false, emitted = false;
     if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_object(roots[2])) {
         http_emit_timeout_result(vm, roots[2], roots[1], &emitted);
@@ -6938,7 +6957,7 @@ static bool http_server_drain_hello(MalVm *vm, MalNodeHttpServerState *server) {
         state->hello_pending = false;
         (void) mal_http_conn_tls_select(conn, nullptr);
     } else if (mal_value_is_callable(roots[1])) {
-        roots[2] = http_server_socket_facade(vm, conn);
+        roots[2] = http_server_socket_facade(vm, conn, server->receiver);
         roots[3] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) state->hello_name,
             state->hello_name_length));
         MalValue slots[] = {roots[2], roots[0]};
@@ -7011,7 +7030,7 @@ static bool http_server_drain_tls(MalVm *vm, MalNodeHttpServerState *state) {
     if (state->secure_head != nullptr) {
         MalNodeHttpSocketState *socket = state->secure_head;
         http_socket_unqueue_secure(socket);
-        roots[1] = http_server_socket_facade(vm, socket->conn);
+        roots[1] = http_server_socket_facade(vm, socket->conn, state->receiver);
         roots[0] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "secureConnection"));
     } else {
         MalNodeHttpTlsError *entry = state->tls_errors;
@@ -7022,7 +7041,7 @@ static bool http_server_drain_tls(MalVm *vm, MalNodeHttpServerState *state) {
         memcpy(failure, entry->failure, sizeof(failure));
         free(entry);
         roots[1] = http_tls_client_error(vm, error, failure);
-        if (vm->completion.kind != MAL_COMPLETION_THROW) roots[2] = http_server_socket_facade(vm, nullptr);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) roots[2] = http_server_socket_facade(vm, nullptr, state->receiver);
         roots[0] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "tlsClientError"));
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -7622,6 +7641,8 @@ static MalValue http_server_constructor(
         vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_CONSTRUCTOR],
         roots[4], nullptr, 0);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        http_define_own(vm, roots[4], "allowHalfOpen", mal_value_new_boolean(true));
+        http_define_own(vm, roots[4], "httpAllowHalfOpen", mal_value_new_boolean(false));
         http_define_own(vm, roots[4], "_listeningId", mal_value_from_i32(1));
         http_server_install_timeout(vm, roots[4]);
         for (usize i = 0; i < countof(http_limit_names); i++) {

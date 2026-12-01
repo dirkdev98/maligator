@@ -493,6 +493,7 @@ enum {
     STREAM_TASK_WRITE_DONE,
     STREAM_TASK_FINISH,
     STREAM_TASK_END_READABLE,
+    STREAM_TASK_END_WRITABLE,
     STREAM_TASK_PULL,
     STREAM_TASK_EMIT_READABLE,
     STREAM_TASK_READ_MORE,
@@ -813,10 +814,6 @@ static void stream_end_readable(MalVm *vm, MalValue receiver) {
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         stream_end_pipes(vm, receiver);
     }
-}
-
-void mal_node_stream_end_readable(MalVm *vm, MalValue receiver) {
-    stream_end_readable(vm, receiver);
 }
 
 static void stream_push_chunk(MalVm *vm, MalValue receiver, MalValue state, MalValue chunk) {
@@ -1747,8 +1744,7 @@ static bool stream_auto_destroy_after(MalVm *vm, MalValue receiver, bool after_f
             || !stream_truthy_own(vm, receiver, "readable");
     }
     MalValue state = stream_own(vm, receiver, "_writableState");
-    return !mal_value_is_object(state) || stream_truthy_own(vm, state, "finished")
-        || !stream_truthy_own(vm, receiver, "writable");
+    return !mal_value_is_object(state) || stream_truthy_own(vm, state, "finished");
 }
 
 static void stream_emit_finish(MalVm *vm, MalValue receiver) {
@@ -1766,11 +1762,11 @@ static void stream_emit_finish(MalVm *vm, MalValue receiver) {
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW && !stream_truthy_own(vm, receiver, "destroyed")
         && stream_auto_destroy_after(vm, receiver, true)) {
-        stream_destroy(vm, receiver, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
+        stream_call_method(vm, receiver, "destroy", nullptr, 0);
     }
 }
 
-static void stream_schedule_finish(MalVm *vm, MalValue receiver) {
+void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver) {
     if (stream_truthy_own(vm, receiver, "_malFinishScheduled")
         || stream_truthy_own(vm, receiver, "writableFinished")) {
         return;
@@ -1874,11 +1870,11 @@ static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_call
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     }
     if (final_callback || stream_i32_own(vm, receiver, "_malPendingAfterWrites", 0) == 0) {
-        stream_schedule_finish(vm, receiver);
+        mal_node_stream_schedule_finish(vm, receiver);
     }
 }
 
-static void stream_append_end_callback(
+void mal_node_stream_append_end_callback(
     MalVm *vm, MalValue receiver, MalValue callback) {
     if (!mal_value_is_callable(callback)) {
         return;
@@ -1919,7 +1915,7 @@ static MalValue stream_end(
             return mal_value_new_undefined();
         }
     }
-    stream_append_end_callback(vm, receiver, callback);
+    mal_node_stream_append_end_callback(vm, receiver, callback);
     stream_set(vm, receiver, "_malEnding", mal_value_new_boolean(true));
     stream_set(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     MalValue state = stream_own(vm, receiver, "_writableState");
@@ -2274,10 +2270,18 @@ static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
         stream_set(vm, stream, "_malEndScheduled", mal_value_new_boolean(false));
         if (!stream_truthy_own(vm, stream, "destroyed")) {
             stream_end_readable(vm, stream);
-            if (vm->completion.kind != MAL_COMPLETION_THROW && !stream_truthy_own(vm, stream, "destroyed")
-                && stream_auto_destroy_after(vm, stream, false))
-                stream_destroy(vm, stream, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
+            if (vm->completion.kind == MAL_COMPLETION_THROW || stream_truthy_own(vm, stream, "destroyed")) return;
+            if (stream_truthy_own(vm, stream, "writable")
+                && stream_own(vm, stream, "allowHalfOpen") == mal_value_new_boolean(false)) {
+                // end listeners can still queue writes on this tick.
+                stream_enqueue_receiver_task(vm, STREAM_TASK_END_WRITABLE, stream);
+            } else if (stream_auto_destroy_after(vm, stream, false)) {
+                stream_call_method(vm, stream, "destroy", nullptr, 0);
+            }
         }
+    } else if (action == STREAM_TASK_END_WRITABLE) {
+        if (stream_truthy_own(vm, stream, "writable") && !stream_truthy_own(vm, stream, "destroyed"))
+            stream_call_method(vm, stream, "end", nullptr, 0);
     } else if (action == STREAM_TASK_PULL) {
         stream_set(vm, stream, "_malReadScheduled", mal_value_new_boolean(false));
         stream_start_pull(vm, stream);

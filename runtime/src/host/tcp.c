@@ -47,6 +47,8 @@ typedef struct MalTcpConnection {
     bool tls_connected_reported;
     bool awaiting_identity;
     bool read_paused;
+    bool report_read_end;
+    bool read_ended;
     bool shutdown_requested;
     struct MalTcpConnection *next;
 } MalTcpConnection;
@@ -281,7 +283,17 @@ static void tcp_read_ready(void *data) {
             tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ECONNRESET);
             return;
         }
-        tcp_complete(connection, MAL_HOST_TERMINAL_OK, 0);
+        if (connection->report_read_end) {
+            connection->read_ended = true;
+            MalTcpProgress *end = calloc(1, sizeof(*end));
+            if (end != nullptr) {
+                end->kind = MAL_TCP_READ_END;
+                if (tcp_progress(connection, end)) return;
+            }
+            tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, ENOMEM);
+        } else {
+            tcp_complete(connection, MAL_HOST_TERMINAL_OK, 0);
+        }
         return;
     }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -294,7 +306,7 @@ static void tcp_read_ready(void *data) {
 }
 
 static bool tcp_arm_read(MalTcpConnection *connection) {
-    if (connection->read_op.active || connection->read_paused
+    if (connection->read_op.active || connection->read_paused || connection->read_ended
         || (connection->awaiting_identity && connection->tls_connected_reported)) return true;
     connection->read_op = (MalOp) {
         .fd = connection->fd,
@@ -632,6 +644,11 @@ bool mal_tcp_shutdown_write(MalHost *host, MalHostHandle operation) {
         && connection->tls_operations->is_handshaking(connection->tls) != 0;
     return connection->connecting || connection->write_head != nullptr || handshaking
         || shutdown(connection->fd, SHUT_WR) == 0 || errno == ENOTCONN;
+}
+
+void mal_tcp_report_read_end(MalHost *host, MalHostHandle operation) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection != nullptr) connection->report_read_end = true;
 }
 
 bool mal_tcp_read_pause(MalHost *host, MalHostHandle operation) {

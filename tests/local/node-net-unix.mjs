@@ -86,3 +86,30 @@ await new Promise((resolve) => {
 
 console.log(log.join("\n"));
 console.log(clientLog.join("\n"));
+
+const longPath = "é".repeat(80);
+for (const syscall of ["listen", "connect"]) {
+	await new Promise((resolve) => {
+		const handle =
+			syscall === "listen"
+				? net.createServer().listen(longPath)
+				: net.connect({ path: longPath });
+		handle.on("error", (error) => {
+			console.log(
+				"long path",
+				error.code,
+				error.syscall,
+				error.errno,
+				error.address === longPath,
+				error.port,
+				error.message,
+			);
+			if (syscall === "listen") resolve();
+		});
+		if (syscall === "connect")
+			handle.on("close", (hadError) => {
+				console.log("long path close", hadError);
+				resolve();
+			});
+	});
+}

@@ -99,6 +99,7 @@ typedef struct MalNodeNetSocketState {
     bool backpressured;
     bool read_paused;
     bool ending;
+    bool finish_scheduled;
     bool destroyed;
     bool tls_server;
     bool secure;
@@ -403,7 +404,7 @@ static bool net_is_pipe_name(MalVm *vm, MalValue value, bool *is_pipe) {
     return true;
 }
 
-/* Fills a sockaddr_un from a JS path; throws when the path does not fit sun_path. */
+/* A zero length preserves an overlong path for the asynchronous bind/connect error. */
 static bool net_pipe_address(
     MalVm *vm, MalValue value, struct sockaddr_storage *address, socklen_t *length, char **path_out) {
     MalString *string;
@@ -415,7 +416,7 @@ static bool net_pipe_address(
         return false;
     }
     struct sockaddr_un *unix_address = (struct sockaddr_un *) address;
-    if (path_length >= (usize) sizeof(unix_address->sun_path) || memchr(path, 0, path_length) != nullptr) {
+    if (memchr(path, 0, path_length) != nullptr) {
         free(path);
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Socket path is too long");
         return false;
@@ -427,11 +428,15 @@ static bool net_pipe_address(
         return false;
     }
     text[path_length] = '\0';
+    *path_out = text;
+    if (path_length >= sizeof(unix_address->sun_path)) {
+        *length = 0;
+        return true;
+    }
     memset(address, 0, sizeof(*address));
     unix_address->sun_family = AF_UNIX;
     memcpy(unix_address->sun_path, text, path_length + 1);
     *length = (socklen_t) (offsetof(struct sockaddr_un, sun_path) + path_length + 1);
-    *path_out = text;
     return true;
 }
 
@@ -573,10 +578,13 @@ static MalValue net_socket_constructor(
         mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_CONSTRUCTOR],
             receiver, &options, 1);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+        MalValue half_open = mal_value_new_undefined();
+        if (mal_value_is_object(options) && !net_get(vm, options, "allowHalfOpen", &half_open))
+            return mal_value_new_undefined();
+        net_set(vm, receiver, "_malNoAutoDestroy", mal_value_new_boolean(false));
+        net_set(vm, receiver, "allowHalfOpen", mal_value_new_boolean(mal_value_is_truthy(half_open)));
         net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
         net_set(vm, receiver, "pending", mal_value_new_boolean(true));
-        net_set(vm, receiver, "readyState", mal_value_from_string(
-            mal_intrinsic_ascii(vm, (const byte *) "open")));
         return mal_value_new_undefined();
     }
     MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
@@ -597,9 +605,11 @@ static MalValue net_socket_constructor(
 static bool net_start_address(
     MalNodeNetSocketState *state, const struct sockaddr *address, socklen_t length) {
     MalHost *host = mal_host(state->vm);
-    if (state->tls_config == nullptr)
-        return mal_tcp_connect_address_start(host, address, length, &state->operation);
-    return host->node_net_tls->connect(host, address, length, state->tls_config, &state->operation);
+    bool started = state->tls_config == nullptr
+        ? mal_tcp_connect_address_start(host, address, length, &state->operation)
+        : host->node_net_tls->connect(host, address, length, state->tls_config, &state->operation);
+    if (started) mal_tcp_report_read_end(host, state->operation);
+    return started;
 }
 
 static bool net_emit_attempt(MalNodeNetSocketState *state, const char *event, MalValue error) {
@@ -921,7 +931,9 @@ static MalValue net_socket_connect_config(
     if (path != nullptr) {
         state->path = path;
         path = nullptr;
-        started = net_start_address(state, (const struct sockaddr *) &pipe_address, pipe_length);
+        state->resolving = pipe_length == 0;
+        if (!state->resolving)
+            started = net_start_address(state, (const struct sockaddr *) &pipe_address, pipe_length);
     } else {
         state->port = (u16) port_number;
         if (is_numeric) {
@@ -948,8 +960,6 @@ static MalValue net_socket_connect_config(
     net_set(vm, receiver, "connecting", mal_value_new_boolean(true));
     net_set(vm, receiver, "pending", mal_value_new_boolean(true));
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(false));
-    net_set(vm, receiver, "readyState", mal_value_from_string(
-        mal_intrinsic_ascii(vm, (const byte *) "opening")));
 
     if (argc > 1 && mal_value_is_callable(args[argc - 1])) {
         MalValue once_args[] = {
@@ -958,6 +968,17 @@ static MalValue net_socket_connect_config(
         };
         net_call_method(vm, receiver, "once", once_args, 2);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    }
+    if (state->path != nullptr && state->resolving) {
+        roots[4] = mal_node_socket_error(vm, EINVAL, "connect", state->path, 0);
+        const char suffix[] = " - Local (undefined:undefined)";
+        usize capacity = strlen(state->path) + sizeof("connect EINVAL ") + sizeof(suffix);
+        char *message = malloc(capacity);
+        if (message == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
+        snprintf(message, capacity, "connect EINVAL %s%s", state->path, suffix);
+        net_set(vm, roots[4], "message", net_utf8_value(vm, message));
+        free(message);
+        net_call_method(vm, receiver, "destroy", &roots[4], 1);
     }
     if (is_numeric) net_next_tick(vm, receiver, net_numeric_connect_task, nullptr, 0);
     if (lookup) {
@@ -1056,9 +1077,11 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
 }
 
 static void net_maybe_shutdown_write(MalNodeNetSocketState *state) {
-    if (state->ending && !state->resolving && !state->write_in_flight
-        && state->write_head == nullptr) {
-        (void) mal_tcp_shutdown_write(mal_host(state->vm), state->operation);
+    if (!state->ending || !state->connected || state->destroyed || state->finish_scheduled
+        || state->write_in_flight || state->write_head != nullptr) return;
+    if (mal_tcp_shutdown_write(mal_host(state->vm), state->operation)) {
+        state->finish_scheduled = true;
+        mal_node_stream_schedule_finish(state->vm, state->receiver);
     }
 }
 
@@ -1119,15 +1142,18 @@ static MalValue net_socket_end(
     (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
     if (state == nullptr || state->destroyed) return receiver;
-    if (argc > 0 && !mal_value_is_undefined(args[0]) && !mal_value_is_callable(args[0])) {
+    if (argc > 0 && mal_value_is_callable(args[argc - 1])) {
+        mal_node_stream_append_end_callback(vm, receiver, args[argc - 1]);
+        argc--;
+    }
+    if (argc > 0 && !mal_value_is_nil(args[0])) {
         net_socket_write(vm, receiver, args, argc,
             mal_value_new_undefined(), mal_value_new_undefined());
         if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     }
     state->ending = true;
+    net_set(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     net_set(vm, receiver, "writable", mal_value_new_boolean(false));
-    net_set(vm, receiver, "readyState", mal_value_from_string(
-        mal_intrinsic_ascii(vm, (const byte *) "readOnly")));
     net_maybe_shutdown_write(state);
     return receiver;
 }
@@ -1209,6 +1235,8 @@ static MalValue net_socket_destroy(
     }
     if (state->destroyed) return receiver;
     state->destroyed = true;
+    net_set(vm, receiver, "readable", mal_value_new_boolean(false));
+    net_set(vm, receiver, "writable", mal_value_new_boolean(false));
     state->destroy_error = argc > 0 ? args[0] : mal_value_new_undefined();
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
     net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
@@ -1227,6 +1255,8 @@ static MalValue net_socket_destroy(
 static void net_socket_reset(MalVm *vm, MalValue receiver, MalNodeNetSocketState *state) {
     net_clear_idle_timeout(vm, receiver, state);
     state->destroyed = true;
+    net_set(vm, receiver, "readable", mal_value_new_boolean(false));
+    net_set(vm, receiver, "writable", mal_value_new_boolean(false));
     state->destroy_error = mal_value_new_undefined();
     net_set(vm, receiver, "destroyed", mal_value_new_boolean(true));
     mal_tcp_reset(mal_host(vm), state->operation);
@@ -1315,6 +1345,17 @@ static MalValue net_socket_resume(
         if (!state->resolving) (void) mal_tcp_read_resume(mal_host(vm), state->operation);
     }
     return result;
+}
+
+static MalValue net_ready_state(MalVm *vm, MalValue socket, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue connecting, readable, writable;
+    if (!net_get(vm, socket, "connecting", &connecting) || !net_get(vm, socket, "readable", &readable)
+        || !net_get(vm, socket, "writable", &writable)) return mal_value_new_undefined();
+    const char *name = mal_value_is_truthy(connecting) ? "opening"
+        : mal_value_is_truthy(readable) ? (mal_value_is_truthy(writable) ? "open" : "readOnly")
+        : mal_value_is_truthy(writable) ? "writeOnly" : "closed";
+    return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name));
 }
 
 static MalValue net_bytes_read(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -1411,7 +1452,8 @@ static MalValue net_create_connection(
     (void) new_target;
     (void) callee;
     MalCompletion socket = mal_vm_construct_value(
-        vm, vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
+        vm, vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], args,
+        argc > 0 && mal_value_is_object(args[0]) ? 1 : 0);
     if (socket.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     MalValue result = socket.value;
     MalRootSpan root;
@@ -1833,8 +1875,6 @@ static void net_dispatch_progress_in_context(
         state->attempt_errors = mal_value_new_undefined();
         net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
         net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
-        net_set(vm, state->receiver, "readyState", mal_value_from_string(
-            mal_intrinsic_ascii(vm, (const byte *) "open")));
         net_set_endpoints(vm, state->receiver, state->operation);
         if (state->read_paused) {
             (void) mal_tcp_read_pause(mal_host(vm), state->operation);
@@ -1842,6 +1882,15 @@ static void net_dispatch_progress_in_context(
         net_pump_writes(state);
         net_maybe_shutdown_write(state);
         if (net_emit(vm, state->receiver, "connect", nullptr, 0)) net_emit(vm, state->receiver, "ready", nullptr, 0);
+        return;
+    }
+    if (progress->kind == MAL_TCP_READ_END) {
+        if (state->destroyed) return;
+        MalValue socket = state->receiver;
+        MalValue eof = mal_value_new_null();
+        if (vm->completion.kind != MAL_COMPLETION_THROW) net_call_method(vm, socket, "push", &eof, 1);
+        MalValue zero = mal_value_from_i32(0);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) net_call_method(vm, socket, "read", &zero, 1);
         return;
     }
     if (progress->kind == MAL_TCP_WRITE_COMPLETE) {
@@ -1946,14 +1995,6 @@ static void net_dispatch_terminal(
     }
     if (mal_value_is_nil(state->destroy_error) && !mal_value_is_nil(error))
         net_emit(vm, state->receiver, "error", &error, 1);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue end = mal_value_new_null();
-        net_call_method(vm, state->receiver, "push", &end, 1);
-        if (task->result == MAL_HOST_TERMINAL_OK
-            && vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_node_stream_end_readable(vm, state->receiver);
-        }
-    }
     net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
     net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
     net_set(vm, state->receiver, "destroyed", mal_value_new_boolean(true));
@@ -1963,8 +2004,6 @@ static void net_dispatch_terminal(
         mal_value_from_f64((f64) state->bytes_read), MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, mal_value_to_object(state->receiver), "bytesWritten",
         mal_value_from_f64((f64) state->bytes_written), MAL_PROPERTY_CONFIGURABLE);
-    net_set(vm, state->receiver, "readyState", mal_value_from_string(
-        mal_intrinsic_ascii(vm, (const byte *) "closed")));
     MalValue close_arg = mal_value_new_boolean(had_error);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         net_emit(vm, state->receiver, "close", &close_arg, 1);
@@ -2179,6 +2218,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     state->server = roots[0];
     state->next_write_token = 1;
     state->operation = accepted;
+    mal_tcp_report_read_end(mal_host(vm), accepted);
     state->connected = true;
 #if MAL_REALMS
     state->realm = vm->current_realm;
@@ -2190,7 +2230,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     net_set(vm, roots[1], "connecting", mal_value_new_boolean(false));
     net_set(vm, roots[1], "pending", mal_value_new_boolean(false));
     net_set(vm, roots[1], "destroyed", mal_value_new_boolean(false));
-    net_set(vm, roots[1], "readyState", mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "open")));
+    if (net_get(vm, roots[0], "allowHalfOpen", &roots[2])) net_set(vm, roots[1], "allowHalfOpen", roots[2]);
     net_set(vm, roots[1], "server", roots[0]);
     net_set_endpoints(vm, roots[1], accepted);
     if (server->tls_config != nullptr
@@ -2259,6 +2299,7 @@ static const char *net_listen_description(int error) {
         case EADDRINUSE: return "address already in use";
         case EACCES: return "permission denied";
         case EADDRNOTAVAIL: return "address not available";
+        case EINVAL: return "invalid argument";
         default: return "listen failed";
     }
 }
@@ -2484,7 +2525,7 @@ bool mal_node_net_listen_wildcard(MalNodeNetAddress *address, u16 port, int ipv6
 static bool net_server_bind(MalVm *vm, MalValue receiver, MalNodeNetAddress *address,
     int backlog, bool ipv6_only, bool default_host, i32 port, char **path) {
     MalHostHandle operation = 0;
-    int error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) &address->storage,
+    int error = *path != nullptr && address->length == 0 ? EINVAL : mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) &address->storage,
         address->length, backlog, ipv6_only, &operation);
     if (error != 0 && default_host && mal_node_net_listen_wildcard(address, (u16) port, error)) {
         error = mal_tcp_listen_start(mal_host(vm), (const struct sockaddr *) &address->storage,
@@ -3052,6 +3093,8 @@ void mal_host_install_node_net(
         "get bytesRead", 0, net_bytes_read, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "bytesWritten"),
         "get bytesWritten", 0, net_bytes_written, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "readyState"),
+        "get readyState", 0, net_ready_state, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     roots[2] = net_constructor(vm, "Socket", net_socket_constructor, roots[1]);
     mal_object_set_prototype(mal_value_to_object(roots[2]), mal_value_to_object(
         vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_CONSTRUCTOR]));
