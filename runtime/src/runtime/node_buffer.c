@@ -410,18 +410,16 @@ static bool mal_buffer_to_size(MalVm *vm, MalValue value, u32 *out) {
     return true;
 }
 
-static bool mal_buffer_offset(
-    MalVm *vm, MalValue value, u32 length, u32 width, u32 *out
+static bool mal_buffer_validated_index(
+    MalVm *vm, MalValue value, const char *name, f64 maximum, u32 fallback, u32 *out
 ) {
-    f64 number;
-    if (!mal_buffer_to_number(vm, value, &number)) return false;
-    if (!isfinite(number) || number < 0 || trunc(number) != number ||
-        number > length || width > length - (u32) number) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                           "Buffer offset is out of range");
-        return false;
+    if (mal_value_is_undefined(value)) {
+        *out = fallback;
+        return true;
     }
-    *out = (u32) number;
+    f64 number;
+    if (!mal_node_validate_integer(vm, value, name, 0, maximum, &number)) return false;
+    *out = number > UINT32_MAX ? UINT32_MAX : (u32) number;
     return true;
 }
 
@@ -669,26 +667,24 @@ byte *mal_node_buffer_decode_string(
     return mal_buffer_encode_string(mal_value_to_string(string), resolved, length_out);
 }
 
-/* Node 26's methods work on any Uint8Array receiver, not only Buffers. */
-static MalTypedArrayObject *mal_buffer_receiver_length(MalVm *vm, MalValue value, u32 *length) {
+static MalTypedArrayObject *mal_buffer_receiver(MalVm *vm, MalValue value) {
     if (!mal_value_is_typed_array_object(value) ||
         mal_value_to_typed_array_object(value)->kind != MAL_TA_UINT8) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "Buffer method called on incompatible receiver");
         return nullptr;
     }
-    MalTypedArrayObject *array = mal_value_to_typed_array_object(value);
-    if (!mal_typed_array_object_extent(array, length)) {
+    return mal_value_to_typed_array_object(value);
+}
+
+static MalTypedArrayObject *mal_buffer_attached_receiver(MalVm *vm, MalValue value) {
+    MalTypedArrayObject *array = mal_buffer_receiver(vm, value);
+    if (array != nullptr && mal_typed_array_object_is_out_of_bounds(array)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "Buffer is detached or out of bounds");
         return nullptr;
     }
     return array;
-}
-
-static MalTypedArrayObject *mal_buffer_receiver(MalVm *vm, MalValue value) {
-    u32 length;
-    return mal_buffer_receiver_length(vm, value, &length);
 }
 
 static byte *mal_buffer_view_data(MalTypedArrayObject *array) {
@@ -722,8 +718,9 @@ static void mal_buffer_view_write(
 static const byte *mal_buffer_view_private(
     MalTypedArrayObject *array, u32 offset, usize length, byte **owned) {
     *owned = nullptr;
+    if (length == 0) return nullptr;
     const byte *data = mal_buffer_view_data(array);
-    if (data == nullptr || length == 0) return nullptr;
+    if (data == nullptr) return nullptr;
     if (!mal_buffer_view_shared(array)) return data + offset;
     *owned = malloc(length);
     if (*owned == nullptr) return nullptr;
@@ -733,8 +730,7 @@ static const byte *mal_buffer_view_private(
 
 static MalTypedArrayObject *mal_buffer_byte_view(MalVm *vm, MalValue value) {
     if (!mal_value_is_typed_array_object(value) ||
-        mal_value_to_typed_array_object(value)->kind != MAL_TA_UINT8 ||
-        mal_typed_array_object_is_out_of_bounds(mal_value_to_typed_array_object(value))) {
+        mal_value_to_typed_array_object(value)->kind != MAL_TA_UINT8) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "The argument must be a Buffer or Uint8Array");
         return nullptr;
@@ -1568,6 +1564,18 @@ concat_error:
     return mal_value_new_undefined();
 }
 
+static void mal_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
+    MalString *text;
+    if (!mal_vm_to_string(vm, encoding, &text)) return;
+    usize length = 0;
+    byte *utf8 = mal_string_to_utf8(text, &length);
+    char message[320];
+    snprintf(message, sizeof message, "Unknown encoding: %.*s",
+        (int) (length > 256 ? 256 : length), utf8 == nullptr ? "" : (const char *) utf8);
+    free(utf8);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_ENCODING");
+}
+
 static MalValue mal_buffer_to_string(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
@@ -1575,11 +1583,6 @@ static MalValue mal_buffer_to_string(
     (void) callee;
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
-    MalBufferEncoding encoding;
-    if (!mal_buffer_encoding(vm, argc >= 1 ? args[0] : mal_value_new_undefined(),
-                             MAL_BUFFER_UTF8, false, false, &encoding)) {
-        return mal_value_new_undefined();
-    }
     u32 length = mal_typed_array_object_length(array);
     u32 start;
     u32 end;
@@ -1589,10 +1592,18 @@ static MalValue mal_buffer_to_string(
                             length, &end)) {
         return mal_value_new_undefined();
     }
-    if (end < start) end = start;
+    // start and end coercion can resize the backing before decoding its bytes.
+    u32 current_length = mal_typed_array_object_length(array);
+    if (end > current_length) end = current_length;
+    if (end <= start) return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+    MalBufferEncoding encoding;
+    if (!mal_buffer_encoding(vm, argc >= 1 ? args[0] : mal_value_new_undefined(),
+                             MAL_BUFFER_UTF8, false, false, &encoding)) {
+        return mal_value_new_undefined();
+    }
     byte *owned;
     const byte *data = mal_buffer_view_private(array, start, end - start, &owned);
-    if (end > start && data == nullptr) {
+    if (data == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
@@ -1633,14 +1644,14 @@ static MalValue mal_buffer_prototype_compare(
     u32 target_length = mal_typed_array_object_length(target);
     u32 source_length = mal_typed_array_object_length(source);
     u32 target_start, target_end, source_start, source_end;
-    if (!mal_buffer_range_index(vm, argc >= 2 ? args[1] : mal_value_new_undefined(),
-                                target_length, 0, &target_start) ||
-        !mal_buffer_range_index(vm, argc >= 3 ? args[2] : mal_value_new_undefined(),
-                                target_length, target_length, &target_end) ||
-        !mal_buffer_range_index(vm, argc >= 4 ? args[3] : mal_value_new_undefined(),
-                                source_length, 0, &source_start) ||
-        !mal_buffer_range_index(vm, argc >= 5 ? args[4] : mal_value_new_undefined(),
-                                source_length, source_length, &source_end)) {
+    if (!mal_buffer_validated_index(vm, argc >= 2 ? args[1] : mal_value_new_undefined(),
+                                    "targetStart", 9007199254740991.0, 0, &target_start) ||
+        !mal_buffer_validated_index(vm, argc >= 3 ? args[2] : mal_value_new_undefined(),
+                                    "targetEnd", target_length, target_length, &target_end) ||
+        !mal_buffer_validated_index(vm, argc >= 4 ? args[3] : mal_value_new_undefined(),
+                                    "sourceStart", 9007199254740991.0, 0, &source_start) ||
+        !mal_buffer_validated_index(vm, argc >= 5 ? args[4] : mal_value_new_undefined(),
+                                    "sourceEnd", source_length, source_length, &source_end)) {
         return mal_value_new_undefined();
     }
     if (target_end < target_start) target_end = target_start;
@@ -1664,8 +1675,23 @@ static MalValue mal_buffer_subarray_impl(
         return mal_value_new_undefined();
     }
     if (end < start) end = start;
-    return mal_buffer_new_view(vm, mal_buffer_prototype_from_callee(callee), array->buffer,
-                               array->byte_offset + start, end - start);
+    // FastBuffer reads byteOffset after coercing start and end.
+    bool out_of_bounds = mal_typed_array_object_is_out_of_bounds(array);
+    MalArrayBufferObject *backing = array->buffer;
+    if (backing->detached) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                           "Cannot perform Construct on a detached ArrayBuffer");
+        return mal_value_new_undefined();
+    }
+    u32 offset = (out_of_bounds ? 0 : array->byte_offset) + start;
+    u32 size = end - start;
+    if (offset > backing->byte_length || size > backing->byte_length - offset) {
+        char message[64];
+        snprintf(message, sizeof message, "Invalid typed array length: %u", size);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message);
+        return mal_value_new_undefined();
+    }
+    return mal_buffer_new_view(vm, mal_buffer_prototype_from_callee(callee), backing, offset, size);
 }
 
 static MalValue mal_buffer_subarray(
@@ -1690,42 +1716,41 @@ static MalValue mal_buffer_write(
     (void) callee;
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
-    if (argc < 1 || !mal_value_is_string(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Buffer.write requires a string");
-        return mal_value_new_undefined();
-    }
     u32 array_length = mal_typed_array_object_length(array);
     u32 offset = 0;
     u32 max_length = array_length;
     MalValue encoding_value = mal_value_new_undefined();
-    if (argc >= 2 && mal_value_is_string(args[1])) {
+    if (argc >= 2 && mal_value_is_string(args[1]) &&
+        (argc < 3 || mal_value_is_undefined(args[2]))) {
         encoding_value = args[1];
-    } else {
-        if (argc >= 2 && !mal_value_is_undefined(args[1]) &&
-            !mal_buffer_offset(vm, args[1], array_length, 0, &offset)) {
-            return mal_value_new_undefined();
-        }
-        if (offset > array_length) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer write offset is invalid");
-            return mal_value_new_undefined();
-        }
+    } else if (argc >= 2 && !mal_value_is_undefined(args[1])) {
+        if (!mal_buffer_validated_index(
+                vm, args[1], "offset", array_length, 0, &offset)) return mal_value_new_undefined();
         max_length = array_length - offset;
         if (argc >= 3 && mal_value_is_string(args[2])) {
             encoding_value = args[2];
         } else {
-            if (argc >= 3 && !mal_value_is_undefined(args[2]) &&
-                !mal_buffer_offset(vm, args[2], array_length - offset, 0, &max_length)) {
+            if (argc >= 3 && !mal_buffer_validated_index(
+                    vm, args[2], "length", array_length, max_length, &max_length)) {
                 return mal_value_new_undefined();
             }
+            if (max_length > array_length - offset) max_length = array_length - offset;
             if (argc >= 4) encoding_value = args[3];
         }
     }
-    MalBufferEncoding encoding;
-    if (!mal_buffer_encoding(
-            vm, encoding_value, MAL_BUFFER_UTF8, false, false, &encoding)) {
+    MalBufferEncoding encoding = MAL_BUFFER_UTF8;
+    if (mal_value_is_truthy(encoding_value) &&
+        (!mal_value_is_string(encoding_value) ||
+         !mal_node_buffer_resolve_encoding(mal_value_to_string(encoding_value), &encoding))) {
+        mal_buffer_throw_unknown_encoding(vm, encoding_value);
         return mal_value_new_undefined();
     }
+    if (argc < 1 || !mal_value_is_string(args[0])) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "argument must be a string",
+            "ERR_INVALID_ARG_TYPE");
+        return mal_value_new_undefined();
+    }
+    if (max_length == 0) return mal_value_from_i32(0);
     byte *data = mal_buffer_view_data(array);
     byte *output = data == nullptr ? nullptr : data + offset;
     if (output == nullptr || !mal_buffer_view_shared(array)) {
@@ -1750,7 +1775,7 @@ static MalValue mal_buffer_copy(
 ) {
     (void) nt;
     (void) callee;
-    MalTypedArrayObject *source = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *source = mal_buffer_attached_receiver(vm, self);
     if (source == nullptr) return mal_value_new_undefined();
     MalTypedArrayObject *target = mal_buffer_byte_view(
         vm, argc >= 1 ? args[0] : mal_value_new_undefined());
@@ -1875,8 +1900,7 @@ static MalValue mal_buffer_read_number(
 ) {
     (void) nt;
     i32 access = mal_buffer_access_descriptor(callee);
-    u32 length;
-    MalTypedArrayObject *array = mal_buffer_receiver_length(vm, self, &length);
+    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     MalValue offset_value = argc > 0 ? args[0] : mal_value_new_undefined();
     u32 width = MAL_BUFFER_ACCESS_WIDTH(access);
@@ -1893,9 +1917,7 @@ static MalValue mal_buffer_read_number(
         offset_value = mal_value_from_i32(0);
     }
     u32 offset;
-    // A growable shared backing may have changed since the receiver check.
-    if (array->buffer->shared_memory != nullptr && array->buffer->resizable)
-        length = mal_typed_array_object_length(array);
+    u32 length = mal_typed_array_object_length(array);
     if (!mal_buffer_access_offset(vm, offset_value, length, width, &offset)) {
         return mal_value_new_undefined();
     }
@@ -2051,18 +2073,6 @@ static bool mal_buffer_named_encoding(
     return true;
 }
 
-static void mal_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
-    MalString *text;
-    if (!mal_vm_to_string(vm, encoding, &text)) return;
-    usize length = 0;
-    byte *utf8 = mal_string_to_utf8(text, &length);
-    char message[320];
-    snprintf(message, sizeof message, "Unknown encoding: %.*s",
-        (int) (length > 256 ? 256 : length), utf8 == nullptr ? "" : (const char *) utf8);
-    free(utf8);
-    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_ENCODING");
-}
-
 static void mal_buffer_throw_invalid_fill(MalVm *vm, MalValue value) {
     char received[320];
     if (mal_value_is_string(value)) {
@@ -2108,7 +2118,7 @@ static MalValue mal_buffer_fill(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt; (void) callee;
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue offset_value = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -2246,7 +2256,7 @@ static i64 mal_buffer_search(
 
 static bool mal_buffer_index_of_impl(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, bool forward, i64 *result) {
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return false;
     MalValue needle = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue offset_value = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -2364,7 +2374,7 @@ static MalValue mal_buffer_swap(
     (void) args; (void) argc; (void) nt;
     u32 width = (u32) mal_value_to_i32(mal_native_function_object_get_slot(
         mal_value_to_native_function_object(callee), 1));
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     u32 length = mal_typed_array_object_length(array);
     if (length % width != 0) {
@@ -2390,7 +2400,7 @@ static MalValue mal_buffer_to_json(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) args; (void) argc; (void) nt; (void) callee;
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     u32 length = mal_typed_array_object_length(array);
     MalValue roots[] = {self, mal_value_new_undefined(), mal_value_new_undefined()};
@@ -2422,7 +2432,7 @@ static MalValue mal_buffer_encoding_slice(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) nt;
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     u32 length = mal_typed_array_object_length(array);
     u32 start, end;
@@ -2541,7 +2551,7 @@ static MalValue mal_buffer_inspect(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) args; (void) argc; (void) nt; (void) callee;
-    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     u32 length = mal_typed_array_object_length(array);
     u32 shown = length < MAL_BUFFER_INSPECT_MAX_BYTES ? length : MAL_BUFFER_INSPECT_MAX_BYTES;

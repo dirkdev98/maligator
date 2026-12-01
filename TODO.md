@@ -1021,11 +1021,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 # Node and ecosystem compatibility
 
-- [ ] Match Node's Buffer methods on detached and out-of-bounds views. A fixed
-      view over a shrunken backing reads as `ERR_BUFFER_OUT_OF_BOUNDS`, compares
-      equal to an empty Buffer and returns an empty subarray. Detaching the
-      backing changes the subarray result to a construction error.
-
 - [ ] Reduce the 81-instruction warm dispatch of a native method on a watched
       prototype only together with a workload that pays. A receiver-identity row
       cut the 57-instruction lookup to 35 and buffer-frame-parser instructions by
