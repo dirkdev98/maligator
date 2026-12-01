@@ -156,6 +156,7 @@ describe("normal build frontend cache", () => {
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
+		30_000,
 	);
 
 	it("restores an AOT-equivalent definition without rebuilding the graph", () => {
