@@ -1436,6 +1436,12 @@ const gettersByBrand: ReadonlyArray<
 	],
 	[["NetBlockList"], "Allocates a list of the current native block-list rules.", "rules"],
 	[
+		["NetSocket"],
+		"Reads the live connection's byte counters, which advance with every read and write.",
+		"bytesRead",
+		"bytesWritten",
+	],
+	[
 		[
 			"NodeReadable",
 			"NodeWritable",
