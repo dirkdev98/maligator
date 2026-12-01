@@ -617,6 +617,33 @@ static void mal_vm_enter_job_context(
     }
 }
 
+static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *vm, MalJob *job, bool reaction) {
+    MalAsyncResourceScope scope;
+    bool entered = false;
+    if (__builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
+        MalValue target = mal_promise_capability_target(
+            reaction ? job->as.reaction.cap_resolve : job->as.thenable.resolve_fn);
+        if (mal_value_is_promise_object(target)) {
+            mal_async_resource_enter(vm, &scope, target);
+            entered = true;
+        }
+    }
+    bool completed = !entered || vm->completion.kind != MAL_COMPLETION_THROW;
+    if (completed) {
+        if (reaction) completed = mal_vm_run_reaction_job(vm, job);
+        else mal_vm_run_thenable_job(vm, job);
+    }
+    if (entered) mal_async_resource_leave(vm, &scope);
+    else if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
+             vm->completion.kind != MAL_COMPLETION_THROW) {
+        // A hook enabled by this reaction sees its after event in the caller's scope.
+        MalValue target = mal_promise_capability_target(
+            reaction ? job->as.reaction.cap_resolve : job->as.thenable.resolve_fn);
+        if (mal_value_is_promise_object(target)) mal_async_promise_emit(vm, target, HOOK_AFTER);
+    }
+    return completed;
+}
+
 static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     MalAsyncContext *caller_context = vm->async_context;
     MalAsyncContextScope async_scope;
@@ -638,7 +665,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
         bool completed = true;
         switch (job->kind) {
             case MAL_JOB_PROMISE_REACTION:
-                completed = mal_vm_run_reaction_job(vm, job);
+                completed = mal_vm_run_promise_job(vm, job, true);
                 break;
             case MAL_JOB_PROMISE_COMBINATOR: {
 #if MAL_REALMS
@@ -657,7 +684,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
                 break;
             }
             case MAL_JOB_PROMISE_RESOLVE_THENABLE:
-                mal_vm_run_thenable_job(vm, job);
+                completed = mal_vm_run_promise_job(vm, job, false);
                 break;
             case MAL_JOB_ASYNC_AWAIT:
                 mal_vm_run_await_job(vm, job);

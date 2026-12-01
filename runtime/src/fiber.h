@@ -67,6 +67,7 @@ typedef struct MalFiberExec {
     MalCompletion completion;
 
     struct MalAsyncContext *async_context;
+    MalAsyncExecution async_execution;
 
     /* The compiled-frame shadow stack + transient root spans for this fiber —
      * vm->root_frame_head and the global mal_root_span_head while it runs. */

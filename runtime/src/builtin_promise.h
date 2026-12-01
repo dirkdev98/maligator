@@ -43,6 +43,8 @@ void mal_promise_new_direct_capability(
     MalValue *out_reject
 );
 
+MalValue mal_promise_capability_target(MalValue resolve);
+
 /**
  * Create a resolving-function pair (CreateResolvingFunctions) for an existing
  * promise value: the two functions share one [[AlreadyResolved]] guard.

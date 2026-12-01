@@ -77,6 +77,7 @@ void mal_promise_append_combinator_reaction(
 
 /** Allocate a pending promise with the given [[Prototype]]. */
 MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype);
+MalPromiseObject *mal_promise_object_new_child(MalHeap *heap, MalObject *prototype, MalValue parent);
 
 /**
  * Append one paired reaction. The promise must be pending; settled promises

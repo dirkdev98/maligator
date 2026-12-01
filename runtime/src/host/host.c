@@ -50,7 +50,6 @@ bool mal_host_init(MalHost *host) {
     host->timers_tail = nullptr;
     host->ready_timers = nullptr;
     host->ready_timers_tail = nullptr;
-    host->timer_next_id = 1;
     return true;
 }
 

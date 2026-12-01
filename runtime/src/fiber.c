@@ -180,6 +180,7 @@ MalFiber *mal_fiber_create(
         .kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     /* A newly spawned execution inherits the context active at creation. */
     f->exec.async_context = vm->async_context;
+    f->exec.async_execution = vm->async_execution;
     f->exec.root_frame_head = nullptr;
     f->exec.root_span_head = nullptr;
 #if MAL_REALMS
@@ -256,6 +257,7 @@ void mal_fiber_save_exec(MalFiber *f, MalVm *vm) {
     f->exec.frame_seq = vm->frame_seq;
     f->exec.completion = vm->completion;
     f->exec.async_context = vm->async_context;
+    f->exec.async_execution = vm->async_execution;
     f->exec.root_frame_head = vm->root_frame_head;
     f->exec.root_span_head = mal_root_span_head;
 #if MAL_REALMS
@@ -281,6 +283,7 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->frame_seq = f->exec.frame_seq;
     vm->completion = f->exec.completion;
     vm->async_context = f->exec.async_context;
+    vm->async_execution = f->exec.async_execution;
     vm->root_frame_head = f->exec.root_frame_head;
     mal_root_span_head = f->exec.root_span_head;
 #if MAL_REALMS

@@ -15,21 +15,21 @@
 
 typedef struct MalNodeImmediate {
     i64 id;
+    u64 trigger_async_id;
     MalVm *vm;
     MalValue callback;
     MalValue handle;
-    MalValue *args;
     i32 arg_count;
     bool referenced;
     MalAsyncContext *async_context;
     struct MalNodeImmediate *previous;
     struct MalNodeImmediate *next;
+    MalValue args[];
 } MalNodeImmediate;
 
 // The immediate queue and its root registration belong to this mutator's isolate.
 static MAL_ISOLATE_LOCAL MalNodeImmediate *node_immediates;
 static MAL_ISOLATE_LOCAL MalNodeImmediate *node_immediates_tail;
-static MAL_ISOLATE_LOCAL i64 node_immediate_next_id = 1;
 static MAL_ISOLATE_LOCAL bool node_immediate_roots_installed;
 /*
  * Node's Immediate objects share one prototype per VM and record their id under a
@@ -77,18 +77,15 @@ static bool node_immediate_drain(MalVm *vm, i64 *cutoff) {
     MalValue *args = immediate->args;
     i32 arg_count = immediate->arg_count;
     MalAsyncContext *async_context = immediate->async_context;
-    free(immediate);
+    MalAsyncExecution execution = {(u64) immediate->id, immediate->trigger_async_id, frame[1]};
     MalRootSpan frame_root;
     mal_gc_root(&frame_root, frame, countof(frame));
     MalRootSpan args_root;
     if (arg_count > 0) mal_gc_root(&args_root, args, arg_count);
-    MalAsyncContextScope async_scope;
-    mal_async_context_scope_enter(vm, &async_scope, async_context);
-    mal_vm_call_value(vm, frame[0], frame[1], args, arg_count);
-    mal_async_context_scope_exit(vm, &async_scope);
+    mal_host_call_timer(vm, execution, async_context, frame[0], args, arg_count);
     if (arg_count > 0) mal_gc_unroot(&args_root);
     mal_gc_unroot(&frame_root);
-    free(args);
+    free(immediate);
     return true;
 }
 
@@ -199,35 +196,34 @@ static MalValue node_set_immediate(
                            "setImmediate callback must be a function");
         return mal_value_new_undefined();
     }
-    MalNodeImmediate *immediate = calloc(1, sizeof(MalNodeImmediate));
+    i32 arg_count = argc - 1;
+    MalNodeImmediate *immediate = malloc(sizeof(*immediate) + sizeof(MalValue) * (usize) arg_count);
     if (immediate == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    immediate->id = node_immediate_next_id++;
-    immediate->vm = vm;
-    immediate->callback = args[0];
-    immediate->handle = mal_value_new_undefined();
-    immediate->referenced = true;
-    immediate->async_context = mal_async_context_capture(vm);
-    immediate->arg_count = argc - 1;
-    if (immediate->arg_count > 0) {
-        immediate->args = malloc(sizeof(MalValue) * (usize) immediate->arg_count);
-        if (immediate->args == nullptr) {
-            free(immediate);
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
-        }
-        for (i32 i = 0; i < immediate->arg_count; i++) immediate->args[i] = args[i + 1];
-    }
-    immediate->previous = node_immediates_tail;
+    *immediate = (MalNodeImmediate) {
+        .id = (i64) vm->async_next_id++,
+        .trigger_async_id = vm->async_execution.id,
+        .vm = vm,
+        .callback = args[0],
+        .handle = MAL_VALUE_UNDEFINED,
+        .arg_count = arg_count,
+        .referenced = true,
+        .async_context = vm->async_context,
+        .previous = node_immediates_tail,
+    };
+    for (i32 i = 0; i < arg_count; i++) immediate->args[i] = args[i + 1];
     if (node_immediates_tail == nullptr) node_immediates = immediate;
     else node_immediates_tail->next = immediate;
     node_immediates_tail = immediate;
     MalValue id_value = mal_value_from_f64((f64) immediate->id);
     immediate->handle = mal_value_from_object(mal_object_new_shaped(
         &vm->heap, mal_value_to_object(immediate_prototype), immediate_shape, &id_value, 1));
-    return immediate->handle;
+    MalValue handle = immediate->handle;
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
+        mal_async_emit_init(vm, "Immediate", (MalAsyncExecution) {(u64) immediate->id, immediate->trigger_async_id, handle});
+    return handle;
 }
 
 static MalValue node_clear_immediate(
@@ -248,7 +244,6 @@ static MalValue node_clear_immediate(
          immediate = immediate->next) {
         if (immediate->vm != vm || immediate->id != id) continue;
         node_immediate_unlink(immediate);
-        free(immediate->args);
         free(immediate);
         break;
     }
@@ -273,7 +268,6 @@ void mal_node_immediates_free(MalVm *vm) {
         MalNodeImmediate *next = immediate->next;
         if (immediate->vm == vm) {
             node_immediate_unlink(immediate);
-            free(immediate->args);
             free(immediate);
         }
         immediate = next;

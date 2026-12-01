@@ -18,7 +18,7 @@ MalPromiseCombinatorState *mal_promise_combinator_state_new(
     return state;
 }
 
-MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype) {
+static MalPromiseObject *mal_promise_alloc(MalHeap *heap, MalObject *prototype) {
     MalPromiseObject *promise = mal_heap_alloc(heap, sizeof(MalPromiseObject), MAL_HEAP_PROMISE_OBJECT);
     mal_object_init_deferred(heap, &promise->object, prototype);
     promise->state = MAL_PROMISE_PENDING;
@@ -27,8 +27,27 @@ MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype) {
     promise->reactions_head = nullptr;
     promise->reactions_tail = nullptr;
     promise->async_owner = nullptr;
-
     return promise;
+}
+
+static __attribute__((cold, noinline)) MalPromiseObject *mal_promise_alloc_observed(
+    MalHeap *heap, MalObject *prototype, MalValue parent
+) {
+    MalPromiseObject *promise = mal_promise_alloc(heap, prototype);
+    mal_async_promise_init(mal_vm_from_heap(heap), mal_value_from_promise_object(promise), parent);
+    return promise;
+}
+
+MalPromiseObject *mal_promise_object_new_child(MalHeap *heap, MalObject *prototype, MalValue parent) {
+    if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
+        return mal_promise_alloc_observed(heap, prototype, parent);
+    return mal_promise_alloc(heap, prototype);
+}
+
+MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype) {
+    if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
+        return mal_promise_alloc_observed(heap, prototype, MAL_VALUE_UNDEFINED);
+    return mal_promise_alloc(heap, prototype);
 }
 
 static void mal_promise_append_job(MalPromiseObject *promise, MalJob *job) {
@@ -112,8 +131,8 @@ void mal_promise_append_dispose_resources_reaction(
         MAL_VALUE_UNDEFINED));
 }
 
-static void mal_promise_barrier_reactions(MalJob *job) {
-    if (!mal_gc_marking_active) {
+static void mal_promise_barrier_reactions(MalVm *vm, MalJob *job) {
+    if (!vm->isolate->gc_marking_active) {
         return;
     }
     for (; job != nullptr; job = job->next) {
@@ -140,7 +159,6 @@ static void mal_promise_trigger_reactions(
 
 /** Settlement hands the reactions to their jobs; the promise then owns nothing. */
 static void mal_promise_detach_reactions(MalPromiseObject *promise) {
-    if (promise->reactions_head == nullptr) return;
     promise->reactions_head = nullptr;
     promise->reactions_tail = nullptr;
     if (!mal_object_finalizes(&promise->object)) {
@@ -158,9 +176,13 @@ void mal_promise_fulfill(MalVm *vm, MalPromiseObject *promise, MalValue value) {
     promise->state = MAL_PROMISE_FULFILLED;
 
     MalJob *reactions = promise->reactions_head;
-    mal_promise_barrier_reactions(reactions);
-    mal_promise_detach_reactions(promise);
-    mal_promise_trigger_reactions(vm, reactions, false, value);
+    if (reactions != nullptr) {
+        mal_promise_barrier_reactions(vm, reactions);
+        mal_promise_detach_reactions(promise);
+        mal_promise_trigger_reactions(vm, reactions, false, value);
+    }
+    if (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE)
+        mal_async_promise_emit(vm, mal_value_from_promise_object(promise), HOOK_PROMISE_RESOLVE);
 }
 
 void mal_promise_reject(MalVm *vm, MalPromiseObject *promise, MalValue reason) {
@@ -173,8 +195,10 @@ void mal_promise_reject(MalVm *vm, MalPromiseObject *promise, MalValue reason) {
     promise->state = MAL_PROMISE_REJECTED;
 
     MalJob *reactions = promise->reactions_head;
-    mal_promise_barrier_reactions(reactions);
-    mal_promise_detach_reactions(promise);
+    if (reactions != nullptr) {
+        mal_promise_barrier_reactions(vm, reactions);
+        mal_promise_detach_reactions(promise);
+    }
 
     // A promise that rejects with no handler attached is a candidate unhandled
     // rejection; the microtask checkpoint re-checks is_handled before reporting.
@@ -183,4 +207,6 @@ void mal_promise_reject(MalVm *vm, MalPromiseObject *promise, MalValue reason) {
     }
 
     mal_promise_trigger_reactions(vm, reactions, true, reason);
+    if (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE)
+        mal_async_promise_emit(vm, mal_value_from_promise_object(promise), HOOK_PROMISE_RESOLVE);
 }

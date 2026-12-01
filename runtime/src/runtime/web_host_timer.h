@@ -2,7 +2,7 @@
 
 #include "./defaults.h"
 #include "reactor.h"
-#include "value.h"
+#include "vm.h"
 
 typedef struct MalVm MalVm;
 typedef struct MalObject MalObject;
@@ -35,25 +35,46 @@ typedef struct MalHostTimer {
     MalTimer timer; /* reactor timer; removed from the heap when it fires */
     MalValue callback;
     MalValue handle;
-    MalValue *args; /* heap copy of setTimeout extra args (nullptr if none) */
     i32 arg_count;
     MalAsyncContext *async_context;
     i64 delay_ms;   /* normalized delay, which Timeout.refresh() restarts */
-    i64 repeat_ms;  /* normalized setInterval period, including zero */
+    u64 trigger_async_id;
     bool repeating; /* distinguishes zero-delay intervals from one-shot timers */
     bool ready;     /* timer fired; callback awaits the macrotask phase */
     bool cancelled; /* clearTimeout'd before it fired/ran */
-    bool running;   /* a one-shot timer's callback is on the stack */
+    bool running;   /* refresh requests during the callback take effect on return */
     bool refreshed; /* Timeout.refresh() re-arms it once that callback returns */
     bool referenced;
     MalVm *vm;      /* back-ref for the reactor waker */
     struct MalHostTimer *previous;
     struct MalHostTimer *next;
     struct MalHostTimer *ready_next;
+    MalValue args[];
 } MalHostTimer;
 
-/* Register a setTimeout; returns its id. Takes ownership of `args` (freed with the
- * task). `delay_ms` is clamped to >= 0. */
+static inline __attribute__((always_inline)) void mal_host_call_timer(
+    MalVm *vm, MalAsyncExecution execution, MalAsyncContext *context,
+    MalValue callback, const MalValue *args, i32 argc
+) {
+    if (context != nullptr || vm->async_context != nullptr || vm->async_execution.id != 0 ||
+        (vm->async_hook_flags & (1u << HOOK_BEFORE))) {
+        mal_async_call_resource(vm, execution, context, callback, args, argc);
+        return;
+    }
+    // The first observation can happen inside the callback, including enabling
+    // an after hook or entering a store.
+    if (!mal_value_is_undefined(execution.resource)) vm->async_execution = execution;
+    mal_vm_call_value(vm, callback, execution.resource, args, argc);
+    if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
+        !mal_value_is_undefined(execution.resource) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_async_resource_emit_id(vm, HOOK_AFTER, execution.id);
+    }
+    vm->async_execution = (MalAsyncExecution) {.resource = MAL_VALUE_UNDEFINED};
+    vm->async_context = nullptr;
+}
+
+/* Register a setTimeout; returns its id. Takes ownership of `args`. A negative
+ * `delay_ms` schedules the callback as soon as possible. */
 i64 mal_host_set_timeout(MalVm *vm, MalValue callback, i64 delay_ms, MalValue *args, i32 arg_count);
 
 /* Register a repeating setInterval (re-armed each period until cleared). */

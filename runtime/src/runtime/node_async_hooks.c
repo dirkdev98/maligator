@@ -146,21 +146,8 @@ static MalAsyncResourceState *async_resource_require_receiver(
 /* createHook                                                                */
 /* ------------------------------------------------------------------------- */
 
-/* Hooks observe the AsyncResource lifecycle; the runtime's own timers, I/O and
- * promises are not async_wrap resources, so they emit no hook events. */
-enum {
-    HOOK_INIT,
-    HOOK_BEFORE,
-    HOOK_AFTER,
-    HOOK_DESTROY,
-    HOOK_PROMISE_RESOLVE,
-    HOOK_COUNT,
-};
-
 static const char *const async_hook_names[HOOK_COUNT] = {
     "init", "before", "after", "destroy", "promiseResolve"};
-
-static MAL_ISOLATE_LOCAL u64 async_current_trigger_id;
 
 /* Until a hook is first enabled there is no hook list, so the far more frequent
  * emits skip the module and symbol-registry lookups. */
@@ -195,7 +182,7 @@ static MalNativeFunctionObject *async_hook_state(MalVm *vm, MalValue hook) {
 }
 
 /* Calls `kind` on every enabled hook, in enable order, with the hook as `this`. */
-static void async_hooks_emit(MalVm *vm, i32 kind, MalValue *args, i32 argc) {
+static void async_hooks_emit(MalVm *vm, MalAsyncHookEvent kind, MalValue *args, i32 argc) {
     MalArrayObject *enabled = async_enabled_hooks(vm, false);
     if (enabled == nullptr || mal_array_object_length(enabled) == 0) return;
     MalValue roots[] = {mal_value_from_array_object(enabled), mal_value_new_undefined(), mal_value_new_undefined()};
@@ -215,6 +202,12 @@ static void async_hooks_emit(MalVm *vm, i32 kind, MalValue *args, i32 argc) {
     }
     mal_gc_unroot(&args_root);
     mal_gc_unroot(&root);
+}
+
+static void async_finish_promise_hooks(MalVm *vm, void *data, MalValue argument, bool rejected) {
+    (void) data; (void) argument; (void) rejected;
+    MalArrayObject *enabled = async_enabled_hooks(vm, false);
+    if (enabled == nullptr || mal_array_object_length(enabled) == 0) vm->async_hook_flags = 0;
 }
 
 static MalValue async_hook_toggle(MalVm *vm, MalValue receiver, bool enable) {
@@ -240,6 +233,31 @@ static MalValue async_hook_toggle(MalVm *vm, MalValue receiver, bool enable) {
             mal_array_object_store(enabled, mal_key_index(i - 1), item);
         }
         mal_array_object_set_length(enabled, length - 1);
+    } else return receiver;
+
+    length = mal_array_object_length(enabled);
+    if (length == 0) {
+        // V8 removes its promise observer at the next queued microtask, after
+        // before/after scopes that were already queued have run to completion.
+        vm->async_hook_flags &= MAL_ASYNC_PROMISE_CONTEXT | MAL_ASYNC_PROMISE_INIT | MAL_ASYNC_PROMISE_SETTLE;
+        mal_vm_enqueue_host_job(vm, async_finish_promise_hooks, nullptr, false, MAL_VALUE_UNDEFINED);
+    } else {
+        vm->async_hook_emit = async_hooks_emit;
+        if (mal_value_is_undefined(vm->async_resource_key))
+            vm->async_resource_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+        u8 flags = MAL_ASYNC_PROMISE_CONTEXT;
+        for (u32 i = 0; i < length; i++) {
+            MalValue hook;
+            if (!mal_array_object_dense_get(enabled, i, &hook)) continue;
+            MalNativeFunctionObject *state = async_hook_state(vm, hook);
+            if (state == nullptr) continue;
+            for (i32 kind = 0; kind < HOOK_COUNT; kind++) {
+                if (mal_value_is_callable(mal_native_function_object_get_slot(state, kind))) flags |= 1u << kind;
+            }
+        }
+        if (flags & ((1u << HOOK_INIT) | (1u << HOOK_DESTROY))) flags |= MAL_ASYNC_PROMISE_INIT;
+        if (flags & (1u << HOOK_PROMISE_RESOLVE)) flags |= MAL_ASYNC_PROMISE_SETTLE;
+        vm->async_hook_flags = flags;
     }
     return receiver;
 }
@@ -298,20 +316,21 @@ static MalValue async_execution_async_id(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
     // An ES module's top level runs as a job, where Node reports 0.
-    return mal_value_from_f64((f64) mal_async_resource_current_id());
+    return mal_value_from_f64((f64) vm->async_execution.id);
 }
 
 static MalValue async_trigger_async_id(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
-    return mal_value_from_f64(mal_async_resource_current_id() != 0 ? (f64) async_current_trigger_id : 0);
+    return mal_value_from_f64((f64) vm->async_execution.trigger);
 }
 
 /* The bootstrap resource object that executionAsyncResource() reports outside any scope. */
 static MalValue async_execution_async_resource(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target;
-    return mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    return vm->async_execution.id != 0 ? vm->async_execution.resource
+        : mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
 }
 
 static MalValue async_destroy_job(
@@ -404,20 +423,20 @@ static MalValue async_resource_run_in_async_scope(
     MalValue this_arg = argc > 1 ? args[1] : mal_value_new_undefined();
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, state->context);
-    u64 previous_id = mal_async_resource_set_current_id(state->async_id);
-    u64 previous_trigger = async_current_trigger_id;
-    async_current_trigger_id = state->trigger_async_id;
-    MalValue id = mal_value_from_f64((f64) state->async_id);
-    async_hooks_emit(vm, HOOK_BEFORE, &id, 1);
+    MalAsyncExecution previous = vm->async_execution;
+    MalRootSpan root;
+    mal_gc_root(&root, &previous.resource, 1);
+    vm->async_execution = (MalAsyncExecution) {state->async_id, state->trigger_async_id, receiver};
+    mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : mal_vm_call_value(vm, callback, this_arg, argc > 2 ? args + 2 : nullptr, argc > 2 ? argc - 2 : 0);
     if (completion.kind != MAL_COMPLETION_THROW) {
-        async_hooks_emit(vm, HOOK_AFTER, &id, 1);
+        mal_async_resource_emit_id(vm, HOOK_AFTER, state->async_id);
         if (vm->completion.kind == MAL_COMPLETION_THROW) completion = vm->completion;
     }
-    async_current_trigger_id = previous_trigger;
-    mal_async_resource_set_current_id(previous_id);
+    vm->async_execution = previous;
+    mal_gc_unroot(&root);
     mal_async_context_scope_exit(vm, &scope);
     return completion.value;
 }

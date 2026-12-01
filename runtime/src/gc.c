@@ -2879,6 +2879,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
             f->exec.completion.value,
             f->exec.root_frame_head,
             f->exec.root_span_head);
+        mal_gc_mark_value(f->exec.async_execution.resource);
         if (f->exec.async_context != nullptr) {
             mal_gc_shade_in(&g_gc_thread, &f->exec.async_context->header);
         }
@@ -2890,6 +2891,8 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_mark_value(vm->error_callsite_marker);
     mal_gc_mark_value(vm->node_http_headers_marker);
     mal_gc_mark_value(vm->node_net_timeout_marker);
+    mal_gc_mark_value(vm->async_resource_key);
+    mal_gc_mark_value(vm->async_execution.resource);
     mal_gc_mark_value(vm->for_in_iterator_next);
     for (MalPreparedValue *entry = vm->prepared_values; entry != nullptr; entry = entry->next) {
         mal_gc_mark_value(entry->value);

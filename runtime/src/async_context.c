@@ -1,26 +1,13 @@
 #include "async_context.h"
 
 #include <limits.h>
-#include <stdatomic.h>
 
+#include "object_ops.h"
 #include "function_object.h"
 #include "intrinsics.h"
 #include "value_ops.h"
 #include "vm.h"
 #include "vm_ops.h"
-
-static _Atomic(u64) next_resource_id = 2;
-static MAL_ISOLATE_LOCAL u64 current_resource_id;
-
-u64 mal_async_resource_current_id(void) {
-    return current_resource_id;
-}
-
-u64 mal_async_resource_set_current_id(u64 id) {
-    u64 previous = current_resource_id;
-    current_resource_id = id;
-    return previous;
-}
 
 MalAsyncLocalStorageState *mal_async_local_storage_state_new(MalVm *vm) {
     MalAsyncLocalStorageState *state = mal_heap_alloc(
@@ -36,10 +23,112 @@ MalAsyncLocalStorageState *mal_async_local_storage_state_new(MalVm *vm) {
 MalAsyncResourceState *mal_async_resource_state_new(MalVm *vm) {
     MalAsyncResourceState *state = mal_heap_alloc(
         &vm->heap, sizeof(MalAsyncResourceState), MAL_HEAP_ASYNC_RESOURCE_STATE);
-    state->async_id = atomic_fetch_add_explicit(&next_resource_id, 1, memory_order_relaxed);
-    state->trigger_async_id = current_resource_id;
+    state->async_id = vm->async_next_id++;
+    state->trigger_async_id = vm->async_execution.id;
     state->context = vm->async_context;
     return state;
+}
+
+static MalAsyncResourceState *mal_async_identity(MalVm *vm, MalValue object) {
+    MalValue value;
+    return mal_value_is_object(object) && mal_object_get_private(mal_value_to_object(object),
+            mal_value_to_symbol(vm->async_resource_key), &value)
+        ? mal_async_resource_state_from_value(value) : nullptr;
+}
+
+static MalAsyncResourceState *mal_async_attach_identity(MalVm *vm, MalValue resource) {
+    MalAsyncResourceState *state = mal_async_resource_state_new(vm);
+    // Promise jobs already retain the AsyncLocalStorage context of registration.
+    state->context = nullptr;
+    MalValue cell = mal_value_from_heap(&state->header);
+    MalRootSpan root;
+    mal_gc_root(&root, &cell, 1);
+    mal_object_add_private(mal_value_to_object(resource), mal_key_from_value(vm->async_resource_key), cell);
+    mal_gc_unroot(&root);
+    return state;
+}
+
+void mal_async_emit_init(MalVm *vm, const char *type, MalAsyncExecution execution) {
+    MalValue args[] = {mal_value_from_f64((f64) execution.id), MAL_VALUE_UNDEFINED,
+        mal_value_from_f64((f64) execution.trigger), execution.resource};
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    args[1] = mal_value_from_string(mal_intrinsic_ascii(vm, type));
+    vm->async_hook_emit(vm, HOOK_INIT, args, countof(args));
+    mal_gc_unroot(&root);
+}
+
+void mal_async_promise_init(MalVm *vm, MalValue promise, MalValue parent) {
+    MalValue roots[] = {promise, parent};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    u64 trigger = vm->async_execution.id;
+    if (mal_value_is_promise_object(parent)) {
+        MalAsyncResourceState *source = mal_async_identity(vm, parent);
+        if (source == nullptr) {
+            source = mal_async_attach_identity(vm, parent);
+            source->trigger_async_id = 0;
+        }
+        trigger = source->async_id;
+    }
+    MalAsyncResourceState *state = mal_async_attach_identity(vm, promise);
+    state->trigger_async_id = trigger;
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
+        mal_async_emit_init(vm, "PROMISE", (MalAsyncExecution) {state->async_id, trigger, promise});
+    mal_gc_unroot(&root);
+}
+
+void mal_async_resource_emit_id(MalVm *vm, MalAsyncHookEvent kind, u64 id) {
+    if (!(vm->async_hook_flags & (1u << kind))) return;
+    MalValue value = mal_value_from_f64((f64) id);
+    vm->async_hook_emit(vm, kind, &value, 1);
+}
+
+void mal_async_promise_emit(MalVm *vm, MalValue promise, MalAsyncHookEvent kind) {
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    MalAsyncResourceState *state = mal_async_identity(vm, promise);
+    if (state == nullptr) state = mal_async_attach_identity(vm, promise);
+    mal_async_resource_emit_id(vm, kind, state->async_id);
+    mal_gc_unroot(&root);
+}
+
+void mal_async_resource_enter(MalVm *vm, MalAsyncResourceScope *scope, MalValue resource) {
+    scope->previous = vm->async_execution;
+    mal_gc_root(&scope->root, &scope->previous.resource, 1);
+    MalAsyncResourceState *state = mal_async_identity(vm, resource);
+    if (state == nullptr) state = mal_async_attach_identity(vm, resource);
+    vm->async_execution = (MalAsyncExecution) {state->async_id, state->trigger_async_id, resource};
+    mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
+}
+
+void mal_async_resource_leave(MalVm *vm, MalAsyncResourceScope *scope) {
+    if (vm->async_execution.id != 0 && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_async_resource_emit_id(vm, HOOK_AFTER, vm->async_execution.id);
+    vm->async_execution = scope->previous;
+    mal_gc_unroot(&scope->root);
+}
+
+void mal_async_call_resource(
+    MalVm *vm, MalAsyncExecution execution, MalAsyncContext *context,
+    MalValue callback, const MalValue *args, i32 argc
+) {
+    MalAsyncContextScope scope;
+    mal_async_context_scope_enter(vm, &scope, context);
+    MalAsyncExecution previous = vm->async_execution;
+    MalRootSpan root;
+    if (previous.id != 0) mal_gc_root(&root, &previous.resource, 1);
+    if (!mal_value_is_undefined(execution.resource)) {
+        vm->async_execution = execution;
+        mal_async_resource_emit_id(vm, HOOK_BEFORE, execution.id);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_vm_call_value(vm, callback, execution.resource, args, argc);
+    if (!mal_value_is_undefined(execution.resource) && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_async_resource_emit_id(vm, HOOK_AFTER, execution.id);
+    vm->async_execution = previous;
+    if (previous.id != 0) mal_gc_unroot(&root);
+    mal_async_context_scope_exit(vm, &scope);
 }
 
 MalAsyncRunScopeState *mal_async_run_scope_state_new(

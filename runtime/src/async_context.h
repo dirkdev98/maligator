@@ -7,6 +7,27 @@
 
 typedef struct MalVm MalVm;
 
+typedef struct MalAsyncExecution {
+    u64 id;
+    u64 trigger;
+    MalValue resource;
+} MalAsyncExecution;
+
+typedef struct MalAsyncResourceScope {
+    MalAsyncExecution previous;
+    MalRootSpan root;
+} MalAsyncResourceScope;
+
+typedef enum MalAsyncHookEvent {
+    HOOK_INIT, HOOK_BEFORE, HOOK_AFTER, HOOK_DESTROY, HOOK_PROMISE_RESOLVE, HOOK_COUNT,
+} MalAsyncHookEvent;
+
+enum {
+    MAL_ASYNC_PROMISE_CONTEXT = 1 << HOOK_COUNT,
+    MAL_ASYNC_PROMISE_INIT = MAL_ASYNC_PROMISE_CONTEXT << 1,
+    MAL_ASYNC_PROMISE_SETTLE = MAL_ASYNC_PROMISE_INIT << 1,
+};
+
 /**
  * Per-AsyncLocalStorage mutable identity. Context frames retain this cell, not
  * the public wrapper object, so receiver checks and lookups are pointer-fast.
@@ -74,8 +95,16 @@ typedef struct MalAsyncContextScope {
 
 MalAsyncLocalStorageState *mal_async_local_storage_state_new(MalVm *vm);
 MalAsyncResourceState *mal_async_resource_state_new(MalVm *vm);
-u64 mal_async_resource_current_id(void);
-u64 mal_async_resource_set_current_id(u64 id);
+/* Called only when Node resource identity is observable. A parent promise supplies
+ * the trigger for then(), even when registration runs inside a different resource. */
+void mal_async_promise_init(MalVm *vm, MalValue promise, MalValue parent);
+void mal_async_emit_init(MalVm *vm, const char *type, MalAsyncExecution execution);
+void mal_async_promise_emit(MalVm *vm, MalValue promise, MalAsyncHookEvent kind);
+void mal_async_resource_enter(MalVm *vm, MalAsyncResourceScope *scope, MalValue resource);
+void mal_async_resource_leave(MalVm *vm, MalAsyncResourceScope *scope);
+void mal_async_call_resource(MalVm *vm, MalAsyncExecution execution, MalAsyncContext *context,
+                             MalValue callback, const MalValue *args, i32 argc);
+void mal_async_resource_emit_id(MalVm *vm, MalAsyncHookEvent kind, u64 id);
 MalAsyncRunScopeState *mal_async_run_scope_state_new(
     MalVm *vm,
     MalAsyncLocalStorageState *storage,

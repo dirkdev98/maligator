@@ -2,6 +2,7 @@
 
 #include "./defaults.h"
 #include "gc.h"
+#include "async_context.h"
 #include "function_object.h"
 #include "heap.h"
 #include "heap_bigint.h"
@@ -2257,6 +2258,8 @@ typedef struct MalVm {
     struct MalAsyncContext *async_context;
     /** Whether node:v8 requested explicit GC exposure for future VM contexts. */
     bool node_v8_expose_gc;
+    /** Enabled JS callbacks and the Promise observation owed through the next checkpoint. */
+    u8 async_hook_flags;
 
     /** Kept indirect so literal CommonJS graphs can omit the dynamic builtin registry. */
     MalValue (*node_builtin_loader)(struct MalVm *vm, MalString *name);
@@ -2572,6 +2575,10 @@ typedef struct MalVm {
     MalValue (*node_body_chunk_converter)(MalVm *vm, MalValue chunk, MalValue encoding);
     int (*iterator_helper_step)(
         MalVm *vm, const struct MalIteratorRecord *record, MalValue *value, bool *done);
+    u64 async_next_id;
+    MalAsyncExecution async_execution;
+    MalValue async_resource_key;
+    void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
 } MalVm;
 
 static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const MalVm *vm) {

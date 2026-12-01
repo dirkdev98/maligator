@@ -282,12 +282,14 @@ static MalValue mal_promise_new_settled_intrinsic(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]));
     MalValue promise_value = mal_value_from_promise_object(promise);
-    mal_promise_settle_direct(
-        vm,
-        promise_value,
-        vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR],
-        is_reject,
-        argument);
+    if (!is_reject && !mal_value_is_object(argument)) {
+        // Primitive fulfillment reaches no thenable or foreign realm. It still
+        // settles through the Promise so init hooks can attach a reaction.
+        mal_promise_fulfill(vm, promise, argument);
+    } else {
+        mal_promise_settle_direct(vm, promise_value,
+            vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR], is_reject, argument);
+    }
     g_direct_intrinsic_creations++;
 
     mal_gc_unroot(&argument_root);
@@ -313,6 +315,15 @@ static MalNativeFunctionObject *mal_promise_new_resolving_fn(
         mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME)
     );
     return fn;
+}
+
+MalValue mal_promise_capability_target(MalValue resolve) {
+    if (mal_value_is_promise_object(resolve)) return resolve;
+    if (!mal_value_is_native_function_object(resolve)) return MAL_VALUE_UNDEFINED;
+    MalNativeFunctionObject *function = mal_value_to_native_function_object(resolve);
+    return mal_native_function_object_callback(function) == mal_promise_resolve_function
+        ? mal_native_function_object_get_slot(function, MAL_PROMISE_RESOLVE_SLOT_PROMISE)
+        : MAL_VALUE_UNDEFINED;
 }
 
 void mal_promise_create_resolving(MalVm *vm, MalValue promise, MalValue *out_resolve, MalValue *out_reject) {
@@ -396,19 +407,25 @@ bool mal_promise_new_capability(MalVm *vm, MalValue constructor, MalValue *out_p
     return true;
 }
 
-void mal_promise_new_direct_capability(
-    MalVm *vm,
+static void mal_promise_direct_capability(
+    MalVm *vm, MalValue parent,
     MalValue *out_promise,
     MalValue *out_resolve,
     MalValue *out_reject
 ) {
-    MalPromiseObject *promise = mal_promise_object_new(
+    MalPromiseObject *promise = mal_promise_object_new_child(
         &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]));
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]), parent);
     *out_promise = mal_value_from_promise_object(promise);
     *out_resolve = *out_promise;
     *out_reject = vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
     g_direct_capabilities++;
+}
+
+void mal_promise_new_direct_capability(
+    MalVm *vm, MalValue *out_promise, MalValue *out_resolve, MalValue *out_reject
+) {
+    mal_promise_direct_capability(vm, MAL_VALUE_UNDEFINED, out_promise, out_resolve, out_reject);
 }
 
 // --- Constructor -------------------------------------------------------------
@@ -737,8 +754,8 @@ static MalValue mal_promise_prototype_then(MalVm *vm, MalValue this_value, const
         // cap_reject is its exact intrinsic constructor (the realm anchor/tag).
         // Generic capabilities always have two callable fields; capability-less
         // internal reactions have two undefined fields.
-        mal_promise_new_direct_capability(
-            vm, &cap_promise, &cap_resolve, &cap_reject);
+        mal_promise_direct_capability(
+            vm, this_value, &cap_promise, &cap_resolve, &cap_reject);
     } else {
         if (!mal_promise_new_capability(
                 vm, constructor, &cap_promise, &cap_resolve, &cap_reject)) {
