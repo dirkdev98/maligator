@@ -50,6 +50,8 @@ typedef struct MalProcRequest {
     i64 timeout_ms;      /* mal_proc_run kills the child after this long; <= 0 waits forever */
     int kill_signal;     /* signal for timeout and max_buffer kills; 0 selects SIGTERM */
     usize max_buffer;    /* mal_proc_run kills once stdout+stderr exceed this; 0 is unlimited */
+    bool ipc;            /* install a duplex JSON channel at ipc_index for asynchronous spawn */
+    int ipc_index;
     int stdio_fd[3];     /* parent descriptors for MAL_PROC_STDIO_FD streams */
 } MalProcRequest;
 
@@ -91,6 +93,7 @@ typedef struct MalProcChild {
     /* Parent ends of PIPE streams: nonblocking, close-on-exec stream sockets the
      * caller owns once mal_proc_spawn returns 0; -1 for other modes. */
     int stdio[3];
+    int ipc_fd;
     int launch_fd;
     int launch_errno;
     usize launch_bytes;

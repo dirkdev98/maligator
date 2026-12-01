@@ -974,8 +974,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       boxed fallback; accept on complete task throughput after dispatch, both-host
       compilation and generated-size costs.
 
-- [ ] Support subprocess IPC in `child_process.fork` and verify message delivery before
-      the child closes.
+- [ ] Extend subprocess JSON IPC with Node's V8-compatible advanced serialization
+      and socket/server handle transfer. Resolve forked JavaScript module paths
+      within a compiled application in addition to separately built executables.
+      Match the order of error, disconnect and close when the executable fails to launch.
 
 - [ ] fs: use FSEvents to reduce file-descriptor use for large macOS watch sets, Linux
       recursive-watch symlink entries (Node reports their events and link-target
@@ -1059,9 +1061,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       connect() honour getDefaultAutoSelectFamily() and its attempt timeout, which
       are module state only today. util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
-
-- [ ] For `fs.Dir.read(callback)`, distinguish an entry already in Node's directory
-      buffer (next tick) from a read that refills the buffer (I/O completion).
 
 - [ ] Carry the resolved Node entry module format into the runtime image. ES module
       evaluation runs inside a microtask checkpoint, so promises and top-level

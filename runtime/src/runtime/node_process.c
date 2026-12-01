@@ -1,5 +1,6 @@
 #include "node_process.h"
 #include "node_process_env.h"
+#include "node_child_process_ipc.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -851,6 +852,7 @@ static void mal_process_listeners_changed(MalVm *vm, MalValue receiver) {
         || mal_value_to_object(receiver) != mal_value_to_object(process)) {
         return;
     }
+    mal_ipc_process_listeners_changed(vm, process);
     for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
         mal_process_sync_signal(vm, (MalHostSignal) i);
     }
@@ -1674,6 +1676,8 @@ void mal_host_install_process(
         vm, process, (const byte *) "argv0", exec_path, data_flags);
     mal_gc_unroot(&exec_path_root);
 
+    if (!mal_workers_is_worker()) mal_ipc_inherit(vm, process_val);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }
     mal_process_define_env(vm, process);
 
     MalValue stdout_value = mal_process_build_stdio(vm, STDOUT_FILENO);

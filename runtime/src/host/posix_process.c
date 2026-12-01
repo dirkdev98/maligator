@@ -54,6 +54,7 @@ int mal_proc_fork(void) {
 #include <limits.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <sys/wait.h>
 #include <time.h>
 
@@ -285,7 +286,7 @@ static void mal_proc_child_exec(const MalProcRequest *req, char *const *envp) {
 }
 
 static void mal_proc_child(
-    const MalProcRequest *req, char *const *envp, int in_fd, int out_fd, int err_fd, int errpipe
+    const MalProcRequest *req, char *const *envp, int in_fd, int out_fd, int err_fd, int ipc_fd, int errpipe
 ) {
     if (!mal_proc_child_stream(req->stdin_mode, STDIN_FILENO, in_fd, O_RDONLY)
         || !mal_proc_child_stream(req->stdout_mode, STDOUT_FILENO, out_fd, O_WRONLY)
@@ -293,6 +294,7 @@ static void mal_proc_child(
         mal_proc_child_fail(errpipe);
     }
 
+    if (ipc_fd >= 0 && !mal_proc_child_dup(ipc_fd, req->ipc_index)) mal_proc_child_fail(errpipe);
     if (req->cwd != NULL && chdir(req->cwd) != 0) {
         mal_proc_child_fail(errpipe);
     }
@@ -378,7 +380,7 @@ static int mal_proc_prepare_stdio(const MalProcRequest *req, MalProcRequest *pre
 }
 
 int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
-    *child = (MalProcChild) {.launch_fd = -1, .stdio = {-1, -1, -1}};
+    *child = (MalProcChild) {.launch_fd = -1, .ipc_fd = -1, .stdio = {-1, -1, -1}};
     MalProcRequest prepared;
     int stdio_copies[3] = {-1, -1, -1};
     if (mal_proc_prepare_stdio(req, &prepared, stdio_copies) != 0) {
@@ -401,13 +403,35 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
 #else
     char *const *envp = req->envp != NULL ? req->envp : environ;
 #endif
-    int pipe_fds[2];
-    if (mal_proc_make_pipe(pipe_fds) != 0 || mal_proc_set_nonblock(pipe_fds[0]) != 0) {
-        child->launch_errno = errno;
-        mal_proc_close_pipe(pipe_fds);
-        for (int i = 0; i < 3; i++) mal_proc_close_pipe(channels[i]);
-        mal_proc_close_stdio_copies(stdio_copies);
-        return -1;
+    int pipe_fds[2] = {-1, -1};
+    int ipc[2] = {-1, -1};
+    char **ipc_env = nullptr;
+    char fd_setting[48];
+    if (mal_proc_make_pipe(pipe_fds) != 0) goto setup_failed;
+    // Node's spawn completes the exec handshake before returning an IPC channel.
+    if (!req->ipc && mal_proc_set_nonblock(pipe_fds[0]) != 0) goto setup_failed;
+    if (req->ipc) {
+        if (mal_proc_make_channel(ipc) != 0) goto setup_failed;
+        if (pipe_fds[1] == req->ipc_index) {
+            int moved = fcntl(pipe_fds[1], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+            if (moved < 0) goto setup_failed;
+            close(pipe_fds[1]);
+            pipe_fds[1] = moved;
+        }
+        snprintf(fd_setting, sizeof(fd_setting), "NODE_CHANNEL_FD=%d", req->ipc_index);
+        usize count = 0;
+        while (envp[count] != nullptr) count++;
+        ipc_env = calloc(count + 3, sizeof(char *));
+        if (ipc_env == nullptr) goto setup_failed;
+        usize dest = 0;
+        for (usize i = 0; i < count; i++) {
+            if (strncmp(envp[i], "NODE_CHANNEL_FD=", sizeof("NODE_CHANNEL_FD=") - 1) != 0
+                && strncmp(envp[i], "NODE_CHANNEL_SERIALIZATION_MODE=", sizeof("NODE_CHANNEL_SERIALIZATION_MODE=") - 1) != 0)
+                ipc_env[dest++] = envp[i];
+        }
+        ipc_env[dest++] = fd_setting;
+        ipc_env[dest] = "NODE_CHANNEL_SERIALIZATION_MODE=json";
+        envp = ipc_env;
     }
     pid_t pid = mal_proc_fork();
     if (pid == 0) {
@@ -415,10 +439,11 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
         for (int i = 0; i < 3; i++) if (channels[i][0] >= 0) close(channels[i][0]);
         mal_proc_child(req, envp, mal_proc_child_fd(req, 0, modes[0], channels),
             mal_proc_child_fd(req, 1, modes[1], channels), mal_proc_child_fd(req, 2, modes[2], channels),
-            pipe_fds[1]);
+            ipc[1], pipe_fds[1]);
         _exit(127);
     }
     int fork_errno = errno;
+    free(ipc_env);
     mal_proc_close_stdio_copies(stdio_copies);
     close(pipe_fds[1]);
     for (int i = 0; i < 3; i++) {
@@ -426,6 +451,7 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
         child->stdio[i] = channels[i][0];
     }
     if (pid < 0) {
+        mal_proc_close_pipe(ipc);
         child->launch_errno = fork_errno;
         close(pipe_fds[0]);
         for (int i = 0; i < 3; i++) {
@@ -434,9 +460,21 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
         }
         return -1;
     }
+    if (ipc[1] >= 0) close(ipc[1]);
+    child->ipc_fd = ipc[0];
     child->pid = (int) pid;
     child->launch_fd = pipe_fds[0];
+    if (req->ipc && mal_proc_read_launch(child) < 0) child->launch_errno = errno;
     return 0;
+
+setup_failed:
+    child->launch_errno = errno;
+    free(ipc_env);
+    mal_proc_close_pipe(ipc);
+    mal_proc_close_pipe(pipe_fds);
+    for (int i = 0; i < 3; i++) mal_proc_close_pipe(channels[i]);
+    mal_proc_close_stdio_copies(stdio_copies);
+    return -1;
 }
 
 int mal_proc_read_launch(MalProcChild *child) {
@@ -874,7 +912,7 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
         mal_proc_child(req, envp,
             req->stdin_mode == MAL_PROC_STDIO_FD ? req->stdio_fd[0] : in_pipe[0],
             req->stdout_mode == MAL_PROC_STDIO_FD ? req->stdio_fd[1] : out_pipe[1],
-            req->stderr_mode == MAL_PROC_STDIO_FD ? req->stdio_fd[2] : err_pipe[1], errp[1]);
+            req->stderr_mode == MAL_PROC_STDIO_FD ? req->stdio_fd[2] : err_pipe[1], -1, errp[1]);
         _exit(127); /* unreachable: mal_proc_child always _exits */
     }
     mal_proc_close_stdio_copies(stdio_copies);

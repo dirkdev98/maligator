@@ -1,4 +1,6 @@
 #include "node_child_process.h"
+#include "node_child_process_ipc.h"
+#include <limits.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -35,6 +37,7 @@
 #include "property_iter.h"
 #include "property_store.h"
 #include "table.h"
+#include "typed_array_object.h"
 #include "utf8.h"
 #include "value.h"
 #include "value_ops.h"
@@ -202,6 +205,7 @@ static const char *mal_ncp_errno_name(int e) {
 }
 
 typedef enum MalNcpKind {
+    MAL_NCP_FORK,
     MAL_NCP_SPAWN,
     MAL_NCP_SPAWN_SYNC,
     MAL_NCP_EXEC_FILE_SYNC,
@@ -338,6 +342,7 @@ typedef struct MalNcpAsync {
     i64 timeout_ms;
     int kill_signal;
     bool exec;
+    u32 stdio_length;
 } MalNcpAsync;
 static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request, const MalNcpAsync *async);
 
@@ -345,6 +350,9 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     byte *file_c = NULL;
     char **argv = NULL;
     u32 argv_args = 0; // count of allocated arg strings, argv[1 .. argv_args]
+    byte *exec_path = nullptr;
+    int ipc_index = -1;
+    u32 stdio_length = 3;
     byte *cwd_c = NULL;
     char **envp = NULL;
     usize envp_count = 0;
@@ -367,7 +375,7 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     bool detached = false;
     bool inherit_stderr = false;
     bool command_kind = kind == MAL_NCP_EXEC_SYNC || kind == MAL_NCP_EXEC;
-    bool async_kind = kind == MAL_NCP_SPAWN || kind == MAL_NCP_EXEC || kind == MAL_NCP_EXEC_FILE;
+    bool async_kind = kind == MAL_NCP_FORK || kind == MAL_NCP_SPAWN || kind == MAL_NCP_EXEC || kind == MAL_NCP_EXEC_FILE;
     bool use_shell = command_kind;
     MalValue callback = mal_value_new_undefined();
     byte *argv0_c = NULL;
@@ -380,13 +388,33 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
 
+    if (argc < 1 && kind == MAL_NCP_FORK) {
+        mal_node_throw_invalid_arg_type(vm, "modulePath", "of type string or an instance of Buffer or URL", MAL_VALUE_UNDEFINED);
+        goto cleanup;
+    }
     if (argc < 1) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             command_kind ? "The \"command\" argument must be of type string"
                          : "The \"file\" argument must be of type string");
         goto cleanup;
     }
-    file_c = mal_ncp_to_cstr(vm, args[0], command_kind ? "command" : "file");
+    if (kind == MAL_NCP_FORK && mal_value_is_url_object(args[0])) {
+        char *path;
+        usize len;
+        if (!mal_node_file_url_to_path_bytes(vm, args[0], false, &path, &len)) goto cleanup;
+        file_c = (byte *) path;
+        if (memchr(path, 0, len) != nullptr) {
+            mal_ncp_throw_nul(vm, "modulePath");
+            goto cleanup;
+        }
+    } else {
+        if (kind == MAL_NCP_FORK && !mal_value_is_string(args[0])
+            && !(mal_value_is_typed_array_object(args[0]) && mal_value_to_typed_array_object(args[0])->kind == MAL_TA_UINT8)) {
+            mal_node_throw_invalid_arg_type(vm, "modulePath", "of type string or an instance of Buffer or URL", args[0]);
+            goto cleanup;
+        }
+        file_c = mal_ncp_to_cstr(vm, args[0], command_kind ? "command" : "file");
+    }
     if (file_c == NULL) {
         goto cleanup;
     }
@@ -400,6 +428,17 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         }
         MalValue a1 = argc >= 2 ? args[1] : mal_value_new_undefined();
         MalValue a2 = argc >= 3 ? args[2] : mal_value_new_undefined();
+        if (kind == MAL_NCP_FORK) {
+            if (!mal_value_is_nil(a1) && (!mal_value_is_object(a1) || mal_value_is_callable(a1))) {
+                mal_node_throw_invalid_arg_type(vm, "args", "an instance of Array", a1);
+                goto cleanup;
+            }
+            if ((mal_value_is_array_object(a1) || mal_value_is_nil(a1)) && !mal_value_is_nil(a2)
+                && (!mal_value_is_object(a2) || mal_value_is_array_object(a2) || mal_value_is_callable(a2))) {
+                mal_node_throw_invalid_arg_type(vm, "options", "of type object", a2);
+                goto cleanup;
+            }
+        }
         if (command_kind) {
             if (mal_value_is_object(a1)) opts_val = a1;
         } else if (mal_value_is_array_object(a1)) {
@@ -464,7 +503,9 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     if (!mal_ncp_option(vm, opts_val, "shell", &tmp)) {
         goto cleanup;
     }
-    if (mal_value_is_string(tmp)) {
+    if (kind == MAL_NCP_FORK) {
+        use_shell = false;
+    } else if (mal_value_is_string(tmp)) {
         use_shell = true;
         shell_c = mal_ncp_to_cstr(vm, tmp, "shell");
         if (shell_c == NULL) goto cleanup;
@@ -552,7 +593,19 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         max_buffer = isinf(m) || m >= 1.8e19 ? 0 : (usize) m;
     }
 
-    // stdio: a single string covers all three streams; a 3-element array is per-stream.
+    bool advanced = false;
+    if (async_kind && !mal_ncp_option(vm, opts_val, "serialization", &tmp)) goto cleanup;
+    if (async_kind && !mal_value_is_undefined(tmp)
+        && !(mal_value_is_string(tmp) && mal_ncp_str_eq_ascii(mal_value_to_string(tmp), "json"))) {
+        if (mal_value_is_string(tmp) && mal_ncp_str_eq_ascii(mal_value_to_string(tmp), "advanced")) {
+            advanced = true;
+        } else {
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "The property 'options.serialization' must be one of: undefined, 'json', 'advanced'",
+                "ERR_INVALID_ARG_VALUE");
+            goto cleanup;
+        }
+    }
     if (!mal_ncp_option(vm, opts_val, "stdio", &tmp)) {
         goto cleanup;
     }
@@ -561,25 +614,54 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         u32 n = mal_array_object_length(mal_value_to_array_object(tmp));
         MalProcStdio modes[3] = {MAL_PROC_STDIO_PIPE, MAL_PROC_STDIO_PIPE, MAL_PROC_STDIO_PIPE};
         roots[3] = tmp;
-        for (u32 i = 0; i < 3 && i < n; i++) {
+        for (u32 i = 0; i < n; i++) {
             MalValue el;
             if (!mal_vm_get_property(vm, roots[3], mal_key_index(i), &el)) {
                 goto cleanup;
             }
-            if (mal_ops_is_number(el) && !(mal_ops_number_as_f64(el) < 0)) {
+            if (mal_value_is_string(el) && mal_ncp_str_eq_ascii(mal_value_to_string(el), "ipc")) {
+                if (!async_kind || ipc_index >= 0 || i > INT_MAX) {
+                    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                        async_kind ? "Child process can have only one IPC pipe" : "IPC cannot be used with synchronous forks",
+                        async_kind ? "ERR_IPC_ONE_PIPE" : "ERR_IPC_SYNC_FORK");
+                    goto cleanup;
+                }
+                ipc_index = (int) i;
+                if (i < 3) modes[i] = MAL_PROC_STDIO_INHERIT;
+            } else if (i >= 3) {
+                continue;
+            } else if (mal_ops_is_number(el) && !(mal_ops_number_as_f64(el) < 0)) {
                 stdio_fd[i] = mal_ops_number_value_to_i32(el);
                 modes[i] = stdio_fd[i] < 0 ? MAL_PROC_STDIO_IGNORE : MAL_PROC_STDIO_FD;
             } else {
                 modes[i] = mal_ncp_stdio_mode(el, MAL_PROC_STDIO_PIPE);
             }
         }
+        if (kind == MAL_NCP_FORK && ipc_index < 0) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio",
+                "ERR_CHILD_PROCESS_IPC_REQUIRED");
+            goto cleanup;
+        }
+        if (ipc_index >= 0 && n > 3) stdio_length = n;
         in_mode = modes[0];
         out_mode = modes[1];
         err_mode = modes[2];
     } else if (mal_value_is_string(tmp)) {
         MalProcStdio m = mal_ncp_stdio_mode(tmp, MAL_PROC_STDIO_PIPE);
         in_mode = out_mode = err_mode = m;
+        if (kind == MAL_NCP_FORK) ipc_index = 3;
+    } else if (kind == MAL_NCP_FORK) {
+        ipc_index = 3;
+        if (!mal_ncp_option(vm, opts_val, "silent", &tmp)) goto cleanup;
+        in_mode = out_mode = err_mode = mal_value_is_truthy(tmp) ? MAL_PROC_STDIO_PIPE : MAL_PROC_STDIO_INHERIT;
     }
+    if (ipc_index >= 0 && advanced) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Advanced subprocess serialization is not implemented", "ERR_NOT_IMPLEMENTED");
+        goto cleanup;
+    }
+    if (ipc_index == 3 && stdio_length < 4) stdio_length = 4;
     // env: an explicit object supplies the child's *entire* environment. Snapshot
     // its own enumerable keys, then perform ordinary reads so accessors participate.
     if (!mal_ncp_option(vm, opts_val, "env", &tmp)) {
@@ -690,24 +772,50 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     // argv = [file, ...args], NULL-terminated.
     {
         u32 nargs = mal_value_is_array_object(args_val) ? mal_array_object_length(mal_value_to_array_object(args_val)) : 0;
-        argv = malloc(((usize) nargs + 2) * sizeof(char *));
+        MalValue exec_args = MAL_VALUE_UNDEFINED;
+        u32 flags = 0;
+        if (kind == MAL_NCP_FORK) {
+            if (!mal_ncp_option(vm, opts_val, "execPath", &tmp)) goto cleanup;
+            if (mal_value_is_truthy(tmp)) {
+                if (!mal_value_is_string(tmp)) {
+                    mal_node_throw_invalid_arg_type(vm, "file", "of type string", tmp);
+                    goto cleanup;
+                }
+                exec_path = mal_ncp_to_cstr(vm, tmp, "execPath");
+                if (!exec_path) goto cleanup;
+            } else if (file_c[0] && !strchr((char *) file_c, '/')) {
+                // A native fork entry resolves in the child's cwd, including a bare filename.
+                char *relative = mal_ncp_concat((const char *const[]) {"./", (char *) file_c}, 2);
+                if (!relative) { mal_vm_throw_allocation_error(vm); goto cleanup; }
+                free(file_c);
+                file_c = (byte *) relative;
+            }
+            if (!mal_ncp_option(vm, opts_val, "execArgv", &exec_args)) goto cleanup;
+            if (!mal_value_is_nil(exec_args) && !mal_value_is_array_object(exec_args)) {
+                mal_node_throw_invalid_arg_type(vm, "options.execArgv", "an instance of Array", exec_args);
+                goto cleanup;
+            }
+            roots[3] = exec_args;
+            if (mal_value_is_array_object(exec_args)) flags = mal_array_object_length(mal_value_to_array_object(exec_args));
+        }
+        usize count = (usize) flags + (exec_path != nullptr) + nargs;
+        if (count > INT_MAX) { mal_vm_throw_allocation_error(vm); goto cleanup; }
+        argv = calloc(count + 2, sizeof(char *));
         if (argv == nullptr) { mal_vm_throw_allocation_error(vm); goto cleanup; }
-        argv[0] = (char *) file_c;
-        for (u32 i = 0; i < nargs; i++) {
-            MalValue el;
-            if (!mal_vm_get_property(vm, args_val, mal_key_index(i), &el)) {
-                argv[argv_args + 1] = NULL;
-                goto cleanup;
+        argv[0] = (char *) (exec_path != nullptr ? exec_path : file_c);
+        for (u32 i = 0; i < count; i++) {
+            if (exec_path != nullptr && i == flags) {
+                argv[i + 1] = strdup((char *) file_c);
+                if (!argv[i + 1]) { mal_vm_throw_allocation_error(vm); goto cleanup; }
+            } else {
+                MalValue el;
+                u32 index = i < flags ? i : i - flags - (exec_path != nullptr);
+                if (!mal_vm_get_property(vm, i < flags ? exec_args : args_val, mal_key_index(index), &el)) goto cleanup;
+                argv[i + 1] = (char *) mal_ncp_to_cstr(vm, el, "args");
+                if (!argv[i + 1]) goto cleanup;
             }
-            byte *ac = mal_ncp_to_cstr(vm, el, "args");
-            if (ac == NULL) {
-                argv[argv_args + 1] = NULL;
-                goto cleanup;
-            }
-            argv[i + 1] = (char *) ac;
             argv_args++;
         }
-        argv[nargs + 1] = NULL;
     }
 
     if (use_shell) {
@@ -743,6 +851,8 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     }
 
     MalProcRequest req = {
+        .ipc = ipc_index >= 0,
+        .ipc_index = ipc_index,
         .file = spawn_file,
         .argv = argv,
         .envp = envp,
@@ -777,7 +887,8 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
             .max_buffer = max_buffer,
             .timeout_ms = timeout_ms,
             .kill_signal = kill_signal,
-            .exec = kind != MAL_NCP_SPAWN,
+            .exec = kind == MAL_NCP_EXEC || kind == MAL_NCP_EXEC_FILE,
+            .stdio_length = stdio_length,
         };
         ret = mal_node_spawn_request(vm, &req, &async);
         if (command != shell_command) free(command);
@@ -899,6 +1010,7 @@ cleanup:
         }
         free(argv);
     }
+    free(exec_path);
     free(file_c);
     return ret;
 }
@@ -979,6 +1091,7 @@ typedef struct MalNodeChild {
     int open_readables;
     int launch_io_error;
     bool spawn_emitted;
+    bool local_ipc_disconnect;
     bool exited;
     bool closing;
     /* Stream 'close' listeners run inside exit dispatch; the child must outlive it. */
@@ -1085,6 +1198,8 @@ static void mal_node_pipe_close_fd(MalVm *vm, MalNodeChildPipe *pipe) {
 
 static void mal_node_child_free(MalVm *vm, MalNodeChild *child) {
     mal_node_child_unqueue(child);
+    mal_ipc_dispose(vm, child->object);
+    if (child->process.ipc_fd >= 0) close(child->process.ipc_fd);
     mal_node_child_cancel_launch(child);
     mal_reactor_cancel_process(&child->exit_watch);
     mal_proc_detach(&child->process);
@@ -1315,7 +1430,7 @@ static void mal_node_pipe_complete_write(MalVm *vm, MalNodeChildPipe *pipe, int 
     mal_gc_unroot(&root);
 }
 
-bool mal_node_child_process_drain(MalVm *vm) {
+static bool mal_node_child_process_drain(MalVm *vm) {
     MalNodeChild *child = mal_node_ready_children;
     while (child != nullptr && child->vm != vm) child = child->ready_next;
     if (child != nullptr) {
@@ -1596,7 +1711,9 @@ static void mal_node_child_maybe_close(MalVm *vm, MalNodeChild *child) {
         roots[2] = signal != nullptr ? mal_ncp_string(vm, signal) : mal_value_new_null();
     }
     if (child->exec && child->result.launched) mal_node_exec_finish(vm, child, roots[1], roots[2]);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_emit(vm, roots[0], "close", roots + 1, 2);
+    // Node counts peer EOF towards 'close'. A parent-initiated disconnect closes the fd locally.
+    if (!child->local_ipc_disconnect && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_node_child_emit(vm, roots[0], "close", roots + 1, 2);
     // Unlinked last: the list is what roots the exec callback, encoding and streams.
     mal_node_child_unlink(child);
     mal_node_child_free(vm, child);
@@ -1696,6 +1813,9 @@ static void mal_node_child_dispatch_state(MalVm *vm, MalNodeChild *child) {
         // Both sources can become ready in one wait. Give spawn listeners their own checkpoint.
         if (finished) mal_node_child_queue(child);
         mal_node_child_emit(vm, child->object, "spawn", nullptr, 0);
+    } else if (finished && mal_ipc_peer_exited(vm, child->object)) {
+        // Finish the read and its next-tick deliveries before publishing exit.
+        mal_node_child_queue(child);
     } else if (finished) {
         mal_node_child_emit_exit(vm, child);
     }
@@ -1852,6 +1972,11 @@ static MalValue mal_ncp_string_array(MalVm *vm, char *const *strings) {
     return array;
 }
 
+static void mal_ncp_spawn_tick(MalVm *vm, void *data, MalValue object, bool rejected) {
+    (void) data; (void) rejected;
+    mal_node_child_emit(vm, object, "spawn", nullptr, 0);
+}
+
 static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request, const MalNcpAsync *async) {
     MalNodeChild *child = calloc(1, sizeof(*child));
     if (child == nullptr) {
@@ -1918,13 +2043,28 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     }
     roots[1] = mal_value_from_array_object(mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), stdio, 3));
+    for (u32 i = 3; i < async->stdio_length; i++) {
+        if (!mal_array_object_fresh_dense_append(mal_value_to_array_object(roots[1]), mal_value_new_null())) {
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+    }
     mal_ncp_define(vm, roots[0], "stdio", roots[1]);
+    if (child->process.ipc_fd >= 0) {
+        int fd = child->process.ipc_fd;
+        child->process.ipc_fd = -1;
+        if (!mal_ipc_open(vm, child->object, fd, &child->local_ipc_disconnect)) goto done;
+        if (child->process.launched) {
+            child->spawn_emitted = true;
+            mal_vm_enqueue_next_tick_job(vm, mal_ncp_spawn_tick, nullptr, child->object);
+        }
+    }
     if (child->process.pid > 0) {
         child->exit_watch = (MalReactorProcess) {.pid = child->process.pid, .referenced = true,
             .waker = {.fn = mal_node_child_exit_waker, .data = child}};
         int error = mal_reactor_add_process(&mal_host(vm)->reactor, &child->exit_watch);
         if (error != 0) mal_node_child_fail_start(child, error);
-        else if (!mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
+        else if (child->process.launch_fd >= 0 && !mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
     } else {
         mal_node_child_queue(child);
     }
@@ -1958,17 +2098,10 @@ done:
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[0];
 }
 
-static MalValue mal_node_fork_unavailable(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-        "child_process.fork IPC is not supported by this host");
-    return mal_value_new_undefined();
+static MalValue mal_node_fork(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt; (void) callee;
+    return mal_node_process_command(vm, args, argc, MAL_NCP_FORK);
 }
 
 static MalValue mal_node_exec_promise_callback(
@@ -2038,7 +2171,7 @@ void mal_host_install_node_child_process(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE])));
     if (!mal_node_child_roots_installed) {
         mal_gc_register_root_source(mal_node_child_scan_roots, nullptr);
-        mal_host_register_macrotask_drain(mal_node_child_process_drain, false);
+        mal_ipc_register_child_drain(mal_node_child_process_drain);
         mal_node_child_roots_installed = true;
     }
     MalObject *prototype = mal_value_to_object(mal_node_child_prototype);
@@ -2064,7 +2197,7 @@ void mal_host_install_node_child_process(
         {"execFile", mal_node_exec_file},
         {"execFileSync", mal_node_exec_file_sync},
         {"execSync", mal_node_exec_sync},
-        {"fork", mal_node_fork_unavailable},
+        {"fork", mal_node_fork},
         {"spawn", mal_node_spawn},
         {"spawnSync", mal_node_spawn_sync},
     };

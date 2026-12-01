@@ -4343,6 +4343,10 @@ static __attribute__((aligned(32))) MalValue mal_builtin_json_parse(MalVm *vm, M
     return result;
 }
 
+MalValue mal_builtin_json_stringify_intrinsic(MalVm *vm, MalValue value) {
+    return mal_builtin_json_stringify(vm, MAL_VALUE_UNDEFINED, &value, 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+}
+
 MalValue mal_builtin_json_parse_intrinsic(MalVm *vm, MalValue text) {
     return mal_builtin_json_parse(
         vm, mal_value_new_undefined(), &text, 1,

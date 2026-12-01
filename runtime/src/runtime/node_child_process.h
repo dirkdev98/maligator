@@ -2,9 +2,6 @@
 
 #include "./defaults.h"
 
-/* Async children pipe stdio through nonblocking socket pairs on the host reactor;
- * fork is importable but rejects calls because subprocess IPC is unavailable. */
-
 typedef struct MalVm MalVm;
 typedef struct MalHostInstallSlot MalHostInstallSlot;
 typedef struct MalHostLaunchContext MalHostLaunchContext;

@@ -1083,6 +1083,10 @@ const fsDescriptor = exportsWithContracts(
 );
 
 const process = exportsWithContracts(
+	[returned(BOOLEAN | UNDEFINED), "connected"],
+	[installedObject("SubprocessChannel", OBJECT | NULL | UNDEFINED), "channel"],
+	[returned(BOOLEAN), "send"],
+	[returned(UNDEFINED), "disconnect"],
 	[returned(STRING), "cwd"],
 	[
 		numericResult("Native memory sizes may exceed JavaScript's safe-integer limit."),
@@ -2060,7 +2064,7 @@ withInputs(net, [
 ]);
 const childProcess = exportsWithContracts(
 	[nativeConstructor("ChildProcess"), "ChildProcess"],
-	[hostObject("SpawnedChildProcess"), "exec", "execFile", "spawn"],
+	[hostObject("SpawnedChildProcess"), "exec", "execFile", "fork", "spawn"],
 	[hostObject("SpawnSyncResult"), "spawnSync"],
 	[
 		selected("return", { kind: "exec-output", argument: 1 }, STRING | OBJECT | NULL),
@@ -2070,7 +2074,6 @@ const childProcess = exportsWithContracts(
 		selected("return", { kind: "exec-file-output", argument: 1 }, STRING | OBJECT | NULL),
 		"execFileSync",
 	],
-	[neverReturns("The native runtime does not support fork IPC."), "fork"],
 );
 const readline = exportsWithContracts(
 	[nativeConstructor("ReadlineInterface"), "Interface"],
@@ -2823,6 +2826,7 @@ export type HostObjectKind =
 	| "HttpsAgent"
 	| "ChildProcess"
 	| "SpawnedChildProcess"
+	| "SubprocessChannel"
 	| "SpawnSyncResult"
 	| "ExecTextOutput"
 	| "ExecBufferOutput"
@@ -3907,7 +3911,14 @@ export const HOST_OBJECT_RESULTS: {
 			),
 		]),
 		ChildProcess: childProcessMethods("ChildProcess"),
-		SpawnedChildProcess: childProcessMethods("SpawnedChildProcess"),
+		SpawnedChildProcess: new Map([
+			...childProcessMethods("SpawnedChildProcess"),
+			...exportsWithContracts(
+				[returned(BOOLEAN), "send"],
+				[returned(UNDEFINED), "disconnect"],
+			),
+		]),
+		SubprocessChannel: exportsWithContracts([returned(UNDEFINED), "ref", "unref"]),
 		SpawnSyncResult: exportsWithContracts(),
 		ExecTextOutput: exportsWithContracts(),
 		ExecBufferOutput: exportsWithContracts(),
@@ -4699,8 +4710,10 @@ export const HOST_OBJECT_RESULTS: {
 		HttpServer: httpServerProperties,
 		HttpsServer: httpServerProperties,
 		ChildProcess: childProcessProperties,
+		SubprocessChannel: exportsWithContracts([int32, "fd"]),
 		SpawnedChildProcess: new Map([
 			...childProcessProperties,
+			["channel", hostObject("SubprocessChannel", undefined, OBJECT | NULL | UNDEFINED)],
 			...exportsWithContracts(
 				[returned(STRING), "spawnfile"],
 				[

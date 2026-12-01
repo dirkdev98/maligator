@@ -92,6 +92,7 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 		"spawn",
 		"spawnSync",
 	],
+	["process", requestOptions, "send", "disconnect"],
 	["cluster", listenerState, "fork", "on", "once", "setMaxListeners"],
 	[
 		"console",
@@ -916,6 +917,18 @@ const memberGroups: ReadonlyArray<
 		["FormDataIterator", "HeadersIterator", "URLSearchParamsIterator"],
 		"Advances live iterator state and allocates a fresh iteration result.",
 		"next",
+	],
+	[
+		["SpawnedChildProcess"],
+		"Serializes application messages, queues callbacks or disconnects the IPC descriptor.",
+		"send",
+		"disconnect",
+	],
+	[
+		["SubprocessChannel"],
+		"Changes the event-loop reference on the IPC descriptor.",
+		"ref",
+		"unref",
 	],
 	[
 		["FsWatcher", "FsStatWatcher", "ChildProcess", "SpawnedChildProcess"],
