@@ -985,10 +985,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 # Node and ecosystem compatibility
 
-- [ ] Shorten Buffer conversion from dense byte arrays. Alternating 125-135 byte
-      arrays cost about 934 CPU ns per call, against Node's 94 and Bun's 60.
-      For short UTF-8 strings, the gap to Node was 120 ns for `Buffer.from` and
-      150 ns for `write`. Raw Express made 1.3 string conversions per request.
+- [ ] Profile the remaining Buffer allocation and method lookup costs on routed
+      requests. Dense byte arrays still take about 186 CPU ns per conversion,
+      against Node's 93 and Bun's 61. Short UTF-8 conversion and writes trail
+      Node by about 54 and 93 ns respectively on the shared laptop.
 
 - [ ] Profile query serialization and legacy URL parsing on routed requests.
       Three fields cost 570 CPU ns with `querystring.stringify`, 159 on Node and

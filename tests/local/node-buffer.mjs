@@ -259,6 +259,64 @@ check(
 		Buffer.concat([empty, Buffer.from("x")]).toString() === "x",
 );
 
+const numeric = Array.from({ length: 32 }, (_, i) => 256 + i);
+numeric.push(257.9, -257.9, -0, Infinity, NaN, 2 ** 48 + 127, 2 ** 63);
+check(
+	"packed numeric elements wrap after truncation",
+	Buffer.from(numeric).toString("hex") ===
+		"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f01ff0000007f00",
+);
+const sparse = [1, , , 4];
+Object.setPrototypeOf(sparse, { 2: 258 });
+check(
+	"holes look up inherited elements and convert missing ones to zero",
+	Buffer.from(sparse).toString("hex") === "01000204",
+);
+const mutable = [
+	17,
+	{
+		valueOf() {
+			Object.defineProperty(mutable, "2", {
+				get() {
+					return 19;
+				},
+			});
+			return "18";
+		},
+	},
+	0,
+];
+check(
+	"element coercion observes a later accessor installed on the same array",
+	Buffer.from(mutable).toString("hex") === "111213",
+);
+const reads = [];
+const intercepted = new Proxy([1, 2, 3], {
+	get(target, key, receiver) {
+		if (key === "0" || key === "1" || key === "2") {
+			reads.push(key);
+			return 255 - Number(key);
+		}
+		return Reflect.get(target, key, receiver);
+	},
+});
+check(
+	"proxied elements are read in index order",
+	Buffer.from(intercepted).toString("hex") === "fffefd" && reads.join() === "0,1,2",
+);
+let readPastThrow = false;
+const throwing = [1, 2n, 3];
+Object.defineProperty(throwing, "2", {
+	get() {
+		readPastThrow = true;
+		return 3;
+	},
+});
+throws("BigInt elements reject numeric conversion", TypeError, () =>
+	Buffer.from(throwing),
+);
+check("conversion stops at the throwing element", !readPastThrow);
+
 const arrayLike = Buffer.from({ 0: 257, 1: -2, length: "2" });
 check(
 	"array-like length and element coercion",

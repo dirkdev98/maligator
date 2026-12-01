@@ -65,6 +65,30 @@ static bool mal_byte_array_copy_typed_array(
     return true;
 }
 
+// A getter, hole or coercion can change later elements. Consume only the numeric
+// prefix before the first observable lookup, and never reuse the span after it.
+static u32 mal_byte_array_copy_dense_numbers(MalValue source, byte *bytes, u32 length) {
+    MalDenseNumberSpan span;
+    if (!mal_vm_dense_number_storage(source, false, &span) || span.count != length) return 0;
+    u32 index = 0;
+    // Checking a block's tags together lets the compiler pack its low bytes in bulk.
+    enum { BLOCK = 16 };
+    while (length - index >= BLOCK) {
+        const MalValue *values = span.elements + index;
+        MalValue differences = 0;
+        for (u32 j = 0; j < BLOCK; j++) differences |= values[j] ^ MAL_VALUE_INT32;
+        if ((differences & MAL_VALUE_CLASS_MASK) != 0) break;
+        for (u32 j = 0; j < BLOCK; j++) bytes[index + j] = (byte) values[j];
+        index += BLOCK;
+    }
+    while (index < length) {
+        MalValue value = span.elements[index];
+        if (!mal_ops_is_number(value)) break;
+        bytes[index++] = (byte) mal_ops_int32_tagged_number_to_i32(value);
+    }
+    return index;
+}
+
 MalValue mal_node_byte_array_from_array_like(
     MalVm *vm, MalObject *prototype, MalValue source, bool is_buffer
 ) {
@@ -95,8 +119,10 @@ MalValue mal_node_byte_array_from_array_like(
 
     if (mal_value_is_object(source)) {
         MalValue length_value;
-        if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "length"),
-                                 &length_value)) {
+        if (mal_value_is_array_object(source)) {
+            length_value = mal_value_from_u32(mal_value_to_array_object(source)->length);
+        } else if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "length"),
+                                        &length_value)) {
             return mal_value_new_undefined();
         }
         if (mal_value_is_undefined(length_value)) {
@@ -116,12 +142,14 @@ MalValue mal_node_byte_array_from_array_like(
         u32 length = (u32) number;
         MalValue result = mal_byte_array_allocate(vm, prototype, length, false, is_buffer);
         if (mal_value_is_undefined(result)) return result;
+        MalTypedArrayObject *output = mal_value_to_typed_array_object(result);
+        u32 first = mal_byte_array_copy_dense_numbers(source, output->buffer->data, length);
+        if (first == length) return result;
         MalValue roots[2] = {result, mal_value_new_undefined()};
         MalRootSpan root;
         mal_gc_root(&root, roots, 2);
         mal_gc_native_rooted_begin(vm);
-        MalTypedArrayObject *output = mal_value_to_typed_array_object(roots[0]);
-        for (u32 i = 0; i < length; i++) {
+        for (u32 i = first; i < length; i++) {
             MalKey key = mal_key_index(i);
             if (!mal_vm_get_property(vm, source, key, &roots[1])) {
                 mal_gc_native_rooted_end(vm);

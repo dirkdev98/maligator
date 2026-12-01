@@ -184,6 +184,39 @@ static usize mal_utf8_ascii_run_end(const u8 *bytes, usize start, usize end) {
     return i;
 }
 
+static usize mal_utf8_encode_latin1(
+    const u8 *units, usize length, byte *output, usize capacity, usize *read_out
+) {
+    usize read = 0, written = 0;
+    while (read < length && written < capacity) {
+        if (length - read >= sizeof(u64) && capacity - written >= sizeof(u64)) {
+            u64 word;
+            memcpy(&word, units + read, sizeof(word));
+            if ((word & UINT64_C(0x8080808080808080)) == 0) {
+                if (output != nullptr) memcpy(output + written, &word, sizeof(word));
+                read += sizeof(word);
+                written += sizeof(word);
+                continue;
+            }
+        }
+        u8 unit = units[read];
+        if (unit < 0x80) {
+            if (output != nullptr) output[written] = unit;
+            written++;
+        } else {
+            if (capacity - written < 2) break;
+            if (output != nullptr) {
+                output[written] = (byte) (0xC0 | (unit >> 6));
+                output[written + 1] = (byte) (0x80 | (unit & 0x3F));
+            }
+            written += 2;
+        }
+        read++;
+    }
+    *read_out = read;
+    return written;
+}
+
 static bool mal_utf8_string_cursor_ready(MalUtf8StringCursor *cursor) {
     if (cursor->offset < cursor->segment.length) return true;
     cursor->offset = 0;
@@ -225,33 +258,13 @@ static void mal_string_utf8_process(
     bool all_fits = mal_string_length(string) <= capacity / 3;
     while (written < capacity && mal_utf8_string_cursor_ready(&cursor)) {
         if (cursor.segment.latin1) {
-            const u8 *units = cursor.segment.latin1_units;
-            usize start = cursor.offset;
-            usize available = cursor.segment.length - start;
-            if (!all_fits && available > capacity - written) available = capacity - written;
-            usize end = start + available;
-            if (start == 0) {
-                cursor.offset = mal_utf8_ascii_run_end(units, 0, end);
-            } else {
-                while (cursor.offset < end && units[cursor.offset] < 0x80) cursor.offset++;
-            }
-            usize count = cursor.offset - start;
-            if (count != 0) {
-                if (output != nullptr) memcpy(output + written, units + start, count);
-                read += count;
-                written += count;
-                continue;
-            }
-            while (cursor.offset < cursor.segment.length && units[cursor.offset] >= 0x80) {
-                if (!all_fits && capacity - written < 2) goto finished;
-                u8 unit = units[cursor.offset++];
-                if (output != nullptr) {
-                    output[written] = (byte) (0xC0 | (unit >> 6));
-                    output[written + 1] = (byte) (0x80 | (unit & 0x3F));
-                }
-                read++;
-                written += 2;
-            }
+            usize units_read;
+            written += mal_utf8_encode_latin1(cursor.segment.latin1_units + cursor.offset,
+                cursor.segment.length - cursor.offset, output == nullptr ? nullptr : output + written,
+                capacity - written, &units_read);
+            read += units_read;
+            cursor.offset += units_read;
+            if (cursor.offset < cursor.segment.length) goto finished;
             continue;
         }
         while (cursor.offset < cursor.segment.length) {
@@ -303,6 +316,14 @@ void mal_string_utf8_encode_into(
     const MalString *string, byte *output, usize capacity,
     usize *read_out, usize *written_out
 ) {
+    if (string->latin1 && string->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MalStringSegment flat = mal_string_flat_segment((MalString *) string);
+        usize read;
+        usize written = mal_utf8_encode_latin1(flat.latin1_units, flat.length, output, capacity, &read);
+        if (read_out != nullptr) *read_out = read;
+        if (written_out != nullptr) *written_out = written;
+        return;
+    }
     mal_string_utf8_process(string, output, capacity, read_out, written_out);
 }
 
@@ -317,6 +338,12 @@ byte *mal_string_to_utf8(const MalString *string, usize *out_len) {
 }
 
 usize mal_string_utf8_length(const MalString *string) {
+    if (string->latin1 && string->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MalStringSegment flat = mal_string_flat_segment((MalString *) string);
+        usize length = flat.length;
+        for (usize i = 0; i < flat.length; i++) length += flat.latin1_units[i] >> 7;
+        return length;
+    }
     MalStringIterator iterator;
     MalStringSegment segment;
     mal_string_iterator_init(&iterator, string, 0, mal_string_length(string));
