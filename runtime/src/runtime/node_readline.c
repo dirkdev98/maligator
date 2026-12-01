@@ -816,7 +816,12 @@ static MalValue rl_interface_prototype(MalVm *vm, bool promises) {
     return rl_get(vm, interface, "prototype");
 }
 
-/* Writes an ANSI control sequence, or only calls back when there is no stream. */
+static void rl_empty_write_done(MalVm *vm, void *data, MalValue callback, bool is_reject) {
+    (void) data; (void) is_reject;
+    MalValue error = mal_value_new_null();
+    mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, &error, 1);
+}
+
 static MalValue rl_write_sequence(MalVm *vm, MalValue stream, const char *sequence, MalValue callback) {
     if (!mal_value_is_undefined(callback) && !mal_value_is_callable(callback)) {
         mal_node_throw_invalid_arg_type(vm, "callback", "of type function", callback);
@@ -824,8 +829,7 @@ static MalValue rl_write_sequence(MalVm *vm, MalValue stream, const char *sequen
     }
     if (mal_value_is_nil(stream) || sequence == nullptr) {
         if (mal_value_is_callable(callback)) {
-            mal_vm_enqueue_reaction_job(vm, callback, false, mal_value_new_undefined(),
-                mal_value_new_undefined(), mal_value_new_null());
+            mal_vm_enqueue_next_tick_job(vm, rl_empty_write_done, nullptr, callback);
         }
         return mal_value_new_boolean(true);
     }

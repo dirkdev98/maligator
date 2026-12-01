@@ -3251,15 +3251,15 @@ static MalValue node_fs_dir_callback_task(
 }
 
 /* Node delivers Dir callbacks asynchronously even when the result is already known. */
-static void node_fs_dir_defer_callback(MalVm *vm, MalValue callback, MalValue error, MalValue value) {
+static void node_fs_dir_defer_callback(MalVm *vm, MalValue callback, MalValue error, MalValue value, bool next_tick) {
     MalValue slots[] = {callback, error, value};
     MalRootSpan root;
     mal_gc_root(&root, slots, countof(slots));
     MalValue task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, ""), node_fs_dir_callback_task, slots, countof(slots)));
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
+    if (next_tick) mal_vm_enqueue_next_tick(vm, task);
+    else mal_vm_enqueue_reaction_job(vm, task, false, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
     mal_gc_unroot(&root);
 }
 
@@ -3292,7 +3292,7 @@ static MalValue node_fs_dir_read(
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     if (mal_value_is_undefined(roots[0])) result = node_fs_settled_promise(vm, roots[1], true);
-    else node_fs_dir_defer_callback(vm, roots[0], mal_value_new_null(), roots[1]);
+    else node_fs_dir_defer_callback(vm, roots[0], mal_value_new_null(), roots[1], false);
     mal_gc_unroot(&root);
     return result;
 }
@@ -3317,7 +3317,7 @@ static MalValue node_fs_dir_close(
     else roots[1] = node_fs_dir_closed_error(vm);
     MalValue result = mal_value_new_undefined();
     if (!mal_value_is_undefined(roots[0])) {
-        node_fs_dir_defer_callback(vm, roots[0], roots[1], mal_value_new_undefined());
+        node_fs_dir_defer_callback(vm, roots[0], roots[1], mal_value_new_undefined(), !open);
     } else {
         result = node_fs_settled_promise(vm, open ? mal_value_new_undefined() : roots[1], open);
     }
@@ -6987,8 +6987,7 @@ static MalValue node_fs_watcher_close(
     MalValue task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "emitCloseNT"), node_fs_watch_tick, &receiver, 1));
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, task);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }

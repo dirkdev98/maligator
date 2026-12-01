@@ -1938,8 +1938,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
         MalValue aborted;
         if (!mal_vm_get_property(vm, roots[1], mal_ncp_name_key(vm, "aborted"), &aborted)) goto done;
         if (mal_value_is_truthy(aborted)) {
-            mal_vm_enqueue_reaction_job(vm, roots[2], false, mal_value_new_undefined(),
-                mal_value_new_undefined(), mal_value_new_undefined());
+            mal_vm_enqueue_next_tick(vm, roots[2]);
         } else {
             MalValue listen[3] = {mal_ncp_string(vm, "abort"), roots[2], mal_value_new_undefined()};
             MalRootSpan listen_root;

@@ -1883,7 +1883,6 @@ static MalValue net_coded_error(MalVm *vm, MalIntrinsic prototype, const char *m
     return error;
 }
 
-/* Node's process.nextTick ordering is approximated by a reaction job. */
 static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallback callback, MalValue *slots, i32 count) {
     MalValue values[3] = {receiver, count > 0 ? slots[0] : mal_value_new_undefined(),
         count > 1 ? slots[1] : mal_value_new_undefined()};
@@ -1892,8 +1891,7 @@ static void net_next_tick(MalVm *vm, MalValue receiver, MalNativeFunctionCallbac
     MalValue task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "serverTick"), callback, values, 3));
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, task);
     mal_gc_unroot(&root);
 }
 

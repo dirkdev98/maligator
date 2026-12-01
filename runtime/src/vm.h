@@ -1978,6 +1978,11 @@ typedef struct {
     i32 capacity;
 } MalConstantPages;
 
+typedef struct MalJobQueue {
+    struct MalJob *head;
+    struct MalJob *tail;
+} MalJobQueue;
+
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
     // keeps each access within a load's immediate offset.
@@ -2254,13 +2259,8 @@ typedef struct MalVm {
     /** Kept indirect so literal CommonJS graphs can omit the dynamic builtin registry. */
     MalValue (*node_builtin_loader)(struct MalVm *vm, MalString *name);
 
-    /**
-     * PromiseJobs microtask queue (singly-linked FIFO). Settling a promise and
-     * Promise.prototype.then append jobs here; the top-level loop drains them to
-     * empty at a baseline frame count. See microtask.h.
-     */
-    struct MalJob *job_head;
-    struct MalJob *job_tail;
+    MalJobQueue microtasks;
+    MalJobQueue next_ticks;
     /** Reclaimable isolate-owned blocks backing pending, queued, active, and free jobs. */
     struct MalJobBlock *job_blocks;
     struct MalJobBlock *job_active_block;

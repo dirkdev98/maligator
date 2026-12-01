@@ -1060,6 +1060,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       are module state only today. util.throttle as Node 26 defines it. url.parse
       emits no DEP0169 warning, and ASCII hostnames skip Node's toASCII validation.
 
+- [ ] Match Node's tick ordering for dgram sends and literal DNS lookups. For
+      `fs.Dir.read(callback)`, distinguish an entry already in Node's directory
+      buffer (next tick) from a read that refills the buffer (I/O completion).
+
+- [ ] Carry the resolved Node entry module format into the runtime image. ES module
+      evaluation runs inside a microtask checkpoint, so promises and top-level
+      await continuations run before ticks queued during entry. CommonJS starts
+      at a script boundary. Cover both package types for a `.js` entry.
+
 - [ ] node:stream: middle generator stages in pipeline receive the previous
       Readable itself, where Node wraps it with fromReadable.
 

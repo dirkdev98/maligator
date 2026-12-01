@@ -2456,7 +2456,10 @@ static void mal_gc_scan_roots(MalVm *vm) {
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_NATIVE_SOURCE_CACHE].root_scan_slots, vm->native_source_cache.capacity);
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_NATIVE_SOURCE_CACHE].root_values, (u64) vm->native_source_cache.size * 2);
 
-    for (MalJob *job = vm->job_head; job != nullptr; job = job->next) {
+    for (MalJob *job = vm->next_ticks.head; job != nullptr; job = job->next) {
+        mal_gc_mark_job(job);
+    }
+    for (MalJob *job = vm->microtasks.head; job != nullptr; job = job->next) {
         mal_gc_mark_job(job);
     }
     if (vm->active_job != nullptr) {

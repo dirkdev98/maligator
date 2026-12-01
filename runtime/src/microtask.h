@@ -6,7 +6,7 @@
 typedef struct MalVm MalVm;
 typedef struct MalAsyncContext MalAsyncContext;
 
-/** A runtime continuation run as a microtask, without a JavaScript function object. */
+/** A queued runtime continuation, without a JavaScript function object. */
 typedef void (*MalHostJobFn)(MalVm *vm, void *data, MalValue argument, bool is_reject);
 
 /**
@@ -130,11 +130,16 @@ void mal_vm_free_pending_jobs(MalVm *vm, MalJob *list);
 /** Free every VM-owned job block at teardown. */
 void mal_vm_free_job_pool(MalVm *vm);
 
-/** Append a promise-reaction job to the microtask queue. */
 /** Queue `fn(vm, data, argument, is_reject)` where a promise reaction would run.
  * `argument` stays reachable until the job runs; `data` is owned by the caller. */
 void mal_vm_enqueue_host_job(
     MalVm *vm, MalHostJobFn fn, void *data, bool is_reject, MalValue argument);
+
+/** Queue a host tick with one traced argument and caller-owned data. */
+void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument);
+
+/** Call a Node callback with no arguments when the next tick queue drains. */
+void mal_vm_enqueue_next_tick(MalVm *vm, MalValue callback);
 
 void mal_vm_enqueue_reaction_job(
     MalVm *vm,
@@ -206,13 +211,11 @@ void mal_vm_enqueue_promise_adoption_job(
     MalValue target_constructor
 );
 
-/** True when at least one microtask is queued. */
+/** True when a tick or a microtask is queued. */
 bool mal_vm_has_pending_jobs(const MalVm *vm);
 
 /**
- * Run queued microtasks until the queue is empty. Must be called only at a
- * baseline frame count (the top-level frame has returned), never re-entrantly
- * from inside a running job — reaction handlers re-enter the interpreter via
- * mal_vm_call_value, and draining at a baseline keeps that nesting flat.
+ * Drain ticks, then microtasks, repeating before reporting rejections. Call at a
+ * baseline frame count so handlers re-enter the interpreter without nesting drains.
  */
 void mal_vm_drain_microtasks(MalVm *vm);

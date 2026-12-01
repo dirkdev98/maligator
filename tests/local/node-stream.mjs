@@ -25,8 +25,8 @@ function check(condition, name) {
 	else console.log("FAIL: " + name);
 }
 
-async function settle() {
-	for (let i = 0; i < 8; i++) await Promise.resolve();
+function onEvent(stream, event) {
+	return new Promise((resolve) => stream.once(event, resolve));
 }
 
 async function main() {
@@ -194,10 +194,11 @@ async function main() {
 	endingDestination.on("finish", () => {
 		pipeFinished = true;
 	});
+	const pipeFinish = onEvent(endingDestination, "finish");
 	endingSource.pipe(endingDestination);
 	endingSource.push("last");
 	endingSource.push(null);
-	await settle();
+	await pipeFinish;
 	check(pipeFinished && endingDestination.writableFinished, "pipe ends destination");
 
 	function MemoryWritable() {
@@ -212,10 +213,11 @@ async function main() {
 	const writable = new MemoryWritable();
 	const writableOrder = [];
 	writable.on("finish", () => writableOrder.push("finish"));
+	const writableFinish = onEvent(writable, "finish");
 	check(writable.write("x", () => writableOrder.push("write")) === true, "write return");
 	writable.end("y", () => writableOrder.push("end"));
 	check(writableOrder.length === 0, "write and end callbacks are deferred");
-	await settle();
+	await writableFinish;
 	check(
 		writable.chunks.join(",") === "x:buffer,y:buffer" &&
 			writableOrder.join(",") === "write,end,finish" &&
@@ -243,13 +245,14 @@ async function main() {
 	transform.on("data", (chunk) => transformed.push(chunk));
 	transform.on("end", () => transformOrder.push("end"));
 	transform.on("finish", () => transformOrder.push("finish"));
+	const transformFinish = onEvent(transform, "finish");
 	transform.write("one", () => transformOrder.push("write"));
 	transform.end("two", "latin1", () => transformOrder.push("end-callback"));
 	check(
-		transformed.length === 0 && transformOrder.length === 0,
-		"transform completion is deferred",
+		transformed.join(",") === "one!,two!,flush" && transformOrder.length === 0,
+		"synchronous transform output precedes deferred write and end callbacks",
 	);
-	await settle();
+	await transformFinish;
 	check(
 		transform.calls.join(",") === "one:null,two:latin1" &&
 			transformed.join(",") === "one!,two!,flush",
@@ -272,10 +275,15 @@ async function main() {
 	};
 	deferred.on("data", (chunk) => deferredOutput.push(chunk));
 	deferred.write("a", () => deferredCallbacks.push("a"));
-	deferred.write("b", () => deferredCallbacks.push("b"));
+	const lastWrite = new Promise((resolve) => {
+		deferred.write("b", () => {
+			deferredCallbacks.push("b");
+			resolve();
+		});
+	});
 	check(deferredOutput.length === 0, "transform serializes pending writes");
 	completeFirst(null, "a");
-	await settle();
+	await lastWrite;
 	check(
 		deferredOutput.join(",") === "a,b" && deferredCallbacks.join(",") === "a,b",
 		"native transform callback retains queue",
@@ -288,12 +296,13 @@ async function main() {
 	failed._transform = (chunk, encoding, done) => done(failure);
 	failed.on("error", (error) => failureOrder.push(error === failure ? "error" : "wrong"));
 	failed.on("close", () => failureOrder.push("close"));
+	const failedClose = onEvent(failed, "close");
 	failed.write("bad", (error) => {
 		callbackError = error;
 		failureOrder.push("callback");
 	});
 	check(failureOrder.length === 0, "transform errors are deferred");
-	await settle();
+	await failedClose;
 	failed.destroy(failure);
 	check(
 		callbackError === failure &&
@@ -314,8 +323,9 @@ async function main() {
 	});
 	const optionOutput = [];
 	optionTransform.on("data", (chunk) => optionOutput.push(chunk));
+	const optionEnd = onEvent(optionTransform, "end");
 	optionTransform.end("value");
-	await settle();
+	await optionEnd;
 	check(
 		optionOutput.join(",") === "value-option,option-flush",
 		"constructor transform and flush options",
@@ -324,9 +334,10 @@ async function main() {
 	const duplex = new Duplex();
 	const duplexData = [];
 	duplex.on("data", (chunk) => duplexData.push(chunk));
+	const duplexFinish = onEvent(duplex, "finish");
 	duplex.push("read");
 	duplex.end();
-	await settle();
+	await duplexFinish;
 	check(
 		duplexData.join(",") === "read" && duplex.writableFinished && duplex.readable,
 		"duplex combines independent sides",
@@ -363,17 +374,13 @@ async function main() {
 	backpressured.on("drain", () => backpressureOrder.push("drain"));
 	check(
 		backpressured.write("ab", () => backpressureOrder.push("callback")) === false &&
-			backpressured._writableState.length === 2 &&
-			backpressured._writableState.needDrain,
+			backpressured.writableLength === 2,
 		"finite highWaterMark return and buffered length",
 	);
 	releaseBackpressure();
-	check(backpressureOrder.length === 0, "synchronous write done remains deferred");
-	await Promise.resolve();
 	check(
-		backpressureOrder.join(",") === "callback,drain" &&
-			backpressured._writableState.length === 0 &&
-			!backpressured._writableState.needDrain,
+		backpressureOrder.join(",") === "drain,callback" &&
+			backpressured.writableLength === 0,
 		"buffer drain transition",
 	);
 
@@ -386,8 +393,9 @@ async function main() {
 			done();
 		},
 	});
+	const decodedFinish = onEvent(decodedWritable, "finish");
 	decodedWritable.end("€");
-	await settle();
+	await decodedFinish;
 	check(
 		Buffer.isBuffer(decodedChunk) &&
 			decodedChunk.toString() === "€" &&
@@ -407,8 +415,9 @@ async function main() {
 			done();
 		},
 	});
+	const undecodedFinish = onEvent(undecodedWritable, "finish");
 	undecodedWritable.end("text", "utf8");
-	await settle();
+	await undecodedFinish;
 	check(
 		undecodedChunk === "text" &&
 			undecodedEncoding === "utf8" &&
@@ -429,11 +438,14 @@ async function main() {
 	finalWritable.on("finish", () => {
 		finalFinished = true;
 	});
+	const finalFinish = onEvent(finalWritable, "finish");
 	finalWritable.end("value");
-	await settle();
-	check(!finalFinished, "writable finish waits for final callback");
+	check(
+		typeof finalDone === "function" && !finalFinished,
+		"end starts final and waits for its callback",
+	);
 	finalDone();
-	await settle();
+	await finalFinish;
 	check(finalFinished, "writable final callback completes finish");
 
 	const multiSource = new Readable();
@@ -492,11 +504,12 @@ async function main() {
 		else done(null, chunk);
 	};
 	queuedFailure.on("error", () => {});
+	const queuedClose = onEvent(queuedFailure, "close");
 	queuedFailure.write("first", (error) => queuedErrors.push(["first", error]));
 	queuedFailure.write("second", (error) => queuedErrors.push(["second", error]));
 	queuedFailure.end((error) => queuedErrors.push(["end", error]));
 	failQueued(queuedError);
-	await settle();
+	await queuedClose;
 	check(
 		queuedErrors.length === 3 &&
 			queuedErrors.every((entry) => entry[1] === queuedError) &&
@@ -513,12 +526,12 @@ async function main() {
 		finishFlush = done;
 	};
 	flushFailure.on("error", () => {});
+	const flushClose = onEvent(flushFailure, "close");
 	flushFailure.end("value", (error) => {
 		flushCallbackError = error;
 	});
-	await settle();
 	finishFlush(flushError);
-	await settle();
+	await flushClose;
 	check(
 		flushCallbackError === flushError && flushFailure.destroyed,
 		"end callback receives asynchronous flush error",
@@ -531,10 +544,11 @@ async function main() {
 		throw syncWriteError;
 	};
 	syncWriteFailure.on("error", () => {});
+	const syncWriteClose = onEvent(syncWriteFailure, "close");
 	syncWriteFailure.write("value", (error) => {
 		syncWriteCallbackError = error;
 	});
-	await settle();
+	await syncWriteClose;
 	check(
 		syncWriteCallbackError === syncWriteError && syncWriteFailure.destroyed,
 		"synchronous _write throw fails and destroys",
@@ -547,10 +561,11 @@ async function main() {
 		throw syncTransformError;
 	};
 	syncTransformFailure.on("error", () => {});
+	const syncTransformClose = onEvent(syncTransformFailure, "close");
 	syncTransformFailure.write("value", (error) => {
 		syncTransformCallbackError = error;
 	});
-	await settle();
+	await syncTransformClose;
 	check(
 		syncTransformCallbackError === syncTransformError && syncTransformFailure.destroyed,
 		"synchronous _transform throw fails and destroys",
@@ -564,10 +579,11 @@ async function main() {
 		throw syncFlushError;
 	};
 	syncFlushFailure.on("error", () => {});
+	const syncFlushClose = onEvent(syncFlushFailure, "close");
 	syncFlushFailure.end("value", (error) => {
 		syncFlushCallbackError = error;
 	});
-	await settle();
+	await syncFlushClose;
 	check(
 		syncFlushCallbackError === syncFlushError && syncFlushFailure.destroyed,
 		"synchronous _flush throw fails and destroys",
@@ -649,9 +665,10 @@ async function main() {
 			watchedWritable.listenerCount("close") === 1,
 		"finished registers lifecycle listeners and returns cleanup",
 	);
+	const watchedFinish = onEvent(watchedWritable, "finish");
 	watchedWritable.end("watched");
 	finishedSync = false;
-	await settle();
+	await watchedFinish;
 	check(
 		finishedCalled === 1 && finishedArgumentCount === 0,
 		"finished reports successful writable completion once",
@@ -665,12 +682,16 @@ async function main() {
 	);
 	let alreadyFinishedSync = true;
 	let alreadyFinishedDeferred = false;
-	const cleanupAlreadyFinished = finished(watchedWritable, () => {
-		alreadyFinishedDeferred = !alreadyFinishedSync;
+	let cleanupAlreadyFinished;
+	const alreadyFinished = new Promise((resolve) => {
+		cleanupAlreadyFinished = finished(watchedWritable, () => {
+			alreadyFinishedDeferred = !alreadyFinishedSync;
+			resolve();
+		});
 	});
 	alreadyFinishedSync = false;
 	check(!alreadyFinishedDeferred, "already-finished callback starts deferred");
-	await settle();
+	await alreadyFinished;
 	check(alreadyFinishedDeferred, "already-finished callback remains asynchronous");
 	cleanupAlreadyFinished();
 
@@ -679,8 +700,9 @@ async function main() {
 	finished(prematurelyClosed, (error) => {
 		prematureError = error;
 	});
+	const prematureClose = onEvent(prematurelyClosed, "close");
 	prematurelyClosed.destroy();
-	await settle();
+	await prematureClose;
 	check(
 		prematureError instanceof Error &&
 			prematureError.code === "ERR_STREAM_PREMATURE_CLOSE",
@@ -703,6 +725,10 @@ async function main() {
 	let pipelineSync = true;
 	let pipelineCallbackCount = 0;
 	let pipelineArgumentCount = -1;
+	let completePipeline;
+	const pipelineDone = new Promise((resolve) => {
+		completePipeline = resolve;
+	});
 	const pipelineReturn = pipeline(
 		pipelineSource,
 		pipelineTransform,
@@ -714,13 +740,14 @@ async function main() {
 				!pipelineSync && error === undefined && value === undefined,
 				"pipeline callback success values and timing",
 			);
+			completePipeline();
 		},
 	);
 	check(pipelineReturn === pipelineDestination, "pipeline returns destination");
 	pipelineSource.push("hello");
 	pipelineSource.push(null);
 	pipelineSync = false;
-	await settle();
+	await pipelineDone;
 	check(
 		pipelineChunks.join(",") === "HELLO" &&
 			pipelineCallbackCount === 1 &&

@@ -904,8 +904,8 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->node_v8_expose_gc = false;
     vm->node_builtin_loader = nullptr;
 
-    vm->job_head = nullptr;
-    vm->job_tail = nullptr;
+    vm->microtasks = (MalJobQueue) {};
+    vm->next_ticks = (MalJobQueue) {};
     vm->job_blocks = nullptr;
     vm->job_active_block = nullptr;
     vm->job_idle_block_count = 0;
@@ -1254,8 +1254,8 @@ void mal_vm_free(MalVm *vm) {
     // jobs). The MalValues they hold live in the heap, freed below.
     // Jobs are slab-owned; the block teardown below releases queued and pooled
     // nodes together after their heap values no longer need tracing.
-    vm->job_head = nullptr;
-    vm->job_tail = nullptr;
+    vm->microtasks = (MalJobQueue) {};
+    vm->next_ticks = (MalJobQueue) {};
 
     free(vm->unhandled_rejections);
     vm->unhandled_rejections = nullptr;
@@ -4504,7 +4504,9 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
         vm->unhandled_count = 0;
         return;
     }
-    for (i32 i = 0; i < vm->unhandled_count; i++) {
+    // A listener can reject another promise and queue a handler for it in this turn.
+    i32 batch_count = vm->unhandled_count;
+    for (i32 i = 0; i < batch_count; i++) {
         MalValue promise_value = vm->unhandled_rejections[i];
         if (!mal_value_is_promise_object(promise_value)) {
             continue;
@@ -4531,7 +4533,11 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
             break;
         }
     }
-    vm->unhandled_count = 0;
+    vm->unhandled_count -= batch_count;
+    if (vm->unhandled_count > 0) {
+        memmove(vm->unhandled_rejections, vm->unhandled_rejections + batch_count,
+            sizeof(MalValue) * (usize) vm->unhandled_count);
+    }
 }
 
 void mal_vm_run(MalVm *vm, MalCallable *callable) {

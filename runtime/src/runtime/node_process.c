@@ -281,6 +281,10 @@ static MalValue mal_process_next_tick(
             "nextTick callback must be a function");
         return mal_value_new_undefined();
     }
+    if (argc == 1) {
+        mal_vm_enqueue_next_tick(vm, args[0]);
+        return MAL_VALUE_UNDEFINED;
+    }
     MalValue task = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(
             &vm->heap,
@@ -290,9 +294,7 @@ static MalValue mal_process_next_tick(
             mal_process_next_tick_task, args, argc));
     MalRootSpan root;
     mal_gc_root(&root, &task, 1);
-    mal_vm_enqueue_reaction_job(vm, task, false,
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, task);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
@@ -759,8 +761,7 @@ static MalValue mal_process_stdio_write(
                 mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
                 mal_intrinsic_ascii(vm, (const byte *) "writeComplete"),
                 mal_process_stdio_complete, roots, 3));
-        mal_vm_enqueue_reaction_job(vm, roots[3], false,
-            mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined());
+        mal_vm_enqueue_next_tick(vm, roots[3]);
     }
     mal_gc_unroot(&root);
     return mal_value_new_boolean(write_error == 0);

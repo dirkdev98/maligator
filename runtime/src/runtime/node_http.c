@@ -420,8 +420,7 @@ static void http_enqueue_destroy_task(
         mal_intrinsic_ascii(vm, (const byte *) name), callback, slots, count));
     MalRootSpan root;
     mal_gc_root(&root, &task, 1);
-    mal_vm_enqueue_reaction_job(vm, task, false, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, task);
     mal_gc_unroot(&root);
 }
 
@@ -1202,8 +1201,7 @@ static MalValue http_socket_destroy(
     roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_static_ascii(vm, (const byte *) "socketClose"), http_socket_destroy_task, roots, 2));
-    mal_vm_enqueue_reaction_job(vm, roots[2], false, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, roots[2]);
     mal_gc_unroot(&root);
     return receiver;
 }
@@ -5848,8 +5846,7 @@ static MalValue http_server_queue_event(MalVm *vm, MalValue server, MalValue err
     roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, "serverEvent"), http_server_emit_task, roots, 2));
-    mal_vm_enqueue_reaction_job(vm, roots[2], false, mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined());
+    mal_vm_enqueue_next_tick(vm, roots[2]);
     MalValue task = roots[2];
     mal_gc_unroot(&root);
     return task;

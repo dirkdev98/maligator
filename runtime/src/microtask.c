@@ -222,13 +222,13 @@ void mal_vm_free_job_pool(MalVm *vm) {
     vm->job_idle_block_count = 0;
 }
 
-static void mal_vm_enqueue(MalVm *vm, MalJob *job) {
-    if (vm->job_tail == nullptr) {
-        vm->job_head = job;
+static void mal_job_enqueue(MalJobQueue *queue, MalJob *job) {
+    if (queue->tail == nullptr) {
+        queue->head = job;
     } else {
-        vm->job_tail->next = job;
+        queue->tail->next = job;
     }
-    vm->job_tail = job;
+    queue->tail = job;
 }
 
 void mal_vm_enqueue_pending_job(MalVm *vm, MalJob *job, bool is_reject, MalValue argument) {
@@ -242,7 +242,7 @@ void mal_vm_enqueue_pending_job(MalVm *vm, MalJob *job, bool is_reject, MalValue
     job->next = nullptr;
     if (job->kind == MAL_JOB_ASYNC_AWAIT) MAL_PERF_COUNT(promise_await_typed_jobs);
     else if (job->kind == MAL_JOB_PROMISE_COMBINATOR) MAL_PERF_COUNT(promise_combinator_typed_jobs);
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_async_from_sync_job(
@@ -257,7 +257,7 @@ void mal_vm_enqueue_async_from_sync_job(
     job->is_reject = is_reject;
     job->iterator_done = done;
     job->close_on_rejection = close_on_rejection;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_dispose_resources_job(
@@ -270,7 +270,7 @@ void mal_vm_enqueue_dispose_resources_job(
     job->as.reaction.cap_reject = realm_anchor;
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_reaction_job(
@@ -283,7 +283,7 @@ void mal_vm_enqueue_reaction_job(
     job->as.reaction.cap_reject = cap_reject;
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_promise_combinator_job(MalVm *vm, MalValue state, u32 index, MalValue realm_anchor, bool is_reject, MalValue argument) {
@@ -294,7 +294,7 @@ void mal_vm_enqueue_promise_combinator_job(MalVm *vm, MalValue state, u32 index,
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
     MAL_PERF_COUNT(promise_combinator_typed_jobs);
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_await_job(MalVm *vm, MalValue state, bool is_reject, MalValue argument) {
@@ -305,7 +305,7 @@ void mal_vm_enqueue_await_job(MalVm *vm, MalValue state, bool is_reject, MalValu
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
     MAL_PERF_COUNT(promise_await_typed_jobs);
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_async_generator_return_job(
@@ -317,10 +317,10 @@ void mal_vm_enqueue_async_generator_return_job(
     job->as.reaction.cap_reject = MAL_VALUE_UNDEFINED;
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
-void mal_vm_enqueue_host_job(
+static MalJob *mal_host_job_new(
     MalVm *vm, MalHostJobFn fn, void *data, bool is_reject, MalValue argument
 ) {
     MalJob *job = mal_job_new(vm, MAL_JOB_HOST_CALLBACK, false);
@@ -328,7 +328,27 @@ void mal_vm_enqueue_host_job(
     job->as.host.fn = fn;
     job->as.host.data = data;
     job->as.host.argument = argument;
-    mal_vm_enqueue(vm, job);
+    return job;
+}
+
+void mal_vm_enqueue_host_job(
+    MalVm *vm, MalHostJobFn fn, void *data, bool is_reject, MalValue argument
+) {
+    mal_job_enqueue(&vm->microtasks, mal_host_job_new(vm, fn, data, is_reject, argument));
+}
+
+void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument) {
+    mal_job_enqueue(&vm->next_ticks, mal_host_job_new(vm, fn, data, false, argument));
+}
+
+static void mal_run_next_tick(MalVm *vm, void *data, MalValue callback, bool is_reject) {
+    (void) data;
+    (void) is_reject;
+    mal_vm_call_value(vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
+}
+
+void mal_vm_enqueue_next_tick(MalVm *vm, MalValue callback) {
+    mal_vm_enqueue_next_tick_job(vm, mal_run_next_tick, nullptr, callback);
 }
 
 void mal_vm_enqueue_thenable_job(
@@ -339,7 +359,7 @@ void mal_vm_enqueue_thenable_job(
     job->as.thenable.thenable = thenable;
     job->as.thenable.resolve_fn = resolve_fn;
     job->as.thenable.reject_fn = reject_fn;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 void mal_vm_enqueue_promise_adoption_job(
@@ -351,11 +371,11 @@ void mal_vm_enqueue_promise_adoption_job(
     job->as.thenable.thenable = source;
     job->as.thenable.resolve_fn = target;
     job->as.thenable.reject_fn = target_constructor;
-    mal_vm_enqueue(vm, job);
+    mal_job_enqueue(&vm->microtasks, job);
 }
 
 bool mal_vm_has_pending_jobs(const MalVm *vm) {
-    return vm->job_head != nullptr;
+    return vm->microtasks.head != nullptr || vm->next_ticks.head != nullptr;
 }
 
 /**
@@ -597,16 +617,16 @@ static void mal_vm_enter_job_context(
     }
 }
 
-void mal_vm_drain_microtasks(MalVm *vm) {
+static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     MalAsyncContext *caller_context = vm->async_context;
     MalAsyncContextScope async_scope;
     bool async_scope_active = false;
     // A terminating isolate runs no further JS; queued jobs are freed at teardown.
-    while (vm->job_head != nullptr && !mal_gc_terminating()) {
-        MalJob *job = vm->job_head;
-        vm->job_head = job->next;
-        if (vm->job_head == nullptr) {
-            vm->job_tail = nullptr;
+    while (queue->head != nullptr && !mal_gc_terminating()) {
+        MalJob *job = queue->head;
+        queue->head = job->next;
+        if (queue->head == nullptr) {
+            queue->tail = nullptr;
         }
 
         // Keep the dequeued job's MalValues reachable: the handler can trigger a
@@ -671,9 +691,18 @@ void mal_vm_drain_microtasks(MalVm *vm) {
     } else {
         vm->async_context = caller_context;
     }
+}
 
-    // Microtask checkpoint: report promises that rejected and were never handled,
-    // and release WeakRef targets pinned during this turn (ClearKeptObjects).
-    mal_vm_report_unhandled_rejections(vm);
+void mal_vm_drain_microtasks(MalVm *vm) {
+    // Ticks queued by microtasks wait for the entire microtask checkpoint.
+    while ((mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0) &&
+        vm->completion.kind != MAL_COMPLETION_THROW && !mal_gc_terminating()) {
+        if (vm->next_ticks.head != nullptr) mal_vm_drain_queue(vm, &vm->next_ticks);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
+        if (vm->unhandled_count > 0 && vm->next_ticks.head == nullptr && !mal_gc_terminating()) {
+            mal_vm_report_unhandled_rejections(vm);
+        }
+    }
     mal_vm_clear_kept_objects(vm);
 }
