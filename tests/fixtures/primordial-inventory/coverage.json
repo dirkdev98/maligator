@@ -15782,15 +15782,15 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype\",\"destroy\"]",
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype\",\"getName\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype"
 			],
-			"key": "destroy",
+			"key": "getName",
 			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -15808,10 +15808,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.destroy\",\"length\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy",
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.getName\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"key": "length",
 			"kind": "data",
@@ -15820,10 +15820,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.destroy\",\"name\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy",
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.getName\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"key": "name",
 			"kind": "data",
@@ -16049,6 +16049,300 @@
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"_events\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "_events",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"_eventsCount\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "_eventsCount",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"_maxListeners\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "_maxListeners",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"options\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "options",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"defaultPort\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "defaultPort",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"protocol\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "protocol",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"requests\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "requests",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"sockets\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "sockets",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"freeSockets\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "freeSockets",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"keepAliveMsecs\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "keepAliveMsecs",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"keepAlive\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "keepAlive",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"maxSockets\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "maxSockets",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"maxFreeSockets\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "maxFreeSockets",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"scheduling\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "scheduling",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"maxTotalSockets\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "maxTotalSockets",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"totalSocketCount\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "totalSocketCount",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"agentKeepAliveTimeoutBuffer\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "agentKeepAliveTimeoutBuffer",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent\",\"symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent",
+				"mal_host_install_node_https:globalAgent"
+			],
+			"key": "symbol:globalThis.process.[[Prototype]].[[SymbolKey:kCapture]]",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent.options\",\"keepAlive\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options"
+			],
+			"key": "keepAlive",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent.options\",\"scheduling\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options"
+			],
+			"key": "scheduling",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent.options\",\"timeout\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options"
+			],
+			"key": "timeout",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent.options\",\"noDelay\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options"
+			],
+			"key": "noDelay",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].globalAgent.options\",\"path\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].globalAgent.options"
+			],
+			"key": "path",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -45928,6 +46222,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"getName\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
+			"key": "getName",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype"],
@@ -45951,6 +46255,26 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -154004,29 +154328,29 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.destroy\",\"<call>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy",
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.getName\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"task": "N-06",
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.destroy\",\"<construct>\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy",
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:https\\\"].Agent.prototype.getName\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -169248,6 +169572,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -309614,9 +309958,9 @@
 			"identities": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy",
+			"id": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName",
 			"identities": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.destroy"
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:https\"].Agent.prototype.getName"
 			]
 		},
 		{
@@ -311573,6 +311917,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy",
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.destroy"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName",
+			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.Agent.prototype.getName"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest",
