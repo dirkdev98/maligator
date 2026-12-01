@@ -41,6 +41,32 @@
 			"controls": []
 		},
 		{
+			"id": "node-event-emit",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["listener-lookup", "event-dispatch"],
+			"inputShape": "Dispatch one argument to a persistent listener on a string event.",
+			"unit": "events",
+			"sourceSeam": "runtime/src/runtime/node_events.c",
+			"fixture": "cases/node-event-emit.mjs",
+			"controls": []
+		},
+		{
+			"id": "node-event-emit-symbol",
+			"group": "runtime",
+			"suite": "runtime",
+			"owner": "node-stream-events",
+			"category": "api-builtins",
+			"mechanisms": ["listener-lookup", "event-dispatch"],
+			"inputShape": "Dispatch three arguments to two persistent listeners on a Symbol event.",
+			"unit": "events",
+			"sourceSeam": "runtime/src/runtime/node_events.c",
+			"fixture": "cases/node-event-emit-symbol.mjs",
+			"controls": []
+		},
+		{
 			"id": "node-event-once-emit",
 			"group": "runtime",
 			"suite": "runtime",

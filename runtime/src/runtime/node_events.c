@@ -88,10 +88,16 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
     if (!ee_require_receiver(vm, receiver, &object)) {
         return nullptr;
     }
-    MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
-    if (lookup.present && mal_value_is_object(lookup.desc.value)) {
-        return mal_value_to_object(lookup.desc.value);
+    // Constructed emitters and streams install _events first. Mixins can put it anywhere.
+    MalValue table;
+    if (mal_shape_slot_holds_data_key(object->shape, 0,
+            mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))) {
+        table = mal_object_field_load_shaped(object, 0);
+    } else {
+        MalPropertyLookup lookup = mal_object_get_own_static(vm, object, (const byte *) "_events");
+        table = lookup.present ? lookup.desc.value : mal_value_new_undefined();
     }
+    if (mal_value_is_object(table)) return mal_value_to_object(table);
     if (!create) {
         return nullptr;
     }
@@ -122,11 +128,17 @@ static i32 ee_event_count(MalVm *vm, MalValue receiver) {
 }
 
 static MalValue ee_listener_value(MalObject *events, MalKey event) {
-    // A shaped event name is a data slot; only an overflow table needs the full lookup.
+    const MalShape *shape = events->shape;
+    if (shape->inline_count == 1 && shape->props[0].key == event.value) {
+        return mal_object_field_load_shaped(events, 0);
+    }
     if (event.kind == MAL_KEY_STRING) {
-        i32 index = mal_shape_find(events->shape, event, MAL_SHAPE_FIND_GET_OWN);
-        if (index >= 0) return mal_object_field_load(events, events->shape->props[index].slot);
-        if (mal_object_overflow(events) == nullptr) return mal_value_new_undefined();
+        i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
+        if (index >= 0) return mal_object_field_load_shaped(events, shape->props[index].slot);
+        MalTable *overflow = mal_object_overflow(events);
+        if (overflow == nullptr || events->overflow_private_only) return mal_value_new_undefined();
+        MalPropertyLookup lookup = mal_property_lookup(overflow, event);
+        return lookup.present ? lookup.desc.value : mal_value_new_undefined();
     }
     MalPropertyLookup lookup = mal_object_get_own(events, event);
     return lookup.present ? lookup.desc.value : mal_value_new_undefined();

@@ -610,15 +610,11 @@ distinct when measuring text work.
       Borrowed own-property checks on ordinary records now do a presence lookup.
 
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
-      Above an empty handler that also drains the request, raw-body takes about
-      33.8k retired instructions per POST against Node's 12.3k and Bun's 11.3k
-      (eight in flight), and plain `data` and `end` listeners 8.7k against 0.9k.
-      A diagnostic build attributes about 4.3k to adding listeners, 5.4k to
-      removing them, 3.8k to Readable wrappers and resume, 2.0k to the decoder and
-      26.2k to event delivery including the JavaScript callbacks and `res.end`.
-      Cheaper listener deletion and forwarding sped up their own microbenchmarks
-      by 5-8% without moving the per-POST count, so start from event delivery and
-      from the iconv-lite decoder and AsyncResource callback, measured separately.
+      With eight POSTs in flight, raw-body takes about 32.8k instructions above
+      an empty handler that also drains the body (Node 13.3k, Bun 10.6k).
+      Measure iconv-lite decoder construction, the AsyncResource callback and
+      `res.end` separately. The event-delivery count includes the listener bodies.
+      Keep the sequential POST control, where the lookup change was inconclusive.
       Keep gross and control-subtracted counts.
 
 - [ ] Bound remaining String and traversal costs before extending specialization:
@@ -644,12 +640,15 @@ distinct when measuring text work.
       allocate two queue arrays. Measure their use in an HTTP request before changing
       when they are created.
 
-- [ ] Reduce EventEmitter listener costs. Registering and firing a one-shot listener
-      took about 108 ns locally (Node 66 ns, Bun 29 ns). Measure the wrapper and
-      its own `listener` property separately from dispatch. Hot `emit` also spends
-      time on key conversion, listener lookup and the generic call. In-process
-      Express saw only 4.4 avoided static key constructions and 1.6 potential
-      shape-and-event listener hits per request. Both probes stayed within noise.
+- [ ] Reduce EventEmitter listener costs. Isolate the creation of a once wrapper
+      and its own `listener` property from removal and dispatch. One persistent
+      string listener with one argument takes about 585 instructions per emit,
+      against 343 on Node. Listener arrays are copied on mutation. Check changes
+      against the raw-body POST and in-process Express workloads. Caching literal
+      names or caching listeners by shape and event stayed within noise on Express.
+
+- [ ] Implement EventEmitter rejection capture. An emitter constructed with
+      `captureRejections: true` currently drops a listener's rejected promise.
 
 - [ ] Bound a later-preheader array-initialization experiment to existing
       constant/dominance facts and initialization-region fixtures. Reproduce the original
