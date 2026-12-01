@@ -335,6 +335,21 @@ Runtime eval may remove source closure without invalidating authority closure.
       experiment, expected removed work, compile/build costs and a decisive acceptance
       criterion; do not require exhaustive diagnostics before independent work.
 
+- [ ] Find optimizer policy changes that carry from `bench:policy`'s training set to
+      self-compile. Three evolved rounds over javascript-v1, javascript-v2 and Express
+      found one robust gain: v2's six array-callback inlines in `arraysPhase` share a
+      caller's 192-unit budget, and ranking them by benefit instead of size admits the
+      hot `.filter()` callback (-2.5%, now the default). Every budget raise that sped up
+      v2 slowed held-out self-compile by 0.8% to 7.9%, mostly through the extra
+      optimization work the compiler then does on its own source, and ranking local plans
+      by benefit per code unit kept self-compile flat but displaced split cursors. The
+      training programs have 1k to 38k live instructions against self-compile's 675k, so
+      a larger non-compiler training program comes first. The website server's generated
+      C never changed under these decisions, so it can't judge them; replace it with a
+      held-out program that responds. To separate code quality from the policy's own
+      compile work, also judge self-compile with the candidate compiler building the base
+      compiler's source.
+
 ## Callback specialization
 
 - [ ] Test whether bounded loop cloning removes enough remaining exact-callback invocation
