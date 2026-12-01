@@ -8,6 +8,7 @@
 #include "host_task.h"
 #include "http_codec.h"
 
+typedef struct MalTlsClient MalTlsClient;
 typedef struct MalTlsClientOptions MalTlsClientOptions;
 
 typedef struct MalHost MalHost;
@@ -126,6 +127,7 @@ typedef struct MalHttpAgentConnect {
     bool head_request;
     usize max_header_size;
     bool supplied_stream;
+    bool insecure;
     MalHttpClientIdle *idle;
 } MalHttpAgentConnect;
 
@@ -134,6 +136,8 @@ typedef struct MalHttpAgentConnect {
 typedef bool MalHttpAgentConnectFn(MalHost *, const MalHttpAgentConnect *, MalHostHandle *, bool *);
 MalHttpAgentConnectFn mal_http_agent_connect;
 MalHttpAgentConnectFn mal_https_agent_connect;
+const MalTlsClient *mal_http_agent_tls_session(MalHost *host, MalHostHandle operation);
+void mal_http_agent_tls_verified(MalHost *host, MalHostHandle operation);
 bool mal_http_agent_send_head(MalHost *, MalHostHandle, const byte *, usize, i64, bool);
 /* A supplied stream owns its I/O. Feed one owned chunk,
  * acknowledge its write callbacks, and pause it while the codec waits for credit. */

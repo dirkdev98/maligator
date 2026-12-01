@@ -1,7 +1,5 @@
 import https from "node:https";
 const constraints = [
-	"rejectUnauthorized",
-	"checkServerIdentity",
 	"pfx",
 	"minVersion",
 	"maxVersion",
@@ -30,13 +28,13 @@ for (const name of constraints) {
 	}
 }
 const agent = new https.Agent();
-agent.options.rejectUnauthorized = false;
+agent.options.minVersion = "TLSv1.3";
 total++;
 try {
 	https.request({ hostname: "localhost", agent });
-	console.log("FAIL: ignored mutated trust policy");
+	console.log("FAIL: ignored mutated minimum version");
 } catch (error) {
-	if (error.message.includes("rejectUnauthorized")) passed++;
+	if (error.message.includes("minVersion")) passed++;
 }
 total++;
 try {

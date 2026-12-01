@@ -45,6 +45,7 @@ typedef struct MalTcpConnection {
     bool attempt_timed_out;
     bool connecting;
     bool tls_connected_reported;
+    bool awaiting_identity;
     bool read_paused;
     bool shutdown_requested;
     struct MalTcpConnection *next;
@@ -236,8 +237,7 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, error);
         return;
     }
-    if (!tcp_flush(connection)
-        || (!connection->read_paused && !tcp_arm_read(connection))) {
+    if (!tcp_flush(connection) || !tcp_arm_read(connection)) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR,
             errno == 0 ? EPROTO : errno);
     }
@@ -294,7 +294,8 @@ static void tcp_read_ready(void *data) {
 }
 
 static bool tcp_arm_read(MalTcpConnection *connection) {
-    if (connection->read_paused) return true;
+    if (connection->read_op.active || connection->read_paused
+        || (connection->awaiting_identity && connection->tls_connected_reported)) return true;
     connection->read_op = (MalOp) {
         .fd = connection->fd,
         .interest = MAL_IO_READ,
@@ -458,7 +459,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
             }
             return false;
         }
-        if (mal_tls_client_is_handshaking(connection->tls) != 0) return true;
+        if (connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0) return true;
         MalTcpWrite *write = connection->write_head;
         if (write == nullptr) break;
         if (write->offset == write->length) {
@@ -529,6 +530,7 @@ static bool tcp_connect_address_start(
     connection->operation = *operation;
     connection->fd = -1;
     connection->tls_operations = tls;
+    connection->awaiting_identity = config != nullptr;
     if (tls != nullptr && tls->from_config(config, &connection->tls) != MAL_TLS_STATUS_OK)
         goto fail_connection;
     connection->fd = mal_net_connect_address(address, length);
@@ -677,7 +679,8 @@ int mal_tcp_tls_create_client_config(
         return mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
             (const uint8_t *)ca_pem, ca_pem_length, (const uint8_t *)alpn, alpn_length,
             tls_options->cert_pem, tls_options->cert_pem_length,
-            tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni, out);
+            tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
+            tls_options->node_identity, tls_options->single_use, out);
     }
     static const char *bundles[] = {
         "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
@@ -697,7 +700,7 @@ int mal_tcp_tls_create_client_config(
         }
         MalTlsClientConfig *validation = nullptr;
         int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
-            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, &validation);
+            (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, 0, 0, &validation);
         mal_tls_client_config_free(&validation);
         if (status != MAL_TLS_STATUS_OK || roots_length == SIZE_MAX || extra_length > SIZE_MAX - roots_length - 1) {
             free(extra); free(roots); return MAL_TLS_STATUS_ERROR;
@@ -713,7 +716,8 @@ int mal_tcp_tls_create_client_config(
     int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
         (const uint8_t *)roots, roots_length, (const uint8_t *)alpn, alpn_length,
         tls_options->cert_pem, tls_options->cert_pem_length,
-        tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni, out);
+        tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
+        tls_options->node_identity, tls_options->single_use, out);
     free(roots);
     return status;
 }
@@ -748,6 +752,7 @@ static bool tcp_start_tls_session(
             ca_pem, ca_pem_length, alpn, alpn_length, tls_options, insecure, &connection->tls)
         : mal_tls_server_create(server_config, &connection->tls);
     if (status != MAL_TLS_STATUS_OK) return false;
+    connection->awaiting_identity = client && tls_options != nullptr && tls_options->node_identity;
     connection->tls_operations = &tcp_tls_operations;
     if (!tcp_flush(connection)) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR,
@@ -773,10 +778,17 @@ bool mal_tcp_start_tls_server(
         nullptr, 0, nullptr, 0, nullptr, 0, nullptr, false, config);
 }
 
-i64 mal_tcp_tls_peer_certificate(MalHost *host, MalHostHandle operation, byte *output, usize capacity) {
-    MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
-    if (connection == nullptr || connection->tls == nullptr) return -1;
-    return mal_tls_session_peer_certificate(connection->tls, output, capacity);
+const MalTlsClient *mal_tcp_tls_session(MalHost *host, MalHostHandle operation) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    return connection == nullptr ? nullptr : connection->tls;
+}
+
+void mal_tcp_tls_verified(MalHost *host, MalHostHandle operation) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection == nullptr || !connection->awaiting_identity) return;
+    connection->awaiting_identity = false;
+    if (!tcp_flush(connection) || (!connection->read_paused && !tcp_arm_read(connection)))
+        tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EPROTO : errno);
 }
 
 bool mal_tcp_start_tls_server_sni(MalHost *host, MalHostHandle operation) {
@@ -800,8 +812,7 @@ bool mal_tcp_tls_select(MalHost *host, MalHostHandle operation, const MalTlsServ
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, EPROTO);
         return false;
     }
-    if (!tcp_flush(connection)
-        || (!connection->read_paused && !tcp_arm_read(connection))) {
+    if (!tcp_flush(connection) || !tcp_arm_read(connection)) {
         tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EPROTO : errno);
         return false;
     }

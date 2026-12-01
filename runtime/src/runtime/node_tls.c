@@ -83,7 +83,7 @@ static bool node_tls_ca_bytes(
 static const char *const NODE_TLS_UNSUPPORTED_OPTIONS[] = {
     "pfx", "clientCertEngine", "privateKeyEngine",
     "crl", "ciphers", "sigalgs", "ecdhCurve", "dhparam", "minVersion",
-    "maxVersion", "secureProtocol", "checkServerIdentity",
+    "maxVersion", "secureProtocol",
     "session", "sessionIdContext", "requestOCSP", "psk", "pskCallback",
 };
 
@@ -168,6 +168,29 @@ static bool node_tls_alpn_protocol(MalVm *vm, MalValue value, MalValue *selected
     return true;
 }
 
+bool mal_node_tls_identity_options(MalVm *vm, MalValue options) {
+    MalKey key = mal_intrinsic_static_string_key(vm, "checkServerIdentity");
+    bool supplied = mal_vm_has_property(vm, options, key);
+    MalValue check;
+    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+        !node_tls_get(vm, supplied ? options : vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE], "checkServerIdentity", &check))
+        return false;
+    if (!mal_value_is_callable(check)) {
+        mal_node_throw_invalid_arg_type(vm, "options.checkServerIdentity", "of type function", check);
+        return false;
+    }
+    if (!supplied) mal_intrinsic_define_data(vm, mal_value_to_object(options), "checkServerIdentity", check, TLS_VISIBLE);
+    MalValue reject;
+    if (!node_tls_get(vm, options, "rejectUnauthorized", &reject)) return false;
+    if (!mal_value_is_undefined(reject) && !mal_value_is_boolean(reject)) {
+        mal_node_throw_invalid_arg_type(vm, "options.rejectUnauthorized", "of type boolean", reject);
+        return false;
+    }
+    if (mal_value_is_undefined(reject))
+        mal_intrinsic_define_data(vm, mal_value_to_object(options), "rejectUnauthorized", mal_value_new_boolean(true), TLS_VISIBLE);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
 static MalValue node_tls_connect(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -190,7 +213,9 @@ static MalValue node_tls_connect(
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (!node_tls_get(vm, roots[0], "socket", &roots[1])
+    roots[0] = mal_vm_op_copy_data_properties(vm, roots[0], nullptr, 0, 0, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_node_tls_identity_options(vm, roots[0])
+        || !node_tls_get(vm, roots[0], "socket", &roots[1])
         || !node_tls_get(vm, roots[0], "servername", &roots[2])
         || !node_tls_get(vm, roots[0], "ca", &roots[3])
         || !node_tls_get(vm, roots[0], "rejectUnauthorized", &roots[4])
@@ -228,7 +253,7 @@ static MalValue node_tls_connect(
     bool omit_sni = !mal_value_is_truthy(roots[2]);
     if ((omit_sni && !node_tls_get(vm, roots[0], "host", &roots[2]))
         || (!direct && !mal_value_is_truthy(roots[2])
-            && !node_tls_get(vm, roots[1], "host", &roots[2]))) {
+            && !node_tls_get(vm, roots[1], "_host", &roots[2]))) {
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
@@ -236,15 +261,6 @@ static MalValue node_tls_connect(
         roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "localhost"));
     if (!mal_node_tls_private_key(vm, roots[0], &roots[9]) || !node_tls_reject_unsupported(vm, roots[0])
         || !node_tls_alpn_protocol(vm, roots[5], &roots[7])) {
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
-    }
-    // Only an explicit `false` disables verification, and only a boolean is
-    // accepted: a truthy-but-not-true value must not be read as a decision
-    // about certificate validation.
-    if (!mal_value_is_undefined(roots[4]) && !mal_value_is_boolean(roots[4])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "tls.connect: rejectUnauthorized must be a boolean");
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
@@ -301,7 +317,7 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni};
+    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, true};
     bool started = false;
     if (direct) {
         MalTlsClientConfig *config = nullptr;
@@ -337,6 +353,7 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
+    mal_node_net_tls_identity(roots[1], roots[0], roots[2]);
     MalValue socket_prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     if (mal_value_is_object(socket_prototype)) {
         mal_object_set_prototype(mal_value_to_object(roots[1]), mal_value_to_object(socket_prototype));
@@ -801,6 +818,60 @@ done:
     mal_gc_unroot(&root);
     return result;
 }
+
+static const char *node_tls_verify_reason(const char *code) {
+    if (!strcmp(code, "DEPTH_ZERO_SELF_SIGNED_CERT")) return "self-signed certificate";
+    if (!strcmp(code, "SELF_SIGNED_CERT_IN_CHAIN")) return "self-signed certificate in certificate chain";
+    if (!strcmp(code, "UNABLE_TO_GET_ISSUER_CERT_LOCALLY")) return "unable to get local issuer certificate";
+    if (!strcmp(code, "CERT_HAS_EXPIRED")) return "certificate has expired";
+    if (!strcmp(code, "CERT_NOT_YET_VALID")) return "certificate is not yet valid";
+    if (!strcmp(code, "CERT_SIGNATURE_FAILURE")) return "certificate signature failure";
+    if (!strcmp(code, "CERT_REVOKED")) return "certificate revoked";
+    if (!strcmp(code, "INVALID_PURPOSE")) return "unsuitable certificate purpose";
+    return "unable to verify the first certificate";
+}
+
+MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalValue socket,
+    MalValue options, MalValue hostname) {
+    MalValue undefined = mal_value_new_undefined();
+    MalValue roots[] = {hostname, undefined, undefined, undefined, undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    char code[64];
+    intptr_t length = mal_tls_session_info(session, MAL_TLS_INFO_AUTHORIZATION_ERROR,
+        (byte *)code, sizeof(code) - 1);
+    if (session == nullptr || length >= (intptr_t)sizeof(code)) {
+        roots[3] = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "TLS connection closed before verification", "ECONNRESET");
+    } else if (length >= 0) {
+        code[length] = 0;
+        roots[3] = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            node_tls_verify_reason(code), code);
+    } else {
+        roots[1] = mal_node_tls_peer_certificate(vm, session);
+        if (vm->completion.kind == MAL_COMPLETION_THROW
+            || !node_tls_get(vm, options, "checkServerIdentity", &roots[2])) goto done;
+        MalCompletion verdict = mal_vm_call_value(vm, roots[2], options, roots, 2);
+        if (verdict.kind == MAL_COMPLETION_THROW) goto done;
+        roots[3] = verdict.value;
+    }
+    bool failed = mal_value_is_truthy(roots[3]);
+    mal_intrinsic_define_data(vm, mal_value_to_object(socket), "authorized", mal_value_new_boolean(!failed), TLS_VISIBLE);
+    if (failed) {
+        if (!node_tls_get(vm, roots[3], "code", &roots[4])
+            || (!mal_value_is_truthy(roots[4]) && !node_tls_get(vm, roots[3], "message", &roots[4]))) goto done;
+        mal_intrinsic_define_data(vm, mal_value_to_object(socket), "authorizationError", roots[4], TLS_VISIBLE);
+        if (session != nullptr && node_tls_get(vm, options, "rejectUnauthorized", &roots[4])
+            && roots[4] == mal_value_new_boolean(false))
+            roots[3] = undefined;
+    } else {
+        mal_intrinsic_define_data(vm, mal_value_to_object(socket), "authorizationError", mal_value_new_null(), TLS_VISIBLE);
+    }
+done:
+    mal_gc_unroot(&root);
+    return roots[3];
+}
+
 
 
 static const char *const node_tls_credentials[] = {"_malCert", "_malKey", "_malCa"};

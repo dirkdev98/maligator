@@ -83,6 +83,7 @@ typedef struct MalHttpClient {
 
     bool connecting;
     bool notify_secure;
+    bool awaiting_identity;
     bool read_ended;
     bool read_failed;
     int read_error;
@@ -654,7 +655,8 @@ static void client_unref_if_read_blocked(MalHttpClient *client) {
 }
 
 static bool client_arm_read(MalHttpClient *client) {
-    if (client->read_op.active || client->fd < 0 || client->read_ended
+    if ((client->awaiting_identity && !client->tls_operations->is_handshaking(client->tls))
+        || client->read_op.active || client->fd < 0 || client->read_ended
         || (client->response_complete && client->request_complete)) {
         return true;
     }
@@ -870,6 +872,11 @@ static int client_flush_tls(MalHttpClient *client) {
 static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length) {
     usize turn = 0;
     while (turn < MAL_HTTP_CLIENT_IO_TURN) {
+        if (client->awaiting_identity && !mal_tls_client_is_handshaking(client->tls)) {
+            client->tls_read_retry = true;
+            errno = EAGAIN;
+            return -1;
+        }
         usize produced = 0;
         if (mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes,
                 length, &produced) != MAL_TLS_STATUS_OK) { client->tls_error="TLS plaintext read failed"; errno = EPROTO; return -1; }
@@ -1222,6 +1229,7 @@ static void client_write_ready(void *data) {
                 return;
             }
         }
+        if (client->awaiting_identity) return;
         if (client->write_head == nullptr || turn >= MAL_HTTP_CLIENT_IO_TURN) break;
         MalHttpClientWireWrite *write = client->write_head;
         byte *bytes;
@@ -1279,6 +1287,19 @@ static void client_write_ready(void *data) {
     if (client->write_head != nullptr && !client_arm_write(client)) {
         client_fail(client, "Failed to continue HTTP request");
     }
+}
+
+const MalTlsClient *mal_http_agent_tls_session(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    return client == nullptr ? nullptr : client->tls;
+}
+
+void mal_http_agent_tls_verified(MalHost *host, MalHostHandle operation) {
+    MalHttpClient *client = client_find(host, operation);
+    if (client == nullptr || !client->awaiting_identity) return;
+    client->awaiting_identity = false;
+    if (!client_arm_read(client)) client_fail(client, "Failed to wait for HTTPS response");
+    else client_write_ready(client);
 }
 
 static void client_shutdown(MalHost *host);
@@ -1369,7 +1390,7 @@ static bool client_start(
     if (tls != nullptr) {
         const char *verify_name = agent != nullptr && agent->server_name != nullptr ? agent->server_name : host_name;
         if (tls->create((const byte *)verify_name, strlen(verify_name),
-                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, tls_options, false, &client->tls)
+                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, tls_options, agent != nullptr && agent->insecure, &client->tls)
             != MAL_TLS_STATUS_OK) goto fail_client;
     }
     if (!client->supplied_stream) {
@@ -1393,6 +1414,7 @@ static bool client_start(
     }
     client->connecting = !reused && !client->supplied_stream;
     client->notify_secure = !reused && tls != nullptr && agent != nullptr;
+    client->awaiting_identity = client->notify_secure;
     if (!mal_host_operation_bind(
             &host->tasks, *operation, client)) {
         goto fail_client;

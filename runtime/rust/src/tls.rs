@@ -34,8 +34,7 @@ pub const MAL_TLS_INFO_PEER_CERTIFIED: i32 = 4;
 pub const MAL_TLS_INFO_FAILURE: i32 = 5;
 pub const MAL_TLS_INFO_AUTHORIZATION_ERROR: i32 = 6;
 
-/// `rejectUnauthorized: false`: the handshake still proves possession of the certificate's key,
-/// while `authorized`/`authorizationError` ask the wrapped verifier afterwards, as Node does.
+/// The handshake proves key possession. Node checks trust and identity before releasing application I/O.
 #[derive(Debug)]
 struct DeferredServerVerifier {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
@@ -109,8 +108,8 @@ pub struct MalTlsClient {
     failure: Option<&'static str>,
     /// Judges a client certificate the handshake admitted without verifying it.
     client_verifier: Option<Arc<dyn ClientCertVerifier>>,
-    /// Judges a server certificate under `rejectUnauthorized: false`.
-    server_verdict: Option<Option<Arc<rustls::client::WebPkiServerVerifier>>>,
+    server_verdict: Option<Arc<ServerTrust>>,
+    verdict: OnceLock<Option<&'static str>>,
     client_name: Option<ServerName<'static>>,
     seen_ciphertext: bool,
     peer_closed: bool,
@@ -123,6 +122,13 @@ pub struct MalTlsClient {
 impl MalTlsClient {
     /// The OpenSSL verify code for an admitted but unverified peer, or None once it verifies.
     fn authorization_error(&self) -> Option<&'static str> {
+        if self.connection.is_handshaking() {
+            return None;
+        }
+        *self.verdict.get_or_init(|| self.verify_peer())
+    }
+
+    fn verify_peer(&self) -> Option<&'static str> {
         let chain = self.connection.peer_certificates().unwrap_or(&[]);
         if let Some(verifier) = &self.client_verifier {
             // Node reports a requested but absent client certificate this way.
@@ -135,14 +141,19 @@ impl MalTlsClient {
                 .map(|error| verify_code(&error, chain));
         }
         if let (Some(verifier), Some(name)) = (&self.server_verdict, &self.client_name) {
-            let (leaf, intermediates) = chain.split_first()?;
-            let Some(verifier) = verifier else {
-                return Some(verify_code(&rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer), chain));
+            let Some((leaf, intermediates)) = chain.split_first() else {
+                return Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
             };
-            return verifier
-                .verify_server_cert(leaf, intermediates, name, &[], UnixTime::now())
-                .err()
-                .map(|error| verify_code(&error, chain));
+            let result = rustls::server::ParsedCertificate::try_from(leaf).and_then(|cert| {
+                rustls::client::verify_server_cert_signed_by_trust_anchor(
+                    &cert, &verifier.roots, intermediates, UnixTime::now(), verifier.algorithms.all,
+                )?;
+                if !verifier.node_identity {
+                    rustls::client::verify_server_name(&cert, name)?;
+                }
+                Ok(())
+            });
+            return result.err().map(|error| verify_code(&error, chain));
         }
         None
     }
@@ -170,18 +181,26 @@ impl MalTlsClient {
     }
 }
 
+struct ServerTrust {
+    roots: RootCertStore,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+    node_identity: bool,
+}
+
 struct CachedConfig {
     ca_pem: Vec<u8>,
     alpn: Vec<u8>,
     cert_pem: Vec<u8>,
     key_pem: Vec<u8>,
     insecure: bool,
+    node_identity: bool,
     policy: ClientPolicy,
 }
 
 impl CachedConfig {
-    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool) -> bool {
+    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool, node_identity: bool) -> bool {
         self.insecure == insecure
+            && self.node_identity == node_identity
             && self.policy.config.enable_sni == enable_sni
             && self.ca_pem == ca_pem
             && self.alpn == alpn
@@ -193,9 +212,9 @@ impl CachedConfig {
 #[derive(Clone)]
 struct ClientPolicy {
     config: Arc<ClientConfig>,
-    /// Zero for `rejectUnauthorized: false`, whose connections are never pooled.
+    /// Zero for native-only insecure connections. Node also partitions sockets by Agent policy.
     id: u64,
-    deferred: Option<Option<Arc<rustls::client::WebPkiServerVerifier>>>,
+    deferred: Option<Arc<ServerTrust>>,
 }
 
 type ClientIdentity = (Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>);
@@ -226,13 +245,14 @@ fn client_config(
     key_pem: &[u8],
     insecure: bool,
     enable_sni: bool,
+    node_identity: bool,
 ) -> Result<ClientPolicy, i32> {
     let cache = CONFIGS.get_or_init(|| Mutex::new(VecDeque::new()));
     {
         let entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
         {
             return Ok(entry.policy.clone());
         }
@@ -247,20 +267,18 @@ fn client_config(
             added += 1;
         }
     }
-    if added == 0 && !insecure {
+    if added == 0 && !insecure && !node_identity {
         return Err(MAL_TLS_STATUS_INVALID_ARGUMENT);
     }
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|_| MAL_TLS_STATUS_ERROR)?;
-    let (builder, deferred) = if insecure {
-        let verifier = (added > 0)
-            .then(|| {
-                rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-                    .build()
-                    .ok()
-            })
-            .flatten();
+    let (builder, deferred) = if insecure || node_identity {
+        let verifier = Arc::new(ServerTrust {
+            roots,
+            algorithms: provider.signature_verification_algorithms,
+            node_identity,
+        });
         let deferred = Arc::new(DeferredServerVerifier {
             algorithms: provider.signature_verification_algorithms,
         });
@@ -278,7 +296,7 @@ fn client_config(
     if !alpn.is_empty() {
         config.alpn_protocols.push(alpn.to_vec());
     }
-    let id = if insecure {
+    let id = if insecure && !node_identity {
         0
     } else {
         NEXT_CONFIG_ID
@@ -291,7 +309,7 @@ fn client_config(
         let mut entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
         {
             return Ok(entry.policy.clone());
         }
@@ -304,6 +322,7 @@ fn client_config(
             cert_pem: cert_pem.to_vec(),
             key_pem: key_pem.to_vec(),
             insecure,
+            node_identity,
             policy: policy.clone(),
         });
     }
@@ -368,6 +387,8 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     key_pem_len: usize,
     insecure: i32,
     enable_sni: i32,
+    node_identity: i32,
+    single_use: i32,
     out_handle: *mut *mut MalTlsClientConfig,
 ) -> i32 {
     if out_handle.is_null() {
@@ -394,7 +415,7 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     else {
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
-    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0) {
+    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0, node_identity != 0) {
         Ok(policy) => policy,
         Err(status) => return status,
     };
@@ -402,6 +423,7 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
         *out_handle = Box::into_raw(Box::new(MalTlsClientConfig {
             policy,
             server_name,
+            single_use: single_use != 0,
         }))
     };
     MAL_TLS_STATUS_OK
@@ -443,6 +465,8 @@ pub unsafe extern "C" fn mal_tls_client_create(
             key_pem_len,
             insecure,
             1,
+            0,
+            0,
             &mut config,
         )
     };
@@ -457,6 +481,7 @@ pub unsafe extern "C" fn mal_tls_client_create(
 pub struct MalTlsClientConfig {
     policy: ClientPolicy,
     server_name: ServerName<'static>,
+    single_use: bool,
 }
 
 #[no_mangle]
@@ -475,7 +500,14 @@ pub unsafe extern "C" fn mal_tls_client_from_config(
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
     let policy = &config.policy;
-    let Ok(connection) = ClientConnection::new(policy.config.clone(), config.server_name.clone())
+    let client = if config.single_use {
+        let mut single = (*policy.config).clone();
+        single.resumption = rustls::client::Resumption::disabled();
+        Arc::new(single)
+    } else {
+        policy.config.clone()
+    };
+    let Ok(connection) = ClientConnection::new(client, config.server_name.clone())
     else {
         return MAL_TLS_STATUS_ERROR;
     };
@@ -512,6 +544,7 @@ fn new_session(
         failure: None,
         client_verifier,
         server_verdict: None,
+        verdict: OnceLock::new(),
         client_name: None,
         seen_ciphertext: false,
         peer_closed: false,
@@ -1163,6 +1196,23 @@ pub unsafe extern "C" fn mal_tls_session_peer_certificate(
     certificate.len() as isize
 }
 
+// Node exports an RSA public key as SubjectPublicKeyInfo and an EC key as its encoded point.
+fn peer_public_key(certificate: &[u8]) -> Option<&[u8]> {
+    use crate::x509::{der, parse};
+    let spki = parse(certificate)?.spki_tlv;
+    let (0x30, body, _) = der(spki)? else { return None };
+    let (0x30, algorithm, rest) = der(body)? else { return None };
+    let (0x06, oid, _) = der(algorithm)? else { return None };
+    match oid {
+        [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] => Some(spki),
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01] => {
+            let (0x03, [0, point @ ..], _) = der(rest)? else { return None };
+            Some(point)
+        }
+        _ => None,
+    }
+}
+
 #[no_mangle]
 /// # Safety
 /// `der` is valid for `der_len` bytes and `output` for `output_len`. Returns the full
@@ -1176,9 +1226,12 @@ pub unsafe extern "C" fn mal_tls_x509_describe(
     let Some(certificate) = (unsafe { input(der_pointer, der_len) }) else {
         return -1;
     };
-    let Some(records) = describe_certificate(certificate) else {
+    let Some(mut records) = describe_certificate(certificate) else {
         return -1;
     };
+    if let Some(key) = peer_public_key(certificate) {
+        crate::x509::push_record(&mut records, b'B', b"pubkey", key);
+    }
     if let Some(output) = unsafe { output(output_pointer, output_len) } {
         let length = records.len().min(output.len());
         output[..length].copy_from_slice(&records[..length]);

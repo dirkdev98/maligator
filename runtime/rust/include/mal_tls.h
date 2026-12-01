@@ -66,7 +66,7 @@ intptr_t mal_tls_session_info(
 /* The leaf peer certificate's DER length (copying at most `output_len`), or -1 without one. */
 intptr_t mal_tls_session_peer_certificate(
     const MalTlsClient *handle, uint8_t *output, size_t output_len);
-/* MalX509Record records (S subject, I issuer, F field) describing a DER certificate the way
+/* MalX509Record records (S subject, I issuer, F string, B Buffer) describing a DER certificate the way
  * Node's getPeerCertificate does; returns the full length or -1 for malformed DER. */
 intptr_t mal_tls_x509_describe(
     const uint8_t *der, size_t der_len, uint8_t *output, size_t output_len);
@@ -84,7 +84,7 @@ int32_t mal_tls_client_config_create(
     const uint8_t *alpn, size_t alpn_len,
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
-    int32_t insecure, int32_t enable_sni, MalTlsClientConfig **out_config);
+    int32_t insecure, int32_t enable_sni, int32_t node_identity, int32_t single_use, MalTlsClientConfig **out_config);
 int32_t mal_tls_client_from_config(const MalTlsClientConfig *config, MalTlsClient **out_handle);
 void mal_tls_client_config_free(MalTlsClientConfig **config);
 int32_t mal_tls_client_read_ciphertext(

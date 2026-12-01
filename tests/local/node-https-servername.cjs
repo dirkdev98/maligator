@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
 const https = require("node:https");
+const tls = require("node:tls");
+const { createHash } = require("node:crypto");
+const { readFileSync } = require("node:fs");
 
 const port = Number(process.env.HTTPS_PORT);
 function request(host, options = {}) {
@@ -11,7 +14,13 @@ function request(host, options = {}) {
 			});
 			res.on("end", () => {
 				const [serverName, connection] = JSON.parse(body);
-				resolve({ serverName, connection, clientName: req.socket.servername });
+				resolve({
+					serverName,
+					connection,
+					clientName: req.socket.servername,
+					authorized: req.socket.authorized,
+					authorizationError: req.socket.authorizationError,
+				});
 			});
 		});
 		req.on("error", reject);
@@ -84,7 +93,121 @@ async function pool() {
 	}
 }
 
-const cases = { names, verification, pool };
+function tlsConnection(options) {
+	return new Promise((resolve, reject) => {
+		const socket = tls.connect({ host: "127.0.0.1", port, ...options });
+		socket.once("error", reject);
+		socket.once("secureConnect", () => {
+			const verdict = [socket.authorized, socket.authorizationError];
+			socket.destroy();
+			resolve(verdict);
+		});
+	});
+}
+
+async function identity() {
+	const wrongName = "alias.example";
+	const pinError = new Error("certificate pin changed");
+	let calls = 0;
+	function check(name, cert) {
+		assert.equal(name, wrongName);
+		assert.equal(this.servername, wrongName);
+		assert.equal(cert.subject.CN, "localhost");
+		assert.equal(cert.subjectaltname, "DNS:localhost");
+		assert.ok(Buffer.isBuffer(cert.raw));
+		assert.equal(
+			createHash("sha256").update(cert.pubkey).digest("base64"),
+			process.env.HTTPS_PUBKEY_PIN,
+		);
+		calls++;
+		return pinError;
+	}
+	const options = { servername: wrongName, checkServerIdentity: check };
+	for (const checkServerIdentity of [undefined, null, "wrong"]) {
+		const invalid = { checkServerIdentity, port };
+		assert.throws(() => tls.connect(invalid), { code: "ERR_INVALID_ARG_TYPE" });
+		const invalidAgent = new https.Agent(invalid);
+		assert.throws(() => https.request({ host: "localhost", port, agent: invalidAgent }), {
+			code: "ERR_INVALID_ARG_TYPE",
+		});
+	}
+
+	await assert.rejects(tlsConnection(options), (error) => error === pinError);
+	assert.deepEqual(await tlsConnection({ ...options, rejectUnauthorized: false }), [
+		false,
+		pinError.message,
+	]);
+	assert.equal(calls, 2);
+
+	const untrusted = {
+		...options,
+		ca: readFileSync("tests/fixtures/tls/client-ca-cert.pem", "utf8"),
+	};
+	await assert.rejects(tlsConnection(untrusted), {
+		code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+	});
+	assert.deepEqual(await tlsConnection({ ...untrusted, rejectUnauthorized: false }), [
+		false,
+		"UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+	]);
+	assert.equal(calls, 2);
+
+	const agent = new https.Agent({ keepAlive: true });
+	try {
+		const accepted = { ...options, agent, checkServerIdentity: () => undefined };
+		await request("127.0.0.1", accepted);
+		const errors = [];
+		await new Promise((resolve, reject) => {
+			const req = https.request(
+				{ host: "127.0.0.1", port, path: "/pinned", ...options, agent },
+				() => {
+					reject(new Error("received a response after pin rejection"));
+				},
+			);
+			req.on("error", (error) => errors.push(["request", error === pinError]));
+			req.on("socket", (socket) => {
+				socket.on("secureConnect", () =>
+					reject(new Error("accepted a rejected identity")),
+				);
+				socket.on("error", (error) => errors.push(["socket", error === pinError]));
+				socket.on("close", resolve);
+			});
+			req.end();
+		}).then((hadError) => assert.equal(hadError, true));
+		assert.deepEqual(errors, [
+			["request", true],
+			["socket", true],
+		]);
+	} finally {
+		agent.destroy();
+	}
+	pinError.code = "EPIN";
+	const relaxedAgent = new https.Agent({
+		...options,
+		keepAlive: true,
+		rejectUnauthorized: false,
+	});
+	try {
+		const first = await request("127.0.0.1", { agent: relaxedAgent });
+		const second = await request("127.0.0.1", { agent: relaxedAgent });
+		assert.equal(second.connection, first.connection);
+		assert.equal(second.authorized, false);
+		assert.equal(second.authorizationError, pinError.code);
+	} finally {
+		relaxedAgent.destroy();
+	}
+	const pinnedAgent = new https.Agent(options);
+	try {
+		await assert.rejects(
+			request("127.0.0.1", { agent: pinnedAgent, checkServerIdentity: () => undefined }),
+			(error) => error === pinError,
+		);
+	} finally {
+		pinnedAgent.destroy();
+	}
+	assert.equal(calls, 5);
+}
+const cases = { names, verification, pool, identity };
 cases[process.env.HTTPS_CASE]()
 	.then(() => console.log("PASS"))
 	.catch((error) => {

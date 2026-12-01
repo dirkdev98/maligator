@@ -1056,20 +1056,17 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       fields, issuerCertificate, and the DEP0179/DEP0181 warnings of the Hash and Hmac
       constructors.
 
-- [ ] tls and https: https.Server should cache SNI-selected configs (tls.Server keeps
-      four) and give request sockets `authorized`, `authorizationError` and
-      getPeerCertificate. Cache the deferred verification verdict on the session, and
-      accept tls.connect's `checkServerIdentity` option. `new tls.TLSSocket(socket,
-  options)` wrapping with a deferred start, and `setDefaultCACertificates`.
-      rootCertificates comes from the system store rather than Node's NSS list, and
-      no certificate compression is offered. Plain 'connection' listeners on a
-      tls.Server see a TLSSocket where Node passes the raw socket.
-      getPeerCertificate(true) issuer chains, repeated name attributes as arrays,
-      public-key fields, `ext_key_usage`, `infoAccess` and IPv6 subjectaltname
-      entries. https agents with TLS options, Buffer `cert`/`key` and
-      `pfx` for https requests, Node's `ERR_OSSL_*` codes for malformed
-      credentials, and 'connection' on https.Server with TLSSocket-like sockets for
-      its 'tlsClientError'.
+- [ ] tls and https: Cache SNI-selected configs on https.Server as tls.Server does.
+      Give HTTPS server request sockets `authorized`, `authorizationError` and
+      `getPeerCertificate()`. Support deferred start with `new tls.TLSSocket(socket, options)`
+      and implement `setDefaultCACertificates`. rootCertificates uses the system store
+      rather than Node's NSS list, and no certificate compression is offered. Plain
+      'connection' listeners on a tls.Server see a TLSSocket where Node passes the raw
+      socket. Peer certificate gaps include detailed issuer chains, public-key
+      metadata, `ext_key_usage` and `infoAccess`. Complete TLS options on HTTPS Agents
+      and support Buffer `cert` and `key`, `pfx` and Node's `ERR_OSSL_*` codes for
+      malformed credentials.
+      https.Server needs 'connection' and TLSSocket-like sockets for 'tlsClientError'.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.
@@ -1130,9 +1127,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       at the enclosing resource. perf_hooks reports no GC, http or dns entries and
       no loop idle time, since the reactor does not expose its wait time.
 
-- [ ] Extend HTTPS transport with custom certificate checks, protocol and cipher
-      selection, IPv6 DNS address selection, and Agent-owned TLS session caching.
-      Rustls also trims a trailing dot from SNI names sent on the wire.
+- [ ] Extend HTTPS transport with protocol and cipher selection, IPv6 DNS address
+      selection and Agent-owned TLS sessions with bounded FIFO eviction. An Agent
+      with its own identity callback needs to resume its verified sessions.
+      Portable session Buffers for the `session` option and `getSession()`
+      need Rustls ticket import and export. Rustls trims trailing dots from wire SNI.
 
 - [ ] Decide whether package resolution matches Node's `module-sync` condition, which
       Node enables alongside `import` and `require` now that `require()` loads ES

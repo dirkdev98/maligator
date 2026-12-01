@@ -322,6 +322,7 @@ typedef struct MalNodeHttpAgentSocket {
     MalHttpClientIdle *idle;
     MalHttpAgentSocket transport;
     bool supplied;
+    bool had_error;
     bool stream_idle;
     MalValue listeners[HTTP_STREAM_EVENTS];
     i64 timeout_id;
@@ -369,6 +370,11 @@ typedef struct MalNodeHttpClientState {
     MalValue lookup_callback;
     bool keep_alive;
     char *server_name;
+    bool insecure;
+    u64 request_identity;
+    MalValue tls_options;
+    bool single_use_session;
+    typeof(mal_node_tls_verify_peer) *verify_peer;
     /* https `ca`; null trusts the host roots. */
     char *ca;
     usize ca_len;
@@ -3591,7 +3597,7 @@ static MalValue http_agent_socket_closed(MalVm *vm, MalValue receiver, const Mal
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
     MalValue socket = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    MalValue failed = mal_value_new_boolean(false);
+    MalValue failed = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1);
     mal_node_events_emit_named(vm, socket, "close", &failed);
     return mal_value_new_undefined();
 }
@@ -3614,7 +3620,8 @@ static void http_agent_forget(MalNodeHttpAgentSocket *s) {
         http_define(vm, s->socket, "readable", mal_value_new_boolean(false));
         http_define(vm, s->socket, "writable", mal_value_new_boolean(false));
         http_define(vm, s->socket, "readyState", http_ascii_value(vm, "closed", 6));
-        http_enqueue_destroy_task(vm, "socketClose", http_agent_socket_closed, &s->socket, 1);
+        MalValue slots[] = {s->socket, mal_value_new_boolean(s->had_error)};
+        http_enqueue_destroy_task(vm, "socketClose", http_agent_socket_closed, slots, countof(slots));
     }
     MalNodeHttpAgentSocket **link = &http_agent_sockets;
     while (*link != s) link = &(*link)->next;
@@ -3951,9 +3958,10 @@ static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
         .cert_pem = (const byte *) state->cert, .cert_pem_length = state->cert_len,
         .key_pem = (const byte *) state->key, .key_pem_length = state->key_len,
         .omit_sni = state->server_name == nullptr,
+        .node_identity = state->secure, .single_use = state->single_use_session,
     };
     double delay = http_agent_number(vm, state->agent, "keepAliveMsecs");
-    MalHttpAgentConnect options = {.host_name = state->host, .local_address = state->local_address,
+    MalHttpAgentConnect options = {.host_name = state->host, .insecure = state->insecure, .local_address = state->local_address,
         .server_name = state->server_name, .port = state->port, .ca = (const byte *) state->ca, .ca_length = state->ca_len, .tls_options = &tls_options,
         .timeout_ms = http_timer_delay(state->timeout_ms), .attempt_timeout_ms = state->connect_options.timeout_ms,
         .keep_alive_msecs = delay >= 0 && delay <= UINT32_MAX ? (u32) delay : 0,
@@ -4143,6 +4151,12 @@ done:
 
 static bool http_agent_assign(MalNodeHttpClientState *state, MalNodeHttpAgentSocket *s, bool handoff) {
     MalVm *vm = state->vm;
+    // A replacement TLS factory owns the trust policy for any new handshake. A host socket
+    // can fall back to a new connection during attach if its idle transport is no longer clean.
+    if (s != nullptr && !s->supplied && state->secure && state->verify_peer == nullptr) {
+        http_agent_forget(s);
+        s = nullptr;
+    }
     if (s != nullptr) return http_agent_attach(state, s, handoff, mal_value_new_undefined());
     MalValue create_socket = http_agent_field(vm, state->agent, "createSocket");
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
@@ -4233,6 +4247,22 @@ static bool http_agent_admit(MalNodeHttpClientState *state, bool handoff) {
     return true;
 }
 
+static MalValue http_request_pool_key(MalVm *vm, MalValue name, u64 identity) {
+    if (identity == 0) return name;
+    // A request-level checker must see a new handshake even when the Agent has an idle socket.
+    MalString *base;
+    if (!mal_vm_to_string(vm, name, &base)) return mal_value_new_undefined();
+    char suffix[32];
+    snprintf(suffix, sizeof suffix, ":%llu", (unsigned long long)identity);
+    MalTextBuffer key = {.heap = &vm->heap};
+    mal_text_buffer_append_string(&key, base);
+    mal_text_buffer_append_ascii(&key, (const byte *)suffix);
+    MalString *result = mal_text_buffer_finish(&vm->heap, &key);
+    if (result != nullptr) return mal_value_from_string(result);
+    mal_vm_throw_allocation_error(vm);
+    return mal_value_new_undefined();
+}
+
 static MalValue http_agent_add_request(MalVm *vm, MalValue agent, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) nt; (void) callee;
@@ -4256,8 +4286,8 @@ static MalValue http_agent_add_request(MalVm *vm, MalValue agent, const MalValue
     MalValue get_name = http_agent_field(vm, agent, "getName");
     MalCompletion name = mal_vm_call_value(vm, get_name, agent, &options, 1);
     if (name.kind != MAL_COMPLETION_THROW) {
-        state->name = name.value;
-        http_agent_admit(state, false);
+        state->name = http_request_pool_key(vm, name.value, state->request_identity);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_agent_admit(state, false);
     }
     return undefined;
 }
@@ -4336,7 +4366,7 @@ static void http_agent_release(MalNodeHttpClientState *state) {
         && http_agent_count(vm, agent, "freeSockets", name) + http_agent_count(vm, agent, "sockets", name)
             <= http_agent_number(vm, agent, "maxSockets"));
     MalValue socket = s->socket;
-    bool eligible = state->wire_keep_alive && state->response_keep_alive
+    bool eligible = !state->request_identity && state->wire_keep_alive && state->response_keep_alive
         && !mal_value_is_truthy(http_agent_data(vm, socket, "destroyed"));
     MalValue agent_options = http_agent_data(vm, agent, "options");
     double timeout = http_agent_number(vm, agent_options, "timeout");
@@ -5307,6 +5337,7 @@ static MalValue http_outgoing_end(
 static void http_client_mark(MalNodeHttpClientState *state) {
     mal_gc_mark_value(state->agent);
     mal_gc_mark_value(state->connection_options);
+    mal_gc_mark_value(state->tls_options);
     mal_gc_mark_value(state->factory);
     mal_gc_mark_value(state->name);
     mal_gc_mark_value(state->connect_options.lookup);
@@ -5923,7 +5954,19 @@ static void http_client_dispatch_progress(
         MalValue socket = state->assigned->socket;
         http_define(vm, socket, "servername", state->server_name == nullptr ? mal_value_new_boolean(false)
             : http_ascii_value(vm, state->server_name, strlen(state->server_name)));
-        http_define(vm, socket, "authorized", mal_value_new_boolean(true));
+        const char *name = state->server_name == nullptr ? state->host : state->server_name;
+        MalValue error = state->verify_peer(vm, mal_http_agent_tls_session(mal_host(vm), state->operation),
+            socket, state->tls_options, http_ascii_value(vm, name, strlen(name)));
+        if (vm->completion.kind == MAL_COMPLETION_THROW || state->cancelled) return;
+        if (mal_value_is_truthy(error)) {
+            state->assigned->had_error = true;
+            http_client_cancel(vm, state, error);
+            state->destroy_error_queued = true;
+            if (http_emit_error(vm, state->request, error) && mal_node_events_listener_count(vm, socket, "error") > 0)
+                http_emit_error(vm, socket, error);
+            return;
+        }
+        mal_http_agent_tls_verified(mal_host(vm), state->operation);
         http_emit(vm, socket, "secureConnect");
         return;
     }
@@ -7636,7 +7679,13 @@ typedef struct {
 
 static bool http_client_tls_options(MalVm *vm, MalValue *roots, MalNodeHttpClientState *state) {
     MalValue options = state->connection_options;
-    if (!http_client_option(vm, options, "ca", &roots[4])) return false;
+    state->verify_peer = mal_node_tls_verify_peer;
+    state->tls_options = roots[15] = mal_vm_op_clone_object(vm, options, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_node_tls_identity_options(vm, roots[15])) return false;
+    state->insecure = http_agent_field(vm, roots[15], "rejectUnauthorized") == mal_value_new_boolean(false);
+    state->single_use_session = http_agent_field(vm, roots[15], "checkServerIdentity")
+        != http_agent_field(vm, vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE], "checkServerIdentity");
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !http_client_option(vm, options, "ca", &roots[4])) return false;
     if (!mal_value_is_undefined(roots[4])
         && !http_client_replace_string(vm, roots[4], &state->ca, &state->ca_len)) {
         return false;
@@ -7690,6 +7739,7 @@ static MalValue http_request_common(
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(),
         mal_value_new_undefined(),
     };
     MalRootSpan root;
@@ -7822,6 +7872,14 @@ static MalValue http_request_common(
     }
     http_define_own(vm, roots[12], "port", mal_value_from_i32(state->port));
     MalValue agent_options = http_agent_field(vm, roots[11], "options");
+    if (secure && mal_value_is_undefined(http_agent_field(vm, agent_options, "checkServerIdentity"))) {
+        MalValue check = http_agent_field(vm, options, "checkServerIdentity");
+        if (mal_value_is_callable(check) &&
+            check != http_agent_field(vm, vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE], "checkServerIdentity")) {
+            static MAL_ISOLATE_LOCAL u64 next_identity;
+            state->request_identity = ++next_identity;
+        }
+    }
     mal_object_set_prototype(mal_value_to_object(roots[12]), nullptr);
     mal_vm_op_merge_data_properties(vm, roots[12], agent_options);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
@@ -7972,6 +8030,7 @@ static MalValue http_request_common(
     if (secure && !direct_factory && !overridden) {
         if (!http_factory_servername(state)) goto fail_state;
         MalValue name = http_agent_field(vm, roots[12], "servername");
+        if (host_transport) http_define_own(vm, state->tls_options, "servername", name);
         if (host_transport && mal_value_is_truthy(name)) {
             if (!mal_value_is_string(name)) {
                 mal_node_throw_invalid_arg_type(vm, "name", "of type string", name);
@@ -7994,7 +8053,9 @@ static MalValue http_request_common(
         if (name.kind == MAL_COMPLETION_THROW) goto fail_state;
         MalString *name_string;
         if (!mal_vm_to_string(vm, name.value, &name_string)) goto fail_state;
-        state->name = roots[13] = mal_value_from_string(name_string);
+        roots[13] = mal_value_from_string(name_string);
+        state->name = roots[13] = http_request_pool_key(vm, roots[13], state->request_identity);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_state;
     } else state->name = mal_value_new_undefined();
 
     if (!http_client_option(vm, roots[12], "host", &roots[6])) goto fail_state;

@@ -32,6 +32,7 @@ typedef struct MalTlsClientConfig MalTlsClientConfig;
 /* Consumes the policy, including on failure, and configures TLS before transport I/O. */
 MalValue mal_node_net_connect_tls(
     MalVm *vm, MalValue socket, MalValue options, MalTlsClientConfig *config);
+void mal_node_net_tls_identity(MalValue socket, MalValue options, MalValue hostname);
 bool mal_node_net_start_tls(
     MalVm *vm, MalValue socket,
     const byte *server_name, usize server_name_length,

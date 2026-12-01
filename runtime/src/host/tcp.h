@@ -69,10 +69,13 @@ typedef struct MalTlsClientOptions {
     const byte *key_pem;
     usize key_pem_length;
     bool omit_sni;
+    bool node_identity;
+    bool single_use;
 } MalTlsClientOptions;
 
-/* The leaf peer certificate's DER length (copying at most `capacity`), or -1 without one. */
-i64 mal_tcp_tls_peer_certificate(MalHost *host, MalHostHandle operation, byte *output, usize capacity);
+/* Borrowed until the connection closes. */
+const MalTlsClient *mal_tcp_tls_session(MalHost *host, MalHostHandle operation);
+void mal_tcp_tls_verified(MalHost *host, MalHostHandle operation);
 /* Reads the ClientHello first and reports it, so the caller picks the config by server name. */
 bool mal_tcp_start_tls_server_sni(MalHost *host, MalHostHandle operation);
 /* Continues a reported ClientHello under `config`; false ends the connection with EPROTO. */
