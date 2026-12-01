@@ -28922,6 +28922,90 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"readableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "readableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"readableEncoding\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "readableEncoding",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"readableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "readableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"readableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "readableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"writableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "writableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"writableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "writableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"writableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
+			"key": "writableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype\",\"_transform\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype"],
@@ -29310,6 +29394,102 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.removeAllListeners\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -29539,6 +29719,78 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.update\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.update",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.update"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -29898,6 +30150,90 @@
 			"key": "push",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"readableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "readableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"readableEncoding\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "readableEncoding",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"readableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "readableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"readableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "readableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"writableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "writableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"writableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "writableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype\",\"writableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype"],
+			"key": "writableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -30278,6 +30614,102 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.removeAllListeners\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -30542,6 +30974,78 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write"],
@@ -30617,6 +31121,16 @@
 			"key": "digest",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.digest"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"copy\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "copy",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -30851,6 +31365,90 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "readableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableEncoding\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "readableEncoding",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "readableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "readableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "writableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "writableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"key": "writableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"_transform\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
@@ -30924,6 +31522,26 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.addListener\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.addListener",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.addListener"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -31221,6 +31839,102 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.removeAllListeners\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -31407,6 +32121,78 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.update",
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.update"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -31720,6 +32506,90 @@
 			"key": "push",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "readableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableEncoding\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "readableEncoding",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "readableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "readableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableHighWaterMark\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "writableHighWaterMark",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableObjectMode\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "writableObjectMode",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableLength\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"key": "writableLength",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -32068,6 +32938,102 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.removeAllListeners\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -32229,6 +33195,78 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.unshift\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.unshift",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.unshift"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -158736,6 +159774,118 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.removeAllListeners\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -158972,6 +160122,90 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.update"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -159380,6 +160614,118 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.removeAllListeners\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -159652,6 +160998,90 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.write"],
@@ -159754,6 +161184,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -160048,6 +161498,118 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.removeAllListeners\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -160238,6 +161800,90 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.update"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -160612,6 +162258,118 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.removeAllListeners\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.removeAllListeners",
 			"ownerPaths": [
@@ -160776,6 +162534,90 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -308690,6 +310532,39 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.getAuthTag"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.setAAD",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.setAAD",
@@ -308738,6 +310613,10 @@
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._transform",
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype._transform"
 			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.digest",

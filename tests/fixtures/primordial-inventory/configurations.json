@@ -6,10 +6,10 @@
 			"platform": "darwin",
 			"arch": "arm64",
 			"source": {
-				"revision": "317fa2e9dc34c24cb3927ec2faf2989f3966e365",
-				"digest": "91dc5c823cd1c8bc25ff18a9e361b7de2a472885bd591f6419c7ba615fb92ce3",
+				"revision": "e246246bd6dd6902e0fec1308fa3c51c1861ca93",
+				"digest": "cc8d7ae150d87d50599156c61c69ade49d4915bc38e67e92b448431712f46d5c",
 				"dirty": false,
-				"files": 5451
+				"files": 5464
 			},
 			"modes": [
 				{
@@ -32,7 +32,7 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "412132658381e57a49b6e9f953014423df0d7ae19bb4ab8a71db13283b68b471",
+					"sha256": "e7345bb112c2a998261de773147ae90642b00ab1d066941a1f06f370f872c1e3",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -42,15 +42,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3121,
-							"descriptors": 10322,
+							"nodes": 3150,
+							"descriptors": 10409,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "mutable",
-					"sha256": "3b99d8fe02f94a83469092e3dc297c45868ee0b0e6aa716cd2f87ffec6b8138e",
+					"sha256": "07b6a9e9795c9ce6d864215f2dd160ced55c6286d0b617259311f6798c9cc968",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -60,15 +60,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3117,
-							"descriptors": 10313,
+							"nodes": 3146,
+							"descriptors": 10400,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "node",
-					"sha256": "7cc2982b2ed483f694ea7d5cee362a114ad57401fc8daa8e6534f4c148f2393f",
+					"sha256": "e7b6cf59447b4278a611c8bb424b023070e5dbcfdea6170d98ad4d622c040065",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -78,8 +78,8 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2747,
-							"descriptors": 9192,
+							"nodes": 2776,
+							"descriptors": 9279,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -104,7 +104,7 @@
 				},
 				{
 					"mode": "diagnostic",
-					"sha256": "642f7a6a060c99dda67e9b36316ff73367678351a83faba8d26af171e620a0b4",
+					"sha256": "e3be7eea90a27c89ca660a69959fd3f7419ff3397472d39bad4ff6b61d61a0c2",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -114,15 +114,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3129,
-							"descriptors": 10352,
+							"nodes": 3158,
+							"descriptors": 10439,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "1ef44bf661aaa3ce896f56ef58b8da9f416e035f022b7f3f171021f54272bfa5",
+					"sha256": "d6cdb88712541c38a82f09bcd1b30dcecde7efce6cf4e028ff10ee2c28bf71d1",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -132,15 +132,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3120,
-							"descriptors": 10320,
+							"nodes": 3149,
+							"descriptors": 10407,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "7c9de83d6e87c22507f7494435b3680665cb0927d51046147aa9250fa01ca8f0",
+					"sha256": "7842d0cae1ad89892543a53bdd7a34c0c64e8747059f588d992133ac2f2a8da1",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -150,15 +150,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3116,
-							"descriptors": 10308,
+							"nodes": 3145,
+							"descriptors": 10395,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "a9108097deece8f41f96da20eac1b7991d1f527992bfd5cc3920502740f9eeb4",
+					"sha256": "b91d69f66a28c03c4f4738cb70efc77965e895cd871c034184a57190b018bef5",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -168,15 +168,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3073,
-							"descriptors": 10162,
+							"nodes": 3102,
+							"descriptors": 10249,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "53fe2df8f0b5535a60c93b77fc13880f33a4dffbca6fe615a1be746a483716be",
+					"sha256": "08ca4bbe3c3ee691ea5e3416ba6361542eee69d122884c278f91c591c7da76f6",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -186,74 +186,20 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2877,
-							"descriptors": 9592,
+							"nodes": 2906,
+							"descriptors": 9679,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "a07c416670c706da918a48964b8021f55ae0045f04202be4045e47418a202744",
+					"sha256": "9337c204bdba681dd3f0df60955d3677bd77258cddd6af8b5a05af87fd950b8c",
 					"phases": [
 						{
 							"phase": "language-initialized",
 							"nodes": 953,
 							"descriptors": 2865,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3043,
-							"descriptors": 10094,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-collator",
-					"sha256": "96cf1ad7c70b812c39fabdeee88449cdce4183a1e7174fb81e171731582955ec",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 979,
-							"descriptors": 2942,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10172,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-number-format",
-					"sha256": "e2618ce3dd139af8cd4bcd0785a92eadf3ba9669d70264f430fab2cdde2d6235",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 980,
-							"descriptors": 2945,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10175,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-date-time-format",
-					"sha256": "4545b8a7e09bd97e81329789caa92f5ed06670b4fc4ade7b3e316464bed63185",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2951,
 							"repeatedOwnKeys": []
 						},
 						{
@@ -265,8 +211,8 @@
 					]
 				},
 				{
-					"mode": "intl-plural-rules",
-					"sha256": "fd6bda9cb0927795309fc21b41c5ec5ea96d3743c5f8998f176e8f6802336dd8",
+					"mode": "intl-collator",
+					"sha256": "5eeb063ea4ced8d3269a8f7e2748dcda0f73dbbbcf46705bb771b134fbc2db12",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -276,15 +222,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10172,
+							"nodes": 3098,
+							"descriptors": 10259,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
-					"mode": "intl-list-format",
-					"sha256": "a2c2aa82ab48e43108f1d70705bb7f024db93b80ea56834c287ad5a68fb4ebab",
+					"mode": "intl-number-format",
+					"sha256": "02bfb73bb3a6abb74583e203931aee6d0533c5a80d23ce897898c5dc2c7cfbad",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -294,15 +240,69 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10175,
+							"nodes": 3099,
+							"descriptors": 10262,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-date-time-format",
+					"sha256": "614141b52b968614004a3c9725ea605eef866017b4788a6b0171bf5a80ffbe0f",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 982,
+							"descriptors": 2951,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3101,
+							"descriptors": 10268,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-plural-rules",
+					"sha256": "cae363623c6750cdadd705a98c807749c5a8210aba3ec9297a6fd28fa833124e",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 979,
+							"descriptors": 2942,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3098,
+							"descriptors": 10259,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-list-format",
+					"sha256": "240616a4c8774d7a668e51958426285d3aec128f9ece74e36f3fd2ddeb348e8e",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 980,
+							"descriptors": 2945,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3099,
+							"descriptors": 10262,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "4f037422ac5d1d9ae32c4f5781496e1b68a507f4b66c27d1cd1003b447bafdd6",
+					"sha256": "0c4dd12a44e5f04723111628cdf728ed7b027cd76c647e00c9f4af0b09cb92f8",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -312,15 +312,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3074,
-							"descriptors": 10182,
+							"nodes": 3103,
+							"descriptors": 10269,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "736fbdacf5791182bee6cfd64a015411eb3b716896695668e33b23bfa75995d2",
+					"sha256": "c05721da8162e49d5d9a14b93430e4cbe64de212e80a8941a09ab95189b6d831",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -330,15 +330,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10172,
+							"nodes": 3098,
+							"descriptors": 10259,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "3775dab4a6cd0d56744e4d2c89d5b782d4412533dc54ca9df0105dc1a71b11cb",
+					"sha256": "9c36d104fecf08105437c4923c73b662ac603da203a1a6984610c7acd52ea456",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -348,15 +348,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10175,
+							"nodes": 3099,
+							"descriptors": 10262,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "db813b5f3e21a72a24abfc2729b649008dbe2283c67b3e0e05c63623a6277743",
+					"sha256": "e253094c174861e213415f0388fff6af139a2be5656df3407e632b0055afbbc7",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -366,8 +366,8 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10175,
+							"nodes": 3099,
+							"descriptors": 10262,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -378,10 +378,10 @@
 			"platform": "linux",
 			"arch": "x64",
 			"source": {
-				"revision": "317fa2e9dc34c24cb3927ec2faf2989f3966e365",
-				"digest": "91dc5c823cd1c8bc25ff18a9e361b7de2a472885bd591f6419c7ba615fb92ce3",
+				"revision": "e246246bd6dd6902e0fec1308fa3c51c1861ca93",
+				"digest": "cc8d7ae150d87d50599156c61c69ade49d4915bc38e67e92b448431712f46d5c",
 				"dirty": false,
-				"files": 5451
+				"files": 5464
 			},
 			"modes": [
 				{
@@ -404,7 +404,7 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "aaf99183ff62a55bb896e5d83381b11e2a748c43ef2b7df501a753bda42b0b7a",
+					"sha256": "f5f5c5c0d348e81de8bf7299e12ed72d43ae0de4f2605347985153134f9ab25c",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -414,15 +414,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3121,
-							"descriptors": 10312,
+							"nodes": 3150,
+							"descriptors": 10399,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "mutable",
-					"sha256": "323b313dd7d0285cc85ce7c48f55bbfe745e3c3e90480b363ed766c41e2632a7",
+					"sha256": "179086dc9a6be75988a774cc6666c55149ce4c01c6e37f9a99e4101575ccd3db",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -432,15 +432,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3117,
-							"descriptors": 10303,
+							"nodes": 3146,
+							"descriptors": 10390,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "node",
-					"sha256": "a0debd7a9c36ce2aaeb8d938601c5b760d0573d031c9073476ee9d921480869f",
+					"sha256": "da96967bd2c6b2982b0c7fcb3313fb175151a53ad7ea3369717c7149b4796c1a",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -450,8 +450,8 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2747,
-							"descriptors": 9182,
+							"nodes": 2776,
+							"descriptors": 9269,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -476,7 +476,7 @@
 				},
 				{
 					"mode": "diagnostic",
-					"sha256": "8f984ebd906bf33370a253a12658cb56e10f2f904d894b41f1aeaf25c135a32a",
+					"sha256": "07b83342e35d0f1f097cc7dd0075746ee66568fad9876081be5c35d72bf03ac6",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -486,15 +486,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3129,
-							"descriptors": 10342,
+							"nodes": 3158,
+							"descriptors": 10429,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "57c6c475b31c07e2fab9c2c5ce071d759214df1939620a1cee7369a353bf14b1",
+					"sha256": "07df3c86191d44bd7fb653caba80e563b7b017026ace28f8b02a7a66f145fa2b",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -504,15 +504,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3120,
-							"descriptors": 10310,
+							"nodes": 3149,
+							"descriptors": 10397,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "dd08c80b82b0cfbbc4222761e690a625af5e92ad76117698f6f42a4061aa5026",
+					"sha256": "f8e9260660cb8104614eda13e1020f03ba0e9bd9e1f42c423e6c6268d78fad41",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -522,15 +522,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3116,
-							"descriptors": 10298,
+							"nodes": 3145,
+							"descriptors": 10385,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "16cd322750cdeb5a7aba8d03032f649b2d5c5f2f466e12630d9babcbb7b80647",
+					"sha256": "9e78f143ef7756e335c3c3d7235b7d03755a36aeb36a7f78b8ee132bbc86423d",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -540,15 +540,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3073,
-							"descriptors": 10152,
+							"nodes": 3102,
+							"descriptors": 10239,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "78f9291f2a50c2ea654a0995d17a311f3b1d72c85f775153e48799cbeff00342",
+					"sha256": "ebdc77b66a84cc8c1e272869fc4919319cd01b0a6dd8f42325da70fee788bc33",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -558,74 +558,20 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2877,
-							"descriptors": 9582,
+							"nodes": 2906,
+							"descriptors": 9669,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "c0484910ffb4e2e0653389eaec66af3ee3233f9435e49e207454d28823d57701",
+					"sha256": "a4fdaa9562fa46055eb0d198cb050fba62b9fad3b3ec7daf9d1546e935c22df3",
 					"phases": [
 						{
 							"phase": "language-initialized",
 							"nodes": 953,
 							"descriptors": 2865,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3043,
-							"descriptors": 10084,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-collator",
-					"sha256": "31f8478232d42608724510f89d13d51051cae7f3711a8e275fe5045cbfee6020",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 979,
-							"descriptors": 2942,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10162,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-number-format",
-					"sha256": "2d37d1764f5fef27f5f22886cd097371ae0d41a32f1bdb2740b72730e1a7f144",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 980,
-							"descriptors": 2945,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10165,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-date-time-format",
-					"sha256": "b8a3dbeac7bc2b7bd66bcac4134411886b15f633c190a4f70865a03b370b454d",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2951,
 							"repeatedOwnKeys": []
 						},
 						{
@@ -637,8 +583,8 @@
 					]
 				},
 				{
-					"mode": "intl-plural-rules",
-					"sha256": "ec9ca57e094aff90fd09a98881afcee0994b89ddb1979fd215ba37081a1b1317",
+					"mode": "intl-collator",
+					"sha256": "b7de2b2e669ae11a30d8568867b85b2daa82cc0aff8d922303e4189a2704d0bd",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -648,15 +594,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10162,
+							"nodes": 3098,
+							"descriptors": 10249,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
-					"mode": "intl-list-format",
-					"sha256": "abf77c1df0e29fbc325fd0a46ce719bf4dc2e500f448f566a4a43ee4dd7f870d",
+					"mode": "intl-number-format",
+					"sha256": "2ad56eaed44c2b16f274bb010e604bfea2232ea61896d95c6357e7e3ca95080a",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -666,15 +612,69 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10165,
+							"nodes": 3099,
+							"descriptors": 10252,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-date-time-format",
+					"sha256": "0b89608a2f5df1a96ac225d6998f441c3b388e6efc03bce71b40c718f01fd118",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 982,
+							"descriptors": 2951,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3101,
+							"descriptors": 10258,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-plural-rules",
+					"sha256": "039817e7c3b127a7a90a457f39ef22a5be877da124d80fd83c28b61e51928e82",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 979,
+							"descriptors": 2942,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3098,
+							"descriptors": 10249,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-list-format",
+					"sha256": "1ccfef33535c20a71f37b444a2186c3bf6a386cd6bcfb065f06a7c4aae8148c0",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 980,
+							"descriptors": 2945,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3099,
+							"descriptors": 10252,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "be3a2e8a24f491d9e038d279a67abf26e2a18700e62fbb021e458e1d85dad93f",
+					"sha256": "cfe6073a92de8f3a69cd41f73e21efcfc99f98ed535dc9cff63785e85c14554a",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -684,15 +684,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3074,
-							"descriptors": 10172,
+							"nodes": 3103,
+							"descriptors": 10259,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "e61dba321d520629c80ecd132992ad553711b0a4a5c977f59ec48a31f7106d3b",
+					"sha256": "88aabc75c05a5bb35ff8fb208ad4da753adbfa752243683b65f5a02d71b85915",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -702,15 +702,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3069,
-							"descriptors": 10162,
+							"nodes": 3098,
+							"descriptors": 10249,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "ad06409c37d438dda4be8b918ffb72a271b50e74188f0ba56e9d5f2fdf7b23ff",
+					"sha256": "2db42914c557efab8fe62b290ff165adf197c5d5bfc5292284e3c9917fb704ce",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -720,15 +720,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10165,
+							"nodes": 3099,
+							"descriptors": 10252,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "2ce62cd8d7dcc3cebcf925bf39ce788d12f2f73a4e359a3f06d17a07f3118b4a",
+					"sha256": "bd1e4a557f9e83eacf93b0dee958f4907cd798b38dfdaa7314cd8d62bd6a8b11",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -738,8 +738,8 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3070,
-							"descriptors": 10165,
+							"nodes": 3099,
+							"descriptors": 10252,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -53238,6 +53238,174 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "readableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "readableEncoding" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "readableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "readableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "writableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "writableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
+			{ "string": "writableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype",
 			{ "string": "_transform" },
 			[
 				"full",
@@ -54149,6 +54317,198 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableEncoding<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.readableObjectMode<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.removeAllListeners",
 			{ "string": "length" },
 			[
@@ -54654,6 +55014,150 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.update",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.writableObjectMode<get>",
 			{ "string": "name" },
 			[
 				"full",
@@ -55494,6 +55998,174 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "readableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "readableEncoding" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "readableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "readableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "writableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "writableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
+			{ "string": "writableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype",
 			{ "string": "_transform" },
 			[
 				"full",
@@ -56357,6 +57029,198 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableEncoding<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.readableObjectMode<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.removeAllListeners",
 			{ "string": "length" },
 			[
@@ -56910,6 +57774,150 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.update",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Decipheriv.prototype.writableObjectMode<get>",
 			{ "string": "name" },
 			[
 				"full",
@@ -57079,6 +58087,30 @@
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
 			{ "string": "digest" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "copy" },
 			[
 				"full",
 				"mutable",
@@ -57631,6 +58663,174 @@
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
 			{ "string": "push" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "readableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "readableEncoding" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "readableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "readableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "writableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "writableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			{ "string": "writableLength" },
 			[
 				"full",
 				"mutable",
@@ -57845,6 +59045,54 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.cork",
 			{ "string": "length" },
 			[
@@ -58517,6 +59765,198 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableEncoding<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.readableObjectMode<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.removeAllListeners",
 			{ "string": "length" },
 			[
@@ -58926,6 +60366,150 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.update",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.writableObjectMode<get>",
 			{ "string": "name" },
 			[
 				"full",
@@ -59647,6 +61231,174 @@
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
 			{ "string": "push" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "readableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "readableEncoding" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "readableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "readableLength" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "writableHighWaterMark" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "writableObjectMode" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			{ "string": "writableLength" },
 			[
 				"full",
 				"mutable",
@@ -60485,6 +62237,198 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableEncoding<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.readableObjectMode<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.removeAllListeners",
 			{ "string": "length" },
 			[
@@ -60846,6 +62790,150 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.unshift",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableHighWaterMark<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableLength<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.writableObjectMode<get>",
 			{ "string": "name" },
 			[
 				"full",
