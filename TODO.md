@@ -629,7 +629,10 @@ distinct when measuring text work.
       `defaults` reads. The two merges still cost about 5.0k instructions
       against Node's 2.1k. The generated loop already inlines the reducer on
       ordinary key arrays. Measure the six empty side-channel calls there and
-      the two capturing `maybeMap` callbacks in `parseValues`.
+      the two capturing `maybeMap` callbacks in `parseValues`. On the loopback
+      Express form route, also profile media-type parsing in `content-type` and
+      `type-is` alongside `qs`: together the first two took 8% of main-thread
+      samples, and `qs` took 10.5%.
 
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
       With eight POSTs in flight, raw-body takes about 32.8k instructions above
@@ -637,7 +640,11 @@ distinct when measuring text work.
       Measure iconv-lite decoder construction, the AsyncResource callback and
       `res.end` separately. The event-delivery count includes the listener bodies.
       Keep the sequential POST control, where the lookup change was inconclusive.
-      Keep gross and control-subtracted counts.
+      Keep gross and control-subtracted counts. Trace the ready queues between
+      head parsing, request dispatch and the first body push. At 50 connections
+      the slowest 1% of form POSTs spent a median 2.77 ms before dispatch and
+      another 2.75 ms before the first push. Sending a finished response
+      immediately cost more instructions on all three Express workloads.
 
 - [ ] Bound remaining String and traversal costs before extending specialization:
       RegExp literal creation on short replacement misses and repeat scanning
