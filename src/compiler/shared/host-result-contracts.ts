@@ -3648,7 +3648,10 @@ export const HOST_OBJECT_RESULTS: {
 	staticProperties: {
 		EventEmitter: exportsWithContracts(
 			[returned(BOOLEAN), "captureRejections"],
-			[numericResult("The property accepts caller-supplied numbers."), "defaultMaxListeners"],
+			[
+				numericResult("The property accepts caller-supplied numbers."),
+				"defaultMaxListeners",
+			],
 		),
 	},
 	statics: {
