@@ -299,7 +299,7 @@ Native GC worker races use a separate focused ThreadSanitizer lane on supported
 macOS/Linux toolchains: `npm run test:tsan -- tests/native/gc.test.ts`. It instruments
 the C runtime with `MAL_TSAN=1` and has a distinct build identity. TSan cannot be
 combined with ASan or UBSan, and the ordinary sanitizer manifest does not replace
-this race check.
+this race check. Extended CI runs it on the collector's core suites.
 
 `runToStdout` starts with a 20-second default child deadline. Sanitizer
 instrumentation and maximal GC stress (`MAL_GC_STRESS=1`) each multiply it by three;
@@ -376,7 +376,8 @@ builds outside the execution-contract hook budget. The contract still exercises
 compiled, interpreted and wire backends. Independent Linux jobs exercise the full-only unit manifest, Wasm build and parity, the self-hosted
 native-build and CLI checks, the self-hosted compiler differential, and compiled WPT. One job runs the
 short checks in sequence: the self-hosted frontend, strip and wire differentials,
-Rust runtime tests, and the focused Test262 and WPT GC dimensions. The slow-unit and
+Rust runtime tests, the focused Test262 and WPT GC dimensions, and the GC helper
+race check under ThreadSanitizer. The slow-unit and
 Wasm jobs install WASI SDK 34. Compiler logs, CLI acceptance records, parity output, and
 standards reports remain tied to the tested revision. The full Test262 corpus runs in
 its own workflow after CI; these jobs do not update either baseline.

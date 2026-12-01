@@ -136,6 +136,10 @@ jobs:
           npm run test:wpt -- --canonical --test dom/abort/AbortSignal.any.js
           --mode gc-stress --backend wire --policy complete
 
+      - name: Run GC helper races under ThreadSanitizer
+        if: success() || failure()
+        run: npm run test:tsan -- tests/native/gc.test.ts tests/native/gc-lifecycle.test.ts
+
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
