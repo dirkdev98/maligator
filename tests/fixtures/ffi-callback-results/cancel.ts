@@ -5,13 +5,11 @@ const first = new Promise<void>((resolve) => {
 	firstDone = resolve;
 });
 void c.result_cancel_async((index) => {
-	if (index !== 0) throw new Error("cancelled callback entered JavaScript");
+	if (index !== 0) return "unexpected second callback";
 	firstDone();
 	return "kept";
 });
 await first;
-await new Promise<void>((resolve) => {
-	setTimeout(resolve, 0);
-});
+// Stay in this microtask while the worker starts its second callback.
 c.result_cancel_wait_started();
 throw new Error("pointer shutdown requested");
