@@ -612,8 +612,11 @@ struct MalGcState {
     u64 concurrent_handbacks;
     u64 handback_traces;
     u64 worker_stop_requests;
-    u64 deferred_raw_frees;
-    usize deferred_raw_peak;
+    u64 retired_raw_frees;
+    u64 retired_raw_bytes;
+    usize retired_raw_peak;
+    usize retired_raw_peak_bytes;
+    u64 retired_raw_joins;
     u64 inline_worker_cpu_ns; // helper slices the owning mutator traced itself
     u64 init_mark_total_ns;
     u64 remark_total_ns;
@@ -988,15 +991,19 @@ static void mal_gc_print_stats_now(void) {
         fprintf(stderr,
             " concurrent_objects=1 concurrent_object_traces=%llu concurrent_array_traces=%llu "
             "concurrent_array_slots=%llu concurrent_handbacks=%llu handback_traces=%llu "
-            "worker_stop_requests=%llu deferred_raw_frees=%llu deferred_raw_peak=%llu",
+            "worker_stop_requests=%llu retired_raw_frees=%llu retired_raw_bytes=%llu "
+            "retired_raw_peak=%llu retired_raw_peak_bytes=%llu retired_raw_joins=%llu",
             (unsigned long long) g->concurrent_object_traces,
             (unsigned long long) g->concurrent_array_traces,
             (unsigned long long) g->concurrent_array_slots,
             (unsigned long long) g->concurrent_handbacks,
             (unsigned long long) g->handback_traces,
             (unsigned long long) g->worker_stop_requests,
-            (unsigned long long) g->deferred_raw_frees,
-            (unsigned long long) g->deferred_raw_peak);
+            (unsigned long long) g->retired_raw_frees,
+            (unsigned long long) g->retired_raw_bytes,
+            (unsigned long long) g->retired_raw_peak,
+            (unsigned long long) g->retired_raw_peak_bytes,
+            (unsigned long long) g->retired_raw_joins);
     }
 #endif
     const char *quota_status = g->worker_quota_status == MAL_GC_QUOTA_LIMITED ? "limited" :
@@ -1518,7 +1525,7 @@ void mal_gc_begin_teardown(MalVm *vm) {
     mal_gc_workers_stop(g);
     // No helper runs any more, so buffers they might have read can go.
     vm->heap.layout_readers = false;
-    mal_heap_set_raw_free_deferred(&vm->heap, false);
+    mal_heap_release_retired_raw(&vm->heap);
     g->handback_count = 0;
 #endif
     mal_gc_process_unregister(g->process);
@@ -3454,7 +3461,6 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
     if (concurrent && g->concurrent_objects) {
         // Published to the helpers by the submissions below.
         g->vm->heap.layout_readers = true;
-        mal_heap_set_raw_free_deferred(&g->vm->heap, true);
     }
     g->worker_batch_active = true;
     for (usize i = 0; i < g->workers_created; ++i) {
@@ -3589,9 +3595,12 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
     if (g->vm->heap.layout_readers) {
         // Every slot acknowledged under the mutex, so no helper reads these buffers now.
         g->vm->heap.layout_readers = false;
-        usize deferred = mal_heap_set_raw_free_deferred(&g->vm->heap, false);
-        g->deferred_raw_frees += deferred;
-        if (deferred > g->deferred_raw_peak) g->deferred_raw_peak = deferred;
+        usize bytes = g->vm->heap.retired_raw_bytes;
+        usize retired = mal_heap_release_retired_raw(&g->vm->heap);
+        g->retired_raw_frees += retired;
+        g->retired_raw_bytes += bytes;
+        if (retired > g->retired_raw_peak) g->retired_raw_peak = retired;
+        if (bytes > g->retired_raw_peak_bytes) g->retired_raw_peak_bytes = bytes;
     }
     if (merge_start != 0) g->worker_merge_ns += mal_monotonic_now_ns() - merge_start;
     return true;
@@ -4537,6 +4546,11 @@ static usize mal_gc_trace_handback(usize budget) {
     return worked;
 }
 
+/* Storage that old objects and arrays release during a batch is retired until the
+ * batch is collected and counts toward the footprint meanwhile. Past this many bytes,
+ * a mark step stops the helpers at their next cell instead of waiting for the batch. */
+#define MAL_GC_RETIRED_RAW_LIMIT ((usize) 4 << 20)
+
 /* Helpers that trace objects keep up with most mutators on their own; the mutator joins
  * in once the cycle has used half its allocation headroom, so the backstop stays rare. */
 static bool mal_gc_mark_assist_due(const MalVm *vm) {
@@ -4554,6 +4568,10 @@ static bool mal_gc_mark_step(MalVm *vm, usize budget) {
     usize worked = 0;
 #if !defined(__wasi__)
     bool batch_collected = mal_gc_workers_collect_batch(g_gc, false);
+    if (!batch_collected && vm->heap.retired_raw_bytes >= MAL_GC_RETIRED_RAW_LIMIT) {
+        batch_collected = mal_gc_workers_collect_batch(g_gc, true);
+        if (g_gc->stats_enabled) g_gc->retired_raw_joins++;
+    }
     worked += mal_gc_trace_handback(budget);
     if (!batch_collected) {
         if (mal_gc_mark_assist_due(vm)) {

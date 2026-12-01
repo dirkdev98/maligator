@@ -239,7 +239,7 @@ describe("targeted GC unit tests", () => {
 					for (const counter of [
 						"concurrent_object_traces",
 						"concurrent_array_traces",
-						"deferred_raw_frees",
+						"retired_raw_frees",
 					]) {
 						const value = result.stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
 						expect(Number(value ?? 0), counter).toBeGreaterThan(0);

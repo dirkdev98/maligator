@@ -588,10 +588,11 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
     }
     // Spare slots stay invisible until callers initialize them and publish the shape.
     if (object->slots_owned) {
-        MalValue *slots = gc_realloc_raw_profiled(
-            mal_gc_current_heap(), mal_object_fields(object), sizeof(MalValue) * capacity,
+        // Concurrent helpers find the new spare slots zero.
+        MalValue *slots = mal_heap_grow_storage_raw(
+            mal_gc_current_heap(), &object->header, mal_object_fields(object),
+            sizeof(MalValue) * old_count, sizeof(MalValue) * capacity,
             MAL_PROFILE_ALLOCATION_FAMILY_OBJECT);
-        mal_object_clear_spare_slots(slots, old_count, capacity);
         mal_object_set_fields_pointer(object, slots);
         object->slot_capacity = (u8) capacity;
         return;
@@ -640,7 +641,7 @@ void mal_object_release_slots(MalObject *object) {
     assert(!mal_object_storage_is_borrowed(object));
     bool layout = mal_object_layout_begin(object);
     if (object->slots_owned) {
-        gc_free_raw(mal_gc_current_heap(), mal_object_fields(object));
+        mal_heap_free_storage_raw(mal_gc_current_heap(), &object->header, mal_object_fields(object));
     }
     if (object->storage_kind == MAL_OBJECT_EMBEDDED ||
         object->storage_kind == MAL_OBJECT_EXTERNAL) {

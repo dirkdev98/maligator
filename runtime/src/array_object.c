@@ -116,8 +116,10 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
     bool was_inline = mal_array_object_elements_inline(array);
     // A moving reallocation frees the old vector, which a helper may be reading.
     bool layout = mal_array_object_layout_begin(array);
-    MalValue *grown = gc_realloc_raw_profiled(
-        mal_gc_current_heap(), was_inline ? nullptr : mal_array_object_elements_base(array),
+    MalValue *grown = mal_heap_grow_storage_raw(
+        mal_gc_current_heap(), &array->object.header,
+        was_inline ? nullptr : mal_array_object_elements_base(array),
+        was_inline ? 0 : sizeof(MalValue) * ((usize) head + array->dense_count),
         sizeof(MalValue) * (usize) needed, MAL_PROFILE_ALLOCATION_FAMILY_ARRAY);
     if (grown == nullptr) {
         mal_heap_layout_end(&array->object.header, layout);
@@ -129,7 +131,9 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
     } else if (head != 0) {
         memmove(grown, grown + head, live_bytes);
     }
-    mal_array_object_clear_spare(grown, array->dense_count, needed);
+    // Growth leaves the rest zero for concurrent helpers, apart from the stale copies of
+    // the last `head` elements the move leaves behind.
+    mal_array_object_clear_spare(grown, array->dense_count, array->dense_count + head);
     array->elements = grown;
     array->dense_has_head = false;
     mal_heap_cell_needs_finalizer(&array->object.header);

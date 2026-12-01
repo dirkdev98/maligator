@@ -733,7 +733,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     }
     array->object.extensible = extensible;
     mal_gc_unroot(&span);
-    if (!inline_buffer) gc_free_raw(mal_gc_current_heap(), base);
+    if (!inline_buffer) mal_heap_free_storage_raw(mal_gc_current_heap(), &array->object.header, base);
     mal_heap_layout_end(&array->object.header, layout);
 }
 

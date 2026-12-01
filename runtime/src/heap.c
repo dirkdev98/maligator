@@ -768,11 +768,11 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->finalize_every_dead_cell = true;
     heap->concurrent_objects = false;
     heap->layout_readers = false;
-    heap->raw_free_deferred = false;
     heap->layout_epoch = 0;
-    heap->deferred_raw = nullptr;
-    heap->deferred_raw_count = 0;
-    heap->deferred_raw_capacity = 0;
+    heap->retired_raw = nullptr;
+    heap->retired_raw_count = 0;
+    heap->retired_raw_capacity = 0;
+    heap->retired_raw_bytes = 0;
     heap->live_bytes = 0;
     heap->gc_stats = false;
     heap->minor_cells_inspected = 0;
@@ -821,12 +821,12 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
 
 void mal_heap_free(MalHeap *heap) {
     mal_shape_heap_free(heap);
-    // Deferred RAW buffers live in the chunks and the large list released below.
-    free(heap->deferred_raw);
-    heap->deferred_raw = nullptr;
-    heap->deferred_raw_count = 0;
-    heap->deferred_raw_capacity = 0;
-    heap->raw_free_deferred = false;
+    // Retired RAW buffers live in the chunks and the large list released below.
+    free(heap->retired_raw);
+    heap->retired_raw = nullptr;
+    heap->retired_raw_count = 0;
+    heap->retired_raw_capacity = 0;
+    heap->retired_raw_bytes = 0;
     MalGcChunk *chunk = heap->chunks;
     while (chunk != nullptr) {
         MalGcChunk *next = chunk->next;
@@ -1761,17 +1761,6 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
     if (ptr == nullptr) {
         return;
     }
-    if (heap->raw_free_deferred) {
-        if (heap->deferred_raw_count == heap->deferred_raw_capacity) {
-            usize capacity = heap->deferred_raw_capacity == 0 ? 256 : heap->deferred_raw_capacity * 2;
-            void **buffers = realloc(heap->deferred_raw, capacity * sizeof(void *));
-            if (buffers == nullptr) abort();
-            heap->deferred_raw = buffers;
-            heap->deferred_raw_capacity = capacity;
-        }
-        heap->deferred_raw[heap->deferred_raw_count++] = ptr;
-        return;
-    }
     if (mal_gc_ptr_in_chunks(heap, ptr)) {
         MalGcBlock *block = (MalGcBlock *) ((uptr) ptr & ~(uptr) (MAL_GC_BLOCK_SIZE - 1));
         if (heap->current_usage.raw_owned_bytes < block->cell_size) abort();
@@ -1807,12 +1796,45 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
     free(target);
 }
 
-usize mal_heap_set_raw_free_deferred(MalHeap *heap, bool deferred) {
-    heap->raw_free_deferred = deferred;
-    if (deferred) return 0;
-    usize count = heap->deferred_raw_count;
-    heap->deferred_raw_count = 0;
-    for (usize i = 0; i < count; i++) gc_free_raw(heap, heap->deferred_raw[i]);
+/* Whether GC helpers may be reading this owner's storage: a concurrent batch is
+ * outstanding and the owner is old. Cells born since the cycle began carry the current
+ * colour, so helpers skip them by their mark and never read their storage. */
+static inline bool mal_heap_storage_shared(const MalHeap *heap, const MalHeapHeader *owner) {
+#if defined(__wasi__)
+    (void) heap;
+    (void) owner;
+    return false;
+#else
+    return heap->layout_readers && mal_heap_mark_is_old(mal_heap_mark_load(owner));
+#endif
+}
+
+static void mal_heap_retire_raw(MalHeap *heap, void *ptr, usize bytes) {
+    if (heap->retired_raw_count == heap->retired_raw_capacity) {
+        usize capacity = heap->retired_raw_capacity == 0 ? 64 : heap->retired_raw_capacity * 2;
+        void **buffers = realloc(heap->retired_raw, capacity * sizeof(void *));
+        if (buffers == nullptr) abort();
+        heap->retired_raw = buffers;
+        heap->retired_raw_capacity = capacity;
+    }
+    heap->retired_raw[heap->retired_raw_count++] = ptr;
+    heap->retired_raw_bytes += bytes;
+}
+
+void mal_heap_free_storage_raw(MalHeap *heap, const MalHeapHeader *owner, void *ptr) {
+    if (ptr == nullptr) return;
+    if (mal_heap_storage_shared(heap, owner)) {
+        mal_heap_retire_raw(heap, ptr, mal_gc_raw_capacity(heap, ptr, nullptr));
+        return;
+    }
+    gc_free_raw(heap, ptr);
+}
+
+usize mal_heap_release_retired_raw(MalHeap *heap) {
+    usize count = heap->retired_raw_count;
+    heap->retired_raw_count = 0;
+    heap->retired_raw_bytes = 0;
+    for (usize i = 0; i < count; i++) gc_free_raw(heap, heap->retired_raw[i]);
     return count;
 }
 
@@ -1841,8 +1863,7 @@ void *mal_heap_try_realloc_raw_profiled(
     if (new_size <= old_size) {
         return ptr; // fits the current cell already (grow within slack, or a shrink)
     }
-    // While frees are deferred, libc must not release the old record either.
-    if (large != nullptr && !heap->raw_free_deferred) {
+    if (large != nullptr) {
         // LOS records have no managed identity; libc can grow or remap them without
         // copying the payload. Capture links before realloc can release the record.
         if (large->kind != MAL_GC_BLOCK_RAW) abort();
@@ -1877,6 +1898,58 @@ void *mal_heap_try_realloc_raw_profiled(
     memcpy(fresh, ptr, old_size); // old_size < new_size, so the copy stays in bounds
     gc_free_raw(heap, ptr);
     return fresh;
+}
+
+#if defined(__APPLE__) && defined(MADV_ZERO)
+#define MAL_HEAP_MADV_ZERO MADV_ZERO
+#elif defined(__linux__)
+// Private anonymous pages read as zero after MADV_DONTNEED.
+#define MAL_HEAP_MADV_ZERO MADV_DONTNEED
+#endif
+
+/* Zero [from, to) of a RAW buffer. Whole pages are handed back to the OS's zero fill
+ * instead of written, so a large vector's unused capacity stays out of the resident
+ * set until it is used, as it would after an uncleared realloc. */
+static void mal_heap_zero_raw(u8 *from, u8 *to) {
+#if defined(MAL_HEAP_MADV_ZERO)
+    usize page = mal_gc_page_size();
+    u8 *first = (u8 *) (((uptr) from + page - 1) & ~(uptr) (page - 1));
+    u8 *last = (u8 *) ((uptr) to & ~(uptr) (page - 1));
+    // A few pages are cheaper to write than to advise.
+    if (last > first && (usize) (last - first) >= 4 * page &&
+        madvise(first, (usize) (last - first), MAL_HEAP_MADV_ZERO) == 0) {
+        memset(from, 0, (usize) (first - from));
+        memset(last, 0, (usize) (to - last));
+        return;
+    }
+#endif
+    memset(from, 0, (usize) (to - from));
+}
+
+void *mal_heap_grow_storage_raw(
+    MalHeap *heap, const MalHeapHeader *owner, void *ptr, usize keep, usize new_size,
+    u8 profile_family
+) {
+    // Without concurrent readers no storage is shared, and the tail may hold anything.
+    if (!heap->concurrent_objects) return gc_realloc_raw_profiled(heap, ptr, new_size, profile_family);
+    if (keep > new_size || (ptr == nullptr && keep != 0)) abort();
+    void *grown;
+    if (ptr != nullptr && mal_heap_storage_shared(heap, owner)) {
+        usize old_size = mal_gc_raw_capacity(heap, ptr, nullptr);
+        if (keep > old_size) abort();
+        if (new_size <= old_size) {
+            grown = ptr;
+        } else {
+            // libc's realloc could release the old buffer, which helpers may be reading.
+            grown = mal_heap_alloc_raw_profiled(heap, new_size, profile_family);
+            memcpy(grown, ptr, keep);
+            mal_heap_retire_raw(heap, ptr, old_size);
+        }
+    } else {
+        grown = gc_realloc_raw_profiled(heap, ptr, new_size, profile_family);
+    }
+    mal_heap_zero_raw((u8 *) grown + keep, (u8 *) grown + new_size);
+    return grown;
 }
 
 #if !defined(__wasi__)

@@ -1217,6 +1217,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ### Concurrent generational GC experiments
 
+- [ ] Find why concurrent object marking raises the macOS peak footprint of a workload
+      with large growing number arrays by 100-130 MB (about 12%) when Linux shows no
+      difference. The managed heap and RAW accounting match at every cycle; the extra
+      pages are libmalloc large regions holding the arrays, resident with helpers on and
+      largely compressed or untouched with them off.
 - [ ] Decide whether to retain the existing ephemeron pending index using a representative
       weak-cache workload and a no-weak-entry control, recording scan work, total CPU,
       pause time and bounded index memory. Remove or simplify the optimization if it

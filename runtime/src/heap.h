@@ -181,16 +181,18 @@ typedef struct MalHeap {
      * (MAL_GC_CONCURRENT_OBJECTS): new spare slots must hold readable values. */
     bool concurrent_objects;
     /** A concurrent batch may be reading objects and arrays right now; structural
-     * changes to old ones go through mal_heap_layout_begin. */
+     * changes to old ones go through mal_heap_layout_begin, and the storage they
+     * release through mal_heap_free_storage_raw. */
     bool layout_readers;
-    /** RAW frees wait in `deferred_raw` until the helpers that may read them finish. */
-    bool raw_free_deferred;
     /** Layout brackets begun on any cell. A cell's version has four bits, so a helper
      * read that spans 16 brackets cannot trust it; see mal_heap_layout_begin. */
     u64 layout_epoch;
-    void **deferred_raw;
-    usize deferred_raw_count;
-    usize deferred_raw_capacity;
+    /** Storage old objects and arrays released while helpers could read it, freed by
+     * mal_heap_release_retired_raw. Their bytes still count as RAW owned until then. */
+    void **retired_raw;
+    usize retired_raw_count;
+    usize retired_raw_capacity;
+    usize retired_raw_bytes;
     /** Bytes of managed cells that survived the last sweep; sizes the next
      * auto-collection trigger. Zero until the first collection. */
     usize live_bytes;
@@ -726,12 +728,31 @@ void mal_heap_charge_external(MalHeap *heap, usize bytes);
 usize mal_heap_raw_capacity(MalHeap *heap, const void *ptr);
 
 // Empty noncurrent blocks recycle immediately; one current reserve per class survives until major trim.
+// An object's or array's own storage goes through mal_heap_free_storage_raw instead.
 void gc_free_raw(MalHeap *heap, void *ptr);
 
-/** While deferred, gc_free_raw and moving reallocations keep released buffers intact
- * for GC helpers that may still read them. Ending the deferral frees them all and
- * returns how many there were. */
-usize mal_heap_set_raw_free_deferred(MalHeap *heap, bool deferred);
+/**
+ * Free the field buffer or element vector of a live object or array. GC helpers may be
+ * reading an old owner's storage while a concurrent batch is outstanding, so such a
+ * buffer is retired instead: it stays intact until mal_heap_release_retired_raw. Every
+ * release of storage a helper can reach from an object or array comes through here or
+ * mal_heap_grow_storage_raw; dead cells and other owners free theirs at once.
+ */
+void mal_heap_free_storage_raw(MalHeap *heap, const MalHeapHeader *owner, void *ptr);
+
+/**
+ * Grow the field buffer or element vector of a live object or array to `new_size`
+ * bytes, keeping its first `keep` bytes. While GC helpers trace objects concurrently
+ * (`concurrent_objects`), the bytes after `keep` read as zero, which is +0 and never a
+ * heap value, and a large buffer's tail stays untouched until it is used. A buffer the
+ * growth moves away from is released through mal_heap_free_storage_raw.
+ */
+void *mal_heap_grow_storage_raw(
+    MalHeap *heap, const MalHeapHeader *owner, void *ptr, usize keep, usize new_size,
+    u8 profile_family);
+
+/** Free every retired buffer once no GC helper can read them; returns how many. */
+usize mal_heap_release_retired_raw(MalHeap *heap);
 
 /**
  * Grow (or shrink) a raw buffer previously returned by mal_heap_alloc_raw,
