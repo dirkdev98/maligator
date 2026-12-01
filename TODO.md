@@ -611,12 +611,17 @@ distinct when measuring text work.
       bodies, which also grew Express generated code and added about three
       instructions per short call.
 
-- [ ] Reduce repeated option reads and callback dispatch in the two-field form
-      parser. `normalizeParseOptions` still takes about 3.0k instructions against
-      Node's 0.36k. Check whether a shared shape and prototype guard can cover
-      consecutive reads of missing options. In the two merges (5.3k against
-      2.1k), measure the reducer and empty side-channel calls in the full parse.
-      Borrowed own-property checks on ordinary records now do a presence lookup.
+- [ ] Reduce option reads and callback dispatch in the two-field form parser.
+      `normalizeParseOptions` takes about 2.6k instructions per call against
+      Node's 0.38k and Bun's 0.49k, about 1.5% of an in-process form request. Its
+      21 absent options each cost about 33 instructions more than an own-slot
+      hit, the `utils.isRegExp` brand call about 0.36k, and rereading an option
+      with no call in between about 0.28k. Answering missing rows in the inline
+      static probe saved 5% and slowed reads of present options by 10%. A shared
+      guard needs the native read region to answer missing rows from one admitted
+      shape and prototype, and region formation to span the interleaved
+      `defaults` reads. In the two merges (5.3k against 2.1k), measure the
+      reducer and empty side-channel calls in the full parse.
 
 - [ ] Reduce the cost of reading a small request body on a real IncomingMessage.
       With eight POSTs in flight, raw-body takes about 32.8k instructions above
