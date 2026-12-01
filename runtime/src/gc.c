@@ -303,6 +303,13 @@ typedef struct MalGcWorker {
     u64 batch_cpu_ns;
     u64 batch_snapshot_discoveries;
     u64 batch_drain_traces;
+    // Objects and arrays this slot could not read consistently; the mutator traces them.
+    MalHeapHeader **handback;
+    usize handback_count;
+    usize handback_capacity;
+    u64 batch_object_traces;
+    u64 batch_array_traces;
+    u64 batch_array_slots;
 } MalGcWorker;
 void (*mal_gc_test_trace_env_hook)(MalEnv *env) = nullptr;
 void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell) = nullptr;
@@ -419,6 +426,14 @@ struct MalGcState {
     bool worker_batch_concurrent;
     bool worker_batch_drain;
     bool worker_sync_initialized;
+    // MAL_GC_CONCURRENT_OBJECTS: helpers trace objects and arrays while the mutator runs.
+    bool concurrent_objects;
+    // Asks the helpers of a concurrent batch to stop draining because the owner waits.
+    _Atomic bool worker_stop;
+    // Cells helpers handed back, traced by the mutator before the cycle can remark.
+    MalHeapHeader **handback;
+    usize handback_count;
+    usize handback_capacity;
 #endif
 
     // WeakSet members are cleaned only after the WeakMap ephemeron fixpoint.
@@ -576,6 +591,14 @@ struct MalGcState {
     u64 remark_join_ns;
     u64 worker_cpu_ns;
     u64 concurrent_worker_cpu_ns;
+    u64 concurrent_object_traces;
+    u64 concurrent_array_traces;
+    u64 concurrent_array_slots;
+    u64 concurrent_handbacks;
+    u64 handback_traces;
+    u64 worker_stop_requests;
+    u64 deferred_raw_frees;
+    usize deferred_raw_peak;
     u64 inline_worker_cpu_ns; // helper slices the owning mutator traced itself
     u64 init_mark_total_ns;
     u64 remark_total_ns;
@@ -930,6 +953,22 @@ static void mal_gc_print_stats_now(void) {
             (unsigned long long) g->weak_pending_links_visited,
             (unsigned long long) g->weak_pending_peak_bytes,
             (double) g->weak_pass_ns / 1.0e6);
+#if !defined(__wasi__)
+    if (g->concurrent_objects) {
+        fprintf(stderr,
+            " concurrent_objects=1 concurrent_object_traces=%llu concurrent_array_traces=%llu "
+            "concurrent_array_slots=%llu concurrent_handbacks=%llu handback_traces=%llu "
+            "worker_stop_requests=%llu deferred_raw_frees=%llu deferred_raw_peak=%llu",
+            (unsigned long long) g->concurrent_object_traces,
+            (unsigned long long) g->concurrent_array_traces,
+            (unsigned long long) g->concurrent_array_slots,
+            (unsigned long long) g->concurrent_handbacks,
+            (unsigned long long) g->handback_traces,
+            (unsigned long long) g->worker_stop_requests,
+            (unsigned long long) g->deferred_raw_frees,
+            (unsigned long long) g->deferred_raw_peak);
+    }
+#endif
     const char *quota_status = g->worker_quota_status == MAL_GC_QUOTA_LIMITED ? "limited" :
         g->worker_quota_status == MAL_GC_QUOTA_UNLIMITED ? "unlimited" : "unknown";
     fprintf(stderr, " worker_quota_status=%s worker_quota_complete=%d",
@@ -1306,6 +1345,9 @@ void mal_gc_init(MalVm *vm) {
     g->worker_limit = mal_gc_native_worker_limit(
         &g->worker_quota_status, &g->worker_quota_complete);
     g->poll_target = mal_gc_current_poll_target();
+    const char *concurrent_objects = getenv("MAL_GC_CONCURRENT_OBJECTS");
+    g->concurrent_objects = g->worker_limit > 0 && concurrent_objects != nullptr &&
+        concurrent_objects[0] != '\0' && strcmp(concurrent_objects, "0") != 0;
 #endif
     g_gc = g;
     g_gc_vm = vm;
@@ -1393,6 +1435,12 @@ void mal_gc_configure_heap(MalVm *vm) {
     // Poisoning dead cells makes a missed root fail before the cell is reused.
     vm->heap.poison_on_free = g->verify_enabled;
     vm->heap.finalize_every_dead_cell = false;
+#if !defined(__wasi__)
+    vm->heap.concurrent_objects = g->concurrent_objects;
+    if (g->concurrent_objects) {
+        atomic_store_explicit(&mal_heap_concurrent_objects_enabled, true, memory_order_relaxed);
+    }
+#endif
 }
 
 void mal_gc_begin_teardown(MalVm *vm) {
@@ -1407,6 +1455,10 @@ void mal_gc_begin_teardown(MalVm *vm) {
     }
 #if !defined(__wasi__)
     mal_gc_workers_stop(g);
+    // No helper runs any more, so buffers they might have read can go.
+    vm->heap.layout_readers = false;
+    mal_heap_set_raw_free_deferred(&vm->heap, false);
+    g->handback_count = 0;
 #endif
     mal_gc_process_unregister(g->process);
     g->process = nullptr;
@@ -1759,7 +1811,193 @@ static void mal_gc_trace_coroutine_frame_in(
     }
 }
 
+#if !defined(__wasi__)
+/*
+ * MAL_GC_CONCURRENT_OBJECTS: helpers read ordinary objects and arrays while the mutator
+ * runs. A seqlock in the mark byte's layout bits (see mal_heap_layout_begin) brackets
+ * every change that moves, retypes or frees their traced slots; a reader validates it
+ * before dereferencing a sidecar and after reading the slots, and hands the cell back to
+ * the mutator on any change. Single-slot stores need no bracket: SATB records the value a
+ * store removes, and a value stored after the snapshot began needs no tracing here.
+ * Slots past the published count hold undefined or holes (mal_object_clear_spare_slots,
+ * mal_array_object_clear_spare), and RAW buffers stay allocated until the batch is
+ * collected, so a stale read is always a valid value.
+ *
+ * Shape keys are not marked here: every key of every shape is an ADD transition key of
+ * the heap's tree, which init mark and remark visit as roots.
+ *
+ * The payload loads race with the mutator's plain stores by design. They are volatile
+ * word loads, which the compiler neither tears nor repeats and ThreadSanitizer skips in
+ * these functions; it still checks the mark-byte seqlock, the stop flag and the batch
+ * protocol, which stay atomic.
+ */
+#define MAL_GC_RACY_READER __attribute__((no_sanitize("thread")))
+// Large arrays poll the stop request at this stride, so a joining mutator waits briefly.
+#define MAL_GC_CONCURRENT_ARRAY_STRIDE 4096
+
+/* A read validates against the cell's version and against the heap's bracket count: the
+ * four version bits repeat after 16 brackets, which a descheduled helper can sleep
+ * through. The count read first may be stale, which only makes the check stricter. */
+typedef struct MalGcLayoutRead {
+    MalHeapHeader *cell;
+    const u64 *epoch;
+    u64 epoch_begin;
+    u8 version;
+} MalGcLayoutRead;
+
+#define MAL_GC_LAYOUT_VERSIONS 16
+
+MAL_GC_RACY_READER static inline MalGcLayoutRead mal_gc_layout_read_begin(
+    MalGcThreadContext *ctx, MalHeapHeader *cell
+) {
+    const u64 *epoch = &ctx->vm->heap.layout_epoch;
+    u64 epoch_begin = *(const volatile u64 *) epoch;
+    u8 version = atomic_load_explicit(&cell->mark, memory_order_acquire);
+    return (MalGcLayoutRead) {cell, epoch, epoch_begin, version};
+}
+
+MAL_GC_RACY_READER static inline bool mal_gc_layout_read_valid(const MalGcLayoutRead *read) {
+    // Seeing the version a bracket's release left makes that bracket's count visible too.
+    atomic_thread_fence(memory_order_acquire);
+    u8 now = atomic_load_explicit(&read->cell->mark, memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    u64 epoch_now = *(const volatile u64 *) read->epoch;
+    return ((read->version ^ now) & MAL_MARK_LAYOUT_BITS) == 0 &&
+        epoch_now - read->epoch_begin < MAL_GC_LAYOUT_VERSIONS;
+}
+
+MAL_GC_RACY_READER static inline uptr mal_gc_racy_pointer(const void *address) {
+    return *(const volatile uptr *) address;
+}
+
+MAL_GC_RACY_READER static inline MalValue mal_gc_racy_value(const MalValue *address) {
+    return *(const volatile MalValue *) address;
+}
+
+/* A racily read value can name a cell the mutator allocated during this batch. It is
+ * born with the current colour, and its header is visible before the store that
+ * published it (mal_heap_cell_init), so only its mark is ever read. */
+MAL_GC_RACY_READER static void mal_gc_shade_racy(MalGcThreadContext *ctx, MalValue value) {
+    if (!mal_value_is_heap(value)) return;
+    MalHeapHeader *cell = mal_value_to_heap(value);
+    if (*(const volatile u8 *) &cell->storage == MAL_HEAP_STORAGE_IMMORTAL) {
+        return;
+    }
+    u8 mark = atomic_load_explicit(&cell->mark, memory_order_relaxed);
+    if (mal_heap_mark_is_current(mark, ctx->vm->heap.mark_color)) return;
+    mal_gc_shade_slow(ctx, cell);
+}
+
+MAL_GC_RACY_READER static void mal_gc_shade_racy_values(
+    MalGcThreadContext *ctx, const MalValue *values, u32 count
+) {
+    for (u32 i = 0; i < count; i++) {
+        mal_gc_shade_racy(ctx, mal_gc_racy_value(&values[i]));
+    }
+}
+
+/* Reads and shades an object's or array's prototype, named fields and dense elements.
+ * Returns false when the cell must be traced by the mutator instead: its layout changed
+ * during the read, it has an overflow table, or the owner asked helpers to stop. Edges
+ * shaded before such a return stay marked, which only retains them for this cycle. */
+MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx, MalObject *object) {
+    MalHeapHeader *cell = &object->header;
+    bool is_array = cell->type == MAL_HEAP_ARRAY_OBJECT;
+    MalArrayObject *array = (MalArrayObject *) object;
+    MalGcLayoutRead read = mal_gc_layout_read_begin(ctx, cell);
+    if ((read.version & MAL_MARK_LAYOUT_BUSY) != 0) return false;
+
+    static_assert(sizeof(MalObject) == sizeof(u64) + sizeof(void *), "object prefix layout");
+    MalObject prefix;
+    u64 prefix_word = *(const volatile u64 *) object;
+    memcpy(&prefix, &prefix_word, sizeof(prefix_word));
+    const MalShape *shape = (const MalShape *) mal_gc_racy_pointer(&object->shape);
+    uptr word = mal_gc_racy_pointer(object + 1);
+    const MalValue *elements = nullptr;
+    u32 element_count = 0;
+    if (is_array) {
+        elements = (const MalValue *) mal_gc_racy_pointer(&array->elements);
+        u32 capacity = *(const volatile u32 *) &array->capacity;
+        u32 dense = *(const volatile u32 *) &array->dense_count;
+        element_count = elements == nullptr ? 0 : dense < capacity ? dense : capacity;
+    }
+    if (!mal_gc_layout_read_valid(&read)) return false;
+
+    // The storage kind and the word after the prefix now agree. An array's dense fields
+    // follow that word, so only deferred and external named storage is expected there.
+    if (is_array && prefix.storage_kind != MAL_OBJECT_DEFERRED &&
+        prefix.storage_kind != MAL_OBJECT_EXTERNAL) {
+        return false;
+    }
+    MalObject *prototype = nullptr;
+    const MalValue *fields = nullptr;
+    u32 field_slots = prefix.slot_capacity;
+    switch (prefix.storage_kind) {
+        case MAL_OBJECT_COMPACT:
+            prototype = (MalObject *) word;
+            if (field_slots != 0) fields = (const MalValue *) ((u8 *) (object + 1) + sizeof(void *));
+            break;
+        case MAL_OBJECT_DEFERRED:
+            prototype = (MalObject *) word;
+            field_slots = 0;
+            break;
+        case MAL_OBJECT_EMBEDDED:
+        case MAL_OBJECT_EXTERNAL: {
+            const MalObjectStorage *storage = prefix.storage_kind == MAL_OBJECT_EMBEDDED
+                ? (const MalObjectStorage *) (object + 1) : (const MalObjectStorage *) word;
+            prototype = (MalObject *) mal_gc_racy_pointer(&storage->prototype);
+            fields = (const MalValue *) mal_gc_racy_pointer(&storage->fields);
+            uptr overflow = mal_gc_racy_pointer(&storage->overflow);
+            if (!mal_gc_layout_read_valid(&read) || overflow != 0) return false;
+            break;
+        }
+        default:
+            return false;
+    }
+    if (prototype != nullptr) mal_gc_shade_racy(ctx, mal_value_from_heap(&prototype->header));
+    if (shape != nullptr && fields != nullptr) {
+        u32 count = shape->inline_count < field_slots ? shape->inline_count : field_slots;
+        mal_gc_shade_racy_values(ctx, fields, count);
+    }
+    if (is_array) {
+        for (u32 start = 0; start < element_count; start += MAL_GC_CONCURRENT_ARRAY_STRIDE) {
+            if (atomic_load_explicit(&ctx->gc->worker_stop, memory_order_relaxed)) return false;
+            u32 rest = element_count - start;
+            mal_gc_shade_racy_values(ctx, elements + start,
+                rest < MAL_GC_CONCURRENT_ARRAY_STRIDE ? rest : MAL_GC_CONCURRENT_ARRAY_STRIDE);
+        }
+        ctx->trace_worker->batch_array_traces++;
+        ctx->trace_worker->batch_array_slots += element_count;
+    } else {
+        ctx->trace_worker->batch_object_traces++;
+    }
+    return mal_gc_layout_read_valid(&read);
+}
+
+static void mal_gc_hand_back(MalGcWorker *worker, MalHeapHeader *cell) {
+    if (worker->handback_count == worker->handback_capacity) {
+        usize capacity = worker->handback_capacity == 0 ? 64 : worker->handback_capacity * 2;
+        MalHeapHeader **cells = realloc(worker->handback, capacity * sizeof(MalHeapHeader *));
+        if (cells == nullptr) abort();
+        worker->handback = cells;
+        worker->handback_capacity = capacity;
+    }
+    worker->handback[worker->handback_count++] = cell;
+}
+#endif
+
 static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
+#if !defined(__wasi__)
+    // Only MAL_GC_CONCURRENT_OBJECTS admits these kinds to a concurrent batch.
+    if ((cell->type == MAL_HEAP_OBJECT || cell->type == MAL_HEAP_ARRAY_OBJECT) &&
+        ctx->trace_worker != nullptr && !ctx->trace_worker->owner_inline &&
+        ctx->gc->worker_batch_concurrent) {
+        if (!mal_gc_trace_object_racy(ctx, (MalObject *) cell)) {
+            mal_gc_hand_back(ctx->trace_worker, cell);
+        }
+        return;
+    }
+#endif
     switch (cell->type) {
         case MAL_HEAP_STRING: {
             MalString *string = (MalString *) cell;
@@ -2866,8 +3104,16 @@ static bool mal_gc_worker_can_trace(MalHeapHeader *cell) {
     }
 }
 
-static bool mal_gc_worker_can_trace_during_mutation(MalHeapHeader *cell) {
+static bool mal_gc_worker_can_trace_during_mutation(const MalGcState *g, MalHeapHeader *cell) {
     if (mal_gc_type_hook_load(g_type_tracers[cell->type]) != nullptr) return false;
+#if !defined(__wasi__)
+    if (g->concurrent_objects &&
+        (cell->type == MAL_HEAP_OBJECT || cell->type == MAL_HEAP_ARRAY_OBJECT)) {
+        return true;
+    }
+#else
+    (void) g;
+#endif
     return cell->type == MAL_HEAP_SYMBOL || cell->type == MAL_HEAP_ASYNC_CONTEXT ||
         cell->type == MAL_HEAP_PROMISE_COMBINATOR_STATE ||
         cell->type == MAL_HEAP_ENV;
@@ -2951,13 +3197,19 @@ static void mal_gc_helper_trace_slice(MalGcWorker *worker) {
             mal_gc_trace_cell(batch[i]);
         }
     }
-    if (g->worker_batch_drain) {
+    // A concurrent batch drains only what helpers may read while the mutator runs, and
+    // stops early once the owner waits to join it.
+    bool concurrent_drain = g->worker_batch_concurrent && g->concurrent_objects;
+    if (g->worker_batch_drain || concurrent_drain) {
         usize deferred = 0;
         while (worker->discovered_count > deferred &&
-               worker->batch_drain_traces < MAL_GC_HELPER_DRAIN_QUANTUM) {
+               worker->batch_drain_traces < MAL_GC_HELPER_DRAIN_QUANTUM &&
+               !(concurrent_drain &&
+                   atomic_load_explicit(&g->worker_stop, memory_order_relaxed))) {
             usize last = worker->discovered_count - 1;
             MalHeapHeader *cell = worker->discovered[last];
-            if (mal_gc_worker_can_trace(cell)) {
+            if (concurrent_drain ? mal_gc_worker_can_trace_during_mutation(g, cell)
+                    : mal_gc_worker_can_trace(cell)) {
                 worker->discovered_count = last;
                 mal_gc_trace_cell(cell);
                 worker->batch_drain_traces++;
@@ -3083,6 +3335,15 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
         g->workers[i].batch_snapshot_discoveries = 0;
         g->workers[i].batch_drain_traces = 0;
         g->workers[i].batch_cpu_ns = 0;
+        g->workers[i].batch_object_traces = 0;
+        g->workers[i].batch_array_traces = 0;
+        g->workers[i].batch_array_slots = 0;
+    }
+    atomic_store_explicit(&g->worker_stop, false, memory_order_relaxed);
+    if (concurrent && g->concurrent_objects) {
+        // Published to the helpers by the submissions below.
+        g->vm->heap.layout_readers = true;
+        mal_heap_set_raw_free_deferred(&g->vm->heap, true);
     }
     g->worker_batch_active = true;
     for (usize i = 0; i < g->workers_created; ++i) {
@@ -3116,6 +3377,11 @@ static void mal_gc_grey_reserve(MalGcState *g, usize required) {
 static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
     if (!g->worker_batch_active) return true;
     u64 wait_start = g->stats_enabled && wait ? mal_monotonic_now_ns() : 0;
+    if (wait && g->worker_batch_concurrent && g->concurrent_objects) {
+        // Concurrent drains end at their next cell; what they leave merges below.
+        atomic_store_explicit(&g->worker_stop, true, memory_order_relaxed);
+        if (g->stats_enabled) g->worker_stop_requests++;
+    }
     if (wait) {
         // A blocked owner traces slices no helper has started, newest first, so a
         // saturated shared pool cannot stall it while started or oldest slices stay
@@ -3163,6 +3429,25 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
             g->concurrent_handoffs += worker->discovered_count;
         }
         g->snapshot_discoveries += worker->batch_snapshot_discoveries;
+        if (worker->handback_count > 0) {
+            usize required = g->handback_count + worker->handback_count;
+            if (required > g->handback_capacity) {
+                usize capacity = g->handback_capacity == 0 ? 256 : g->handback_capacity;
+                while (capacity < required) capacity *= 2;
+                MalHeapHeader **cells = realloc(g->handback, capacity * sizeof(MalHeapHeader *));
+                if (cells == nullptr) abort();
+                g->handback = cells;
+                g->handback_capacity = capacity;
+            }
+            memcpy(g->handback + g->handback_count, worker->handback,
+                worker->handback_count * sizeof(MalHeapHeader *));
+            g->handback_count += worker->handback_count;
+            g->concurrent_handbacks += worker->handback_count;
+            worker->handback_count = 0;
+        }
+        g->concurrent_object_traces += worker->batch_object_traces;
+        g->concurrent_array_traces += worker->batch_array_traces;
+        g->concurrent_array_slots += worker->batch_array_slots;
         if (worker->discovered_count > 0) {
             // Every worker has acknowledged this batch; their private queues
             // cannot change until the next dispatch.
@@ -3190,6 +3475,13 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
     g->batch_edges_count = 0;
     g->worker_batch_active = false;
     g->worker_batch_drain = false;
+    if (g->vm->heap.layout_readers) {
+        // Every slot acknowledged under the mutex, so no helper reads these buffers now.
+        g->vm->heap.layout_readers = false;
+        usize deferred = mal_heap_set_raw_free_deferred(&g->vm->heap, false);
+        g->deferred_raw_frees += deferred;
+        if (deferred > g->deferred_raw_peak) g->deferred_raw_peak = deferred;
+    }
     if (merge_start != 0) g->worker_merge_ns += mal_monotonic_now_ns() - merge_start;
     return true;
 }
@@ -3255,7 +3547,7 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
     for (usize i = 0; i < count; ++i) {
         MalHeapHeader *cell = g_gc->batch[i];
         usize edges = 0;
-        bool direct = mal_gc_worker_can_trace_during_mutation(cell);
+        bool direct = mal_gc_worker_can_trace_during_mutation(g_gc, cell);
         bool snapshot = !direct && mal_gc_snapshot_edge_count(cell, &edges) &&
             edges <= MAL_GC_SNAPSHOT_EDGE_LIMIT - snapshot_edges;
         if (!direct && !snapshot) continue;
@@ -3295,7 +3587,7 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
     g_gc->batch_edges_count = 0;
     u64 snapshot_start = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     for (usize i = 0; i < safe_count; ++i) {
-        if (mal_gc_worker_can_trace_during_mutation(g_gc->batch[i])) {
+        if (mal_gc_worker_can_trace_during_mutation(g_gc, g_gc->batch[i])) {
             g_gc->batch_edge_counts[i] = SIZE_MAX;
         } else {
             mal_gc_snapshot_edges(g_gc, g_gc->batch[i], i);
@@ -4018,6 +4310,10 @@ static void mal_gc_cycle_remark(MalVm *vm) {
         g_gc->remark_join_ns += mal_monotonic_now_ns() - wait_start;
         g_gc->remark_wait_ns += g_gc->worker_wait_ns - worker_wait_before;
     }
+    // The mutator is parked from here on, so handed-back cells join the ordinary drain.
+    while (g_gc->handback_count > 0) {
+        mal_gc_grey_push_in(&g_gc_thread, g_gc->handback[--g_gc->handback_count]);
+    }
 #endif
 
     // Re-scan roots: a value that moved from a (SATB-exempt) root into an already
@@ -4090,6 +4386,29 @@ static void mal_gc_cycle_finish_sweep(MalVm *vm) {
     }
 }
 
+#if !defined(__wasi__)
+/* Cells helpers could not read consistently are traced here, between mutations. A
+ * handed-back cell is never dispatched again, so a cell the mutator keeps restructuring
+ * cannot hold the cycle back. */
+static usize mal_gc_trace_handback(usize budget) {
+    usize worked = 0;
+    while (worked < budget && g_gc->handback_count > 0) {
+        mal_gc_trace_cell(g_gc->handback[--g_gc->handback_count]);
+        worked++;
+    }
+    if (g_gc->stats_enabled) g_gc->handback_traces += worked;
+    return worked;
+}
+
+/* Helpers that trace objects keep up with most mutators on their own; the mutator joins
+ * in once the cycle has used half its allocation headroom, so the backstop stays rare. */
+static bool mal_gc_mark_assist_due(const MalVm *vm) {
+    if (!g_gc->concurrent_objects) return true;
+    usize headroom = g_gc->backstop_at - g_gc->cycle_start_allocated;
+    return vm->heap.bytes_allocated - g_gc->cycle_start_allocated >= headroom / 2;
+}
+#endif
+
 /* One incremental mark step: drain up to `budget` grey/SATB entries. Returns true
  * when marking is drained to empty (time to remark). */
 static bool mal_gc_mark_step(MalVm *vm, usize budget) {
@@ -4097,12 +4416,18 @@ static bool mal_gc_mark_step(MalVm *vm, usize budget) {
     if (g_gc->stats_enabled) g_gc->in_mark_step = true;
     usize worked = 0;
 #if !defined(__wasi__)
-    if (!mal_gc_workers_collect_batch(g_gc, false)) {
-        while (worked < budget && worked < 256 && g_gc->grey_count > 0) {
-            mal_gc_trace_cell(g_gc->grey[--g_gc->grey_count]);
-            worked++;
+    bool batch_collected = mal_gc_workers_collect_batch(g_gc, false);
+    worked += mal_gc_trace_handback(budget);
+    if (!batch_collected) {
+        if (mal_gc_mark_assist_due(vm)) {
+            usize assisted = 0;
+            while (worked < budget && assisted < 256 && g_gc->grey_count > 0) {
+                mal_gc_trace_cell(g_gc->grey[--g_gc->grey_count]);
+                worked++;
+                assisted++;
+            }
+            if (g_gc->stats_enabled) g_gc->mutator_assist_traces += assisted;
         }
-        if (g_gc->stats_enabled) g_gc->mutator_assist_traces += worked;
         goto finish_mark_step;
     }
 #endif
@@ -4130,7 +4455,7 @@ finish_mark_step:
 #endif
     bool drained = g_gc->grey_count == 0 && g_gc->satb_drained >= g_gc->satb_count;
 #if !defined(__wasi__)
-    drained = drained && !g_gc->worker_batch_active;
+    drained = drained && !g_gc->worker_batch_active && g_gc->handback_count == 0;
 #endif
     g_gc->bytes_at_last_step = vm->heap.bytes_allocated;
     if (g_gc->stats_enabled) {
@@ -4463,11 +4788,13 @@ void mal_gc_state_free(MalVm *vm) {
     free(g->batch_edges);
     free(g->batch_edge_offsets);
     free(g->batch_edge_counts);
+    free(g->handback);
     if (g->worker_sync_initialized) {
         // Idempotent after begin_teardown; required when teardown skipped it.
         mal_executor_client_free(&g->helpers);
         for (usize i = 0; i < MAL_GC_WORKER_COUNT; ++i) {
             free(g->workers[i].discovered);
+            free(g->workers[i].handback);
         }
         pthread_cond_destroy(&g->worker_done);
         pthread_mutex_destroy(&g->worker_mutex);

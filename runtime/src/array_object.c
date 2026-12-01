@@ -73,7 +73,20 @@ bool mal_array_object_dense_pair(
         mal_array_object_dense_get(array, 1, second_out);
 }
 
+static bool mal_array_object_layout_begin(MalArrayObject *array) {
+    return mal_heap_concurrent_objects_possible() &&
+        mal_heap_layout_begin(mal_gc_current_heap(), &array->object.header);
+}
+
+/* Helpers that trace arrays concurrently may read a slot past dense_count before the
+ * mutator publishes the element it stores there, so such slots hold no stale bytes. */
+static void mal_array_object_clear_spare(MalValue *elements, u32 from, u32 to) {
+    if (!mal_heap_concurrent_objects_possible() || !mal_gc_current_heap()->concurrent_objects) return;
+    for (u32 i = from; i < to; i++) elements[i] = mal_value_new_array_hole();
+}
+
 static void mal_array_object_dense_compact(MalArrayObject *array, u32 head) {
+    bool layout = mal_array_object_layout_begin(array);
     MalValue *base = array->elements - head;
     if (array->dense_count != 0) {
         memmove(base, array->elements, sizeof(MalValue) * (usize) array->dense_count);
@@ -81,6 +94,9 @@ static void mal_array_object_dense_compact(MalArrayObject *array, u32 head) {
     array->elements = base;
     array->capacity += head;
     array->dense_has_head = false;
+    // The move leaves stale copies of the last `head` elements past the dense region.
+    mal_array_object_clear_spare(base, array->dense_count, array->dense_count + head);
+    mal_heap_layout_end(&array->object.header, layout);
 }
 
 static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 head) {
@@ -98,10 +114,13 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
     // inside the allocator, so the detached old buffer is never observed by the
     // collector.
     bool was_inline = mal_array_object_elements_inline(array);
+    // A moving reallocation frees the old vector, which a helper may be reading.
+    bool layout = mal_array_object_layout_begin(array);
     MalValue *grown = gc_realloc_raw_profiled(
         mal_gc_current_heap(), was_inline ? nullptr : mal_array_object_elements_base(array),
         sizeof(MalValue) * (usize) needed, MAL_PROFILE_ALLOCATION_FAMILY_ARRAY);
     if (grown == nullptr) {
+        mal_heap_layout_end(&array->object.header, layout);
         return false;
     }
     usize live_bytes = sizeof(MalValue) * (usize) array->dense_count;
@@ -110,10 +129,12 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
     } else if (head != 0) {
         memmove(grown, grown + head, live_bytes);
     }
+    mal_array_object_clear_spare(grown, array->dense_count, needed);
     array->elements = grown;
     array->dense_has_head = false;
     mal_heap_cell_needs_finalizer(&array->object.header);
     array->capacity = needed;
+    mal_heap_layout_end(&array->object.header, layout);
     return true;
 }
 
@@ -207,9 +228,12 @@ bool mal_array_object_try_fresh_dense_reserve_exact(
         if (elements == nullptr) {
             return false;
         }
+        mal_array_object_clear_spare(elements, 0, needed);
+        bool layout = mal_array_object_layout_begin(array);
         array->elements = elements;
         mal_heap_cell_needs_finalizer(&array->object.header);
         array->capacity = needed;
+        mal_heap_layout_end(&array->object.header, layout);
     }
 
     MAL_PERF_COUNT(array_fresh_dense_exact_reserves);
@@ -356,6 +380,7 @@ bool mal_array_object_contained_dense_pop(
     mal_gc_write_barrier(value);
     array->dense_count = index;
     array->length = index;
+    mal_array_object_clear_spare(array->elements, index, index + 1);
     mal_perf_collection_mutation(array, array->length);
     *value_out = value;
     return true;
@@ -478,6 +503,7 @@ static void mal_array_object_dense_card_range(
 void mal_array_object_dense_shift(MalArrayObject *array) {
     u32 count = array->dense_count;
     if (count > 0) {
+        bool layout = mal_array_object_layout_begin(array);
         u32 head = mal_array_object_dense_head(array);
         mal_gc_write_barrier(array->elements[0]);
         array->dense_count = count - 1;
@@ -492,6 +518,7 @@ void mal_array_object_dense_shift(MalArrayObject *array) {
             if (head != 0) mal_array_object_dense_compact(array, head);
             array->minor_scan_start = 0;
         }
+        mal_heap_layout_end(&array->object.header, layout);
     }
     array->length--;
     mal_perf_collection_mutation(array, array->length);
@@ -511,6 +538,7 @@ bool mal_array_object_dense_unshift_many(
     u32 new_count = old_count + count;
     u32 head = mal_array_object_dense_head(array);
     u32 card_count = new_count;
+    bool layout = mal_array_object_layout_begin(array);
     if (count <= head) {
         head -= count;
         array->elements -= count;
@@ -524,6 +552,7 @@ bool mal_array_object_dense_unshift_many(
         card_count = count;
     } else {
         if (!mal_array_object_dense_reserve(array, new_count)) {
+            mal_heap_layout_end(&array->object.header, layout);
             return false;
         }
 
@@ -539,6 +568,7 @@ bool mal_array_object_dense_unshift_many(
     }
     array->dense_count = new_count;
     array->length += count;
+    mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, 0, card_count);
     mal_perf_collection_mutation(array, array->length);
     return true;
@@ -546,13 +576,16 @@ bool mal_array_object_dense_unshift_many(
 
 void mal_array_object_dense_reverse(MalArrayObject *array) {
     u32 count = array->dense_count;
-    // No safepoint interrupts this permutation, so whole-array tracing sees the same edges.
+    // No safepoint interrupts this permutation, so whole-array tracing sees the same
+    // edges; a concurrent helper reading mid-swap revalidates instead.
+    bool layout = mal_array_object_layout_begin(array);
     for (u32 left = 0; left < count / 2; left++) {
         u32 right = count - 1 - left;
         MalValue swap = array->elements[left];
         array->elements[left] = array->elements[right];
         array->elements[right] = swap;
     }
+    mal_heap_layout_end(&array->object.header, layout);
     // A range card holds young elements only from the scan frontier up; reversing moves
     // them below it, so the next minor scans the whole array.
     if (array->object.header.dirty == MAL_REMEMBERED_ARRAY_RANGE) array->minor_scan_start = 0;
@@ -578,8 +611,10 @@ void mal_array_object_dense_copy_within(
         return;
     }
     mal_array_object_dense_barrier_range(array, target, target + count);
+    bool layout = mal_array_object_layout_begin(array);
     memmove(array->elements + target, array->elements + start,
         sizeof(MalValue) * (usize) count);
+    mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, target, target + count);
     mal_perf_collection_mutation(array, array->length);
 }
@@ -601,6 +636,7 @@ bool mal_array_object_dense_splice(
     // Every old slot can be overwritten, moved, or dropped. Shade the old
     // references before the raw movement, then card the complete published range.
     mal_array_object_dense_barrier_range(array, 0, old_length);
+    bool layout = mal_array_object_layout_begin(array);
     u32 tail_start = start + delete_count;
     u32 tail_count = old_length - tail_start;
     if (tail_count > 0 && insert_count != delete_count) {
@@ -617,10 +653,12 @@ bool mal_array_object_dense_splice(
     }
     array->dense_count = new_length;
     array->length = new_length;
+    if (new_length < old_length) mal_array_object_clear_spare(array->elements, new_length, old_length);
     if (new_length == 0 && array->dense_has_head) {
         mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
         array->minor_scan_start = 0;
     }
+    mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, 0, new_length);
     mal_perf_collection_mutation(array, array->length);
     return true;
@@ -946,7 +984,9 @@ void mal_array_object_set_length(MalArrayObject *array, u32 length) {
             for (u32 i = length; i < array->dense_count; i++) {
                 mal_gc_write_barrier(array->elements[i]);
             }
+            u32 dropped_end = array->dense_count;
             array->dense_count = length;
+            mal_array_object_clear_spare(array->elements, length, dropped_end);
             if (length == 0 && array->dense_has_head) {
                 mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
                 array->minor_scan_start = 0;

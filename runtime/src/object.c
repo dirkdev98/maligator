@@ -273,6 +273,18 @@ u64 mal_object_slot_dictionary_migration_count(void) {
 
 static void mal_object_reserve_field_storage(MalObject *object, u32 capacity);
 
+static bool mal_object_layout_begin(MalObject *object) {
+    return mal_heap_concurrent_objects_possible() &&
+        mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
+}
+
+/* Helpers that trace objects concurrently may read a spare slot before the mutator
+ * publishes the value it stores there; it must not hold stale heap bytes. */
+static void mal_object_clear_spare_slots(MalValue *slots, u32 from, u32 to) {
+    if (!mal_heap_concurrent_objects_possible() || !mal_gc_current_heap()->concurrent_objects) return;
+    for (u32 i = from; i < to; i++) slots[i] = MAL_VALUE_UNDEFINED;
+}
+
 static MalObjectStorage *mal_object_externalize(MalObject *object) {
     if (object->storage_kind == MAL_OBJECT_EMBEDDED ||
         object->storage_kind == MAL_OBJECT_EXTERNAL) {
@@ -287,8 +299,11 @@ static MalObjectStorage *mal_object_externalize(MalObject *object) {
         .prototype = mal_object_prototype(object),
         .fields = mal_object_fields(object),
     };
+    // The prototype word becomes the sidecar pointer.
+    bool layout = mal_object_layout_begin(object);
     memcpy(object + 1, &storage, sizeof(storage));
     object->storage_kind = MAL_OBJECT_EXTERNAL;
+    mal_heap_layout_end(&object->header, layout);
     mal_heap_cell_needs_finalizer(&object->header);
     return storage;
 }
@@ -308,13 +323,16 @@ static void mal_object_reserve_field_storage(MalObject *object, u32 capacity) {
     if (count != 0) {
         memcpy(storage->fields, mal_object_fields(object), sizeof(MalValue) * count);
     }
+    mal_object_clear_spare_slots(storage->fields, count, capacity);
     MalObjectStorage *base = &storage->storage;
+    bool layout = mal_object_layout_begin(object);
     memcpy(object + 1, &base, sizeof(base));
     object->storage_kind = MAL_OBJECT_EXTERNAL;
     object->inline_payload_eights = 0;
     object->slot_capacity = (u8) capacity;
     // The sidecar owns its tail; growth can replace fields with an owned RAW buffer.
     object->slots_owned = false;
+    mal_heap_layout_end(&object->header, layout);
     mal_heap_cell_needs_finalizer(&object->header);
 }
 
@@ -337,14 +355,18 @@ void mal_object_set_fields_pointer(MalObject *object, void *fields) {
         fields == (u8 *) (object + 1) + sizeof(void *)) {
         return;
     }
+    bool layout = mal_object_layout_begin(object);
     mal_object_externalize(object)->fields = fields;
+    mal_heap_layout_end(&object->header, layout);
 }
 
 void mal_object_set_overflow_pointer(MalObject *object, MalTable *overflow) {
     if (overflow == nullptr && (object->storage_kind == MAL_OBJECT_COMPACT ||
                                 object->storage_kind == MAL_OBJECT_DEFERRED ||
                                 mal_object_storage_is_borrowed(object))) return;
+    bool layout = mal_object_layout_begin(object);
     mal_object_externalize(object)->overflow = overflow;
+    mal_heap_layout_end(&object->header, layout);
     if (overflow != nullptr) mal_heap_cell_needs_finalizer(&object->header);
 }
 
@@ -525,18 +547,32 @@ void mal_object_set_shaped_values(
     }
     MalValue *slots = mal_object_slots_alloc(count);
     memcpy(slots, values, sizeof(MalValue) * count);
+    bool layout = mal_object_layout_begin(object);
     mal_object_set_fields_pointer(object, slots);
     object->shape = shape;
     object->slots_owned = true;
     mal_heap_cell_needs_finalizer(&object->header);
     object->slot_capacity = (u8) count;
+    mal_heap_layout_end(&object->header, layout);
 }
 
+static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count);
+
 void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count) {
+    bool layout = mal_object_layout_begin(object);
+    mal_object_grow_slots_bracketed(object, old_count, new_count);
+    mal_heap_layout_end(&object->header, layout);
+}
+
+static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count) {
     assert(new_count <= MAL_SHAPE_MAX_INLINE_SLOTS);
     assert(new_count > object->slot_capacity);
     u32 inline_capacity = mal_object_inline_slot_capacity(object);
     if (new_count <= inline_capacity) {
+        // Cells allocated without clearing keep a previous occupant's bytes past the
+        // fields their constructor wrote.
+        mal_object_clear_spare_slots(
+            (MalValue *) ((u8 *) (object + 1) + sizeof(void *)), old_count, inline_capacity);
         object->slot_capacity = (u8) inline_capacity;
         return;
     }
@@ -555,6 +591,7 @@ void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count)
         MalValue *slots = gc_realloc_raw_profiled(
             mal_gc_current_heap(), mal_object_fields(object), sizeof(MalValue) * capacity,
             MAL_PROFILE_ALLOCATION_FAMILY_OBJECT);
+        mal_object_clear_spare_slots(slots, old_count, capacity);
         mal_object_set_fields_pointer(object, slots);
         object->slot_capacity = (u8) capacity;
         return;
@@ -574,6 +611,7 @@ void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count)
     if (old_count != 0) {
         memcpy(slots, mal_object_fields(object), sizeof(MalValue) * old_count);
     }
+    mal_object_clear_spare_slots(slots, old_count, capacity);
     if (embed_storage) {
         // After copying the compact fields, their old space can hold the sidecar.
         MalObject *prototype = mal_object_prototype(object);
@@ -600,6 +638,7 @@ void mal_object_record_slot_dictionary_migration(MalObject *object) {
 
 void mal_object_release_slots(MalObject *object) {
     assert(!mal_object_storage_is_borrowed(object));
+    bool layout = mal_object_layout_begin(object);
     if (object->slots_owned) {
         gc_free_raw(mal_gc_current_heap(), mal_object_fields(object));
     }
@@ -609,4 +648,5 @@ void mal_object_release_slots(MalObject *object) {
     }
     object->slots_owned = false;
     object->slot_capacity = 0;
+    mal_heap_layout_end(&object->header, layout);
 }

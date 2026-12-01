@@ -477,9 +477,17 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     // Every old slot is overwritten or dropped, so shade each for the snapshot barrier.
     MalValue *fields = mal_object_fields_nonempty(object);
     for (u32 i = 0; i < count; i++) mal_gc_write_barrier(fields[i]);
+    bool concurrent = mal_heap_concurrent_objects_possible();
+    MalHeap *heap = concurrent ? mal_gc_current_heap() : nullptr;
+    bool layout = concurrent && mal_heap_layout_begin(heap, &object->header);
     for (u32 i = 0; i < kept; i++) fields[i] = values[i];
+    // Concurrent helpers may read the dropped tail as spare slots in a later cycle.
+    if (concurrent && heap->concurrent_objects) {
+        for (u32 i = kept; i < count; i++) fields[i] = mal_value_new_undefined();
+    }
     object->shape = public_shape;
     object->overflow_private_only = private_only;
+    mal_heap_layout_end(&object->header, layout);
     return true;
 }
 
@@ -687,6 +695,9 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     MalValue *base = mal_array_object_elements_base(array);
     bool inline_buffer = mal_array_object_elements_inline(array);
     u32 count = array->dense_count;
+    // Concurrent helpers must not see the elements before they all reach the table.
+    bool layout = mal_heap_concurrent_objects_possible() &&
+        mal_heap_layout_begin(mal_gc_current_heap(), &array->object.header);
     // Switch to table mode FIRST so the mal_object_define_own calls below take the
     // ordinary table path instead of recursing into the dense path.
     array->elements = nullptr;
@@ -700,6 +711,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     array->dense_elements_writable = true;
     array->dense_elements_configurable = true;
     if (buffer == nullptr) {
+        mal_heap_layout_end(&array->object.header, layout);
         return; // lazy-empty array: nothing to migrate
     }
     // The detached buffer is otherwise unreachable; a table insert below can trigger
@@ -722,6 +734,7 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
     array->object.extensible = extensible;
     mal_gc_unroot(&span);
     if (!inline_buffer) gc_free_raw(mal_gc_current_heap(), base);
+    mal_heap_layout_end(&array->object.header, layout);
 }
 
 MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
@@ -1103,12 +1116,15 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
     MalValue *fields = mal_object_fields_nonempty(object);
     // Every moved slot is overwritten, so shade each for the snapshot barrier.
     for (u32 i = index; i < count; i++) mal_gc_write_barrier(fields[i]);
+    bool layout = mal_heap_concurrent_objects_possible() &&
+        mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
     memmove(fields + index, fields + index + 1, sizeof(MalValue) * (count - 1 - index));
     fields[count - 1] = mal_value_new_undefined();
     // An empty transition-root shape licenses empty-object initialization. A
     // remaining public tail is a dictionary, even after its last field is deleted.
     object->shape = next->inline_count == 0 && mal_object_has_public_overflow(object)
         ? mal_shape_dictionary_empty() : next;
+    mal_heap_layout_end(&object->header, layout);
     return true;
 }
 

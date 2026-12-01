@@ -32,6 +32,7 @@ static _Atomic(u64) g_next_heap_identity = 1;
 bool mal_heap_every_dead_cell_finalizes = false;
 #else
 _Atomic bool mal_heap_every_dead_cell_finalizes = false;
+_Atomic bool mal_heap_concurrent_objects_enabled = false;
 #endif
 
 static inline bool mal_heap_finalizes_every_dead_cell(const MalHeap *heap) {
@@ -660,6 +661,8 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
         cell->mark = heap->alloc_mark;
 #else
         atomic_store_explicit(&cell->mark, heap->alloc_mark, memory_order_relaxed);
+        // See mal_heap_cell_init: concurrent helpers read only a young cell's mark.
+        if (heap->concurrent_objects) atomic_thread_fence(memory_order_release);
 #endif
         cell->dirty = MAL_REMEMBERED_CLEAN;
         return cell;
@@ -763,6 +766,13 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->next_array_buffer_gc_at = SIZE_MAX;
     heap->poison_on_free = false;
     heap->finalize_every_dead_cell = true;
+    heap->concurrent_objects = false;
+    heap->layout_readers = false;
+    heap->raw_free_deferred = false;
+    heap->layout_epoch = 0;
+    heap->deferred_raw = nullptr;
+    heap->deferred_raw_count = 0;
+    heap->deferred_raw_capacity = 0;
     heap->live_bytes = 0;
     heap->gc_stats = false;
     heap->minor_cells_inspected = 0;
@@ -810,6 +820,12 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
 
 void mal_heap_free(MalHeap *heap) {
     mal_shape_heap_free(heap);
+    // Deferred RAW buffers live in the chunks and the large list released below.
+    free(heap->deferred_raw);
+    heap->deferred_raw = nullptr;
+    heap->deferred_raw_count = 0;
+    heap->deferred_raw_capacity = 0;
+    heap->raw_free_deferred = false;
     MalGcChunk *chunk = heap->chunks;
     while (chunk != nullptr) {
         MalGcChunk *next = chunk->next;
@@ -1650,6 +1666,17 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
     if (ptr == nullptr) {
         return;
     }
+    if (heap->raw_free_deferred) {
+        if (heap->deferred_raw_count == heap->deferred_raw_capacity) {
+            usize capacity = heap->deferred_raw_capacity == 0 ? 256 : heap->deferred_raw_capacity * 2;
+            void **buffers = realloc(heap->deferred_raw, capacity * sizeof(void *));
+            if (buffers == nullptr) abort();
+            heap->deferred_raw = buffers;
+            heap->deferred_raw_capacity = capacity;
+        }
+        heap->deferred_raw[heap->deferred_raw_count++] = ptr;
+        return;
+    }
     if (mal_gc_ptr_in_chunks(heap, ptr)) {
         MalGcBlock *block = (MalGcBlock *) ((uptr) ptr & ~(uptr) (MAL_GC_BLOCK_SIZE - 1));
         if (heap->current_usage.raw_owned_bytes < block->cell_size) abort();
@@ -1685,6 +1712,15 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
     free(target);
 }
 
+usize mal_heap_set_raw_free_deferred(MalHeap *heap, bool deferred) {
+    heap->raw_free_deferred = deferred;
+    if (deferred) return 0;
+    usize count = heap->deferred_raw_count;
+    heap->deferred_raw_count = 0;
+    for (usize i = 0; i < count; i++) gc_free_raw(heap, heap->deferred_raw[i]);
+    return count;
+}
+
 void *gc_realloc_raw(MalHeap *heap, void *ptr, usize new_size) {
     return gc_realloc_raw_profiled(
         heap, ptr, new_size, MAL_PROFILE_ALLOCATION_FAMILY_UNKNOWN);
@@ -1710,7 +1746,8 @@ void *mal_heap_try_realloc_raw_profiled(
     if (new_size <= old_size) {
         return ptr; // fits the current cell already (grow within slack, or a shrink)
     }
-    if (large != nullptr) {
+    // While frees are deferred, libc must not release the old record either.
+    if (large != nullptr && !heap->raw_free_deferred) {
         // LOS records have no managed identity; libc can grow or remap them without
         // copying the payload. Capture links before realloc can release the record.
         if (large->kind != MAL_GC_BLOCK_RAW) abort();

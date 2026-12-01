@@ -2,6 +2,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#if !defined(__wasi__)
+#include <stdatomic.h>
+#endif
 
 #include "./heap_string.h"
 #include "./heap_symbol.h"
@@ -10,6 +13,15 @@
 #include "./perf_stats.h"
 
 static_assert(MAL_SHAPE_FIND_CALLER_COUNT == MAL_PERF_SHAPE_CALLER_COUNT, "shape caller stats mismatch");
+
+/* A new shape reaches objects through plain stores. GC helpers tracing objects
+ * concurrently (MAL_GC_CONCURRENT_OBJECTS) read its inline count without other
+ * synchronization, so its fields must be visible first. Creating a shape is rare. */
+static inline void mal_shape_publish_fence(void) {
+#if !defined(__wasi__)
+    atomic_thread_fence(memory_order_release);
+#endif
+}
 
 #define MAL_SHAPE_TRANSITION_INDEX_THRESHOLD 8
 // Below this width a linear scan of the props beats hashing the key.
@@ -430,6 +442,8 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
         .slot = shape->inline_count,
     };
 
+    mal_shape_publish_fence();
+
     MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));
     transition->key = key.value;
     transition->attrs = attrs;
@@ -486,6 +500,8 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
     for (u32 i = 0; i < child->inline_count; i++) {
         if (!mal_shape_key_is_private(child->props[i].key)) child->props[i].attrs &= (u8) ~clear;
     }
+
+    mal_shape_publish_fence();
 
     MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));
     transition->key = 0;

@@ -94,6 +94,21 @@ const FIXTURES: Array<GcFixture> = [
 		env: { MAL_GC_THRESHOLD: "1048576", MAL_GC_MAJOR_EVERY: "1" },
 		stressEnv: { MAL_GC_STRESS: "1000", MAL_GC_VERIFY: "1" },
 	},
+	// Helpers trace objects and arrays while the mutator moves their children between
+	// slots, vectors and tables (MAL_GC_CONCURRENT_OBJECTS).
+	{
+		fixture: "tests/local/gc-concurrent-objects.js",
+		name: "gc-concurrent-objects",
+		tag: "gc-concurrent-objects",
+		env: {
+			MAL_GC_CONCURRENT_OBJECTS: "1",
+			MAL_GC_THRESHOLD: "1048576",
+			MAL_GC_MAJOR_EVERY: "1",
+			MAL_GC_VERIFY: "1",
+		},
+		// Stress collects synchronously, so a sparser cadence keeps the sanitizer lanes in budget.
+		stressEnv: { MAL_GC_STRESS: "5000", MAL_GC_VERIFY: "1" },
+	},
 	{
 		fixture: "tests/local/gc-error-stack-marker.js",
 		name: "gc-error-stack-marker",
@@ -204,6 +219,31 @@ describe("targeted GC unit tests", () => {
 					expect(
 						Number(result.stderr.match(/\bconcurrent_worker_cpu_ms=([\d.]+)/)?.[1] ?? 0),
 					).toBeGreaterThan(0);
+				});
+			}
+
+			if (spec.tag === "gc-concurrent-objects") {
+				it("traces objects and arrays on helpers while they move", (ctx) => {
+					const invocation = resolveHarnessExecutionInvocation(compiled);
+					const result = spawnSync(invocation.executable, invocation.args, {
+						env: { ...process.env, ...HOST_GC, ...spec.env, MAL_GC_STATS: "1" },
+						encoding: "utf8",
+						timeout: scaledNativeRunTimeoutMs(120_000),
+					});
+					if (result.error !== undefined) throw result.error;
+					expect(result.status, result.stderr || result.stdout).toBe(0);
+					assertPassLine(result.stdout, spec.tag);
+					if (/\bworker_limit=0\b/.test(result.stderr)) {
+						ctx.skip("GC workers unavailable at this CPU capacity");
+					}
+					for (const counter of [
+						"concurrent_object_traces",
+						"concurrent_array_traces",
+						"deferred_raw_frees",
+					]) {
+						const value = result.stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
+						expect(Number(value ?? 0), counter).toBeGreaterThan(0);
+					}
 				});
 			}
 

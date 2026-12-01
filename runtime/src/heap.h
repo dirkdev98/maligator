@@ -177,6 +177,20 @@ typedef struct MalHeap {
     bool poison_on_free;
     /** Without the collector's finalizers, every dead cell reaches the sweep's finalizer. */
     bool finalize_every_dead_cell;
+    /** GC helpers may trace objects and arrays while the mutator runs
+     * (MAL_GC_CONCURRENT_OBJECTS): new spare slots must hold readable values. */
+    bool concurrent_objects;
+    /** A concurrent batch may be reading objects and arrays right now; structural
+     * changes to old ones go through mal_heap_layout_begin. */
+    bool layout_readers;
+    /** RAW frees wait in `deferred_raw` until the helpers that may read them finish. */
+    bool raw_free_deferred;
+    /** Layout brackets begun on any cell. A cell's version has four bits, so a helper
+     * read that spans 16 brackets cannot trust it; see mal_heap_layout_begin. */
+    u64 layout_epoch;
+    void **deferred_raw;
+    usize deferred_raw_count;
+    usize deferred_raw_capacity;
     /** Bytes of managed cells that survived the last sweep; sizes the next
      * auto-collection trigger. Zero until the first collection. */
     usize live_bytes;
@@ -575,6 +589,11 @@ typedef enum MalHeapMark {
     MAL_MARK_OLD = 1,
     MAL_MARK_BLOCK = 2,
     MAL_MARK_COLOR = 4,
+    /* A seqlock for helpers that read an object or array while the mutator runs: the
+     * mutator holds BUSY across a structural change and leaves the version above it
+     * incremented. Only mal_heap_layout_begin/end write these bits. */
+    MAL_MARK_LAYOUT_BUSY = 8,
+    MAL_MARK_LAYOUT_BITS = 0xf8,
 } MalHeapMark;
 
 static inline bool mal_heap_mark_is_old(u8 mark) {
@@ -707,6 +726,11 @@ usize mal_heap_raw_capacity(MalHeap *heap, const void *ptr);
 
 // Empty noncurrent blocks recycle immediately; one current reserve per class survives until major trim.
 void gc_free_raw(MalHeap *heap, void *ptr);
+
+/** While deferred, gc_free_raw and moving reallocations keep released buffers intact
+ * for GC helpers that may still read them. Ending the deferral frees them all and
+ * returns how many there were. */
+usize mal_heap_set_raw_free_deferred(MalHeap *heap, bool deferred);
 
 /**
  * Grow (or shrink) a raw buffer previously returned by mal_heap_alloc_raw,
@@ -842,6 +866,55 @@ static inline u8 mal_heap_mark_load(const MalHeapHeader *header) {
 #endif
 }
 
+/* Set once any isolate enables MAL_GC_CONCURRENT_OBJECTS, so mutator paths skip the
+ * per-heap checks below with a single load when no isolate uses it. */
+#if defined(__wasi__)
+static inline bool mal_heap_concurrent_objects_possible(void) {
+    return false;
+}
+#else
+extern _Atomic bool mal_heap_concurrent_objects_enabled;
+static inline bool mal_heap_concurrent_objects_possible(void) {
+    return atomic_load_explicit(&mal_heap_concurrent_objects_enabled, memory_order_relaxed);
+}
+#endif
+
+/**
+ * Bracket a change that moves, retypes or frees the traced slots of an object or array
+ * (its storage kind, sidecar, field buffer, element vector, or an in-place permutation)
+ * while GC helpers may be reading it. Pass the token to mal_heap_layout_end, even when a
+ * safepoint ran in between. Cells born since the cycle began are never read by helpers,
+ * and a cell already inside a bracket stays in the outer one.
+ */
+static inline bool mal_heap_layout_begin(MalHeap *heap, MalHeapHeader *cell) {
+#if defined(__wasi__)
+    (void) heap;
+    (void) cell;
+    return false;
+#else
+    if (!heap->layout_readers) return false;
+    u8 mark = mal_heap_mark_load(cell);
+    if (!mal_heap_mark_is_old(mark) || (mark & MAL_MARK_LAYOUT_BUSY) != 0) return false;
+    __atomic_store_n(&heap->layout_epoch, heap->layout_epoch + 1, __ATOMIC_RELAXED);
+    atomic_fetch_add_explicit(&cell->mark, (u8) MAL_MARK_LAYOUT_BUSY, memory_order_relaxed);
+    // A helper that reads any store after this one also sees BUSY when it validates.
+    atomic_thread_fence(memory_order_release);
+    return true;
+#endif
+}
+
+static inline void mal_heap_layout_end(MalHeapHeader *cell, bool begun) {
+#if defined(__wasi__)
+    (void) cell;
+    (void) begun;
+#else
+    // Adding BUSY again clears it and carries into the version bits.
+    if (begun) {
+        atomic_fetch_add_explicit(&cell->mark, (u8) MAL_MARK_LAYOUT_BUSY, memory_order_release);
+    }
+#endif
+}
+
 /**
  * Whether a dead cell of this type may own storage outside its cell. Types whose cells
  * start owning nothing report storage they gain through mal_heap_cell_needs_finalizer;
@@ -973,6 +1046,12 @@ static inline __attribute__((always_inline)) void mal_heap_cell_init(
 #else
     // The constructor publishes the cell only after its header and payload are initialized.
     atomic_store_explicit(&cell->mark, heap->alloc_mark | MAL_MARK_BLOCK, memory_order_relaxed);
+#if defined(__aarch64__)
+    // A concurrent helper can reach this cell through a plain store into an old object.
+    // It reads only the mark, which says the cell is born marked; on a weakly ordered
+    // CPU the mark must become visible before that store. x86-64 keeps store order.
+    if (__builtin_expect(heap->concurrent_objects, 0)) atomic_thread_fence(memory_order_release);
+#endif
 #endif
     if (mal_heap_type_finalizes_at_birth(type)) {
         usize unit = mal_heap_cell_unit(cell);
