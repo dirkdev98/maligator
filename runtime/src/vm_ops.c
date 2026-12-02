@@ -4272,30 +4272,25 @@ static i32 mal_vm_marshal_spread(MalVm *vm, MalValue array_value) {
     return (i32) length;
 }
 
-/**
- * Marshal a single spread iterable. GetIterator is always observed first. A
- * captured builtin Array-values iterator over a fully dense Array has no
- * user-code checkpoints while it advances, so its elements can be copied
- * directly to the value stack. Every custom iterator, holey/deoptimized Array,
- * and over-capacity case follows the materializing path used by the general
- * spread lowering.
- */
+/** Copy the built-in values iterator's elements while every Get is free of user code. */
 static bool mal_vm_try_marshal_dense_array(
     MalVm *vm, MalArrayObject *array,
     MalIteratorObject *iterator, i32 *count_out) {
     u32 length = array->length;
-    i32 available =
-        vm->value_stack_capacity - vm->value_stack_size;
-    bool dense = array->elements != nullptr
-        && array->dense_count >= length
-        && !array->dense_maybe_holey
-        && length <= (u32) available;
-    if (!dense) return false;
-
     i32 base = vm->value_stack_size;
-    memcpy(
-        &vm->value_stack[base], array->elements,
-        (usize) length * sizeof(MalValue));
+    if (length > (u32) (vm->value_stack_capacity - base) ||
+        (iterator != nullptr && (iterator->done || iterator->index != 0))) return false;
+
+    MalValue *destination = &vm->value_stack[base];
+    if (array->elements != nullptr && array->dense_count >= length && !array->dense_maybe_holey) {
+        memcpy(destination, array->elements, (usize) length * sizeof(MalValue));
+    } else {
+        MalValue absent;
+        if (!mal_vm_array_try_get_absent_index(array, &absent)) return false;
+        for (u32 i = 0; i < length; i++) {
+            if (!mal_array_object_dense_get(array, i, &destination[i])) destination[i] = absent;
+        }
+    }
     vm->value_stack_size = base + (i32) length;
     if (iterator != nullptr) {
         iterator->index = length;

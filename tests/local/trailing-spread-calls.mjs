@@ -110,6 +110,33 @@ overridden[Symbol.iterator] = function* () {
 check(collect(3, ...overridden), [3, 7, 8], "custom array iterator");
 const sparse = [, 2];
 check(collect(3, ...sparse), [3, undefined, 2], "array holes");
+sparse.length = 5;
+function withDefaults(first = "head", second, ...rest) {
+	return [first, second, rest.length, rest.every((value) => value === undefined)];
+}
+check(
+	withDefaults(...sparse),
+	["head", 2, 3, true],
+	"spread holes supply undefined arguments",
+);
+const inherited = Object.create(Array.prototype, {
+	0: {
+		get() {
+			this[1] = "changed";
+			return "inherited";
+		},
+	},
+});
+Object.setPrototypeOf(sparse, inherited);
+check(
+	collect(...sparse),
+	["inherited", "changed", undefined, undefined, undefined],
+	"spread observes inherited elements in order",
+);
+const remaining = [1, 2, 3].values();
+remaining.next();
+check(collect(...remaining), [2, 3], "spread resumes an array iterator");
+check(collect(...remaining), [], "spread preserves iterator exhaustion");
 let elementReads = 0;
 const counted = {
 	get value() {
