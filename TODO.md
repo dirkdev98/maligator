@@ -637,17 +637,13 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,220
-      instructions against Node's 740; `test()` and projected execs now run at or below
-      Node. Inside the call (825): the C entry and RegExpBuiltinExec frame with its
-      stack-protected capture buffer (about 260), the recursive plan walk (about 170),
-      the one-cell result (about 140) and capture substrings (about 105). Misses pay
-      the same entry frame (80 of 166), and results with `d`-flag `indices` still
-      build through reserve and appends.
-      Raw Express makes five route RegExp calls per request, with 0.9 hits and 0.1 captured
-      parameters. A straight-line matcher saved 142 instructions per request in a replay
-      of those calls. Raw Express measured -0.35% over 18 pairs, below the 0.8% target.
-      Look for callers that hit the result and capture paths more often.
+- [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,373
+      instructions against Node's 799 and Bun's 635, after exec hits reuse capture
+      ranges from a per-realm buffer and canonical non-global string matches
+      dispatch directly (semver parsing -1.55%, JavaScript v1 text -2.20%). Full exec
+      is 34% of semver-style version parsing and 31% of parameter and wildcard route
+      decoding, but only 1.9% of raw Express, which makes five route calls per
+      request with 0.9 hits; measure those callers rather than Express.
 
 - [ ] Reuse one-unit strings above 0xFF. `mal_intrinsic_code_unit` caches units up to
       0xFF only, so `str[i]`, `charAt`, `for...of` and the String iterator allocate a

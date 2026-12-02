@@ -76,6 +76,19 @@ results.manyGroups = (() => {
 	return steps;
 })();
 
+results.wideCaptureSurvivesReentrantMiss = (() => {
+	const nested = new RegExp(`^${"(.)".repeat(39)}(last)$`);
+	const subject = "123456789".repeat(4) + "abc" + "last";
+	const outer = /missing/g;
+	outer.lastIndex = {
+		valueOf() {
+			nested.exec(subject);
+			return 0;
+		},
+	};
+	return [outer.exec(subject), RegExp.lastMatch, RegExp.$9, RegExp.lastParen];
+})();
+
 results.captureLengths = (() => {
 	const re = /(\d*)-(\w)-(\w+)-(\w+)/;
 	const subjects = [

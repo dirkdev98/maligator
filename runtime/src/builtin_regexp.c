@@ -102,93 +102,63 @@ typedef enum RegexpLegacyField {
 
 enum { REGEXP_LEGACY_PAREN_COUNT = 9 };
 
-// Matches record positions only; the getters slice SUBJECT on demand, so exec and
-// test() allocate nothing for the statics. Only the `input` setter stores a string in
-// INPUT, which otherwise reads as SUBJECT, so a match replaces at most one reference.
-typedef enum RegexpLegacySlot {
-    /** The string the `input` setter stored, or undefined while `input` reads SUBJECT. */
-    REGEXP_LEGACY_SLOT_INPUT,
-    REGEXP_LEGACY_SLOT_SUBJECT,
-    REGEXP_LEGACY_SLOT_MATCH_START,
-    REGEXP_LEGACY_SLOT_MATCH_END,
-    /** The match's group count, the whole match included. */
-    REGEXP_LEGACY_SLOT_GROUP_COUNT,
-    /** The last group when the pattern has more than the recorded paren pairs. */
-    REGEXP_LEGACY_SLOT_LAST_PAREN_START,
-    REGEXP_LEGACY_SLOT_LAST_PAREN_END,
-    REGEXP_LEGACY_SLOT_PAREN_START,
-    REGEXP_LEGACY_SLOT_COUNT =
-        REGEXP_LEGACY_SLOT_PAREN_START + 2 * REGEXP_LEGACY_PAREN_COUNT,
-} RegexpLegacySlot;
+// The realm's private Array traces the two strings. Matcher offsets are native
+// integers in its cell tail, outside the two dense elements scanned by the GC.
+enum { REGEXP_LEGACY_SLOT_INPUT, REGEXP_LEGACY_SLOT_SUBJECT, REGEXP_LEGACY_REFERENCES };
+typedef struct RegexpLegacyState {
+    MalArrayObject array;
+    MalValue references[REGEXP_LEGACY_REFERENCES];
+    i32 groups;
+    i32 last_paren[2];
+    u32 active;
+    i32 pairs[2][MAL_REGEXP_FAST_CAPTURE_SLOTS];
+} RegexpLegacyState;
 
-static MalArrayObject *regexp_legacy_state(MalVm *vm) {
-    return mal_value_to_array_object(
+static_assert(offsetof(RegexpLegacyState, references) == sizeof(MalArrayObject));
+
+static RegexpLegacyState *regexp_legacy_state(MalVm *vm) {
+    return (RegexpLegacyState *) mal_value_to_array_object(
         vm->intrinsics[MAL_INTRINSIC_REGEXP_LEGACY_STATE]);
 }
 
-// This private intrinsic stays dense and unobserved, so a replacement needs only the
-// collector's barriers, not the general element store.
 static __attribute__((noinline)) void regexp_legacy_replace(
-    MalArrayObject *state, RegexpLegacySlot slot, MalValue value
+    RegexpLegacyState *state, u32 slot, MalValue value
 ) {
-    assert((u32) slot < state->dense_count);
-    mal_gc_write_barrier(state->elements[slot]);
-    state->elements[slot] = value;
-    mal_array_object_card(state, (u32) slot, value);
+    mal_gc_write_barrier(state->references[slot]);
+    state->references[slot] = value;
+    mal_array_object_card(&state->array, slot, value);
 }
 
-static void regexp_legacy_store(MalVm *vm, RegexpLegacySlot slot, MalValue value) {
-    regexp_legacy_replace(regexp_legacy_state(vm), slot, value);
+// A miss, a rejected sticky match and a throwing lastIndex write all preserve
+// the previous successful match. The matcher writes into the other buffer and
+// the realm publishes it only after those checks.
+static inline i32 *regexp_match_scratch(RegexpLegacyState *state) {
+    return state->pairs[state->active ^ 1u];
 }
 
-static MalValue regexp_legacy_load(MalVm *vm, RegexpLegacySlot slot) {
-    MalValue value;
-    bool present = mal_array_object_dense_get(
-        regexp_legacy_state(vm), (u32) slot, &value);
-    assert(present);
-    return value;
-}
-
-static i32 regexp_legacy_load_position(MalVm *vm, RegexpLegacySlot slot) {
-    return mal_value_to_i32(regexp_legacy_load(vm, slot));
-}
-
-static RegexpLegacySlot regexp_legacy_paren_start_slot(i32 group) {
-    return (RegexpLegacySlot) (REGEXP_LEGACY_SLOT_PAREN_START + 2 * (group - 1));
-}
-
-// Inlined into the exec and test hits, which record every match, so only the
-// barriered replacements take a call.
 static inline __attribute__((always_inline)) void regexp_legacy_record(
     MalVm *vm, MalString *subject, const int32_t *captures, int32_t group_count
 ) {
-    MalArrayObject *state = regexp_legacy_state(vm);
-    assert(state->dense_count == REGEXP_LEGACY_SLOT_COUNT);
-    MalValue *slots = state->elements;
-    MalValue subject_value = mal_value_from_string(subject);
-    if (__builtin_expect(slots[REGEXP_LEGACY_SLOT_INPUT] != mal_value_new_undefined(), 0)) {
+    RegexpLegacyState *state = regexp_legacy_state(vm);
+    if (__builtin_expect(state->references[REGEXP_LEGACY_SLOT_INPUT] != mal_value_new_undefined(), 0)) {
         regexp_legacy_replace(state, REGEXP_LEGACY_SLOT_INPUT, mal_value_new_undefined());
     }
-    // A loop over one subject would otherwise card the old state array on every match.
-    if (slots[REGEXP_LEGACY_SLOT_SUBJECT] != subject_value) {
+    MalValue subject_value = mal_value_from_string(subject);
+    if (state->references[REGEXP_LEGACY_SLOT_SUBJECT] != subject_value) {
         regexp_legacy_replace(state, REGEXP_LEGACY_SLOT_SUBJECT, subject_value);
     }
-    // Position slots only ever hold Numbers: replacing one shades no reference and
-    // publishes no young edge, so neither the SATB barrier nor a card mark applies.
-    slots[REGEXP_LEGACY_SLOT_MATCH_START] = mal_value_from_i32(captures[0]);
-    slots[REGEXP_LEGACY_SLOT_MATCH_END] = mal_value_from_i32(captures[1]);
-    slots[REGEXP_LEGACY_SLOT_GROUP_COUNT] = mal_value_from_i32(group_count);
-    i32 last = group_count - 1;
-    i32 recorded = last < REGEXP_LEGACY_PAREN_COUNT ? last : REGEXP_LEGACY_PAREN_COUNT;
-    for (i32 group = 1; group <= recorded; group++) {
-        RegexpLegacySlot start = regexp_legacy_paren_start_slot(group);
-        slots[start] = mal_value_from_i32(captures[2 * group]);
-        slots[start + 1] = mal_value_from_i32(captures[2 * group + 1]);
+    i32 *next = regexp_match_scratch(state);
+    if (captures != next) {
+        i32 count = group_count < REGEXP_LEGACY_PAREN_COUNT + 1
+            ? group_count : REGEXP_LEGACY_PAREN_COUNT + 1;
+        memcpy(next, captures, 2 * (usize) count * sizeof(*next));
     }
-    if (last > REGEXP_LEGACY_PAREN_COUNT) {
-        slots[REGEXP_LEGACY_SLOT_LAST_PAREN_START] = mal_value_from_i32(captures[2 * last]);
-        slots[REGEXP_LEGACY_SLOT_LAST_PAREN_END] = mal_value_from_i32(captures[2 * last + 1]);
+    if (group_count > REGEXP_LEGACY_PAREN_COUNT + 1) {
+        memcpy(state->last_paren,
+               captures + 2 * (usize) (group_count - 1), 2 * sizeof(*next));
     }
+    state->groups = group_count;
+    state->active ^= 1u;
 }
 
 static __attribute__((noinline)) void regexp_legacy_update(
@@ -197,42 +167,32 @@ static __attribute__((noinline)) void regexp_legacy_update(
     regexp_legacy_record(vm, subject, captures, group_count);
 }
 
-static MalValue regexp_legacy_capture(
-    MalVm *vm, MalString *subject, RegexpLegacySlot start_slot
-) {
-    i32 start = regexp_legacy_load_position(vm, start_slot);
-    if (start < 0) return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-    return regexp_substring(
-        vm, subject, start, regexp_legacy_load_position(vm, (RegexpLegacySlot) (start_slot + 1)));
-}
-
 static MalValue regexp_legacy_read(MalVm *vm, RegexpLegacyField field) {
+    RegexpLegacyState *state = regexp_legacy_state(vm);
+    MalValue subject_value = state->references[REGEXP_LEGACY_SLOT_SUBJECT];
     if (field == REGEXP_LEGACY_INPUT) {
-        MalValue input = regexp_legacy_load(vm, REGEXP_LEGACY_SLOT_INPUT);
-        return mal_value_is_undefined(input)
-            ? regexp_legacy_load(vm, REGEXP_LEGACY_SLOT_SUBJECT) : input;
+        MalValue input = state->references[REGEXP_LEGACY_SLOT_INPUT];
+        return mal_value_is_undefined(input) ? subject_value : input;
     }
-    MalString *subject =
-        mal_value_to_string(regexp_legacy_load(vm, REGEXP_LEGACY_SLOT_SUBJECT));
-    i32 match_start = regexp_legacy_load_position(vm, REGEXP_LEGACY_SLOT_MATCH_START);
-    i32 match_end = regexp_legacy_load_position(vm, REGEXP_LEGACY_SLOT_MATCH_END);
+    MalString *subject = mal_value_to_string(subject_value);
+    const i32 *pairs = state->pairs[state->active];
     switch (field) {
     case REGEXP_LEGACY_LAST_MATCH:
-        return regexp_substring(vm, subject, match_start, match_end);
+        return regexp_substring(vm, subject, pairs[0], pairs[1]);
     case REGEXP_LEGACY_LEFT_CONTEXT:
-        return regexp_substring(vm, subject, 0, match_start);
+        return regexp_substring(vm, subject, 0, pairs[0]);
     case REGEXP_LEGACY_RIGHT_CONTEXT:
-        return regexp_substring(
-            vm, subject, match_end, (i32) mal_string_length(subject));
+        return regexp_substring(vm, subject, pairs[1], (i32) mal_string_length(subject));
     default:
         break;
     }
-    i32 last = regexp_legacy_load_position(vm, REGEXP_LEGACY_SLOT_GROUP_COUNT) - 1;
-    i32 group = field == REGEXP_LEGACY_LAST_PAREN ? last : (i32) (field - REGEXP_LEGACY_PAREN_1) + 1;
-    if (group == 0 || group > last) return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-    return regexp_legacy_capture(
-        vm, subject, group > REGEXP_LEGACY_PAREN_COUNT
-            ? REGEXP_LEGACY_SLOT_LAST_PAREN_START : regexp_legacy_paren_start_slot(group));
+    i32 group = field == REGEXP_LEGACY_LAST_PAREN ? state->groups - 1 :
+        (i32) (field - REGEXP_LEGACY_PAREN_1) + 1;
+    if (group > 0 && group < state->groups) {
+        const i32 *range = group > REGEXP_LEGACY_PAREN_COUNT ? state->last_paren : pairs + 2 * group;
+        if (range[0] >= 0) return regexp_substring(vm, subject, range[0], range[1]);
+    }
+    return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
 }
 
 // Decode UTF-8 (regress group names) into a heap MalString of UTF-16 units.
@@ -1135,17 +1095,12 @@ static MalValue regexp_build_groups(
 }
 
 static MalValue regexp_build_indices(
-    MalVm *vm, const MalRegExpGroupLayout *layout, const int32_t *caps, int32_t ngroups
+    MalVm *vm, const MalRegExpGroupLayout *layout, const int32_t *caps, int32_t ngroups, MalValue *elements
 ) {
     if (vm->regexp_indices_shape == nullptr) {
         MalString *keys[1] = {mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_GROUPS)};
         vm->regexp_indices_shape = mal_shape_from_string_keys(&vm->heap, keys, 1);
     }
-    MalValue groups = mal_value_new_undefined();
-    MalArrayObject *indices = mal_array_object_new_shaped_reserved(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-        (u32) ngroups, vm->regexp_indices_shape, &groups, 1
-    );
     for (int32_t i = 0; i < ngroups; i++) {
         int32_t cs = caps[2 * i];
         int32_t ce = caps[2 * i + 1];
@@ -1161,13 +1116,14 @@ static MalValue regexp_build_indices(
                 values, 2);
             entry = mal_value_from_object((MalObject *) pair);
         }
-        mal_array_object_fresh_dense_append_reserved(indices, entry);
+        elements[i] = entry;
     }
-    if (layout->count != 0) {
-        groups = regexp_build_groups(vm, layout, indices->elements, indices->length);
-        mal_object_field_store_shaped((MalObject *) indices, 0, groups);
-    }
-    return mal_value_from_object((MalObject *) indices);
+    MalValue groups = layout->count == 0 ? mal_value_new_undefined()
+        : regexp_build_groups(vm, layout, elements, (u32) ngroups);
+    MalArrayObject *indices = mal_array_object_new_shaped_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        vm->regexp_indices_shape, &groups, 1, elements, (u32) ngroups);
+    return mal_value_from_array_object(indices);
 }
 
 typedef enum RegexpBuiltinExecResult {
@@ -1312,12 +1268,12 @@ static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
 static int regexp_match_only(
     MalVm *vm, void *matcher, u32 flag_bits, MalString *s, usize start
 ) {
-    int32_t stack_caps[64];
-    int32_t ngroups = regexp_matcher_exec(vm, matcher, s, start, stack_caps, 64);
+    int32_t *match_caps = regexp_match_scratch(regexp_legacy_state(vm));
+    int32_t ngroups = regexp_matcher_exec(vm, matcher, s, start, match_caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups <= 0) return ngroups < 0 ? -1 : 0;
-    if ((flag_bits & MAL_REGEXP_JS_STICKY) != 0 && (usize) stack_caps[0] != start) return 0;
+    if ((flag_bits & MAL_REGEXP_JS_STICKY) != 0 && (usize) match_caps[0] != start) return 0;
     if (ngroups <= 32) {
-        regexp_legacy_record(vm, s, stack_caps, ngroups);
+        regexp_legacy_record(vm, s, match_caps, ngroups);
         return 1;
     }
     // The statics read the last group, which only the matcher's retained copy holds.
@@ -1481,6 +1437,8 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
             return mal_value_new_undefined();
         }
     }
+    MalValue indices = has_indices ? regexp_build_indices(vm, layout, caps, ngroups, elements)
+        : mal_value_new_undefined();
     for (int32_t i = 0; i < ngroups; i++) {
         int32_t cs = caps[2 * i];
         int32_t ce = caps[2 * i + 1];
@@ -1491,7 +1449,7 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
         mal_value_from_string(s),
         layout->count == 0 ? mal_value_new_undefined()
             : regexp_build_groups(vm, layout, elements, (u32) ngroups),
-        has_indices ? regexp_build_indices(vm, layout, caps, ngroups) : mal_value_new_undefined(),
+        indices,
     };
     MalShape **shape_slot = has_indices
         ? &vm->regexp_result_indices_shape
@@ -1544,8 +1502,9 @@ static __attribute__((noinline)) MalValue regexp_builtin_exec_at(
 
     // The matcher always writes the match range, so the first pair is valid however
     // many groups the match has.
-    int32_t caps[64];
-    int32_t ngroups = regexp_matcher_exec(vm, re->matcher, s, (usize) last_index, caps, 64);
+    int32_t *caps = regexp_match_scratch(regexp_legacy_state(vm));
+    int32_t ngroups = regexp_matcher_exec(
+        vm, re->matcher, s, (usize) last_index, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups < 0) return mal_value_new_undefined();
     // Sticky requires the match to begin exactly at lastIndex.
     if (ngroups == 0 || (sticky && caps[0] != (i32) last_index)) {
@@ -3774,6 +3733,18 @@ bool mal_regexp_try_exact_string_dispatch(
     MalRegExpObject *canonical;
     bool cached = vm->regexp_protocol_methods[protocol].prototype == prototype &&
         regexp_canonical_instance(vm, regexp, &canonical);
+    // A non-global built-in @@match is one exec. With a String and a plain
+    // integer lastIndex, neither conversion can enter JavaScript.
+    if (cached && symbol_slot == MAL_INTRINSIC_SYMBOL_MATCH &&
+        (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) == 0 && mal_value_is_string(string)) {
+        i64 last_index;
+        if (regexp_plain_last_index(vm, regexp, &last_index)) {
+            MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
+            *out = regexp_builtin_exec_at(vm, canonical, regexp, mal_value_to_string(string),
+                REGEXP_BUILTIN_EXEC_RESULT, last_index, nullptr);
+            return true;
+        }
+    }
     // A global replace resets the canonical writable lastIndex before searching.
     // Short flat Latin-1 subjects bound the extra scan on a hit; a miss runs no JS.
     if (cached && symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE && extra_count == 1 &&
@@ -4020,8 +3991,8 @@ static MalValue regexp_legacy_input_setter(
             vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &input)) {
         return mal_value_new_undefined();
     }
-    regexp_legacy_store(
-        vm, REGEXP_LEGACY_SLOT_INPUT, mal_value_from_string(input));
+    regexp_legacy_replace(
+        regexp_legacy_state(vm), REGEXP_LEGACY_SLOT_INPUT, mal_value_from_string(input));
     return mal_value_new_undefined();
 }
 
@@ -4087,18 +4058,19 @@ void mal_builtin_regexp_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE] = mal_value_from_object(prototype);
 
-    MalArrayObject *legacy_state =
-        mal_intrinsic_new_dense_array(vm, REGEXP_LEGACY_SLOT_COUNT);
-    vm->intrinsics[MAL_INTRINSIC_REGEXP_LEGACY_STATE] =
-        mal_value_from_array_object(legacy_state);
-    for (i32 index = 0; index < REGEXP_LEGACY_SLOT_COUNT; index++) {
-        MalValue initial = index == REGEXP_LEGACY_SLOT_INPUT ? mal_value_new_undefined()
-            : index == REGEXP_LEGACY_SLOT_SUBJECT ? mal_value_from_string(mal_intrinsic_ascii(vm, ""))
-            : index == REGEXP_LEGACY_SLOT_GROUP_COUNT ? mal_value_from_i32(1)
-            : index < REGEXP_LEGACY_SLOT_PAREN_START ? mal_value_from_i32(0)
-            : mal_value_from_i32(-1);
-        mal_array_object_store(legacy_state, mal_key_index(index), initial);
+    RegexpLegacyState *legacy_state = mal_heap_alloc(
+        &vm->heap, sizeof(*legacy_state), MAL_HEAP_ARRAY_OBJECT);
+    mal_array_object_init(&vm->heap, &legacy_state->array,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]));
+    legacy_state->array.inline_capacity = REGEXP_LEGACY_REFERENCES;
+    if (!mal_array_object_fresh_dense_reserve_exact(&legacy_state->array, REGEXP_LEGACY_REFERENCES)) {
+        abort();
     }
+    mal_array_object_fresh_dense_append_reserved(&legacy_state->array, mal_value_new_undefined());
+    mal_array_object_fresh_dense_append_reserved(
+        &legacy_state->array, mal_value_from_string(mal_intrinsic_ascii(vm, "")));
+    legacy_state->groups = 1;
+    vm->intrinsics[MAL_INTRINSIC_REGEXP_LEGACY_STATE] = mal_value_from_array_object(&legacy_state->array);
     mal_intrinsic_define_data(vm, constructor_object, (const byte *) "prototype", vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 
@@ -4226,10 +4198,10 @@ static bool regexp_exec_capture_projection_impl(
         goto guard_miss;
     }
 #endif
-    MalRegExpObject *canonical;
-    if (!regexp_canonical_instance(vm, regexp, &canonical)) {
-        goto guard_miss;
-    }
+    // The resolved callee is the intrinsic exec. Its result has own numeric
+    // captures even on a subclass or an instance with unrelated properties.
+    if (!mal_value_is_regexp_object(regexp)) goto guard_miss;
+    MalRegExpObject *receiver = mal_value_to_regexp_object(regexp);
 
     MalValue values[8];
     for (u32 i = 0; i < capture_count; i++) {
@@ -4252,11 +4224,11 @@ static bool regexp_exec_capture_projection_impl(
     // JavaScript, so nothing collects while the projected values sit in C locals.
     if (mal_value_is_string(string) && regexp_plain_last_index(vm, regexp, &last_index)) {
         result = regexp_builtin_exec_at(
-            vm, canonical, regexp, mal_value_to_string(string),
+            vm, receiver, regexp, mal_value_to_string(string),
             REGEXP_BUILTIN_EXEC_CAPTURE_PROJECTION, last_index, &projection);
     } else {
         result = regexp_exec_capture_projection_rooted(
-            vm, callee, regexp, canonical, &subject, &projection);
+            vm, callee, regexp, receiver, &subject, &projection);
     }
     bool threw = regexp_threw(vm);
     for (u32 i = 0; i < capture_count; i++) {
