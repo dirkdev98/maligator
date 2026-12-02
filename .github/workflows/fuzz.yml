@@ -21,9 +21,9 @@ on:
         type: string
         default: ""
       dry_run:
-        description: Preview fuzz and fuzz-perf issue decisions
+        description: Preview fuzz and fuzz-perf issue decisions instead of filing them
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
