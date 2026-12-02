@@ -387,9 +387,9 @@ it.each([
 );
 
 it.each([
-	[72986036, 2, 3, 10],
-	[535203442, 4, 10, 17],
-	[56502658, 8, 80, 82],
+	[395518606, 2, 3, 10],
+	[2685448064, 4, 10, 17],
+	[3983054745, 8, 80, 82],
 ])(
 	"reads each receiver after a field moves to the end of its key order (seed %i)",
 	(seed, width, before, after) => {
@@ -402,3 +402,39 @@ it.each([
 		}
 	},
 );
+
+it("sums every record after a warm single-layout site starts seeing eight layouts", () => {
+	const sample = measure(generate(535203442));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain("before.records=number:1\n");
+		expect(output).toContain("before.result=number:2\n");
+		expect(output).toContain("after.records=number:8\n");
+		expect(output).toContain("after.result=number:49\n");
+	}
+});
+
+it.each([
+	[56502658, 13, "a,value,c"],
+	[3524746245, -2147483636, "a,b,value,c"],
+	[3104502572, 17, "a,b,value,c"],
+])(
+	"reads own and inherited fields after a record or its prototype turns into a dictionary (seed %i)",
+	(seed, result, keys) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain("before.result=number:13\n");
+			expect(output).toContain(`after.result=number:${result}\n`);
+			expect(output).toContain(`after.keys=utf16:${utf16(keys)}\n`);
+		}
+	},
+);
+
+it("keeps insertion order when deleting from a record grown to 52 properties", () => {
+	const sample = measure(generate(194233041));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain("after.result=number:13\n");
+		expect(output).toContain(
+			`after.keys=utf16:${utf16("a,b,value,c,extra0,extra1,extra2,extra4,")}`,
+		);
+	}
+});

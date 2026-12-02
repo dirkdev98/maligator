@@ -27,9 +27,8 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
-- [ ] Cover the transition from a single receiver layout to many layouts and dictionary
-      transitions in differential conformance programs. Check that the nightly discovery
-      shards finish within budget across engine configurations.
+- [ ] Check that the nightly differential discovery shards finish within budget now
+      that cases vary their primordial, eval and Intl configuration.
 
 - [ ] Extend runtime-gap coverage for a selected Intl, promise or weak-collection
       consumer, separating conversion, traversal and checksum cost. Preserve

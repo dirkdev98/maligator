@@ -160,8 +160,63 @@ const families: Array<Family> = [
 			"readNested()",
 			"sumFields()",
 			"sumMethods()",
+			"readWarm()",
+			"readDictionary()",
 		],
 		scenario(choose, operation) {
+			if (operation === "readWarm()") {
+				// The site warms on one layout; the transition adds layouts that differ in key
+				// order and extra fields, past any polymorphic limit.
+				const added = choose([3, 7, 15]);
+				return {
+					setup: `const records = [{ value: 1, weight: 2 }];
+function readWarm() {
+  let total = 0;
+  for (const record of records) total += record.value * record.weight;
+  return total;
+}`,
+					transitionKind: `warm-to-${added + 1}-layouts`,
+					transition: `for (let i = 0; i < ${added}; i++) {
+  records.push(i % 2 === 0
+    ? { ["extra" + i]: i, weight: 1, value: i + 2 }
+    : { weight: 3, value: i, ["extra" + i]: -i });
+}`,
+					observations: [
+						["records", "records.length"],
+						["keys", 'Object.keys(records[records.length - 1]).join(",")'],
+					],
+				};
+			}
+			if (operation === "readDictionary()") {
+				const literal = choose(integers);
+				const [transitionKind, transition] = choose([
+					["delete-middle", "delete record.b;"],
+					[
+						"many-properties",
+						'for (let i = 0; i < 48; i++) record["extra" + i] = i; delete record.extra3;',
+					],
+					[
+						"accessor-sibling",
+						`Object.defineProperty(record, "a", { get() { calls++; return ${literal}; }, configurable: true });`,
+					],
+					[
+						"prototype-dictionary",
+						'for (let i = 0; i < 48; i++) base["p" + i] = i; delete base.p0; delete base.inherited; base.inherited = 9;',
+					],
+					["delete-reinsert-read", `delete record.value; record.value = ${literal};`],
+				] as const);
+				return {
+					setup: `const base = { inherited: 5 };
+const record = Object.assign(Object.create(base), { a: 1, b: 2, value: 3, c: 4 });
+function readDictionary() { return record.value + record.c + record.inherited + record.a; }`,
+					transitionKind,
+					transition,
+					observations: [
+						["keys", 'Object.keys(record).join(",")'],
+						["calls", "calls"],
+					],
+				};
+			}
 			if (operation === "sumFields()" || operation === "sumMethods()") {
 				const width = choose([2, 4, 8]);
 				const increment = choose([1, 3, 7]);
