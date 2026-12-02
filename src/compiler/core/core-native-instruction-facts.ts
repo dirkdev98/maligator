@@ -224,7 +224,7 @@ function instructionIntegerRanges(
 		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.branch ||
 		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.guard ||
 		fn.instructionCode(instruction) === CORE_TERMINATOR_CODES.switch ||
-		(opcode === "unary" && operator === "!") ||
+		(opcode === "unary" && (operator === "!" || operator === "increment")) ||
 		(opcode === "binary" && boundBinaryConsumers.has(operator as string)) ||
 		((opcode === "call" ||
 			opcode === "callKnown" ||

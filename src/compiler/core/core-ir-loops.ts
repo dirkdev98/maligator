@@ -1,5 +1,5 @@
 import type { CompilerValueKindMask } from "../shared/compiler-value-kinds.ts";
-import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
+import { COMPILER_INT32_RANGE, COMPILER_UINT32_RANGE } from "../shared/integer-range.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import {
@@ -53,6 +53,7 @@ export interface CoreInductionVariable {
 		readonly exit: CoreBlockId;
 	};
 	readonly range?: CoreInductionRange;
+	readonly arrayLengthBounded?: true;
 }
 
 export interface CoreLoopInductionAnalysis {
@@ -426,16 +427,37 @@ export function analyzeCoreLoopInductions(
 			)
 				continue;
 			const controlling = loopComparison(fn, loop, parameter, root, recurrenceScalar);
+			const start = exactNumber(fn, initial, root);
 			const range =
 				controlling?.boundLoopInvariant === true
 					? concreteRange(
-							exactNumber(fn, initial, root),
+							start,
 							exactNumber(fn, controlling.bound, root),
 							recurrence.step,
 							controlling.operator,
 							representation,
 						)
 					: undefined;
+			const limit =
+				controlling === undefined
+					? undefined
+					: definitionInstruction(fn, root(controlling.bound));
+			// A live length may change on every visit. The taken comparison still
+			// bounds the latch's final increment by the length read on that visit.
+			const arrayLengthBounded =
+				representation === "f64" &&
+				recurrence.step === 1 &&
+				controlling?.operator === "<" &&
+				limit !== undefined &&
+				start !== undefined &&
+				Number.isInteger(start) &&
+				start >= 0 &&
+				!Object.is(start, -0) &&
+				start <= COMPILER_UINT32_RANGE.maximum &&
+				coreInstructionLengthIntegerRange(program, fn, limit, lengthKinds) ===
+					COMPILER_UINT32_RANGE &&
+				controlling.body !== loop.header &&
+				cfg.dominates(controlling.body, latch);
 			inductions.push({
 				loop,
 				value: parameter,
@@ -447,6 +469,7 @@ export function analyzeCoreLoopInductions(
 				representation,
 				...(controlling === undefined ? {} : { comparison: controlling }),
 				...(range === undefined ? {} : { range }),
+				...(arrayLengthBounded ? { arrayLengthBounded: true } : {}),
 			});
 		}
 	}
@@ -561,23 +584,31 @@ export function analyzeCoreLoopInductions(
 			const update = byUpdate.get(resolved);
 			const exact = exactNumber(fn, resolved, root);
 			let range: CoreIntegerRangeState;
-			if (induction?.range !== undefined) {
+			if (induction?.range !== undefined || induction?.arrayLengthBounded) {
 				const body =
 					block !== undefined &&
 					induction.comparison !== undefined &&
 					induction.loop.blocks.has(block) &&
 					cfg.dominates(induction.comparison.body, block);
-				range = body
-					? numericRange(induction.range.minimum, induction.range.maximum)
-					: numericRange(
-							Math.min(induction.range.minimum, induction.range.finalUpdate),
-							Math.max(induction.range.maximum, induction.range.finalUpdate),
-						);
+				if (induction.range === undefined) {
+					range = body
+						? numericRange(0, COMPILER_UINT32_RANGE.maximum - 1)
+						: COMPILER_UINT32_RANGE;
+				} else {
+					range = body
+						? numericRange(induction.range.minimum, induction.range.maximum)
+						: numericRange(
+								Math.min(induction.range.minimum, induction.range.finalUpdate),
+								Math.max(induction.range.maximum, induction.range.finalUpdate),
+							);
+				}
 			} else if (update?.range !== undefined) {
 				range = numericRange(
 					update.range.minimum + update.step,
 					update.range.maximum + update.step,
 				);
+			} else if (update?.arrayLengthBounded) {
+				range = numericRange(1, COMPILER_UINT32_RANGE.maximum);
 			} else if (exact !== undefined) range = numericRange(exact);
 			else {
 				const definition = definitionInstruction(fn, resolved);

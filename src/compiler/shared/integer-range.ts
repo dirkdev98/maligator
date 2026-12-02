@@ -65,6 +65,16 @@ export function compilerIntegerRangeIsInt32(
 	);
 }
 
+export function compilerIntegerRangeIsUint32(
+	range: CompilerIntegerRange | undefined,
+): range is CompilerIntegerRange {
+	return (
+		range !== undefined &&
+		range.minimum >= 0 &&
+		range.maximum <= COMPILER_UINT32_RANGE.maximum
+	);
+}
+
 export function compilerIntegerRangesEqual(
 	left: CompilerIntegerRange | undefined,
 	right: CompilerIntegerRange | undefined,

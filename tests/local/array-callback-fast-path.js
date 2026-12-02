@@ -341,6 +341,15 @@ check(
 );
 
 check(
+	"every visits an array whose initial length exceeds INT32_MAX",
+	(() => {
+		const values = [1];
+		values.length = 0xffffffff;
+		return !values.every(() => false);
+	})(),
+);
+
+check(
 	"some observes inherited holes and thisArg",
 	(() => {
 		Array.prototype[1] = 7;

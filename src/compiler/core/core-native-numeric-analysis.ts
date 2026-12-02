@@ -1,5 +1,5 @@
 import { COMPILER_VALUE_KIND_NUMBER } from "../shared/compiler-value-kinds.ts";
-import type { CompilerIntegerRange } from "../shared/integer-range.ts";
+import { compilerIntegerRangeIsUint32 } from "../shared/integer-range.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
@@ -10,8 +10,9 @@ import {
 	corePrivateNumericArrayLoads,
 } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
-import { coreBlockId, coreInstructionId } from "./core-ir.ts";
+import { coreBlockId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreFunctionVersionsAreCurrent } from "./core-store.ts";
 import type {
 	CoreFunctionVersions,
@@ -203,22 +204,30 @@ export function coreUnsignedArithmeticPlans(
 	const plans: Array<CoreUnsignedArithmeticPlan> = [];
 	for (const functionId of functions) {
 		const fn = program.function(functionId);
-		const consumers = [...fn.instructionIds()].filter(
-			(instruction) =>
-				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "binary" &&
-				fn.instructionAttributes(instruction).operator === "%",
-		);
-		if (consumers.length === 0) continue;
+		const sites = fn.opcodeSites();
+		const consumers = sites
+			.instructions([coreOpcodeId(Op.binary)])
+			.filter((instruction) => fn.instructionAttributes(instruction).operator === "%");
+		const hasArrayBound = sites
+			.instructions([coreOpcodeId(Op.loadPropertyStatic)])
+			.some(
+				(instruction) => fn.instructionAttributes(instruction).exactArrayLength === true,
+			);
+		if (consumers.length === 0 && !hasArrayBound) continue;
 		const ranges = analyses.get(CORE_LOOP_INDUCTION_ANALYSIS, {
 			scope: "function",
 			function: functionId,
 		});
+		if (hasArrayBound) {
+			for (const induction of ranges.inductions) {
+				if (
+					induction.arrayLengthBounded &&
+					fn.instructionOpcodeName(induction.updateInstruction) === "binary"
+				)
+					consumers.push(induction.updateInstruction);
+			}
+		}
 		const admitted = new Set<CoreInstructionId>();
-		const unsigned = (
-			range: CompilerIntegerRange | undefined,
-		): range is CompilerIntegerRange =>
-			range !== undefined && range.minimum >= 0 && range.maximum <= 0xffff_ffff;
 		for (const consumer of consumers) {
 			let remaining = 32;
 			const visited = new Set<CoreInstructionId>();
@@ -237,8 +246,10 @@ export function coreUnsignedArithmeticPlans(
 				const block = coreBlockId(fn.kernel.instructionBlock(instruction));
 				const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 				if (
-					!unsigned(ranges.range(output, block)) ||
-					!inputs.every((value) => unsigned(ranges.range(value, block)))
+					!compilerIntegerRangeIsUint32(ranges.range(output, block)) ||
+					!inputs.every((value) =>
+						compilerIntegerRangeIsUint32(ranges.range(value, block)),
+					)
 				)
 					return;
 				if (

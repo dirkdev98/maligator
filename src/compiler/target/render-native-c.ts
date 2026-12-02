@@ -57,6 +57,7 @@ import type { InstructionFacts } from "../shared/instruction-facts.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
 import {
 	compilerIntegerRangeIsInt32,
+	compilerIntegerRangeIsUint32,
 	compilerIntegerRangeTruthiness,
 	compilerIntegerRangeComparison,
 } from "../shared/integer-range.ts";
@@ -4124,6 +4125,15 @@ function emitNumberRecordRegion(
 	return lines;
 }
 
+function unsignedIncrement(
+	operand: string,
+	range: CompilerIntegerRange | undefined,
+): string | undefined {
+	return compilerIntegerRangeIsUint32(range) && range.maximum < 0xffff_ffff
+		? `(f64) ((u32) (${operand}) + 1u)`
+		: undefined;
+}
+
 function nativeUnsignedExpr(
 	operator: string,
 	left: string,
@@ -5845,6 +5855,13 @@ function renderScalarExpression(
 			if (resultIsInt32(op.dst)) {
 				const expression = nativeInt32UnaryExpression(op.operator, exactInteger(op.src));
 				if (expression !== undefined) return numberResult(op.dst, expression);
+			}
+			if (op.operator === "increment") {
+				const increment = unsignedIncrement(
+					number(op.src),
+					instructionInputIntegerRange(facts, op.src),
+				);
+				if (increment !== undefined) return numberResult(op.dst, increment);
 			}
 			if (op.operator === "increment" || op.operator === "decrement")
 				return numberResult(
@@ -13638,6 +13655,22 @@ class NativeInstructionEmission {
 				0;
 		const dstIsBool = this.reps[dst] === "boolean";
 		const compare = NATIVE_COMPARE[operator];
+		if (
+			RELATIONAL_COMPARE.has(operator) &&
+			compilerIntegerRangeIsUint32(
+				instructionInputIntegerRange(this.context.facts, left),
+			) &&
+			compilerIntegerRangeIsUint32(
+				instructionInputIntegerRange(this.context.facts, right),
+			)
+		) {
+			const a = this.nativeNumberOperand(left);
+			const b = this.nativeNumberOperand(right);
+			if (a !== null && b !== null) {
+				this.elideFramePosition();
+				return [this.storeBoolean(dst, `(u32) (${a}) ${compare} (u32) (${b})`)];
+			}
+		}
 		if (this.reps[left] === "boolean" || this.reps[right] === "boolean") {
 			const a = this.coerciveNumberOperand(left),
 				b = this.coerciveNumberOperand(right);
@@ -17668,6 +17701,13 @@ class NativeInstructionEmission {
 				return [this.storeNumber(dst, expression)];
 			}
 		}
+		if (operator === "increment" && isNumericRep(this.reps[src]!)) {
+			const increment = unsignedIncrement(
+				this.num(src),
+				instructionInputIntegerRange(this.context.facts, src),
+			);
+			if (increment !== undefined) return [this.storeNumber(dst, increment)];
+		}
 		if (isNumericRep(this.reps[src]!) && operator !== "!") {
 			if (operator === "~") {
 				const expression = `~${this.nativeInt32Operand(src)!}`;
@@ -20457,6 +20497,21 @@ function emitInstruction(
 						`  __paired_array_${pairedArrayLoopAction.plan.id}_fast = !__indexed_length_${id}_array->dense_deopted && !__indexed_length_${id}_array->dense_maybe_holey && __indexed_length_${id}_array->dense_count >= __indexed_length_${id}_value && __paired_array_${pairedArrayLoopAction.plan.id}_secondary != nullptr && !__paired_array_${pairedArrayLoopAction.plan.id}_secondary->dense_deopted && !__paired_array_${pairedArrayLoopAction.plan.id}_secondary->dense_maybe_holey && __paired_array_${pairedArrayLoopAction.plan.id}_secondary->dense_count >= __indexed_length_${id}_value && __paired_array_${pairedArrayLoopAction.plan.id}_secondary->length >= __indexed_length_${id}_value;`,
 					]
 				: [];
+		const arrayLoad = [
+			`__indexed_length_${id}_kind = 1;`,
+			`__indexed_length_${id}_value = __indexed_length_${id}_array->length;`,
+			`__indexed_length_${id}_induction = (f64) __indexed_length_${id}_value;`,
+			`r${instruction.dst} = ${reps[instruction.dst] === "number" ? `__indexed_length_${id}_induction` : `mal_value_from_u32(__indexed_length_${id}_value)`};`,
+			`mal_perf_ic_load_array_length_hit();`,
+			...pairedAdmission,
+		];
+		if (nativePlan?.kind === "exact-array-length") {
+			emission.elideFramePosition();
+			return [
+				`__indexed_length_${id}_array = mal_value_to_array_object(${emission.boxed(instruction.object)});`,
+				...arrayLoad,
+			];
+		}
 		return [
 			...(pairedArrayLoopAction?.role === "admit"
 				? [`__paired_array_${pairedArrayLoopAction.plan.id}_fast = false;`]
@@ -20464,12 +20519,7 @@ function emitInstruction(
 			`__indexed_length_${id}_kind = 0;`,
 			`__indexed_length_${id}_array = mal_vm_as_array(${emission.boxed(instruction.object)});`,
 			`if (__indexed_length_${id}_array != nullptr) {`,
-			`  __indexed_length_${id}_kind = 1;`,
-			`  __indexed_length_${id}_value = __indexed_length_${id}_array->length;`,
-			`  __indexed_length_${id}_induction = (f64) __indexed_length_${id}_value;`,
-			`  r${instruction.dst} = ${reps[instruction.dst] === "number" ? `__indexed_length_${id}_induction` : `mal_value_from_u32(__indexed_length_${id}_value)`};`,
-			`  mal_perf_ic_load_array_length_hit();`,
-			...pairedAdmission,
+			...arrayLoad.map((line) => `  ${line}`),
 			...(admitsString ? [`} else ${stringBranch[0]}`, ...stringBranch.slice(1)] : []),
 			`} else if (${reverse ? "false" : `mal_vm_admit_numeric_typed_array_length(vm, ${emission.boxed(instruction.object)}, &${nativeBodyReference(resources, "propertyCache")}[${instruction.icIndex}], &__indexed_length_${id}_typed_array, &__indexed_length_${id}_value)`}) {`,
 			`  __indexed_length_${id}_kind = 2;`,

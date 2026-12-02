@@ -1439,9 +1439,33 @@ describe("Core control-flow analyses and passes", () => {
 		);
 		const { fn, load } = sourceLengthLoad(compilation.program, "arrayLength");
 		const cfg = buildCoreControlFlow(compilation.program, fn.id);
-		expect(
-			analyzeCoreValueKinds(compilation.program, fn, cfg).kindMask(load.outputs[0]!),
-		).toBe(COMPILER_VALUE_KIND_NUMBER);
+		const kinds = analyzeCoreValueKinds(compilation.program, fn, cfg);
+		const roots = coreCanonicalValueRoots(fn, cfg);
+		const length = load.outputs[0]!;
+		expect(kinds.kindMask(length)).toBe(COMPILER_VALUE_KIND_NUMBER);
+		const ranges = analyzeCoreLoopInductions(
+			compilation.program,
+			fn,
+			cfg,
+			roots,
+			(value) => kinds.exactScalar(value),
+			(value) => kinds.kindMask(value),
+		);
+		const counted = ranges.inductions.find(
+			({ comparison }) =>
+				comparison !== undefined &&
+				(roots.get(comparison.bound) ?? comparison.bound) ===
+					(roots.get(length) ?? length),
+		);
+		if (!counted?.comparison) throw new Error("Missing length-controlled induction");
+		expect(ranges.range(counted.value, counted.comparison.body)).toMatchObject({
+			minimum: 0,
+			maximum: 0xffff_fffe,
+		});
+		expect(ranges.range(counted.update)).toMatchObject({
+			minimum: 1,
+			maximum: 0xffff_ffff,
+		});
 		const image = lowerExecutionToProgramImage(
 			lowerCoreCompilationToExecution(compilation),
 		);

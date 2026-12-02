@@ -337,6 +337,7 @@ export function expandCoreArrayIterationCall(
 	]);
 	const arrayLength = append(fast, "loadPropertyStatic", [call.receiver], {
 		stringIndex: lengthKey,
+		exactArrayLength: true,
 	}).outputs[0]!;
 	const zero = append(fast, "createNumber", [], { value: 0 }).outputs[0]!;
 	const one = append(singleton === undefined ? fast : block, "createNumber", [], {
