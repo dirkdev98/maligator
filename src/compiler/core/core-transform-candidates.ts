@@ -94,8 +94,13 @@ export interface CoreTransformDiscoveryCost {
 	readonly compilerWorkCost: number;
 }
 
-export interface CoreTransformDiscoveryOpportunity extends CoreTransformDiscoveryFeatures {
+export interface CoreTransformDiscoveryOpportunity extends Omit<
+	CoreTransformDiscoveryFeatures,
+	"frequency" | "hasFrequency"
+> {
 	readonly caller: CoreFunctionId;
+	/** Estimated entries of a scanned function; absent elsewhere and without an estimate. */
+	readonly frequency?: number;
 }
 
 export interface CoreTransformBudgetLimits {
@@ -346,6 +351,7 @@ export class CoreTransformCandidateService {
 	>();
 	#phase: CoreTransformBudgetPhase = "cross-call";
 	#callFrequencies: CoreCallFrequencies | undefined;
+	#estimate: CoreCallFrequencies | undefined;
 	readonly #known = new Map<
 		CoreFunctionId,
 		Map<CoreInstructionId, Array<CoreTransformCandidate>>
@@ -388,6 +394,8 @@ export class CoreTransformCandidateService {
 					priorityScore,
 					generatedCodeCost,
 					compilerWorkCost,
+					frequency: opportunity.frequency ?? 0,
+					hasFrequency: opportunity.frequency !== undefined,
 				}),
 			);
 			return { opportunity, priority };
@@ -402,6 +410,15 @@ export class CoreTransformCandidateService {
 		if (this.#queue.length !== 0 || this.#fairCursor < this.#fairQueue.length)
 			throw new Error("Cannot change Core transform ranking with pending candidates");
 		this.#callFrequencies = frequencies;
+		this.#estimate = frequencies;
+	}
+
+	/**
+	 * The estimate an earlier phase ranked by, kept for later phases that weigh their
+	 * own work by it without ranking offers.
+	 */
+	callFrequencies(): CoreCallFrequencies | undefined {
+		return this.#estimate;
 	}
 
 	offer(candidate: CoreTransformCandidate): boolean {

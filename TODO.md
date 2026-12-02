@@ -220,13 +220,19 @@ static generated-code size and helper counts do not establish runtime cost.
       it still misses (43 of 287 on Express: span exclusions, method loads in another
       block, and loads with several uses).
 
-- [ ] Order program-wide specialization discovery by hotness or cost. The discovery
-      budget skips about half of Express's functions for every local specialization,
-      and 27,922 of self-compile's 51,021 candidates, among them the cursor plans of
-      Array, Set and Map loops and most sort comparators (4.3M calls of `sortedIds`'s
-      `(l, r) => l - r` alone). A 16x budget removes 58% of the iterator objects but
-      measures -0.35% on self-compile (+12% binary) and +0.45% on Express, so the cost
-      model has to pick the sites.
+- [ ] Rank specialization discovery by how often code runs. The limit is the program's
+      generated-code budget, which the cross-call phase draws on first; it runs out after
+      about half the opportunities on self-compile and Express, before compiler work
+      does. Function scans weigh their static score by the call-frequency estimate, at
+      most one more loop level, but a uniform weight for every scan measured about the
+      same on self-compile: the gain comes from ranking loop plans above direct entries
+      more than from the estimate. Ranking by score times estimated entries outright
+      moved Array cursors out of drivers entered once with long loops and ran 2.5% more
+      instructions, because entries miss trip counts and the estimate rates 332 of the
+      1,163 functions recorded at 2^13 or more entries below 2: methods named `get` or
+      `add` that more than four classes define, getters, visitors reached through
+      closures. About 31% of the admitted generated code still sits in functions the
+      recorded self-compile never enters.
 
 - [ ] Port the callee-summary refinement of direct calls into Core. The pass that
       applied a known callee's effect summary to its call (`refine-direct-call-effects`)

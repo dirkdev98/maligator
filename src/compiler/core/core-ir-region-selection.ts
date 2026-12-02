@@ -11,6 +11,7 @@ import {
 	factObligationEquals,
 } from "../shared/fact-implication.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
+import { CoreCallFrequencies } from "./core-call-frequency.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { coreInitializationFunctions } from "./core-function-activations.ts";
 import {
@@ -115,6 +116,7 @@ import type {
 import { coreNumericParameterEntryOpportunities } from "./core-native-parameter-entries.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
+import { CORE_PROGRAM_FLOW_ANALYSIS } from "./core-program-flow-analysis.ts";
 import { analyzeCoreRecordStorageWidths } from "./core-record-storage-widths.ts";
 import { buildCoreSpecializationRecipeTable } from "./core-specialization-recipes.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -1180,6 +1182,7 @@ function buildCoreLocalOptimizationPlanInput(
 		let iteratorInitializations = 0;
 		let iteratorSteps = 0;
 		let iteratorStepWeight = 0;
+		let iteratorStepOutsideLoop = false;
 		const loopWeights = new Uint8Array(fn.blockCapacity);
 		for (const loop of cfg.loops) {
 			deepestLoopDepth = Math.max(deepestLoopDepth, loop.depth);
@@ -1198,7 +1201,8 @@ function buildCoreLocalOptimizationPlanInput(
 			let benefit: number;
 			if (opcode === Op.iteratorStep) {
 				iteratorSteps++;
-				iteratorStepWeight = loopWeight;
+				iteratorStepWeight = Math.max(iteratorStepWeight, loopWeight);
+				iteratorStepOutsideLoop ||= loopWeight === 0;
 				benefit = 24;
 			} else if (opcode === Op.getIterator) {
 				iteratorInitializations++;
@@ -1217,8 +1221,13 @@ function buildCoreLocalOptimizationPlanInput(
 			}
 			priorityScore = Math.min(priorityScore, -benefit * Math.max(1, loopWeight));
 		}
-		// A single loop cursor can remove both allocation at entry and protocol dispatch per step.
-		if (iteratorInitializations === 1 && iteratorSteps === 1 && iteratorStepWeight > 0) {
+		// A loop cursor can remove both allocation at entry and protocol dispatch per step,
+		// and so can each of several loops that step their own iterator once.
+		if (
+			iteratorInitializations > 0 &&
+			iteratorSteps === iteratorInitializations &&
+			!iteratorStepOutsideLoop
+		) {
 			priorityScore = Math.min(priorityScore, -96 * iteratorStepWeight);
 		}
 	}
@@ -2869,6 +2878,19 @@ export function buildCoreOptimizationPlan(
 		return pending;
 	};
 	if (options.discoverCandidates !== false) {
+		// The cross-call phase's estimate still ranks functions: inlining changes which
+		// sites remain more than how often their callers run, and functions it created
+		// count one entry. Only function scans take it: weighting direct entries and
+		// guessed calls by their callers' entries as well moved the budget to large
+		// entries of hot callees, which paid less than the loop plans they displaced.
+		const frequencies =
+			options.candidateService?.callFrequencies() ??
+			new CoreCallFrequencies(
+				program,
+				analyses,
+				analyses.get(CORE_PROGRAM_FLOW_ANALYSIS, { scope: "program" }),
+				methodHints(),
+			);
 		for (const input of resolvedLocalInputs) {
 			if (input.discovery === undefined) continue;
 			opportunities.push({
@@ -2876,6 +2898,7 @@ export function buildCoreOptimizationPlan(
 				caller: input.function,
 				generatedCodeCost: 1,
 				...input.discovery,
+				frequency: frequencies.function(input.function),
 				resolve: () => resolveLocal(input.function),
 			});
 		}

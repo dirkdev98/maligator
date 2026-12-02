@@ -76,6 +76,9 @@ export interface CoreTransformDiscoveryFeatures {
 	readonly priorityScore: number;
 	readonly generatedCodeCost: number;
 	readonly compilerWorkCost: number;
+	/** Static estimate of the scanned function's entries per program run. */
+	readonly frequency: number;
+	readonly hasFrequency: boolean;
 }
 
 export interface CoreInlineBodyScanFeatures {
@@ -256,9 +259,19 @@ export const coreOptimizationPolicy = Object.freeze({
 		return phase === "cross-call" && hasCallFrequencies ? "priority" : "fair";
 	},
 
-	// Lower scores nominate the first opportunities for each caller before interleaving.
-	transformDiscoveryPriority(_features: CoreTransformDiscoveryFeatures): number {
-		return 0;
+	// Lower priorities are discovered first, each caller's first opportunity before any
+	// caller's second. The estimate tells hot functions apart only roughly: many hot
+	// functions are among those it rates at one entry, and a loop entered once can
+	// outweigh a function entered often. So an estimated hot function weighs at most
+	// what one more loop level would.
+	transformDiscoveryPriority({
+		priorityScore,
+		frequency,
+		hasFrequency,
+	}: CoreTransformDiscoveryFeatures): number {
+		return hasFrequency
+			? priorityScore * (1 + Math.min(3, Math.log(Math.max(1, frequency)) / Math.log(4)))
+			: priorityScore;
 	},
 
 	specializationExpansionsPerFunction(_features: CoreProgramSizeFeatures): number {
