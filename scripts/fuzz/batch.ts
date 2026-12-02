@@ -1,0 +1,139 @@
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PerformanceProcessInterruptedError } from "../performance-process.ts";
+import { generate } from "./generator.ts";
+import { marker } from "./issues.ts";
+import type { Issue, Report } from "./issues.ts";
+import { regenerate, revision } from "./replay.ts";
+import { compare, digest } from "./runner.ts";
+import { shrink } from "./shrink.ts";
+
+export function caseSeed(base: string, index: number): number {
+	return Number.parseInt(digest(JSON.stringify([base, index])).slice(0, 8), 16);
+}
+
+export interface BatchReport extends Report {
+	part: string;
+	selected: number;
+	exercised: number;
+	problems: Array<string>;
+}
+
+export async function batch(options: {
+	directory: string;
+	base: string;
+	count: number;
+	shard: number;
+	shards: number;
+	issues?: string;
+	minutes: number;
+}): Promise<BatchReport> {
+	const { directory, base, count, shard, shards } = options;
+	const tested = revision();
+	const deadline = Date.now() + options.minutes * 60_000;
+	const part = options.issues ? "replays" : `batch-${shard}`;
+	const run = process.env.GITHUB_RUN_ID ?? "local";
+	const report: BatchReport = {
+		part,
+		run,
+		link:
+			process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY
+				? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run}`
+				: "",
+		tested,
+		node: `Node ${process.version} (${process.platform} ${process.arch})`,
+		selected: 0,
+		exercised: 0,
+		complete: false,
+		findings: [],
+		replays: [],
+		problems: [],
+	};
+	mkdirSync(directory, { recursive: true });
+	const log = join(directory, `${part}.jsonl`);
+	writeFileSync(log, "");
+	const record = (data: unknown) => appendFileSync(log, `${JSON.stringify(data)}\n`);
+	const seen = new Set<string>();
+	try {
+		if (options.issues) {
+			const open = (
+				JSON.parse(readFileSync(options.issues, "utf8")) as Array<Issue>
+			).filter((i) => i.state === "open" && i.body?.includes("<!-- maligator-fuzz-v1 "));
+			report.selected = open.length;
+			for (const issue of open) {
+				if (Date.now() >= deadline) break;
+				const repro = marker(issue);
+				if (!repro) {
+					report.problems.push(`#${issue.number}: invalid replay marker`);
+					continue;
+				}
+				try {
+					const p = await regenerate(
+						repro.seed,
+						repro.recipe,
+						repro.generator,
+						repro.digest,
+					);
+					const result = await compare(p, true, deadline);
+					report.replays.push({ number: issue.number, repro, result });
+					record({ number: issue.number, result });
+					report.exercised++;
+					if (result.verdict === "inconclusive")
+						report.problems.push(`#${issue.number}: inconclusive replay`);
+				} catch (error) {
+					if (error instanceof PerformanceProcessInterruptedError) throw error;
+					report.problems.push(`#${issue.number}: ${String(error)}`);
+				}
+			}
+		} else {
+			const indices = Array.from({ length: count }, (_, i) => i).filter(
+				(i) => i % shards === shard,
+			);
+			report.selected = indices.length;
+			for (const index of indices) {
+				if (Date.now() >= deadline) break;
+				const seed = caseSeed(base, index);
+				const program = generate(seed);
+				const result = await compare(program, false, deadline);
+				record({ base, index, seed, digest: digest(program.source), result });
+				report.exercised++;
+				if (result.verdict === "inconclusive") {
+					report.problems.push(`Seed ${seed}: inconclusive comparison`);
+					continue;
+				}
+				if (!result.signature || seen.has(result.signature)) continue;
+				seen.add(result.signature);
+				const reduceBy = Math.min(deadline, Date.now() + 90_000);
+				const { program: reduced, result: reducedResult } = await shrink(
+					seed,
+					program,
+					result,
+					async (candidate) => {
+						if (Date.now() >= reduceBy) return;
+						return compare(candidate, false, reduceBy);
+					},
+				);
+				report.findings.push({
+					repro: {
+						seed,
+						generator: tested,
+						recipe: reduced.choices,
+						digest: digest(reduced.source),
+						signature: result.signature,
+					},
+					result: reducedResult,
+					source: reduced.source,
+				});
+			}
+		}
+		report.complete =
+			report.exercised === report.selected && report.problems.length === 0;
+		return report;
+	} finally {
+		const file = join(directory, `${part}.json`);
+		writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+		console.log(
+			`${part}: ${report.exercised}/${report.selected} cases, ${report.findings.length} findings, complete=${report.complete}. ${file}`,
+		);
+	}
+}

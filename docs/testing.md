@@ -813,6 +813,28 @@ a lease, and retains no readers for old formats.
 WPT removes its per-run native scratch tree on exit; pass
 `--keep-artifacts` only when debugging generated sources or binaries.
 
+## Differential fuzzing
+
+The [nightly workflow](../.github/workflows/fuzz.yml) replays open fuzz issues, then
+compares deterministic JavaScript programs under Node and a production Maligator
+build. A different value, or a production build or run that fails where Node
+completes, triggers production interpreted and development builds that classify
+it. Each case records labeled values and the configurations that agree. The
+workflow keeps the observations and incomplete stages in its artifacts.
+
+Print a seed as a standalone module or replay it across all configurations.
+
+```sh
+npm run --silent fuzz -- --seed 42 > case.mjs
+npm run fuzz -- replay --seed 42
+```
+
+For a reduced case, run the replay command in its issue from a trusted checkout
+with full main history. It regenerates the source at the recorded generator
+revision and checks its SHA-256 before execution. A manual dispatch accepts
+`cases`, `seed_base` and `dry_run`. Keep dry run enabled to inspect issue decisions
+in the run summary.
+
 ## Manual Diagnostics
 
 These investigation tools are intentionally not gates because they require a

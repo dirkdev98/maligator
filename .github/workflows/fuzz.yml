@@ -1,0 +1,128 @@
+name: Differential fuzzing
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Number of single-file discovery cases
+        type: number
+        default: 300
+      seed_base:
+        description: Seed namespace (defaults to the run ID)
+        type: string
+        default: ""
+      dry_run:
+        description: Show issue decisions without applying them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: differential-fuzz
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        with:
+          native-cache: linux-native-1
+      - run: npm run env:check -- --json
+      - name: Read existing fuzz issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/fuzz.ts list > "$RUNNER_TEMP/fuzz-issues.json"
+      - name: Check CLI replay on a manual dry run
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: npm run test:unit:full-only -- tests/fuzz-cli.test.ts
+      - name: Replay open cases
+        run: npm run fuzz -- batch --issues "$RUNNER_TEMP/fuzz-issues.json" --minutes 8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fuzz-replays-${{ github.run_id }}
+          path: .cache/fuzz
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 14
+
+  discover:
+    needs: replay
+    if: always() && !cancelled() && needs.replay.result != 'skipped'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        with:
+          native-cache: linux-native-1
+      - run: npm run env:check -- --json
+      - name: Compare generated programs
+        env:
+          CASES: ${{ github.event_name == 'schedule' && '300' || inputs.cases }}
+          SEED_BASE: ${{ inputs.seed_base }}
+          SHARD: ${{ matrix.shard }}
+        run: npm run fuzz -- batch --cases "$CASES" --base "$SEED_BASE" --shard "$SHARD" --shards 4 --minutes 33
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fuzz-batch-${{ matrix.shard }}-${{ github.run_id }}
+          path: .cache/fuzz
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 14
+
+  report:
+    needs: [replay, discover]
+    # A shard with inconclusive cases fails its job but still holds repeated findings.
+    if: always() && !cancelled() && needs.discover.result != 'skipped'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-*-${{ github.run_id }}
+          path: .cache/fuzz
+          merge-multiple: true
+      - name: Reconcile issue signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          mode=--apply
+          if [[ "$DRY_RUN" == "true" ]]; then mode=--dry-run; fi
+          npm run fuzz -- reconcile --shards 4 "$mode"

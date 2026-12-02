@@ -40,6 +40,7 @@
 		"env:check": "node ./scripts/agent-environment.ts",
 		"explore:outputs": "node ./scripts/output-explorer.ts",
 		"format": "node ./scripts/quality.ts format",
+		"fuzz": "node ./scripts/fuzz.ts",
 		"generate:bytecode-operations": "node ./scripts/generate-bytecode-operations.ts",
 		"generate:platform-api": "node ./scripts/generate-platform-api.ts",
 		"generate:runtime-gap-microcases": "node ./scripts/generate-runtime-gap-microcases.mts",
