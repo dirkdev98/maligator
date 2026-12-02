@@ -77,8 +77,6 @@ export interface NativeFeatureInput {
 	intlEnabled?: boolean;
 	/** Selects the native components shared by host installers. */
 	usesHost?: boolean;
-	/** The linked images can observe Node async resource identities and hooks. */
-	usesAsyncHooks?: boolean;
 	/** Selects Ada for images that reach the URL parser. */
 	usesUrlParser?: boolean;
 	/** Selects the shared native assembly provider for TLS and Node crypto. */
@@ -100,12 +98,7 @@ export interface NativeFeatureInput {
 
 export type NativeHostFeatures = Pick<
 	NativeFeatureInput,
-	| "usesHost"
-	| "usesAsyncHooks"
-	| "usesUrlParser"
-	| "usesTlsOrCrypto"
-	| "usesRustStd"
-	| "usesRustIntl"
+	"usesHost" | "usesUrlParser" | "usesTlsOrCrypto" | "usesRustStd" | "usesRustIntl"
 >;
 
 /**
@@ -121,7 +114,6 @@ export interface NativeFeatureSpec {
 	realmsEnabled: boolean;
 	intlEnabled: boolean;
 	usesHost: boolean;
-	usesAsyncHooks: boolean;
 	usesUrlParser: boolean;
 	usesTlsOrCrypto: boolean;
 	usesRustStd: boolean;
@@ -148,8 +140,6 @@ export function normalizeNativeFeatures(
 	const realmsEnabled = input.realmsEnabled ?? true;
 	const intlEnabled = input.intlEnabled ?? true;
 	const usesHost = input.usesHost ?? true;
-	const usesAsyncHooks =
-		input.developmentApiEnabled === true || (input.usesAsyncHooks ?? usesHost);
 	const usesUrlParser = input.usesUrlParser ?? usesHost;
 	const usesTlsOrCrypto = input.usesTlsOrCrypto ?? usesHost;
 	const usesRustStd = input.usesRustStd ?? true;
@@ -172,7 +162,6 @@ export function normalizeNativeFeatures(
 
 	const cDefines = [
 		...(primordialsLocked ? [] : ["-DMAL_PRIMORDIALS_LOCKED=0"]),
-		...(usesAsyncHooks ? [] : ["-DMAL_NODE_ASYNC_HOOKS=0"]),
 		...(realmsEnabled ? [] : ["-DMAL_REALMS=0"]),
 		...(profileEnabled ? ["-DMAL_PROFILE=1"] : []),
 		...(developmentApiEnabled ? ["-DMAL_DEVELOPMENT_API=1"] : []),
@@ -191,7 +180,6 @@ export function normalizeNativeFeatures(
 		realmsEnabled,
 		intlEnabled,
 		usesHost,
-		usesAsyncHooks,
 		usesUrlParser,
 		usesTlsOrCrypto,
 		usesRustStd,

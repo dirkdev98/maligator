@@ -1184,6 +1184,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       perf_hooks reports no GC, http or dns entries and no loop idle time, since
       the reactor does not expose its wait time.
 
+- [ ] Link the async_hooks tracing paths in timers, immediates, ticks and Promise
+      reactions only into programs that can reach them, through hooks the
+      `node:async_hooks` installer registers. A C define chosen from the reachable
+      installers saved 960 bytes on the Linux website server, but it compiled a
+      second C runtime for every program without async_hooks.
+
 - [ ] Extend HTTPS transport with protocol and cipher selection, IPv6 DNS address
       selection. Forward session events through wrappers that delegate to
       `Agent.prototype.createConnection` and handle tickets arriving on idle sockets.

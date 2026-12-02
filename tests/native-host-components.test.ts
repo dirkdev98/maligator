@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import { TEMPORAL_INSTALLER } from "../src/compiler/frontend/engine-components.ts";
 import {
 	HOST_PERSONALITY_INSTALLER,
-	NODE_BUILTIN_LOADER_INSTALLER,
 	hostInstallerSymbol,
 	WEB_FETCH_INSTALLER,
 } from "../src/compiler/frontend/host-modules.ts";
@@ -43,15 +42,6 @@ it.each([
 	expect(resolveNativeHostFeatures([[{ installer, exports: [] }]]).usesRustStd).toBe(
 		true,
 	);
-});
-
-it("selects async_hooks for imports and dynamic builtin loading", () => {
-	const hooks = [{ installer: hostInstallerSymbol("node:async_hooks"), exports: [] }];
-	const loader = [{ installer: NODE_BUILTIN_LOADER_INSTALLER, exports: [] }];
-	expect(resolveNativeHostFeatures([plainServer]).usesAsyncHooks).toBe(false);
-	expect(resolveNativeHostFeatures([plainServer, hooks]).usesAsyncHooks).toBe(true);
-	expect(resolveNativeHostFeatures([loader]).usesAsyncHooks).toBe(true);
-	expect(resolveNativeHostFeatures([], true).usesAsyncHooks).toBe(true);
 });
 
 function withoutCommentsAndLiterals(source: string): string {

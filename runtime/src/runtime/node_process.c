@@ -384,13 +384,6 @@ MalValue mal_node_tick_resource(MalVm *vm, MalAsyncExecution execution) {
 
 static void node_tick_run(MalVm *vm, void *data, MalValue callback, bool rejected) {
     (void) rejected;
-    if (!MAL_NODE_ASYNC_HOOKS) {
-        u64 parent = vm->async_execution.id;
-        vm->async_execution.id = *(u64 *) data;
-        mal_vm_call_cached_checked(vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
-        vm->async_execution.id = parent;
-        return;
-    }
     u64 id = vm->async_execution.id;
     if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_BEFORE)) != 0, 0))
         mal_async_resource_emit_id(vm, HOOK_BEFORE, id);
@@ -439,7 +432,7 @@ static MalValue mal_process_next_tick(
             mal_intrinsic_ascii(vm, "nextTick"), mal_process_next_tick_task, args, argc));
     u64 id = vm->async_next_id++;
     u64 trigger = vm->async_execution.id;
-    if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & (1u << HOOK_INIT)) != 0, 0))
+    if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_INIT)) != 0, 0))
         node_enqueue_tick_init(vm, task, id, trigger);
     else mal_vm_enqueue_tick_callback(vm, node_tick_run, task, id, trigger);
     return MAL_VALUE_UNDEFINED;

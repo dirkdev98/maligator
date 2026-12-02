@@ -56,14 +56,6 @@ static inline __attribute__((always_inline)) void mal_host_call_timer(
     MalVm *vm, MalAsyncExecution execution, MalAsyncContext *context,
     MalValue callback, const MalValue *args, i32 argc
 ) {
-    if (!MAL_NODE_ASYNC_HOOKS) {
-        // EventEmitterAsyncResource exposes the parent id even without hooks.
-        u64 parent = vm->async_execution.id;
-        if (!mal_value_is_undefined(execution.resource)) vm->async_execution.id = execution.id;
-        mal_vm_call_cached_checked(vm, callback, execution.resource, args, argc);
-        vm->async_execution.id = parent;
-        return;
-    }
     if (context != nullptr || vm->async_context != nullptr || vm->async_execution.id != 0 ||
         (vm->async_hook_flags & (1u << HOOK_BEFORE))) {
         mal_async_call_resource(vm, execution, context, callback, args, argc);

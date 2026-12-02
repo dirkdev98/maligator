@@ -344,7 +344,7 @@ void mal_async_define_resource_class(MalVm *vm, MalValue prototype, const char *
 static MalValue async_execution_async_resource(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target;
-    if (MAL_NODE_ASYNC_HOOKS && mal_value_is_callable(vm->async_execution.resource))
+    if (mal_value_is_callable(vm->async_execution.resource))
         vm->async_execution.resource = mal_node_tick_resource(vm, vm->async_execution);
     if (vm->async_execution.id != 0) return vm->async_execution.resource;
     MalNativeFunctionObject *getter = mal_value_to_native_function_object(callee);
@@ -422,7 +422,7 @@ static MalValue async_resource_constructor(
     MalValue init_args[] = {mal_value_from_f64((f64) created->async_id),
         argc > 0 ? args[0] : mal_value_new_undefined(),
         mal_value_from_f64((f64) created->trigger_async_id), roots[3]};
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
         vm->async_hook_emit(vm, HOOK_INIT, init_args, countof(init_args));
     MalValue instance = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[3];
     mal_gc_unroot(&root);
@@ -451,11 +451,11 @@ static MalValue async_resource_run_in_async_scope(
     MalRootSpan root;
     mal_gc_root(&root, &previous.resource, 1);
     vm->async_execution = (MalAsyncExecution) {state->async_id, state->trigger_async_id, receiver};
-    if (MAL_NODE_ASYNC_HOOKS) mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
+    mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : mal_vm_call_value(vm, callback, this_arg, argc > 2 ? args + 2 : nullptr, argc > 2 ? argc - 2 : 0);
-    if (MAL_NODE_ASYNC_HOOKS && completion.kind != MAL_COMPLETION_THROW) {
+    if (completion.kind != MAL_COMPLETION_THROW) {
         mal_async_resource_emit_id(vm, HOOK_AFTER, state->async_id);
         if (vm->completion.kind == MAL_COMPLETION_THROW) completion = vm->completion;
     }
@@ -487,7 +487,6 @@ static MalValue async_resource_emit_destroy(
     (void) args; (void) argc; (void) new_target;
     MalAsyncResourceState *state = async_resource_require_receiver(vm, receiver, callee);
     if (state == nullptr) return mal_value_new_undefined();
-    if (!MAL_NODE_ASYNC_HOOKS) return receiver;
     // Node queues destroy hooks and runs those enabled when the queue drains.
     MalValue id = mal_value_from_f64((f64) state->async_id);
     MalValue job = mal_value_from_native_function_object(async_function_with_slots(

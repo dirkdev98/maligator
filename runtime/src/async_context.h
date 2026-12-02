@@ -5,10 +5,6 @@
 #include "heap.h"
 #include "value.h"
 
-#ifndef MAL_NODE_ASYNC_HOOKS
-#define MAL_NODE_ASYNC_HOOKS 1
-#endif
-
 typedef struct MalVm MalVm;
 
 typedef struct MalAsyncExecution {

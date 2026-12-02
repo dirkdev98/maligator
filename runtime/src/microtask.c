@@ -363,13 +363,6 @@ static MalJob *mal_next_tick_slot(MalVm *vm) {
 }
 
 void mal_vm_enqueue_tick_callback(MalVm *vm, MalHostJobFn fn, MalValue callback, u64 id, u64 trigger) {
-    if (!MAL_NODE_ASYNC_HOOKS) {
-        MalJob *job = mal_host_job_new(vm, fn, nullptr, false, callback);
-        job->as.host.tick_id = id;
-        job->as.host.data = &job->as.host.tick_id;
-        mal_job_enqueue(&vm->next_ticks, job);
-        return;
-    }
     MalJob *job = mal_next_tick_slot(vm);
     job->as.host.fn = fn;
     job->as.host.data = (void *) (uptr) trigger;
@@ -381,10 +374,6 @@ void mal_vm_enqueue_tick_callback(MalVm *vm, MalHostJobFn fn, MalValue callback,
 }
 
 void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument) {
-    if (!MAL_NODE_ASYNC_HOOKS) {
-        mal_job_enqueue(&vm->next_ticks, mal_host_job_new(vm, fn, data, false, argument));
-        return;
-    }
     MalJob *job = mal_next_tick_slot(vm);
     job->as.host.fn = fn;
     job->as.host.data = data;
@@ -671,7 +660,7 @@ static void mal_vm_enter_job_context(
 static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *vm, MalJob *job, bool reaction) {
     MalAsyncResourceScope scope;
     bool entered = false;
-    if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
+    if (__builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
         MalValue target = mal_promise_capability_target(
             reaction ? job->as.reaction.cap_resolve : job->as.thenable.resolve_fn);
         if (mal_value_is_promise_object(target)) {
@@ -685,7 +674,7 @@ static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *
         else mal_vm_run_thenable_job(vm, job);
     }
     if (entered) mal_async_resource_leave(vm, &scope);
-    else if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
+    else if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
              vm->completion.kind != MAL_COMPLETION_THROW) {
         // A hook enabled by this reaction sees its after event in the caller's scope.
         MalValue target = mal_promise_capability_target(
@@ -840,8 +829,7 @@ static __attribute__((noinline)) void mal_vm_run_pending_jobs(MalVm *vm) {
     do {
         if (vm->completion.kind == MAL_COMPLETION_THROW || mal_gc_terminating()) break;
         if (vm->next_ticks.head != nullptr) {
-            if (MAL_NODE_ASYNC_HOOKS) mal_vm_drain_next_ticks(vm);
-            else mal_vm_drain_queue(vm, &vm->next_ticks);
+            mal_vm_drain_next_ticks(vm);
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);

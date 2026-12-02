@@ -225,7 +225,7 @@ static MalValue immediate_schedule(MalVm *vm, MalObject *prototype, MalValue cal
     }
     *immediate = (MalNodeImmediate) {
         .id = (i64) vm->async_next_id++,
-        .trigger_async_id = MAL_NODE_ASYNC_HOOKS ? vm->async_execution.id : 0,
+        .trigger_async_id = vm->async_execution.id,
         .vm = vm,
         .callback = callback,
         .handle = MAL_VALUE_UNDEFINED,
@@ -242,7 +242,7 @@ static MalValue immediate_schedule(MalVm *vm, MalObject *prototype, MalValue cal
     immediate->handle = mal_value_from_object(mal_object_new_shaped(
         &vm->heap, prototype, immediate_shape, &id_value, 1));
     MalValue handle = immediate->handle;
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
         mal_async_emit_init(vm, "Immediate", (MalAsyncExecution) {(u64) immediate->id, immediate->trigger_async_id, handle});
     return handle;
 }

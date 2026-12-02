@@ -39,13 +39,13 @@ static __attribute__((cold, noinline)) MalPromiseObject *mal_promise_alloc_obser
 }
 
 MalPromiseObject *mal_promise_object_new_child(MalHeap *heap, MalObject *prototype, MalValue parent) {
-    if (MAL_NODE_ASYNC_HOOKS && (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT))
+    if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
         return mal_promise_alloc_observed(heap, prototype, parent);
     return mal_promise_alloc(heap, prototype);
 }
 
 MalPromiseObject *mal_promise_object_new(MalHeap *heap, MalObject *prototype) {
-    if (MAL_NODE_ASYNC_HOOKS && (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT))
+    if (mal_vm_from_heap(heap)->async_hook_flags & MAL_ASYNC_PROMISE_INIT)
         return mal_promise_alloc_observed(heap, prototype, MAL_VALUE_UNDEFINED);
     return mal_promise_alloc(heap, prototype);
 }
@@ -181,7 +181,7 @@ void mal_promise_fulfill(MalVm *vm, MalPromiseObject *promise, MalValue value) {
         mal_promise_detach_reactions(promise);
         mal_promise_trigger_reactions(vm, reactions, false, value);
     }
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE))
+    if (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE)
         mal_async_promise_emit(vm, mal_value_from_promise_object(promise), HOOK_PROMISE_RESOLVE);
 }
 
@@ -207,6 +207,6 @@ void mal_promise_reject(MalVm *vm, MalPromiseObject *promise, MalValue reason) {
     }
 
     mal_promise_trigger_reactions(vm, reactions, true, reason);
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE))
+    if (vm->async_hook_flags & MAL_ASYNC_PROMISE_SETTLE)
         mal_async_promise_emit(vm, mal_value_from_promise_object(promise), HOOK_PROMISE_RESOLVE);
 }

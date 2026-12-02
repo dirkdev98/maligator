@@ -159,7 +159,7 @@ static MalHostTimer *mal_host_add_timer(
     i64 delay = delay_ms < 0 ? 0 : delay_ms;
     *t = (MalHostTimer) {
         .id = (i64) id,
-        .trigger_async_id = MAL_NODE_ASYNC_HOOKS ? vm->async_execution.id : 0,
+        .trigger_async_id = vm->async_execution.id,
         .callback = callback, .handle = MAL_VALUE_UNDEFINED,
         .arg_count = arg_count,
         .async_context = vm->async_context,
@@ -687,7 +687,7 @@ static __attribute__((cold, noinline)) MalValue timeout_construct(MalVm *vm, Mal
     for (usize i = 0; i < countof(names); i++)
         mal_intrinsic_define_data(vm, timer, names[i], fields[i],
             MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
         mal_async_emit_init(vm, "Timeout", (MalAsyncExecution) {state->async_id, state->trigger_async_id, value});
     mal_gc_unroot(&root);
     mal_gc_unroot(&slots_root);
@@ -727,7 +727,7 @@ static MalValue mal_host_schedule_handle(
     timer->handle = mal_value_from_object(mal_object_new_shaped(
         &vm->heap, mal_value_to_object(timeout_prototype), timeout_shape, &id_value, 1));
     MalValue handle = timer->handle;
-    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+    if (vm->async_hook_flags & (1u << HOOK_INIT))
         mal_async_emit_init(vm, "Timeout", (MalAsyncExecution) {(u64) timer->id, timer->trigger_async_id, handle});
     return handle;
 }
