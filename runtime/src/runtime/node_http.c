@@ -2895,19 +2895,18 @@ static bool http_client_destroy_response(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc) {
     MalNodeHttpClientState *client = http_client_response_state(receiver);
     if (client != nullptr && !client->cancelled && !client->released) {
+        if (client->response_complete) {
+            MalValue ended;
+            if (!mal_vm_get_static(vm, receiver, (const byte *) "readableEnded", &ended)) return true;
+            if (mal_value_is_truthy(ended)) return false;
+        }
         client->response_destroyed = true;
         client->response_destroy_error = argc > 0
             ? args[0] : mal_value_new_undefined();
         http_incoming_mark_destroyed(vm, receiver, client->response_destroy_error);
         http_client_cancel(
             vm, client, client->response_destroy_error);
-        // Node's IncomingMessage._destroy aborts a response not yet read to its end at once.
-        MalValue ended = mal_value_new_undefined();
-        if (!client->response_complete
-            || (mal_vm_get_static(vm, receiver, (const byte *) "readableEnded", &ended)
-                && !mal_value_is_truthy(ended))) {
-            http_incoming_abort(vm, receiver);
-        }
+        http_incoming_abort(vm, receiver);
         return true;
     }
     return false;
@@ -3932,6 +3931,10 @@ static MalValue http_stream_event(MalVm *vm, MalValue receiver, const MalValue *
         state->destroy_error_queued = true;
         http_emit_error(vm, state->request, args[0]);
     } else if (event == HTTP_STREAM_END || event == HTTP_STREAM_CLOSE) {
+        // HTTP owns both halves. Queue the socket close before the parser's terminal
+        // notification so the close listener can abort a truncated response.
+        if (event == HTTP_STREAM_END && !mal_value_is_truthy(http_agent_field(vm, receiver, "destroyed"))
+            && !http_call_method(vm, receiver, "destroy", nullptr, 0)) return mal_value_new_undefined();
         MalHttpStreamEnd end = state->cancelled ? MAL_HTTP_STREAM_END
             : mal_http_client_stream_end(mal_host(vm), state->operation);
         if (end == MAL_HTTP_STREAM_NO_RESPONSE) {
