@@ -130,8 +130,8 @@ check(
 );
 check("stdout fd", process.stdout.fd === 1);
 check("stderr fd", process.stderr.fd === 2);
-check("stdout isTTY", typeof process.stdout.isTTY === "boolean");
-check("stderr isTTY", typeof process.stderr.isTTY === "boolean");
+check("piped stdout isTTY", process.stdout.isTTY === undefined);
+check("piped stderr isTTY", process.stderr.isTTY === undefined);
 check("stdout write", process.stdout.write("") === true);
 check("stderr write", process.stderr.write("") === true);
 

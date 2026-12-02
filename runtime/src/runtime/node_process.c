@@ -1052,8 +1052,9 @@ static MalValue mal_process_build_stdio(MalVm *vm, int fd) {
     MalObject *stream = mal_value_to_object(stream_value);
     mal_intrinsic_define_data(
         vm, stream, (const byte *) "fd", mal_value_from_i32(fd), flags);
-    mal_intrinsic_define_data(vm, stream, (const byte *) "isTTY",
-        mal_value_new_boolean(isatty(fd) == 1), flags);
+    if (isatty(fd) == 1) {
+        mal_intrinsic_define_data(vm, stream, (const byte *) "isTTY", mal_value_new_boolean(true), flags);
+    }
     if (fd != STDIN_FILENO) {
         mal_intrinsic_define_method_n(
             vm, stream, (const byte *) "write", 1, mal_process_stdio_write);
