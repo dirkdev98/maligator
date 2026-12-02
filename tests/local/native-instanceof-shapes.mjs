@@ -163,6 +163,20 @@ check(
 	StaticHandler,
 );
 
+class Ancestor {}
+class Middle extends Ancestor {}
+class Leaf extends Middle {}
+const leaf = new Leaf();
+check("inherited default hasInstance", leaf, Leaf);
+Object.defineProperty(Ancestor, Symbol.hasInstance, {
+	get() {
+		log.push(`inherited getter receiver: ${this === Leaf}`);
+		return (value) => value === "leaf";
+	},
+});
+check("replaced ancestor hasInstance", "leaf", Leaf);
+check("replaced ancestor rejects instance", leaf, Leaf);
+
 function NotCallableHandler() {}
 Object.setPrototypeOf(NotCallableHandler, null);
 Object.defineProperty(NotCallableHandler, Symbol.hasInstance, { value: 42 });

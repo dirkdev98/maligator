@@ -7143,25 +7143,32 @@ static bool mal_vm_is_default_has_instance(MalValue method) {
             mal_builtin_function_prototype_has_instance;
 }
 
+// Ordinary function objects can inherit the immutable @@hasInstance through
+// their base constructors. A proxy or an own override needs the full GetMethod.
+static bool mal_vm_inherits_default_has_instance(MalVm *vm, MalValue target) {
+    if ((target & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE) return false;
+    const MalObject *function_prototype =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    const MalObject *holder = mal_value_to_object(target);
+    do {
+        if (holder == function_prototype) return true;
+        if (!mal_vm_lacks_own_has_instance(vm, holder)) return false;
+        holder = mal_object_prototype(holder);
+    } while (holder != nullptr && mal_tag_for_heap_type(holder->header.type) == MAL_VALUE_CALLABLE);
+    return false;
+}
+
 bool mal_vm_instanceof(MalVm *vm, MalValue value, MalValue target) {
     if (!mal_value_is_object(target)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Right-hand side of 'instanceof' is not an object");
         return false;
     }
 
-    MalKey has_instance_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE);
-    const MalObject *function_prototype =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     // OrdinaryHasInstance re-enters InstanceofOperator with a bound function's target,
     // so a bind chain loops here instead of recursing.
     while (true) {
-        // %Function.prototype%'s @@hasInstance is non-writable and non-configurable, so
-        // a callable inheriting straight from it without an own one uses it. Any other
-        // [[Prototype]], null included, takes the full GetMethod.
-        bool inherits_default = (target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE &&
-            mal_object_prototype(mal_value_to_object(target)) == function_prototype &&
-            mal_vm_lacks_own_has_instance(vm, mal_value_to_object(target));
-        if (!inherits_default) {
+        if (!mal_vm_inherits_default_has_instance(vm, target)) {
+            MalKey has_instance_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE);
             MalValue method;
             if (!mal_vm_get_property(vm, target, has_instance_key, &method)) {
                 return false;
