@@ -18,6 +18,7 @@ export interface NativeBodyFacts {
 	readonly rootProfitability: NativeRootProfitabilityContext;
 	readonly reads: ReadonlyArray<ReadonlyArray<number>>;
 	readonly writes: ReadonlyArray<ReadonlyArray<number>>;
+	readonly membershipIps: ReadonlyArray<number>;
 	readonly staticPropertyLoadIps: ReadonlyArray<number>;
 	// Candidate sites refer to the original body, even when reachability is projected.
 	readonly callIps: ReadonlyArray<number>;
@@ -146,6 +147,7 @@ export function analyzeNativeBodyFacts(fn: BytecodeFunction): NativeBodyFacts {
 	const externalEntries = new Set(handlerEntries);
 	const jumpTargets = new Set(handlerEntries);
 	const branchSources = new Map<number, Array<number>>();
+	const membershipIps: Array<number> = [];
 	const staticPropertyLoadIps: Array<number> = [];
 	const callIps: Array<number> = [];
 	const arrayAllocationIps: Array<number> = [];
@@ -153,6 +155,9 @@ export function analyzeNativeBodyFacts(fn: BytecodeFunction): NativeBodyFacts {
 	let hasStringLiteral = false;
 	for (const [ip, op] of fn.instructions.entries()) {
 		switch (op.opcode) {
+			case "BINARY":
+				if (op.operator === "in") membershipIps.push(ip);
+				break;
 			case "LOAD_PROPERTY_STATIC":
 				staticPropertyLoadIps.push(ip);
 				break;
@@ -185,6 +190,7 @@ export function analyzeNativeBodyFacts(fn: BytecodeFunction): NativeBodyFacts {
 		rootProfitability: createNativeRootProfitabilityContext(fn),
 		reads,
 		writes,
+		membershipIps,
 		staticPropertyLoadIps,
 		callIps,
 		arrayAllocationIps,

@@ -3941,6 +3941,14 @@ static inline i32 mal_vm_array_try_get_present_proven_index(
     return -1;
 }
 
+static inline i32 mal_vm_array_try_get_present_index(
+    const MalArrayObject *arr, f64 index, MalValue *out
+) {
+    if (!(index >= 0 && index < (f64) UINT32_MAX)) return -1;
+    u32 integer = (u32) index;
+    return (f64) integer == index ? mal_vm_array_try_get_present_proven_index(arr, integer, out) : -1;
+}
+
 /**
  * Attempt a dense-vector store of `arr[index] = value`. Returns true when applied
  * (an overwrite of a present element — own data shadows any inherited setter — or a

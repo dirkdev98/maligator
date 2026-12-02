@@ -8322,7 +8322,7 @@ interface IndexedLengthLoopAction {
 interface NativeArrayPresenceProjectionAction {
 	readonly role: "membership" | "load";
 	readonly membershipIp: number;
-	readonly indexed: IndexedLengthLoopAction;
+	readonly indexed?: IndexedLengthLoopAction;
 }
 
 type NativeBodyResource =
@@ -9086,8 +9086,7 @@ function emitBody(
 	>();
 	for (const plan of fastPathPlans.arrayPresence) {
 		const indexed = indexedLengthLoopActionByIp.get(plan.loadIp);
-		if (indexed === undefined || indexed.role !== "element")
-			throw new Error("Invalid native array presence reference");
+
 		for (const [ip, role] of [
 			[plan.membershipIp, "membership"],
 			[plan.loadIp, "load"],
@@ -9095,7 +9094,7 @@ function emitBody(
 			nativeArrayPresenceProjectionActionByIp.set(ip, {
 				role,
 				membershipIp: plan.membershipIp,
-				indexed,
+				...(indexed?.element?.arrayIndexIsUint32 ? { indexed } : {}),
 			});
 	}
 	const nativeArrayPairDestructureActionByIp = new Map<
@@ -13408,9 +13407,14 @@ class NativeInstructionEmission {
 			const fallback = this.emitGenericInstruction();
 			if (fallback === null) return null;
 			const membershipIp = this.context.nativeArrayPresenceProjectionAction.membershipIp;
-			const loadIp = this.context.nativeArrayPresenceProjectionAction.indexed.loadIp;
+			const indexed = this.context.nativeArrayPresenceProjectionAction.indexed;
 			const state = `__array_presence_${membershipIp}_state`;
-			const probe = `${state} = __indexed_length_${loadIp}_kind == 1 ? mal_vm_array_try_get_present_proven_index(__indexed_length_${loadIp}_array, (u32) ${this.typedNumber(instruction.left)}, &__array_presence_${membershipIp}_value) : -1;`;
+			const index = this.typedNumber(instruction.left);
+			const out = `&__array_presence_${membershipIp}_value`;
+			const probe =
+				indexed === undefined
+					? `${state} = mal_vm_array_try_get_present_index(mal_vm_as_array(${this.boxed(instruction.right)}), ${index}, ${out});`
+					: `${state} = __indexed_length_${indexed.loadIp}_kind == 1 ? mal_vm_array_try_get_present_proven_index(__indexed_length_${indexed.loadIp}_array, (u32) ${index}, ${out}) : -1;`;
 			return [
 				probe,
 				`if (${state} >= 0) {`,

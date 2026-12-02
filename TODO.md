@@ -437,9 +437,8 @@ Runtime eval may remove source closure without invalidating authority closure.
       ordinary JavaScript comparison when the bound changes type. Keep string
       concatenation possible in unchecked sums.
       Measure the remaining method-identity and receiver guards on the eight-element
-      loops and the captured reader in the `closure` fuzzer. For `map` after deleting
-      an element, measure whether a single presence-and-value probe pays for itself
-      in snapshot-length loops that still emit separate membership and value reads.
+      loops and the captured reader in the `closure` fuzzer. For holey `map`, isolate result allocation
+      and callback work after the combined element probe.
 
 ## Compiler throughput and analysis scalability
 

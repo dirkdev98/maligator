@@ -143,7 +143,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 491;
+export const COMPILER_ARTIFACT_VERSION = 492;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1222,14 +1222,8 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 	}
 	w.u32(storage.arrayPresence.length);
 	for (const plan of storage.arrayPresence) {
-		for (const key of [
-			"regionIndex",
-			"siteIndex",
-			"elementIndex",
-			"membershipIp",
-			"loadIp",
-		] as const)
-			w.i32(plan[key]);
+		w.i32(plan.membershipIp);
+		w.i32(plan.loadIp);
 		w.i32Array([...plan.claimedIps]);
 		w.i32Array([...plan.borrowedRegisters]);
 	}
@@ -1985,11 +1979,8 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		},
 	);
 	const arrayPresence: Array<NativeArrayPresencePlan> = Array.from(
-		{ length: r.count(7) },
+		{ length: r.count(4) },
 		() => ({
-			regionIndex: r.i32(),
-			siteIndex: r.i32(),
-			elementIndex: r.i32(),
 			membershipIp: r.i32(),
 			loadIp: r.i32(),
 			claimedIps: r.i32Array(),

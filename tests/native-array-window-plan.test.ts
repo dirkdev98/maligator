@@ -59,6 +59,23 @@ describe("persisted array ownership windows", () => {
 		).not.toThrow();
 	});
 
+	it("projects an element with a snapshot length across an absent iteration", () => {
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`globalThis.visit = function visit(array, callback) {
+				const length = array.length;
+				for (let i = 0; i < length; i++) {
+					if (i in array) callback(array[i]);
+				}
+			};`,
+				"/snapshot-presence.js",
+			),
+		);
+		expect(
+			image.native.functions.find((fn) => fn.storage?.arrayPresence.length),
+		).toBeDefined();
+	});
+
 	it.each(["presence", "pair"] as const)(
 		"retains %s admission only when its receiver may be an Object",
 		(kind) => {
@@ -138,7 +155,9 @@ describe("persisted array ownership windows", () => {
 					: "mal_builtin_array_pair_destructure_try(",
 			);
 			for (const forged of [
-				{ ...plans[0]!, regionIndex: -1 },
+				kind === "presence"
+					? { ...plans[0]!, membershipIp: -1 }
+					: { ...plans[0]!, regionIndex: -1 },
 				{ ...plans[0]!, claimedIps: [] },
 				{ ...plans[0]!, borrowedRegisters: [] },
 			])

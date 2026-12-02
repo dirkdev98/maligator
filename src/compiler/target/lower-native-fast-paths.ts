@@ -355,9 +355,6 @@ export interface NativePropertyReadPairAction {
 }
 
 export interface NativeArrayPresencePlan {
-	readonly regionIndex: number;
-	readonly siteIndex: number;
-	readonly elementIndex: number;
 	readonly membershipIp: number;
 	readonly loadIp: number;
 	readonly claimedIps: ReadonlyArray<number>;
@@ -4822,18 +4819,11 @@ function selectArrayWindows(
 			owners.set(ip, regions);
 		}
 	const claimed = new Set(reserved);
-	const window = (
-		regionIndex: number,
-		start: number,
-		end: number,
-		sharedPrimaryLoad?: number,
-	) => {
+	const pairWindow = (regionIndex: number, start: number, end: number) => {
 		const ips = Array.from({ length: end - start + 1 }, (_, index) => start + index);
 		if (
 			pairedArrayLoops.some((plan) =>
-				plan.claimedIps.some(
-					(ip) => ip >= start && ip <= end && ip !== sharedPrimaryLoad,
-				),
+				plan.claimedIps.some((ip) => ip >= start && ip <= end),
 			) ||
 			ips.some(
 				(ip) => claimed.has(ip) || polls.has(ip) || (ip > start && entries.has(ip)),
@@ -4867,90 +4857,7 @@ function selectArrayWindows(
 	const arrayPresence: Array<NativeArrayPresencePlan> = [];
 	const arrayPairDestructure: Array<NativeArrayPairDestructurePlan> = [];
 	for (const [regionIndex, region] of native.specializations.entries()) {
-		if (region.kind === "indexed-length-loop") {
-			for (const [siteIndex, site] of region.sites.entries())
-				for (const [elementIndex, element] of site.elements.entries()) {
-					if (element.kind !== "load" || element.arrayIndexIsUint32 !== true) continue;
-					const loadIp = element.ip;
-					let membershipIp: number | undefined;
-					for (
-						let candidate = loadIp - 3;
-						candidate >= Math.max(0, loadIp - 8);
-						candidate--
-					) {
-						const membership = fn.instructions[candidate];
-						const branch = fn.instructions[candidate + 1];
-						if (
-							membership?.opcode !== "BINARY" ||
-							membership.operator !== "in" ||
-							branch?.opcode !== "JUMP_IF" ||
-							branch.cond !== membership.dst ||
-							branch.targetIp !== loadIp
-						)
-							continue;
-						let skipIp = candidate + 2;
-						for (let step = 0; step < 8 && skipIp < loadIp; step++) {
-							const skip = fn.instructions[skipIp];
-							if (skip?.opcode === "MOVE") skipIp++;
-							else if (skip?.opcode === "JUMP" && skip.targetIp > skipIp)
-								skipIp = skip.targetIp;
-							else break;
-						}
-						if (
-							skipIp <= loadIp ||
-							fn.instructions
-								.slice(candidate + 2, loadIp)
-								.some((op) => op.opcode !== "MOVE" && op.opcode !== "JUMP")
-						)
-							continue;
-						membershipIp = candidate;
-						break;
-					}
-					if (membershipIp === undefined) continue;
-					const membership = fn.instructions[membershipIp],
-						branch = fn.instructions[membershipIp + 1],
-						load = fn.instructions[loadIp];
-					if (
-						membership?.opcode !== "BINARY" ||
-						membership.operator !== "in" ||
-						!receiverObjectPossible(membershipIp) ||
-						branch?.opcode !== "JUMP_IF" ||
-						branch.cond !== membership.dst ||
-						branch.targetIp !== loadIp ||
-						load?.opcode !== "LOAD_PROPERTY" ||
-						membership.left !== load.key ||
-						membership.right !== load.object ||
-						!["boolean", "boxed"].includes(
-							native.registerRepresentations[membership.dst]!,
-						)
-					)
-						continue;
-					const paired = pairedArrayLoops.find(
-						(plan) => plan.lengthLoadIp === site.loadIp && plan.primaryLoadIp === loadIp,
-					);
-					const claimedIps = window(
-						regionIndex,
-						membershipIp,
-						loadIp,
-						paired?.primaryLoadIp,
-					);
-					if (claimedIps === undefined) continue;
-					arrayPresence.push({
-						regionIndex,
-						siteIndex,
-						elementIndex,
-						membershipIp,
-						loadIp,
-						claimedIps,
-						borrowedRegisters: borrow(claimedIps),
-						fallback: "original-instructions",
-					});
-					for (const ip of claimedIps) claimed.add(ip);
-				}
-		} else if (
-			region.kind === "array-values-iterator-cursor" &&
-			region.stepIps.length === 2
-		) {
+		if (region.kind === "array-values-iterator-cursor" && region.stepIps.length === 2) {
 			const initializeIp = region.initializeIp,
 				[firstStepIp, secondStepIp] = region.stepIps as [number, number];
 			const initialize = fn.instructions[initializeIp],
@@ -4988,7 +4895,7 @@ function selectArrayWindows(
 				)
 			)
 				continue;
-			const claimedIps = window(regionIndex, initializeIp, continuationIp - 1);
+			const claimedIps = pairWindow(regionIndex, initializeIp, continuationIp - 1);
 			if (claimedIps === undefined) continue;
 			arrayPairDestructure.push({
 				regionIndex,
@@ -5003,6 +4910,83 @@ function selectArrayWindows(
 			});
 			for (const ip of claimedIps) claimed.add(ip);
 		}
+	}
+	// Only the true edge carries the dense value. The absent edge may loop,
+	// call or collect before it reaches another membership test.
+	for (const membershipIp of body.membershipIps) {
+		const membership = fn.instructions[membershipIp]!;
+		const branchIp = membershipIp + 1;
+		const branch = fn.instructions[branchIp];
+		if (
+			membership.opcode !== "BINARY" ||
+			branch?.opcode !== "JUMP_IF" ||
+			branch.cond !== membership.dst ||
+			branch.targetIp <= branchIp + 1 ||
+			membership.dst === membership.left ||
+			membership.dst === membership.right ||
+			!receiverObjectPossible(membershipIp) ||
+			!["boolean", "boxed"].includes(native.registerRepresentations[membership.dst]!) ||
+			!["int32", "number"].includes(native.registerRepresentations[membership.left]!)
+		)
+			continue;
+		const claimedIps = [membershipIp, branchIp];
+		let loadIp = branch.targetIp;
+		while (loadIp < branch.targetIp + 4) {
+			const move = fn.instructions[loadIp];
+			if (
+				move?.opcode !== "MOVE" ||
+				move.dst === membership.left ||
+				move.dst === membership.right
+			)
+				break;
+			claimedIps.push(loadIp++);
+		}
+		const load = fn.instructions[loadIp];
+		if (
+			load?.opcode !== "LOAD_PROPERTY" ||
+			load.key !== membership.left ||
+			load.object !== membership.right
+		)
+			continue;
+		claimedIps.push(loadIp);
+		if (
+			claimedIps.some((ip, index) => {
+				if (
+					claimed.has(ip) ||
+					polls.has(ip) ||
+					!nativePlanKeepsOrdinaryLowering(native.instructions[ip])
+				)
+					return true;
+				if (
+					(owners.get(ip) ?? []).some(
+						(owner) =>
+							native.specializations[owner]!.kind !== "indexed-length-loop" ||
+							!owners.get(loadIp)?.includes(owner),
+					)
+				)
+					return true;
+				if (index === 0) return false;
+				const preds = bytecodePredecessors(fn, body, ip);
+				return (
+					entries.has(ip) || preds.length !== 1 || preds[0] !== claimedIps[index - 1]
+				);
+			}) ||
+			pairedArrayLoops.some((plan) =>
+				plan.claimedIps.some(
+					(ip) =>
+						claimedIps.includes(ip) && !(ip === loadIp && ip === plan.primaryLoadIp),
+				),
+			)
+		)
+			continue;
+		arrayPresence.push({
+			membershipIp,
+			loadIp,
+			claimedIps,
+			borrowedRegisters: borrow(claimedIps),
+			fallback: "original-instructions",
+		});
+		for (const ip of claimedIps) claimed.add(ip);
 	}
 	return { arrayPresence, arrayPairDestructure };
 }

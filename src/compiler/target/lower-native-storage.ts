@@ -2234,16 +2234,9 @@ export function validateNativeStorage(
 			stored.arrayPresence.every((plan, index) => {
 				const expected = selected.arrayPresence[index]!;
 				return (
-					(
-						[
-							"regionIndex",
-							"siteIndex",
-							"elementIndex",
-							"membershipIp",
-							"loadIp",
-							"fallback",
-						] as const
-					).every((key) => plan[key] === expected[key]) &&
+					(["membershipIp", "loadIp", "fallback"] as const).every(
+						(key) => plan[key] === expected[key],
+					) &&
 					sameNumbers(plan.claimedIps, expected.claimedIps) &&
 					sameNumbers(plan.borrowedRegisters, expected.borrowedRegisters)
 				);
