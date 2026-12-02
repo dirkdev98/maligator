@@ -3,9 +3,12 @@
 #include "./defaults.h"
 #include "function_object.h"
 #include "iterator_object.h"
+#include "intrinsics.h"
 
 typedef struct MalVm MalVm;
 typedef struct MalArrayObject MalArrayObject;
+
+MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind);
 
 /**
  * The builtin Array iterator `next` callback (mal_builtin_array_iterator_next), cached

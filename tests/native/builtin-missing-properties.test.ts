@@ -21,9 +21,13 @@ describe("static names missing from builtin prototype chains", () => {
 	let interpreted: string;
 
 	beforeAll(() => {
-		expected = execFileSync(process.execPath, ["--no-deprecation", fixture], {
-			encoding: "utf8",
-		});
+		expected = execFileSync(
+			process.execPath,
+			["--no-deprecation", "--harmony-shadow-realm", fixture],
+			{
+				encoding: "utf8",
+			},
+		);
 		compiled = buildNativeBinary({
 			fixture,
 			name: "builtin-missing-properties-compiled",

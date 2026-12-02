@@ -36,7 +36,7 @@ MalValue mal_vm_create_iter_result(MalVm *vm, MalValue value, bool done) {
         &vm->heap, prototype, vm->iterator_result_shape, values, 2));
 }
 
-static MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind) {
+MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind) {
     switch (kind) {
         case MAL_ITERATOR_MAP_KEYS:
         case MAL_ITERATOR_MAP_VALUES:

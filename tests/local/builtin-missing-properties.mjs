@@ -24,6 +24,27 @@ log.push(kinds(plain), kinds([1.5, false, []]));
 delete String.prototype.type;
 log.push(kinds(plain));
 
+function readReturn(iterator) {
+	return iterator.return;
+}
+const iterator = [1].values();
+const iteratorPrototype = Object.getPrototypeOf(iterator);
+log.push(readReturn(iterator), readReturn([2].values()));
+iterator.return = "own";
+log.push(readReturn(iterator));
+iteratorPrototype.return = "inherited";
+log.push(readReturn([3].values()), readReturn(iterator));
+delete iteratorPrototype.return;
+Object.setPrototypeOf(iterator, { return: "custom" });
+delete iterator.return;
+log.push(readReturn(iterator), readReturn([4].values()));
+
+const realm = new ShadowRealm();
+const readForeignReturn = realm.evaluate(
+	'Object.getPrototypeOf([].values()).return = "foreign"; () => [].values().return',
+);
+log.push(readReturn([].values()), readForeignReturn());
+
 const indexed = "abc";
 log.push(indexed.length, indexed[1], [1, 2].length);
 

@@ -3156,14 +3156,22 @@ static i32 mal_vm_builtin_chain_slot(const MalVm *vm, MalValue receiver) {
     if (mal_value_is_string(receiver)) return MAL_INTRINSIC_STRING_PROTOTYPE;
     if (mal_ops_is_number(receiver)) return MAL_INTRINSIC_NUMBER_PROTOTYPE;
     if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
-    if (!mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) return -1;
-    const MalObject *array = (const MalObject *) mal_value_to_heap(receiver);
-    if (array->shape->inline_count != 0 || mal_object_overflow(array) != nullptr ||
-        mal_object_prototype(array) !=
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
+    MalIntrinsic slot;
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
+        slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
+    } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
+        const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
+        slot = mal_vm_iterator_prototype_slot(iterator->kind);
+    } else {
         return -1;
     }
-    return MAL_INTRINSIC_ARRAY_PROTOTYPE;
+    const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
+    MalObject *prototype = mal_object_prototype(object);
+    if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr ||
+        prototype == nullptr || mal_value_from_object(prototype) != vm->intrinsics[slot]) {
+        return -1;
+    }
+    return slot;
 }
 
 static inline u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
@@ -3178,7 +3186,7 @@ static bool mal_vm_builtin_chain_missing(const MalVm *vm, MalValue receiver, Mal
     if (slot < 0) return false;
     const MalBuiltinMissingRow *row =
         &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
-    return row->key == key && row->prototype_slot == (u32) slot &&
+    return row->key == key && row->prototype == vm->intrinsics[slot] &&
         row->watched_epoch == vm->semantic_epochs.watched_objects;
 }
 
@@ -3211,7 +3219,7 @@ static void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalV
     MalBuiltinMissingRow *row =
         &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
     row->key = key;
-    row->prototype_slot = (u32) slot;
+    row->prototype = vm->intrinsics[slot];
     row->watched_epoch = (u32) vm->semantic_epochs.watched_objects;
 }
 

@@ -1688,7 +1688,8 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm);
 
 typedef struct MalBuiltinMissingRow {
     MalValue key;
-    u32 prototype_slot;
+    // Realms use the same intrinsic slot for distinct prototype chains.
+    MalValue prototype;
     /**
      * The watched-objects epoch the absence was proven under: a new name on any
      * watched object can answer it. See mal_vm_epoch_row_fillable.
