@@ -9,6 +9,7 @@
 #include "builtin_data_view.h"
 #include "builtin_function.h"
 #include "builtin_iterator.h"
+#include "float16.h"
 #include "function_object.h" // mal_function_object_function_index, for the call guard
 #include "heap_symbol.h"
 #include "map_object.h"
@@ -74,6 +75,9 @@ static inline MalValue mal_vm_numeric_typed_array_load_at(
                 ? mal_value_from_i32((i32) value)
                 : mal_ops_number_value((f64) value);
         }
+        case MAL_TA_FLOAT16:
+            return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64(
+                mal_scalar_load_native_u16(data + (usize) index * 2)));
         case MAL_TA_FLOAT32:
             return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits(
                 mal_scalar_load_native_u32(data + (usize) index * 4)));
@@ -3252,14 +3256,13 @@ static inline bool mal_vm_fixed_numeric_storage(
     if (!mal_value_is_typed_array_object(receiver)) return false;
     MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
     const MalArrayBufferObject *buffer = array->buffer;
-    if (array->kind > MAL_TA_FLOAT64 || array->length_tracking ||
+    if (mal_typed_array_is_bigint(array->kind) || array->length_tracking ||
         buffer == nullptr || buffer->detached || buffer->resizable ||
         buffer->shared || buffer->shared_memory != nullptr ||
         (writable && buffer->immutable) || count > array->length ||
         buffer->data == nullptr)
         return false;
-    u32 size = array->kind <= MAL_TA_UINT8_CLAMPED ? 1 :
-        array->kind <= MAL_TA_UINT16 ? 2 : array->kind == MAL_TA_FLOAT64 ? 8 : 4;
+    u32 size = mal_typed_array_element_size(array->kind);
     if ((u64) array->byte_offset + (u64) array->length * size > buffer->byte_length)
         return false;
     *span = (MalTypedArraySpan) {
@@ -3323,6 +3326,7 @@ static inline f64 mal_vm_fixed_numeric_load(const MalTypedArraySpan *span, u32 i
     }
     if (span->element_size == 2) {
         u16 bits = mal_scalar_load_native_u16(span->data + (usize) index * 2);
+        if (span->kind == MAL_TA_FLOAT16) return mal_float16_bits_to_f64(bits);
         return span->kind == MAL_TA_INT16 ? (f64) mal_scalar_i16_from_bits(bits) : (f64) bits;
     }
     u32 bits = mal_scalar_load_native_u32(span->data + (usize) index * 4);
@@ -3353,6 +3357,8 @@ static inline void mal_vm_fixed_numeric_store(
     if (span->kind == MAL_TA_FLOAT64) {
         mal_scalar_store_native_u64(
             span->data + (usize) index * 8, mal_scalar_f64_to_bits(number));
+    } else if (span->kind == MAL_TA_FLOAT16) {
+        mal_scalar_store_native_u16(span->data + (usize) index * 2, mal_float16_f64_to_bits((f64) number));
     } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
         mal_scalar_store_native_u8(span->data + index, mal_typed_array_to_uint8_clamp(number));
     } else {
@@ -3373,6 +3379,8 @@ static inline void mal_vm_fixed_integer_store(
     if (span->kind == MAL_TA_FLOAT64) {
         mal_scalar_store_native_u64(
             span->data + (usize) index * 8, mal_scalar_f64_to_bits((f64) number));
+    } else if (span->kind == MAL_TA_FLOAT16) {
+        mal_scalar_store_native_u16(span->data + (usize) index * 2, mal_float16_f64_to_bits((f64) number));
     } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
         mal_scalar_store_native_u8(span->data + index,
             (u8) (number <= 0 ? 0 : number >= 255 ? 255 : number));
@@ -3437,6 +3445,9 @@ static inline void mal_vm_numeric_typed_array_store_at(
     switch (kind) {
         case MAL_TA_FLOAT64:
             mal_scalar_store_native_u64(data + (usize) index * 8, mal_scalar_f64_to_bits(mal_ops_number_as_f64(value)));
+            break;
+        case MAL_TA_FLOAT16:
+            mal_scalar_store_native_u16(data + (usize) index * 2, mal_float16_f64_to_bits(mal_ops_number_as_f64(value)));
             break;
         case MAL_TA_FLOAT32:
             mal_scalar_store_native_u32(data + (usize) index * 4, mal_scalar_f32_to_bits((f32) mal_ops_number_as_f64(value)));
@@ -3552,7 +3563,7 @@ static inline bool mal_vm_typed_array_try_get_element(
     if (!mal_value_is_typed_array_object(receiver)) return false;
     const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
     u8 kind = array->fixed_element_kind;
-    if (kind >= MAL_TA_BIGINT64) return false;
+    if (kind == MAL_TA_KIND_COUNT) return false;
     const byte *data = mal_vm_typed_array_fixed_data(array, index);
     *out = data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(data, index, kind);
     return true;
@@ -3564,7 +3575,7 @@ static inline bool mal_vm_typed_array_try_set_element(
     if (!mal_value_is_typed_array_object(receiver) || !mal_ops_is_number(value)) return false;
     MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
     u8 kind = array->fixed_element_kind;
-    if (kind >= MAL_TA_BIGINT64) return false;
+    if (kind == MAL_TA_KIND_COUNT) return false;
     byte *data = mal_vm_typed_array_fixed_data(array, index);
     if (data != nullptr) mal_vm_numeric_typed_array_store_at(data, index, kind, value);
     return true;
@@ -4984,12 +4995,11 @@ static inline bool mal_vm_probe_typed_array_element(
 ) {
     const MalArrayBufferObject *buffer = array->buffer;
     MalTypedArrayKind kind = array->kind;
-    if (kind > MAL_TA_FLOAT64 || buffer == nullptr || buffer->detached ||
+    if (mal_typed_array_is_bigint(kind) || buffer == nullptr || buffer->detached ||
         buffer->shared_memory != nullptr) {
         return false;
     }
-    u32 element_size = kind <= MAL_TA_UINT8_CLAMPED ? 1 : kind <= MAL_TA_UINT16 ? 2
-        : kind <= MAL_TA_FLOAT32 ? 4 : 8;
+    u32 element_size = mal_typed_array_element_size(kind);
     u32 length;
     if (array->length_tracking) {
         if (array->byte_offset > buffer->byte_length) return false;

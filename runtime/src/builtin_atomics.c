@@ -53,7 +53,7 @@ static MalTypedArrayObject *atomics_validate(MalVm *vm, MalValue value, bool wri
     case MAL_TA_BIGINT64:
     case MAL_TA_BIGUINT64:
         return array;
-    default: // Uint8Clamped, Float32, Float64
+    default:
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "Atomics: TypedArray is not an integer type");
         return nullptr;

@@ -3,6 +3,7 @@ import type {
 	FfiScalarValue,
 	FfiViewArray,
 } from "../../build-config-values.ts";
+import { coreNumericTypedArrayKind } from "../core/core-heap-brands.ts";
 import { ARRAY_INITIALIZATION_LIMITS } from "../shared/array-initialization.ts";
 import { DATA_VIEW_ACCESSOR_TYPES } from "../shared/builtin-registry.ts";
 import type { CompilerNumericTypedArrayKind } from "../shared/compiler-instruction.ts";
@@ -2415,19 +2416,6 @@ export function numericLoopBuiltinCallView(
 	};
 }
 
-const TYPED_ARRAY_CONSTRUCTOR_KINDS: ReadonlySet<string> =
-	new Set<CompilerNumericTypedArrayKind>([
-		"Int8Array",
-		"Uint8Array",
-		"Uint8ClampedArray",
-		"Int16Array",
-		"Uint16Array",
-		"Int32Array",
-		"Uint32Array",
-		"Float32Array",
-		"Float64Array",
-	]);
-
 /**
  * The typed array kind of each register whose every write constructs through one
  * global typed array constructor name. Under mutable primordials the name may hold
@@ -2450,9 +2438,7 @@ export function constructedTypedArrayKinds(
 			(writers.get(register) ?? []).map((op) => {
 				if (op.opcode !== "LOAD_GLOBAL_PROPERTY") return undefined;
 				const name = String.fromCharCode(...(stringConstants[op.nameStringIndex] ?? []));
-				return TYPED_ARRAY_CONSTRUCTOR_KINDS.has(name)
-					? (name as CompilerNumericTypedArrayKind)
-					: undefined;
+				return coreNumericTypedArrayKind(name);
 			}),
 		);
 	const kinds = new Map<number, CompilerNumericTypedArrayKind>();

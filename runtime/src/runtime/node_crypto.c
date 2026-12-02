@@ -3078,7 +3078,7 @@ static MalValue mal_node_crypto_get_random_values(
     bool integer = false;
     if (mal_value_is_typed_array_object(array)) {
         MalTypedArrayKind kind = mal_value_to_typed_array_object(array)->kind;
-        integer = kind != MAL_TA_FLOAT32 && kind != MAL_TA_FLOAT64;
+        integer = !mal_typed_array_is_float(kind);
     }
     if (!integer) {
         mal_dom_exception_throw(vm, (const byte *) "The data argument must be an integer-type TypedArray",

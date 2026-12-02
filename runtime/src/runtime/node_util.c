@@ -463,7 +463,7 @@ UTIL_TYPED_ARRAY_PREDICATE(is_float32_array, MAL_TA_FLOAT32)
 UTIL_TYPED_ARRAY_PREDICATE(is_float64_array, MAL_TA_FLOAT64)
 UTIL_TYPED_ARRAY_PREDICATE(is_big_int64_array, MAL_TA_BIGINT64)
 UTIL_TYPED_ARRAY_PREDICATE(is_big_uint64_array, MAL_TA_BIGUINT64)
-UTIL_TYPE_PREDICATE(is_float16_array, false)
+UTIL_TYPED_ARRAY_PREDICATE(is_float16_array, MAL_TA_FLOAT16)
 
 typedef struct MalNodeUtilTypeExport {
     const char *name;

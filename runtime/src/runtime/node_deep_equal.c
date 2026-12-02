@@ -525,7 +525,7 @@ static i32 deep_typed_arrays(DeepCtx *ctx, MalValue a, MalValue b) {
     u32 length_a = mal_typed_array_object_length(array_a);
     u32 length_b = mal_typed_array_object_length(array_b);
     if (ctx->mode == MAL_NODE_DEEP_EQUAL_LOOSE
-        && (array_a->kind == MAL_TA_FLOAT32 || array_a->kind == MAL_TA_FLOAT64)) {
+        && mal_typed_array_is_float(array_a->kind)) {
         if (length_a != length_b) return DEEP_FALSE;
         for (u32 i = 0; i < length_a; i++) {
             f64 x = mal_ops_number_as_f64(mal_typed_array_object_get(ctx->vm, array_a, i));

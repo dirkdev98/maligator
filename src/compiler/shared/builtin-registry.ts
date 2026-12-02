@@ -394,6 +394,7 @@ export const primordialGlobalBindings: ReadonlyArray<PrimordialGlobalBinding> = 
 	["Uint16Array", "MAL_INTRINSIC_TYPED_ARRAY_UINT16_CONSTRUCTOR", "always"],
 	["Int32Array", "MAL_INTRINSIC_TYPED_ARRAY_INT32_CONSTRUCTOR", "always"],
 	["Uint32Array", "MAL_INTRINSIC_TYPED_ARRAY_UINT32_CONSTRUCTOR", "always"],
+	["Float16Array", "MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR", "always"],
 	["Float32Array", "MAL_INTRINSIC_TYPED_ARRAY_FLOAT32_CONSTRUCTOR", "always"],
 	["Float64Array", "MAL_INTRINSIC_TYPED_ARRAY_FLOAT64_CONSTRUCTOR", "always"],
 	["BigInt64Array", "MAL_INTRINSIC_TYPED_ARRAY_BIGINT64_CONSTRUCTOR", "always"],

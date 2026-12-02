@@ -2589,7 +2589,7 @@ function emitNumericLoopRegion(
 							? plan.views.find((view) => view.object === op.object)?.expectedKind
 							: undefined;
 				const range =
-					elementKind === undefined
+					elementKind === undefined || elementKind === "Float16Array"
 						? undefined
 						: DATA_VIEW_INTEGER_RANGES[
 								elementKind === "Uint8ClampedArray"
@@ -3431,14 +3431,7 @@ function emitNumericLoopRegion(
 				if (elementKind !== undefined) {
 					const width = nativeTypedArrayElementSize(elementKind);
 					const bits = `mal_scalar_load_native_u${width * 8}(${id}_v${op.object}.data + (usize)(u32) ${key} * ${width})`;
-					const value =
-						elementKind === "Float64Array"
-							? `mal_scalar_f64_from_bits(${bits})`
-							: elementKind === "Float32Array"
-								? `mal_scalar_f32_from_bits(${bits})`
-								: elementKind.startsWith("Int")
-									? `mal_scalar_i${width * 8}_from_bits(${bits})`
-									: bits;
+					const value = nativeTypedArrayValueFromBits(elementKind, bits);
 					return `{ ${bound}${local(op.dst)} = (${integral.has(op.dst) ? "i64" : "f64"}) (${value}); }`;
 				}
 				if (mode === "integer" && integral.has(op.dst))
@@ -3461,17 +3454,14 @@ function emitNumericLoopRegion(
 				if (elementKind !== undefined) {
 					const width = nativeTypedArrayElementSize(elementKind);
 					const bits =
-						elementKind === "Float64Array"
-							? `mal_scalar_f64_to_bits(${num(op.value)})`
-							: elementKind === "Float32Array"
-								? `mal_scalar_f32_to_bits((f32) ${num(op.value)})`
-								: elementKind === "Uint8ClampedArray"
-									? integral.has(op.value)
-										? `(u8) (${local(op.value)} <= 0 ? 0 : ${local(op.value)} >= 255 ? 255 : ${local(op.value)})`
-										: `mal_typed_array_to_uint8_clamp(${num(op.value)})`
-									: integral.has(op.value)
-										? `(u${width * 8}) (u64) ${local(op.value)}`
-										: `(u${width * 8}) mal_ops_number_to_uint32(${num(op.value)})`;
+						nativeFloatArrayBits(elementKind, num(op.value)) ??
+						(elementKind === "Uint8ClampedArray"
+							? integral.has(op.value)
+								? `(u8) (${local(op.value)} <= 0 ? 0 : ${local(op.value)} >= 255 ? 255 : ${local(op.value)})`
+								: `mal_typed_array_to_uint8_clamp(${num(op.value)})`
+							: integral.has(op.value)
+								? `(u${width * 8}) (u64) ${local(op.value)}`
+								: `(u${width * 8}) mal_ops_number_to_uint32(${num(op.value)})`);
 					return `{ ${bound}mal_scalar_store_native_u${width * 8}(${id}_v${op.object}.data + (usize)(u32) ${key} * ${width}, ${bits}); }`;
 				}
 				return mode === "f64"
@@ -11555,10 +11545,46 @@ function nativeTypedArrayKind(kind: NativeTypedArrayElementKind): string {
 			return "MAL_TA_INT32";
 		case "Uint32Array":
 			return "MAL_TA_UINT32";
+		case "Float16Array":
+			return "MAL_TA_FLOAT16";
 		case "Float32Array":
 			return "MAL_TA_FLOAT32";
 		case "Float64Array":
 			return "MAL_TA_FLOAT64";
+	}
+}
+
+function nativeTypedArrayValueFromBits(
+	kind: NativeTypedArrayElementKind,
+	bits: string,
+): string {
+	switch (kind) {
+		case "Float16Array":
+			return `mal_float16_bits_to_f64(${bits})`;
+		case "Float32Array":
+			return `mal_scalar_f32_from_bits(${bits})`;
+		case "Float64Array":
+			return `mal_scalar_f64_from_bits(${bits})`;
+		default:
+			return kind.startsWith("Int")
+				? `mal_scalar_i${nativeTypedArrayElementSize(kind) * 8}_from_bits(${bits})`
+				: bits;
+	}
+}
+
+function nativeFloatArrayBits(
+	kind: NativeTypedArrayElementKind,
+	value: string,
+): string | undefined {
+	switch (kind) {
+		case "Float16Array":
+			return `mal_float16_f64_to_bits(${value})`;
+		case "Float32Array":
+			return `mal_scalar_f32_to_bits((f32) ${value})`;
+		case "Float64Array":
+			return `mal_scalar_f64_to_bits(${value})`;
+		default:
+			return undefined;
 	}
 }
 
@@ -11570,6 +11596,7 @@ function nativeTypedArrayElementSize(kind: NativeTypedArrayElementKind): number 
 			return 1;
 		case "Int16Array":
 		case "Uint16Array":
+		case "Float16Array":
 			return 2;
 		case "Int32Array":
 		case "Uint32Array":
@@ -20901,14 +20928,7 @@ function emitInstruction(
 			) {
 				const array = `__typed_load_${ip}`;
 				const bits = `mal_scalar_load_native_u${elementSize * 8}(${array}->buffer->data + ${array}->byte_offset + (usize)(u32)(${index}) * ${elementSize})`;
-				const value =
-					nativePlan.elementKind === "Float64Array"
-						? `mal_scalar_f64_from_bits(${bits})`
-						: nativePlan.elementKind === "Float32Array"
-							? `mal_scalar_f32_from_bits(${bits})`
-							: nativePlan.elementKind.startsWith("Int")
-								? `mal_scalar_i${elementSize * 8}_from_bits(${bits})`
-								: bits;
+				const value = nativeTypedArrayValueFromBits(nativePlan.elementKind, bits);
 				return [
 					`MalTypedArrayObject *${array} = mal_value_to_typed_array_object(${emission.boxed(instruction.object)});`,
 					emission.storeNumber(instruction.dst, `(f64)(${value})`),
@@ -20959,11 +20979,8 @@ function emitInstruction(
 						? reps[instruction.value] === "int32"
 							? `(r${instruction.value} <= 0 ? 0 : r${instruction.value} >= 255 ? 255 : (u8) r${instruction.value})`
 							: `mal_typed_array_to_uint8_clamp(${numericValue})`
-						: nativePlan.elementKind === "Float64Array"
-							? `mal_scalar_f64_to_bits(${numericValue})`
-							: nativePlan.elementKind === "Float32Array"
-								? `mal_scalar_f32_to_bits((f32) ${numericValue})`
-								: `(u${elementSize * 8}) ${emission.nativeInt32Operand(instruction.value)!}`;
+						: (nativeFloatArrayBits(nativePlan.elementKind, numericValue) ??
+							`(u${elementSize * 8}) ${emission.nativeInt32Operand(instruction.value)!}`);
 				return [
 					`MalTypedArrayObject *${array} = mal_value_to_typed_array_object(${emission.boxed(instruction.object)});`,
 					`u32 ${index} = ${nativePlan.inBounds ? `(u32)(${key})` : `mal_vm_typed_array_numeric_index(${key})`};`,

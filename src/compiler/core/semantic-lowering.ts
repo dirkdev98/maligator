@@ -99,7 +99,10 @@ import {
 	unconfinedDynamicCode,
 } from "../shared/compiler-facts.ts";
 import type { CompilerProgramFacts } from "../shared/compiler-facts.ts";
-import { MAX_STRING_CONCAT_INPUTS } from "../shared/compiler-instruction.ts";
+import {
+	MAX_STRING_CONCAT_INPUTS,
+	NUMERIC_TYPED_ARRAY_KINDS,
+} from "../shared/compiler-instruction.ts";
 import type {
 	CompilerBinaryOperator,
 	CompilerInstruction,
@@ -820,15 +823,7 @@ const compilerIntrinsics = new Set<string>([
 	"BigInt",
 	"ArrayBuffer",
 	"SharedArrayBuffer",
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"Float32Array",
-	"Float64Array",
+	...NUMERIC_TYPED_ARRAY_KINDS,
 	"BigInt64Array",
 	"BigUint64Array",
 	"DataView",

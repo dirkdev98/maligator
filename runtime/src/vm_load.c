@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 111u
+#define WIRE_VERSION 112u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -233,6 +233,7 @@ static const i32 wire_intrinsics[] = {
     MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT,
     MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES,
     MAL_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE_NEXT,
+    MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR,
 };
 
 // ---- owned arena (chained calloc'd blocks; pointers stay stable, one free) ----

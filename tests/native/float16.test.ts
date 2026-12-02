@@ -1,4 +1,5 @@
-import { describe, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
 import {
 	assertResultPass,
 	buildNativeBinary,
@@ -9,12 +10,19 @@ describe("shared IEEE-754 binary16 conversion", () => {
 	it.each([
 		["compiled", true],
 		["interpreted", false],
-	])("covers DataView and Math.f16round in %s mode", (_name, compiled) => {
-		const binary = buildNativeBinary({
-			fixture: "tests/local/float16.js",
-			name: `float16-${compiled ? "compiled" : "interpreted"}`,
-			compiled,
-		});
-		assertResultPass(runToStdout(binary));
-	});
+	])(
+		"matches Node for binary16 conversions and view copies in %s mode",
+		(_name, compiled) => {
+			const fixture = "tests/local/float16.js";
+			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			const binary = buildNativeBinary({
+				fixture,
+				name: `float16-${compiled ? "compiled" : "interpreted"}`,
+				compiled,
+			});
+			const actual = runToStdout(binary);
+			assertResultPass(actual);
+			expect(actual).toBe(expected);
+		},
+	);
 });

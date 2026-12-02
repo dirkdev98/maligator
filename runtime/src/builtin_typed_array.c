@@ -251,10 +251,8 @@ static bool mal_ta_relative(MalVm *vm, MalValue value, u32 length, u32 fallback,
     return true;
 }
 
-static f64 mal_ta_span_number_at(
-    const MalTypedArraySpan *span, u32 index) {
-    u64 bits = mal_typed_array_span_load_bits(span, index);
-    switch (span->kind) {
+static f64 mal_ta_number_from_bits(MalTypedArrayKind kind, u64 bits) {
+    switch (kind) {
         case MAL_TA_INT8:
             return mal_scalar_i8_from_bits((u8) bits);
         case MAL_TA_UINT8:
@@ -270,11 +268,17 @@ static f64 mal_ta_span_number_at(
             return (u32) bits;
         case MAL_TA_FLOAT32:
             return (f64) mal_scalar_f32_from_bits((u32) bits);
+        case MAL_TA_FLOAT16:
+            return mal_float16_bits_to_f64((u16) bits);
         case MAL_TA_FLOAT64:
             return mal_scalar_f64_from_bits(bits);
         default:
             return 0;
     }
+}
+
+static f64 mal_ta_span_number_at(const MalTypedArraySpan *span, u32 index) {
+    return mal_ta_number_from_bits(span->kind, mal_typed_array_span_load_bits(span, index));
 }
 
 static bool mal_ta_span_matches(
@@ -348,6 +352,8 @@ static u64 mal_ta_number_bits(MalTypedArrayKind kind, f64 number) {
             return mal_ops_number_to_uint32(number);
         case MAL_TA_FLOAT32:
             return mal_scalar_f32_to_bits((f32) number);
+        case MAL_TA_FLOAT16:
+            return mal_float16_f64_to_bits(number);
         case MAL_TA_FLOAT64:
             return mal_scalar_f64_to_bits(number);
         default:
@@ -683,6 +689,7 @@ MAL_TA_CONSTRUCTOR(mal_ta_ctor_uint16, MAL_TA_UINT16)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_int32, MAL_TA_INT32)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_uint32, MAL_TA_UINT32)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_float32, MAL_TA_FLOAT32)
+MAL_TA_CONSTRUCTOR(mal_ta_ctor_float16, MAL_TA_FLOAT16)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_float64, MAL_TA_FLOAT64)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_bigint64, MAL_TA_BIGINT64)
 MAL_TA_CONSTRUCTOR(mal_ta_ctor_biguint64, MAL_TA_BIGUINT64)
@@ -696,6 +703,7 @@ static MalNativeFunctionCallback mal_ta_constructor_callbacks[MAL_TA_KIND_COUNT]
     [MAL_TA_INT32] = mal_ta_ctor_int32,
     [MAL_TA_UINT32] = mal_ta_ctor_uint32,
     [MAL_TA_FLOAT32] = mal_ta_ctor_float32,
+    [MAL_TA_FLOAT16] = mal_ta_ctor_float16,
     [MAL_TA_FLOAT64] = mal_ta_ctor_float64,
     [MAL_TA_BIGINT64] = mal_ta_ctor_bigint64,
     [MAL_TA_BIGUINT64] = mal_ta_ctor_biguint64,
@@ -1792,12 +1800,8 @@ static i32 mal_ta_compare_raw(
             break;
     }
 
-    f64 x = kind == MAL_TA_FLOAT32
-        ? (f64) mal_scalar_f32_from_bits((u32) a)
-        : mal_scalar_f64_from_bits(a);
-    f64 y = kind == MAL_TA_FLOAT32
-        ? (f64) mal_scalar_f32_from_bits((u32) b)
-        : mal_scalar_f64_from_bits(b);
+    f64 x = mal_ta_number_from_bits(kind, a);
+    f64 y = mal_ta_number_from_bits(kind, b);
     if (isnan(x)) {
         return isnan(y) ? 0 : 1;
     }
@@ -3113,7 +3117,6 @@ void mal_builtin_typed_array_install(MalVm *vm) {
     mal_builtin_members_define(vm, (MalObject *) ta_constructor, MAL_BUILTIN_MEMBER_typed_array_members_3);
     mal_intrinsic_define_species(vm, (MalObject *) ta_constructor);
 
-    // The eleven concrete TypedArray constructors / prototypes.
     for (i32 k = 0; k < MAL_TA_KIND_COUNT; k++) {
         MalTypedArrayKind kind = (MalTypedArrayKind) k;
         const byte *name = mal_typed_array_name(kind);

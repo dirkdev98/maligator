@@ -890,7 +890,7 @@ static MalValue mal_web_crypto_get_random_values(
         return mal_value_new_undefined();
     }
     MalTypedArrayObject *ta = mal_value_to_typed_array_object(args[0]);
-    if (ta->kind == MAL_TA_FLOAT32 || ta->kind == MAL_TA_FLOAT64) {
+    if (mal_typed_array_is_float(ta->kind)) {
         mal_dom_exception_throw(vm,
             "getRandomValues: floating-point TypedArrays are not supported",
             "TypeMismatchError");

@@ -5,28 +5,10 @@
 #include "./defaults.h"
 #include "array_buffer_object.h"
 #include "object.h"
+#include "typed_array_kind.h"
 #include "value.h"
 
 typedef struct MalVm MalVm;
-
-/**
- * The element type of a typed array view. Ordering is reused as the index into
- * the per-kind metadata tables (size / name / content type).
- */
-typedef enum MalTypedArrayKind {
-    MAL_TA_INT8,
-    MAL_TA_UINT8,
-    MAL_TA_UINT8_CLAMPED,
-    MAL_TA_INT16,
-    MAL_TA_UINT16,
-    MAL_TA_INT32,
-    MAL_TA_UINT32,
-    MAL_TA_FLOAT32,
-    MAL_TA_FLOAT64,
-    MAL_TA_BIGINT64,
-    MAL_TA_BIGUINT64,
-    MAL_TA_KIND_COUNT,
-} MalTypedArrayKind;
 
 typedef struct MalTypedArrayObject {
     MalObject object;
@@ -74,9 +56,6 @@ MalTypedArrayObject *mal_typed_array_object_new(
     bool length_tracking
 );
 
-/** Bytes per element for a kind. */
-u32 mal_typed_array_element_size(MalTypedArrayKind kind);
-
 /**
  * The span of a fixed-length view over an attached, unshared, fixed-size buffer.
  * Such a buffer keeps its length until it detaches, so the view stays within the
@@ -85,7 +64,6 @@ u32 mal_typed_array_element_size(MalTypedArrayKind kind);
  */
 static inline bool mal_typed_array_object_fixed_span(
     const MalTypedArrayObject *array, MalTypedArraySpan *out) {
-    static const u8 sizes[MAL_TA_KIND_COUNT] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8};
     const MalArrayBufferObject *buffer = array->buffer;
     if (buffer == nullptr || buffer->detached || buffer->resizable
         || buffer->shared_memory != nullptr || array->length_tracking) return false;
@@ -93,7 +71,7 @@ static inline bool mal_typed_array_object_fixed_span(
         .data = array->length == 0 ? nullptr : buffer->data + array->byte_offset,
         .length = array->length,
         .kind = array->kind,
-        .element_size = sizes[array->kind],
+        .element_size = mal_typed_array_element_size(array->kind),
         .shared = false,
     };
     return true;
@@ -118,9 +96,6 @@ static inline bool mal_typed_array_lend(
     *length = (int32_t) span.length;
     return true;
 }
-
-/** Whether a kind holds BigInt elements (BigInt64Array / BigUint64Array). */
-bool mal_typed_array_is_bigint(MalTypedArrayKind kind);
 
 /** The constructor name for a kind, e.g. "Int8Array". */
 const byte *mal_typed_array_name(MalTypedArrayKind kind);

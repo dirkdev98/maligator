@@ -1367,6 +1367,7 @@ withInputs(
 	[predicate(OBJECT, false, "Uint16Array"), "isUint16Array"],
 	[predicate(OBJECT, false, "Int32Array"), "isInt32Array"],
 	[predicate(OBJECT, false, "Uint32Array"), "isUint32Array"],
+	[predicate(OBJECT, false, "Float16Array"), "isFloat16Array"],
 	[predicate(OBJECT, false, "Float32Array"), "isFloat32Array"],
 	[predicate(OBJECT, false, "Float64Array"), "isFloat64Array"],
 	[predicate(OBJECT, false, "Map"), "isMap"],
@@ -1407,7 +1408,6 @@ withInputs(
 	[
 		noInputFact("The runtime always returns false for this unsupported brand."),
 		"isExternal",
-		"isFloat16Array",
 	],
 );
 

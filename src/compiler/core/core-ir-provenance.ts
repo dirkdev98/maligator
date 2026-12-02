@@ -14,6 +14,7 @@ import {
 	coreForeignRecordResults,
 	coreForeignSlots,
 } from "./core-foreign-calls.ts";
+import { coreNumericTypedArrayKind } from "./core-heap-brands.ts";
 import { coreExactCollectionBrand } from "./core-heap-brands.ts";
 import type { CoreExactCollectionBrand } from "./core-heap-brands.ts";
 import {
@@ -3514,18 +3515,6 @@ function reverseIndexedLengthLoopCandidates(
 	return candidates;
 }
 
-const NUMERIC_TYPED_ARRAY_INTRINSICS: ReadonlySet<string> = new Set([
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"Float32Array",
-	"Float64Array",
-]);
-
 function constructedIntrinsicName(
 	fn: CoreFunctionStore,
 	roots: ReadonlyMap<CoreValueId, CoreValueId>,
@@ -3643,9 +3632,8 @@ function iteratorCursorKind(
 		}
 	}
 	if (
-		(typeof exactTypedArray === "string" &&
-			NUMERIC_TYPED_ARRAY_INTRINSICS.has(exactTypedArray)) ||
-		(typeof intrinsic === "string" && NUMERIC_TYPED_ARRAY_INTRINSICS.has(intrinsic))
+		coreNumericTypedArrayKind(exactTypedArray) ||
+		coreNumericTypedArrayKind(intrinsic)
 	) {
 		return {
 			kind: "typed-array-iterator-cursor",

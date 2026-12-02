@@ -4493,6 +4493,8 @@ export function emitIntrinsic(
 			return "MAL_INTRINSIC_TYPED_ARRAY_INT32_CONSTRUCTOR";
 		case "Uint32Array":
 			return "MAL_INTRINSIC_TYPED_ARRAY_UINT32_CONSTRUCTOR";
+		case "Float16Array":
+			return "MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR";
 		case "Float32Array":
 			return "MAL_INTRINSIC_TYPED_ARRAY_FLOAT32_CONSTRUCTOR";
 		case "Float64Array":

@@ -11,20 +11,6 @@
 #include "vm.h"
 #include "vm_ops.h"
 
-static const u32 mal_typed_array_sizes[MAL_TA_KIND_COUNT] = {
-    [MAL_TA_INT8] = 1,
-    [MAL_TA_UINT8] = 1,
-    [MAL_TA_UINT8_CLAMPED] = 1,
-    [MAL_TA_INT16] = 2,
-    [MAL_TA_UINT16] = 2,
-    [MAL_TA_INT32] = 4,
-    [MAL_TA_UINT32] = 4,
-    [MAL_TA_FLOAT32] = 4,
-    [MAL_TA_FLOAT64] = 8,
-    [MAL_TA_BIGINT64] = 8,
-    [MAL_TA_BIGUINT64] = 8,
-};
-
 static const byte *const mal_typed_array_names[MAL_TA_KIND_COUNT] = {
     [MAL_TA_INT8] = "Int8Array",
     [MAL_TA_UINT8] = "Uint8Array",
@@ -33,19 +19,12 @@ static const byte *const mal_typed_array_names[MAL_TA_KIND_COUNT] = {
     [MAL_TA_UINT16] = "Uint16Array",
     [MAL_TA_INT32] = "Int32Array",
     [MAL_TA_UINT32] = "Uint32Array",
+    [MAL_TA_FLOAT16] = "Float16Array",
     [MAL_TA_FLOAT32] = "Float32Array",
     [MAL_TA_FLOAT64] = "Float64Array",
     [MAL_TA_BIGINT64] = "BigInt64Array",
     [MAL_TA_BIGUINT64] = "BigUint64Array",
 };
-
-u32 mal_typed_array_element_size(MalTypedArrayKind kind) {
-    return mal_typed_array_sizes[kind];
-}
-
-bool mal_typed_array_is_bigint(MalTypedArrayKind kind) {
-    return kind >= MAL_TA_BIGINT64;
-}
 
 const byte *mal_typed_array_name(MalTypedArrayKind kind) {
     return mal_typed_array_names[kind];
@@ -69,8 +48,8 @@ MalTypedArrayObject *mal_typed_array_object_new(
     array->length_tracking = length_tracking;
     array->is_buffer = false;
     array->fixed_element_kind = buffer != nullptr && !buffer->resizable &&
-        !buffer->shared && !buffer->immutable && !length_tracking && kind < MAL_TA_BIGINT64 &&
-        (u64) byte_offset + (u64) length * mal_typed_array_sizes[kind] <= buffer->byte_length
+        !buffer->shared && !buffer->immutable && !length_tracking && !mal_typed_array_is_bigint(kind) &&
+        (u64) byte_offset + (u64) length * mal_typed_array_element_size(kind) <= buffer->byte_length
         ? (u8) kind : MAL_TA_KIND_COUNT;
     array->runtime_image_entry = -1;
 
@@ -91,7 +70,7 @@ bool mal_typed_array_object_extent(
         mal_array_buffer_object_refresh_shared_length(buffer);
     }
 
-    u32 size = mal_typed_array_sizes[array->kind];
+    u32 size = mal_typed_array_element_size(array->kind);
     if (array->length_tracking) {
         if (array->byte_offset > buffer->byte_length) {
             *length = 0;
@@ -124,7 +103,7 @@ bool mal_typed_array_object_is_out_of_bounds(const MalTypedArrayObject *array) {
 }
 
 u32 mal_typed_array_object_byte_length(const MalTypedArrayObject *array) {
-    return mal_typed_array_object_length(array) * mal_typed_array_sizes[array->kind];
+    return mal_typed_array_object_length(array) * mal_typed_array_element_size(array->kind);
 }
 
 bool mal_typed_array_object_span(
@@ -133,7 +112,7 @@ bool mal_typed_array_object_span(
     if (!mal_typed_array_object_extent(array, &length)) {
         return false;
     }
-    u32 element_size = mal_typed_array_sizes[array->kind];
+    u32 element_size = mal_typed_array_element_size(array->kind);
     *out = (MalTypedArraySpan) {
         .data = length == 0 ? nullptr : array->buffer->data + array->byte_offset,
         .length = length,
@@ -220,6 +199,8 @@ MalValue mal_typed_array_object_numeric_load(
             return (u32) bits <= INT32_MAX
                 ? mal_value_from_i32((i32) (u32) bits)
                 : mal_ops_number_value((f64) (u32) bits);
+        case MAL_TA_FLOAT16:
+            return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64((u16) bits));
         case MAL_TA_FLOAT32:
             return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits((u32) bits));
         case MAL_TA_FLOAT64:
@@ -253,6 +234,8 @@ MalValue mal_typed_array_object_get(MalVm *vm, MalTypedArrayObject *array, u32 i
             u32 value = (u32) bits;
             return value <= INT32_MAX ? mal_value_from_i32((i32) value) : mal_ops_number_value((f64) value);
         }
+        case MAL_TA_FLOAT16:
+            return mal_value_from_f64_convert_nan(mal_float16_bits_to_f64((u16) bits));
         case MAL_TA_FLOAT32:
             return mal_value_from_f64_convert_nan((f64) mal_scalar_f32_from_bits(
                 (u32) bits));
@@ -312,6 +295,9 @@ bool mal_typed_array_coerce_element_bits(
             case MAL_TA_INT32:
             case MAL_TA_UINT32:
                 bits = mal_ops_number_to_uint32(number);
+                break;
+            case MAL_TA_FLOAT16:
+                bits = mal_float16_f64_to_bits(number);
                 break;
             case MAL_TA_FLOAT32: {
                 f32 v = (f32) number;

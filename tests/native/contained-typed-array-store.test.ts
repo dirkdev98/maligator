@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
+import { NUMERIC_TYPED_ARRAY_KINDS as kinds } from "../../src/compiler/shared/compiler-instruction.ts";
 import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -12,17 +13,6 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-const kinds = [
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"Float32Array",
-	"Float64Array",
-];
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-contained-typed-store-"));
 const fixture = path.join(outDir, "stores.js");
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -120,7 +110,7 @@ describe("contained numeric TypedArray stores", () => {
 describe("contained numeric TypedArrays in fixed storage regions", () => {
 	const regionFixture = path.join(outDir, "regions.js");
 	// The perf-stats runtime counts admitted region views per element kind.
-	const statsViews: Record<string, string> = {
+	const statsViews: Record<(typeof kinds)[number], string> = {
 		Int8Array: "i8_views",
 		Uint8Array: "u8_views",
 		Uint8ClampedArray: "u8c_views",
@@ -128,6 +118,7 @@ describe("contained numeric TypedArrays in fixed storage regions", () => {
 		Uint16Array: "u16_views",
 		Int32Array: "i32_views",
 		Uint32Array: "u32_views",
+		Float16Array: "f16_views",
 		Float32Array: "f32_views",
 		Float64Array: "f64_views",
 	};

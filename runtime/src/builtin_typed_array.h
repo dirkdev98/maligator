@@ -6,7 +6,7 @@
 #include "vm.h"
 
 /**
- * Install %TypedArray% / %TypedArray%.prototype and the eleven concrete
+ * Install %TypedArray% / %TypedArray%.prototype and the concrete
  * TypedArray constructors and prototypes.
  */
 void mal_builtin_typed_array_install(MalVm *vm);

@@ -1,3 +1,4 @@
+import { NUMERIC_TYPED_ARRAY_KINDS } from "../shared/compiler-instruction.ts";
 import type { CompilerNumericTypedArrayKind } from "../shared/compiler-instruction.ts";
 
 export type CoreNumericTypedArrayKind = CompilerNumericTypedArrayKind;
@@ -10,22 +11,14 @@ export type CoreExactHeapBrand =
 // Null has no normal result yet; undefined has no brand constraint.
 export type CoreHeapBrandState = CoreExactHeapBrand | null | undefined;
 
-const NUMERIC_TYPED_ARRAY_KINDS: ReadonlySet<string> = new Set([
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"Float32Array",
-	"Float64Array",
-]);
+const numericTypedArrayKindNames: ReadonlySet<string> = new Set(
+	NUMERIC_TYPED_ARRAY_KINDS,
+);
 
 export function coreNumericTypedArrayKind(
 	value: unknown,
 ): CoreNumericTypedArrayKind | undefined {
-	return typeof value === "string" && NUMERIC_TYPED_ARRAY_KINDS.has(value)
+	return typeof value === "string" && numericTypedArrayKindNames.has(value)
 		? (value as CoreNumericTypedArrayKind)
 		: undefined;
 }

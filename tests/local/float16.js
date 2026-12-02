@@ -1,3 +1,6 @@
+import { Buffer } from "node:buffer";
+import { types } from "node:util";
+
 const results = [];
 
 function check(name, condition) {
@@ -93,6 +96,34 @@ check(
 	Math.f16round(Infinity) === Infinity && Math.f16round(-Infinity) === -Infinity,
 );
 check("Math NaN", Number.isNaN(Math.f16round(NaN)));
+
+const half = new Float16Array(consistencyInputs.length + 1);
+half.set(consistencyInputs);
+half[consistencyInputs.length] = 1 + 2 ** -11 + 2 ** -52;
+console.log("stored words", new Uint16Array(half.buffer).join(","));
+console.log(
+	"loaded values",
+	Array.from(half, (value) => (Object.is(value, -0) ? "-0" : String(value))).join(","),
+);
+
+const words = Uint16Array.of(0, 0x7d55, 0x8000, 0, 0xbc00);
+const source = new Float16Array(words.buffer, 2);
+const clone = structuredClone({ source, words });
+const sorted = source.toSorted();
+console.log(
+	"sorted values",
+	Array.from(sorted, (value) => (Object.is(value, -0) ? "-0" : String(value))).join(","),
+);
+console.log(
+	"clone",
+	types.isFloat16Array(clone.source),
+	clone.source.byteOffset,
+	clone.source.buffer === clone.words.buffer,
+	clone.words.buffer !== words.buffer,
+);
+console.log("same-kind copy", new Uint16Array(new Float16Array(source).buffer).join(","));
+console.log("converted bytes", Buffer.from(Float16Array.of(1.75, -1.5, 257)).join(","));
+console.log("copied bytes", Buffer.copyBytesFrom(source).toString("hex"));
 
 for (const [name, passed] of results) {
 	if (!passed) console.log("FAIL: " + name);

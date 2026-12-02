@@ -25,6 +25,8 @@ static f64 mal_byte_array_span_number_at(
             return mal_scalar_i32_from_bits((u32) bits);
         case MAL_TA_UINT32:
             return (u32) bits;
+        case MAL_TA_FLOAT16:
+            return mal_float16_bits_to_f64((u16) bits);
         case MAL_TA_FLOAT32:
             return (f64) mal_scalar_f32_from_bits((u32) bits);
         case MAL_TA_FLOAT64:

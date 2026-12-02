@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defaults.h"
+#include "typed_array_kind.h"
 
 struct MalString;
 
@@ -247,7 +248,7 @@ typedef struct MalPerfStats {
     u64 fixed_typed_array_region_admissions;
     u64 fixed_typed_array_region_f64_admissions;
     u64 fixed_typed_array_region_expected_admissions;
-    u64 fixed_typed_array_region_views[9];
+    u64 fixed_typed_array_region_views[MAL_TA_KIND_COUNT];
     u64 fixed_typed_array_affine_regions;
     u64 fixed_typed_array_stride_regions;
     u64 fixed_data_view_region_views;

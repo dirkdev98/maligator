@@ -18,6 +18,7 @@ import { NODE_EXPORT_GROUPS } from "../frontend/builtin-member-data.ts";
 import type { HostExportSelection } from "../frontend/host-export-uses.ts";
 import { DATA_VIEW_ACCESSOR_TYPES } from "../shared/builtin-registry.ts";
 import {
+	NUMERIC_TYPED_ARRAY_KINDS,
 	COMPILER_CLASS_ACCESSOR_COMPARISONS,
 	linkClassAccessorSite,
 } from "../shared/compiler-instruction.ts";
@@ -143,7 +144,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 492;
+export const COMPILER_ARTIFACT_VERSION = 493;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -420,26 +421,14 @@ function sameOptionalFunctionTargets(
 	);
 }
 
-const TAGGED_NUMERIC_TYPED_ARRAY_KINDS = [
-	"Int8Array",
-	"Uint8Array",
-	"Uint8ClampedArray",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"Float32Array",
-	"Float64Array",
-] as const satisfies ReadonlyArray<CompilerNumericTypedArrayKind>;
-
 function taggedNumericTypedArrayKind(kind: CompilerNumericTypedArrayKind): number {
-	const tag = (TAGGED_NUMERIC_TYPED_ARRAY_KINDS as ReadonlyArray<string>).indexOf(kind);
+	const tag = NUMERIC_TYPED_ARRAY_KINDS.indexOf(kind);
 	if (tag < 0) throw new RangeError("program-image-codec: invalid TypedArray kind");
 	return tag;
 }
 
 function numericTypedArrayKindFromTag(tag: number): CompilerNumericTypedArrayKind {
-	const kind = TAGGED_NUMERIC_TYPED_ARRAY_KINDS[tag];
+	const kind = NUMERIC_TYPED_ARRAY_KINDS[tag];
 	if (kind === undefined) {
 		throw new RangeError("program-image-codec: invalid TypedArray kind tag");
 	}

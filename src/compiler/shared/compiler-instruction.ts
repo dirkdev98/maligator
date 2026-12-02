@@ -36,17 +36,20 @@ export const GUARDED_SEMANTIC_EPOCH_MASKS = {
 	"primordial-bindings": 32,
 } as const satisfies Record<GuardedSemanticEpochFamily, number>;
 
-/** Numeric TypedArray brands whose element access produces a Number. */
-export type CompilerNumericTypedArrayKind =
-	| "Int8Array"
-	| "Uint8Array"
-	| "Uint8ClampedArray"
-	| "Int16Array"
-	| "Uint16Array"
-	| "Int32Array"
-	| "Uint32Array"
-	| "Float32Array"
-	| "Float64Array";
+/** Number-valued typed arrays in compiler artifact tag order. */
+export const NUMERIC_TYPED_ARRAY_KINDS = [
+	"Int8Array",
+	"Uint8Array",
+	"Uint8ClampedArray",
+	"Int16Array",
+	"Uint16Array",
+	"Int32Array",
+	"Uint32Array",
+	"Float32Array",
+	"Float64Array",
+	"Float16Array",
+] as const;
+export type CompilerNumericTypedArrayKind = (typeof NUMERIC_TYPED_ARRAY_KINDS)[number];
 
 export type CompilerExactCollectionBrand = "Map" | "Set" | "WeakMap" | "WeakSet";
 
@@ -1582,15 +1585,7 @@ export type CompilerIntrinsic =
 	| "BigInt"
 	| "ArrayBuffer"
 	| "SharedArrayBuffer"
-	| "Int8Array"
-	| "Uint8Array"
-	| "Uint8ClampedArray"
-	| "Int16Array"
-	| "Uint16Array"
-	| "Int32Array"
-	| "Uint32Array"
-	| "Float32Array"
-	| "Float64Array"
+	| CompilerNumericTypedArrayKind
 	| "BigInt64Array"
 	| "BigUint64Array"
 	| "DataView"

@@ -50,7 +50,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 111;
+export const WIRE_VERSION = 112;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -320,6 +320,7 @@ export const WIRE_INTRINSICS = [
 	"__generatorPrototypeNext",
 	"__arrayPrototypeValues",
 	"__arrayIteratorPrototypeNext",
+	"Float16Array",
 ] as const;
 const INTRINSIC_TAG = new Map<string, number>(
 	WIRE_INTRINSICS.map((name, i) => [name, i]),
