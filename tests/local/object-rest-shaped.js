@@ -117,6 +117,37 @@ check(
 		!("hidden" in accessorRest),
 );
 
+function copyAcrossMutation(layout, spread) {
+	const target = layout === "shaped" ? { omitted: 1 } : { omitted: 1, first: 0 };
+	Object.defineProperty(target, "first", {
+		enumerable: true,
+		get() {
+			delete target.removed;
+			target.added = 4;
+			Object.defineProperty(target, "wasHidden", { enumerable: true });
+			gc();
+			return 5;
+		},
+	});
+	target.removed = 2;
+	target.kept = 3;
+	Object.defineProperty(target, "wasHidden", { configurable: true, value: 6 });
+	const source = layout === "proxy" ? new Proxy(target, {}) : target;
+	const copy = spread ? { ...source } : omitStatic(source)[1];
+	const keys = spread ? "omitted,first,kept,wasHidden" : "first,kept,wasHidden";
+	check(
+		"copy snapshots keys and rechecks descriptors " + layout + " " + spread,
+		Object.keys(copy).join(",") === keys &&
+			copy.first === 5 &&
+			copy.kept === 3 &&
+			copy.wasHidden === 6,
+	);
+}
+for (const layout of ["shaped", "dictionary", "proxy"]) {
+	copyAcrossMutation(layout, false);
+	copyAcrossMutation(layout, true);
+}
+
 const wideSource = { omitted: "drop" };
 for (let i = 0; i < 40; i++) wideSource["field-" + i] = i;
 const [, wideRest] = omitStatic(wideSource);

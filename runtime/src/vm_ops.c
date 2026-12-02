@@ -10868,6 +10868,40 @@ static void mal_vm_define_copied_property(MalObject *target, MalKey key, MalValu
     mal_object_define_own(target, key, &data);
 }
 
+static bool mal_vm_copy_excludes(MalKey key, const MalKey *excluded, i32 count) {
+    for (i32 i = 0; i < count; i++) {
+        MAL_PERF_COUNT(copy_data_linear_exclusion_checks);
+        if (excluded[i].kind == key.kind && mal_key_value_equals(excluded[i].value, key.value))
+            return true;
+    }
+    return false;
+}
+
+static bool mal_vm_copy_own_properties(
+    MalVm *vm, MalValue target, MalValue source, const MalKey *excluded, i32 excluded_count
+) {
+    MalValue roots[] = {target, source};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalRootedKeySnapshot keys;
+    mal_rooted_key_snapshot_init(&keys);
+    bool ok = mal_rooted_key_snapshot_own_keys(vm, source, &keys);
+    for (usize index = 0; ok && index < keys.count; index++) {
+        MalKey key = keys.keys[index];
+        if (mal_vm_copy_excludes(key, excluded, excluded_count)) continue;
+        MalPropertyDesc desc;
+        bool present;
+        ok = mal_vm_get_own_property(vm, source, key, &present, &desc);
+        if (!ok || !present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        MalValue value;
+        ok = mal_vm_get_property(vm, source, key, &value);
+        if (ok) mal_vm_define_copied_property(mal_value_to_object(target), key, value);
+    }
+    mal_rooted_key_snapshot_dispose(&keys);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
 MalValue mal_vm_op_copy_data_properties(
     MalVm *vm, MalValue source, const MalValue *excluded_keys, i32 excluded_count,
     u8 copy_mode, u8 trailing_capacity
@@ -10882,7 +10916,6 @@ MalValue mal_vm_op_copy_data_properties(
     MalKey excluded[excluded_count > 0 ? excluded_count : 1];
     MalValue excluded_roots[excluded_count > 0 ? excluded_count : 1];
     MalRootSpan excluded_span;
-    i32 converted_count = 0;
     for (i32 i = 0; i < excluded_count; i++) {
         excluded_roots[i] = mal_value_new_undefined();
     }
@@ -10893,20 +10926,7 @@ MalValue mal_vm_op_copy_data_properties(
             return mal_value_new_undefined();
         }
         excluded_roots[i] = excluded[i].value;
-        converted_count++;
     }
-
-    #define MAL_COPY_KEY_EXCLUDED(candidate, result) do { \
-        (result) = false; \
-        for (i32 excluded_index = 0; excluded_index < converted_count; excluded_index++) { \
-            MAL_PERF_COUNT(copy_data_linear_exclusion_checks); \
-            if (excluded[excluded_index].kind == (candidate).kind && \
-                mal_key_value_equals(excluded[excluded_index].value, (candidate).value)) { \
-                (result) = true; \
-                break; \
-            } \
-        } \
-    } while (0)
 
     MalObject *prototype = mal_value_to_object(
         vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
@@ -10930,9 +10950,7 @@ MalValue mal_vm_op_copy_data_properties(
                     eligible = false;
                     break;
                 }
-                bool skip;
-                MAL_COPY_KEY_EXCLUDED(key, skip);
-                if (skip || (prop->attrs & MAL_PROPERTY_ENUMERABLE) == 0) {
+                if (mal_vm_copy_excludes(key, excluded, excluded_count) || (prop->attrs & MAL_PROPERTY_ENUMERABLE) == 0) {
                     continue;
                 }
                 result_shape = mal_shape_add_property(
@@ -10972,9 +10990,7 @@ MalValue mal_vm_op_copy_data_properties(
         while (mal_string_iterator_next(&iterator, &segment)) {
             for (usize i = 0; i < segment.length; i++) {
                 MalKey key = mal_key_index(offset + i);
-                bool skip;
-                MAL_COPY_KEY_EXCLUDED(key, skip);
-                if (skip) continue;
+                if (mal_vm_copy_excludes(key, excluded, excluded_count)) continue;
                 mal_vm_define_copied_property(
                     copy, key,
                     mal_value_from_string(mal_intrinsic_code_unit(
@@ -10983,71 +10999,11 @@ MalValue mal_vm_op_copy_data_properties(
             offset += segment.length;
         }
         mal_string_iterator_dispose(&iterator);
-    } else if (mal_value_is_proxy_object(source)) {
-        // CopyDataProperties through the traps: OwnPropertyKeys, then each
-        // remaining key's GetOwnProperty, and Get only for the enumerable ones.
-        MalValue keys_value;
-        if (!mal_vm_own_property_keys(vm, source, &keys_value)) {
-            ok = false;
-            goto done;
-        }
-        MalRootSpan keys_span;
-        mal_gc_root(&keys_span, &keys_value, 1);
-        MalArrayObject *keys = mal_value_to_array_object(keys_value);
-        for (u32 index = 0; ok && index < mal_array_object_length(keys); index++) {
-            MalValue key_value = mal_value_new_undefined();
-            mal_builtin_array_try_get(vm, keys_value, index, &key_value);
-            MalKey key;
-            if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
-                ok = false;
-                break;
-            }
-            bool skip;
-            MAL_COPY_KEY_EXCLUDED(key, skip);
-            if (skip) continue;
-            bool present;
-            MalPropertyDesc desc;
-            if (!mal_vm_get_own_property(vm, source, key, &present, &desc)) {
-                ok = false;
-                break;
-            }
-            if (!present || (desc.flags & MAL_PROPERTY_ENUMERABLE) == 0) continue;
-            MalValue value;
-            if (!mal_vm_get_property(vm, source, key, &value)) {
-                ok = false;
-                break;
-            }
-            mal_vm_define_copied_property(copy, key, value);
-        }
-        mal_gc_unroot(&keys_span);
     } else if (mal_value_is_object(source)) {
-        MalPropertyIter iter;
-        mal_property_iter_init(&iter, mal_value_to_object(source), MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER);
-
-        MalKey key;
-        MalPropertyDesc desc;
-        while (mal_property_iter_next(&iter, &key, &desc)) {
-            bool skip;
-            MAL_COPY_KEY_EXCLUDED(key, skip);
-            if (skip) {
-                continue;
-            }
-
-            MalValue value;
-            if (!mal_vm_desc_read(vm, desc, source, &value)) {
-                ok = false;
-                goto done;
-            }
-
-            mal_vm_define_copied_property(copy, key, value);
-        }
+        ok = mal_vm_copy_own_properties(vm, copy_root, source, excluded, excluded_count);
     }
-    // Other primitives carry no own enumerable properties.
-
-done:
     mal_gc_unroot(&copy_span);
     mal_gc_unroot(&excluded_span);
-    #undef MAL_COPY_KEY_EXCLUDED
     return ok ? mal_value_from_object(copy) : mal_value_new_undefined();
 }
 
@@ -11245,25 +11201,7 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
     }
     MAL_PERF_COUNT(merge_data_fallbacks);
 
-    MalValue roots[] = {target_value, source};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalRootedKeySnapshot keys;
-    mal_rooted_key_snapshot_init(&keys);
-    bool ok = mal_rooted_key_snapshot_own_keys(vm, source, &keys);
-    for (usize index = 0; ok && index < keys.count; index++) {
-        MalKey key = keys.keys[index];
-        bool present;
-        MalPropertyDesc desc;
-        if (!mal_vm_get_own_property(vm, source, key, &present, &desc)) break;
-        if (!present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
-        MalValue value;
-        if (!mal_vm_get_property(vm, source, key, &value)) break;
-
-        mal_vm_define_copied_property(target, key, value);
-    }
-    mal_rooted_key_snapshot_dispose(&keys);
-    mal_gc_unroot(&root);
+    mal_vm_copy_own_properties(vm, target_value, source, nullptr, 0);
 }
 
 void mal_op_merge_data_properties(MalCallable *callable, const MalInstruction *instruction) {
