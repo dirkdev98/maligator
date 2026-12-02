@@ -2189,6 +2189,7 @@ typedef struct MalVm {
     MalShapeAppendPlan node_http_server_response_constructor_append_plan;
     MalShapeAppendPlan node_http_server_response_dispatch_append_plan;
 
+    struct MalShape *node_path_parse_shape;
     struct MalShape *node_url_instance_shape;
 
     /** StringDecoder `{ encoding, pending }` state and branded decoder layouts. */

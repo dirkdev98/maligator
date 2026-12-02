@@ -18,6 +18,26 @@ const results = [
 		relative("/a/b", "/a/c"),
 	],
 ];
+const first = parse("");
+const second = parse("");
+first.name = "leaf";
+first.ext = ".txt";
+results.push([
+	"independent",
+	posix.format(first),
+	posix.format(second),
+	Object.keys(first),
+]);
+Object.defineProperty(first, "dir", {
+	get() {
+		this.base = "from-getter";
+		return "branch";
+	},
+});
+results.push(["redefined", posix.format(first)]);
+delete second.base;
+Object.setPrototypeOf(second, { base: "from-prototype" });
+results.push(["inherited", posix.format(second)]);
 Object.defineProperty(path, "posix", {
 	get() {
 		throw new Error("read");

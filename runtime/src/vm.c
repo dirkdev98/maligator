@@ -832,6 +832,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->node_http_server_response_root_append_plan = (MalShapeAppendPlan) {0};
     vm->node_http_server_response_constructor_append_plan = (MalShapeAppendPlan) {0};
     vm->node_http_server_response_dispatch_append_plan = (MalShapeAppendPlan) {0};
+    vm->node_path_parse_shape = nullptr;
     vm->node_url_instance_shape = nullptr;
     vm->node_string_decoder_state_shape = nullptr;
     vm->node_string_decoder_shape = nullptr;

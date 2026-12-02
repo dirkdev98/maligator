@@ -576,11 +576,40 @@ static MalValue mal_node_path_extname(
     return path_units(vm, &p[start_dot], (usize) (end - start_dot));
 }
 
-static bool path_get_named(
-    MalVm *vm, MalValue object, const char *name, MalValue *out
-) {
-    return mal_vm_get_property(
-        vm, object, mal_intrinsic_string_key(vm, (const byte *) name), out);
+typedef enum { PATH_ROOT, PATH_DIR, PATH_BASE, PATH_EXT, PATH_NAME, PATH_FIELD_COUNT } PathField;
+
+static MalShape *path_parse_shape(MalVm *vm) {
+    if (vm->node_path_parse_shape == nullptr) {
+        static const char *const names[PATH_FIELD_COUNT] = {
+            [PATH_ROOT] = "root", [PATH_DIR] = "dir", [PATH_BASE] = "base",
+            [PATH_EXT] = "ext", [PATH_NAME] = "name",
+        };
+        MalShape *shape = mal_shape_root(&vm->heap);
+        for (usize i = 0; i < countof(names); i++) {
+            shape = mal_shape_add_property(shape, mal_intrinsic_string_key(vm, (const byte *) names[i]),
+                MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        }
+        vm->node_path_parse_shape = shape;
+    }
+    return vm->node_path_parse_shape;
+}
+
+static MalValue path_parse_object(MalVm *vm, const MalValue *fields) {
+    return mal_value_from_object(mal_object_new_shaped(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+        path_parse_shape(vm), fields, PATH_FIELD_COUNT));
+}
+
+static bool path_get_named(MalVm *vm, MalValue receiver, PathField field, MalValue *out) {
+    MalShape *shape = path_parse_shape(vm);
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
+        MalObject *object = mal_value_to_object(receiver);
+        if (object->shape == shape && mal_object_fields(object) != nullptr) {
+            *out = mal_object_field_load_shaped(object, field);
+            return true;
+        }
+    }
+    return mal_vm_get_property(vm, receiver, mal_key_from_value(shape->props[field].key), out);
 }
 
 static bool path_append_value(
@@ -612,15 +641,15 @@ static MalValue path_format_with(MalVm *vm, const MalValue *args, i32 argc, c16 
         return mal_value_new_undefined();
     }
 
-    if (!path_get_named(vm, roots[0], "dir", &roots[1])) goto fail;
+    if (!path_get_named(vm, roots[0], PATH_DIR, &roots[1])) goto fail;
     if (!mal_value_is_truthy(roots[1])
-        && !path_get_named(vm, roots[0], "root", &roots[1])) goto fail;
+        && !path_get_named(vm, roots[0], PATH_ROOT, &roots[1])) goto fail;
 
-    if (!path_get_named(vm, roots[0], "base", &roots[3])) goto fail;
+    if (!path_get_named(vm, roots[0], PATH_BASE, &roots[3])) goto fail;
     if (!mal_value_is_truthy(roots[3])) {
         MalPathBuf base;
         path_buf_init(&base);
-        if (!path_get_named(vm, roots[0], "name", &roots[4])) {
+        if (!path_get_named(vm, roots[0], PATH_NAME, &roots[4])) {
             path_buf_free(&base);
             goto fail;
         }
@@ -629,7 +658,7 @@ static MalValue path_format_with(MalVm *vm, const MalValue *args, i32 argc, c16 
             path_buf_free(&base);
             goto fail;
         }
-        if (!path_get_named(vm, roots[0], "ext", &roots[5])) {
+        if (!path_get_named(vm, roots[0], PATH_EXT, &roots[5])) {
             path_buf_free(&base);
             goto fail;
         }
@@ -658,7 +687,7 @@ static MalValue path_format_with(MalVm *vm, const MalValue *args, i32 argc, c16 
         mal_gc_unroot(&root);
         return result;
     }
-    if (!path_get_named(vm, roots[0], "root", &roots[2])) goto fail;
+    if (!path_get_named(vm, roots[0], PATH_ROOT, &roots[2])) goto fail;
     MalPathBuf output;
     path_buf_init(&output);
     if (!path_append_value(vm, &output, roots[1], &roots[6])) {
@@ -694,14 +723,6 @@ static MalValue mal_node_path_format(
     return path_format_with(vm, args, argc, PATH_SEP);
 }
 
-static void path_parse_define(
-    MalVm *vm, MalObject *object, const char *name, MalValue value
-) {
-    mal_intrinsic_define_data(vm, object, (const byte *) name, value,
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE
-            | MAL_PROPERTY_CONFIGURABLE);
-}
-
 static MalValue mal_node_path_parse(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee
@@ -714,21 +735,15 @@ static MalValue mal_node_path_parse(
             argc >= 1 ? args[0] : mal_value_new_undefined(), "path", &string)) {
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {
-        mal_value_from_object(mal_intrinsic_new_object(vm)),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
+    MalValue empty = path_ascii(vm, "");
+    MalValue roots[] = {mal_value_from_string(string), empty, empty, empty, empty, empty};
+    MalValue *fields = &roots[1];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    for (usize i = 1; i < countof(roots); ++i) {
-        roots[i] = path_ascii(vm, "");
-    }
     const c16 *units = mal_string_code_units(string);
     i64 length = (i64) mal_string_length(string);
     bool absolute = length > 0 && units[0] == PATH_SEP;
-    if (absolute) roots[1] = path_ascii(vm, "/");
+    if (absolute) fields[PATH_ROOT] = path_ascii(vm, "/");
     i64 start = absolute ? 1 : 0;
     i64 start_dot = -1;
     i64 start_part = 0;
@@ -760,31 +775,25 @@ static MalValue mal_node_path_parse(
     }
     if (end != -1) {
         i64 part_start = start_part == 0 && absolute ? 1 : start_part;
-        roots[3] = path_units(
+        fields[PATH_BASE] = path_units(
             vm, units + part_start, (usize) (end - part_start));
         if (start_dot == -1 || pre_dot_state == 0
             || (pre_dot_state == 1 && start_dot == end - 1
                 && start_dot == start_part + 1)) {
-            roots[5] = roots[3];
+            fields[PATH_NAME] = fields[PATH_BASE];
         } else {
-            roots[4] = path_units(
+            fields[PATH_EXT] = path_units(
                 vm, units + start_dot, (usize) (end - start_dot));
-            roots[5] = path_units(
+            fields[PATH_NAME] = path_units(
                 vm, units + part_start, (usize) (start_dot - part_start));
         }
     }
     if (start_part > 0) {
-        roots[2] = path_units(vm, units, (usize) (start_part - 1));
+        fields[PATH_DIR] = path_units(vm, units, (usize) (start_part - 1));
     } else if (absolute) {
-        roots[2] = path_ascii(vm, "/");
+        fields[PATH_DIR] = path_ascii(vm, "/");
     }
-    MalObject *result = mal_value_to_object(roots[0]);
-    path_parse_define(vm, result, "root", roots[1]);
-    path_parse_define(vm, result, "dir", roots[2]);
-    path_parse_define(vm, result, "base", roots[3]);
-    path_parse_define(vm, result, "ext", roots[4]);
-    path_parse_define(vm, result, "name", roots[5]);
-    MalValue value = roots[0];
+    MalValue value = path_parse_object(vm, fields);
     mal_gc_unroot(&root);
     return value;
 }
@@ -2086,9 +2095,9 @@ static MalValue mal_node_path_win32_parse(
     if (!path_require_string(vm, argc >= 1 ? args[0] : mal_value_new_undefined(), "path", &s)) {
         return mal_value_new_undefined();
     }
-    MalValue roots[] = {mal_value_from_string(s), path_ascii(vm, ""), path_ascii(vm, ""), path_ascii(vm, ""),
-        path_ascii(vm, ""), path_ascii(vm, ""), mal_value_new_undefined()};
-    enum { P_PATH, P_ROOT, P_DIR, P_BASE, P_EXT, P_NAME, P_OBJECT };
+    MalValue empty = path_ascii(vm, "");
+    MalValue roots[] = {mal_value_from_string(s), empty, empty, empty, empty, empty};
+    MalValue *fields = &roots[1];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     const c16 *path = mal_string_code_units(s);
@@ -2097,8 +2106,8 @@ static MalValue mal_node_path_win32_parse(
     i64 root_end = 0;
     c16 code = path[0];
     if (len == 1) {
-        if (win_is_sep(code)) roots[P_ROOT] = roots[P_DIR] = roots[P_PATH];
-        else roots[P_BASE] = roots[P_NAME] = roots[P_PATH];
+        if (win_is_sep(code)) fields[PATH_ROOT] = fields[PATH_DIR] = roots[0];
+        else fields[PATH_BASE] = fields[PATH_NAME] = roots[0];
         goto build;
     }
     if (win_is_sep(code)) {
@@ -2119,19 +2128,19 @@ static MalValue mal_node_path_win32_parse(
         }
     } else if (win_is_device_root(code) && path[1] == ':') {
         if (len <= 2) {
-            roots[P_ROOT] = roots[P_DIR] = roots[P_PATH];
+            fields[PATH_ROOT] = fields[PATH_DIR] = roots[0];
             goto build;
         }
         root_end = 2;
         if (win_is_sep(path[2])) {
             if (len == 3) {
-                roots[P_ROOT] = roots[P_DIR] = roots[P_PATH];
+                fields[PATH_ROOT] = fields[PATH_DIR] = roots[0];
                 goto build;
             }
             root_end = 3;
         }
     }
-    if (root_end > 0) roots[P_ROOT] = win_slice(vm, path, 0, root_end);
+    if (root_end > 0) fields[PATH_ROOT] = win_slice(vm, path, 0, root_end);
     {
         i64 start_dot = -1, start_part = root_end, end = -1, pre_dot_state = 0;
         bool matched_slash = true;
@@ -2152,23 +2161,17 @@ static MalValue mal_node_path_win32_parse(
         if (end != -1) {
             if (start_dot == -1 || pre_dot_state == 0
                 || (pre_dot_state == 1 && start_dot == end - 1 && start_dot == start_part + 1)) {
-                roots[P_BASE] = roots[P_NAME] = win_slice(vm, path, start_part, end);
+                fields[PATH_BASE] = fields[PATH_NAME] = win_slice(vm, path, start_part, end);
             } else {
-                roots[P_NAME] = win_slice(vm, path, start_part, start_dot);
-                roots[P_BASE] = win_slice(vm, path, start_part, end);
-                roots[P_EXT] = win_slice(vm, path, start_dot, end);
+                fields[PATH_NAME] = win_slice(vm, path, start_part, start_dot);
+                fields[PATH_BASE] = win_slice(vm, path, start_part, end);
+                fields[PATH_EXT] = win_slice(vm, path, start_dot, end);
             }
         }
-        roots[P_DIR] = start_part > 0 && start_part != root_end ? win_slice(vm, path, 0, start_part - 1) : roots[P_ROOT];
+        fields[PATH_DIR] = start_part > 0 && start_part != root_end ? win_slice(vm, path, 0, start_part - 1) : fields[PATH_ROOT];
     }
 build:
-    roots[P_OBJECT] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    path_parse_define(vm, mal_value_to_object(roots[P_OBJECT]), "root", roots[P_ROOT]);
-    path_parse_define(vm, mal_value_to_object(roots[P_OBJECT]), "dir", roots[P_DIR]);
-    path_parse_define(vm, mal_value_to_object(roots[P_OBJECT]), "base", roots[P_BASE]);
-    path_parse_define(vm, mal_value_to_object(roots[P_OBJECT]), "ext", roots[P_EXT]);
-    path_parse_define(vm, mal_value_to_object(roots[P_OBJECT]), "name", roots[P_NAME]);
-    MalValue result = roots[P_OBJECT];
+    MalValue result = path_parse_object(vm, fields);
     mal_gc_unroot(&root);
     return result;
 }
