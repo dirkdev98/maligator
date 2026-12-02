@@ -171,9 +171,14 @@ static generated-code size and helper counts do not establish runtime cost.
       generators, async functions, class constructors and functions that already have
       typed direct entries. A rest parameter needs the arguments in memory anyway, and
       Express's `debug(...args)` already defers its array, so a body entry would save it
-      little. Loads from `this` inside a body still compare its shape each time; carrying
-      the caller's class-cell proof into a second entry, or a summary of what callees
-      can change, would remove that.
+      little.
+
+- [ ] Trace the hot `this` reads outside the entry block and in methods with typed
+      direct entries before widening receiver proofs. A receiver-checked body entry
+      that carried the caller's class-cell proof through straight-line reads retired
+      only 0.36% fewer frozen self-compile instructions: calls, object stores and
+      control-flow joins end the proof, so it covered 11.2M of 213.3M ordinary-`this`
+      guard evaluations. Preserve revalidation when frame entry services another fiber.
 
 - [ ] Widen the guarded accessor reads. Expanded accessor bodies admit Int32 keys and
       compared Numbers only and leave other Numbers to the call, so an Int32 key needs no
