@@ -845,7 +845,7 @@ receiver binding when the ESM entry calls them. To run either kind under Node,
 write the files to a new directory.
 
 ```sh
-npm run --silent fuzz -- --seed 1063501081 --directory fuzz-case
+npm run --silent fuzz -- --seed 1837992297 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 

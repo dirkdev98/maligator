@@ -156,13 +156,13 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 it("replays each engine policy when all reducible choices are zeroed", () => {
 	for (const [seed, primordials, dynamic, intl] of [
 		[42, "locked", false, false],
-		[2616082615, "mutable", false, false],
+		[2047176503, "mutable", false, false],
 		[3663241916, "locked", true, false],
-		[3195926439, "mutable", true, false],
-		[937009284, "locked", false, true],
-		[3318362609, "mutable", false, true],
-		[408858366, "locked", true, true],
-		[2431568747, "mutable", true, true],
+		[624908707, "mutable", true, false],
+		[1250958754, "locked", false, true],
+		[534096743, "mutable", false, true],
+		[960710118, "locked", true, true],
+		[2372169869, "mutable", true, true],
 	] as const) {
 		const program = generate(seed);
 		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
@@ -339,7 +339,7 @@ it("rejects noisy confirmations even if every paired ratio is five", () => {
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
-	const seed = 1322331748;
+	const seed = 2160279106;
 	const original = generate(seed);
 	const choices = [...original.choices];
 	choices[2] = 0;

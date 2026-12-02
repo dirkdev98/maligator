@@ -96,6 +96,49 @@ const generatorLoops: Record<string, string> = {
 		"let seen; for (const value of walk()) { seen = value; break; } return seen;",
 };
 
+const streamCollectors: Record<string, { imports: string; consume: string }> = {
+	"collectPipeline()": {
+		imports:
+			'import { Readable, Writable } from "node:stream";\nimport { pipeline } from "node:stream/promises";',
+		consume: `await pipeline(input, new Writable({ objectMode: true,
+    write(item, encoding, done) { collected.push(item.n); done(); }
+  }));`,
+	},
+	"collectIterator()": {
+		imports: 'import { Readable } from "node:stream";',
+		consume: "for await (const item of input) collected.push(item.n);",
+	},
+	"collectTransform()": {
+		imports: 'import { Readable, Transform } from "node:stream";',
+		consume: `const transformed = input.pipe(new Transform({ objectMode: true,
+    transform(item, encoding, done) { done(null, { text: String(item.n) }); },
+    flush(done) { this.push({ text: "end" }); done(); }
+  }));
+  for await (const item of transformed) collected.push(item.text);`,
+	},
+};
+
+const batchOperations: Record<string, string> = {
+	"settleBatch()": `const entries = await Promise.allSettled(jobs);
+  answer = entries.map(e => e.status === "fulfilled" ? e.value : e.reason.name).join(",");`,
+	"firstFulfilled()": `try { answer = await Promise.any(jobs); }
+  catch (e) { answer = e.name + ":" + e.errors.map(reason => reason.name).join(","); }`,
+	"awaitEach()": `answer = "";
+  for (const job of jobs) {
+    try { answer += ":" + await job; }
+    catch (e) { answer += ":" + e.name; }
+  }`,
+};
+
+const arrayMutations: Record<string, string> = {
+	"pushPop()": "total += weight(values.pop()); values.push(item, item);",
+	"shiftUnshift()": "total += weight(values.shift()); values.unshift(item, item);",
+	"spliceMiddle()":
+		"const removed = values.splice(1, 2, item); total += removed.length + weight(removed[0]);",
+	"truncateRefill()":
+		"total += values.length + weight(values[values.length - 1]); values.length = 0; values.push(item, 2, 3);",
+};
+
 const families: Array<Family> = [
 	{
 		name: "integer",
@@ -2084,25 +2127,17 @@ function dispatch(name) {
 	},
 	{
 		name: "stream",
-		operations: ["collectPipeline()", "collectIterator()"],
+		operations: Object.keys(streamCollectors),
 		scenario(choose, operation) {
-			const pipeline = operation === "collectPipeline()";
+			const collector = streamCollectors[operation]!;
 			return {
 				async: true,
-				imports: pipeline
-					? 'import { Readable, Writable } from "node:stream";\nimport { pipeline } from "node:stream/promises";'
-					: 'import { Readable } from "node:stream";',
+				imports: collector.imports,
 				setup: `let chunks = [{ n: 1 }], collectedCount;
 async function ${operation} {
   const input = Readable.from(chunks, { objectMode: true });
   const collected = [];
-  ${
-		pipeline
-			? `await pipeline(input, new Writable({ objectMode: true,
-    write(item, encoding, done) { collected.push(item.n); done(); }
-  }));`
-			: "for await (const item of input) collected.push(item.n);"
-	}
+  ${collector.consume}
   collectedCount = collected.length;
   return collected.join("|");
 }`,
@@ -2872,6 +2907,222 @@ function snapshot(v) {
 				]),
 				result: 'result?.toString("hex")',
 				observations: [["equal", "result?.equals(expected)"]],
+			};
+		},
+	},
+	{
+		name: "array-mutation",
+		operations: Object.keys(arrayMutations),
+		scenario(choose, operation) {
+			const n = choose([3, 7, 11]);
+			return {
+				setup: `let input = [1, 2, 3], distance = 0, last;
+function weight(v) { return v === undefined ? -1 : typeof v === "object" ? v.n : v; }
+function ${operation} {
+  const values = [1, 2, 3];
+  let total = 0;
+  for (const item of input) {
+    values[values.length + distance] = item;
+    ${arrayMutations[operation]}
+  }
+  last = values;
+  return total;
+}`,
+				...change(choose, [
+					["mixed-elements", `input = [${n}, ${n}.5, { n: ${n + 1} }];`],
+					["sparse-write", `distance = 1024; input = [${n}, { n: ${n} }, 0.5];`],
+					["missing-input", `distance = 2; input = [, ${n}, undefined];`],
+				]),
+				observations: [
+					["length", "last.length"],
+					["entries", 'Object.keys(last).map(k => k + "=" + weight(last[k])).join(",")'],
+				],
+			};
+		},
+	},
+	{
+		name: "router",
+		operations: ["routeBatch()"],
+		scenario(choose) {
+			const id = choose([2, 7, 42]);
+			return {
+				setup: `const routes = [["GET", /^\\/item\\/(\\d+)$/], ["POST", /^\\/item$/], ["GET", /^\\/home$/]];
+let batch = [{ method: "GET", path: "/home" }], matches;
+function routeBatch() {
+  let total = 0;
+  matches = 0;
+  for (const request of batch) {
+    for (let i = 0; i < routes.length; i++) {
+      const [method, pattern] = routes[i];
+      if (request.method !== method) continue;
+      const match = pattern.exec(request.path);
+      if (match) { total += (i + 1) * 10 + Number(match[1] || 0); matches++; break; }
+    }
+  }
+  return total;
+}`,
+				...change(choose, [
+					[
+						"mixed-requests",
+						`batch = [{ path: "/item/${id}", method: "GET" }, { method: "POST", body: {}, path: "/item" }, { path: "/missing", method: "GET" }];`,
+					],
+					[
+						"inherited-method",
+						`batch = [Object.assign(Object.create({ method: "GET" }), { path: "/item/${id}" })];`,
+					],
+				]),
+				observations: [["matches", "matches"]],
+			};
+		},
+	},
+	{
+		name: "middleware",
+		operations: ["handleRequest()"],
+		scenario(choose) {
+			const amount = choose([2, 5, 9]);
+			return {
+				setup: `let request = { amount: 1 }, trace;
+const chain = [
+  (ctx, next) => { trace += "a"; const result = next(); trace += "z"; return result + 1; },
+  (ctx, next) => { trace += "b"; return ctx.denied ? -1 : next(); },
+  ctx => { trace += "c"; return ctx.amount * 2; },
+];
+function handleRequest() {
+  trace = "";
+  let index = 0;
+  function next() { return chain[index++](request, next); }
+  return next();
+}`,
+				...change(choose, [
+					["denied-request", `request = { denied: true, amount: ${amount} };`],
+					[
+						"inherited-amount",
+						`request = Object.assign(Object.create({ amount: ${amount} }), { denied: false });`,
+					],
+				]),
+				observations: [["trace", "trace"]],
+			};
+		},
+	},
+	{
+		name: "template-renderer",
+		operations: ["render()"],
+		scenario(choose) {
+			const name = choose(["oak", "elm", "ash"]);
+			return {
+				setup: `const template = "{{name}}/{{count}}/{{name}}";
+let data = { name: "fir", count: 1 };
+function render() {
+  return template.replace(/\\{\\{(\\w+)\\}\\}/g, (_, key) => String(data[key] ?? "?"));
+}`,
+				...change(choose, [
+					["optional-field", `data = { tag: true, name: "${name}" };`],
+					[
+						"accessor-field",
+						`data = { count: 0, get name() { calls++; return "${name}"; } };`,
+					],
+				]),
+				observations: [["reads", "calls"]],
+			};
+		},
+	},
+	{
+		name: "json-pipeline",
+		operations: ["transformRows()"],
+		scenario(choose) {
+			const n = choose([2, 7, 15]);
+			return {
+				setup: `let json = '[{"id":1,"value":2}]', selected;
+function transformRows() {
+  const rows = JSON.parse(json).filter(row => !row.hidden).map(row =>
+    ({ id: row.id, value: Number(row.value ?? row.meta?.value ?? 0) }));
+  selected = rows.length;
+  return JSON.stringify(rows);
+}`,
+				...change(choose, [
+					[
+						"nested-records",
+						`json = '[{"meta":{"value":${n}},"id":2},{"hidden":true,"id":3},{"id":4}]';`,
+					],
+					["mixed-records", `json = '[{"value":"${n}","id":5},{"id":6,"value":null}]';`],
+				]),
+				observations: [["selected", "selected"]],
+			};
+		},
+	},
+	{
+		name: "event-machine",
+		operations: ["runEvents()"],
+		scenario(choose) {
+			const n = choose([2, 5, 11]);
+			return {
+				imports: 'import { EventEmitter as MachineEvents } from "node:events";',
+				setup: `const bus = new MachineEvents();
+let events = [{ type: "start" }, { type: "add", n: 1 }], active, count;
+bus.on("start", () => { active = true; });
+bus.on("stop", () => { active = false; });
+bus.on("add", e => { if (active) count += e.n ?? e.data.n; });
+function runEvents() {
+  active = false;
+  count = 0;
+  for (const event of events) bus.emit(event.type, event);
+  return count;
+}`,
+				...change(choose, [
+					[
+						"stopped-state",
+						`events = [{ type: "start" }, { data: { n: ${n} }, type: "add" }, { type: "stop" }, { type: "add", n: 99 }];`,
+					],
+					[
+						"resumed-state",
+						`events = [{ type: "add", n: 99 }, { type: "start" }, { type: "add", data: { n: ${n} } }];`,
+					],
+				]),
+				observations: [["active", "active"]],
+			};
+		},
+	},
+	{
+		name: "async-batch",
+		operations: Object.keys(batchOperations),
+		scenario(choose, operation) {
+			const n = choose([3, 5, 11]);
+			return {
+				async: true,
+				setup: `let batch = [1, 2], visits, settled;
+function deferred(value, error) {
+  return { then(resolve, reject) {
+    visits++;
+    queueMicrotask(() => { if (error) reject(error); else resolve(value); });
+  } };
+}
+async function ${operation} {
+  visits = 0;
+  const jobs = batch.map(item => Promise.resolve(item));
+  const outcomes = jobs.map(p => p.then(v => "ok:" + v, e => "err:" + e.name));
+  let answer;
+  ${batchOperations[operation]}
+  settled = (await Promise.all(outcomes)).join(",");
+  return answer;
+}`,
+				...change(choose, [
+					[
+						"mixed-thenables",
+						`batch = [deferred(${n}), 2, deferred(0, new TypeError())];`,
+					],
+					[
+						"all-rejected",
+						"batch = [deferred(0, new RangeError()), deferred(0, new TypeError())];",
+					],
+					[
+						"repeated-thenable",
+						`const shared = deferred(${n}); batch = [shared, shared];`,
+					],
+				]),
+				observations: [
+					["visits", "visits"],
+					["settled", "settled"],
+				],
 			};
 		},
 	},
