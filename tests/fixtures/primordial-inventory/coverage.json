@@ -131017,6 +131017,142 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Event.prototype\",\"type\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "type",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"target\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "target",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"srcElement\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "srcElement",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"currentTarget\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "currentTarget",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"eventPhase\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "eventPhase",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"timeStamp\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "timeStamp",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"bubbles\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "bubbles",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"cancelable\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "cancelable",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"composed\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "composed",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"defaultPrevented\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "defaultPrevented",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"returnValue\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "returnValue",
+			"kind": "accessor",
+			"operations": [
+				"globalThis.Event.prototype.bubbles<get>",
+				"globalThis.Event.prototype.cancelBubble<set>"
+			],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"cancelBubble\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "cancelBubble",
+			"kind": "accessor",
+			"operations": [
+				"globalThis.Event.prototype.bubbles<get>",
+				"globalThis.Event.prototype.cancelBubble<set>"
+			],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype\",\"isTrusted\"]",
+			"owner": "globalThis.Event.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
+			"key": "isTrusted",
+			"kind": "accessor",
+			"operations": ["globalThis.Event.prototype.isTrusted<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Event.prototype\",\"preventDefault\"]",
 			"owner": "globalThis.Event.prototype",
 			"ownerPaths": ["MAL_INTRINSIC_EVENT_PROTOTYPE", "globalThis.Event.prototype"],
@@ -131097,6 +131233,166 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Event.prototype.bubbles<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.bubbles<get>",
+			"ownerPaths": ["globalThis.Event.prototype.bubbles<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.bubbles<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.bubbles<get>",
+			"ownerPaths": ["globalThis.Event.prototype.bubbles<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<set>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<set>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<set>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<set>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelable<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.cancelable<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelable<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelable<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.cancelable<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelable<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.composed<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.composed<get>",
+			"ownerPaths": ["globalThis.Event.prototype.composed<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.composed<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.composed<get>",
+			"ownerPaths": ["globalThis.Event.prototype.composed<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.currentTarget<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.currentTarget<get>",
+			"ownerPaths": ["globalThis.Event.prototype.currentTarget<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.currentTarget<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.currentTarget<get>",
+			"ownerPaths": ["globalThis.Event.prototype.currentTarget<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.defaultPrevented<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.defaultPrevented<get>",
+			"ownerPaths": ["globalThis.Event.prototype.defaultPrevented<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.defaultPrevented<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.defaultPrevented<get>",
+			"ownerPaths": ["globalThis.Event.prototype.defaultPrevented<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.eventPhase<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.eventPhase<get>",
+			"ownerPaths": ["globalThis.Event.prototype.eventPhase<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.eventPhase<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.eventPhase<get>",
+			"ownerPaths": ["globalThis.Event.prototype.eventPhase<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Event.prototype.initEvent\",\"length\"]",
 			"owner": "globalThis.Event.prototype.initEvent",
 			"ownerPaths": ["globalThis.Event.prototype.initEvent"],
@@ -131117,6 +131413,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Event.prototype.isTrusted<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.isTrusted<get>",
+			"ownerPaths": [
+				"MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER",
+				"globalThis.Event.prototype.isTrusted<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.isTrusted<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.isTrusted<get>",
+			"ownerPaths": [
+				"MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER",
+				"globalThis.Event.prototype.isTrusted<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Event.prototype.preventDefault\",\"length\"]",
 			"owner": "globalThis.Event.prototype.preventDefault",
 			"ownerPaths": ["globalThis.Event.prototype.preventDefault"],
@@ -131130,6 +131452,66 @@
 			"id": "[\"globalThis.Event.prototype.preventDefault\",\"name\"]",
 			"owner": "globalThis.Event.prototype.preventDefault",
 			"ownerPaths": ["globalThis.Event.prototype.preventDefault"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.returnValue<get>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.returnValue<get>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<set>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.returnValue<set>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<set>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<set>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.returnValue<set>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<set>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.srcElement<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.srcElement<get>",
+			"ownerPaths": ["globalThis.Event.prototype.srcElement<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.srcElement<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.srcElement<get>",
+			"ownerPaths": ["globalThis.Event.prototype.srcElement<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -131170,6 +131552,66 @@
 			"id": "[\"globalThis.Event.prototype.stopPropagation\",\"name\"]",
 			"owner": "globalThis.Event.prototype.stopPropagation",
 			"ownerPaths": ["globalThis.Event.prototype.stopPropagation"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.target<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.target<get>",
+			"ownerPaths": ["globalThis.Event.prototype.target<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.target<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.target<get>",
+			"ownerPaths": ["globalThis.Event.prototype.target<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.timeStamp<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.timeStamp<get>",
+			"ownerPaths": ["globalThis.Event.prototype.timeStamp<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.timeStamp<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.timeStamp<get>",
+			"ownerPaths": ["globalThis.Event.prototype.timeStamp<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.type<get>\",\"length\"]",
+			"owner": "globalThis.Event.prototype.type<get>",
+			"ownerPaths": ["globalThis.Event.prototype.type<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.type<get>\",\"name\"]",
+			"owner": "globalThis.Event.prototype.type<get>",
+			"ownerPaths": ["globalThis.Event.prototype.type<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -132366,6 +132808,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.MessageEvent.prototype\",\"initMessageEvent\"]",
+			"owner": "globalThis.MessageEvent.prototype",
+			"ownerPaths": ["globalThis.MessageEvent.prototype"],
+			"key": "initMessageEvent",
+			"kind": "data",
+			"operations": ["globalThis.MessageEvent.prototype.initMessageEvent"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.MessageEvent.prototype\",\"data\"]",
 			"owner": "globalThis.MessageEvent.prototype",
 			"ownerPaths": ["globalThis.MessageEvent.prototype"],
@@ -132429,6 +132881,26 @@
 			"id": "[\"globalThis.MessageEvent.prototype.data<get>\",\"name\"]",
 			"owner": "globalThis.MessageEvent.prototype.data<get>",
 			"ownerPaths": ["globalThis.MessageEvent.prototype.data<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.MessageEvent.prototype.initMessageEvent\",\"length\"]",
+			"owner": "globalThis.MessageEvent.prototype.initMessageEvent",
+			"ownerPaths": ["globalThis.MessageEvent.prototype.initMessageEvent"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.MessageEvent.prototype.initMessageEvent\",\"name\"]",
+			"owner": "globalThis.MessageEvent.prototype.initMessageEvent",
+			"ownerPaths": ["globalThis.MessageEvent.prototype.initMessageEvent"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -282351,6 +282823,166 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Event.prototype.bubbles<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.bubbles<get>",
+			"ownerPaths": ["globalThis.Event.prototype.bubbles<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.bubbles<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.bubbles<get>",
+			"ownerPaths": ["globalThis.Event.prototype.bubbles<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<set>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<set>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelBubble<set>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.cancelBubble<set>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelable<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.cancelable<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelable<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.cancelable<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.cancelable<get>",
+			"ownerPaths": ["globalThis.Event.prototype.cancelable<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.composed<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.composed<get>",
+			"ownerPaths": ["globalThis.Event.prototype.composed<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.composed<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.composed<get>",
+			"ownerPaths": ["globalThis.Event.prototype.composed<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.currentTarget<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.currentTarget<get>",
+			"ownerPaths": ["globalThis.Event.prototype.currentTarget<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.currentTarget<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.currentTarget<get>",
+			"ownerPaths": ["globalThis.Event.prototype.currentTarget<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.defaultPrevented<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.defaultPrevented<get>",
+			"ownerPaths": ["globalThis.Event.prototype.defaultPrevented<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.defaultPrevented<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.defaultPrevented<get>",
+			"ownerPaths": ["globalThis.Event.prototype.defaultPrevented<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.eventPhase<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.eventPhase<get>",
+			"ownerPaths": ["globalThis.Event.prototype.eventPhase<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.eventPhase<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.eventPhase<get>",
+			"ownerPaths": ["globalThis.Event.prototype.eventPhase<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Event.prototype.initEvent\",\"<call>\"]",
 			"owner": "globalThis.Event.prototype.initEvent",
 			"ownerPaths": ["globalThis.Event.prototype.initEvent"],
@@ -282367,6 +282999,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.Event.prototype.initEvent"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.isTrusted<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.isTrusted<get>",
+			"ownerPaths": [
+				"MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER",
+				"globalThis.Event.prototype.isTrusted<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.isTrusted<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.isTrusted<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.isTrusted<get>",
+			"ownerPaths": [
+				"MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER",
+				"globalThis.Event.prototype.isTrusted<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.isTrusted<get>"],
 			"task": "N-03",
 			"decisions": []
 		},
@@ -282388,6 +283046,66 @@
 			"kind": "construct",
 			"operations": ["globalThis.Event.prototype.preventDefault"],
 			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.returnValue<get>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.returnValue<get>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<set>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.returnValue<set>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<set>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.returnValue<set>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.returnValue<set>",
+			"ownerPaths": ["globalThis.Event.prototype.returnValue<set>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.cancelBubble<set>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.srcElement<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.srcElement<get>",
+			"ownerPaths": ["globalThis.Event.prototype.srcElement<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.srcElement<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.srcElement<get>",
+			"ownerPaths": ["globalThis.Event.prototype.srcElement<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "C-01",
 			"decisions": []
 		},
 		{
@@ -282427,6 +283145,66 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.Event.prototype.stopPropagation"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.target<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.target<get>",
+			"ownerPaths": ["globalThis.Event.prototype.target<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.target<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.target<get>",
+			"ownerPaths": ["globalThis.Event.prototype.target<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.timeStamp<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.timeStamp<get>",
+			"ownerPaths": ["globalThis.Event.prototype.timeStamp<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.timeStamp<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.timeStamp<get>",
+			"ownerPaths": ["globalThis.Event.prototype.timeStamp<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.type<get>\",\"<call>\"]",
+			"owner": "globalThis.Event.prototype.type<get>",
+			"ownerPaths": ["globalThis.Event.prototype.type<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
+			"task": "N-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Event.prototype.type<get>\",\"<construct>\"]",
+			"owner": "globalThis.Event.prototype.type<get>",
+			"ownerPaths": ["globalThis.Event.prototype.type<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Event.prototype.bubbles<get>"],
 			"task": "N-03",
 			"decisions": []
 		},
@@ -283143,6 +283921,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.CloseEvent.prototype.code<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.MessageEvent.prototype.initMessageEvent\",\"<call>\"]",
+			"owner": "globalThis.MessageEvent.prototype.initMessageEvent",
+			"ownerPaths": ["globalThis.MessageEvent.prototype.initMessageEvent"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.MessageEvent.prototype.initMessageEvent"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.MessageEvent.prototype.initMessageEvent\",\"<construct>\"]",
+			"owner": "globalThis.MessageEvent.prototype.initMessageEvent",
+			"ownerPaths": ["globalThis.MessageEvent.prototype.initMessageEvent"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.MessageEvent.prototype.initMessageEvent"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -296593,7 +297391,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_EVENT_IS_TRUSTED_GETTER%"],
+			"operations": ["globalThis.Event.prototype.isTrusted<get>"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -316892,8 +317690,36 @@
 		},
 		{ "id": "globalThis.Event", "identities": ["globalThis.Event"] },
 		{
+			"id": "globalThis.Event.prototype.bubbles<get>",
+			"identities": [
+				"globalThis.Event.prototype.bubbles<get>",
+				"globalThis.Event.prototype.cancelBubble<get>",
+				"globalThis.Event.prototype.cancelable<get>",
+				"globalThis.Event.prototype.composed<get>",
+				"globalThis.Event.prototype.currentTarget<get>",
+				"globalThis.Event.prototype.defaultPrevented<get>",
+				"globalThis.Event.prototype.eventPhase<get>",
+				"globalThis.Event.prototype.returnValue<get>",
+				"globalThis.Event.prototype.srcElement<get>",
+				"globalThis.Event.prototype.target<get>",
+				"globalThis.Event.prototype.timeStamp<get>",
+				"globalThis.Event.prototype.type<get>"
+			]
+		},
+		{
+			"id": "globalThis.Event.prototype.cancelBubble<set>",
+			"identities": [
+				"globalThis.Event.prototype.cancelBubble<set>",
+				"globalThis.Event.prototype.returnValue<set>"
+			]
+		},
+		{
 			"id": "globalThis.Event.prototype.initEvent",
 			"identities": ["globalThis.Event.prototype.initEvent"]
+		},
+		{
+			"id": "globalThis.Event.prototype.isTrusted<get>",
+			"identities": ["globalThis.Event.prototype.isTrusted<get>"]
 		},
 		{
 			"id": "globalThis.Event.prototype.preventDefault",
@@ -317011,6 +317837,10 @@
 			"identities": ["globalThis.Headers.prototype.values"]
 		},
 		{ "id": "globalThis.MessageChannel", "identities": ["globalThis.MessageChannel"] },
+		{
+			"id": "globalThis.MessageEvent.prototype.initMessageEvent",
+			"identities": ["globalThis.MessageEvent.prototype.initMessageEvent"]
+		},
 		{
 			"id": "globalThis.Performance",
 			"identities": [
@@ -326316,85 +327146,85 @@
 			"owner": "Event.prototype",
 			"key": "type",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"type\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "target",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"target\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "currentTarget",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"currentTarget\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "eventPhase",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"eventPhase\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "bubbles",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"bubbles\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "cancelable",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"cancelable\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "defaultPrevented",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"defaultPrevented\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "composed",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"composed\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "isTrusted",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"isTrusted\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "timeStamp",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"timeStamp\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "cancelBubble",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"cancelBubble\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
 			"key": "returnValue",
 			"task": "N-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Event.prototype\",\"returnValue\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Event.prototype",
