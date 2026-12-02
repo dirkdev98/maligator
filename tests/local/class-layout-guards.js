@@ -108,6 +108,34 @@ results.push(["prototype-method", measure(shapes)]);
 Shape.prototype.area = original;
 results.push(["restored", measure(shapes)]);
 
+class Reading {
+	value = 3;
+	observe(change) {
+		const before = this.value;
+		change(this);
+		return [before, this.value, () => this.value];
+	}
+}
+const reading = new Reading();
+function observe(change) {
+	return reading.observe(change);
+}
+function setReading(target, value) {
+	Object.defineProperty(target, "value", { configurable: true, get: () => value });
+}
+for (let index = 0; index < 20; index++) observe(() => {});
+const [before, after, later] = observe((target) => setReading(target, 7));
+setReading(reading, 11);
+results.push(["mutation during method", before, after, later()]);
+
+const changedArgument = new Reading();
+function argumentObserver() {
+	setReading(changedArgument, 19);
+	return () => {};
+}
+const [argumentBefore] = changedArgument.observe(argumentObserver());
+results.push(["mutation during argument", argumentBefore]);
+
 // A method inserted between an instance and the class prototype.
 Object.defineProperty(Circle.prototype, "id", {
 	value() {
