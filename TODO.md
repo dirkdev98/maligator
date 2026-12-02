@@ -669,6 +669,9 @@ distinct when measuring text work.
 - [ ] Specialize getter reads such as `this.x` in class methods. Check the
       receiver and the current descriptor before running getter effects so that
       shadowing, subclass overrides and getter replacement take effect exactly once.
+      Try a direct call to the defining class's getter using the resolved closure's
+      environment. Compare it with the inherited-getter cache both before and after
+      replacement, including instances from separate evaluations of the same class.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
