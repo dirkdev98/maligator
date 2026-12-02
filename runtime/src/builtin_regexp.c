@@ -3340,9 +3340,21 @@ done:
     return ret;
 }
 
-// ---------------------------------------------------------------------------
-// RegExp.prototype[@@split]
-// ---------------------------------------------------------------------------
+// Stage results that fit directly in the Array cell. The canonical matcher cannot
+// call JavaScript or reach a collection safepoint while these pieces are on the stack.
+static inline void regexp_split_append(
+    MalVm *vm, MalValue *pieces, MalArrayObject **array, u32 index, MalValue value
+) {
+    if (index < MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        pieces[index] = value;
+        return;
+    }
+    if (index == MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        *array = mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), pieces, index);
+    }
+    regexp_dense_append(*array, index, value);
+}
 
 // With RegExp.prototype and %RegExp% untouched, the sticky splitter SpeciesConstructor
 // builds is unobservable. Non-sticky matchers can find the next separator in one
@@ -3352,13 +3364,13 @@ done:
 static bool regexp_canonical_split(
     MalVm *vm, MalRegExpObject *re, MalString *s, u32 limit, MalValue *out
 ) {
-    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
-    *out = mal_value_from_object((MalObject *) array);
-    if (limit == 0) return true;
+    MalValue pieces[MAL_ARRAY_INLINE_CAPACITY_MAX];
+    MalArrayObject *array = nullptr;
+    u32 count = 0;
+    if (limit == 0) goto finish;
     usize size = mal_string_length(s);
     bool full_unicode = (re->flag_bits & (MAL_REGEXP_JS_UNICODE | MAL_REGEXP_JS_UNICODE_SETS)) != 0;
     int32_t caps[64];
-    u32 array_len = 0;
     usize p = 0;
     usize q = 0;
     do {
@@ -3375,29 +3387,30 @@ static bool regexp_canonical_split(
         }
         if (size > 0 && (usize) caps[0] >= size) break;
         regexp_legacy_update(vm, s, caps, ngroups);
-        if (size == 0) return true;
+        if (size == 0) goto finish;
         q = (usize) caps[0];
         usize e = (usize) caps[1];
         if (e == p) {
             q = (usize) regexp_advance_string_index(s, (i64) q, full_unicode);
             continue;
         }
-        mal_array_object_store(
-            array, mal_key_index(array_len++), regexp_substring(vm, s, (i32) p, (i32) q));
-        if (array_len == limit) return true;
-        for (int32_t group = 1; group < ngroups; group++) {
-            int32_t start = caps[2 * group];
-            MalValue capture = start < 0
-                ? mal_value_new_undefined()
-                : regexp_substring(vm, s, start, caps[2 * group + 1]);
-            mal_array_object_store(array, mal_key_index(array_len++), capture);
-            if (array_len == limit) return true;
+        for (int32_t group = 0; group < ngroups; group++) {
+            int32_t start = group == 0 ? (int32_t) p : caps[2 * group];
+            int32_t end = group == 0 ? (int32_t) q : caps[2 * group + 1];
+            MalValue piece = start < 0 ? mal_value_new_undefined() : regexp_substring(vm, s, start, end);
+            regexp_split_append(vm, pieces, &array, count++, piece);
+            if (count == limit) goto finish;
         }
         p = e;
         q = p;
     } while (q < size);
-    mal_array_object_store(
-        array, mal_key_index(array_len), regexp_substring(vm, s, (i32) p, (i32) size));
+    regexp_split_append(vm, pieces, &array, count++, regexp_substring(vm, s, (i32) p, (i32) size));
+finish:
+    if (array == nullptr) {
+        array = mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), pieces, count);
+    }
+    *out = mal_value_from_array_object(array);
     return true;
 }
 

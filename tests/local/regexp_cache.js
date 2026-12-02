@@ -597,6 +597,25 @@ check(
 		RegExp.$1 === "2",
 );
 
+const splitFields = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+const splitText = splitFields.join(",") + ",end";
+const expectedCaptures = splitFields
+	.flatMap((field) => [field, ",", undefined])
+	.concat("end");
+check(
+	"capture limits preserve every preceding field and unmatched capture",
+	[...expectedCaptures.keys(), undefined].every((limit) => {
+		const pieces = splitText.split(/(,)(x)?/, limit);
+		const expected = expectedCaptures.slice(0, limit);
+		return (
+			pieces.length === expected.length &&
+			expected.every(
+				(value, index) => Object.hasOwn(pieces, index) && pieces[index] === value,
+			)
+		);
+	}),
+);
+
 const globalDigits = /\d*/g;
 globalDigits.lastIndex = 4;
 const globalMatched = "a12b3".match(globalDigits);
