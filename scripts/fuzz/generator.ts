@@ -74,6 +74,14 @@ const textChanges = [
 	["replacement-character", 'text = "a\\ufffda";'],
 ] as const;
 
+function commonJS(binding: string, source: string) {
+	const file = `${binding}.cjs`;
+	return {
+		imports: `import ${binding} from "./${file}";`,
+		files: { [file]: `module.exports = ${source};\n` },
+	};
+}
+
 const families: Array<Family> = [
 	{
 		name: "integer",
@@ -1499,6 +1507,503 @@ function ${operation} {
 			};
 		},
 	},
+	{
+		name: "mapped-arguments",
+		operations: ["probe(2, 4)", "probe(2)", "probe(2, 4, 6)", "probe(2, 4)()"],
+		scenario(choose, operation) {
+			const index = choose([0, 1]);
+			const first = choose(["first", "second"]);
+			const param = index === 0 ? first : "second";
+			const slot = `arguments[${index}]`;
+			const n = choose([3, 7, 11]);
+			const [transitionKind, edit] = choose([
+				["write-parameter", `${param} = ${n};`],
+				["write-slot", `${slot} = ${n};`],
+				["shorten-length", "arguments.length = 0;"],
+				["extend-length", "arguments.length += 2;"],
+				["delete-slot", `delete ${slot};`],
+				["reinsert-slot", `delete ${slot}; ${slot} = ${n};`],
+				[
+					"detach-readonly-slot",
+					`Object.defineProperty(arguments, ${index}, { writable: false });`,
+				],
+			] as const);
+			// The arrow retains both the parameter binding and the invocation's arguments object.
+			const escaped = operation.endsWith(")()");
+			const body = `if (state.changed) { ${edit} }
+    state.length = arguments.length;
+    state.own = Object.hasOwn(arguments, ${index});
+    state.parameter = ${param};
+    state.slot = ${slot};
+    ${param} = 13;
+    state.throughParameter = ${slot};
+    ${slot} = 17;
+    return ${param};`;
+			return {
+				...commonJS(
+					"makeProbe",
+					`function(state) {
+  return function(${first}, second) {
+    ${escaped ? `return () => { ${body} };` : body}
+  };
+}`,
+				),
+				setup: "const state = { changed: false }; const probe = makeProbe(state);",
+				transitionKind,
+				transition: "state.changed = true;",
+				observations: [
+					["length", "state.length"],
+					["own", "state.own"],
+					["parameter", "state.parameter"],
+					["slot", "state.slot"],
+					["throughParameter", "state.throughParameter"],
+				],
+			};
+		},
+	},
+	{
+		name: "sloppy-script",
+		operations: ["receiver()", "block()", "loop()", "implicit()", "assign()"],
+		scenario(choose, operation) {
+			const n = choose([2, 4, 7]);
+			if (operation === "receiver()")
+				return {
+					...commonJS(
+						"getReceiver",
+						`function() {
+  if (this === globalThis) return "global";
+  return typeof this + ":" + Object.prototype.toString.call(this) + ":" + this.valueOf();
+}`,
+					),
+					setup: "let input = 1; function receiver() { return getReceiver.call(input); }",
+					...change(choose, [
+						["undefined-this", "input = undefined;"],
+						["null-this", "input = null;"],
+						["string-this", 'input = "cedar";'],
+						["boolean-this", "input = false;"],
+						["bigint-this", "input = 3n;"],
+					]),
+					observations: [],
+				};
+			if (operation === "block()")
+				return {
+					...commonJS(
+						"readBlock",
+						`function(enter) {
+  const before = typeof declared;
+  let inside;
+  if (enter) { inside = declared(); function declared() { return ${n}; } }
+  return [before, inside, typeof declared, declared?.()].join("|");
+}`,
+					),
+					setup: "let enter = false; function block() { return readBlock(enter); }",
+					transitionKind: "enter-block",
+					transition: "enter = true;",
+					observations: [],
+				};
+			if (operation === "loop()")
+				return {
+					...commonJS(
+						"readLoop",
+						`function(limit) {
+  const before = value;
+  const readers = [];
+  for (var i = 0; i < limit; i++) {
+    var value = i + 1;
+    readers.push(() => value + i);
+  }
+  return [typeof before, value, readers.map(read => read()).join(",")].join("|");
+}`,
+					),
+					setup: "let limit = 0; function loop() { return readLoop(limit); }",
+					transitionKind: "capture-hoisted-var",
+					transition: `limit = ${n};`,
+					observations: [],
+				};
+			if (operation === "implicit()")
+				return {
+					...commonJS(
+						"readGlobal",
+						`function(create) {
+  if (!create) return typeof fuzzSloppyImplicit;
+  try {
+    fuzzSloppyImplicit = ${n};
+    return globalThis.fuzzSloppyImplicit;
+  } finally { delete globalThis.fuzzSloppyImplicit; }
+}`,
+					),
+					setup: "let create = false; function implicit() { return readGlobal(create); }",
+					transitionKind: "create-global",
+					transition: "create = true;",
+					observations: [],
+				};
+			return {
+				...commonJS("writeField", `function(target) { return target.value = ${n}; }`),
+				setup:
+					"let target = { value: 1 }; function assign() { return writeField(target); }",
+				...change(choose, [
+					[
+						"own-readonly",
+						'Object.defineProperty(target, "value", { value: 1, writable: false });',
+					],
+					["inherited-readonly", "target = Object.create(Object.freeze({ value: 1 }));"],
+					["getter-only", "target = { get value() { return 1; } };"],
+				]),
+				observations: [
+					["value", "target.value"],
+					["own", 'Object.hasOwn(target, "value")'],
+				],
+			};
+		},
+	},
+	{
+		name: "event-emitter",
+		operations: ['dispatch("work")', 'dispatch("error")'],
+		scenario(choose) {
+			return {
+				imports: 'import { EventEmitter } from "node:events";',
+				setup: `const token = Symbol("token"), payload = new Error();
+let register = (emitter, name, listener) => emitter.on(name, listener);
+let order, remaining, names;
+function dispatch(name) {
+  const emitter = new EventEmitter();
+  order = "";
+  emitter.on(token, () => {});
+  function tail(value) { order += value === payload ? "t" : "?"; }
+  emitter.on(name, tail);
+  register(emitter, name, () => { order += "p"; });
+  const first = emitter.emit(name, payload);
+  order += "|";
+  const second = emitter.emit(name, payload);
+  remaining = emitter.listenerCount(name);
+  names = emitter.eventNames().map(key => key === token ? "symbol" : key).sort().join(",");
+  return first && second;
+}`,
+				...change(choose, [
+					["once", "register = (e, k, f) => e.once(k, f);"],
+					["prepend", "register = (e, k, f) => e.prependListener(k, f);"],
+					["prepend-once", "register = (e, k, f) => e.prependOnceListener(k, f);"],
+					[
+						"remove-during-emit",
+						`register = (e, k, f) => {
+    const tail = e.listeners(k)[0];
+    e.prependListener(k, () => { f(); e.removeListener(k, tail); e.removeAllListeners(token); });
+  };`,
+					],
+				]),
+				observations: [
+					["order", "order"],
+					["count", "remaining"],
+					["names", "names"],
+				],
+			};
+		},
+	},
+	{
+		name: "stream",
+		operations: ["collectPipeline()", "collectIterator()"],
+		scenario(choose, operation) {
+			const pipeline = operation === "collectPipeline()";
+			return {
+				async: true,
+				imports: pipeline
+					? 'import { Readable, Writable } from "node:stream";\nimport { pipeline } from "node:stream/promises";'
+					: 'import { Readable } from "node:stream";',
+				setup: `let chunks = [{ n: 1 }], collectedCount;
+async function ${operation} {
+  const input = Readable.from(chunks, { objectMode: true });
+  const collected = [];
+  ${
+		pipeline
+			? `await pipeline(input, new Writable({ objectMode: true,
+    write(item, encoding, done) { collected.push(item.n); done(); }
+  }));`
+			: "for await (const item of input) collected.push(item.n);"
+	}
+  collectedCount = collected.length;
+  return collected.join("|");
+}`,
+				...change(choose, [
+					["empty-source", "chunks = [];"],
+					["mixed-fields", 'chunks = [{ n: 0 }, { n: "x" }, { n: false }];'],
+					["repeated-object", "chunks = [chunks[0], { n: 3 }, chunks[0]];"],
+				]),
+				observations: [["chunks", "collectedCount"]],
+			};
+		},
+	},
+	{
+		name: "date-utc",
+		operations: [
+			"date.toISOString()",
+			"date.toJSON()",
+			"Date.prototype.valueOf.call(date)",
+			"fields()",
+			"new Date(date).setUTCDate(date.getUTCDate() + 1)",
+			"new Date(date).setUTCMonth(date.getUTCMonth() + 1)",
+			"new Date(date).setUTCFullYear(2001)",
+			"new Date(date).setUTCHours(24)",
+			"new Date(date).setUTCMinutes(60)",
+			"new Date(date).setUTCSeconds(60)",
+			"new Date(date).setUTCMilliseconds(1000)",
+		],
+		scenario(choose, operation) {
+			let setup = "let date = new Date(Date.UTC(2000, 1, 28, 23, 59, 59, 999));";
+			if (operation === "fields()")
+				setup += `
+function fields() {
+  return [date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCDay(),
+    date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds()].join(",");
+}`;
+			return {
+				setup,
+				...change(choose, [
+					["leap-day", "date = new Date(Date.UTC(2000, 1, 29, 23, 59, 59, 999));"],
+					["common-century", "date = new Date(Date.UTC(1900, 1, 28, 23, 59, 59, 999));"],
+					["month-end", "date = new Date(Date.UTC(2024, 0, 31));"],
+					["iso-offset", 'date = new Date(Date.parse("2000-03-01T00:15:00.000+01:00"));'],
+					["iso-utc", 'date = new Date("1969-12-31T23:59:59.999Z");'],
+					["invalid-time", "date = new Date(NaN);"],
+				]),
+				observations: [["time", "date.valueOf()"]],
+			};
+		},
+	},
+	{
+		name: "symbol-protocol",
+		operations: [
+			"item instanceof Match",
+			"items.slice()",
+			"prefix.concat(item)",
+			"Object.prototype.toString.call(item)",
+		],
+		scenario(choose, operation) {
+			if (operation === "items.slice()")
+				return {
+					setup: `class Result extends Array {}
+class Items extends Array { static get [Symbol.species]() { calls++; return species; } }
+let species = Items;
+const items = new Items(1, 2);`,
+					...change(choose, [
+						["array-species", "species = Array;"],
+						["null-species", "species = null;"],
+						["sibling-species", "species = Result;"],
+					]),
+					result: 'result?.join(",")',
+					observations: [
+						["items", "result instanceof Items"],
+						["sibling", "result instanceof Result"],
+						["speciesReads", "calls"],
+					],
+				};
+			if (operation === "prefix.concat(item)")
+				return {
+					setup: "const prefix = [0]; const item = { 0: 1, 1: 2, length: 2 };",
+					...change(choose, [
+						["spread-array-like", "item[Symbol.isConcatSpreadable] = true;"],
+						[
+							"inherited-spread",
+							"Object.setPrototypeOf(item, { [Symbol.isConcatSpreadable]: true });",
+						],
+					]),
+					result: 'result?.map(v => v === item ? "item" : v).join(",")',
+					observations: [],
+				};
+			if (operation === "item instanceof Match")
+				return {
+					setup: `class Match { static [Symbol.hasInstance](value) { calls++; return value?.match === true; } }
+let item = { match: true };`,
+					...change(choose, [
+						["prototype-match", "item = Object.create({ match: true });"],
+						["prototype-without-match", "item = Object.create(Match.prototype);"],
+						["null-candidate", "item = null;"],
+					]),
+					observations: [["hookCalls", "calls"]],
+				};
+			return {
+				setup: "const item = {};",
+				...change(choose, [
+					["own-tag", 'item[Symbol.toStringTag] = "Seed";'],
+					[
+						"inherited-tag",
+						'Object.setPrototypeOf(item, { get [Symbol.toStringTag]() { calls++; return "Branch"; } });',
+					],
+					["non-string-tag", "item[Symbol.toStringTag] = 4;"],
+				]),
+				observations: [["tagReads", "calls"]],
+			};
+		},
+	},
+	{
+		name: "symbol-keys",
+		operations: ["Reflect.ownKeys(record)", "Object.getOwnPropertySymbols(record)"],
+		scenario(choose) {
+			const name = choose(["fuzz", "seed", ""]);
+			return {
+				setup: `const name = ${JSON.stringify(name)};
+const registered = Symbol.for(name), local = Symbol(name);
+const record = { z: 1, [local]: 2, 4: 3, [registered]: 4 };
+let key = registered;
+function label(k) { return k === local ? "local" : k === registered ? "registered" : String(k); }`,
+				...change(choose, [
+					["fresh-symbol", "key = Symbol(name); record[key] = 5;"],
+					["registered-overwrite", "key = Symbol.for(name); record[key] = 5;"],
+					["symbol-reinsert", "key = local; delete record[key]; record[key] = 5;"],
+					[
+						"mixed-key-order",
+						"record.b = 5; record[1] = 6; Object.defineProperty(record, local, { enumerable: false });",
+					],
+				]),
+				result: 'result?.map(label).join(",")',
+				observations: [
+					["registryKey", "Symbol.keyFor(key)"],
+					["same", "key === Symbol.for(name)"],
+					["value", "record[key]"],
+				],
+			};
+		},
+	},
+	{
+		name: "weak-collection",
+		operations: ["map.get(key)", "map.has(key)", "set.has(key)"],
+		scenario(choose) {
+			const n = choose([3, 5, 7]);
+			return {
+				setup: `const original = { n: 1 }, other = { n: 1 };
+let key = original, mapDeleted, setDeleted;
+const map = new WeakMap(), set = new WeakSet();
+map.set(original, 1); set.add(original);`,
+				...change(choose, [
+					["equal-looking-key", "key = other;"],
+					["overwrite", `map.set(key, ${n}); set.add(key);`],
+					[
+						"delete-present",
+						"mapDeleted = map.delete(key); setDeleted = set.delete(key);",
+					],
+					[
+						"delete-absent",
+						"mapDeleted = map.delete(other); setDeleted = set.delete(other);",
+					],
+					["new-key", `key = other; map.set(key, ${n}); set.add(key);`],
+					[
+						"reinsert",
+						`mapDeleted = map.delete(key); setDeleted = set.delete(key); map.set(key, ${n}); set.add(key);`,
+					],
+				]),
+				observations: [
+					["mapDeleted", "mapDeleted"],
+					["setDeleted", "setDeleted"],
+					["originalValue", "map.get(original)"],
+					["originalMember", "set.has(original)"],
+				],
+			};
+		},
+	},
+	{
+		name: "error-object",
+		operations: ["brands()", "raise()", "Error.prototype.toString.call(display)"],
+		scenario(choose, operation) {
+			const constructors = [
+				"Error",
+				"EvalError",
+				"RangeError",
+				"ReferenceError",
+				"SyntaxError",
+				"TypeError",
+				"URIError",
+				"AggregateError",
+				"SuppressedError",
+			];
+			const type = choose(constructors);
+			const options = choose(["{}", "{ cause: undefined }", "{ cause: reason }"]);
+			const construct =
+				type === "AggregateError"
+					? `new AggregateError(input, undefined, ${options})`
+					: type === "SuppressedError"
+						? "new SuppressedError(reason, 2)"
+						: `new ${type}(undefined, ${options})`;
+			let setup = "const reason = {}; let subject = new Error();";
+			let transition = `subject = ${construct};`;
+			if (type === "AggregateError") {
+				setup += "\nconst input = [3, 5];";
+				transition += " input[0] = 9;";
+			}
+			if (operation === "brands()")
+				setup += `\nfunction brands() { return [${constructors.map((c) => `subject instanceof ${c}`).join(", ")}].join(","); }`;
+			else if (operation === "raise()")
+				setup +=
+					"\nconst initial = subject; function raise() { if (subject !== initial) throw subject; return subject.name; }";
+			else {
+				const displayName = choose(["", "Branch"]);
+				setup += "\nlet display = subject;";
+				transition += ` display = Object.create(subject, { name: { value: ${JSON.stringify(displayName)} } });`;
+			}
+			return {
+				setup,
+				transitionKind: type,
+				transition,
+				observations: [
+					["name", "subject.name"],
+					["hasCause", 'Object.hasOwn(subject, "cause")'],
+					["sameCause", "subject.cause === reason"],
+					["errors", 'subject.errors?.join(",")'],
+				],
+			};
+		},
+	},
+	{
+		name: "crypto-hash",
+		operations: ['hash("sha256")', 'hash("sha1")', 'hash("md5")'],
+		scenario(choose) {
+			const n = choose([55, 63, 64]);
+			return {
+				imports: 'import { createHash } from "node:crypto";',
+				setup: `let chunks = ["a"];
+function hash(algorithm) {
+  const hash = createHash(algorithm);
+  for (const chunk of chunks) hash.update(chunk);
+  return hash.digest("hex");
+}`,
+				...change(choose, [
+					["empty-digest", "chunks = [];"],
+					["utf8-updates", 'chunks = ["é", "", "🚀"];'],
+					["block-boundary", `chunks = [Buffer.alloc(${n}, 97), Buffer.from([0, 255])];`],
+				]),
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "string-decoder",
+		operations: ["decode()"],
+		scenario(choose) {
+			const [kind, bytes] = choose([
+				["two-byte", [0xc2, 0xa2]],
+				["three-byte", [0xe2, 0x82, 0xac]],
+				["four-byte", [0xf0, 0x9f, 0x98, 0x80]],
+				["truncated", [0xe2, 0x82]],
+				["bad-continuation", [0xe1, 0x80, 0x41]],
+			] as const);
+			// A fixed choice domain lets the reducer change the sequence independently of the split.
+			const split = 1 + (choose([0, 1, 2]) % (bytes.length - 1));
+			return {
+				imports: 'import { StringDecoder } from "node:string_decoder";',
+				setup: `let first = Buffer.from([65]), last = Buffer.from([66]), prefix, suffix;
+function decode() {
+  const decoder = new StringDecoder("utf8");
+  prefix = decoder.write(first);
+  suffix = decoder.write(last);
+  return decoder.end();
+}`,
+				transitionKind: kind,
+				transition: `first = Buffer.from([${bytes.slice(0, split).join(", ")}]); last = Buffer.from([${bytes.slice(split).join(", ")}]);`,
+				observations: [
+					["firstWrite", "prefix"],
+					["lastWrite", "suffix"],
+				],
+			};
+		},
+	},
 ];
 
 export const maxPhaseIterations = 262144;
@@ -1605,7 +2110,7 @@ const after = ${wait}sample("after", afterCount);
 return [before, after];`;
 	if (changing.cleanup)
 		afterPhase = `try {\n  ${afterPhase.replaceAll("\n", "\n  ")}\n} finally { ${combined ? "left.cleanup();" : changing.cleanup} }`;
-	const modules = scenarios.find((s) => s.files);
+	const modules = scenarios.flatMap((s) => (s.files ? Object.entries(s.files) : []));
 	const imports = scenarios.flatMap((s) => (s.imports ? [s.imports] : [])).join("\n");
 	const source = `"use strict";
 ${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
@@ -1653,7 +2158,7 @@ if (process.argv[2] === "calibrate") {
 `;
 	return {
 		source,
-		files: modules?.files,
+		files: modules.length ? Object.fromEntries(modules) : undefined,
 		family: combined ? "combined" : first.name,
 		primordials: first.primordials,
 		operation: !combined

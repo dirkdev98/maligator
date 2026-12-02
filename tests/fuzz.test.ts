@@ -57,6 +57,21 @@ it("accepts a null result while rejecting an opaque object's printed representat
 	).toBe("inconclusive");
 });
 
+it.each(["AggregateError", "SuppressedError"])(
+	"classifies a thrown %s as a disagreement with a plain Error",
+	(name) => {
+		const program = generate(42);
+		const node = sampleOutput(program).replace(
+			"after.error=undefined:undefined",
+			`after.error=string:${name}`,
+		);
+		expect(observations(program, node, node.replace(name, "Error"))).toMatchObject({
+			verdict: "divergence",
+			observation: "after.error",
+		});
+	},
+);
+
 const tested = "a".repeat(40);
 const success = {
 	status: "success",
@@ -116,7 +131,7 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 
 it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
 	for (const [seed, primordials] of [
-		[1121811471, "mutable"],
+		[247592081, "mutable"],
 		[42, "locked"],
 	] as const) {
 		const program = generate(seed);
@@ -216,7 +231,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(683129967);
+	const program = generate(226010632);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {

@@ -839,11 +839,13 @@ npm run fuzz -- replay --seed 42
 
 Single-file cases print as JavaScript. A module case prints a JSON object mapping
 each filename to its source. Its digest covers the sorted filenames and contents,
-including the entry, CommonJS modules and JSON inputs. To run either kind under
-Node, write the files to a new directory.
+including the entry, CommonJS modules and JSON inputs. Sloppy-mode operations
+live in `.cjs` modules so their functions retain mapped arguments and sloppy
+receiver binding when the ESM entry calls them. To run either kind under Node,
+write the files to a new directory.
 
 ```sh
-npm run --silent fuzz -- --seed 147926525 --directory fuzz-case
+npm run --silent fuzz -- --seed 2915367602 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
@@ -852,10 +854,11 @@ short pass records the original observations. Node calibrates each phase toward
 3 ms, up to 262144 iterations. Both engines then start with fresh case state
 and run the same counts, checking the amplified loop's observations as well.
 Setup, the transition, output and process startup fall outside the timers.
-Async cases time each operation through settlement of both branches and its
-queued microtask. They record completion order and settled values. Combined
-cases run both families in each iteration and change only the left family's
-state between phases.
+Promise cases time each operation through settlement of both branches and its
+queued microtask. They record completion order and settled values. Stream cases
+await the collecting pipeline or read the iterator to completion before recording
+its chunks. Combined cases run both families in each iteration and change only
+the left family's state between phases.
 
 Runtime API cases use in-memory data. For example, a Buffer case can write
 through a view and record both the view and its backing bytes. String results

@@ -223,7 +223,7 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 }
 
 const observedValue =
-	/^(?:undefined:undefined|boolean:(?:true|false)|number:(?:NaN|-?Infinity|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)|bigint:-?\d+|string:(?:TypeError|RangeError|ReferenceError|SyntaxError|EvalError|URIError|Error))$/;
+	/^(?:undefined:undefined|boolean:(?:true|false)|number:(?:NaN|-?Infinity|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)|bigint:-?\d+|string:(?:TypeError|RangeError|ReferenceError|SyntaxError|EvalError|URIError|AggregateError|SuppressedError|Error))$/;
 const encodedString = /^utf16:(?:[0-9a-f]{4})*$/;
 
 function completeOutput(program: Program, output: string): boolean {
