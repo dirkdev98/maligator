@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { discoveryCase } from "../scripts/fuzz/batch.ts";
+import { discoveryCase, discoveryShards } from "../scripts/fuzz/batch.ts";
 import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
@@ -429,6 +429,38 @@ it("keeps eval cases in discovery at a lower frequency than unrestricted draws",
 	}
 	expect(selected).toBeGreaterThan(0);
 	expect(selected).toBeLessThan(unrestricted);
+});
+
+it("shares each cold eval build within a shard and balances the ordinary cases", () => {
+	const input = generate(42);
+	const mutable = {
+		...input,
+		engine: { primordials: "mutable", eval: true, intl: false },
+	} as const;
+	const locked = {
+		...mutable,
+		engine: { ...mutable.engine, primordials: "locked" },
+	} as const;
+	const ordinary = { ...mutable, engine: { ...mutable.engine, eval: false } };
+	const draw = [
+		mutable,
+		locked,
+		locked,
+		mutable,
+		ordinary,
+		ordinary,
+		ordinary,
+		ordinary,
+	].map((program, index) => ({ index, seed: index, program }));
+	const assignments = discoveryShards(draw, 2);
+	expect(assignments.flat().sort((a, b) => a.index - b.index)).toEqual(draw);
+	for (const entries of assignments) {
+		expect(entries.length).toBe(draw.length / assignments.length);
+		const engines = entries
+			.filter(({ program }) => program.engine?.eval)
+			.map(({ program }) => JSON.stringify(buildConfig(program).engine));
+		expect(new Set(engines).size).toBe(1);
+	}
 });
 
 it("runs new eval cases for ordinary observations without calibrating a screen", () => {

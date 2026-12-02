@@ -7,7 +7,7 @@ import { marker } from "./issues.ts";
 import type { Issue, Report } from "./issues.ts";
 import { confirmation, perfSignature, phaseRatio, phases, screens } from "./perf.ts";
 import type { Phase } from "./perf.ts";
-import { programText } from "./program.ts";
+import { buildConfig, programText } from "./program.ts";
 import { regenerate, revision } from "./replay.ts";
 import type { Repro } from "./replay.ts";
 import { compare, digest, FuzzDeadlineError, prepareEvalRuntimes } from "./runner.ts";
@@ -26,6 +26,31 @@ export function discoveryCase(
 		return { seed: replacement, program: generate(replacement) };
 	}
 	return { seed, program };
+}
+
+type DiscoveryEntry = ReturnType<typeof discoveryCase> & { index: number };
+
+/** Keep each cold eval runtime on one discovery worker; ordinary cases balance the loads. */
+export function discoveryShards(entries: ReadonlyArray<DiscoveryEntry>, shards: number) {
+	const groups = new Map<string, Array<DiscoveryEntry>>();
+	const ordinary: Array<DiscoveryEntry> = [];
+	for (const entry of entries) {
+		if (!entry.program.engine?.eval) {
+			ordinary.push(entry);
+			continue;
+		}
+		const identity = JSON.stringify(buildConfig(entry.program).engine);
+		const group = groups.get(identity);
+		if (group === undefined) groups.set(identity, [entry]);
+		else group.push(entry);
+	}
+	const assignments = Array.from({ length: shards }, (): Array<DiscoveryEntry> => []);
+	const leastLoaded = () => assignments.reduce((a, b) => (a.length <= b.length ? a : b));
+	for (const group of [...groups.values()].sort((a, b) => b.length - a.length))
+		leastLoaded().push(...group);
+	for (const entry of ordinary) leastLoaded().push(entry);
+	for (const assignment of assignments) assignment.sort((a, b) => a.index - b.index);
+	return assignments;
 }
 
 export interface BatchReport extends Report {
@@ -152,8 +177,11 @@ export async function batch(options: {
 				}
 			}
 		} else {
-			for (let index = shard; index < count; index += shards)
-				cases.push({ ...discoveryCase(base, index), index });
+			const draw = Array.from({ length: count }, (_, index) => ({
+				...discoveryCase(base, index),
+				index,
+			}));
+			cases.push(...discoveryShards(draw, shards)[shard]!);
 			report.selected = cases.length;
 		}
 		await prepareEvalRuntimes(
