@@ -71,6 +71,8 @@ const forbiddenComponents = {
 		),
 	"JSON serialization": ({ symbol }) =>
 		/^_?mal_(?:known_native_mal_)?(?:builtin_json_stringify|json_serialize)/.test(symbol),
+	"Node console table rendering": ({ symbol }) =>
+		/^_?mal_console_node_table(?:$|\.)/.test(symbol),
 	"URL.canParse": ({ symbol }) => /^_url_can_parse(?:$|\.)/.test(symbol),
 	"Fetch objects": ({ object }) => /(?:^|[(-])web_fetch\.o\)?$/.test(object),
 	"HTTP client": ({ object, symbol }) =>
@@ -221,6 +223,7 @@ const fixtures: Array<{
 			"Web Streams",
 			"Iterator helpers",
 			"JSON serialization",
+			"Node console table rendering",
 			"bytecode interpreter",
 			"Rust backtrace",
 		],

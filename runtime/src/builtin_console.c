@@ -389,7 +389,7 @@ void mal_console_node_dir(MalVm *vm, MalValue value, MalValue options) {
 CONSOLE_METHOD(console_dir) {
     CONSOLE_UNUSED;
     MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
-    if (console_node(vm)) {
+    if (console_node(vm) && vm->console_node_hooks->dir != nullptr) {
         vm->console_node_hooks->dir(vm, value, argc > 1 ? args[1] : mal_value_new_undefined());
         return mal_value_new_undefined();
     }
@@ -824,7 +824,8 @@ MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValue properties) {
 
 CONSOLE_METHOD(console_table) {
     CONSOLE_UNUSED;
-    if (console_node(vm) && argc > 0 && mal_value_is_object(args[0])) {
+    if (console_node(vm) && vm->console_node_hooks->table != nullptr &&
+        argc > 0 && mal_value_is_object(args[0])) {
         return vm->console_node_hooks->table(vm, args[0], argc > 1 ? args[1] : mal_value_new_undefined());
     }
     return console_print(vm, stdout, args, argc > 0 ? 1 : 0);
@@ -920,7 +921,7 @@ static bool console_writable(MalVm *vm, MalValue stream, const char *name) {
     if (mal_value_is_callable(write)) return true;
     char message[64];
     snprintf(message, sizeof message, "Console expects a writable stream instance for %s", name);
-    if (vm->console_node_hooks == nullptr) {
+    if (vm->console_node_hooks == nullptr || vm->console_node_hooks->throw_code == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
     } else {
         vm->console_node_hooks->throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message,

@@ -15,8 +15,8 @@ typedef struct MalNodeInspectOptions MalNodeInspectOptions;
 
 /* Node's console, registered by the Node personality. Node formatting lives in the
  * runtime layer, which links before this engine file, so the console reaches it only
- * through these hooks. The console's own Node paths sit behind the same table, so a
- * program without the Node personality links none of them. */
+ * through these hooks. When every console use is a direct single-argument print,
+ * the installer supplies only format and format_into. */
 typedef struct MalConsoleNodeHooks {
     bool (*format_into)(
         MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc);

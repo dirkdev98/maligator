@@ -19,11 +19,7 @@ static const MalConsoleNodeHooks node_console_hooks = {
 
 static const MalConsoleNodeHooks node_console_single_hooks = {
     .format_into = mal_node_util_format_single_into,
-    .inspect_into = mal_node_util_inspect_into,
-    .throw_code = mal_node_throw_code,
     .format = mal_console_node_format,
-    .dir = mal_console_node_dir,
-    .table = mal_console_node_table,
 };
 
 static MalObject *personality_global(MalVm *vm) {
