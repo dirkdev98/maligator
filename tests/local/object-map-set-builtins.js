@@ -613,6 +613,31 @@ check(
 		detailedSealed.writable === 5,
 );
 
+const dictionary = {};
+for (let i = 0; i < 96; i++) dictionary["field" + i] = i;
+delete dictionary.field3;
+Object.defineProperty(dictionary, integritySymbol, {
+	get() {
+		throw new Error("integrity read a getter");
+	},
+	configurable: true,
+});
+Object.preventExtensions(dictionary);
+check(
+	"non-extensible dictionary still has configurable properties",
+	!Object.isSealed(dictionary),
+);
+Object.seal(dictionary);
+check(
+	"sealed dictionary retains writable fields",
+	Object.isSealed(dictionary) && !Object.isFrozen(dictionary),
+);
+Object.freeze(dictionary);
+check(
+	"frozen dictionary ignores its deleted row and accessor value",
+	Object.isFrozen(dictionary),
+);
+
 let predicateDescriptorCalls = 0;
 const predicateProxy = new Proxy(
 	{ visible: 1 },

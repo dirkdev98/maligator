@@ -150,6 +150,9 @@ void mal_table_free(MalTable *table);
 
 usize mal_table_size(const MalTable *table);
 
+/** Test public descriptor attributes without reading property values or accessor sidecars. */
+bool mal_table_properties_have_integrity(const MalTable *table, bool check_writable);
+
 /**
  * Ensure appending until `desired_size` live entries needs no entry-buffer or
  * hash-slot growth. Existing handles and insertion-order indices stay valid.

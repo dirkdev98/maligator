@@ -1941,40 +1941,27 @@ bool mal_builtin_object_set_integrity(
     return ok;
 }
 
-/**
- * TestIntegrityLevel for an object without table properties, whose attributes live in
- * the shape and, for a dense array, in one set shared by every element. Returns false
- * when a table holds properties that only the property iterator can examine.
- */
-static bool mal_builtin_object_test_untabled_integrity(
-    const MalObject *object, bool check_writable, bool *result
-) {
-    if (mal_object_has_public_overflow(object)) return false;
+static bool mal_builtin_object_storage_has_integrity(const MalObject *object, bool check_writable) {
     MalPropertyFlags failing =
         MAL_PROPERTY_CONFIGURABLE | (check_writable ? MAL_PROPERTY_WRITABLE : MAL_PROPERTY_NONE);
     if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
         const MalArrayObject *array = (const MalArrayObject *) object;
-        // The shared set describes present elements only, and holes may leave none.
-        if (array->dense_maybe_holey) return false;
-        if (array->dense_count != 0 &&
-            (mal_array_object_dense_element_flags(array) & failing)) {
-            *result = false;
-            return true;
+        if (check_writable && array->length_writable) return false;
+        if (array->dense_count != 0 && (mal_array_object_dense_element_flags(array) & failing)) {
+            if (!array->dense_maybe_holey) return false;
+            // Shared attributes apply only to present elements; a holey vector may be empty.
+            for (u32 i = 0; i < array->dense_count; i++) {
+                if (mal_array_object_dense_has(array, i)) return false;
+            }
         }
     }
-    // Shaped properties are data properties, so writability applies to each.
     for (u32 i = 0; i < object->shape->inline_count; i++) {
         const MalShapeProp *prop = &object->shape->props[i];
-        if (mal_value_is_symbol(prop->key) && mal_symbol_is_private(mal_value_to_symbol(prop->key))) {
-            continue;
-        }
-        if (prop->attrs & failing) {
-            *result = false;
-            return true;
-        }
+        if ((prop->attrs & failing) && !(mal_value_is_symbol(prop->key) &&
+            mal_symbol_is_private(mal_value_to_symbol(prop->key)))) return false;
     }
-    *result = true;
-    return true;
+    return !mal_object_has_public_overflow(object) ||
+        mal_table_properties_have_integrity(mal_object_overflow(object), check_writable);
 }
 
 /**
@@ -1995,38 +1982,7 @@ static bool mal_builtin_object_test_integrity(
 
     MalHeapType type = mal_value_heap_type(target);
     if (type == MAL_HEAP_OBJECT || type == MAL_HEAP_ARRAY_OBJECT) {
-        // Array length is stored separately and is never configurable.
-        if (type == MAL_HEAP_ARRAY_OBJECT && check_writable &&
-            ((const MalArrayObject *) mal_value_to_object(target))->length_writable) {
-            *result = false;
-            return true;
-        }
-        if (mal_builtin_object_test_untabled_integrity(
-                mal_value_to_object(target), check_writable, result)) {
-            return true;
-        }
-        *result = true;
-        MalPropertyIter iter;
-        // Ordinary descriptors have no lookup effects, so any failing row settles
-        // the result without first ordering indexed keys across the dictionary.
-        mal_property_iter_init(
-            &iter, mal_value_to_object(target),
-            MAL_PROPERTY_ITER_STORAGE_ORDER);
-        MalKey key;
-        MalPropertyDesc desc;
-        while (mal_property_iter_next(&iter, &key, &desc)) {
-            if (key.kind == MAL_KEY_SYMBOL &&
-                mal_symbol_is_private(mal_value_to_symbol(key.value))) {
-                continue;
-            }
-            if ((desc.flags & MAL_PROPERTY_CONFIGURABLE) ||
-                (check_writable &&
-                 !(desc.flags & MAL_PROPERTY_ACCESSOR) &&
-                 (desc.flags & MAL_PROPERTY_WRITABLE))) {
-                *result = false;
-                break;
-            }
-        }
+        *result = mal_builtin_object_storage_has_integrity(mal_value_to_object(target), check_writable);
         return true;
     }
 

@@ -330,6 +330,22 @@ usize mal_table_size(const MalTable *table) {
     return table->size;
 }
 
+bool mal_table_properties_have_integrity(const MalTable *table, bool check_writable) {
+    for (u32 i = 0; i < table->entry_count; i++) {
+        u64 key = table->entries[i].key;
+        u8 flags = (u8) ((key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT);
+        bool writable_data = (flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) ==
+            MAL_PROPERTY_WRITABLE;
+        if (!(flags & MAL_PROPERTY_CONFIGURABLE) && !(check_writable && writable_data)) continue;
+        u64 kind = key & MAL_TABLE_KIND_MASK;
+        if (kind == 0) continue;
+        if (kind == MAL_TABLE_SYMBOL &&
+            mal_symbol_is_private(mal_value_to_symbol(mal_table_key_value(key)))) continue;
+        return false;
+    }
+    return true;
+}
+
 bool mal_table_reserve(MalTable *table, usize desired_size) {
     if (desired_size <= table->size) {
         return true;
