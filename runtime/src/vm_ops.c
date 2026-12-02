@@ -1999,6 +1999,16 @@ MalValue mal_vm_op_with_get(MalVm *vm, MalEnv *env, i32 name_string_index, bool 
                 continue;
             }
             MalValue object = e->slots[0];
+            // Eval's declarative records are null-prototype binding objects. No
+            // has trap or unscopables getter can intervene before the value read.
+            if (mal_value_to_i32(e->slots[MAL_ENV_RECORD_KIND]) != MAL_RECORD_WITH &&
+                mal_value_heap_type(object) == MAL_HEAP_OBJECT &&
+                mal_object_prototype(mal_value_to_object(object)) == nullptr) {
+                MalPropertyLookup own = mal_object_get_own(mal_value_to_object(object), key);
+                if (!own.present) continue;
+                MalValue value;
+                return mal_vm_desc_read(vm, own.desc, object, &value) ? value : mal_value_new_empty();
+            }
             bool found = mal_vm_with_has_binding(vm, e, object, key);
             if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_empty();
             if (found) {

@@ -390,6 +390,11 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
+- [ ] Measure how much of a hot eval-created closure's call cost remains in bytecode
+      dispatch and how much goes to reading caller bindings. Compare with a function
+      built by `Function` and an equivalent source closure before specializing either
+      path. Keep writes after closure creation, receiver coercion and throws observable.
+
 - [ ] Use existing profiles and admission reports to trace leading sites in one selected
       application or compiler workload to the first blocking boundary. Stop with a bounded
       experiment, expected removed work, compile/build costs and a decisive acceptance

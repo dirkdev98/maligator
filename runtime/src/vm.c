@@ -5935,6 +5935,38 @@ void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index) {
         ? function->compiled : nullptr;
 }
 
+#if !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
+static MalValue mal_vm_call_interpreted(
+    MalVm *vm, i32 index, const MalFunction *function, MalValue callee, MalEnv *env,
+    MalValue receiver, const MalValue *args, i32 count
+) {
+    i32 base = vm->value_stack_size;
+    i32 available = vm->value_stack_capacity - base;
+    i32 frame_index = vm->frame_count;
+    // The bytecode loader proves this register window needs neither argument
+    // snapshots nor a new capture environment. Extra arguments are unobservable.
+    if (!function->inline_interp_call || frame_index >= vm->frame_capacity ||
+        count > available || function->register_count > available ||
+        (!function->strict && !mal_value_is_nil(receiver) && !mal_value_is_object(receiver))) {
+        return mal_vm_interpret_function(vm, index, callee, receiver, args, count,
+            MAL_VALUE_UNDEFINED, env);
+    }
+    if (!function->strict && mal_value_is_nil(receiver))
+        receiver = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    MalValue *registers = vm->value_stack + base;
+    i32 present = count < function->parameter_count ? count : function->parameter_count;
+    for (i32 i = 0; i < present; i++) registers[i] = args[i];
+    for (i32 i = present; i < function->register_count; i++) registers[i] = MAL_VALUE_UNDEFINED;
+    mal_vm_init_function_frame(&vm->frames[frame_index], vm, function, index, env,
+        receiver, callee, registers, nullptr, count, base, -1, -1, true);
+    mal_vm_frame_mark_native_position(vm, frame_index);
+    vm->value_stack_size = base + function->register_count;
+    vm->frame_count = frame_index + 1;
+    mal_vm_dispatch_bytecode(vm, frame_index);
+    return vm->completion.value;
+}
+#endif
+
 MalValue mal_vm_call_cached_value(
     MalVm *vm,
     MalValue callee,
@@ -5996,6 +6028,11 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                     function_object->creation_env, callee, nullptr);
             }
             const MalFunction *function = &vm->runtime_image->functions[function_index];
+            if (function->compiled == nullptr && !function->is_class_constructor) {
+                MalValue value = mal_vm_call_interpreted(vm, function_index, function, callee,
+                    function_object->creation_env, this_value, args, arg_count);
+                return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
+            }
             if (function->compiled != nullptr && !function->is_class_constructor) {
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
                 if (!function->strict && !mal_value_is_object(this_value))

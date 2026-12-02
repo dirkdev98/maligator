@@ -87,6 +87,17 @@ function nestedDeclarativeBindings() {
 	result.push(eval(`eval('eval("later")')`));
 	return result;
 }
+function dynamicCalls() {
+	let input = 2;
+	const read = eval("() => input + 1");
+	const multiply = Function("value", "return value * 2");
+	const receiver = Function("value", "return [this.valueOf(), value]");
+	const fail = Function("throw new Error('dynamic')");
+	const results = [read(), multiply(input)];
+	input = 5;
+	results.push(read(), multiply(input), receiver.call(7), observe(fail), read());
+	return results;
+}
 const sharedState = shared();
 sharedState.write({ marker: 9 });
 const reads = [];
@@ -106,5 +117,6 @@ console.log(
 		named(),
 		argumentBinding(7),
 		nestedDeclarativeBindings(),
+		dynamicCalls(),
 	]),
 );
