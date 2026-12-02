@@ -388,6 +388,7 @@ interface NativeBodyAnalysis {
 	readonly ownsCaptureEnvironment: boolean;
 	readonly lazyCaptureEnvironment: NativeLazyCaptureEnvironment | undefined;
 	readonly iterationEligibilityRegisters: ReadonlySet<number>;
+	readonly arrayMethodRegisters: ReadonlySet<number>;
 	readonly writeRegistersAt: (instructionIp: number) => ReadonlyArray<number>;
 }
 
@@ -533,6 +534,19 @@ function analyzeNativeBody(
 		)
 			iterationEligibilityRegisters.add(instruction.dst);
 	}
+	const arrayMethodRegisters = new Set<number>();
+	if (iterationEligibilityRegisters.size > 0) {
+		for (const op of fn.instructions) {
+			if (
+				op.opcode === "CALL" &&
+				iterationEligibilityRegisters.has(op.callee) &&
+				op.arguments.length === 4
+			) {
+				const method = decodeVmValueOperand(op.arguments[0]!);
+				if (method.kind === "register") arrayMethodRegisters.add(method.register);
+			}
+		}
+	}
 	const regionTopologies = new Map<
 		ReadonlyArray<VmRegionAction>,
 		{ specializations: ReadonlyArray<VmRegion>; topology: NativeRegionTopology }
@@ -574,6 +588,7 @@ function analyzeNativeBody(
 		ownsCaptureEnvironment: captures.ownsEnvironment,
 		lazyCaptureEnvironment: planLazyCaptureEnvironment(fn, captures),
 		iterationEligibilityRegisters,
+		arrayMethodRegisters,
 	};
 }
 
@@ -9318,7 +9333,7 @@ function emitBody(
 	const stringTransforms = new Map(
 		fastPathPlans.stringTransforms.map((plan) => [plan.instructionIp, plan]),
 	);
-	const { iterationEligibilityRegisters } = analysis;
+	const { iterationEligibilityRegisters, arrayMethodRegisters } = analysis;
 	const nativeStringSplitProjectionActionByIp = new Map<
 		number,
 		NativeStringSplitProjectionAction
@@ -10874,6 +10889,9 @@ function emitBody(
 				compactInstructions?.[ip] === 1 &&
 				(instruction.opcode !== "LOAD_PROPERTY_STATIC" ||
 					seededPropertySites?.has(instruction.icIndex) !== true);
+			instructionContext.arrayIterationMethodLoad =
+				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
+				arrayMethodRegisters.has(instruction.dst);
 			instructionContext.watchedMathCallee =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				mathCalleeRegisters.has(instruction.dst);
@@ -11474,6 +11492,7 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly recordForwarded?: Set<number>;
 	/** The load reads a callee that a guarded Math call checks, so its row is a watched intrinsic. */
 	readonly watchedMathCallee?: boolean;
+	readonly arrayIterationMethodLoad?: boolean;
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
 	readonly mappedArguments: boolean;
 	readonly mappedArgumentSlots: ReadonlyArray<number>;
@@ -13167,12 +13186,18 @@ class NativeInstructionEmission {
 					: "mal_vm_property_try_load_static";
 		const probe = (): string => {
 			const receiver = this.boxed(instruction.object);
-			const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+			const row = `${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+			const cache = `&${row}`;
 			const result = `&__v_${this.ip}`;
 			const probes: Array<string> = [];
 			if (isNamePropertyName(name)) {
 				probes.push(
 					`mal_vm_function_metadata_try_load(${receiver}, ${cache}, ${result})`,
+				);
+			}
+			if (this.context.arrayIterationMethodLoad === true) {
+				probes.push(
+					`(${row}.mode == MAL_IC_MODE_INHERITED_VALUE && mal_vm_inherited_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
 				);
 			}
 			if (this.context.watchedMathCallee === true) {
