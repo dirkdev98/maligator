@@ -59,6 +59,15 @@ function utf16(text: string) {
 		.join("");
 }
 
+it("observes the rounded Float16Array element and its stored bits after a halfway tie", () => {
+	const sample = measure(generate(3370532484));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain("before.bits=number:14336\n");
+		expect(output).toContain("after.result=number:1.001953125\n");
+		expect(output).toContain("after.bits=number:15362\n");
+	}
+});
+
 it("observes the patched iterator helper and restores it after both workloads", () => {
 	const program = generate(565026580);
 	const sample = measure({

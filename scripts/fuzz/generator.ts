@@ -3515,16 +3515,19 @@ ${async ? "async " : ""}function ${operation} {
 	},
 	{
 		name: "float16",
-		operations: ["Math.f16round(value)"],
-		scenario(choose) {
+		operations: ["Math.f16round(value)", "(half[0] = value, half[0])"],
+		scenario(choose, operation) {
+			const array = operation !== "Math.f16round(value)";
 			return {
-				setup: "let value = 0.5;",
+				setup: array
+					? "let value = 0.5; const half = new Float16Array(1), words = new Uint16Array(half.buffer);"
+					: "let value = 0.5;",
 				...change(choose, [
 					["halfway-to-even", "value = 1 + 3 / 2048;"],
 					["negative-zero", "value = -(2 ** -26);"],
 					["minimum-subnormal", "value = 2 ** -24;"],
 				]),
-				observations: [],
+				observations: array ? [["bits", "words[0]"]] : [],
 			};
 		},
 	},
