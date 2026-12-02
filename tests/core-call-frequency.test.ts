@@ -69,7 +69,11 @@ function compileModule<Result>(
 		);
 		return inspect(
 			program,
-			new CoreAnalysisManager(program, context, new CoreOptimizationReportBuilder(program)),
+			new CoreAnalysisManager(
+				program,
+				context,
+				new CoreOptimizationReportBuilder(program),
+			),
 		);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
