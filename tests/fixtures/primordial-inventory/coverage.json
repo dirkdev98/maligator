@@ -4417,19 +4417,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:async_hooks\"]",
-			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
-				"MAL_INTRINSIC_NODE_BUILTIN_MODULES"
-			],
-			"key": "node:async_hooks",
-			"kind": "data",
-			"operations": [],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:events\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
 			"ownerPaths": [
@@ -4820,6 +4807,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"nodeAsyncResourceClass\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+				"MAL_INTRINSIC_NODE_BUILTIN_MODULES"
+			],
+			"key": "nodeAsyncResourceClass",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:async_hooks\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
+				"MAL_INTRINSIC_NODE_BUILTIN_MODULES"
+			],
+			"key": "node:async_hooks",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%\",\"node:stream/promises\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%",
 			"ownerPaths": [
@@ -5037,6 +5050,18 @@
 			"key": "node:sqlite",
 			"kind": "data",
 			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass\",\"AsyncResource\"]",
+			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass"],
+			"key": "AsyncResource",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -5549,6 +5574,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -5563,6 +5589,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -5577,6 +5604,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"prototype\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -5591,6 +5619,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"bind\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -46631,12 +46660,58 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"_implicitHeader\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
+			"key": "_implicitHeader",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"onSocket\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
+			"key": "onSocket",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype\",\"constructor\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -46674,6 +46749,26 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -147595,16 +147690,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.process.stderr\",\"isTTY\"]",
-			"owner": "globalThis.process.stderr",
-			"ownerPaths": ["globalThis.process.stderr", "mal_host_install_process:stderr"],
-			"key": "isTTY",
-			"kind": "data",
-			"operations": [],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
 			"id": "[\"globalThis.process.stderr\",\"write\"]",
 			"owner": "globalThis.process.stderr",
 			"ownerPaths": ["globalThis.process.stderr", "mal_host_install_process:stderr"],
@@ -147675,30 +147760,10 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.process.stdin\",\"isTTY\"]",
-			"owner": "globalThis.process.stdin",
-			"ownerPaths": ["globalThis.process.stdin", "mal_host_install_process:stdin"],
-			"key": "isTTY",
-			"kind": "data",
-			"operations": [],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
 			"id": "[\"globalThis.process.stdout\",\"fd\"]",
 			"owner": "globalThis.process.stdout",
 			"ownerPaths": ["globalThis.process.stdout", "mal_host_install_process:stdout"],
 			"key": "fd",
-			"kind": "data",
-			"operations": [],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.process.stdout\",\"isTTY\"]",
-			"owner": "globalThis.process.stdout",
-			"ownerPaths": ["globalThis.process.stdout", "mal_host_install_process:stdout"],
-			"key": "isTTY",
 			"kind": "data",
 			"operations": [],
 			"task": "C-01",
@@ -150914,6 +150979,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -150930,6 +150996,7 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\\\"node:async_hooks\\\"].AsyncResource\",\"<construct>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%.nodeAsyncResourceClass.AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource",
 				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:async_hooks\"].AsyncResource.prototype.constructor",
 				"mal_host_install_node_async_hooks:AsyncResource"
@@ -170251,6 +170318,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.abort\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.abort",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.abort"],
@@ -170287,6 +170382,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -312725,12 +312840,22 @@
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype._implicitHeader"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.abort",
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.abort"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy",
 			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.destroy"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket",
+			"identities": ["%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.onSocket"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_HTTP_MODULE%.ClientRequest.prototype.setTimeout",
