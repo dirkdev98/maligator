@@ -416,14 +416,15 @@ Runtime eval may remove source closure without invalidating authority closure.
       buffer invalidation. First bound the saving against a same-order indexed control;
       retain only if repeated execution repays analysis and generated-code growth.
 
-- [ ] Give inlined Array callback loops a dense-element path. Callbacks held in `let`
-      and `const` cells now inline, but `every`, `reduce` and `forEach` over a small
-      dense array still run 4-8x Node's time: each element does a generic `in` check
-      and a `loadProperty` with an f64 index, because the inlined loop follows the
-      length the method read rather than an array known to be dense. A guarded path for
-      a plain hole-free Array that rechecks its length after each callback could use
-      int32 indices and direct element loads. The fuzzer's `array-callback` cases
-      measure it.
+- [ ] Close the remaining gap in inlined Array callback loops and indexed `for` loops.
+      The inlined loop already fuses each `in` check with its dense element load, yet
+      a `reduce` over 8 numbers costs about 20 ns against Node's 6 ns, and the same sum
+      as an indexed `for` loop about 9 ns against 4 ns. Both keep the index as an f64
+      converted on every element load, box the accumulator, and store the frame
+      position on every iteration; the `reduce` call also loads the method through the
+      out-of-line inherited-value probe and runs the iteration guard. Int32 induction
+      variables bounded by an array length would serve both. The fuzzer's
+      `array-callback` cases measure it.
 
 ## Compiler throughput and analysis scalability
 
