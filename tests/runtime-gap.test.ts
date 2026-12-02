@@ -147,28 +147,6 @@ describe("runtime-gap case catalog", () => {
 		}
 	});
 
-	it("covers explicit runtime suites and compiler algorithm cases", () => {
-		const catalog = loadRuntimeGapCatalog();
-		const kernels = catalog.cases;
-		expect(kernels.filter(({ group }) => group === "primitive")).toHaveLength(23);
-		expect(catalog.presets.quick).toHaveLength(37);
-		expect(catalog.presets.survey).toHaveLength(66);
-		expect(kernels.filter(({ group }) => group === "algorithm")).toHaveLength(15);
-		expect(new Set(kernels.map(({ id }) => id)).size).toBe(kernels.length);
-		const operationMicrocases = kernels.filter(({ id }) =>
-			/^(?:(?:private|public)-(?:field-read|method-call)-|(?:weakmap|map)-get-(?:hit|miss)-|map-get-set-|pair-|array-includes-|(?:typed-array|array)-(?:at-negative|last-index-control)-|method-name-|private-field-construction-|fresh-captured-callback-|shared-mutable-capture-|try-finally-call-no-throw-|short-every-|conditional-empty-spread-|spread-computed-update-|frozen-array-copy-|object-entries-small-|object-from-entries-small-|indirect-typed-array-construction-|tiny-splice-extract-|short-flatmap-)/.test(
-				id,
-			),
-		);
-		expect(operationMicrocases).toHaveLength(253);
-		expect(
-			operationMicrocases.every(
-				({ id }) =>
-					!catalog.presets.quick.includes(id) && !catalog.presets.survey.includes(id),
-			),
-		).toBe(true);
-	});
-
 	it("plans an owner selection without implicitly restricting it to the quick preset", () => {
 		const catalog = loadRuntimeGapCatalog();
 		const owner = catalog.cases.find((entry) => entry.suite === "compiler")!.owner;

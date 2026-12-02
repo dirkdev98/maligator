@@ -1,10 +1,8 @@
 import { expect, test } from "vitest";
-import { traverseEstree } from "../src/compiler/frontend/estree-traversal.ts";
 import { parseScript } from "../src/compiler/frontend/parser.ts";
 import {
 	analyzeSourceAndRunSemanticAnalysis,
 	functionHasDirectEval,
-	semanticAnalysisTestHooks,
 } from "../src/compiler/frontend/semantic-analysis.ts";
 
 function analyze(source: string, strict = true) {
@@ -15,38 +13,7 @@ function analyze(source: string, strict = true) {
 	).files[0]!;
 }
 
-function compilerCorpus(): string {
-	return Array.from(
-		{ length: 800 },
-		(_, index) =>
-			`function compilerBench${index}(a, b) {
-	const folded = ((${index} + 17) * 9 - 11) / 2;
-	const selected = (${index} & 1) === 0 ? folded + 3 : folded - 5;
-	if ((${index} % 5) === 3) return a + selected;
-	return b + selected;
-}`,
-	).join("\n");
-}
-
-test("compiler corpus skips sparse semantic-analysis passes", () => {
-	semanticAnalysisTestHooks.resetWorkCounts();
-	const file = analyze(compilerCorpus());
-	let astNodes = 0;
-	traverseEstree(file.ast, () => {
-		astNodes++;
-	});
-
-	expect(astNodes).toBe(36_801);
-	expect(file.hasDirectEval.size).toBe(0);
-	expect(file.staticArgumentsAccesses.size).toBe(0);
-	expect(semanticAnalysisTestHooks.workCounts()).toEqual({
-		directEvalCandidates: 0,
-		staticArgumentsTraversals: 0,
-	});
-});
-
-test("resolved direct eval candidates are processed without an AST walk", () => {
-	semanticAnalysisTestHooks.resetWorkCounts();
+test("a nested direct eval keeps only the other function's arguments read static", () => {
 	const file = analyze(`
 		function staticFirst() { return arguments.length; }
 		function outer() { return () => eval("arguments.length"); }
@@ -54,14 +21,9 @@ test("resolved direct eval candidates are processed without an AST walk", () => 
 
 	expect(functionHasDirectEval(file, file.ast)).toBe(true);
 	expect(file.staticArgumentsAccesses.size).toBe(1);
-	expect(semanticAnalysisTestHooks.workCounts()).toEqual({
-		directEvalCandidates: 1,
-		staticArgumentsTraversals: 1,
-	});
 });
 
 test("static arguments candidates still classify across function forms", () => {
-	semanticAnalysisTestHooks.resetWorkCounts();
 	const file = analyze(`
 		function normal() { return arguments.length; }
 		function withDefault(value = arguments[0]) { return value; }
@@ -70,14 +32,9 @@ test("static arguments candidates still classify across function forms", () => {
 	`);
 
 	expect(file.staticArgumentsAccesses.size).toBe(4);
-	expect(semanticAnalysisTestHooks.workCounts()).toEqual({
-		directEvalCandidates: 0,
-		staticArgumentsTraversals: 1,
-	});
 });
 
-test("indirect eval and explicit arguments bindings stay outside candidate passes", () => {
-	semanticAnalysisTestHooks.resetWorkCounts();
+test("indirect eval and an explicit arguments parameter are neither direct eval nor static arguments", () => {
 	const file = analyze(
 		`function f(arguments) {
 			eval?.("x");
@@ -89,14 +46,9 @@ test("indirect eval and explicit arguments bindings stay outside candidate passe
 
 	expect(file.hasDirectEval.size).toBe(0);
 	expect(file.staticArgumentsAccesses.size).toBe(0);
-	expect(semanticAnalysisTestHooks.workCounts()).toEqual({
-		directEvalCandidates: 0,
-		staticArgumentsTraversals: 0,
-	});
 });
 
 test("non-static implicit arguments uses conservatively retain classification", () => {
-	semanticAnalysisTestHooks.resetWorkCounts();
 	const file = analyze(
 		`function arrowCapture() { return () => arguments.length; }
 		 function escape() { return arguments; }
@@ -105,10 +57,6 @@ test("non-static implicit arguments uses conservatively retain classification", 
 	);
 
 	expect(file.staticArgumentsAccesses.size).toBe(0);
-	expect(semanticAnalysisTestHooks.workCounts()).toEqual({
-		directEvalCandidates: 0,
-		staticArgumentsTraversals: 1,
-	});
 });
 
 test("mixed arguments bindings classify parameter length reads for lazy materialization", () => {

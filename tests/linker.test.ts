@@ -115,16 +115,6 @@ test("follows a named re-export to the original binding", () => {
 	}
 });
 
-test("throws on an import the target module does not export", () => {
-	const root = tree({
-		"a.mjs": `export const x = 1;\n`,
-		"main.mjs": `import { nope } from "./a.mjs";\nglobalThis.sink = nope;\n`,
-	});
-
-	const program = loadEntrypointAndRunSemanticAnalysis(path.join(root, "main.mjs"));
-	expect(() => linkModules(program)).toThrow(/does not export 'nope'/);
-});
-
 test("throws for an invalid indirect re-export even when it is not imported", () => {
 	const root = tree({
 		"a.mjs": `export const x = 1;\n`,

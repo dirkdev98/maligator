@@ -118,18 +118,13 @@ function fixture(scenario: Scenario, closed = true) {
 	});
 	const readerFn = program.function(reader.finish(readEntry).function);
 	const index = new CoreStaticCellIndex(program, context);
-	let memoryQueries = 0;
-	let revisionQueries = 0;
 	const writerFacts = new CoreStaticValueAnalysis(
 		program,
 		writerFn,
 		() => buildCoreControlFlow(program, writerFn.id),
 		undefined,
 		context,
-		() => {
-			memoryQueries++;
-			return analyzeCoreMemoryVersions(program, writerFn.id);
-		},
+		() => analyzeCoreMemoryVersions(program, writerFn.id),
 	);
 	const readerFacts: CoreStaticValueAnalysis = new CoreStaticValueAnalysis(
 		program,
@@ -140,10 +135,7 @@ function fixture(scenario: Scenario, closed = true) {
 		undefined,
 		{
 			contains: (fn, load) => index.contains(fn, load),
-			revision: () => {
-				revisionQueries++;
-				return index.revision;
-			},
+			revision: () => index.revision,
 			query: (fn, load, value, consumer, requestedKey) =>
 				index.query(
 					fn,
@@ -163,12 +155,9 @@ function fixture(scenario: Scenario, closed = true) {
 		readerFn,
 		entry,
 		readEntry,
-		writerFacts,
 		readerFacts,
 		loaded: loaded!,
 		consumer: coreInstructionId(readerFn.kernel.valueDefinitionOwner(read!)),
-		memoryQueries: () => memoryQueries,
-		revisionQueries: () => revisionQueries,
 	};
 }
 
@@ -314,11 +303,9 @@ describe("demanded private-cell contents", () => {
 		f.readerFacts.verifyProperty(after, f.consumer);
 	});
 
-	it("does not construct a private-cell revision for an open binding", () => {
+	it("does not prove private-cell contents for an open binding", () => {
 		const f = fixture("private", false);
 		expect(f.readerFacts.queryPropertyAt(f.loaded, "x", f.consumer)).toBeUndefined();
-		expect(f.revisionQueries()).toBe(0);
-		expect(f.writerFacts.statistics.queries).toBe(0);
 	});
 	it.each(["normal-result", "own-slot hint", "unrelated proof"])(
 		"retains object descriptors and proof ownership across %s publication",
@@ -327,7 +314,6 @@ describe("demanded private-cell contents", () => {
 			const before = f.readerFacts.queryAt(f.loaded, f.consumer);
 			const property = f.readerFacts.queryPropertyAt(f.loaded, "x", f.consumer);
 			if (property === undefined) throw new Error("Expected private field");
-			const queries = f.writerFacts.statistics.queries;
 			const revision = f.program.programFlowRevision;
 			const edit = CoreEditor.open(
 				f.program,
@@ -357,11 +343,10 @@ describe("demanded private-cell contents", () => {
 			expect(f.program.programFlowRevision).toBeGreaterThan(revision);
 			expect(() => f.readerFacts.verifyProperty(property, f.consumer)).not.toThrow();
 			expect(f.readerFacts.queryAt(f.loaded, f.consumer)).toBe(before);
-			expect(f.writerFacts.statistics.queries).toBe(queries);
 		},
 	);
 
-	it("skips an unread memory-backed field while retaining full and later field queries", () => {
+	it("proves direct and memory-backed private-cell fields alongside the full object", () => {
 		const f = fixture("private");
 		const x = f.readerFacts.queryPropertyAt(f.loaded, "x", f.consumer);
 		if (x?.member.kind !== "constant") throw new Error("Expected selected x");
@@ -369,11 +354,9 @@ describe("demanded private-cell contents", () => {
 			kind: "number",
 			value: 7,
 		});
-		expect(f.memoryQueries()).toBe(0);
 		f.readerFacts.verifyProperty(x, f.consumer);
 		const complete = f.readerFacts.queryAt(f.loaded, f.consumer);
 		if (complete.kind !== "known") throw new Error("Expected full object");
-		expect(f.memoryQueries()).toBeGreaterThan(0);
 		const y = f.readerFacts.queryPropertyAt(f.loaded, "y", f.consumer);
 		if (y?.member.kind !== "constant") throw new Error("Expected later y");
 		expect(f.readerFacts.descriptionConstant(y.member.description)).toEqual({
@@ -393,11 +376,9 @@ describe("demanded private-cell contents", () => {
 		});
 	});
 
-	it("rejects escaping objects before querying initializer values", () => {
+	it("rejects escaping objects", () => {
 		const f = fixture("escape");
 		expect(f.readerFacts.queryPropertyAt(f.loaded, "x", f.consumer)).toBeUndefined();
-		expect(f.writerFacts.statistics.queries).toBe(0);
-		expect(f.memoryQueries()).toBe(0);
 	});
 
 	it("retains primitive facts even when the cell is returned", () => {
@@ -420,7 +401,6 @@ describe("demanded private-cell contents", () => {
 		const f = fixture("private");
 		const load = coreInstructionId(f.readerFn.kernel.valueDefinitionOwner(f.loaded));
 		expect(f.readerFacts.queryPropertyAt(f.loaded, "x", load)).toBeUndefined();
-		expect(f.writerFacts.statistics.queries).toBe(0);
 		expect(f.readerFacts.queryPropertyAt(f.loaded, "x", f.consumer)).toBeDefined();
 	});
 

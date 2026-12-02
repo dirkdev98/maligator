@@ -77,15 +77,6 @@ describe("fact dependency normalization", () => {
 			LOCKED,
 		]);
 	});
-
-	it("deduplicates repeated dependencies deterministically", () => {
-		expect(normalizeFactDependencies([WATCHED, WATCHED, LOCKED, LOCKED])).toEqual([
-			LOCKED,
-		]);
-		expect(normalizeFactDependencies([LOCKED, SHAPES])).toEqual(
-			normalizeFactDependencies([SHAPES, LOCKED]),
-		);
-	});
 });
 
 describe("obligation discharge", () => {

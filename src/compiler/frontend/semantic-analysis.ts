@@ -178,11 +178,6 @@ interface SemanticAnalysisCandidates {
 	hasImplicitArguments: boolean;
 }
 
-const semanticAnalysisWorkCounts = {
-	directEvalCandidates: 0,
-	staticArgumentsTraversals: 0,
-};
-
 /**
  * Util to dump the full scope + bindings for a program.
  */
@@ -369,14 +364,12 @@ export function analyzeFile(file: SemanticFile) {
 		const binding = file.nodeToBinding.get(callee);
 		if (!binding || !isOrdinaryEvalReference(file, callee, binding, candidates)) {
 			file.directEvalCalls.add(call);
-			semanticAnalysisWorkCounts.directEvalCandidates++;
 			const hasImplicitArguments = detectDirectEval(call, file);
 			candidates.hasImplicitArguments ||= hasImplicitArguments;
 		}
 	}
 	markDirectEvalDynamicUsages(file);
 	if (candidates.hasImplicitArguments) {
-		semanticAnalysisWorkCounts.staticArgumentsTraversals++;
 		resolveArgumentsAliases(file);
 		classifyStaticArgumentsUsage(file);
 	}
@@ -2115,13 +2108,3 @@ function recurseAst<
 >(node: ESTree.Node, callback: Callback, ...args: Args) {
 	forEachEstreeChild(node, (child) => callback(child, ...args));
 }
-
-export const semanticAnalysisTestHooks = {
-	resetWorkCounts() {
-		semanticAnalysisWorkCounts.directEvalCandidates = 0;
-		semanticAnalysisWorkCounts.staticArgumentsTraversals = 0;
-	},
-	workCounts() {
-		return { ...semanticAnalysisWorkCounts };
-	},
-};

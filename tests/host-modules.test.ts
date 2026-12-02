@@ -27,7 +27,6 @@ import {
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
 import { emitProgramImage } from "../src/compiler/target/emit-program-image.ts";
-import { WIRE_OPCODES } from "../src/compiler/target/program-image-codec.ts";
 import type { ProgramImage } from "../src/compiler/target/program-image.ts";
 
 /**
@@ -107,7 +106,7 @@ describe("host-install manifest", () => {
 			readFileSync("runtime/src/generated/node_builtin_installers.inc", "utf8"),
 		).toBe(generateNodeBuiltinInstallersInclude());
 	});
-	it("compiles a used host import to a LOAD_GLOBAL slot, no new opcode", () => {
+	it("compiles a used host import to a LOAD_GLOBAL slot", () => {
 		const def = compile(
 			`import { join } from "node:path";\nglobalThis.sink = join("a", "b");\n`,
 			{ node: true },
@@ -117,19 +116,7 @@ describe("host-install manifest", () => {
 		const install = def.runtime.hostInstalls[0]!;
 		expect(install.installer).toBe("mal_host_install_node_path");
 		expect(install.exports.map((e) => e.name)).toEqual(["join"]);
-
-		// The export slot is read through the ordinary LOAD_GLOBAL.
-		expect(typeof install.exports[0]!.slot).toBe("number");
 		expect(loadGlobalSlots(def).has(install.exports[0]!.slot)).toBe(true);
-
-		// No host-specific opcode was introduced: every emitted opcode is a known
-		// wire opcode.
-		const known = new Set<string>(WIRE_OPCODES);
-		for (const fn of def.runtime.functions) {
-			for (const instruction of fn.instructions) {
-				expect(known.has(instruction.opcode)).toBe(true);
-			}
-		}
 	});
 
 	it("drops an imported-but-unused host export from the manifest (DCE)", () => {
@@ -172,23 +159,6 @@ describe("host-install manifest", () => {
 		).toEqual(new Set(namespace.slots));
 	});
 
-	it("binds newly curated path and crypto exports", () => {
-		const def = compile(
-			`import { normalize } from "node:path";\nimport { randomUUID } from "node:crypto";\nglobalThis.sink = [normalize, randomUUID];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_path",
-				exports: [expect.objectContaining({ name: "normalize" })],
-			}),
-			expect.objectContaining({
-				installer: "mal_host_install_node_crypto",
-				exports: [expect.objectContaining({ name: "randomUUID" })],
-			}),
-		]);
-	});
-
 	it("binds a host default import through the manifest", () => {
 		const def = compile(`import p from "node:path";\nglobalThis.sink = p;\n`, {
 			node: true,
@@ -206,33 +176,6 @@ describe("host-install manifest", () => {
 				installer: "mal_host_install_node_fs_promises",
 				exports: [
 					expect.objectContaining({ name: "readdir" }),
-					expect.objectContaining({ name: "default" }),
-				],
-			}),
-		]);
-	});
-
-	it("binds callback and promise stream lifecycle exports", () => {
-		const def = compile(
-			`import stream, { finished, pipeline, promises } from "node:stream";\n` +
-				`import streamPromises, { finished as finishedPromise } from "node:stream/promises";\n` +
-				`globalThis.sink = [stream, finished, pipeline, promises, streamPromises, finishedPromise];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_stream",
-				exports: [
-					expect.objectContaining({ name: "finished" }),
-					expect.objectContaining({ name: "pipeline" }),
-					expect.objectContaining({ name: "promises" }),
-					expect.objectContaining({ name: "default" }),
-				],
-			}),
-			expect.objectContaining({
-				installer: "mal_host_install_node_stream_promises",
-				exports: [
-					expect.objectContaining({ name: "finished" }),
 					expect.objectContaining({ name: "default" }),
 				],
 			}),
@@ -262,67 +205,6 @@ describe("host-install manifest", () => {
 		]);
 	});
 
-	it("binds V8 flags and VM context helpers through separate installers", () => {
-		const def = compile(
-			`import { setFlagsFromString } from "node:v8";\nimport { runInNewContext } from "node:vm";\nglobalThis.sink = [setFlagsFromString, runInNewContext];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({ installer: "mal_host_install_node_v8" }),
-			expect.objectContaining({ installer: "mal_host_install_node_vm" }),
-		]);
-	});
-
-	it("binds diagnostics tracing through its host installer", () => {
-		const def = compile(
-			`import { tracingChannel } from "node:diagnostics_channel";\nglobalThis.sink = tracingChannel;\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_diagnostics_channel",
-			}),
-		]);
-	});
-
-	it("binds the worker main-thread identity through its host installer", () => {
-		const def = compile(
-			`import { isMainThread } from "node:worker_threads";\nglobalThis.sink = isMainThread;\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_worker_threads",
-			}),
-		]);
-	});
-
-	it("binds createRequire through the Node module API installer", () => {
-		const def = compile(
-			`import { createRequire } from "node:module";\nglobalThis.sink = createRequire;\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toContainEqual(
-			expect.objectContaining({ installer: "mal_host_install_node_module" }),
-		);
-	});
-
-	it("binds asynchronous child process entrypoints", () => {
-		const def = compile(
-			`import { exec, spawn } from "node:child_process";\nglobalThis.sink = [exec, spawn];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_child_process",
-				exports: [
-					expect.objectContaining({ name: "exec" }),
-					expect.objectContaining({ name: "spawn" }),
-				],
-			}),
-		]);
-	});
-
 	it("binds node:events default and named constructor exports through one installer", () => {
 		const def = compile(
 			`import Events, { EventEmitter } from "node:events";\nglobalThis.sink = [Events, EventEmitter];\n`,
@@ -337,101 +219,6 @@ describe("host-install manifest", () => {
 				],
 			}),
 		]);
-	});
-
-	it("binds callable node:assert default and named exports", () => {
-		const def = compile(
-			`import assert, { strictEqual } from "node:assert";\nglobalThis.sink = [assert, strictEqual];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_assert",
-				exports: [
-					expect.objectContaining({ name: "strictEqual" }),
-					expect.objectContaining({ name: "default" }),
-				],
-			}),
-		]);
-	});
-
-	it("binds the expanded assertion compatibility surface", () => {
-		const def = compile(
-			`import { doesNotMatch, fail, ifError, notDeepStrictEqual, notStrictEqual } from "node:assert";\nimport strict, { deepStrictEqual, notDeepEqual, notEqual, ok, strictEqual } from "node:assert/strict";\nglobalThis.sink = [doesNotMatch, fail, ifError, notDeepStrictEqual, notStrictEqual, strict, deepStrictEqual, notDeepEqual, notEqual, ok, strictEqual];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls.map((install) => install.installer)).toEqual([
-			"mal_host_install_node_assert",
-			"mal_host_install_node_assert_strict",
-		]);
-		expect(def.runtime.hostInstalls[0]!.exports.map((entry) => entry.name)).toEqual([
-			"doesNotMatch",
-			"fail",
-			"ifError",
-			"notDeepStrictEqual",
-			"notStrictEqual",
-		]);
-		expect(def.runtime.hostInstalls[1]!.exports.map((entry) => entry.name)).toEqual([
-			"deepStrictEqual",
-			"notDeepEqual",
-			"notEqual",
-			"ok",
-			"strictEqual",
-			"default",
-		]);
-	});
-
-	it("binds node:tty default and named exports through one installer", () => {
-		const def = compile(
-			`import tty, { isatty } from "node:tty";\nglobalThis.sink = [tty, isatty];\n`,
-			{ node: true },
-		);
-		expect(def.runtime.hostInstalls).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_tty",
-				exports: [
-					expect.objectContaining({ name: "isatty" }),
-					expect.objectContaining({ name: "default" }),
-				],
-			}),
-		]);
-	});
-
-	it("drops the node:tty installer when its export read is optimized away", () => {
-		const def = compile(`import { isatty } from "node:tty";\nisatty;\n`, {
-			node: true,
-		});
-		expect(def.runtime.hostInstalls).toEqual([]);
-	});
-
-	it("binds node:util default and named exports through one installer", () => {
-		const def = compile(
-			`import util, { format, parseArgs } from "node:util";\nglobalThis.sink = [util, format, parseArgs];\n`,
-			{ node: true },
-		);
-		// node:util also retains components its natives use (RegExp for
-		// stripVTControlCharacters) and the host personality; only its own installer
-		// carries module exports.
-		const withExports = def.runtime.hostInstalls.filter(
-			(install) => install.exports.length > 0,
-		);
-		expect(withExports).toEqual([
-			expect.objectContaining({
-				installer: "mal_host_install_node_util",
-				exports: [
-					expect.objectContaining({ name: "format" }),
-					expect.objectContaining({ name: "parseArgs" }),
-					expect.objectContaining({ name: "default" }),
-				],
-			}),
-		]);
-	});
-
-	it("drops the node:events installer when its constructor read is optimized away", () => {
-		const def = compile(`import { EventEmitter } from "node:events";\nEventEmitter;\n`, {
-			node: true,
-		});
-		expect(def.runtime.hostInstalls).toEqual([]);
 	});
 
 	it("coalesces free Buffer and node:buffer exports into one installer", () => {

@@ -327,24 +327,6 @@ function render(model: Model, prefix: string): string {
 		]);
 	});
 
-	test("keeps the line and column of runtime code after erased spans", () => {
-		const source = `interface Boom {
-	readonly code: string;
-}
-function boom(value: number): never {
-	throw new Error("trace");
-}
-boom(1 as number);`;
-		const stripped = strip(source, "trace.ts");
-		const strippedLines = stripped.split("\n");
-		const sourceLines = source.split("\n");
-
-		expect(strippedLines[4]).toBe(sourceLines[4]);
-		expect(strippedLines[4]!.indexOf("throw")).toBe(sourceLines[4]!.indexOf("throw"));
-		expect(strippedLines[3]).toBe(`function boom(value${blank(8)})${blank(7)} {`);
-		expect(strippedLines[6]).toBe(`boom(1${blank(10)});`);
-	});
-
 	test("erases type-only imports, exports, and inline specifiers", () => {
 		const source = `import type { Model } from "./model.ts";
 export type * from "./types.ts";

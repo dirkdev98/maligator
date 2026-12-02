@@ -284,17 +284,17 @@ describe("compiler cache identity", () => {
 
 		const digest = (cache: string) =>
 			compilerProducerImplementationDigestForRoot("test-frontend", sourceRoot, cache);
-		expect(digest(cacheDirectory)).toBe(
-			"f33ca593a44d83dfa25a8c06f60173d44b28cfbed036cf2328166360573c3b2e",
-		);
+		const cold = (name: string) => digest(path.join(path.dirname(cacheDirectory), name));
+		const shared = digest(cacheDirectory);
+		expect(shared).toBe(cold("cold-before"));
 
 		writeFileSync(
 			path.join(sourceRoot, "platform", "catalog.ts"),
 			"export const version = 20;\n",
 		);
-		expect(digest(path.join(cacheDirectory, "cold"))).toBe(
-			"dda096efaa45d56525d8364113dc0bbc63694d5a76fe45a549a35f32c02ebb62",
-		);
+		const changed = digest(cacheDirectory);
+		expect(changed).not.toBe(shared);
+		expect(changed).toBe(cold("cold-after"));
 	});
 
 	it("tracks real imports through templates while ignoring type-only imports, documentation and stale manifests", () => {

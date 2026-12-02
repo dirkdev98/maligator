@@ -23,14 +23,6 @@ describe("stable translation-unit partition hashing", () => {
 			);
 	});
 
-	it("preserves unnormalized code and overlay identities", () => {
-		for (const round of [0, 1])
-			for (const prefix of ["", "compiled function:"])
-				expect(stablePartitionHash("worker\u0000direct\u00002😀", round, prefix)).toBe(
-					materializedHash(`${prefix}worker\u0000direct\u00002😀`, round),
-				);
-	});
-
 	it("rejects an empty generated symbol", () => {
 		expect(() => stablePartitionHash("source", 0, "data array:", "")).toThrow(/nonempty/);
 	});

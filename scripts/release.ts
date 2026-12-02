@@ -41,7 +41,7 @@ const releaseRoot = path.join(repositoryRoot, "dist/release");
 const releaseSelectionPath = path.join(releaseRoot, "selection.json");
 const releaseStartedAt = performance.now();
 
-export const NPM_WEB_LOGIN_ARGUMENTS = ["login", "--auth-type", "web"] as const;
+const NPM_WEB_LOGIN_ARGUMENTS = ["login", "--auth-type", "web"] as const;
 
 export type NpmReleaseAuthentication = "web" | "trusted-publishing";
 

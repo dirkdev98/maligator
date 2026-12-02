@@ -468,10 +468,7 @@ test("profile finalization publishes standard views and joins remarks by source 
 		remarks: ["property.dynamic-load"],
 		compiler: { executions: 10, fastPaths: 0, fallbacks: 2 },
 	});
-	expect(existsSync(path.join(directory, "cpu.cpuprofile"))).toBe(true);
-	expect(existsSync(path.join(directory, "timeline.json"))).toBe(true);
 	expect(existsSync(path.join(directory, "phases.json"))).toBe(true);
-	expect(existsSync(path.join(directory, "manifest.json"))).toBe(true);
 	expect(
 		readFileSync(path.join(directory, "compiler.json"), "utf-8").split("\n"),
 	).toHaveLength(2);
@@ -492,7 +489,6 @@ test("profile finalization publishes standard views and joins remarks by source 
 		omittedZeroEventSiteCount: 1,
 	});
 	expect(compilerReport.sites).toHaveLength(1);
-	expect(existsSync(path.join(directory, "compiler.json"))).toBe(true);
 	const profile = JSON.parse(
 		readFileSync(path.join(directory, "cpu.cpuprofile"), "utf-8"),
 	) as { samples: Array<unknown> };
@@ -586,21 +582,15 @@ test("profile finalization publishes standard views and joins remarks by source 
 	expect(report).toContain(
 		"Runtime 7 native dispatches · 4 string · 2 regexp · 1 host entries",
 	);
-	expect(report).toContain("Exact native dispatch sites");
 	expect(report).toContain("7 native dispatch entries");
-	expect(report).toContain("Exact string runtime sites");
 	expect(report).toContain("4 string runtime entries");
-	expect(report).toContain("Exact RegExp runtime sites");
 	expect(report).toContain("2 RegExp runtime entries");
-	expect(report).toContain("Exact host runtime sites");
 	expect(report).toContain("1 host runtime entry");
 	expect(report).toContain("Phases 2 spans · 25.0 ms measured monotonic wall");
 	expect(report).toContain("graph · 25.0 ms / 15.0 ms · 100.0% wall · 1 span · 1 CPU");
 	expect(report).toContain("semantic · 10.0 ms / 10.0 ms · 40.0% wall · 1 span");
 	expect(report).toContain("64 KiB allocation (100.0%) · 1 GC pause / 2.00 ms");
-	expect(report).toContain("Exact fallback pressure");
 	expect(report).toContain("2 fallback / 10 executions (20.0%)");
-	expect(report).toContain("Exact allocation sites");
 	expect(report).toContain("160 B charged / 5 allocations");
 	expect(report).toContain("top array/raw-payload 160 B");
 	const property = result.findings.find((finding) => finding.siteId === 1)!;

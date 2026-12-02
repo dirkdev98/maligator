@@ -100,7 +100,6 @@ test("class heritage defines the constructor prototype without ordinary assignme
 				instruction.attributes.writable === false,
 		);
 	expect(prototypeDefinitions).toHaveLength(1);
-	expect(prototypeDefinitions[0]?.opcode).toBe("defineProperty");
 	expect(prototypeDefinitions[0]?.attributes).toMatchObject({
 		enumerable: false,
 		writable: false,

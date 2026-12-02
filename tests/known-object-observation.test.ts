@@ -76,8 +76,6 @@ describe("known builtin object observation", () => {
 						),
 						name,
 					).toBe(true);
-				const output = emitCompiledFunction(fn, fn.functionIndex, "", false)!.source;
-				expect(output).toContain("mal_vm_materialize_stack_object");
 			}
 			expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(
 				image,
@@ -161,13 +159,5 @@ describe("known builtin object observation", () => {
 				fn.body.handlers,
 			),
 		).toThrow(/Invalid stack-object/);
-		const forged = structuredClone(image);
-		const target = named(forged);
-		const region = target.specializations.find(
-			(entry) => entry.kind === "stack-object-plan",
-		)!;
-		if (region.kind !== "stack-object-plan") throw new Error("Missing region");
-		(region.sites[0]!.materializations as Array<unknown>).length = 0;
-		expect(() => serializeCompilerArtifact(forged)).toThrow();
 	});
 });

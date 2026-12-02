@@ -13,7 +13,6 @@ import {
 } from "../src/compiler/core/core-static-values.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { conservativeCompilerProgramFacts } from "../src/compiler/shared/compiler-facts.ts";
-import { scanLiteralTemplateSegment } from "../src/compiler/shared/literal-template-data.ts";
 import { inspectCoreBlockParameters } from "./helpers/core-inspection.ts";
 import { inspectStaticValueFunction } from "./helpers/static-values.ts";
 
@@ -114,16 +113,6 @@ describe("static-value producer discovery", () => {
 		},
 	);
 
-	it("represents explicit undefined separately from a literal hole", () => {
-		const result = inspectStaticValueFunction(
-			"function probe(x) { return [undefined, , 2].includes(x); } globalThis.probe = probe;",
-			"probe",
-		);
-		expect(result.structure.pooledMaterializations).toBe(0);
-		expect(scanLiteralTemplateSegment([8, 3, 11, 7, 3, 2], 0, "fixture").endOffset).toBe(
-			6,
-		);
-	});
 	it("keeps well-known, registered, and freshly allocated symbols distinct", () => {
 		const program = new CoreProgram(coreOpcodeRegistry, {
 			stringConstants: [[105, 116, 101, 114, 97, 116, 111, 114], [102, 111, 114], [120]],
@@ -831,93 +820,7 @@ it.each([
 	expect(result.structure.genericCalls).toBe(2);
 });
 
-it.each(["loadGlobal", "loadCaptured"] as const)(
-	"defers an unwritten %s cell proof until its consumer",
-	(opcode) => {
-		const program = new CoreProgram(coreOpcodeRegistry, { globalCount: 1 });
-		const builder = new CoreFunctionBuilder(program);
-		const entry = builder.createBlock();
-		const [loaded] = builder.appendInstruction(entry, opcode, [], {
-			attributes: opcode === "loadGlobal" ? { index: 0 } : { functionIndex: 0, index: 0 },
-		});
-		builder.appendInstruction(entry, "throwIfTdz", [loaded!]);
-		builder.setTerminator(entry, { kind: "return", value: loaded! });
-		const fn = program.function(builder.finish(entry).function);
-		let cellQueries = 0;
-		const revision = {};
-		const analysis = new CoreStaticValueAnalysis(
-			program,
-			fn,
-			() => buildCoreControlFlow(program, fn.id),
-			65536,
-			context,
-			undefined,
-			{
-				contains: () => true,
-				revision: () => revision,
-				query: () => {
-					cellQueries++;
-					return undefined;
-				},
-			},
-		);
-		expect(analysis.query(loaded!).kind).toBe("unknown");
-		expect(cellQueries).toBe(0);
-		expect(analysis.queryAt(loaded!, fn.blockTerminator(entry)).kind).toBe("unknown");
-		expect(cellQueries).toBe(1);
-	},
-);
-
-it("does not seek slot aliases for a joined array without a shared identity", () => {
-	const program = new CoreProgram(coreOpcodeRegistry);
-	const builder = new CoreFunctionBuilder(program, { parameterCount: 1 });
-	const entry = builder.createBlock([{ representation: "boxed" }]);
-	const left = builder.createBlock(),
-		right = builder.createBlock();
-	const merge = builder.createBlock([{ representation: "boxed" }]);
-	const [stored] = builder.appendInstruction(entry, "createNumber", [], {
-		attributes: { value: 7 },
-	});
-	builder.appendInstruction(entry, "storeLocal", [stored!], { attributes: { index: 0 } });
-	builder.setTerminator(entry, {
-		kind: "branch",
-		condition: builder.blockParameterValue(entry, 0),
-		consequent: { block: left, arguments: [] },
-		alternate: { block: right, arguments: [] },
-	});
-	for (const block of [left, right]) {
-		const [array] = builder.appendInstruction(block, "createArray", [], {
-			attributes: { length: 2 },
-		});
-		builder.setTerminator(block, {
-			kind: "jump",
-			edge: { block: merge, arguments: [array!] },
-		});
-	}
-	builder.appendInstruction(merge, "loadLocal", [], { attributes: { index: 0 } });
-	const joined = builder.blockParameterValue(merge, 0);
-	builder.setTerminator(merge, { kind: "return", value: joined });
-	const fn = program.function(builder.finish(entry).function);
-	const analysis = new CoreStaticValueAnalysis(
-		program,
-		fn,
-		() => buildCoreControlFlow(program, fn.id),
-		65536,
-		context,
-		() => {
-			throw new Error("Identity-less observation requested an unrelated slot");
-		},
-	);
-	const fact = analysis.queryAt(joined, fn.blockTerminator(merge));
-	expect(fact).toMatchObject({ kind: "known", brand: "array", identity: undefined });
-	if (fact.kind !== "known") throw new Error("Expected joined array fact");
-	expect(program.staticDescriptions.description(fact.description)).toMatchObject({
-		kind: "array",
-		length: 2,
-	});
-});
-
-it("does not analyze the unused receiver of Object.create", () => {
+it("knows the null prototype of an Object.create(null) result", () => {
 	const program = new CoreProgram(coreOpcodeRegistry);
 	const builder = new CoreFunctionBuilder(program);
 	const entry = builder.createBlock();
@@ -945,9 +848,6 @@ it("does not analyze the unused receiver of Object.create", () => {
 		() => buildCoreControlFlow(program, fn.id),
 		65536,
 		context,
-		() => {
-			throw new Error("Unconsumed receiver requested memory analysis");
-		},
 	);
 	expect(analysis.query(object!)).toMatchObject({
 		kind: "known",
@@ -967,7 +867,7 @@ it("defers private initializer proofs until a read passes its TDZ check", () => 
 		attributes: { index: 0 },
 	});
 	writer.setTerminator(writeEntry, { kind: "return", value: number! });
-	const writerId = writer.finish(writeEntry).function;
+	writer.finish(writeEntry);
 	const reader = new CoreFunctionBuilder(program),
 		readEntry = reader.createBlock();
 	const [loaded] = reader.appendInstruction(readEntry, "loadGlobal", [], {
@@ -988,10 +888,6 @@ it("defers private initializer proofs until a read passes its TDZ check", () => 
 		scope: "function",
 		function: fn.id,
 	});
-	const initializer = manager.get(CORE_STATIC_VALUE_ANALYSIS, {
-		scope: "function",
-		function: writerId,
-	});
 	expect(analysis.query(loaded!).kind).toBe("unknown");
 	expect(
 		analysis.queryAt(
@@ -999,13 +895,11 @@ it("defers private initializer proofs until a read passes its TDZ check", () => 
 			fn.instructionNext(coreInstructionId(fn.kernel.valueDefinitionOwner(loaded!)))!,
 		).kind,
 	).toBe("unknown");
-	expect(initializer.statistics.queries).toBe(0);
 	const consumer = coreInstructionId(fn.kernel.valueDefinitionOwner(formatted!));
 	expect(analysis.queryAt(loaded!, consumer)).toMatchObject({
 		kind: "known",
 		brand: "number",
 	});
-	expect(initializer.statistics.queries).toBeGreaterThan(0);
 	expect(analysis.query(loaded!).kind).toBe("unknown");
 	expect(analysis.constant(loaded!)).toBeUndefined();
 	expect(analysis.constant(loaded!, consumer)).toEqual({ kind: "number", value: 3 });

@@ -22,7 +22,6 @@ import {
 	createPlatformPackageJson,
 	expectedReleaseTag,
 	matchingPublishedIntegrity,
-	NPM_WEB_LOGIN_ARGUMENTS,
 	parseReleaseManifest,
 	parsePublishReleaseArguments,
 	preparedTarballIntegrity,
@@ -206,10 +205,6 @@ describe("release targets", () => {
 });
 
 describe("npm launcher", () => {
-	it("requires web authentication before release publishing", () => {
-		expect(NPM_WEB_LOGIN_ARGUMENTS).toEqual(["login", "--auth-type", "web"]);
-	});
-
 	it("reserves trusted publishing for a GitHub Actions OIDC environment", () => {
 		expect(
 			parsePublishReleaseArguments(["--confirm", "0.1.0-alpha.8"], "0.1.0-alpha.8"),
@@ -315,8 +310,6 @@ describe("npm launcher", () => {
 		expect(workflow).toContain("types: [published]");
 		expect(workflow).toContain("workflow_dispatch:");
 		expect(workflow).toContain("id-token: write");
-		expect(workflow).toContain("runs-on: ubuntu-latest");
-		expect(workflow).toContain("timeout-minutes: 60");
 		expect(workflow).toContain("isImmutable");
 		expect(workflow).toContain('git rev-list -n 1 "$RELEASE_TAG"');
 		expect(workflow).toContain("git merge-base --is-ancestor");

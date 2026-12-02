@@ -260,8 +260,6 @@ const frontend = embedDirectory("../web/dist", {
 embedDirectory("../web/dist", { use: { build: "watch" } });
 // @ts-expect-error Directory patterns are strings.
 embedDirectory("../templates", { include: [1] });
-// @ts-expect-error The legacy configured-asset global is gone.
-mal.assets;
 const serveOptions: ServeOptions = {
 	hostname: "127.0.0.1",
 	port: 3000,

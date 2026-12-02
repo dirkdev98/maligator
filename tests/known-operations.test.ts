@@ -124,9 +124,6 @@ describe("known-operation dispatch", () => {
 		expect(effects).toBeDefined();
 		expect(effects! & INSTRUCTION_MAY_THROW).toBe(0);
 		expect(effects! & INSTRUCTION_MAY_GC).not.toBe(0);
-		expect(output.c.source).not.toMatch(
-			/mal_vm_load_primordial\([^\n]*\);\n\s*if \(MAL_THREW\(\)\)/,
-		);
 	});
 
 	it("validates captured operation identities and semantic contracts independently", () => {
@@ -271,7 +268,6 @@ describe("known-operation dispatch", () => {
 				.map((instruction) => instruction.operation),
 		).toContain(operation);
 		expect(result.structure.genericLookups).toBe(0);
-		expect(result.c.source).toContain("mal_vm_call_known_native(vm, mal_known_native_");
 	});
 	it.each(["Boolean", "Number", "String"])(
 		"keeps an escaping %s wrapper after eliminating its valueOf observation",

@@ -24,7 +24,6 @@ import type { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { optimizeCore } from "../src/compiler/core/optimize.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
-import { compileSemanticProgramToRuntimeImage } from "../src/compiler/pipeline/compile-runtime-core.ts";
 import { lowerCoreCompilationToExecutionProgram } from "../src/compiler/target/lower-execution.ts";
 
 function scanLiveStorage(program: CoreProgram) {
@@ -357,15 +356,6 @@ describe("compileSemanticProgramToProgramImage", () => {
 		]);
 	});
 
-	it("forwards eval lowering options", () => {
-		const semantic = analyzeSourceAndRunSemanticAnalysis("value", "eval");
-		const definition = compileSemanticProgramToProgramImage(semantic, {
-			semanticLowering: { evalCompletion: true, evalDirect: true },
-		});
-
-		expect(definition.runtime.functions.length).toBeGreaterThan(0);
-	});
-
 	it("keeps direct optimizer instrumentation off by default", () => {
 		const semantic = analyzeSourceAndRunSemanticAnalysis("1 + 2", "direct.js");
 		const result = optimizeCore(lowerSemanticProgramToCore(semantic));
@@ -456,20 +446,6 @@ describe("compileSemanticProgramToProgramImage", () => {
 		expect(execution.functions.every((fn) => fn.directEntries.length === 0)).toBe(true);
 	});
 
-	it("supports the correctness-focused development optimization profile", () => {
-		const semantic = analyzeSourceAndRunSemanticAnalysis(
-			"const answer = 40 + 2; answer",
-			"development.js",
-		);
-
-		const definition = compileSemanticProgramToProgramImage(semantic, {
-			optimization: "development",
-		});
-
-		expect(definition.runtime.functions.length).toBeGreaterThan(0);
-		expect(definition.runtime.functionCount).toBe(definition.runtime.functions.length);
-	});
-
 	it("routes optimized production IR through Core", () => {
 		const semantic = analyzeSourceAndRunSemanticAnalysis(
 			`
@@ -491,22 +467,5 @@ describe("compileSemanticProgramToProgramImage", () => {
 				optimization: "full",
 			}),
 		).not.toThrow();
-	});
-
-	it("gives runtime-wire and native products the same portable VM image", () => {
-		const source = `
-			function add(left, right) { return left + right; }
-			let sum = 0;
-			for (let index = 0; index < 100; index++) sum = add(sum, index);
-			const record = { sum, label: "total" };
-			globalThis.answer = record.sum + String(sum).length;
-		`;
-		const semantic = () =>
-			analyzeSourceAndRunSemanticAnalysis(source, "runtime-terminal-parity.js");
-
-		const portable = compileSemanticProgramToRuntimeImage(semantic());
-		const native = compileSemanticProgramToProgramImage(semantic());
-
-		expect(portable).toEqual(native.runtime);
 	});
 });

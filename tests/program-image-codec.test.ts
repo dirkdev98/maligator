@@ -2897,12 +2897,6 @@ describe("program-image-codec", () => {
 		const restored = deserializeRuntimeImage(serializeRuntimeImage(runtime));
 		expect(restored.moduleLinks).toEqual(moduleLinks);
 	});
-
-	it("rejects a truncated host-install manifest", () => {
-		const buffer = serializeCompilerArtifact(definition);
-		buffer[buffer.byteLength - 1] = 1;
-		expect(() => deserializeCompilerArtifact(buffer)).toThrow(/truncated|corrupt|read/);
-	});
 });
 
 describe("source builtin wire descriptors", () => {

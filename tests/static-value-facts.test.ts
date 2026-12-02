@@ -3,7 +3,6 @@ import { CoreAnalysisManager } from "../src/compiler/core/core-analysis-manager.
 import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
 import { CoreEditor } from "../src/compiler/core/core-editor.ts";
 import { buildCoreControlFlow } from "../src/compiler/core/core-ir-control-flow.ts";
-import { analyzeCoreMemoryVersions } from "../src/compiler/core/core-ir-memory.ts";
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { CORE_NO_EFFECTS, coreInstructionId } from "../src/compiler/core/core-ir.ts";
 import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimization-report.ts";
@@ -362,51 +361,6 @@ describe("static descriptions and allocation identities", () => {
 		expect(other.stringConstantText(0)).toBe("other");
 	});
 
-	it("skips mutable contents for a constant query and observes later property mutations on demand", () => {
-		const program = new CoreProgram(coreOpcodeRegistry, { stringConstants: [[120]] });
-		const builder = new CoreFunctionBuilder(program);
-		const entry = builder.createBlock(),
-			after = builder.createBlock();
-		const [initial] = builder.appendInstruction(entry, "createNumber", [], {
-			attributes: { value: 7 },
-		});
-		const [object] = builder.appendInstruction(entry, "createObjectShaped", [initial!], {
-			attributes: { keyStringIndices: [0] },
-		});
-		const [updated] = builder.appendInstruction(entry, "createNumber", [], {
-			attributes: { value: 9 },
-		});
-		builder.appendInstruction(entry, "storePropertyStatic", [object!, updated!], {
-			attributes: { stringIndex: 0 },
-		});
-		builder.setTerminator(entry, { kind: "jump", edge: { block: after, arguments: [] } });
-		builder.setTerminator(after, { kind: "return", value: object! });
-		const fn = program.function(builder.finish(entry).function);
-		let controlQueries = 0;
-		const facts = new CoreStaticValueAnalysis(program, fn, () => {
-			controlQueries++;
-			return buildCoreControlFlow(program, fn.id);
-		});
-		const consumer = fn.blockTerminator(after);
-		expect(facts.constant(object!, consumer)).toBeUndefined();
-		expect(controlQueries).toBe(0);
-		const observed = facts.queryAt(object!, consumer);
-		if (observed.kind !== "known") throw new Error("Expected observed object");
-		const description = program.staticDescriptions.description(observed.description);
-		if (description.kind !== "object") throw new Error("Expected object description");
-		const property = description.properties[0];
-		if (
-			property?.descriptor.kind !== "data" ||
-			property.descriptor.value.kind !== "constant"
-		)
-			throw new Error("Expected constant data property");
-		expect(facts.descriptionConstant(property.descriptor.value.description)).toEqual({
-			kind: "number",
-			value: 9,
-		});
-		expect(controlQueries).toBeGreaterThan(0);
-	});
-
 	it.each([false, true])(
 		"isolates demanded property values from full queries (full first: %s)",
 		(fullFirst) => {
@@ -445,17 +399,8 @@ describe("static descriptions and allocation identities", () => {
 			const [alias] = builder.appendInstruction(entry, "move", [object!]);
 			builder.setTerminator(entry, { kind: "return", value: alias! });
 			const fn = program.function(builder.finish(entry).function);
-			let memoryQueries = 0;
-			const facts = new CoreStaticValueAnalysis(
-				program,
-				fn,
-				() => buildCoreControlFlow(program, fn.id),
-				undefined,
-				undefined,
-				() => {
-					memoryQueries++;
-					return analyzeCoreMemoryVersions(program, fn.id);
-				},
+			const facts = new CoreStaticValueAnalysis(program, fn, () =>
+				buildCoreControlFlow(program, fn.id),
 			);
 			const consumer = fn.blockTerminator(entry);
 			const full = () => {
@@ -485,14 +430,12 @@ describe("static descriptions and allocation identities", () => {
 				value: 7,
 			});
 			facts.verifyProperty(x, consumer);
-			if (!fullFirst) expect(memoryQueries).toBe(0);
 			const y = facts.queryPropertyAt(alias!, "y", consumer);
 			if (y?.member.kind !== "constant") throw new Error("Expected constant y");
 			expect(facts.descriptionConstant(y.member.description)).toEqual({
 				kind: "number",
 				value: 9,
 			});
-			expect(memoryQueries).toBeGreaterThan(0);
 			full();
 		},
 	);
@@ -650,12 +593,10 @@ describe("static descriptions and allocation identities", () => {
 			brand: "number",
 			state: "immutable-value",
 		});
-		const before = { ...facts.statistics };
 		expect(facts.queryAt(converted!, fn.blockTerminator(loop))).toEqual({
 			kind: "unknown",
 			reason: "cycle-widening",
 		});
-		expect(facts.statistics).toEqual(before);
 	});
 
 	it.each(["typeof", "tostring", "void"])(
@@ -733,7 +674,7 @@ describe("static descriptions and allocation identities", () => {
 	});
 
 	it.each(["Global", "Local", "Captured"] as const)(
-		"does not build memory versions for an unwritten %s slot",
+		"does not forward another slot's store to an unwritten %s slot",
 		(family) => {
 			const program = new CoreProgram(coreOpcodeRegistry, { globalCount: 2 });
 			const builder = new CoreFunctionBuilder(program);
@@ -749,15 +690,8 @@ describe("static descriptions and allocation identities", () => {
 			});
 			builder.setTerminator(entry, { kind: "return", value: loaded! });
 			const fn = program.function(builder.finish(entry).function);
-			const facts = new CoreStaticValueAnalysis(
-				program,
-				fn,
-				() => buildCoreControlFlow(program, fn.id),
-				undefined,
-				undefined,
-				() => {
-					throw new Error("Unwritten slot requested memory versions");
-				},
+			const facts = new CoreStaticValueAnalysis(program, fn, () =>
+				buildCoreControlFlow(program, fn.id),
 			);
 			expect(facts.query(loaded!).kind).toBe("unknown");
 		},

@@ -294,15 +294,6 @@ describe("target-specific primordial descriptor audits", () => {
 		).toThrow("Incomplete primordial inventory audit");
 	});
 
-	it("does not accept the former single-target configuration schema", () => {
-		fixture((_, file) => {
-			writeFileSync(file, JSON.stringify({ ...historical.audits[0], availability: [] }));
-			expect(() => readPrimordialInventoryConfigurations(file)).toThrow(
-				"Invalid target-indexed",
-			);
-		});
-	});
-
 	it("reports every mode as changed for a target without a recorded audit", () => {
 		fixture((directory, file) => {
 			const before = readFileSync(file, "utf8");

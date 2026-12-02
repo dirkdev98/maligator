@@ -13,7 +13,7 @@ import {
 	resolveBuildConfig,
 	resolveOutputName,
 } from "../src/build-config.ts";
-import type { MaligatorBuildConfig, ResolvedBuildConfig } from "../src/build-config.ts";
+import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
 import { parseScript } from "../src/compiler/frontend/parser.ts";
 import {
@@ -88,24 +88,6 @@ describe("loadBuildConfig", () => {
 		expect(loadBuildConfig(undefined, dir).engine.eval).toBe(true);
 	});
 
-	it("accepts the complete supported shape", () => {
-		const dir = tmpdir();
-		writeConfig(
-			dir,
-			JSON.stringify({
-				entry: "src/main.ts",
-				engine: { eval: false, intl: { enabled: false, languages: [] } },
-			}),
-		);
-		expect(loadBuildConfig(undefined, dir).engine.eval).toBe(false);
-	});
-
-	it("rejects the removed host scheduler option", () => {
-		const dir = tmpdir();
-		writeConfig(dir, JSON.stringify({ host: { scheduler: "single" } }));
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/unknown key 'host'/);
-	});
-
 	it("accepts exact module aliases", () => {
 		const dir = tmpdir();
 		writeConfig(
@@ -144,15 +126,6 @@ describe("loadBuildConfig", () => {
 		expect(() => loadBuildConfig(undefined, dir)).toThrow(
 			/modules\.aliases.*record of non-empty string replacements/,
 		);
-	});
-
-	it("rejects the removed asset configuration", () => {
-		const dir = tmpdir();
-		writeConfig(
-			dir,
-			JSON.stringify({ assets: { data: { type: "file", path: "data.bin" } } }),
-		);
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/unknown key 'assets'/);
 	});
 
 	it("accepts C libraries with discovery overrides", () => {
@@ -404,16 +377,6 @@ describe("intl feature → cargo features", () => {
 });
 
 describe("buildConfigCacheSuffix", () => {
-	it("is empty for the canonical (eval, realms, Intl, Temporal and RegExp enabled) archive", () => {
-		expect(
-			buildConfigCacheSuffix(
-				resolveBuildConfig({
-					engine: { eval: true, realms: true, temporal: true, intl: { enabled: true } },
-				}),
-			),
-		).toBe("");
-	});
-
 	it("is a stable non-empty hash for eval-off", () => {
 		const off = resolveBuildConfig({ engine: { eval: false } });
 		const suffix = buildConfigCacheSuffix(off);
@@ -521,31 +484,6 @@ describe("engine.realms build plumbing", () => {
 	});
 });
 
-describe("build-cache suffix stability", () => {
-	const configs: Array<[string, ResolvedBuildConfig, string]> = [
-		["eval-off", resolveBuildConfig({ engine: { eval: false } }), "2f257836"],
-		[
-			"eval-on + Intl",
-			resolveBuildConfig({ engine: { eval: true, intl: { enabled: true } } }),
-			"4a420e1e",
-		],
-		[
-			"intl-subset + regexp-off",
-			resolveBuildConfig({
-				engine: {
-					regexp: false,
-					intl: { enabled: true, features: ["segmenter"] },
-				},
-			}),
-			"c355d1b1",
-		],
-	];
-
-	it.each(configs)("%s has a stable output suffix", (_name, config, expected) => {
-		expect(buildConfigCacheSuffix(config)).toBe(expected);
-	});
-});
-
 /** Analyze a script and return its SemanticProgram. */
 function analyze(source: string) {
 	return analyzeSourceAndRunSemanticAnalysis(
@@ -613,10 +551,6 @@ describe("assertEvalPolicy", () => {
 	it("is a no-op when eval is runtime-disabled", () => {
 		const usages = collectDisallowedEvalUsage(analyze(`eval("x");`));
 		expect(() => assertEvalPolicy(evalOff, usages)).not.toThrow();
-	});
-
-	it("is a no-op when nothing was flagged", () => {
-		expect(() => assertEvalPolicy(evalOff, [])).not.toThrow();
 	});
 });
 

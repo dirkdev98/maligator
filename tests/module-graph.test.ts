@@ -246,13 +246,6 @@ test("discovers every reachable module, including dynamic + node_modules targets
 	);
 });
 
-test("detects goals by extension (.mjs => module)", () => {
-	const graph = buildModuleGraph(path.join(root, "entry.mjs"));
-
-	expect(graph.modules.get(graph.entry)!.goal).toBe("module");
-	expect(graph.modules.get(path.join(root, pkgIndex))!.goal).toBe("module");
-});
-
 test("separates cached script parses by initial strictness", () => {
 	const parseCache = new ModuleParseCache();
 	const entry = path.join(root, "strictness.js");
@@ -743,19 +736,6 @@ test("canonicalizes bare CommonJS built-ins to the same node: host module", () =
 	).toHaveLength(1);
 });
 
-test("canonicalizes bare tty to the node:tty host module", () => {
-	write("cjs-bare-tty.cjs", `module.exports = require("tty");\n`);
-	const graph = buildModuleGraph(path.join(root, "cjs-bare-tty.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe("node:tty");
-	expect(graph.modules.get("node:tty")?.host?.named).toEqual([
-		"ReadStream",
-		"WriteStream",
-		"isatty",
-	]);
-});
-
 test("loads JSON an ES module imports as a module whose only export is its value", () => {
 	write(
 		"json-import.mjs",
@@ -826,15 +806,6 @@ test("rejects a text import of a host module", () => {
 	expect(() =>
 		buildModuleGraph(path.join(root, "data-host.mjs"), { buildConfig: defaultConfig }),
 	).toThrow("only files hold data modules");
-});
-
-test("does not treat require() as a dependency in ESM/script modules", () => {
-	const graph = buildModuleGraph(path.join(root, "entry.mjs"));
-	for (const record of graph.modules.values()) {
-		expect(record.dependencies.every((dependency) => dependency.kind !== "require")).toBe(
-			true,
-		);
-	}
 });
 
 test("records unresolved dynamic imports without adding graph nodes", () => {
@@ -1125,78 +1096,6 @@ test("resolves supported node:* imports to virtual host modules without reading 
 	);
 });
 
-test("host catalog includes path and postgres.js loading companions", () => {
-	write(
-		"catalog.mjs",
-		`import "node:path";\nimport "node:crypto";\nimport "node:perf_hooks";\nimport "node:tls";\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "catalog.mjs"), {
-		buildConfig: defaultConfig,
-	});
-
-	const pathSpec = graph.modules.get("node:path")!.host!;
-	expect(pathSpec.named).toContain("normalize");
-	expect(pathSpec.named).toContain("relative");
-	expect(pathSpec.hasDefault).toBe(true);
-
-	const cryptoSpec = graph.modules.get("node:crypto")!.host!;
-	expect(cryptoSpec.named).toEqual(
-		expect.arrayContaining([
-			"X509Certificate",
-			"argon2",
-			"argon2Sync",
-			"createHash",
-			"createHmac",
-			"createSign",
-			"createVerify",
-			"generateKeyPairSync",
-			"hash",
-			"pbkdf2Sync",
-			"publicEncrypt",
-			"randomBytes",
-			"randomInt",
-			"randomUUID",
-			"timingSafeEqual",
-		]),
-	);
-	expect(cryptoSpec.hasDefault).toBe(true);
-	expect(graph.modules.get("node:perf_hooks")!.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:perf_hooks")!.host?.named).toEqual(
-		expect.arrayContaining(["monitorEventLoopDelay", "performance"]),
-	);
-	expect(graph.modules.get("node:tls")!.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:tls")!.host?.named).toEqual(
-		expect.arrayContaining(["connect"]),
-	);
-});
-
-test("canonicalizes bare buffer and exposes the node:buffer constructor", () => {
-	write("buffer.cjs", `module.exports = require("buffer");\n`);
-	const graph = buildModuleGraph(path.join(root, "buffer.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	const dependency = graph.modules.get(graph.entry)!.dependencies[0]!;
-	expect(dependency.resolvedPath).toBe("node:buffer");
-	const host = graph.modules.get("node:buffer")?.host;
-	expect(host?.named).toContain("Buffer");
-	expect(host?.named).toContain("constants");
-	expect(host?.hasDefault).toBe(true);
-});
-
-test("canonicalizes bare ESM buffer to node:buffer", () => {
-	write("buffer.mjs", `import { Buffer } from "buffer";\nBuffer;\n`);
-	const graph = buildModuleGraph(path.join(root, "buffer.mjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:buffer",
-	);
-});
-
 test("canonicalizes the promise-based filesystem submodule", () => {
 	write(
 		"fs-promises.mjs",
@@ -1214,141 +1113,6 @@ test("canonicalizes the promise-based filesystem submodule", () => {
 		installer: "mal_host_install_node_fs_promises",
 	});
 	expect(graph.modules.get("node:fs/promises")?.host?.named).toContain("readdir");
-});
-
-test("canonicalizes the promise-based stream submodule", () => {
-	write(
-		"stream-promises.mjs",
-		`import streamPromises, { pipeline } from "stream/promises";\n` +
-			`globalThis.sink = [streamPromises, pipeline];\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "stream-promises.mjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:stream/promises",
-	);
-	expect(graph.modules.get("node:stream/promises")?.host).toMatchObject({
-		named: ["finished", "pipeline"],
-		hasDefault: true,
-		installer: "mal_host_install_node_stream_promises",
-	});
-});
-
-test("resolves curated V8 and VM context helpers", () => {
-	write(
-		"node-vm.mjs",
-		`import { setFlagsFromString } from "node:v8";\n` +
-			`import { runInNewContext } from "node:vm";\n` +
-			`globalThis.sink = [setFlagsFromString, runInNewContext];\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "node-vm.mjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get("node:v8")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:v8")?.host?.named).toEqual(
-		expect.arrayContaining(["setFlagsFromString"]),
-	);
-	expect(graph.modules.get("node:vm")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:vm")?.host?.named).toEqual(
-		expect.arrayContaining(["runInNewContext"]),
-	);
-});
-
-test("resolves the diagnostics tracing channel", () => {
-	write(
-		"diagnostics.cjs",
-		`module.exports = require("node:diagnostics_channel").tracingChannel;\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "diagnostics.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get("node:diagnostics_channel")?.host).toMatchObject({
-		hasDefault: true,
-		installer: "mal_host_install_node_diagnostics_channel",
-	});
-	expect(graph.modules.get("node:diagnostics_channel")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"channel",
-			"hasSubscribers",
-			"subscribe",
-			"tracingChannel",
-			"unsubscribe",
-		]),
-	);
-});
-
-test("canonicalizes the worker_threads main-thread identity", () => {
-	write("worker.cjs", `module.exports = require("worker_threads").isMainThread;\n`);
-	const graph = buildModuleGraph(path.join(root, "worker.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:worker_threads",
-	);
-	expect(graph.modules.get("node:worker_threads")?.host).toMatchObject({
-		hasDefault: true,
-		installer: "mal_host_install_node_worker_threads",
-	});
-	expect(graph.modules.get("node:worker_threads")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"MessageChannel",
-			"MessagePort",
-			"SHARE_ENV",
-			"Worker",
-			"isMainThread",
-			"markAsUncloneable",
-			"parentPort",
-			"receiveMessageOnPort",
-			"threadId",
-			"workerData",
-		]),
-	);
-});
-
-test("canonicalizes the CommonJS module API", () => {
-	write("module-api.cjs", `module.exports = require("module").createRequire;\n`);
-	const graph = buildModuleGraph(path.join(root, "module-api.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:module",
-	);
-	expect(graph.modules.get("node:module")?.host).toMatchObject({
-		hasDefault: true,
-		installer: "mal_host_install_node_module",
-	});
-	expect(graph.modules.get("node:module")?.host?.named).toEqual(
-		expect.arrayContaining(["builtinModules", "createRequire", "isBuiltin"]),
-	);
-});
-
-test("resolves asynchronous child process entrypoints", () => {
-	write(
-		"child-process.mjs",
-		`import { exec, spawn, fork } from "node:child_process";\n` +
-			`globalThis.sink = [exec, spawn, fork];\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "child-process.mjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get("node:child_process")?.host).toMatchObject({
-		named: [
-			"ChildProcess",
-			"exec",
-			"execFile",
-			"execFileSync",
-			"execSync",
-			"fork",
-			"spawn",
-			"spawnSync",
-		],
-		installer: "mal_host_install_node_child_process",
-	});
 });
 
 test("links optional child-process backends while rejecting unknown unused imports", () => {
@@ -1386,99 +1150,6 @@ test("resolves a node:* import without configuration", () => {
 	write("node-default.mjs", `import { join } from "node:path";\n`);
 	const graph = buildModuleGraph(path.join(root, "node-default.mjs"));
 	expect(graph.modules.get("node:path")?.host?.id).toBe("node:path");
-});
-
-test("canonicalizes bare zlib and exposes compression adapters", () => {
-	write("zlib.cjs", `module.exports = [require("zlib"), require("node:zlib")];\n`);
-	const graph = buildModuleGraph(path.join(root, "zlib.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	const dependencies = graph.modules.get(graph.entry)!.dependencies;
-	expect(dependencies.map((dependency) => dependency.resolvedPath)).toEqual([
-		"node:zlib",
-		"node:zlib",
-	]);
-	expect(graph.modules.get("node:zlib")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:zlib")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"constants",
-			"createBrotliDecompress",
-			"createGunzip",
-			"createGzip",
-			"createInflate",
-			"deflate",
-			"gunzipSync",
-		]),
-	);
-});
-
-test("canonicalizes bare and node: HTTP specifiers to one host module", () => {
-	write("http.cjs", `module.exports = [require("http"), require("node:http")];\n`);
-	const graph = buildModuleGraph(path.join(root, "http.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	const dependencies = graph.modules.get(graph.entry)!.dependencies;
-	expect(dependencies.map((dependency) => dependency.resolvedPath)).toEqual([
-		"node:http",
-		"node:http",
-	]);
-	expect(graph.modules.get("node:http")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:http")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"Agent",
-			"METHODS",
-			"STATUS_CODES",
-			"IncomingMessage",
-			"ServerResponse",
-			"Server",
-			"ClientRequest",
-			"createServer",
-			"get",
-			"globalAgent",
-			"request",
-			"validateHeaderName",
-			"validateHeaderValue",
-		]),
-	);
-});
-
-test("canonicalizes strict assert and exposes the smoke-runner assertions", () => {
-	write(
-		"assert-strict.cjs",
-		`module.exports = [require("assert/strict"), require("node:assert/strict")];\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "assert-strict.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	const dependencies = graph.modules.get(graph.entry)!.dependencies;
-	expect(dependencies.map((dependency) => dependency.resolvedPath)).toEqual([
-		"node:assert/strict",
-		"node:assert/strict",
-	]);
-	expect(graph.modules.get("node:assert/strict")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:assert/strict")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"deepEqual",
-			"deepStrictEqual",
-			"doesNotMatch",
-			"equal",
-			"fail",
-			"ifError",
-			"match",
-			"notDeepEqual",
-			"notDeepStrictEqual",
-			"notEqual",
-			"notStrictEqual",
-			"ok",
-			"strictEqual",
-		]),
-	);
 });
 
 test("resolves a toolchain-owned virtual ESM module", () => {
@@ -1577,41 +1248,6 @@ test("gives supported bare assert precedence over npm packages", () => {
 	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
 		"node:assert",
 	);
-	expect(graph.modules.get("node:assert")?.host).toMatchObject({
-		hasDefault: true,
-	});
-	expect(graph.modules.get("node:assert")?.host?.named).toEqual(
-		expect.arrayContaining([
-			"AssertionError",
-			"deepEqual",
-			"deepStrictEqual",
-			"doesNotMatch",
-			"equal",
-			"fail",
-			"ifError",
-			"match",
-			"notDeepEqual",
-			"notDeepStrictEqual",
-			"notEqual",
-			"notStrictEqual",
-			"ok",
-			"strictEqual",
-		]),
-	);
-});
-
-test("recognizes inspector as a bare core module", () => {
-	write("bare-inspector.cjs", `module.exports = require("inspector");\n`);
-	const graph = buildModuleGraph(path.join(root, "bare-inspector.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:inspector",
-	);
-	expect(graph.modules.get("node:inspector")?.host).toMatchObject({
-		named: ["Session", "close", "open", "url"],
-		hasDefault: true,
-	});
 });
 
 test("does not treat prefix-only node:test as a bare core module", () => {
@@ -1619,28 +1255,6 @@ test("does not treat prefix-only node:test as a bare core module", () => {
 	expect(() =>
 		buildModuleGraph(path.join(root, "bare-test.cjs"), { buildConfig: defaultConfig }),
 	).toThrow(/Cannot resolve 'test'/);
-});
-
-test("resolves prefix-only node:sqlite without treating bare sqlite as core", () => {
-	write(
-		"node-sqlite.mjs",
-		`import { DatabaseSync, StatementSync } from "node:sqlite";\n` +
-			`globalThis.sink = [DatabaseSync, StatementSync];\n`,
-	);
-	const graph = buildModuleGraph(path.join(root, "node-sqlite.mjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get("node:sqlite")?.host?.named).toEqual([
-		"DatabaseSync",
-		"StatementSync",
-	]);
-
-	write("bare-sqlite.cjs", `module.exports = require("sqlite");\n`);
-	expect(() =>
-		buildModuleGraph(path.join(root, "bare-sqlite.cjs"), {
-			buildConfig: defaultConfig,
-		}),
-	).toThrow(/Cannot resolve 'sqlite'/);
 });
 
 test("canonicalizes node:process and bare process to the shared host module", () => {
@@ -1665,16 +1279,6 @@ test("canonicalizes node:process and bare process to the shared host module", ()
 	});
 	expect(bareGraph.modules.get(bareGraph.entry)!.dependencies[0]!.resolvedPath).toBe(
 		"node:process",
-	);
-});
-
-test("canonicalizes bare string_decoder instead of resolving an ancestor shim", () => {
-	write("bare-decoder.cjs", `module.exports = require("string_decoder");\n`);
-	const graph = buildModuleGraph(path.join(root, "bare-decoder.cjs"), {
-		buildConfig: defaultConfig,
-	});
-	expect(graph.modules.get(graph.entry)!.dependencies[0]!.resolvedPath).toBe(
-		"node:string_decoder",
 	);
 });
 

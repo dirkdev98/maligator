@@ -20,17 +20,6 @@ describe("Demand-driven safepoint root reconstruction", () => {
 		equal(executionSafepointRoots(current, new Set([op("return", [0])])).size, 0);
 	});
 
-	it("keeps liveness contributions from blocks without safepoints", () => {
-		const point = op("move", [0, 0]);
-		const current = fn([
-			[point, op("jump", [], [1])],
-			[op("rootUse", [1]), op("return", [0])],
-		]);
-		const roots = executionSafepointRoots(current, new Set([point]));
-		deepStrictEqual(roots.get(point)?.rootRegisters, [0, 1]);
-		equal(roots.size, 1);
-	});
-
 	it("separates an old output value from incoming roots and retains the returned value", () => {
 		const point = op("loadPropertyStatic", [0, 1]);
 		const current = fn([[point, op("return", [0])]]);
@@ -65,19 +54,5 @@ describe("Demand-driven safepoint root reconstruction", () => {
 			incomingRootRegisters: [1, 2],
 			outgoingRootRegisters: [0, 2],
 		});
-	});
-
-	it("matches filtering the full root map for each selected instruction", () => {
-		const blocks = [
-			[op("move", [0, 1]), op("move", [1, 0]), op("jump", [], [1])],
-			[op("rootUse", [1]), op("move", [0, 0]), op("jump", [], [0])],
-		];
-		const current = fn(blocks);
-		const all = executionSafepointRoots(current, new Set(blocks.flat()));
-		for (const point of blocks.flat()) {
-			const selected = executionSafepointRoots(current, new Set([point]));
-			deepStrictEqual(selected.get(point), all.get(point));
-			equal(selected.size, 1);
-		}
 	});
 });

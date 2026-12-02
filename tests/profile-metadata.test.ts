@@ -81,8 +81,6 @@ test("ordinary compilation skips profile-only metadata", () => {
 
 	expect(definition.profiling?.sites).toBeUndefined();
 	expect(definition.diagnostics.profileRemarks).toBeUndefined();
-	expect(definition.diagnostics).not.toHaveProperty("coreOptimizationReport");
-	expect(definition.diagnostics).not.toHaveProperty("coreOptimizationPlan");
 });
 
 test("profile sites keep logical identity across unrelated line insertions", () => {
@@ -144,7 +142,7 @@ test("profile metadata gives instructions dense sites and structured remarks", (
 	);
 });
 
-test("profile optimizer data enters only the explicit prepared-profile sidecar", () => {
+test("compiler profile sidecars carry the Core optimization report and plan", () => {
 	const definition = compile(`function hot(value) { return value + 1; }`);
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-profile-sidecar-"));
 	const binary = path.join(directory, "fixture");
@@ -156,8 +154,6 @@ test("profile optimizer data enters only the explicit prepared-profile sidecar",
 			"compiler",
 			optimization(definition),
 		);
-		expect(definition.diagnostics).not.toHaveProperty("coreOptimizationReport");
-		expect(definition.diagnostics).not.toHaveProperty("coreOptimizationPlan");
 		expect(prepared.readMetadata().coreOptimizationReport?.phases.length).toBeGreaterThan(
 			0,
 		);

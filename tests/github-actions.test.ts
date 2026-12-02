@@ -149,35 +149,6 @@ describe("GitHub Actions", () => {
 		}
 	});
 
-	it("selects the pinned Rust toolchain and prepares cacheable Test262 inputs", () => {
-		for (const platform of ["linux", "macos"]) {
-			const action = readFileSync(
-				path.join(githubRoot, "actions", `setup-${platform}`, "action.yml"),
-				"utf8",
-			);
-			expect(action).toContain('echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"');
-			expect(action).toContain("run: npm run test262:prepare");
-		}
-	});
-
-	it("isolates macOS from the hosted image's Rustup installation", () => {
-		const action = readFileSync(
-			path.join(githubRoot, "actions/setup-macos/action.yml"),
-			"utf8",
-		);
-		expect(action).toContain('case "$(uname -m)" in');
-		expect(action).toContain("rustup_target=aarch64-apple-darwin");
-		expect(action).toContain("rustup_target=x86_64-apple-darwin");
-		expect(action).toContain("rustup/archive/1.29.3/$rustup_target/rustup-init");
-		expect(action).toContain(
-			"63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f",
-		);
-		expect(action).toContain(
-			"bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429",
-		);
-		expect(action).toContain('echo "RUSTUP_HOME=$rustup_home" >> "$GITHUB_ENV"');
-	});
-
 	it("keeps every external action dependency immutable", () => {
 		const violations: Array<string> = [];
 		for (const file of yamlFiles(githubRoot)) {

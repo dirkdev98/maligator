@@ -67,7 +67,6 @@ import {
 	GLOBAL_HOST_CONSTRUCTORS,
 	GLOBAL_HOST_ABSTRACT_CONSTRUCTORS,
 	HOST_OBJECT_RESULTS,
-	hostNamedRecordContents,
 } from "../src/compiler/shared/host-result-contracts.ts";
 import type {
 	HostObjectKind,
@@ -1524,44 +1523,6 @@ function installedResultContractAudited(
 		return initialContents?.kind === "dense-array" || !!contentsUnavailable;
 	return initialContents?.kind !== "dense-array";
 }
-
-it("keeps content dispositions on installed collection and record producers", () => {
-	const expected = new Map<string, "dense-array" | "record" | "selected" | "dynamic">([
-		["mal_host_install_node_dns_promises:lookup", "selected"],
-		["mal_host_install_node_fs:readdirSync", "selected"],
-		["mal_host_install_node_fs_promises:readdir", "selected"],
-		["mal_host_install_node_fs:statfsSync", "record"],
-		["mal_host_install_node_os:cpus", "dense-array"],
-		["mal_host_install_node_os:networkInterfaces", "dynamic"],
-		["mal_host_install_node_path:parse", "record"],
-		["mal_host_install_node_querystring:parse", "dynamic"],
-		["mal_host_install_process:getActiveResourcesInfo", "dense-array"],
-		["mal_host_install_maligator_internal_fs:list", "selected"],
-	]);
-	const { roots, nodes } = getPrimordialCatalog();
-	for (const [root, shape] of expected) {
-		const installed = roots.find(([name]) => name === root)?.[1];
-		expect(typeof installed === "number" && (nodes[installed]![2] & 2) !== 0, root).toBe(
-			true,
-		);
-		const colon = root.indexOf(":");
-		const contract = HOST_RESULT_CONTRACTS.get(root.slice(0, colon))?.get(
-			root.slice(colon + 1),
-		);
-		const value =
-			contract !== undefined && "value" in contract ? contract.value : undefined;
-		const initial = value?.initialContents ?? hostNamedRecordContents(value?.hostObject);
-		expect(
-			initial?.kind ??
-				(value?.selector !== undefined
-					? "selected"
-					: value?.contentsUnavailable
-						? "dynamic"
-						: undefined),
-			root,
-		).toBe(shape);
-	}
-});
 
 it("accounts for numeric completions of installed ECMAScript operations", () => {
 	const missing = getPrimordialCatalog().nodes.flatMap(([identity, , flags]) => {

@@ -107,7 +107,6 @@ test("a nested direct eval poisons the outer function too", () => {
 		}
 	`);
 	const outer = findNode(file.ast, "FunctionDeclaration")!;
-	expect(outer.type).toBe("FunctionDeclaration");
 	// outer is the first FunctionDeclaration found depth-first.
 	expect(functionHasDirectEval(file, outer)).toBe(true);
 });

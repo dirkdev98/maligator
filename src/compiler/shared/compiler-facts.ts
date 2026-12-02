@@ -217,7 +217,7 @@ export interface ClosureOpening {
  * `module`, `exports` and `require` are such bindings, holding loader objects whose
  * reach host code already has.
  */
-export function closureOpeningBreaksSourceClosure(kind: ClosureOpeningKind): boolean {
+function closureOpeningBreaksSourceClosure(kind: ClosureOpeningKind): boolean {
 	switch (kind) {
 		case "not-analyzed":
 		case "dynamic-code":

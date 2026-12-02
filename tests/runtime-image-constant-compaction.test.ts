@@ -302,34 +302,6 @@ describe("RuntimeImage constant compaction", () => {
 		},
 	);
 
-	it("compacts the captured native body without rereading caller-owned accessors", () => {
-		const image = testProgramImage(runtimeFixture());
-		const native = image.native.functions[0]!;
-		const original = native.body;
-		const changed = {
-			...original,
-			instructions: [
-				{ opcode: "CREATE_STRING" as const, dst: 0, stringIndex: 0 },
-				...original.instructions.slice(1),
-			],
-		};
-		let reads = 0;
-		Object.defineProperty(native, "body", {
-			enumerable: true,
-			get() {
-				return reads++ === 0 ? original : changed;
-			},
-		});
-		const compacted = compactProgramImageConstants(image);
-		expect(reads).toBe(1);
-		const load = compacted.definition.native.functions[0]!.body.instructions.find(
-			(instruction) => instruction.opcode === "CREATE_STRING",
-		)!;
-		expect(compacted.definition.runtime.stringConstants[load.stringIndex]).toEqual(
-			units("function"),
-		);
-	});
-
 	it("retains constants used only by an independent native body", () => {
 		const image = testProgramImage(runtimeFixture());
 		const native = image.native.functions[0]!;

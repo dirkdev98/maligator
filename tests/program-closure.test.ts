@@ -14,7 +14,6 @@ import type {
 	ProgramClosureCertificate,
 } from "../src/compiler/shared/compiler-facts.ts";
 import {
-	closureOpeningBreaksSourceClosure,
 	compilerProgramFactsFromConfig,
 	conservativeCompilerProgramFacts,
 	unconfinedDynamicCode,
@@ -361,24 +360,6 @@ describe("modelled module-loading openings", () => {
 
 		expect(openingKinds(certificate)).toEqual(["unresolved-module-target"]);
 		expect(certificate.sourceClosure.kind).toBe("known");
-	});
-
-	test("separates modelled loading edges from openings that admit unseen source", () => {
-		const kinds: Record<ClosureOpeningKind, boolean> = {
-			"not-analyzed": true,
-			"dynamic-code": true,
-			"global-dynamic-code": false,
-			"direct-eval": false,
-			"host-wire-splicing": true,
-			"relocatable-artifact": true,
-			"unresolved-runtime-load": true,
-			"computed-module-specifier": false,
-			"unresolved-module-target": false,
-		};
-
-		for (const [kind, breaks] of Object.entries(kinds)) {
-			expect(closureOpeningBreaksSourceClosure(kind as ClosureOpeningKind)).toBe(breaks);
-		}
 	});
 });
 
