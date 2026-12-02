@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 14u
+#define MAL_REGEXP_ABI_VERSION 15u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
@@ -87,7 +87,7 @@ int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subj
                                int32_t *caps_out, int32_t caps_cap,
                                uint32_t *execution_flags_out);
 
-/* Returned by the fast entries for a pattern without an allocation-free plan. */
+/* The caller must run the general entry on this subject and start position. */
 #define MAL_REGEXP_EXEC_NO_FAST_PLAN (-2)
 /* Capture slots a fast entry may write: every allocation-free plan's groups fit. */
 #define MAL_REGEXP_FAST_CAPTURE_SLOTS 64
@@ -95,7 +95,8 @@ int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subj
 /* mal_regexp_exec for a pattern's allocation-free plan only, from a `start` no
  * greater than subject_len, into MAL_REGEXP_FAST_CAPTURE_SLOTS slots. Returns the
  * group count, 0 on no match, or MAL_REGEXP_EXEC_NO_FAST_PLAN; the plan retains no
- * scratch and needs no subject identity. */
+ * scratch and needs no subject identity. A trial whose greedy path fails may
+ * decline even if the same pattern handled an earlier subject. */
 int32_t mal_regexp_exec_fast(void *handle, const uint16_t *subject, size_t subject_len,
                              size_t start, int32_t *caps_out);
 int32_t mal_regexp_exec_fast_latin1(void *handle, const uint8_t *subject,

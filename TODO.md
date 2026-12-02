@@ -646,10 +646,10 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Shorten the RegExp exec hit path further. Fast plans now cover strict semver
-      versions, prereleases, caret and tilde patterns and the wildcard route (semver
-      parsing -15.8%, route decoding -12.7%), but loose versions, full x-ranges,
-      comparators and hyphen ranges still take the general engine, and semver parsing
+- [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
+      comparators and hyphen ranges have complete plans. Loose forms use the
+      general engine when the first ordered path cannot settle the captures.
+      Version and range parsing saves 3% to 5%. Strict version parsing alone
       runs at 2.4x Node's instructions. An isolated one-capture route hit costs about
       1,297 instructions against Node's 789 and Bun's 641 after writing capture
       strings directly into the result. Profile the matcher and result property reads.

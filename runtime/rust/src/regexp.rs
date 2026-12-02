@@ -28,7 +28,7 @@ use regress::{AsciiMatches, AsciiScratch, Flags, Match, Regex, WideScratch};
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 14;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 15;
 
 const EXEC_ASCII: u32 = 1 << 0;
 const EXEC_CACHE_HIT: u32 = 1 << 1;
@@ -173,6 +173,21 @@ impl FastClass {
         false
     }
 
+    fn is_subset_of(&self, other: &Self) -> bool {
+        if self.low.iter().zip(&other.low).any(|(a, b)| a & !b != 0) {
+            return false;
+        }
+        let mut ranges = other.high.iter().peekable();
+        self.high.iter().all(|&(start, end)| {
+            while ranges.peek().is_some_and(|&&(_, last)| last < start) {
+                ranges.next();
+            }
+            ranges
+                .peek()
+                .is_some_and(|&&(first, last)| first <= start && end <= last)
+        })
+    }
+
     fn union(&self, other: &Self) -> Self {
         let mut low = self.low;
         for (word, other_word) in low.iter_mut().zip(&other.low) {
@@ -210,8 +225,8 @@ impl FastClass {
 }
 
 /// One element of an allocation-free plan. Every quantifier runs greedily and never
-/// backtracks; `compile_fast_pattern` admits only plans where that is exact, which for
-/// a lazy repeat means it would stop at the same unit.
+/// backtracks. Complete plans prove that every match and miss agrees with the general
+/// engine. A preferred path proves only matches and can delegate an uncertain miss.
 #[derive(Debug)]
 enum FastNode {
     Literal(Box<[u16]>),
@@ -266,6 +281,7 @@ enum FastProgram {
 
 #[derive(Debug)]
 struct FastPattern {
+    preferred: bool,
     anchored_start: bool,
     program: FastProgram,
     capture_count: usize,
@@ -978,6 +994,38 @@ fn longer_branch_commits(earlier: &[FastNode], later: &[FastNode], follow: &Fast
     false
 }
 
+/// A prefix of optional runs ending in an unbounded greedy class can absorb
+/// additional leading units of that class without changing where the rest starts.
+/// Any units displaced from a bounded run must also fit in the unbounded run.
+fn absorbing_prefix<'a>(
+    nodes: &'a [FastNode],
+    mut tail: Option<&'a FastClass>,
+) -> Option<&'a FastClass> {
+    for node in nodes.iter().rev() {
+        tail = match node {
+            FastNode::Repeat {
+                class,
+                min: 0,
+                max: u32::MAX,
+                lazy: false,
+            } => Some(class),
+            FastNode::Repeat {
+                class,
+                min: 0,
+                lazy: false,
+                ..
+            } => tail.filter(|sink| class.is_subset_of(sink)),
+            FastNode::Group {
+                body,
+                optional: false,
+                ..
+            } => absorbing_prefix(body, tail),
+            _ => None,
+        };
+    }
+    tail
+}
+
 /// Greedy matching equals ECMAScript backtracking when no quantified class shares a unit
 /// with what can follow it: a backtracking engine would only retry shorter runs, and the
 /// continuation can neither consume a unit of the run nor end the match inside it. An
@@ -996,14 +1044,15 @@ fn longer_branch_commits(earlier: &[FastNode], later: &[FastNode], follow: &Fast
 /// A greedy repeat may overlap its continuation when that continuation cannot fail
 /// (`fast_infallible`, with `rest_infallible` covering what follows the enclosing
 /// sequence): the backtracking engine then keeps the longest run as well.
-fn fast_nodes_are_greedy_safe(
-    nodes: &[FastNode],
+fn fast_nodes_are_greedy_safe<'a>(
+    nodes: &'a [FastNode],
     outer: &FastClass,
     outer_end: FastFirstEnd,
     terminal: bool,
     rest_infallible: bool,
+    mut absorber: Option<&'a FastClass>,
 ) -> bool {
-    for (index, node) in nodes.iter().enumerate() {
+    for (index, node) in nodes.iter().enumerate().rev() {
         let follow = fast_follow(&nodes[index + 1..], outer);
         let follow_end = match fast_first(&nodes[index + 1..]).1 {
             FastFirstEnd::Nullable => outer_end,
@@ -1023,7 +1072,10 @@ fn fast_nodes_are_greedy_safe(
                     || (*lazy && follow_end == FastFirstEnd::Nullable)) =>
             {
                 let next = (*max == u32::MAX).then(|| class.complement());
-                if *lazy || !rest_infallible || fast_infallible(&nodes[index + 1..], next).is_none()
+                if *lazy
+                    || (!absorber.is_some_and(|sink| class.is_subset_of(sink))
+                        && (!rest_infallible
+                            || fast_infallible(&nodes[index + 1..], next).is_none()))
                 {
                     return false;
                 }
@@ -1041,6 +1093,7 @@ fn fast_nodes_are_greedy_safe(
                     follow_end,
                     ends_match,
                     body_rest_infallible,
+                    absorber,
                 ) {
                     return false;
                 }
@@ -1070,6 +1123,7 @@ fn fast_nodes_are_greedy_safe(
                         follow_end,
                         ends_match,
                         body_rest_infallible,
+                        absorber,
                     ) {
                         return false;
                     }
@@ -1086,6 +1140,7 @@ fn fast_nodes_are_greedy_safe(
                         FastFirstEnd::Nullable,
                         false,
                         false,
+                        None,
                     )
                 {
                     return false;
@@ -1093,6 +1148,7 @@ fn fast_nodes_are_greedy_safe(
             }
             _ => {}
         }
+        absorber = absorbing_prefix(core::slice::from_ref(node), absorber);
     }
     true
 }
@@ -1111,9 +1167,6 @@ struct FastParser<'a> {
     fold_ascii_case: bool,
     /// Groups open around the current position.
     depth: usize,
-    /// Whether the pattern itself has alternatives. Non-capturing groups are inlined
-    /// into their sequence, so a plan of one alternation can also come from `(?:a|b)`.
-    top_level_alternation: bool,
 }
 
 fn fast_fold_ascii_ranges(ranges: &mut Vec<(u16, u16)>) {
@@ -1416,12 +1469,17 @@ impl FastParser<'_> {
                 break;
             }
             self.position += 1;
+            if self.depth == 0 && self.units.first() == Some(&u16::from(b'^')) {
+                // A leading anchor binds to its own alternative. Hoist it only
+                // when every top-level alternative explicitly starts with it.
+                if self.peek() != Some(u16::from(b'^')) {
+                    return None;
+                }
+                self.position += 1;
+            }
         }
         if alternatives.len() == 1 {
             return alternatives.pop().map(|(body, _)| body.into_vec());
-        }
-        if self.depth == 0 {
-            self.top_level_alternation = true;
         }
         Some(vec![FastNode::Alternation {
             alternatives: alternatives.into(),
@@ -1592,6 +1650,86 @@ fn consumes_through_end(node: &FastNode) -> bool {
     }
 }
 
+/// Keep the first ordered path through an anchored pattern. A failed trial
+/// delegates to the general engine. A successful trial may skip a branch
+/// only when it had no possible match at that position.
+fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
+    fn exact(body: &[FastNode]) -> bool {
+        fast_nodes_are_greedy_safe(
+            body,
+            &FastClass::empty(),
+            FastFirstEnd::Nullable,
+            true,
+            true,
+            None,
+        )
+    }
+    for node in nodes.iter_mut() {
+        match node {
+            FastNode::Repeat {
+                lazy: true,
+                min,
+                max,
+                ..
+            } if min != max => return None,
+            FastNode::Group {
+                body,
+                optional,
+                inner,
+                ..
+            } => {
+                if *optional {
+                    let (first, end) = fast_first(body);
+                    if end != FastFirstEnd::Consumes {
+                        return None;
+                    }
+                    if !exact(body) {
+                        prepare_preferred_path(body)?;
+                        // A failed greedy attempt inside the group might succeed
+                        // after backtracking. Only allow the empty alternative
+                        // when its first unit rules out the group altogether.
+                        *optional = false;
+                        let captures = inner.clone();
+                        let group = core::mem::replace(node, FastNode::End);
+                        *node = FastNode::Alternation {
+                            alternatives: Box::new([
+                                (Box::new([group]), captures),
+                                (Box::new([FastNode::EndOrClass(first.complement())]), 0..0),
+                            ]),
+                        };
+                    }
+                } else {
+                    prepare_preferred_path(body)?;
+                }
+            }
+            FastNode::Alternation { alternatives } => {
+                let mut later = FastClass::empty();
+                let mut nullable = false;
+                for (body, _) in alternatives.iter_mut().rev() {
+                    let (first, end) = fast_first(body);
+                    if !exact(body) {
+                        // An uncertain earlier branch must never be skipped for a
+                        // later success on the same input, including an empty one.
+                        if nullable || end != FastFirstEnd::Consumes || first.intersects(&later) {
+                            return None;
+                        }
+                        prepare_preferred_path(body)?;
+                    }
+                    later = later.union(&first);
+                    nullable |= end == FastFirstEnd::Nullable;
+                }
+            }
+            FastNode::Loop { body, .. } => {
+                if fast_first(body).1 != FastFirstEnd::Consumes || !exact(body) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     if units.is_empty() || flags & COMPILE_FLAGS & !FLAG_IGNORE_CASE != 0 {
         return None;
@@ -1603,7 +1741,6 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         capture_count: 0,
         fold_ascii_case: flags & FLAG_IGNORE_CASE != 0,
         depth: 0,
-        top_level_alternation: false,
     };
     let mut nodes = parser.alternation()?;
     // A greedy run of every code unit first stops at end of input. There, an
@@ -1619,19 +1756,41 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
             nodes.truncate(last + 1);
         }
     }
-    if parser.position != units.len()
-        || nodes.is_empty()
-        // A leading `^` binds only to the first top-level alternative.
-        || (anchored_start && parser.top_level_alternation)
-        || !fast_nodes_are_greedy_safe(
-            &nodes,
-            &FastClass::empty(),
-            FastFirstEnd::Nullable,
-            true,
-            true,
-        )
-    {
+    if parser.position != units.len() || nodes.is_empty() {
         return None;
+    }
+    let preferred = !fast_nodes_are_greedy_safe(
+        &nodes,
+        &FastClass::empty(),
+        FastFirstEnd::Nullable,
+        true,
+        true,
+        None,
+    );
+    if preferred {
+        // Bound the extra per-group proofs to small whole-input parsers.
+        let ends_at_input = |body: &[FastNode]| matches!(body.last(), Some(FastNode::End));
+        let anchored_end = match nodes.as_slice() {
+            [FastNode::Alternation { alternatives }] => {
+                alternatives.iter().all(|(body, _)| ends_at_input(body))
+            }
+            _ => ends_at_input(&nodes),
+        };
+        // The trial examines a single whole-input parse; misses, including
+        // competing captures, go through the backtracking engine.
+        if !anchored_start || !anchored_end || units.len() > 1024 {
+            return None;
+        }
+        prepare_preferred_path(&mut nodes)?;
+        return Some(FastPattern {
+            preferred,
+            anchored_start,
+            capture_count: parser.capture_count,
+            program: FastProgram::Tree(nodes.into()),
+            first: None,
+            prefix: Box::new([]),
+            plan_offset: 0,
+        });
     }
     let first = match fast_first(&nodes) {
         (first, FastFirstEnd::Consumes) => Some(first),
@@ -1653,6 +1812,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         FastProgram::Tree(nodes.into())
     };
     Some(FastPattern {
+        preferred,
         anchored_start,
         program,
         capture_count: parser.capture_count,
@@ -1693,6 +1853,7 @@ struct CompiledPattern {
     /// Owners on the handle's single mutator thread; the last release frees it.
     refs: u32,
     re: Arc<Regex>,
+    preferred: Option<Arc<FastPattern>>,
     fast: Option<Arc<FastPattern>>,
     /// `u`/`v` patterns match over code points; everything else over code units.
     unicode_mode: bool,
@@ -1758,8 +1919,14 @@ impl CompiledPattern {
         ascii_eligible: bool,
         sticky: bool,
     ) -> Self {
+        let (fast, preferred) = if fast.as_ref().is_some_and(|p| p.preferred) {
+            (None, fast)
+        } else {
+            (fast, None)
+        };
         Self {
             refs: 1,
+            preferred,
             re,
             fast,
             unicode_mode,
@@ -2370,6 +2537,41 @@ fn find_wide(
 /// What the fast exec entries return for a pattern without an allocation-free plan.
 const EXEC_NO_FAST_PLAN: i32 = -2;
 
+// Keep the trial and the drop of a previous general match off the complete
+// plan's leaf entry, including when a literal prefix rejects the subject.
+#[inline(never)]
+fn preferred_exec<U: SubjectUnit>(
+    cp: &mut CompiledPattern,
+    subject: &[U],
+    start: usize,
+    caps_out: *mut i32,
+) -> i32 {
+    let plan = cp.preferred.as_ref().expect("preferred plan exists");
+    if caps_out.is_null() || start > subject.len() {
+        return EXEC_NO_FAST_PLAN;
+    }
+    if start != 0 {
+        cp.last = None;
+        cp.fast_last_groups = 0;
+        return 0;
+    }
+    let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
+    let FastProgram::Tree(nodes) = &plan.program else {
+        unreachable!()
+    };
+    let (range, captures) = slots.split_at_mut(2);
+    let captures = &mut captures[..2 * plan.capture_count];
+    captures.fill(-1);
+    let Some(end) = FastPattern::match_nodes(nodes, subject, 0, captures) else {
+        return EXEC_NO_FAST_PLAN;
+    };
+    range[0] = 0;
+    range[1] = end as i32;
+    cp.last = None;
+    cp.fast_last_groups = 0;
+    (plan.capture_count + 1) as i32
+}
+
 /// Runs the allocation-free plan, if the pattern has one, from a `start` the caller
 /// has bounded by the subject length. `caps_out` holds `FAST_CAPTURE_SLOTS` slots,
 /// which every plan's groups fit. Unlike `mal_regexp_exec`, this entry takes no
@@ -2386,11 +2588,15 @@ pub unsafe extern "C" fn mal_regexp_exec_fast(
     let Some(cp) = (unsafe { (handle as *mut CompiledPattern).as_mut() }) else {
         return EXEC_NO_FAST_PLAN;
     };
-    if cp.fast.is_none() {
-        return EXEC_NO_FAST_PLAN;
-    }
     debug_assert!(start <= subject_len);
     let subj = unsafe { nullable_u16_slice(subject, subject_len) };
+    if cp.fast.is_none() {
+        return if cp.preferred.is_some() {
+            preferred_exec(cp, subj, start, caps_out)
+        } else {
+            EXEC_NO_FAST_PLAN
+        };
+    }
     if fast_rejects_one_position(cp, subj, start) {
         return 0;
     }
@@ -2409,11 +2615,15 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
     let Some(cp) = (unsafe { (handle as *mut CompiledPattern).as_mut() }) else {
         return EXEC_NO_FAST_PLAN;
     };
-    if cp.fast.is_none() {
-        return EXEC_NO_FAST_PLAN;
-    }
     debug_assert!(start <= subject_len);
     let subj = unsafe { nullable_slice(subject, subject_len) };
+    if cp.fast.is_none() {
+        return if cp.preferred.is_some() {
+            preferred_exec(cp, subj, start, caps_out)
+        } else {
+            EXEC_NO_FAST_PLAN
+        };
+    }
     if fast_rejects_one_position(cp, subj, start) {
         return 0;
     }
@@ -3642,6 +3852,8 @@ mod tests {
     #[test]
     fn fast_plans_agree_with_the_backtracking_engine() {
         let cases = [
+            (r"^(=?)\s?([v=\s]*)([0-9]+)$|^$", "= v==42", 0),
+            (r"^([a-z]+)$|^([0-9]+)$", "42", 0),
             (r"^(?=$|/)", "/posts/p499", FLAG_IGNORE_CASE),
             (r"^/([^/]+?)(?=$|/)", "/posts/p499", FLAG_IGNORE_CASE),
             (r"^/([^/]+?)(?=$|/)", "/POSTS", FLAG_IGNORE_CASE),
@@ -3977,6 +4189,44 @@ mod tests {
             assert_eq!(caps, expected, "{pattern} on {subject}");
             unsafe { mal_regexp_release(compiled) };
         }
+    }
+
+    #[test]
+    fn a_failed_greedy_group_cannot_skip_a_participating_capture() {
+        let pattern = utf16(r"^(?:(a?)a)?(a*)$");
+        let compiled = unsafe { handle(&pattern, 0) };
+        let mut slots = [-1; FAST_CAPTURE_SLOTS];
+        for (subject, expected) in [
+            ("a", [0, 1, 0, 0, 1, 1]),
+            ("", [0, 0, -1, -1, 0, 0]),
+            ("aaa", [0, 3, 0, 1, 2, 3]),
+        ] {
+            let bytes = subject.as_bytes();
+            let mut count = unsafe {
+                mal_regexp_exec_fast_latin1(
+                    compiled,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    0,
+                    slots.as_mut_ptr(),
+                )
+            };
+            if count == EXEC_NO_FAST_PLAN {
+                count = unsafe {
+                    exec_latin1(
+                        compiled,
+                        bytes,
+                        bytes.as_ptr() as usize,
+                        0,
+                        &mut slots,
+                        &mut 0,
+                    )
+                };
+            }
+            assert_eq!(count, 3);
+            assert_eq!(slots[..6], expected, "{subject:?}");
+        }
+        unsafe { mal_regexp_release(compiled) };
     }
 
     #[test]
