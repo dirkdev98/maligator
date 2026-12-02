@@ -7,6 +7,7 @@ import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
 import { buildConfig, programText } from "../scripts/fuzz/program.ts";
+import { closureComment } from "../scripts/fuzz/resolution.ts";
 import { classify, comparisonWorkload, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
@@ -612,4 +613,94 @@ it("hashes every path and file in a module case independently of insertion order
 		hash({ "moved.json": "1", "reader.cjs": files["reader.cjs"] }),
 	);
 	expect(hash(files)).not.toBe(digest(programText({ ...entry, source: "", files })));
+});
+
+it("reports the four-engine agreement and configuration that closed a correctness issue", () => {
+	const entry = finding(42);
+	const comment = closureComment(
+		issue(42),
+		{ number: 42, repro: entry.repro, result: agreed },
+		report(),
+		"https://example.invalid/repo",
+	);
+	expect(comment).toContain(
+		"Node (2 runs), production (2 runs), interpreted (2 runs), development (2 runs)",
+	);
+	expect(comment).toContain(JSON.stringify(agreed.config));
+	expect(comment).toContain(report().link);
+});
+
+it("compares the filed slowdown with the replay medians and the ratios of the original pairs", () => {
+	const entry = slowdown(2997985702);
+	const measurement = series(
+		samplePair(2, 6),
+		samplePair(3, 5),
+		samplePair(2.5, 6),
+		samplePair(2.5, 7),
+	);
+	const previous = {
+		number: 42,
+		state: "open" as const,
+		body: issueBody(entry, report()),
+	};
+	const comment = closureComment(
+		previous,
+		{
+			number: 42,
+			repro: entry.repro,
+			transitionKind: entry.transitionKind,
+			result: { ...entry.result, measurement },
+		},
+		report(),
+		"https://example.invalid/repo",
+	);
+	expect(comment).toContain("| warm, before replace-search | 1024 | 2.000 | 2.000 |");
+	expect(comment).toContain(
+		"| after replace-search | 4096 | 2.500 | 6.000 | 3.00x, 1.67x, 2.40x, 2.80x |",
+	);
+	expect(comment).toContain(
+		"| after replace-search | 4096 | 2.000 | 10.000 | 2.000 to 2.000 | 10.000 to 10.000 | 5.00x, 5.00x, 5.00x, 5.00x |",
+	);
+});
+
+it("reports the engines actually compared when an eval slowdown closes on agreement", () => {
+	const entry = slowdown(1992710764);
+	const skipped = { status: "unexecuted", runs: 0, output: "" } as const;
+	const result = {
+		...entry.result,
+		measurement: undefined,
+		outcomes: {
+			node: success,
+			production: { ...success, runs: 1 },
+			interpreted: skipped,
+			development: skipped,
+		},
+	};
+	const comment = closureComment(
+		issue(42),
+		{ number: 42, repro: entry.repro, transitionKind: "replace-binding", result },
+		report(),
+		"https://example.invalid/repo",
+	);
+	expect(comment).toContain(
+		"Node (2 runs), production (1 run) at the recorded configuration",
+	);
+	expect(comment).toContain("after replace-binding: 4096 iterations");
+});
+
+it("starts the fix range at the last confirmed duplicate or recurrence", () => {
+	const entry = finding(42);
+	const previous = issue(42);
+	const failedAgain = "b".repeat(40);
+	const updated = {
+		...previous,
+		body: `<!-- fuzz-last-failure ${failedAgain} -->\n\n${previous.body}`,
+	};
+	const comment = closureComment(
+		updated,
+		{ number: 42, repro: entry.repro, result: agreed },
+		{ ...report(), tested: failedAgain },
+		"https://example.invalid/repo",
+	);
+	expect(comment).toContain(`https://example.invalid/repo/commit/${failedAgain}`);
 });

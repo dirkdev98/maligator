@@ -883,6 +883,8 @@ slowdown issue without a timing comparison. A disagreement during performance re
 through the correctness issue workflow. Reconciliation files every new confirmed
 correctness finding first, then files confirmed slowdowns until eight `fuzz-perf`
 issues are open. Closing a recovered slowdown frees a slot in the same run.
+Before closing an issue, reconciliation posts the replay results, the relevant commits
+since the last recorded failure and a link to the replay run.
 
 Run the replay command in the issue from a trusted checkout with full main
 history. It regenerates and checks the recorded source. Performance replays

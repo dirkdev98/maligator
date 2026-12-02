@@ -11,6 +11,7 @@ import {
 import { programText, sources } from "./program.ts";
 import { regenerate } from "./replay.ts";
 import type { Repro } from "./replay.ts";
+import { closureComment, recordFailure } from "./resolution.ts";
 import { classify, engines } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
 
@@ -29,6 +30,7 @@ export interface Finding extends Pick<
 	result: CaseResult;
 }
 export interface Replay {
+	transitionKind?: string;
 	number: number;
 	repro: Repro;
 	result: CaseResult;
@@ -119,6 +121,21 @@ function fixedReplay({ repro, result }: Replay): boolean {
 	);
 }
 
+function matchingReplay(issue: Issue, repro: Repro, report: Report): Replay | undefined {
+	return report.replays.find(
+		(r) =>
+			r.number === issue.number &&
+			r.repro.digest === repro.digest &&
+			r.repro.phase === repro.phase &&
+			phases.every((p) => r.repro.iterations?.[p] === repro.iterations?.[p]) &&
+			r.repro.signature === repro.signature &&
+			r.repro.generator === repro.generator &&
+			r.repro.seed === repro.seed &&
+			r.repro.recipe.length === repro.recipe.length &&
+			r.repro.recipe.every((choice, index) => choice === repro.recipe[index]),
+	);
+}
+
 export function decisions(issues: Array<Issue>, report: Report): Array<Decision> {
 	const actions: Array<Decision> = [];
 	const findings = report.findings.filter(
@@ -138,18 +155,7 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 			findings.some((f) => f.repro.signature === repro.signature)
 		)
 			continue;
-		const replay = report.replays.find(
-			(r) =>
-				r.number === issue.number &&
-				r.repro.digest === repro.digest &&
-				r.repro.phase === repro.phase &&
-				phases.every((p) => r.repro.iterations?.[p] === repro.iterations?.[p]) &&
-				r.repro.signature === repro.signature &&
-				r.repro.generator === repro.generator &&
-				r.repro.seed === repro.seed &&
-				r.repro.recipe.length === repro.recipe.length &&
-				r.repro.recipe.every((choice, index) => choice === repro.recipe[index]),
-		);
+		const replay = matchingReplay(issue, repro, report);
 		if (replay && fixedReplay(replay)) {
 			actions.push({ action: "close", number: issue.number });
 			if (repro.phase) openSlowdowns--;
@@ -327,21 +333,42 @@ export async function reconcile(report: Report, dryRun: boolean): Promise<Array<
 		)
 			throw new Error("Finding does not match the recorded generator or observations");
 	}
-	const actions = decisions(listIssues(), report);
+	const issues = listIssues();
+	const actions = decisions(issues, report);
+	let repository: string | undefined;
 	const ready = new Set<string>();
 	return actions.map((decision) => {
 		if ("number" in decision) {
-			if (!dryRun && decision.action === "close")
-				gh([
-					"api",
-					"-X",
-					"PATCH",
-					`${api}/issues/${decision.number}`,
-					"-f",
-					"state=closed",
-					"-f",
-					"state_reason=completed",
-				]);
+			const issue = issues.find((entry) => entry.number === decision.number)!;
+			const endpoint = `${api}/issues/${issue.number}`;
+			if (decision.action === "close") {
+				const replay = matchingReplay(issue, marker(issue)!, report)!;
+				repository ??= gh(["api", api, "--jq", ".html_url"]).trim();
+				const body = closureComment(issue, replay, report, repository);
+				if (!dryRun) {
+					const prior = JSON.parse(
+						gh(["api", "--paginate", "--slurp", `${endpoint}/comments?per_page=100`]),
+					) as Array<Array<{ body: string }>>;
+					if (!prior.some((page) => page.some((comment) => comment.body === body)))
+						gh(["api", `${endpoint}/comments`, "--input", "-"], JSON.stringify({ body }));
+					gh([
+						"api",
+						"-X",
+						"PATCH",
+						endpoint,
+						"-f",
+						"state=closed",
+						"-f",
+						"state_reason=completed",
+					]);
+				}
+				return `close #${issue.number}\n\n${body}`;
+			}
+			if (!dryRun) {
+				const body = recordFailure(issue, report.tested);
+				if (body !== issue.body)
+					gh(["api", "-X", "PATCH", endpoint, "--input", "-"], JSON.stringify({ body }));
+			}
 			return `${decision.action} #${decision.number}`;
 		}
 		const { finding } = decision;

@@ -145,7 +145,12 @@ export async function batch(options: {
 						iterations: repro.iterations,
 						confirm: repro.phase ? "always" : "never",
 					});
-					report.replays.push({ number: issue.number, repro, result });
+					report.replays.push({
+						number: issue.number,
+						repro,
+						result,
+						transitionKind: p.transitionKind,
+					});
 					record(p, repro.seed, result, { number: issue.number });
 					if (
 						repro.phase &&
