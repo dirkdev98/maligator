@@ -1108,28 +1108,27 @@ static bool mal_builtin_object_collect_impl(MalVm *vm, MalValue target, MalPrope
     return ok;
 }
 
-// Object.keys/values/entries (+ getOwnPropertyNames) collector. The result array
-// is held across getter / proxy-trap re-entry that the body performs, so root it
-// and lift this builtin's GC suppression around the collection.
-/*
- * Keys, values or entries of a small ordinary object whose public properties all
- * live in its shape, gathered on the stack and published as one literal-sized
- * Array. Shape order is the [[OwnPropertyKeys]] order, and plain data reads run
- * no user code; an accessor leaves the observable paths to the caller.
- */
+/* Dense indices precede shaped strings in [[OwnPropertyKeys]] order. With no
+ * public overflow both fit in one literal-sized result without descriptor lookups. */
 static bool mal_builtin_object_collect_small_shaped(
     MalVm *vm, MalValue target, MalPropertyIterKind iter_kind,
-    MalBuiltinObjectCollect collect, MalValue *out
+    MalBuiltinObjectCollect collect, u32 dense_key_count, MalValue *out
 ) {
     const MalObject *object = mal_value_to_object(target);
     const MalShape *shape = object->shape;
     if (mal_object_has_public_overflow(object) ||
-        shape->inline_count > MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        shape->inline_count > MAL_ARRAY_INLINE_CAPACITY_MAX ||
+        dense_key_count > MAL_ARRAY_INLINE_CAPACITY_MAX - shape->inline_count) {
         return false;
     }
     bool enumerable_only = iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER;
     MalValue items[MAL_ARRAY_INLINE_CAPACITY_MAX];
     u32 count = 0;
+    for (u32 i = 0; i < dense_key_count; i++) {
+        if (mal_array_object_dense_has(mal_value_to_array_object(target), i)) {
+            items[count++] = mal_builtin_object_key_to_string(vm, mal_key_index(i));
+        }
+    }
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (!mal_value_is_string(prop->key) ||
@@ -1166,15 +1165,17 @@ static MalValue mal_builtin_object_collect(MalVm *vm, MalValue target, MalProper
         mal_value_is_function_object(target);
     if (function_keys) mal_vm_prepare_script_function_own_keys(vm, target);
 
+    bool array_keys = collect == MAL_BUILTIN_OBJECT_COLLECT_KEYS &&
+        iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER &&
+        mal_value_is_array_object(target);
     MalValue small;
-    if ((plain_object || function_keys) &&
-        mal_builtin_object_collect_small_shaped(vm, target, iter_kind, collect, &small)) {
+    if ((plain_object || function_keys || array_keys) &&
+        mal_builtin_object_collect_small_shaped(vm, target, iter_kind, collect,
+            array_keys ? mal_value_to_array_object(target)->dense_count : 0, &small)) {
         return small;
     }
     MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
     MalValue result_box = mal_value_from_array_object(result);
-    bool array_keys = mal_value_is_array_object(target) &&
-        iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER;
     if ((plain_object || array_keys) && collect == MAL_BUILTIN_OBJECT_COLLECT_KEYS) {
         mal_builtin_object_collect_plain_keys(vm, target, iter_kind, result);
         return result_box;

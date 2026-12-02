@@ -532,6 +532,13 @@ check(
 		plainKeyGetterCalls === 0,
 );
 
+const frozenKeys = ["first", , "third"];
+frozenKeys.tail = true;
+check(
+	"Object.keys lists frozen array indices before named properties and skips holes",
+	Object.keys(Object.freeze(frozenKeys)).join(",") === "0,2,tail",
+);
+
 const plainDataSymbol = Symbol("plain-data");
 const plainDataSource = { beta: 2, 7: 7, alpha: 1, 2: 2 };
 Object.defineProperty(plainDataSource, "hidden", {
