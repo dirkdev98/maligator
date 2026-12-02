@@ -4,7 +4,12 @@ import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
-import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
+import {
+	confirmation,
+	perfSignature,
+	screens,
+	slowdownThreshold,
+} from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
 import { buildConfig, programText } from "../scripts/fuzz/program.ts";
 import { closureComment } from "../scripts/fuzz/resolution.ts";
@@ -306,42 +311,35 @@ function samplePair(node: number, production: number): Pair {
 	};
 }
 
+const slow = samplePair(1, slowdownThreshold);
+const fast = samplePair(1, slowdownThreshold - 0.01);
+
 function series(...pairs: Array<Pair>): Measurement {
-	return { iterations: { before: 1024, after: 4096 }, screen: samplePair(2, 10), pairs };
+	return { iterations: { before: 1024, after: 4096 }, screen: slow, pairs };
 }
 
-it("screens each phase at an inclusive fivefold slowdown", () => {
-	const sample = samplePair(2, 10);
-	expect(screens(sample, "before")).toBe(false);
-	expect(screens(sample, "after")).toBe(true);
-	expect(screens(samplePair(2, 9.99), "after")).toBe(false);
+it("screens each phase at the inclusive slowdown threshold", () => {
+	expect(screens(slow, "before")).toBe(false);
+	expect(screens(slow, "after")).toBe(true);
+	expect(screens(fast, "after")).toBe(false);
 });
 
 it("requires a measurable Node phase on the screen and every confirmation pair", () => {
-	const tiny = samplePair(0.99, 5);
-	const measurable = samplePair(1, 5);
+	const tiny = samplePair(0.99, slowdownThreshold);
 	expect(screens(tiny, "after")).toBe(false);
-	expect(confirmation(series(measurable, measurable, tiny, measurable), "after")).toBe(
-		"inconclusive",
-	);
-	expect(
-		confirmation(series(measurable, measurable, measurable, measurable), "after"),
-	).toBe("cliff");
+	expect(confirmation(series(slow, slow, tiny, slow), "after")).toBe("inconclusive");
+	expect(confirmation(series(slow, slow, slow, slow), "after")).toBe("cliff");
 });
 
 it("requires every fresh pair on the same side of the threshold", () => {
-	const slow = samplePair(2, 10);
-	const fast = samplePair(2, 9.9);
 	expect(confirmation(series(slow, slow, slow), "after")).toBe("inconclusive");
 	expect(confirmation(series(slow, fast, slow, slow), "after")).toBe("inconclusive");
 	expect(confirmation(series(fast, fast, fast, fast), "after")).toBe("under");
 });
 
-it("rejects noisy confirmations even if every paired ratio is five", () => {
-	const slow = samplePair(2, 10);
-	expect(confirmation(series(slow, slow, samplePair(4, 20), slow), "after")).toBe(
-		"inconclusive",
-	);
+it("rejects noisy confirmations even if every paired ratio meets the threshold", () => {
+	const longer = samplePair(2, 2 * slowdownThreshold);
+	expect(confirmation(series(slow, slow, longer, slow), "after")).toBe("inconclusive");
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
@@ -365,7 +363,7 @@ it("groups literal variants of the same operation, phase and transition", () => 
 
 function slowdown(
 	seed: number,
-	m: Measurement = series(...Array<Pair>(4).fill(samplePair(2, 10))),
+	m: Measurement = series(...Array<Pair>(4).fill(slow)),
 ): Finding {
 	const original = finding(seed);
 	const program = generate(seed);
@@ -490,7 +488,7 @@ it("closes a recorded eval slowdown only after its amplified observations agree"
 
 it("files only confirmed performance findings with agreeing observations", () => {
 	const cliff = slowdown(42);
-	const partial = slowdown(42, series(samplePair(2, 10)));
+	const partial = slowdown(42, series(slow));
 	const actions = (f: Finding) =>
 		decisions([], { ...report(), findings: [f] }).map((d) => d.action);
 	expect(actions(cliff)).toEqual(["create"]);
@@ -524,7 +522,7 @@ it("uses the slot a recovered slowdown frees in the same reconciliation", () => 
 	const fixed = slowdown(42),
 		next = slowdown(0);
 	const existing: Issue = { number: 8, state: "open", body: issueBody(fixed, report()) };
-	const recovered = series(...Array<Pair>(4).fill(samplePair(2, 9)));
+	const recovered = series(...Array<Pair>(4).fill(fast));
 	const replay = {
 		number: existing.number,
 		repro: fixed.repro,
@@ -569,7 +567,7 @@ it("closes a performance issue only when its recorded phase and iteration counts
 				},
 			],
 		}).map((d) => d.action);
-	const under = series(...Array<Pair>(4).fill(samplePair(2, 9)));
+	const under = series(...Array<Pair>(4).fill(fast));
 	expect(replay(under)).toEqual(["close"]);
 	expect(replay({ ...under, pairs: [] })).toEqual([]);
 	expect(replay({ ...under, iterations: { before: 64, after: 64 } })).toEqual([]);
@@ -631,7 +629,11 @@ it("reports the four-engine agreement and configuration that closed a correctnes
 });
 
 it("compares the filed slowdown with the replay medians and the ratios of the original pairs", () => {
-	const entry = slowdown(2997985702);
+	const filed = samplePair(2, 10);
+	const entry = slowdown(2997985702, {
+		...series(...Array<Pair>(4).fill(filed)),
+		screen: filed,
+	});
 	const measurement = series(
 		samplePair(2, 6),
 		samplePair(3, 5),

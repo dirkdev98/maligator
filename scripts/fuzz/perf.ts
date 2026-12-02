@@ -20,7 +20,7 @@ export interface Measurement {
 
 export const confirmationPairs = 4;
 const minimumNodeMs = 1;
-const threshold = 5;
+export const slowdownThreshold = 4;
 
 export function validIterations(counts: PhaseValues | undefined): boolean {
 	return (
@@ -48,7 +48,7 @@ export function phaseRatio(pair: Pair, phase: Phase): number | undefined {
 }
 
 export function screens(pair: Pair, phase: Phase): boolean {
-	return (phaseRatio(pair, phase) ?? 0) >= threshold;
+	return (phaseRatio(pair, phase) ?? 0) >= slowdownThreshold;
 }
 
 export function confirmation(
@@ -67,8 +67,10 @@ export function confirmation(
 		if (Math.max(...samples) > 1.5 * Math.min(...samples)) return "inconclusive";
 	}
 	const ratios = pairs.map((pair) => phaseRatio(pair, phase));
-	if (ratios.every((ratio) => ratio !== undefined && ratio >= threshold)) return "cliff";
-	if (ratios.every((ratio) => ratio !== undefined && ratio < threshold)) return "under";
+	if (ratios.every((ratio) => ratio !== undefined && ratio >= slowdownThreshold))
+		return "cliff";
+	if (ratios.every((ratio) => ratio !== undefined && ratio < slowdownThreshold))
+		return "under";
 	return "inconclusive";
 }
 
