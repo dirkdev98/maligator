@@ -3307,8 +3307,12 @@ function emitNumericLoopRegion(
 				// Admission already proved the method its code unit read ignores.
 				if (callMethods.has(ip) || entry.loads.has(ip)) return "";
 				if (op.opcode === "LOAD_PROPERTY_STATIC" && records.has(op.object)) {
-					// The site's own-slot row proves the field; any other row ends the iteration.
-					const cached = `if (__builtin_expect(${id}_o->shape != ${id}_shape${op.icIndex} && !mal_shape_slot_holds_data_key(${id}_o->shape, ${id}_slot${op.icIndex}, ${id}_key${op.icIndex}), 0)) ${restart} ${id}_f = ((const MalValue *) mal_object_fields_nonempty(${id}_o))[${id}_slot${op.icIndex}];`;
+					const row = `${propertyCache}[${op.icIndex}]`;
+					const cached = [
+						`if (${id}_o->shape == ${id}_shape${op.icIndex} || mal_shape_slot_holds_data_key(${id}_o->shape, ${id}_slot${op.icIndex}, ${id}_key${op.icIndex})) {`,
+						`  ${id}_f = mal_object_field_load_shaped(${id}_o, ${id}_slot${op.icIndex});`,
+						`} else if (!mal_vm_object_try_load_polymorphic(${id}_o, ${id}_key${op.icIndex}, &${row}, &${id}_f)) ${restart}`,
+					].join(" ");
 					// A class layout serves the original read without filling that row, so the
 					// cells it guards on come first: their shapes hold the keys as data slots.
 					const read = classSlots(ip).reduceRight(
