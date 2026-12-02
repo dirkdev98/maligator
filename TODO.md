@@ -438,8 +438,8 @@ Runtime eval may remove source closure without invalidating authority closure.
       concatenation possible in unchecked sums.
       Measure the remaining method-identity and receiver guards on the eight-element
       loops and the captured reader in the `closure` fuzzer. For `map` after deleting
-      an element, isolate the per-index membership and value reads and the cost of
-      preserving the hole in the result.
+      an element, measure whether a single presence-and-value probe pays for itself
+      in snapshot-length loops that still emit separate membership and value reads.
 
 ## Compiler throughput and analysis scalability
 

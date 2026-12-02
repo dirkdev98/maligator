@@ -4032,13 +4032,27 @@ static inline __attribute__((always_inline)) bool mal_vm_array_contained_push_on
     return true;
 }
 
-/** The owning Core proof supplies the fresh Array and its unchanged final length. */
+/** Map defines present elements in increasing order on a private result with its final length. */
 static inline __attribute__((always_inline)) bool mal_vm_array_private_define_index(
     MalValue receiver, u32 index, MalValue value
 ) {
     MalArrayObject *array = mal_value_to_array_object(receiver);
-    return !array->dense_deopted &&
-        mal_array_object_dense_store(array, index, value) == MAL_ARRAY_DENSE_APPLIED;
+    if (array->dense_deopted) return false;
+#if !MAL_PERF_STATS
+    if (index < array->capacity) {
+        u32 start = array->dense_count;
+        assert(start <= index && index < array->length);
+        if (start < index) {
+            for (u32 i = start; i < index; i++) array->elements[i] = MAL_VALUE_ARRAY_HOLE;
+            array->dense_maybe_holey = true;
+        }
+        array->elements[index] = value;
+        array->dense_count = index + 1;
+        mal_array_object_card(array, index, value);
+        return true;
+    }
+#endif
+    return mal_array_object_dense_store_general(array, index, value) == MAL_ARRAY_DENSE_APPLIED;
 }
 
 /** Growth may decline without changing the result, preserving the ordinary define fallback. */
