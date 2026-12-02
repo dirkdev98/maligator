@@ -185,6 +185,13 @@ fn correct_shortest_even_tie(value: f64, scientific: &mut ScientificDigits) {
         return;
     }
 
+    // At a normal binade boundary above MIN_POSITIVE, the lower rounding
+    // margin is x / 2^54. The lower decimal is x / odd_twice away, so it
+    // can round to the predecessor even when the upper decimal rounds to x.
+    if raw_exponent > 1 && fraction == 0 && chosen == lower && odd_twice < (1u64 << 54) {
+        return;
+    }
+
     let mut corrected_unit_exponent = unit_exponent10;
     while chosen % 10 == 0 {
         chosen /= 10;
@@ -1189,6 +1196,15 @@ mod tests {
             text(format_shortest(553_675_004_028_199.0 / 16.0, false).unwrap()),
             "34604687751762.438"
         );
+    }
+
+    #[test]
+    fn shortest_decimals_round_trip_at_normal_binade_boundaries() {
+        for exponent in 1u64..0x7ff {
+            let value = f64::from_bits(exponent << 52);
+            let written = text(format_shortest(value, false).unwrap());
+            assert_eq!(written.parse::<f64>().unwrap(), value, "{written}");
+        }
     }
 
     #[test]
