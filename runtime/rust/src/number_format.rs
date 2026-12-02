@@ -499,7 +499,7 @@ impl BigNat {
 
     /// Returns the full decimal length while writing only the leading prefix, so
     /// the decimal point remains independent of the retained precision.
-    fn write_decimal_prefix(&self, out: &mut [u8; ROUNDING_DIGITS]) -> Option<usize> {
+    fn write_decimal_prefix(&self, out: &mut [u8]) -> Option<usize> {
         if self.len == 0 {
             out[0] = b'0';
             return Some(1);
@@ -510,8 +510,8 @@ impl BigNat {
             return None;
         }
         let len = leading.len + 9 * (self.len - 1);
-        out[..leading.len].copy_from_slice(leading.as_bytes());
-        let mut cursor = leading.len;
+        let mut cursor = leading.len.min(out.len());
+        out[..cursor].copy_from_slice(&leading.as_bytes()[..cursor]);
         for index in (0..self.len - 1).rev() {
             let limb = self.limbs[index];
             let mut divisor = 100_000_000u32;
@@ -535,7 +535,7 @@ struct DecimalPrefix {
 }
 
 impl DecimalPrefix {
-    fn from_f64(value: f64) -> Option<Self> {
+    fn from_f64(value: f64, prefix_len: usize) -> Option<Self> {
         if !value.is_finite() || value <= 0.0 {
             return None;
         }
@@ -578,16 +578,16 @@ impl DecimalPrefix {
                 integer.multiply_small(1_220_703_125)?;
                 remaining -= 13;
             }
-            for _ in 0..remaining {
-                integer.multiply_small(5)?;
+            if remaining != 0 {
+                integer.multiply_small(5u32.pow(remaining as u32))?;
             }
         }
 
         let mut digits = [0u8; ROUNDING_DIGITS];
-        let full_len = integer.write_decimal_prefix(&mut digits)?;
+        let full_len = integer.write_decimal_prefix(&mut digits[..prefix_len])?;
         Some(Self {
             digits,
-            len: full_len.min(ROUNDING_DIGITS),
+            len: full_len.min(prefix_len),
             exponent: full_len as i32 - decimal_scale - 1,
         })
     }
@@ -904,7 +904,7 @@ fn format_fixed(value: f64, fraction_digits: i32) -> Option<ByteWriter<RESULT_BY
         rounded[0] = b'0';
         rounded_len = 1;
     } else {
-        let exact = DecimalPrefix::from_f64(value.abs())?;
+        let exact = DecimalPrefix::from_f64(value.abs(), ROUNDING_DIGITS)?;
         let retain = exact.exponent + 1 + fraction_digits;
         if retain < 0 {
             rounded[0] = b'0';
@@ -989,7 +989,7 @@ fn format_exponential(value: f64, fraction_digits: i32) -> Option<ByteWriter<RES
         zero.digits[..keep].fill(b'0');
         zero
     } else {
-        let mut exact = DecimalPrefix::from_f64(value.abs())?;
+        let mut exact = DecimalPrefix::from_f64(value.abs(), keep + 1)?;
         exact.round_significant(keep)?;
         exact
     };
@@ -1025,7 +1025,7 @@ fn format_precision(value: f64, precision: i32) -> Option<ByteWriter<RESULT_BYTE
         zero.digits[..keep].fill(b'0');
         zero
     } else {
-        let mut exact = DecimalPrefix::from_f64(value.abs())?;
+        let mut exact = DecimalPrefix::from_f64(value.abs(), keep + 1)?;
         exact.round_significant(keep)?;
         exact
     };
