@@ -687,7 +687,7 @@ function ancestorCaptureContext(
 	)
 		return undefined;
 	const writes = cells.writes.get(`${owner}:${index}`) ?? [];
-	if (writes.length === 0) return undefined;
+	let filled = false;
 	for (const write of writes) {
 		if (write.function !== owner) return undefined;
 		const fn = program.function(write.function);
@@ -697,13 +697,17 @@ function ancestorCaptureContext(
 		);
 		if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 		const creation = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		// A `let` or `const` cell starts as the TDZ sentinel, which throwIfTdz rejects
+		// before any observable use, as call-target analysis also assumes.
+		if (fn.instructionOpcodeName(creation) === "createEmpty") continue;
 		if (
 			fn.instructionOpcodeName(creation) !== "createFunction" ||
 			fn.instructionAttributes(creation).functionIndex !== target
 		)
 			return undefined;
+		filled = true;
 	}
-	return { caller, callee, site };
+	return filled ? { caller, callee, site } : undefined;
 }
 
 // Each discovery resets this alongside the captured-cell writes.

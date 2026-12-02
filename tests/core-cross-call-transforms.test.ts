@@ -2301,6 +2301,27 @@ describe("bounded Core cross-call transforms", () => {
 		expect(coreOperations(read).some(({ opcode }) => opcode === "call")).toBe(false);
 	});
 
+	it("expands an Array callback held in a const cell that starts in its TDZ", () => {
+		const optimized = optimizedProgram(
+			`function makeCheck(limit) {
+				let calls = 0;
+				const below = (item) => { calls++; return item < limit; };
+				function check(values) { return values.every(below) ? calls : -calls; }
+				return check;
+			}
+			globalThis.makeCheck = makeCheck;`,
+			"core-tdz-callback.js",
+		);
+		const every = coreOperations(coreFunctionNamed(optimized, "check")!).filter(
+			({ opcode, attributes }) =>
+				opcode === "call" &&
+				(attributes.knownBuiltinCall as { operation?: string } | undefined)?.operation ===
+					"ArrayOrTypedArray.prototype.every",
+		);
+		expect(every).toHaveLength(1);
+		expect(every[0]!.attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE]).toBe(true);
+	});
+
 	it("keeps calls through captured cells that other code can rebind", () => {
 		const optimized = optimizedProgram(
 			`function outer(value) {
