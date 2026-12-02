@@ -845,7 +845,7 @@ receiver binding when the ESM entry calls them. To run either kind under Node,
 write the files to a new directory.
 
 ```sh
-npm run --silent fuzz -- --seed 1837992297 --directory fuzz-case
+npm run --silent fuzz -- --seed 3143756564 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
@@ -863,8 +863,10 @@ cases await the collecting pipeline or read the iterator to completion before
 recording its chunks. Combined cases run both families in each iteration and
 change only the left family's state between phases.
 
-Runtime API cases use in-memory data. For example, a Buffer case can write
-through a view and record both the view and its backing bytes. Compression cases
+Filesystem cases use a private temporary directory and remove it after the last scenario.
+They record file contents, byte sizes and sorted names. HTTP cases bind to a loopback
+port and wait for the response and server closure inside each iteration. A Buffer case
+can write through a view and record both the view and its backing bytes. Compression cases
 compare the decompressed bytes because valid encoders can produce different streams.
 String results record UTF-16 code units so a lone surrogate stays distinguishable from a
 replacement character.

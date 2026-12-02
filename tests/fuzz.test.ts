@@ -161,13 +161,13 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 it("replays each engine policy when all reducible choices are zeroed", () => {
 	for (const [seed, primordials, dynamic, intl] of [
 		[42, "locked", false, false],
-		[2047176503, "mutable", false, false],
-		[3663241916, "locked", true, false],
-		[624908707, "mutable", true, false],
-		[1250958754, "locked", false, true],
-		[534096743, "mutable", false, true],
-		[960710118, "locked", true, true],
-		[2372169869, "mutable", true, true],
+		[2056866302, "mutable", false, false],
+		[1992710764, "locked", true, false],
+		[1385439959, "mutable", true, false],
+		[1846656226, "locked", false, true],
+		[1122659225, "mutable", false, true],
+		[4127920118, "locked", true, true],
+		[1373736335, "mutable", true, true],
 	] as const) {
 		const program = generate(seed);
 		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
@@ -281,7 +281,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(2595383427);
+	const program = generate(3949146222);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
@@ -384,7 +384,7 @@ it.each([
 	["before", "warm, before replace-search"],
 	["after", "after replace-search"],
 ] as const)("names the %s slowdown by its transition", (phase, label) => {
-	const entry = slowdown(205618348);
+	const entry = slowdown(2997985702);
 	const finding = { ...entry, repro: { ...entry.repro, phase } };
 	expect(issueTitle(finding)).toBe(`Fuzz slowdown in url / params.toString() ${label}`);
 	const body = issueBody(finding, report());
@@ -395,7 +395,7 @@ it.each([
 it.each([finding, slowdown])(
 	"shows the setup, operation and transition ahead of the runnable program",
 	(makeFinding) => {
-		const entry = makeFinding(205618348);
+		const entry = makeFinding(2997985702);
 		const [excerpt, runnable] = issueBody(entry, report()).split(
 			"<summary>Full runnable program</summary>",
 		);
@@ -408,7 +408,7 @@ it.each([finding, slowdown])(
 );
 
 it("includes the sibling module sources alongside the code under test", () => {
-	const entry = finding(1837992297);
+	const entry = finding(3143756564);
 	const [excerpt] = issueBody(entry, report()).split("## Result");
 	expect(excerpt).toContain("### Case modules");
 	for (const [file, source] of Object.entries(entry.files!)) {
@@ -433,18 +433,18 @@ it("keeps eval cases in discovery at a lower frequency than unrestricted draws",
 });
 
 it("runs new eval cases for ordinary observations without calibrating a screen", () => {
-	expect(comparisonWorkload(generate(3663241916))).toEqual({ args: [], screen: false });
+	expect(comparisonWorkload(generate(1992710764))).toEqual({ args: [], screen: false });
 });
 
 it("keeps recorded eval loop counts available for correctness replay", () => {
-	expect(comparisonWorkload(generate(3663241916), { before: 64, after: 128 })).toEqual({
+	expect(comparisonWorkload(generate(1992710764), { before: 64, after: 128 })).toEqual({
 		args: ["measure", "64", "128"],
 		screen: false,
 	});
 });
 
 it("files an eval disagreement while ignoring a confirmed slowdown on the same case", () => {
-	const seed = 3663241916;
+	const seed = 1992710764;
 	const slow = slowdown(seed);
 	const difference = finding(seed);
 	difference.result.config = slow.result.config;
@@ -454,7 +454,7 @@ it("files an eval disagreement while ignoring a confirmed slowdown on the same c
 });
 
 it("closes a recorded eval slowdown only after its amplified observations agree", () => {
-	const entry = slowdown(3663241916);
+	const entry = slowdown(1992710764);
 	const { outcomes } = entry.result;
 	const replay = {
 		number: 8,
@@ -542,7 +542,7 @@ it("uses the slot a recovered slowdown frees in the same reconciliation", () => 
 });
 
 it("files correctness findings before slowdowns", () => {
-	const cliffs = [42, 0, 2113875956].map((seed) => slowdown(seed));
+	const cliffs = [42, 0, 1641803166].map((seed) => slowdown(seed));
 	const divergence = finding(7);
 	const candidates = { ...report(), findings: [...cliffs, divergence] };
 	expect(decisions([], candidates)).toEqual(

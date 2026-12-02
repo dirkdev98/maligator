@@ -8,6 +8,7 @@ interface Scenario {
 	eval?: true;
 	intl?: true;
 	cleanup?: string;
+	resource?: { setup: string; cleanup: string };
 	result?: string;
 	observations: Array<Observation>;
 	async?: boolean;
@@ -3232,6 +3233,143 @@ async function ${operation} {
 			};
 		},
 	},
+	{
+		name: "filesystem",
+		operations: ["syncFiles()", "promiseFiles()"],
+		scenario(choose, operation) {
+			const asynchronous = operation === "promiseFiles()";
+			const call = (method: string) =>
+				asynchronous ? `await fs.promises.${method}` : `fs.${method}Sync`;
+			const suffix = choose(["!", "é", "🚀"]);
+			const [transitionKind, content] = choose([
+				["utf8-text", '"café"'],
+				["buffer-content", "Buffer.from([97, 0, 98])"],
+				["empty-content", '""'],
+			] as const);
+			return {
+				async: asynchronous,
+				imports:
+					'import fs from "node:fs";\nimport { tmpdir } from "node:os";\nimport { join } from "node:path";',
+				resource: {
+					setup: 'const directory = fs.mkdtempSync(join(tmpdir(), "mal-fuzz-files-"));',
+					cleanup: "fs.rmSync(directory, { recursive: true, force: true });",
+				},
+				setup: `const original = join(directory, "draft"), marker = join(directory, "middle");
+let name = "z-last", content = "log", suffix = ".", size, names, remaining;
+${asynchronous ? "async " : ""}function ${operation} {
+  const moved = join(directory, name);
+  ${call("writeFile")}(marker, "");
+  ${call("writeFile")}(original, content);
+  ${call("appendFile")}(original, suffix);
+  ${call("rename")}(original, moved);
+  size = (${call("stat")}(moved)).size;
+  names = (${call("readdir")}(directory)).sort().join(",");
+  const text = ${call("readFile")}(moved, "utf8");
+  ${call("rm")}(moved);
+  remaining = (${call("readdir")}(directory)).sort().join(",");
+  return text;
+}`,
+				transitionKind,
+				transition: `name = "a-first"; content = ${content}; suffix = ${JSON.stringify(suffix)};`,
+				observations: [
+					["size", "size"],
+					["names", "names"],
+					["remaining", "remaining"],
+				],
+			};
+		},
+	},
+	{
+		name: "keyed-crypto",
+		operations: ["hmac()", "derive()", "equalBytes()"],
+		scenario(choose, operation) {
+			const byte = choose([1, 97, 255]);
+			if (operation === "equalBytes()")
+				return {
+					imports: 'import { timingSafeEqual } from "node:crypto";',
+					setup: `const backing = Buffer.from([0, ${byte}, 2, 0]);
+const left = backing.subarray(1, 3);
+let right = Buffer.from(left);
+function equalBytes() { return timingSafeEqual(left, right); }`,
+					...change(choose, [
+						["unequal-bytes", "right[1] = 3;"],
+						[
+							"equal-offset-view",
+							"right = new Uint8Array(backing.buffer, backing.byteOffset + 1, 2);",
+						],
+					]),
+					observations: [],
+				};
+			if (operation === "derive()")
+				return {
+					imports: 'import { pbkdf2Sync } from "node:crypto";',
+					setup: `let salt = "salt", iterations = 1;
+function derive() { return pbkdf2Sync("reed", salt, iterations, 16, "sha256").toString("hex"); }`,
+					...change(choose, [
+						["repeat-derivation", `iterations = ${choose([2, 3, 5])};`],
+						["byte-salt", `salt = Buffer.from([0, ${byte}]);`],
+					]),
+					observations: [],
+				};
+			return {
+				imports: 'import { createHmac } from "node:crypto";',
+				setup: `let key = "key", tail = "";
+function hmac() { return createHmac("sha256", key).update("reed").update(tail).digest("hex"); }`,
+				...change(choose, [
+					["long-key", `key = Buffer.alloc(65, ${byte});`],
+					["binary-update", `tail = Buffer.from([0, ${byte}]);`],
+				]),
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "loopback-http",
+		operations: ["exchange()"],
+		scenario(choose) {
+			const path = choose(["/items?q=two", "/notes/7"]);
+			return {
+				async: true,
+				imports: 'import http from "node:http";',
+				setup: `let path = "/", status = 200, body = "ok", receivedStatus;
+async function exchange() {
+  const server = http.createServer((request, response) => {
+    response.writeHead(status, { "Connection": "close" });
+    response.end(request.url + "|" + body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = http.get({ hostname: "127.0.0.1", port: server.address().port, path, agent: false }, response => {
+        receivedStatus = response.statusCode;
+        const chunks = [];
+        response.on("data", chunk => chunks.push(chunk));
+        response.on("error", reject);
+        response.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      });
+      request.on("error", reject);
+    });
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}`,
+				...change(choose, [
+					[
+						"created-response",
+						`path = ${JSON.stringify(path)}; status = 201; body = "créé";`,
+					],
+					[
+						"missing-response",
+						`path = ${JSON.stringify(path)}; status = 404; body = "absent";`,
+					],
+				]),
+				observations: [["status", "receivedStatus"]],
+			};
+		},
+	},
 ];
 
 export const maxPhaseIterations = 262144;
@@ -3350,6 +3488,17 @@ return [before, after];`;
 		afterPhase = `try {\n  ${afterPhase.replaceAll("\n", "\n  ")}\n} finally { ${combined ? "left.cleanup();" : changing.cleanup} }`;
 	const modules = scenarios.flatMap((s) => (s.files ? Object.entries(s.files) : []));
 	const imports = scenarios.flatMap((s) => (s.imports ? [s.imports] : [])).join("\n");
+	let invocation = `${wait}scenario(0, 0, false);
+if (process.argv[2] === "calibrate") {
+  const counts = ${wait}scenario(64, 64, true);
+  ${wait}scenario(counts[0], counts[1], false);
+} else if (process.argv[2] === "measure") {
+  ${wait}scenario(Number(process.argv[3]), Number(process.argv[4]), false);
+}`;
+	for (const { resource } of scenarios) {
+		if (resource)
+			invocation = `${resource.setup}\ntry {\n  ${invocation.replaceAll("\n", "\n  ")}\n} finally { ${resource.cleanup} }`;
+	}
 	const source = `"use strict";
 ${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
   let text = typeof v + ":" + String(v);
@@ -3386,20 +3535,16 @@ ${asyncFn}function scenario(beforeCount, afterCount, calibrate) {
   ${warmup ? `for (let i = 0; i < ${warmup}; i++) { ${parts.map((p) => `${p.read};`).join(" ")} }\n  ` : ""}const before = ${wait}sample("before", beforeCount);
   ${afterPhase.replaceAll("\n", "\n  ")}
 }
-${wait}scenario(0, 0, false);
-if (process.argv[2] === "calibrate") {
-  const counts = ${wait}scenario(64, 64, true);
-  ${wait}scenario(counts[0], counts[1], false);
-} else if (process.argv[2] === "measure") {
-  ${wait}scenario(Number(process.argv[3]), Number(process.argv[4]), false);
-}
+${invocation}
 `;
 	return {
 		source,
 		files: modules.length ? Object.fromEntries(modules) : undefined,
 		caseParts: scenarios.map((scenario, i) => ({
 			family: participants[i]!.name,
-			setup: [scenario.imports, scenario.setup].filter(Boolean).join("\n"),
+			setup: [scenario.imports, scenario.resource?.setup, scenario.setup]
+				.filter(Boolean)
+				.join("\n"),
 			operation: operations[i]!,
 		})),
 		family: combined ? "combined" : first.name,
