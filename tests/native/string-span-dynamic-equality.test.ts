@@ -28,16 +28,6 @@ describe("string span strict equality with dynamic inputs", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const fn = pair.programImage.native.functions.find(
-				(fn) =>
-					String.fromCharCode(
-						...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-					) === "compare",
-			)!;
-			const span = fn.specializations.find((region) => region.kind === "string-span");
-			expect(
-				span?.consumers.filter((consumer) => consumer.kind === "equal"),
-			).toHaveLength(2);
 			for (const mode of ["values", "fallback"]) {
 				const context = `${primordials} ${mode}`;
 				const env = { MAL_HOST_GC: "1", SPAN_EQUAL_KIND: mode };

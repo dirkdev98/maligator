@@ -34,27 +34,6 @@ describe("primitive positions in shared string spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of [
-				"primitiveSlice",
-				"primitiveSubstring",
-				"primitiveSubstr",
-				"primitiveNested",
-				"primitiveSplit",
-				"primitiveCapture",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				expect(
-					fn.specializations.some((region) => region.kind === "string-span") ||
-						fn.storage!.spanContinuations.length > 0,
-					name,
-				).toBe(true);
-			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

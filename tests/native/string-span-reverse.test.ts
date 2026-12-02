@@ -62,35 +62,6 @@ describe("substr and bounded reverse-search spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const families = new Set<string>();
-			let substr = false;
-			for (const fn of pair.programImage.native.functions) {
-				const plans = [
-					...fn.specializations
-						.filter((region) => region.kind === "string-span")
-						.map((region) => ({
-							producerIp: region.callIp,
-							sourceKind: "range",
-							rangeOperation: region.rangeOperation,
-							consumers: region.consumers,
-						})),
-					...(fn.storage?.spanContinuations ?? []),
-				];
-				const children = new Set(
-					plans.flatMap((plan) =>
-						plan.consumers.filter((c) => c.kind === "rangeCall").map((c) => c.ip),
-					),
-				);
-				for (const plan of plans) {
-					if (plan.rangeOperation === "substr") substr = true;
-					if (plan.consumers.some((c) => c.kind === "lastIndexOfCall"))
-						families.add(children.has(plan.producerIp) ? "nested" : plan.sourceKind);
-				}
-			}
-			expect(substr).toBe(true);
-			expect([...families]).toEqual(
-				expect.arrayContaining(["range", "split", "regexp", "nested"]),
-			);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

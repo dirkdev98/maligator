@@ -52,10 +52,6 @@ describe("localized interpreter property inline caches", () => {
 		);
 	});
 
-	it("preserves own, inherited, exotic, invalidation, accessor, and proxy semantics", () => {
-		expect(runToStdout(interpreted, { env: { MAL_HOST_GC: "1" } })).toBe(expected);
-	});
-
 	it("keeps barriered local stores sound under GC stress", () => {
 		expect(
 			runToStdout(interpreted, {

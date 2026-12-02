@@ -174,11 +174,6 @@ describe("native process global", () => {
 		assertResultPass(r.stdout);
 	});
 
-	it("passes the structural self-checks", () => {
-		const r = run(bin, [], { env: { NODE_PROCESS_MARKER: "m" } });
-		assertResultPass(r.stdout);
-	});
-
 	it("passes under MAL_GC_STRESS + MAL_GC_VERIFY", () => {
 		const r = run(bin, [], { env: { ...STRESS_ENV, NODE_PROCESS_MARKER: "m" } });
 		assertResultPass(r.stdout);

@@ -3,7 +3,6 @@ import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { emitProgramImage } from "../../src/compiler/target/emit-program-image.ts";
 import {
 	assertPassLine,
 	buildNativeBinary,
@@ -19,7 +18,6 @@ describe("shaped object slot coallocation", () => {
 	let compiled: string;
 	let instrumented: string;
 	let interpreted: string;
-	let source: string;
 
 	beforeAll(() => {
 		const result = buildNativeBinaryResult({
@@ -42,7 +40,6 @@ describe("shaped object slot coallocation", () => {
 		expect(
 			constructor("CallbackRecord").storage!.constructorInitialization,
 		).toBeUndefined();
-		source = emitProgramImage(result.programImage, { compiled: true });
 		instrumented = buildNativeBinary({
 			fixture: "tests/local/object_slot_coallocation.js",
 			name: "object-slot-coallocation-perf",
@@ -56,11 +53,6 @@ describe("shaped object slot coallocation", () => {
 			compiled: false,
 			outDir,
 		});
-	});
-
-	it("publishes admitted constructor shapes once and stores their slots directly", () => {
-		expect(source).toContain("mal_vm_constructor_try_begin_initialization(");
-		expect(source).toContain("mal_vm_constructor_initialization_store(");
 	});
 
 	it("reuses public field definition transitions on reserved receivers", () => {

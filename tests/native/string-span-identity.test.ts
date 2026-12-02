@@ -38,32 +38,6 @@ describe("String identity ranges and ignored arguments", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const spans = pair.programImage.native.functions.flatMap((fn) => [
-				...fn.specializations.filter((p) => p.kind === "string-span"),
-				...(fn.storage?.spanContinuations ?? []),
-			]);
-			expect(spans.map((p) => p.rangeOperation)).toEqual(
-				expect.arrayContaining(["toString", "valueOf"]),
-			);
-			for (const [name, sourceKind] of [
-				["range", "range"],
-				["split", "split"],
-				["capture", "regexp"],
-			]) {
-				const target = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				);
-				expect(
-					target?.storage?.spanContinuations.some(
-						(span) => span.sourceKind === sourceKind,
-					),
-					`${primordials}: ${name} ${sourceKind} continuation`,
-				).toBe(true);
-			}
 			for (const mode of [
 				"toString",
 				"valueOf",

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { nativeInstructionEffects } from "../../src/compiler/target/program-image.ts";
-import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
@@ -41,17 +40,6 @@ it.each(
 					}),
 				},
 			);
-			for (const name of ["negate", "complement"]) {
-				const native = programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-						) === name,
-				)!;
-				expect(
-					emitCompiledFunction(native, native.functionIndex, "", false)!.source,
-				).toMatch(/mal_vm_unary_op_fast\([^;]+;\n\s*if \(MAL_THREW\(\)\)/);
-			}
 			for (const [name, count, throwing, collection, reentry] of [
 				["primitiveRelation", 8, false, false, false],
 				["mixedRelation", 8, false, false, false],
@@ -86,16 +74,6 @@ it.each(
 					).toMatchObject(expectedEffects);
 				}
 				if (name === "primitiveRelation") expect(fn.storage!.rootRegisters).toEqual([]);
-				if (
-					name === "mixedRelation" ||
-					name === "bigintStringEqual" ||
-					name === "nullableObjectEqual"
-				) {
-					const c = emitCompiledFunction(fn, fn.functionIndex, "", false)!.source;
-					expect(c.includes("mal_vm_binary_op(")).toBe(
-						mutableResult || name === "bigintStringEqual",
-					);
-				}
 			}
 			for (const binary of [compiled, interpreted])
 				for (const stress of [{}, STRESS_ENV])

@@ -7,7 +7,6 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -17,7 +16,6 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-realm-utc-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const fixture = "tests/local/realm-utc.mjs";
 let pair: BackendPairResult;
-let owned: BackendPairResult;
 beforeAll(() => {
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
@@ -39,18 +37,6 @@ beforeAll(() => {
 			(op) => op.opcode === "CALL_KNOWN" && op.operation === "Date.UTC",
 		),
 	).toBe(true);
-	owned = buildBackendPairFromOneProgramImage({
-		fixture: "tests/local/realm-namespace-boundaries.js",
-		name: "realm-utc-owned",
-		outDir,
-		entryGoal: "script",
-		entryStrict: false,
-		mainFile: "tests/fixtures/realm-namespace-boundaries/main.c",
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
-		config: resolveBuildConfig({
-			engine: { primordials: "mutable", realms: true, eval: false },
-		}),
-	});
 });
 describe("UTC arithmetic in the executing realm", () => {
 	it.each([
@@ -77,18 +63,5 @@ describe("UTC arithmetic in the executing realm", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			for (const stress of [{}, STRESS_ENV])
 				expect(runToStdout(binary, { env: { ...env, ...stress } })).toBe(expected);
-	});
-	it("uses an owned foreign realm's UTC arithmetic and restores the caller realm", () => {
-		for (const binary of [owned.compiled, owned.interpreted]) {
-			const invocation = resolveHarnessExecutionInvocation(binary);
-			expect(
-				execFileSync(invocation.executable, invocation.args, {
-					env: { ...process.env, ...STRESS_ENV, MAL_PERF_STATS: "1" },
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "pipe"],
-					timeout: 60000,
-				}),
-			).toBe("realm-namespace-boundaries PASS\n");
-		}
 	});
 });

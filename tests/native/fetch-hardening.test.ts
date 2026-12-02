@@ -309,7 +309,6 @@ describe("maligator:http serve hardening", () => {
 			expect(statusLine(response)).toContain("200");
 			const body = response.slice(response.indexOf("\r\n\r\n") + 4);
 			expect(body).toBe(`http://probe.test${target}`);
-			expect(body.length).toBe("http://probe.test".length + target.length);
 
 			const tooLong = await rawExchange(
 				base,

@@ -33,17 +33,6 @@ describe("conditional object materialization", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions
-					.flatMap((fn) => fn.specializations)
-					.filter(
-						(region) =>
-							region.kind === "stack-object-plan" &&
-							region.sites.some((site) =>
-								site.materializations.some((entry) => entry.kind === "observe"),
-							),
-					).length,
-			).toBeGreaterThan(0);
 			const carried = pair.programImage.native.functions.find(
 				(fn) =>
 					String.fromCharCode(

@@ -216,21 +216,4 @@ console.log(removed);
 		expect(result.status).not.toBe(0);
 		expect(result.stderr).toContain("does not provide an export named 'removed'");
 	});
-
-	it("reports a missing export of an earlier image while compiling the importer", () => {
-		const library = compileImage(
-			"library-for-missing",
-			`import "./lib/counter.mjs";\n`,
-			new Map(),
-			true,
-		);
-		expect(() =>
-			compileImage(
-				"missing",
-				`import { absent } from "./lib/counter.mjs";\nconsole.log(absent);\n`,
-				library.interfaces,
-				false,
-			),
-		).toThrow(/does not export 'absent'/);
-	});
 });

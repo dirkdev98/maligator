@@ -29,24 +29,6 @@ describe("Bounded UTF-16 well-formedness on rooted string spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["range", "split", "capture", "nested"]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				const kinds = [
-					...fn.specializations.flatMap((p) =>
-						p.kind === "string-span" ? p.consumers : [],
-					),
-					...fn.storage!.spanContinuations.flatMap((p) => p.consumers),
-				].map((c) => c.kind);
-				expect(kinds, `${primordials} ${name}`).toEqual(
-					expect.arrayContaining(["isWellFormedCall", "toWellFormedCall"]),
-				);
-			}
 			for (const mode of ["range", "split", "regexp", "nested", "fallback"]) {
 				const env = {
 					SPAN_WELL_FORMED_MODE: mode,

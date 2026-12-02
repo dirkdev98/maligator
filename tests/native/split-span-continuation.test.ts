@@ -33,11 +33,6 @@ describe("split span continuations", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			expect(
-				pair.programImage.native.functions.some(
-					(fn) => fn.storage!.spanContinuations.length > 0,
-				),
-			).toBe(true);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

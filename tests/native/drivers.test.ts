@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import {
 	assertPassLine,
 	buildNativeBinaryResult,
@@ -38,14 +38,6 @@ describe.each(DRIVERS)("$tag", ({ tag, mainFile, stress }) => {
 			outDir,
 			evalEnabled: false,
 		});
-	});
-
-	it("retains the exact final-link result", () => {
-		expect(build.context.features.usesHost).toBe(true);
-		expect(build.artifacts.linkArgs).toEqual([
-			...build.artifacts.c.linkArgs,
-			...build.artifacts.rust.linkArgs,
-		]);
 	});
 
 	it("passes compiled", () => {

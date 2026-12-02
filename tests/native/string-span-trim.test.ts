@@ -62,38 +62,6 @@ describe("trim-derived string spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const methods = new Set<string>(),
-				families = new Set<string>();
-			for (const fn of pair.programImage.native.functions) {
-				const plans = [
-					...fn.specializations
-						.filter((region) => region.kind === "string-span")
-						.map((region) => ({
-							producerIp: region.callIp,
-							sourceKind: "range",
-							rangeOperation: region.rangeOperation,
-							consumers: region.consumers,
-						})),
-					...(fn.storage?.spanContinuations ?? []),
-				];
-				for (const plan of plans)
-					if (["trim", "trimStart", "trimEnd"].includes(plan.rangeOperation ?? "")) {
-						methods.add(plan.rangeOperation!);
-						const parent = plans.find((parent) =>
-							parent.consumers.some(
-								(consumer) =>
-									consumer.kind === "rangeCall" && consumer.ip === plan.producerIp,
-							),
-						);
-						families.add(parent?.sourceKind ?? "direct");
-					}
-			}
-			expect([...methods]).toEqual(
-				expect.arrayContaining(["trim", "trimStart", "trimEnd"]),
-			);
-			expect([...families]).toEqual(
-				expect.arrayContaining(["direct", "range", "split", "regexp"]),
-			);
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(

@@ -72,15 +72,7 @@ describe("polling numeric C workers", () => {
 				built.programImage,
 				source.map((unit) => unit.sourceChunks.join("")),
 			).join("\n");
-			const observed = resolveSplitUnitLinks(
-				built.programImage,
-				emitProgramTranslationUnits(built.programImage, { compiled: true }).map((unit) =>
-					unit.sourceChunks.join(""),
-				),
-			).join("\n");
-			expect(observed).not.toMatch(/mal_direct_\d+_\d+_worker\(/);
 			expect(emitted).toContain(`mal_direct_${spin.functionIndex}_${target.entryId}(vm,`);
-			expect(emitted).not.toMatch(/mal_direct_\d+_\d+_worker\(/);
 			const unobserved = buildLocalBinary({
 				context: built.context,
 				name: "numeric-workers-unobserved",

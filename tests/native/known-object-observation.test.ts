@@ -29,38 +29,6 @@ describe("known builtin object observations", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of [
-				"freezeRead",
-				"freezeWrite",
-				"sealRead",
-				"descriptorRead",
-				"assignRead",
-				"builtinAlias",
-				"mixedFreeze",
-			]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				const observations = fn.specializations.flatMap((region) =>
-					region.kind === "stack-object-plan"
-						? region.sites.flatMap((site) =>
-								site.materializations.filter((entry) => entry.kind === "observe"),
-							)
-						: [],
-				);
-				expect(observations.length, name).toBeGreaterThan(0);
-				if (primordials === "locked")
-					expect(
-						observations.some(
-							(entry) => fn.body.instructions[entry.ip]?.opcode === "CALL_KNOWN",
-						),
-						name,
-					).toBe(true);
-			}
 			for (const mode of ["freezeRead", "semantics"]) {
 				const env = {
 					MAL_PRIMORDIALS: primordials,

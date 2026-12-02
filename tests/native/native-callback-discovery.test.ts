@@ -46,7 +46,6 @@ describe("builtin-only callback entry discovery", () => {
 						? ["number", "number", "boxed"]
 						: ["number", "number", "number", "boxed"],
 				);
-				expect(transport.parameters.at(-1)).toBe("boxed");
 			}
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])

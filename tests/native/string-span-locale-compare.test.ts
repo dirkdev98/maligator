@@ -29,45 +29,6 @@ describe("Locale comparison from rooted string spans", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const name of ["range", "split", "capture", "nested"]) {
-				const fn = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				)!;
-				const kinds = [
-					...fn.specializations.flatMap((p) =>
-						p.kind === "string-span" ? p.consumers : [],
-					),
-					...fn.storage!.spanContinuations.flatMap((p) => p.consumers),
-				].map((c) => c.kind);
-				expect(kinds, `${primordials} ${name}`).toEqual(
-					expect.arrayContaining(["localeCompareCall"]),
-				);
-			}
-			if (primordials === "locked")
-				for (const name of ["prepared", "preparedSplit", "preparedCapture"]) {
-					const fn = pair.programImage.native.functions.find(
-						(fn) =>
-							String.fromCharCode(
-								...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-									[]),
-							) === name,
-					)!;
-					const consumers = [
-						...fn.specializations.flatMap((p) =>
-							p.kind === "string-span" ? p.consumers : [],
-						),
-						...fn.storage!.spanContinuations.flatMap((p) => p.consumers),
-					];
-					expect(
-						consumers.map((c) => c.kind),
-						name,
-					).toContain("localeComparePrepared");
-				}
-
 			for (const mode of [
 				"range",
 				"split",

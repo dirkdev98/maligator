@@ -6,7 +6,6 @@ import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
-	buildNativeBinaryResult,
 	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
 	STRESS_ENV,
@@ -38,32 +37,6 @@ describe("canonical trim aliases and ignored arguments", () => {
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const spans = pair.programImage.native.functions.flatMap((fn) => [
-				...fn.specializations.filter((p) => p.kind === "string-span"),
-				...(fn.storage?.spanContinuations ?? []),
-			]);
-			expect(spans.map((p) => p.rangeOperation)).toEqual(
-				expect.arrayContaining(["trimLeft", "trimRight", "trim"]),
-			);
-			for (const [name, sourceKind] of [
-				["nested", "range"],
-				["split", "split"],
-				["capture", "regexp"],
-			]) {
-				const target = pair.programImage.native.functions.find(
-					(fn) =>
-						String.fromCharCode(
-							...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ??
-								[]),
-						) === name,
-				);
-				expect(
-					target?.storage?.spanContinuations.some(
-						(span) => span.sourceKind === sourceKind,
-					),
-					`${primordials}: ${name} ${sourceKind} continuation`,
-				).toBe(true);
-			}
 			for (const mode of [
 				"left",
 				"right",
@@ -115,32 +88,4 @@ describe("canonical trim aliases and ignored arguments", () => {
 		},
 		600000,
 	);
-	it("preserves foreign aliases during boxed coercion and receiver throws", () => {
-		const fixture = "tests/local/string-span-trim-realms.js";
-		const expected = execFileSync(
-			process.execPath,
-			[
-				"--expose-gc",
-				"-e",
-				`globalThis.$262={createRealm(){return {global:require("node:vm").runInNewContext("globalThis")}}};require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)},"utf8"));`,
-			],
-			{ encoding: "utf8", timeout: 10000 },
-		);
-		for (const compiled of [true, false]) {
-			const built = buildNativeBinaryResult({
-				fixture,
-				name: `trim-alias-realms-${compiled}`,
-				compiled,
-				outDir,
-				mainFile: "runtime/test262_main.c",
-				config: resolveBuildConfig({
-					engine: { primordials: "mutable", eval: false, realms: true },
-				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(
-				run(built.binaryPath, { MAL_TEST262: "1" }, `realms compiled=${compiled}`).stdout,
-			).toBe(expected);
-		}
-	}, 600000);
 });

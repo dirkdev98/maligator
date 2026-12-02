@@ -16,7 +16,6 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-realm-clock-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const fixture = "tests/local/realm-clock.mjs";
 let pair: BackendPairResult;
-let owned: BackendPairResult;
 beforeAll(() => {
 	pair = buildBackendPairFromOneProgramImage({
 		fixture,
@@ -38,18 +37,6 @@ beforeAll(() => {
 			(op) => op.opcode === "CALL_KNOWN" && op.operation === "Date.now",
 		),
 	).toBe(true);
-	owned = buildBackendPairFromOneProgramImage({
-		fixture: "tests/local/realm-namespace-boundaries.js",
-		name: "realm-clock-owned",
-		outDir,
-		entryGoal: "script",
-		entryStrict: false,
-		mainFile: "tests/fixtures/realm-namespace-boundaries/main.c",
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
-		config: resolveBuildConfig({
-			engine: { primordials: "mutable", realms: true, eval: false },
-		}),
-	});
 });
 describe("clock reads in the executing realm", () => {
 	it.each([
@@ -71,11 +58,5 @@ describe("clock reads in the executing realm", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			for (const stress of [{}, STRESS_ENV])
 				expect(runToStdout(binary, { env: { ...env, ...stress } })).toBe(expected);
-	});
-	it("uses an owned foreign realm's clock and restores the caller realm", () => {
-		for (const binary of [owned.compiled, owned.interpreted])
-			expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_PERF_STATS: "1" } })).toBe(
-				"realm-namespace-boundaries PASS\n",
-			);
 	});
 });

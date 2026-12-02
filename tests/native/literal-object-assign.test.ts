@@ -22,24 +22,15 @@ function expected(scenario: string, fixture: string) {
 }
 describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixture) => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
-	let sloppy: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let mutable: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
-		const config = resolveBuildConfig({
-			engine: { eval: false, realms: false },
-		});
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "literal-assign",
 			outDir,
-			config,
-		});
-		sloppy = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/literal-object-assign-sloppy.cjs",
-			entryGoal: "script",
-			name: "literal-assign-sloppy",
-			outDir,
-			config,
+			config: resolveBuildConfig({
+				engine: { eval: false, realms: false },
+			}),
 		});
 		mutable = buildBackendPairFromOneProgramImage({
 			fixture,
@@ -123,35 +114,41 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 				).toBe(oracle);
 		},
 	);
-	it("keeps throwing Set in a sloppy caller", () => {
-		const oracle = execFileSync(
-			process.execPath,
-			["tests/local/literal-object-assign-sloppy.cjs"],
-			{ encoding: "utf8" },
-		);
-		for (const binary of [sloppy.compiled, sloppy.interpreted])
-			expect(runToStdout(binary)).toBe(oracle);
-	});
 	it("calls a mutable assign override", () => {
 		for (const binary of [mutable.compiled, mutable.interpreted])
 			expect(runToStdout(binary, { env: { LITERAL_ASSIGN_CASE: "mutable" } })).toBe(
 				expected("mutable", fixture),
 			);
 	});
-	it("observes foreign values and replaced foreign builtins with realms enabled", () => {
-		const realmFixture = "tests/local/mutable-object-guards-realms.mjs";
-		const realms = buildBackendPairFromOneProgramImage({
-			fixture: realmFixture,
-			name: "mutable-object-guards-realms",
-			outDir,
-			config: resolveBuildConfig({
-				engine: { primordials: "mutable", realms: true, eval: true },
-			}),
-		});
-		const oracle = execFileSync(process.execPath, [realmFixture], { encoding: "utf8" });
-		for (const binary of [realms.compiled, realms.interpreted]) {
-			expect(runToStdout(binary)).toBe(oracle);
-			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(oracle);
-		}
+});
+it("keeps throwing Set in a sloppy caller", () => {
+	const sloppyFixture = "tests/local/literal-object-assign-sloppy.cjs";
+	const sloppy = buildBackendPairFromOneProgramImage({
+		fixture: sloppyFixture,
+		entryGoal: "script",
+		name: "literal-assign-sloppy",
+		outDir,
+		config: resolveBuildConfig({
+			engine: { eval: false, realms: false },
+		}),
 	});
+	const oracle = execFileSync(process.execPath, [sloppyFixture], { encoding: "utf8" });
+	for (const binary of [sloppy.compiled, sloppy.interpreted])
+		expect(runToStdout(binary)).toBe(oracle);
+});
+it("observes foreign values and replaced foreign builtins with realms enabled", () => {
+	const realmFixture = "tests/local/mutable-object-guards-realms.mjs";
+	const realms = buildBackendPairFromOneProgramImage({
+		fixture: realmFixture,
+		name: "mutable-object-guards-realms",
+		outDir,
+		config: resolveBuildConfig({
+			engine: { primordials: "mutable", realms: true, eval: true },
+		}),
+	});
+	const oracle = execFileSync(process.execPath, [realmFixture], { encoding: "utf8" });
+	for (const binary of [realms.compiled, realms.interpreted]) {
+		expect(runToStdout(binary)).toBe(oracle);
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(oracle);
+	}
 });

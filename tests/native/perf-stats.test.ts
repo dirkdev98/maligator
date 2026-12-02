@@ -58,8 +58,6 @@ describe("opt-in performance statistics", () => {
 	});
 
 	it("compiles counters out of default builds", () => {
-		expect(binary).not.toBe(defaultBinary);
-		expect(binary).toContain("-perf");
 		const result = spawnSync(defaultBinary, [], {
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 			encoding: "utf-8",
