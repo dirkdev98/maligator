@@ -905,14 +905,9 @@ static MalValue mal_builtin_iterator_prototype_dispose(
         : completion.value;
 }
 
-/**
- * [[Get]] for an iteration-protocol key (@@iterator, `next`, or `return`) that a
- * receiver inherits only through watched built-in prototypes. While the
- * iterator-lookups protector holds, no watched object has changed that key or its
- * prototype, so the resolved data value is a per-prototype constant. Returns false
- * when the lookup needs the generic path.
- */
-static bool mal_vm_watched_inherited_get(
+// Own protocol methods are read afresh. Only inherited data from watched
+// prototypes can be reused while the iterator-lookups protector holds.
+static bool mal_vm_try_get_iterator_method(
     MalVm *vm, MalValue receiver, MalKey key, MalValue *value_out
 ) {
     if (!mal_vm_iterator_lookups_intact(vm)) return false;
@@ -932,10 +927,13 @@ static bool mal_vm_watched_inherited_get(
             return false;
         }
         MalObject *object = mal_value_to_object(receiver);
-        // Named own properties live in shape slots or the overflow table.
-        if ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
-            mal_object_get_own(object, key).present) {
-            return false;
+        if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) {
+            MalPropertyLookup own = mal_object_get_own(object, key);
+            if (own.present) {
+                if (own.desc.flags & MAL_PROPERTY_ACCESSOR) return false;
+                *value_out = own.desc.value;
+                return true;
+            }
         }
         prototype = mal_object_prototype(object);
         // A generator first inherits from its function's ordinary prototype object,
@@ -1041,7 +1039,7 @@ static bool mal_vm_iterator_record_from(
     MalRootSpan roots_span;
     mal_gc_root(&roots_span, roots, 2);
     MalKey next_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NEXT);
-    if (!mal_vm_watched_inherited_get(vm, roots[0], next_key, &roots[1]) &&
+    if (!mal_vm_try_get_iterator_method(vm, roots[0], next_key, &roots[1]) &&
         !mal_vm_get_property(vm, roots[0], next_key, &roots[1])) {
         mal_gc_unroot(&roots_span);
         return false;
@@ -1069,7 +1067,7 @@ bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_ou
     }
     MalValue method;
     MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
-    if (!mal_vm_watched_inherited_get(vm, value, key, &method) &&
+    if (!mal_vm_try_get_iterator_method(vm, value, key, &method) &&
         !mal_vm_get_property(vm, value, key, &method)) {
         return false;
     }
@@ -1359,7 +1357,7 @@ bool mal_vm_iterator_close_normal(MalVm *vm, const MalIteratorRecord *record) {
 static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord *record) {
     MalValue return_method;
     MalKey return_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_RETURN);
-    if (!mal_vm_watched_inherited_get(vm, record->iterator, return_key, &return_method) &&
+    if (!mal_vm_try_get_iterator_method(vm, record->iterator, return_key, &return_method) &&
         !mal_vm_get_property(vm, record->iterator, return_key, &return_method)) {
         return false; // a throwing return getter propagates
     }
