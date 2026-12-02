@@ -8,7 +8,7 @@ on:
       cases:
         description: Number of single-file discovery cases
         type: number
-        default: 300
+        default: 600
       seed_base:
         description: Seed namespace (defaults to the run ID)
         type: string
@@ -83,7 +83,7 @@ jobs:
       - run: npm run env:check -- --json
       - name: Compare generated programs
         env:
-          CASES: ${{ github.event_name == 'schedule' && '300' || inputs.cases }}
+          CASES: ${{ github.event_name == 'schedule' && '600' || inputs.cases }}
           SEED_BASE: ${{ inputs.seed_base }}
           SHARD: ${{ matrix.shard }}
         run: npm run fuzz -- batch --cases "$CASES" --base "$SEED_BASE" --shard "$SHARD" --shards 4 --minutes 33

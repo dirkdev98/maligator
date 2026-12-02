@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PerformanceProcessInterruptedError } from "../performance-process.ts";
-import { generate } from "./generator.ts";
+import { familyNames, generate } from "./generator.ts";
 import { marker } from "./issues.ts";
 import type { Issue, Report } from "./issues.ts";
 import { regenerate, revision } from "./replay.ts";
@@ -16,6 +16,7 @@ export interface BatchReport extends Report {
 	part: string;
 	selected: number;
 	exercised: number;
+	familyCounts: Record<string, number>;
 	problems: Array<string>;
 }
 
@@ -44,6 +45,7 @@ export async function batch(options: {
 		node: `Node ${process.version} (${process.platform} ${process.arch})`,
 		selected: 0,
 		exercised: 0,
+		familyCounts: Object.fromEntries(familyNames.map((family) => [family, 0])),
 		complete: false,
 		findings: [],
 		replays: [],
@@ -53,6 +55,10 @@ export async function batch(options: {
 	const log = join(directory, `${part}.jsonl`);
 	writeFileSync(log, "");
 	const record = (data: unknown) => appendFileSync(log, `${JSON.stringify(data)}\n`);
+	const exercised = (family: string) => {
+		report.familyCounts[family] = (report.familyCounts[family] ?? 0) + 1;
+		report.exercised++;
+	};
 	const seen = new Set<string>();
 	try {
 		if (options.issues) {
@@ -76,8 +82,8 @@ export async function batch(options: {
 					);
 					const result = await compare(p, true, deadline);
 					report.replays.push({ number: issue.number, repro, result });
-					record({ number: issue.number, result });
-					report.exercised++;
+					record({ number: issue.number, family: p.family, result });
+					exercised(p.family);
 					if (result.verdict === "inconclusive")
 						report.problems.push(`#${issue.number}: inconclusive replay`);
 				} catch (error) {
@@ -95,8 +101,15 @@ export async function batch(options: {
 				const seed = caseSeed(base, index);
 				const program = generate(seed);
 				const result = await compare(program, false, deadline);
-				record({ base, index, seed, digest: digest(program.source), result });
-				report.exercised++;
+				record({
+					base,
+					index,
+					seed,
+					family: program.family,
+					digest: digest(program.source),
+					result,
+				});
+				exercised(program.family);
 				if (result.verdict === "inconclusive") {
 					report.problems.push(`Seed ${seed}: inconclusive comparison`);
 					continue;

@@ -31,7 +31,7 @@ async function main() {
 			recipe: { type: "string" },
 			generator: { type: "string" },
 			digest: { type: "string" },
-			cases: { type: "string", default: "300" },
+			cases: { type: "string", default: "600" },
 			base: { type: "string" },
 			shard: { type: "string", default: "0" },
 			shards: { type: "string", default: "1" },
@@ -110,6 +110,7 @@ async function main() {
 	};
 	const dryRun = !values.apply;
 	const actions = await reconcile(merged, dryRun);
+	const families = new Set(reports.flatMap((r) => Object.keys(r.familyCounts)));
 	const lines = [
 		`### Fuzz reconciliation (${dryRun ? "dry run" : "apply"})`,
 		"",
@@ -118,6 +119,14 @@ async function main() {
 		),
 		...missing.map((name) => `- ${name}: no report`),
 		...actions.map((action) => `- ${action}`),
+		"",
+		`| Exercised family | ${reports.map((r) => r.part).join(" | ")} |`,
+		`| --- | ${reports.map(() => "---:").join(" | ")} |`,
+		...Array.from(
+			families,
+			(family) =>
+				`| ${family} | ${reports.map((r) => r.familyCounts[family] ?? 0).join(" | ")} |`,
+		),
 	];
 	console.log(lines.join("\n"));
 	if (process.env.GITHUB_STEP_SUMMARY)

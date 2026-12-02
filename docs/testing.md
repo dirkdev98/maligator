@@ -832,8 +832,8 @@ npm run fuzz -- replay --seed 42
 For a reduced case, run the replay command in its issue from a trusted checkout
 with full main history. It regenerates the source at the recorded generator
 revision and checks its SHA-256 before execution. A manual dispatch accepts
-`cases`, `seed_base` and `dry_run`. Keep dry run enabled to inspect issue decisions
-in the run summary.
+`cases`, `seed_base` and `dry_run`. The run summary shows how many cases each shard
+exercised per family. Keep dry run enabled to preview issue decisions.
 
 ## Manual Diagnostics
 

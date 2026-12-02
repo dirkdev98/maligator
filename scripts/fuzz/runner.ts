@@ -153,9 +153,11 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 	if (index < 0) return result;
 	const observation = labels[index]!;
 	const values = lines.map((rows) => rows[index]!.split("=")[1]!);
-	const classes = values.map((value) =>
-		/^number:(?!-0$)-?\d/.test(value) ? "number:finite" : value,
-	);
+	const classes = values.map((value) => {
+		if (/^number:(?!-0$)-?\d/.test(value)) return "number:finite";
+		if (value.startsWith("utf16:")) return "utf16";
+		return value;
+	});
 	const signature = digest(
 		JSON.stringify([
 			program.family,
@@ -171,6 +173,7 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 
 const observedValue =
 	/^(?:undefined:undefined|boolean:(?:true|false)|number:(?:NaN|-?Infinity|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)|bigint:-?\d+|string:(?:TypeError|RangeError|ReferenceError|SyntaxError|EvalError|URIError|Error))$/;
+const encodedString = /^utf16:(?:[0-9a-f]{4})*$/;
 
 function completeOutput(program: Program, output: string): boolean {
 	const { labels } = program;
@@ -181,7 +184,12 @@ function completeOutput(program: Program, output: string): boolean {
 		labels.every((label, index) => {
 			const row = rows[index]!;
 			const prefix = `${label}=`;
-			return row.startsWith(prefix) && observedValue.test(row.slice(prefix.length));
+			if (!row.startsWith(prefix)) return false;
+			const value = row.slice(prefix.length);
+			return (
+				observedValue.test(value) ||
+				(!label.endsWith(".error") && encodedString.test(value))
+			);
 		})
 	);
 }
