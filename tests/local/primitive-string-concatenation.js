@@ -30,6 +30,17 @@ console.log(flags("b=", [0, 2, 1, 3]));
 console.log(nullish("v=", [0, 2]));
 console.log(numberSuffix("", 3).length);
 
+for (const unit of ["é", "雪"]) {
+	const pieces = [];
+	let value = "";
+	for (let length = 1; length <= 35; length++) {
+		value += unit;
+		if (length >= 15) pieces.push(value);
+	}
+	collectGarbage();
+	console.log(pieces.join("|"));
+}
+
 function normalize(text) {
 	const trimmed = text.trim();
 	return trimmed + ":" + Math.abs(trimmed.length);
