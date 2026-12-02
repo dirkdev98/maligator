@@ -432,9 +432,10 @@ Runtime eval may remove source closure without invalidating authority closure.
       A unit-stride index bounded by an exact Array length has a uint32 final update.
       Array methods snapshot that length and test each element at the time of its visit.
       Numeric reductions can carry their accumulator unboxed. For a captured array that
-      a callback can replace, measure a guarded uint32 loop that reloads the receiver
-      and its length after the call and continues with ordinary JavaScript comparison
-      when the bound changes type. Keep string concatenation possible in unchecked sums.
+      a callback can replace, isolate the reader call and accumulator costs before
+      changing induction. Reload the receiver and its length after the call and use
+      ordinary JavaScript comparison when the bound changes type. Keep string
+      concatenation possible in unchecked sums.
       Measure the remaining method-identity and receiver guards on the eight-element
       loops and the captured reader in the `closure` fuzzer.
 
