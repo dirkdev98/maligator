@@ -941,11 +941,24 @@ distinct when measuring text work.
       options, NumberFormat, DateTimeFormat, and interval collapsing. Keep data
       availability distinct from algorithmic correctness.
 
-- [ ] Add the Intl.Locale info methods: getCalendars, getCollations, getHourCycles,
-      getNumberingSystems, getTimeZones and getWeekInfo. They need CLDR region
-      preferences with the rg, region, sd, likely-subtags priority; ICU4X's
-      calendar resolution skips likely subtags, and week data lives in the
-      DateTimeFormat service while Intl.Locale is in the always-on floor.
+- [ ] Prioritize localized ranges in NumberFormat and PluralRules. Preserve rounding
+      at both endpoints, locale-specific range patterns and the source of each part.
+      Currency ranges depend on the NumberFormat currency work.
+
+- [ ] Complete Intl.Locale preferences, starting with calendar and week information.
+      Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips
+      likely subtags, and its week data currently comes through DateTimeFormat.
+      Time-zone lists need primary identifiers for the locale's explicit region.
+
+- [ ] Prioritize Response cloning and object URLs in the WinterTC body and URL work.
+      A cloned response needs independently readable stream branches. Object URLs
+      need a registry shared with fetch and revocation. Check Web Crypto operations
+      on the exposed objects as well as their prototypes. Follow with URLPattern,
+      resource timing and event accessors. Browser storage and navigator services
+      need an explicit host scope.
+
+- [ ] Rank Node-specific gaps by observable use in packages, starting with public
+      process hooks. Private symbols and V8 debug hooks have lower priority.
 
 - [ ] Reject RegExp.prototype.compile on a RegExp from another realm. The legacy
       features check needs the object's realm, which RegExp objects do not record.
