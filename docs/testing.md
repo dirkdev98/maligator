@@ -822,6 +822,11 @@ completes, triggers production interpreted and development builds that classify
 it. Each case records labeled values and the configurations that agree. The
 workflow keeps the observations and incomplete stages in its artifacts.
 
+Each program builds in its own directory. Cases that replace a built-in method
+or override an array's iterator use `engine.primordials: "mutable"`. They restore
+the method after each scenario so calibration and measurement start with the
+original built-ins. The replay result and shard report include the build config.
+
 Print a seed as a standalone module or replay it across all configurations.
 
 ```sh

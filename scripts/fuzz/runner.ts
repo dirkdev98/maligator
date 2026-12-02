@@ -12,18 +12,20 @@ import { confirmationPairs, phases, screens, validIterations } from "./perf.ts";
 import type { Measurement, PhaseValues } from "./perf.ts";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
-export const config = {
-	entry: "case.mjs",
-	outputName: "case",
-	engine: {
-		primordials: "locked",
-		eval: false,
-		realms: false,
-		regexp: true,
-		temporal: false,
-		intl: { enabled: false },
-	},
-};
+function buildConfig(program: Program) {
+	return {
+		entry: "case.mjs",
+		outputName: "case",
+		engine: {
+			primordials: program.primordials ?? "locked",
+			eval: false,
+			realms: false,
+			regexp: true,
+			temporal: false,
+			intl: { enabled: false },
+		},
+	};
+}
 export const engines = ["node", "production", "interpreted", "development"] as const;
 type Engine = (typeof engines)[number];
 type Status =
@@ -43,6 +45,7 @@ interface Outcome {
 	toolchain?: Array<string>;
 }
 export interface CaseResult {
+	config: ReturnType<typeof buildConfig>;
 	outcomes: Record<Engine, Outcome>;
 	verdict: "agreement" | "divergence" | "inconclusive";
 	groups: Array<Array<Engine>>;
@@ -110,7 +113,12 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 		if (group) group.push(engine);
 		else groups.push([engine]);
 	}
-	const result: CaseResult = { outcomes, groups, verdict: "inconclusive" };
+	const result: CaseResult = {
+		config: buildConfig(program),
+		outcomes,
+		groups,
+		verdict: "inconclusive",
+	};
 	const { node, production } = outcomes;
 	if (
 		node.status === "success" &&
@@ -365,7 +373,7 @@ export async function compare(
 		writeFileSync(join(cwd, "case.mjs"), program.source);
 		writeFileSync(
 			join(cwd, "maligator.build.ts"),
-			`export default ${JSON.stringify(config)};\n`,
+			`export default ${JSON.stringify(buildConfig(program))};\n`,
 		);
 		await exercise("node", true);
 		let measurement: Measurement | undefined;

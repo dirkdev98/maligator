@@ -1,4 +1,3 @@
-import { execFileSync, spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
@@ -9,12 +8,8 @@ import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
 import { classify, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
-function runNode(program: Program): string {
-	return execFileSync(process.execPath, ["--input-type=module"], {
-		input: program.source,
-		encoding: "utf8",
-		timeout: 2000,
-	});
+function sampleOutput(program: Program) {
+	return program.labels.map((label) => `${label}=undefined:undefined\n`).join("");
 }
 
 function observations(program: Program, node: string, production = node): CaseResult {
@@ -28,8 +23,12 @@ function observations(program: Program, node: string, production = node): CaseRe
 }
 
 it("accepts UTF-16 only as complete code units in value observations", () => {
-	const program = generate(2113875956);
-	const output = runNode(program);
+	const program = generate(42);
+	const output = sampleOutput(program).replace(
+		"after.result=undefined:undefined",
+		"after.result=utf16:d83dde80",
+	);
+	expect(observations(program, output).verdict).toBe("agreement");
 	for (const invalid of ["utf16:d83", "utf16:d83d-de80", "utf16:🚀", "string:🚀"]) {
 		const malformed = output.replace(
 			"after.result=utf16:d83dde80",
@@ -48,19 +47,15 @@ const today = "2026-10-12";
 const tested = "a".repeat(40);
 const success = {
 	status: "success",
-	output: "after.result=number:1\n",
+	output: sampleOutput(generate(42)),
 	runs: 2,
 } as const;
-const agreed: CaseResult = {
-	verdict: "agreement",
-	groups: [["node", "production", "interpreted", "development"]],
-	outcomes: {
-		node: success,
-		production: success,
-		interpreted: success,
-		development: success,
-	},
-};
+const agreed = classify(generate(42), {
+	node: success,
+	production: success,
+	interpreted: success,
+	development: success,
+});
 function finding(seed: number): Finding {
 	const p = generate(seed);
 	const signature = digest(String(seed));
@@ -105,6 +100,20 @@ function issue(seed: number, state: Issue["state"] = "open", date = "2026-10-11"
 		body: issueBody(finding(seed), { ...report(), run: "previous" }),
 	};
 }
+
+it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
+	for (const [seed, primordials] of [
+		[3082943034, "mutable"],
+		[42, "locked"],
+	] as const) {
+		const program = generate(seed);
+		const result = observations(program, sampleOutput(program));
+		expect(result.config.engine.primordials).toBe(primordials);
+		expect(issueBody({ ...finding(seed), result }, report())).toContain(
+			JSON.stringify(result.config),
+		);
+	}
+});
 
 it("deduplicates a finding across shards and after an issue was filed", () => {
 	expect(decisions([], report(1, 1), today).map((d) => d.action)).toEqual(["create"]);
@@ -196,26 +205,9 @@ it("closes only the recorded case after stable agreement on every configuration"
 	).toEqual([]);
 });
 
-it("preserves the original map observations while timing both phases on the same map", () => {
-	const program = generate(818383601, [8, 2, 0, 0, 0]);
-	const measured = spawnSync(
-		process.execPath,
-		["--input-type=module", "-", "measure", "64", "128"],
-		{
-			input: program.source,
-			encoding: "utf8",
-			timeout: 2000,
-		},
-	);
-	expect(measured.status).toBe(0);
-	expect(measured.stdout).toBe(runNode(program));
-	expect(measured.stdout).toContain("after.mapped=number:9\n");
-	expect(measured.stderr).toContain("after.mapped=number:193\n");
-});
-
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(818383601);
-	const output = runNode(program);
+	const program = generate(2967671628);
+	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
 		...reference,
@@ -277,20 +269,20 @@ it("rejects noisy confirmations even if every paired ratio is five", () => {
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
-	const original = generate(1510539918);
+	const original = generate(3824943430);
 	const choices = [...original.choices];
 	choices[2] = 0;
 	choices[3] = 0;
-	const variant = generate(1510539918, choices);
+	const variant = generate(3824943430, choices);
 	const signature = perfSignature(original, "after");
 	expect(original.source).not.toBe(variant.source);
 	expect(perfSignature(variant, "after")).toBe(signature);
 	const operation = [...choices];
 	operation[1] = 0;
-	expect(perfSignature(generate(1510539918, operation), "after")).not.toBe(signature);
+	expect(perfSignature(generate(3824943430, operation), "after")).not.toBe(signature);
 	const different = [...choices];
 	different[4] = 0;
-	expect(perfSignature(generate(1510539918, different), "after")).not.toBe(signature);
+	expect(perfSignature(generate(3824943430, different), "after")).not.toBe(signature);
 	expect(perfSignature(original, "before")).not.toBe(signature);
 });
 

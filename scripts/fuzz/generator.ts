@@ -3,11 +3,17 @@ type Choose = <T>(options: ReadonlyArray<T>) => T;
 type Observation = [label: string, expression: string];
 interface Family {
 	name: string;
+	primordials?: "mutable";
 	operations: Array<string>;
-	scenario: (choose: Choose) => {
+	scenario: (
+		choose: Choose,
+		operation: string,
+	) => {
 		setup: string;
 		transition: string;
 		transitionKind: string;
+		cleanup?: string;
+		result?: string;
 		observations: Array<Observation>;
 	};
 }
@@ -24,12 +30,16 @@ const integers = [
 	"9007199254740991",
 	"NaN",
 	"1n",
+	"0.5",
+	"Infinity",
 ];
 function integerTransition(literal: string): string {
 	if (literal.endsWith("n")) return "bigint";
 	const n = Number(literal);
 	if (Number.isNaN(n)) return "nan";
 	if (Object.is(n, -0)) return "signed-zero";
+	if (!Number.isFinite(n)) return "infinity";
+	if (!Number.isInteger(n)) return "fraction";
 	return (n | 0) === n ? "int32" : "wide-integer";
 }
 
@@ -65,6 +75,7 @@ const families: Array<Family> = [
 					{ transitionKind: "delete-slot", transition: "delete value[slot];" },
 					{ transitionKind: "undefined-slot", transition: "value[slot] = undefined;" },
 					{ transitionKind: "truncate", transition: "value.length = slot;" },
+					{ transitionKind: "shift", transition: "value.shift();" },
 					{
 						transitionKind: "regrow",
 						transition: `value.length = slot; value.length = slot + 1; value[slot] = ${literal};`,
@@ -87,6 +98,10 @@ const families: Array<Family> = [
 				setup: "const value = { x: 1, y: 2 };",
 				...choose([
 					{ transitionKind: "delete", transition: "delete value.x;" },
+					{
+						transitionKind: "inherited-property",
+						transition: "delete value.x; Object.setPrototypeOf(value, { x: 7 });",
+					},
 					{
 						transitionKind: "reinsert",
 						transition: `delete value.x; value.x = ${literal};`,
@@ -118,6 +133,7 @@ const families: Array<Family> = [
 				["[0.5, 1.5]", "fractional-steps"],
 				['[0.5, "x"]', "mixed-steps"],
 				["[2147483647, 2147483648]", "wide-steps"],
+				["[]", "empty-steps"],
 			] as const);
 			return {
 				setup: `let steps = [1, 2];
@@ -166,6 +182,10 @@ let value = new Base();`,
 				...choose([
 					{ transitionKind: "construct-derived", transition: "value = new Derived();" },
 					{
+						transitionKind: "own-method",
+						transition: "value.read = function() { return this.x - 3; };",
+					},
+					{
 						transitionKind: "change-prototype",
 						transition: "Object.setPrototypeOf(value, Derived.prototype);",
 					},
@@ -200,6 +220,7 @@ let value = new Base();`,
 				['"\\ude80"', "unpaired-surrogate"],
 				["String(-0)", "numeric-string"],
 				["String(2147483648)", "numeric-string"],
+				['"e\\u0301"', "combining-mark"],
 			] as const);
 			return {
 				setup: `const slot = ${slot};
@@ -256,6 +277,7 @@ function consume(stopEarly) {
 				...choose([
 					{ transitionKind: "continue", transition: "action = 1;" },
 					{ transitionKind: "break", transition: "action = 2;" },
+					{ transitionKind: "numeric-coercion", transition: 'gate = { x: "2.5" };' },
 					{
 						transitionKind: "throwing-getter",
 						transition: "gate = { get x() { throw new RangeError(); } };",
@@ -292,6 +314,10 @@ function inspect({ x = fallback(), ...props } = {}, [head = fallback(), ...tail]
 				...choose([
 					{ transitionKind: "no-arguments", transition: "args = [];" },
 					{
+						transitionKind: "inherited-argument",
+						transition: "args = [Object.create({ x: 8 }), [3], 2];",
+					},
+					{
 						transitionKind: "missing-elements",
 						transition: "args = [undefined, [, 3], 0];",
 					},
@@ -322,6 +348,7 @@ function inspect({ x = fallback(), ...props } = {}, [head = fallback(), ...tail]
 				["marker", "existing-object-key"],
 				["{}", "fresh-object-key"],
 				["2147483647", "integer-key"],
+				["0n", "bigint-key"],
 			] as const);
 			return {
 				setup: `const marker = {};
@@ -349,6 +376,324 @@ function remove() {
 			};
 		},
 	},
+	{
+		name: "array-callback",
+		operations: [
+			"value.map(callback)",
+			"value.filter(callback)",
+			"value.reduce(callback, 0)",
+			"value.forEach(callback)",
+			"value.find(callback)",
+			"value.some(callback)",
+			"value.every(callback)",
+			"value.sort(callback)",
+		],
+		scenario(choose, operation) {
+			const bump = choose([1, 2, 4]);
+			const sort = operation === "value.sort(callback)";
+			const reduce = operation === "value.reduce(callback, 0)";
+			const transitions: Array<[kind: string, change: string]> = [
+				["hole", "delete value[1];"],
+				["string-element", 'value[1] = "7";'],
+				["bound-callback", `callback = callback.bind({ offset: ${bump} });`],
+			];
+			if (!sort)
+				transitions.push(
+					["write-next-element", "mutate = true;"],
+					["throw-in-callback", "fail = true;"],
+				);
+			const [transitionKind, transition] = choose(transitions);
+			// A sort may compare different pairs on different engines. Only its final order is observable here.
+			if (sort)
+				return {
+					setup: `const value = [4, 3, 1, 2];
+let callback = function(a, b) { return this ? b - a : a - b; };`,
+					transitionKind,
+					transition,
+					result: 'result.join("|")',
+					observations: [["lastOwn", "Object.hasOwn(value, 3)"]],
+				};
+			let answer = "n > 2";
+			if (reduce) answer = "sum + n";
+			if (operation === "value.every(callback)") answer = "n < 4";
+			if (operation === "value.map(callback)") answer = "n";
+			return {
+				setup: `const value = [1, 3, 2, 4];
+let mutate = false, fail = false, total = 0;
+let callback = function(${reduce ? "sum, " : ""}item, index, array) {
+  calls++;
+  if (mutate && index === 0) array[1] = array[1] === 8 ? 2 : 8;
+  if (fail && index === 1) throw new RangeError();
+  const n = Number(item ?? 0) + (this?.offset ?? 0);
+  total += n;
+  return ${answer};
+};`,
+				transitionKind,
+				transition,
+				result: 'Array.isArray(result) ? result.join("|") : result',
+				observations: [
+					["calls", "calls"],
+					["total", "total"],
+					["secondOwn", "Array.isArray(result) && Object.hasOwn(result, 1)"],
+				],
+			};
+		},
+	},
+	{
+		name: "builtin",
+		primordials: "mutable",
+		operations: ["append()", "iterate()"],
+		scenario(choose, operation) {
+			const element = choose([2, 5, 9]);
+			if (operation === "iterate()")
+				return {
+					setup: `const value = [1, 2];
+function iterate() { let sum = 0; for (const n of value) sum += n; return sum; }`,
+					transitionKind: "own-iterator",
+					transition: `value[Symbol.iterator] = function*() { calls++; yield ${element}; };`,
+					cleanup: "delete value[Symbol.iterator];",
+					observations: [["calls", "calls"]],
+				};
+			return {
+				setup: `const value = [];
+const original = Array.prototype.push;
+function append() { value.length = 0; return value.push(1); }`,
+				transitionKind: "replace-push",
+				transition: `Array.prototype.push = function(...items) {
+    if (this === value) { calls++; return original.call(this, ${element}); }
+    return Reflect.apply(original, this, items);
+  };`,
+				cleanup: "Array.prototype.push = original;",
+				observations: [
+					["first", "value[0]"],
+					["calls", "calls"],
+				],
+			};
+		},
+	},
+	{
+		name: "array-receiver",
+		operations: ["value[1]", "1 in value", "Object.keys(value)", "write()"],
+		scenario(choose) {
+			const n = choose([2, 5, 7]);
+			const [transitionKind, transition] = choose([
+				[
+					"proxy",
+					`value = new Proxy(value, {
+    get(target, key, receiver) { calls++; return Reflect.get(target, key, receiver); },
+    set(target, key, x, receiver) { calls++; return Reflect.set(target, key, x, receiver); },
+    has(target, key) { calls++; return Reflect.has(target, key); },
+    ownKeys(target) { calls++; return Reflect.ownKeys(target); }
+  });`,
+				],
+				["freeze", "Object.freeze(value);"],
+				["seal", "Object.seal(value);"],
+				["non-extensible", "Object.preventExtensions(value);"],
+				["fixed-length", 'Object.defineProperty(value, "length", { writable: false });'],
+				[
+					"index-accessor",
+					`Object.defineProperty(value, "1", {
+    get() { calls++; return cell; }, set(x) { calls++; cell = x; }
+  });`,
+				],
+				[
+					"inherited-index",
+					`delete value[1];
+  const proto = Object.create(Array.prototype);
+  proto[1] = ${n}; Object.setPrototypeOf(value, proto);`,
+				],
+			] as const);
+			return {
+				setup: `let value = [0, 1], cell = ${n};
+function write() {
+  value[1] = ${n};
+  value[2] = ${n + 1};
+  value.length = 2;
+  return value[1];
+}`,
+				transitionKind,
+				transition,
+				result: 'Array.isArray(result) ? result.join("|") : result',
+				observations: [
+					["calls", "calls"],
+					["length", "value.length"],
+					["index", "value[1]"],
+					["own", "Object.hasOwn(value, 1)"],
+				],
+			};
+		},
+	},
+	{
+		name: "typed-array",
+		operations: ["store()"],
+		scenario(choose) {
+			const [type, initial, converted] = choose([
+				["Int8Array", "1", "255"],
+				["Uint8Array", "1", "-1"],
+				["Uint8ClampedArray", "1", "2.5"],
+				["Int16Array", "1", "65535"],
+				["Uint16Array", "1", "-2"],
+				["Int32Array", "1", "4294967295"],
+				["Uint32Array", "1", "-2"],
+				["Float32Array", "1", "16777217"],
+				["Float64Array", "1", "-0"],
+				["BigInt64Array", "1n", "18446744073709551615n"],
+				["BigUint64Array", "1n", "-1n"],
+			] as const);
+			const [transitionKind, transition] = choose([
+				["convert-element", `input = ${converted};`],
+				["past-end", "slot = value.length;"],
+				["negative-index", "slot = -1;"],
+				["coerce-object", `input = { valueOf() { calls++; return ${converted}; } };`],
+			] as const);
+			return {
+				setup: `const value = new ${type}(2);
+let slot = 1, input = ${initial};
+function store() { value[slot] = input; return value[slot]; }`,
+				transitionKind: `${type}-${transitionKind}`,
+				transition,
+				observations: [
+					["first", "value[0]"],
+					["last", "value[1]"],
+					["own", "Object.hasOwn(value, slot)"],
+					["calls", "calls"],
+				],
+			};
+		},
+	},
+	{
+		name: "bigint",
+		operations: [
+			"value + 1n",
+			"value * -3n",
+			"value << shift",
+			"value >> shift",
+			"value % 7n",
+		],
+		scenario(choose) {
+			const bits = choose([64, 128]);
+			const offset = choose([-1, 0, 1]);
+			const sign = choose([1, -1]);
+			const shift = choose([1, 63, 64, 127, 128]);
+			return {
+				setup: `let value = 3n; const shift = ${shift}n;`,
+				transitionKind: `boundary-${bits}`,
+				transition: `value = ${BigInt(sign) * (2n ** BigInt(bits) + BigInt(offset))}n;`,
+				observations: [["input", "value"]],
+			};
+		},
+	},
+	{
+		name: "regexp",
+		operations: [
+			"matched(pattern.exec(text))",
+			"matched(pattern.test(text))",
+			'text.replace(pattern, "<$2:$1>")',
+			"text.split(pattern)",
+		],
+		scenario(choose, operation) {
+			const [transitionKind, transition] = choose([
+				["sticky", "pattern = /([ab])(2)?/y;"],
+				["global-last-index", "pattern.lastIndex = 2;"],
+				["unicode", "pattern = /(\\u{1f680})(b)?/gu;"],
+				["lookbehind", "pattern = /(?<=a)(2)(b)?/g;"],
+				["unmatched-capture", 'text = "bab";'],
+			] as const);
+			let setup = 'let pattern = /([ab])(2)?/g; let text = "a2b\\ud83d\\ude80b";';
+			const observations: Array<Observation> = [["lastIndex", "pattern.lastIndex"]];
+			if (operation.startsWith("matched(")) {
+				// A final miss resets lastIndex and would hide earlier successful matches.
+				setup += `
+let lastMatch;
+function matched(hit) {
+  if (hit) { calls++; lastMatch = hit; }
+  return hit;
+}`;
+				observations.push(
+					["matches", "calls"],
+					[
+						"lastMatch",
+						"Array.isArray(lastMatch) ? JSON.stringify(lastMatch) : lastMatch",
+					],
+					["matchIndex", "lastMatch?.index"],
+				);
+			}
+			return {
+				setup,
+				transitionKind,
+				transition,
+				result:
+					'result === null ? "null" : Array.isArray(result) ? JSON.stringify(result) : result',
+				observations,
+			};
+		},
+	},
+	{
+		name: "json",
+		operations: ["JSON.parse(text, reviver).n", "JSON.stringify(value, replacer, space)"],
+		scenario(choose, operation) {
+			if (operation === "JSON.parse(text, reviver).n") {
+				const [transitionKind, transition] = choose([
+					[
+						"reviver",
+						'reviver = (key, x) => { calls++; return key === "n" ? x + 3 : x; };',
+					],
+					[
+						"reviver-delete",
+						'reviver = (key, x) => { calls++; return key === "n" ? undefined : x; };',
+					],
+					["signed-zero", "text = '{\"n\":-0}';"],
+					["overflow", "text = '{\"n\":1e400}';"],
+				] as const);
+				return {
+					setup: "let text = '{\"n\":1}'; let reviver;",
+					transitionKind,
+					transition,
+					observations: [["calls", "calls"]],
+				};
+			}
+			const [transitionKind, transition] = choose([
+				["to-json", "value.toJSON = function(key) { calls++; return [this.n, key]; };"],
+				[
+					"replacer",
+					'replacer = (key, x) => { calls++; return key === "n" ? undefined : x; };',
+				],
+				["indent", 'space = "  ";'],
+				["nonfinite", "value.n = Infinity;"],
+				["signed-zero", "value.n = -0;"],
+			] as const);
+			return {
+				setup: "const value = { n: 1, a: [2] }; let replacer, space;",
+				transitionKind,
+				transition,
+				observations: [["calls", "calls"]],
+			};
+		},
+	},
+	{
+		name: "closure-map",
+		operations: ["lookup()", "lookup() + lookup()"],
+		scenario(choose) {
+			const [key, transitionKind] = choose([
+				["NaN", "nan-key"],
+				['"1"', "string-key"],
+				["marker", "object-key"],
+				["1n", "bigint-key"],
+			] as const);
+			return {
+				setup: `const marker = {};
+let key = 1;
+function makeLookup() {
+  const values = new Map([[1, 2], [NaN, 3], ["1", 4], [marker, 5], [1n, 6]]);
+  return () => { calls++; return values.get(key); };
+}
+const lookup = makeLookup();`,
+				transition: `key = ${key};`,
+				transitionKind,
+				observations: [["calls", "calls"]],
+			};
+		},
+	},
 ];
 
 export const maxPhaseIterations = 262144;
@@ -357,6 +702,7 @@ export const familyNames = families.map((family) => family.name);
 export interface Program {
 	source: string;
 	family: string;
+	primordials?: "mutable";
 	operation: string;
 	// Older standalone generators return only the correctness workload.
 	transitionKind?: string;
@@ -387,13 +733,20 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	};
 	const family = choose(families);
 	const operation = choose(family.operations);
-	const { setup, transition, transitionKind, observations } = family.scenario(choose);
+	const {
+		setup,
+		transition,
+		transitionKind,
+		cleanup,
+		result = "result",
+		observations,
+	} = family.scenario(choose, operation);
 	const rounds = choose([4, 8, 16, 48]);
 	const warmup = choose([0, 8, 16]);
 	if (recipe && recipe.length !== choices.length)
 		throw new Error("Invalid reduction recipe for seed");
 	const fields: Array<Observation> = [
-		["result", "result"],
+		["result", result],
 		["error", "error"],
 		...observations,
 	];
@@ -403,6 +756,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const emit = fields.map(
 		([label, expression]) => `observe(phase + ".${label}", ${expression}, timed);`,
 	);
+	let afterPhase = `${transition}
+const after = sample("after", afterCount);
+return [before, after];`;
+	if (cleanup)
+		afterPhase = `try {\n  ${afterPhase.replaceAll("\n", "\n  ")}\n} finally { ${cleanup} }`;
 	const source = `"use strict";
 function observe(label, v, timed) {
   let text = typeof v + ":" + String(v);
@@ -440,9 +798,7 @@ function scenario(beforeCount, afterCount, calibrate) {
     return iterations;
   }
   ${warmup ? `for (let i = 0; i < ${warmup}; i++) read();\n  ` : ""}const before = sample("before", beforeCount);
-  ${transition}
-  const after = sample("after", afterCount);
-  return [before, after];
+  ${afterPhase.replaceAll("\n", "\n  ")}
 }
 scenario(0, 0, false);
 if (process.argv[2] === "calibrate") {
@@ -452,5 +808,13 @@ if (process.argv[2] === "calibrate") {
   scenario(Number(process.argv[3]), Number(process.argv[4]), false);
 }
 `;
-	return { source, family: family.name, operation, transitionKind, choices, labels };
+	return {
+		source,
+		family: family.name,
+		primordials: family.primordials,
+		operation,
+		transitionKind,
+		choices,
+		labels,
+	};
 }

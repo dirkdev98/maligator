@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { confirmation, perfSignature, phases, screens, validIterations } from "./perf.ts";
 import { regenerate } from "./replay.ts";
 import type { Repro } from "./replay.ts";
-import { classify, config, engines } from "./runner.ts";
+import { classify, engines } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
 
 export interface Issue {
@@ -233,7 +233,7 @@ export function issueBody(finding: Finding, report: Report): string {
 		`<!-- fuzz-run ${report.run} -->`,
 		details,
 		`Tested at \`${report.tested}\` with ${report.node}. [Run](${report.link}).`,
-		`Build config: \`${JSON.stringify(config)}\`\n\nSeed: ${repro.seed}\n\nGenerator: \`${repro.generator}\`\n\nSource SHA-256: \`${repro.digest}\``,
+		`Build config: \`${JSON.stringify(result.config)}\`\n\nSeed: ${repro.seed}\n\nGenerator: \`${repro.generator}\`\n\nSource SHA-256: \`${repro.digest}\``,
 		`\`\`\`sh\n${command}\n\`\`\``,
 		`\`\`\`js\n${finding.source}\`\`\``,
 		...engines
