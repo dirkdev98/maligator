@@ -13056,6 +13056,7 @@ class NativeInstructionEmission {
 					`if (${state} == 1) {`,
 					`  r${instruction.dst} = ${this.callValue(instruction.dst, `__array_presence_${membershipIp}_value`)};`,
 					`} else {`,
+					...this.slowPathFramePosition(),
 					...fallback.map((line) => `  ${line}`),
 					`}`,
 				];
@@ -13067,7 +13068,7 @@ class NativeInstructionEmission {
 					`if (__paired_array_${plan.id}_fast && __paired_array_${plan.id}_secondary == mal_vm_as_array(${this.boxed(instruction.object)}) && mal_vm_array_try_get_proven_index(__paired_array_${plan.id}_secondary, (u32) ${this.typedNumber(instruction.key)}, &__paired_element_${this.ip})) {`,
 					`  r${instruction.dst} = ${this.callValue(instruction.dst, `__paired_element_${this.ip}`)};`,
 					`} else {`,
-					...ordinary().map((line) => `  ${line}`),
+					...ordinary(this.slowPathFramePosition()).map((line) => `  ${line}`),
 					`}`,
 				];
 			}
@@ -13094,6 +13095,7 @@ class NativeInstructionEmission {
 					`if (__indexed_length_${id}_kind == 1 && ${numericKeyGuard}${arrayLoad}) {`,
 					`  r${instruction.dst} = __indexed_element_${this.ip};`,
 					`} else if (__indexed_length_${id}_kind == 2) {`,
+					...this.slowPathFramePosition(),
 					`  r${instruction.dst} = mal_typed_array_object_get(vm, __indexed_length_${id}_typed_array, mal_vm_typed_array_numeric_index(${numericKey}));`,
 					...(this.context.indexedLengthLoopAction.site.reverseInduction === undefined
 						? [
@@ -13102,7 +13104,7 @@ class NativeInstructionEmission {
 							]
 						: []),
 					`} else {`,
-					...ordinary().map((line) => `  ${line}`),
+					...ordinary(this.slowPathFramePosition()).map((line) => `  ${line}`),
 					`}`,
 				];
 			}
@@ -13371,6 +13373,7 @@ class NativeInstructionEmission {
 					? `  r${instruction.dst} = ${state} != 0;`
 					: `  r${instruction.dst} = mal_value_new_boolean(${state} != 0);`,
 				`} else {`,
+				...this.slowPathFramePosition(),
 				...fallback.map((line) => `  ${line}`),
 				`}`,
 			];
@@ -13742,6 +13745,7 @@ class NativeInstructionEmission {
 					? `  r${dst} = ${fast};`
 					: `  r${dst} = ${this.profileCall("boxing", `mal_value_new_boolean(${fast})`)};`,
 				`} else {`,
+				...this.slowPathFramePosition(),
 				...fallback.map((line) => `  ${line}`),
 				`}`,
 			];
@@ -20526,6 +20530,7 @@ function emitInstruction(
 			`  __indexed_length_${id}_induction = (f64) __indexed_length_${id}_value;`,
 			`  r${instruction.dst} = ${reps[instruction.dst] === "number" ? `(f64) __indexed_length_${id}_value` : `mal_value_from_u32(__indexed_length_${id}_value)`};`,
 			`} else {`,
+			...emission.slowPathFramePosition(),
 			...ordinary.map((line) => `  ${line}`),
 			`}`,
 		];
