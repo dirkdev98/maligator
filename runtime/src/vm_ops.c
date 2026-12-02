@@ -2851,27 +2851,21 @@ MalValue mal_create_arguments_object(
 
     // Fresh indexed entries need no descriptor compatibility or prototype invalidation.
     for (i32 i = 0; i < arg_count; i++) {
-        mal_property_set_value(properties, mal_key_index(i), args[i]);
+        mal_table_append_new_data(properties, mal_key_index(i), args[i],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
         mal_gc_card(&arguments->header, args[i]);
     }
 
-    MalPropertyDesc length_desc = {
-        .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE,
-        .value = mal_value_from_i32(arg_count),
-    };
-    // These unexposed dictionary entries are absent, so descriptor validation is unnecessary.
+    const u8 named_flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
     MalKey length_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH);
-    mal_property_define(properties, length_key, &length_desc);
+    mal_table_append_new_data(properties, length_key, mal_value_from_i32(arg_count), named_flags);
     mal_gc_card(&arguments->header, length_key.value);
 
     MalKey iterator_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
-    MalPropertyDesc iterator_desc = {
-        .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE,
-        .value = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES],
-    };
-    mal_property_define(properties, iterator_key, &iterator_desc);
+    MalValue iterator = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES];
+    mal_table_append_new_data(properties, iterator_key, iterator, named_flags);
     mal_gc_card(&arguments->header, iterator_key.value);
-    mal_gc_card(&arguments->header, iterator_desc.value);
+    mal_gc_card(&arguments->header, iterator);
 
     MalKey callee_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CALLEE);
     if (!mapped) {
@@ -2886,11 +2880,7 @@ MalValue mal_create_arguments_object(
         mal_gc_card(&arguments->header, callee_key.value);
         mal_gc_card(&arguments->header, thrower);
     } else if (mal_value_is_callable(callee)) {
-        MalPropertyDesc callee_desc = {
-            .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE,
-            .value = callee,
-        };
-        mal_property_define(properties, callee_key, &callee_desc);
+        mal_table_append_new_data(properties, callee_key, callee, named_flags);
         mal_gc_card(&arguments->header, callee_key.value);
         mal_gc_card(&arguments->header, callee);
     }

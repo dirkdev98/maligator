@@ -660,6 +660,11 @@ the program observes; each rule's native example proves its cost.
       and OOM behavior, and retain only lower total allocation/finalization cost without
       worse pause, live-memory or build costs.
 
+- [ ] Measure how much a nonescaping mapped arguments object costs to materialize
+      when a function only changes its length and reads or writes mapped indices.
+      Compare with direct parameter cells, including a missing argument and a
+      deleted mapping, before extending scalar replacement.
+
 - [ ] Prototype dense default indices for escaping unmapped arguments, with
       descriptor/delete transitions to ordinary properties. Preserve key order,
       freeze/seal and mapped aliases; require a checked-in repeated-call consumer to

@@ -109,7 +109,24 @@ function destructuredRead(key, { value }) {
 	return arguments[key];
 }
 
+function argumentEntries(first) {
+	first = 23;
+	return [
+		Object.keys(arguments),
+		Array.from(arguments),
+		Reflect.ownKeys(arguments).map(String),
+		Object.getOwnPropertyDescriptor(arguments, "length").enumerable,
+		Object.getOwnPropertyDescriptor(arguments, Symbol.iterator).value ===
+			Array.prototype.values,
+	];
+}
+
 const cases = {
+	entries: () => [
+		argumentEntries(),
+		argumentEntries(1),
+		argumentEntries(1, 2, 3, 4, 5, 6, 7, 8),
+	],
 	parameterWrite: () => parameterWrite(1),
 	argumentWrite: () => argumentWrite(1),
 	deleteUnmaps: () => deleted(1),

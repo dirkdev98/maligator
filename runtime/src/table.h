@@ -170,6 +170,9 @@ bool mal_table_get_private_value(const MalTable *table, MalSymbol *symbol, MalVa
 /** The value cell of an installed private data element, refreshing the symbol's hint; null otherwise. */
 MalValue *mal_table_private_value_slot(MalTable *table, MalSymbol *symbol);
 
+/** Publish a data descriptor during construction, when the caller knows the key is absent. */
+void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 flags);
+
 /**
  * Insert a new entry for key, or return the existing live entry if present.
  * When non-null, `inserted` reports which result was returned.

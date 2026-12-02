@@ -445,6 +445,38 @@ MalTableLookup mal_table_lookup(const MalTable *table, MalKey key) {
     return (MalTableLookup) {.present = true, .entry = mal_table_handle((u32) entry)};
 }
 
+static void *mal_table_append_row(
+    MalTable *table, MalKey key, u64 encoded, u64 hash, u32 index, u8 flags, MalValue value
+) {
+    u32 entry_index = table->entry_count++;
+    MalTableEntry *entry = &table->entries[entry_index];
+    entry->key = encoded | mal_table_hash_fingerprint(hash) | ((u64) flags << MAL_TABLE_FLAGS_SHIFT);
+    if (key.kind != MAL_KEY_SYMBOL) table->non_symbol_keys = true;
+    else if (!mal_value_to_symbol(key.value)->is_private) table->public_symbol_keys = true;
+    entry->payload.value = value;
+
+    if (table->slot_capacity != 0) {
+        if (mal_hash_controls(table->slots, table->slot_capacity)[index] == MAL_HASH_DELETED) {
+            table->deleted_slots--;
+        }
+        mal_hash_index_insert(table->slots, table->slot_capacity, index, entry_index, hash);
+    }
+    table->size++;
+    return mal_table_handle(entry_index);
+}
+
+void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 flags) {
+    mal_table_allocate_storage(table);
+    mal_table_grow_entries_if_needed(table);
+    mal_table_grow_slots_if_needed(table, false);
+    u64 encoded = mal_table_encode_key(key);
+    u64 hash = mal_table_key_hash(encoded);
+    u32 slot = table->slot_capacity == 0 ? 0 : mal_hash_index_empty_slot(table->slots, table->slot_capacity, hash);
+    mal_table_append_row(table, key, encoded, hash, slot, flags, value);
+    MAL_PERF_COUNT(table.upserts);
+    MAL_PERF_COUNT(table.upsert_inserts);
+}
+
 void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
     u64 encoded = mal_table_encode_key(key);
     MalPerfTableStats *stats = mal_perf_stats_enabled ? &mal_perf_stats.table : nullptr;
@@ -474,26 +506,13 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
         hash = mal_table_key_hash(encoded);
     }
 
-    u32 entry_index = table->entry_count++;
-    MalTableEntry *entry = &table->entries[entry_index];
-    entry->key = encoded | mal_table_hash_fingerprint(hash);
-    if (key.kind != MAL_KEY_SYMBOL) table->non_symbol_keys = true;
-    else if (!mal_value_to_symbol(key.value)->is_private) table->public_symbol_keys = true;
-    entry->payload.value = mal_value_new_undefined();
-
-    if (table->slot_capacity != 0) {
-        if (mal_hash_controls(table->slots, table->slot_capacity)[index] == MAL_HASH_DELETED) {
-            table->deleted_slots--;
-        }
-        mal_hash_index_insert(table->slots, table->slot_capacity, index, entry_index, hash);
-    }
-    table->size++;
+    void *entry = mal_table_append_row(table, key, encoded, hash, index, 0, MAL_VALUE_UNDEFINED);
     if (stats != nullptr) {
         stats->upsert_inserts++;
     }
 
     if (inserted != nullptr) *inserted = true;
-    return mal_table_handle(entry_index);
+    return entry;
 }
 
 bool mal_table_delete(MalTable *table, MalKey key) {
