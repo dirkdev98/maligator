@@ -4,6 +4,9 @@ import type { Program } from "./generator.ts";
 
 export const phases = ["before", "after"] as const;
 export type Phase = (typeof phases)[number];
+export function phaseLabel(phase: Phase, transition = "the transition"): string {
+	return phase === "before" ? `warm, before ${transition}` : `after ${transition}`;
+}
 export type PhaseValues = Record<Phase, number>;
 export interface Pair {
 	node: PhaseValues;

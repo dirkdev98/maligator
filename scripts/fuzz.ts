@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import type { BatchReport } from "./fuzz/batch.ts";
 import { generate, maxPhaseIterations } from "./fuzz/generator.ts";
 import { listIssues, reconcile } from "./fuzz/issues.ts";
-import { confirmation, phases } from "./fuzz/perf.ts";
+import { confirmation, phaseLabel, phases } from "./fuzz/perf.ts";
 import { programText, writeProgram } from "./fuzz/program.ts";
 import { regenerate, revision } from "./fuzz/replay.ts";
 import { compare, digest } from "./fuzz/runner.ts";
@@ -165,7 +165,7 @@ async function main() {
 			.slice(0, 10)
 			.map(
 				(row) =>
-					`| ${row.seed} | ${row.workload} | ${row.phase} | ${row.screenRatio.toFixed(2)}x | ${row.confirmation} |`,
+					`| ${row.seed} | ${row.workload.replaceAll("|", "\\|")} | ${phaseLabel(row.phase, row.transitionKind)} | ${row.screenRatio.toFixed(2)}x | ${row.confirmation} |`,
 			),
 	];
 	console.log(lines.join("\n"));

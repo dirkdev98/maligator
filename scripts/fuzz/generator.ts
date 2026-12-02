@@ -3142,6 +3142,7 @@ export interface Program {
 	operation: string;
 	// Older standalone generators return only the correctness workload.
 	transitionKind?: string;
+	transition?: string;
 	choices: Array<number>;
 	labels: Array<string>;
 }
@@ -3301,6 +3302,7 @@ if (process.argv[2] === "calibrate") {
 		transitionKind: !combined
 			? changing.transitionKind
 			: `${first.name}-${changing.transitionKind}`,
+		transition: changing.transition,
 		fixedChoices,
 		choices,
 		labels,

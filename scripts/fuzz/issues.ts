@@ -1,6 +1,13 @@
 import { execFileSync } from "node:child_process";
 import type { Program } from "./generator.ts";
-import { confirmation, perfSignature, phases, screens, validIterations } from "./perf.ts";
+import {
+	confirmation,
+	perfSignature,
+	phaseLabel,
+	phases,
+	screens,
+	validIterations,
+} from "./perf.ts";
 import { programText, sources } from "./program.ts";
 import { regenerate } from "./replay.ts";
 import type { Repro } from "./replay.ts";
@@ -13,7 +20,10 @@ export interface Issue {
 	state: "open" | "closed";
 	body: string | null;
 }
-export interface Finding extends Pick<Program, "source" | "files"> {
+export interface Finding extends Pick<
+	Program,
+	"source" | "files" | "transitionKind" | "transition"
+> {
 	repro: Repro;
 	workload?: string;
 	result: CaseResult;
@@ -185,6 +195,12 @@ export function listIssues(): Array<Issue> {
 	return [...issues.values()];
 }
 
+export function issueTitle({ repro, workload, transitionKind, result }: Finding): string {
+	return repro.phase
+		? `Fuzz slowdown in ${workload} ${phaseLabel(repro.phase, transitionKind)}`
+		: `Fuzz disagreement at ${result.observation} (${repro.signature.slice(0, 12)})`;
+}
+
 export function issueBody(finding: Finding, report: Report): string {
 	const { repro, result } = finding;
 	let command = `npm run fuzz -- replay --seed ${repro.seed} --recipe ${repro.recipe.join(",")} --generator ${repro.generator} --digest ${repro.digest}`;
@@ -195,7 +211,10 @@ export function issueBody(finding: Finding, report: Report): string {
 	let details = `First differing observation: \`${result.observation}\`. Agreement groups: ${result.groups.map((g) => g.join(" + ")).join(" / ")}.`;
 	if (repro.phase && m) {
 		const rows = [
-			`Production slowdown in ${finding.workload} during the ${repro.phase} phase.`,
+			issueTitle(finding),
+			"",
+			"The warm phase repeats the operation on the initial state, and the second phase repeats it after the case applies the following change.",
+			...(finding.transition ? ["", "```js", finding.transition, "```"] : []),
 			"",
 			"| Phase | Iterations | Node screen (ms) | Production screen (ms) | Node confirmation range (ms) | Production confirmation range (ms) | Paired ratios |",
 			"| --- | ---: | ---: | ---: | --- | --- | --- |",
@@ -209,7 +228,7 @@ export function issueBody(finding: Finding, report: Report): string {
 				(pair) => `${(pair.production[phase] / pair.node[phase]).toFixed(2)}x`,
 			);
 			const cells = [
-				phase,
+				phaseLabel(phase, finding.transitionKind),
 				m.iterations[phase],
 				m.screen.node[phase].toFixed(3),
 				m.screen.production[phase].toFixed(3),
@@ -304,9 +323,7 @@ export async function reconcile(report: Report, dryRun: boolean): Promise<Array<
 			gh(
 				["api", "-X", "POST", `${api}/issues`, "--input", "-"],
 				JSON.stringify({
-					title: finding.repro.phase
-						? `Fuzz slowdown in ${finding.workload} (${finding.repro.phase})`
-						: `Fuzz disagreement at ${finding.result.observation} (${finding.repro.signature.slice(0, 12)})`,
+					title: issueTitle(finding),
 					body: issueBody(finding, report),
 					labels: [label],
 				}),

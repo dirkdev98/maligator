@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
-import { decisions, issueBody } from "../scripts/fuzz/issues.ts";
+import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
@@ -121,6 +121,9 @@ function finding(seed: number): Finding {
 		},
 		source: p.source,
 		files: p.files,
+		workload: `${p.family} / ${p.operation}`,
+		transitionKind: p.transitionKind,
+		transition: p.transition,
 		result: {
 			...agreed,
 			verdict: "divergence",
@@ -373,6 +376,18 @@ function slowdown(
 		result: { ...agreed, measurement: m },
 	};
 }
+
+it.each([
+	["before", "warm, before replace-search"],
+	["after", "after replace-search"],
+] as const)("names the %s slowdown by its transition", (phase, label) => {
+	const entry = slowdown(205618348);
+	const finding = { ...entry, repro: { ...entry.repro, phase } };
+	expect(issueTitle(finding)).toBe(`Fuzz slowdown in url / params.toString() ${label}`);
+	const body = issueBody(finding, report());
+	expect(body).toContain(`| ${label} | `);
+	expect(body).toContain('url.search = "?a=two+words&b=%2B";');
+});
 
 it("files only confirmed performance findings with agreeing observations", () => {
 	const cliff = slowdown(42);

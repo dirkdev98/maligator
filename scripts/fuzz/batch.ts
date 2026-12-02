@@ -26,6 +26,7 @@ export interface BatchReport extends Report {
 	worst: Array<{
 		seed: number;
 		workload: string;
+		transitionKind?: string;
 		phase: Phase;
 		screenRatio: number;
 		confirmation: string;
@@ -84,7 +85,7 @@ export async function batch(options: {
 			result,
 		};
 		appendFileSync(log, `${JSON.stringify(row)}\n`);
-		const workload = `${family} / ${operation} / ${transitionKind}`;
+		const workload = `${family} / ${operation}`;
 		const m = result.measurement;
 		if (result.verdict === "agreement" && m) {
 			for (const phase of phases) {
@@ -93,6 +94,7 @@ export async function batch(options: {
 					report.worst.push({
 						seed,
 						workload,
+						transitionKind,
 						phase,
 						screenRatio: ratio,
 						confirmation: m.pairs.length ? confirmation(m, phase) : "screen only",
@@ -188,6 +190,8 @@ export async function batch(options: {
 						seen.add(signature);
 						report.findings.push({
 							workload,
+							transitionKind: program.transitionKind,
+							transition: program.transition,
 							repro: {
 								seed,
 								generator: tested,
