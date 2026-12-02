@@ -589,6 +589,7 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->literal_cache_count = 0;
     vm->literal_cache_cursor = 0;
     vm->data_view_accessor_hint = 0;
+    vm->super_property_entry_hint = nullptr;
 #if !MAL_REALMS
     memset(vm->known_primordial_values, 0, sizeof(vm->known_primordial_values));
     memset(vm->known_math_operations, 0, sizeof(vm->known_math_operations));

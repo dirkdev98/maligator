@@ -9852,8 +9852,7 @@ MalValue mal_vm_op_load_super_property(
         MalObject *object = mal_value_to_object(base);
         MalTable *table = mal_object_overflow(object);
         if (table != nullptr && object->shape->inline_count == 0) {
-            MalPropertyRead read = mal_property_read(table,
-                (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
+            MalPropertyRead read = mal_property_read_string_hinted(table, key_value, &vm->super_property_entry_hint);
             if (read.kind == MAL_PROPERTY_READ_DATA) return read.value;
             if (read.kind == MAL_PROPERTY_READ_ACCESSOR) {
                 if (!mal_value_is_callable(read.value)) return MAL_VALUE_UNDEFINED;

@@ -93,26 +93,28 @@ MalPropertyLookup mal_property_lookup(const MalTable *table, MalKey key) {
     };
 }
 
+static MalPropertyRead mal_property_read_row(const MalTableEntry *row) {
+    if (row == nullptr) return (MalPropertyRead) {.kind = MAL_PROPERTY_READ_MISSING};
+    if (row->key & ((u64) MAL_PROPERTY_ACCESSOR << MAL_TABLE_FLAGS_SHIFT)) {
+        const MalPropertyAccessors *accessors = row->payload.data;
+        return (MalPropertyRead) {.kind = MAL_PROPERTY_READ_ACCESSOR, .value = accessors->getter};
+    }
+    return (MalPropertyRead) {.kind = MAL_PROPERTY_READ_DATA, .value = row->payload.value};
+}
+
 MalPropertyRead mal_property_read(const MalTable *table, MalKey key) {
     MalTableLookup lookup = mal_table_lookup(table, key);
-    if (!lookup.present) {
-        return (MalPropertyRead) {.kind = MAL_PROPERTY_READ_MISSING};
-    }
+    return mal_property_read_row(mal_table_handle_row(table, lookup.entry));
+}
 
-    MalPropertyFlags flags =
-        (MalPropertyFlags) mal_table_entry_property_flags(table, lookup.entry);
-    if ((flags & MAL_PROPERTY_ACCESSOR) == 0) {
-        return (MalPropertyRead) {
-            .kind = MAL_PROPERTY_READ_DATA,
-            .value = mal_table_entry_value(table, lookup.entry),
-        };
+MalPropertyRead mal_property_read_string_hinted(const MalTable *table, MalValue key, void **hint) {
+    const MalTableEntry *row = mal_table_handle_row(table, *hint);
+    if (row == nullptr || (row->key & MAL_TABLE_IDENTITY_MASK) != (MAL_TABLE_STRING | (key & MAKS_PTR))) {
+        MalTableLookup lookup = mal_table_lookup(table, (MalKey) {.kind = MAL_KEY_STRING, .value = key});
+        *hint = lookup.entry;
+        row = mal_table_handle_row(table, lookup.entry);
     }
-
-    MalPropertyAccessors *accessors = mal_table_entry_data(table, lookup.entry);
-    return (MalPropertyRead) {
-        .kind = MAL_PROPERTY_READ_ACCESSOR,
-        .value = accessors->getter,
-    };
+    return mal_property_read_row(row);
 }
 
 MalPropertyEnsure mal_property_ensure(

@@ -2546,6 +2546,7 @@ typedef struct MalVm {
         struct MalString *atom;
         u32 heap_epoch;
     } key_atom_cache;
+    void *super_property_entry_hint;
     /**
      * For-in key arrays built from one plain object's own shape, by array address.
      * Every key array overwrites its slot when created, so a stale entry for a

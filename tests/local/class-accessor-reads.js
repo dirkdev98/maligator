@@ -284,3 +284,21 @@ console.log(
 );
 delete BaseGauge.prototype.value;
 console.log("deleted", gauge.value);
+
+const replacement = {
+	get other() {
+		return -1;
+	},
+	get value() {
+		return this.reading + 1;
+	},
+};
+Object.setPrototypeOf(Gauge.prototype, replacement);
+console.log("reparented", gauge.value, readGauge.call({ reading: 11 }));
+delete replacement.value;
+Object.defineProperty(replacement, "value", {
+	set(v) {
+		this.reading = v;
+	},
+});
+console.log("setter only", gauge.value);
