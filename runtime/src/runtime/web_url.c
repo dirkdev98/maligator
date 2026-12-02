@@ -718,33 +718,104 @@ static bool usp_form_unreserved(byte c) {
         || c == '*' || c == '-' || c == '.' || c == '_';
 }
 
-/* Append a String, form-urlencoded (space -> '+', unreserved literal, else %XX). */
-static bool usp_encode_append(UspOut *o, const MalString *s) {
+/* Append one UTF-8 byte, form-urlencoded (space -> '+', unreserved literal, else %XX). */
+static bool usp_encode_byte(UspOut *o, byte c) {
     static const char hex[] = "0123456789ABCDEF";
+    if (c == ' ') return usp_out_push(o, '+');
+    if (usp_form_unreserved(c)) return usp_out_push(o, (c16) c);
+    return usp_out_push(o, '%') && usp_out_push(o, (c16) (u8) hex[c >> 4])
+        && usp_out_push(o, (c16) (u8) hex[c & 0x0F]);
+}
+
+/* Append a String, form-urlencoded. ASCII is its own UTF-8, so the common
+ * all-ASCII Latin-1 string encodes from its units without a UTF-8 copy. */
+static bool usp_encode_append(UspOut *o, MalString *s) {
+    MalStringSegment segment = mal_string_flat_segment(s);
+    if (segment.latin1) {
+        usize ascii = 0;
+        while (ascii < segment.length && segment.latin1_units[ascii] < 0x80) ascii++;
+        if (ascii == segment.length) {
+            for (usize i = 0; i < segment.length; i++) {
+                if (!usp_encode_byte(o, segment.latin1_units[i])) return false;
+            }
+            return true;
+        }
+    }
     usize blen;
     byte *bytes = mal_string_to_utf8(s, &blen);
     if (bytes == nullptr) return false;
     bool ok = true;
-    for (usize i = 0; i < blen; i++) {
-        byte c = bytes[i];
-        if (c == ' ') {
-            ok = usp_out_push(o, '+');
-        } else if (usp_form_unreserved(c)) {
-            ok = usp_out_push(o, (c16) (u8) c);
-        } else {
-            ok = usp_out_push(o, '%')
-                && usp_out_push(o, (c16) (u8) hex[(u8) c >> 4])
-                && usp_out_push(o, (c16) (u8) hex[(u8) c & 0x0F]);
-        }
-        if (!ok) break;
-    }
+    for (usize i = 0; i < blen && ok; i++) ok = usp_encode_byte(o, bytes[i]);
     free(bytes);
     return ok;
 }
 
-/* Serialize the pair list to an application/x-www-form-urlencoded String. */
+/* The form-urlencoded length of an all-ASCII Latin-1 string; false when it needs UTF-8. */
+static bool usp_ascii_encoded_length(MalString *s, usize *length) {
+    MalStringSegment segment = mal_string_flat_segment(s);
+    if (!segment.latin1) return false;
+    usize encoded = 0;
+    for (usize i = 0; i < segment.length; i++) {
+        u8 c = segment.latin1_units[i];
+        if (c >= 0x80) return false;
+        encoded += c == ' ' || usp_form_unreserved(c) ? 1 : 3;
+    }
+    *length = encoded;
+    return true;
+}
+
+static u8 *usp_write_ascii(u8 *out, MalString *s) {
+    static const char hex[] = "0123456789ABCDEF";
+    MalStringSegment segment = mal_string_flat_segment(s);
+    for (usize i = 0; i < segment.length; i++) {
+        u8 c = segment.latin1_units[i];
+        if (c == ' ') {
+            *out++ = '+';
+        } else if (usp_form_unreserved(c)) {
+            *out++ = c;
+        } else {
+            *out++ = '%';
+            *out++ = (u8) hex[c >> 4];
+            *out++ = (u8) hex[c & 0x0F];
+        }
+    }
+    return out;
+}
+
+/* Serialize the pair list to an application/x-www-form-urlencoded String. A short
+ * all-ASCII result is written straight into its string cell. */
 static MalValue usp_serialize(MalVm *vm, MalUrlSearchParamsObject *p) {
+    usize exact = p->count > 0 ? (usize) p->count - 1 : 0;
+    bool ascii = p->count > 0;
+    for (i32 i = 0; i < p->count && ascii; i++) {
+        usize name = 0;
+        usize value = 0;
+        ascii = usp_ascii_encoded_length(p->pairs[i].name, &name)
+            && usp_ascii_encoded_length(p->pairs[i].value, &value);
+        exact += name + value + 1;
+    }
+    if (ascii && exact <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+        MalString *out = mal_string_new_latin1_cell(&vm->heap, exact);
+        // The allocation can collect, so the segments are read again after it.
+        u8 *cursor = (u8 *) mal_string_inline_latin1(out);
+        for (i32 i = 0; i < p->count; i++) {
+            if (i > 0) *cursor++ = '&';
+            cursor = usp_write_ascii(cursor, p->pairs[i].name);
+            *cursor++ = '=';
+            cursor = usp_write_ascii(cursor, p->pairs[i].value);
+        }
+        return mal_value_from_string(out);
+    }
     UspOut o = {0};
+    usize estimate = 0;
+    for (i32 i = 0; i < p->count; i++) {
+        estimate += mal_string_length(p->pairs[i].name) + mal_string_length(p->pairs[i].value) + 2;
+    }
+    if (estimate > 0 && mal_text_buffer_reserve(&o, estimate) != MAL_TEXT_BUFFER_OK) {
+        mal_text_buffer_dispose(&o);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
     for (i32 i = 0; i < p->count; i++) {
         bool ok = (i == 0 || usp_out_push(&o, '&'))
             && usp_encode_append(&o, p->pairs[i].name)
