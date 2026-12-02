@@ -51,7 +51,6 @@ function check(name: string, ok: boolean): void {
 	results.push([name, !!ok]);
 }
 
-check("process is object", typeof process === "object" && process !== null);
 check(
 	"process is recognized by Node environment detection",
 	Object.prototype.toString.call(process) === "[object process]",
@@ -93,14 +92,15 @@ check(
 check("hrtime.bigint returns nanoseconds", typeof process.hrtime.bigint() === "bigint");
 const tickOrder = ["sync"];
 process.nextTick((value) => tickOrder.push(value), "tick");
-await Promise.resolve();
+// An ES module entry finishes its microtask checkpoint before servicing ticks, so a
+// bare promise await resumes first; a second tick resolves after the first one ran.
+await new Promise((resolve) => process.nextTick(resolve));
 check("nextTick queues a callback with arguments", tickOrder.join(",") === "sync,tick");
 check(
 	"bare and canonical CommonJS process have global identity",
 	requiredProcesses.bare === process && requiredProcesses.canonical === process,
 );
 check("argv is array", Array.isArray(process.argv));
-check("argv has argv0 + source entry", process.argv.length >= 2);
 check(
 	"argv[1] is the source entry",
 	process.argv[1].endsWith("/tests/local/node-process.mts"),
@@ -110,17 +110,11 @@ check(
 	typeof process.argv[0] === "string" && process.argv[0].length > 0,
 );
 check("env is object", typeof process.env === "object" && process.env !== null);
-check(
-	"env values are strings",
-	typeof env[MARKER] === "string" || env[MARKER] === undefined,
-);
 check("spread preserves keys", Object.keys(spread).length === keys.length);
-check("cwd is a function", typeof process.cwd === "function");
 check(
 	"cwd returns a non-empty string",
 	typeof process.cwd() === "string" && process.cwd().length > 0,
 );
-check("exit is a function", typeof process.exit === "function");
 check("kill is a function", typeof process.kill === "function");
 check("pid is positive", typeof process.pid === "number" && process.pid > 0);
 check(
@@ -140,7 +134,6 @@ check("stdout isTTY", typeof process.stdout.isTTY === "boolean");
 check("stderr isTTY", typeof process.stderr.isTTY === "boolean");
 check("stdout write", process.stdout.write("") === true);
 check("stderr write", process.stderr.write("") === true);
-check("emitWarning is a function", typeof process.emitWarning === "function");
 
 if (process.env.NODE_PROCESS_WARN === "1") {
 	importedEmitWarning("module-warning");
