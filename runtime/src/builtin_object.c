@@ -2323,8 +2323,8 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
         // The builtin tag tracks the [[ErrorData]] internal slot.
         tag = "[object Error]";
     } else if (mal_value_is_primitive_wrapper(this_value)) {
-        // The builtin tag tracks the wrapper's [[PrimitiveData]] internal slot.
-        switch (mal_value_to_primitive_wrapper(this_value)->kind) {
+        MalPrimitiveWrapperObject *wrapper = mal_value_to_primitive_wrapper(this_value);
+        switch (wrapper->kind) {
             case MAL_PRIMITIVE_WRAPPER_STRING:
                 tag = "[object String]";
                 break;
@@ -2344,6 +2344,15 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
             default:
                 tag = "[object Object]";
                 break;
+        }
+        // Deferred wrappers have no stored own properties. These intact prototype
+        // chains have no @@toStringTag, so the wrapper's internal slot decides.
+        if (wrapper->object.storage_kind == MAL_OBJECT_DEFERRED && mal_vm_watched_methods_intact(vm)) {
+            MalObject *proto = mal_object_prototype(&wrapper->object);
+            if (proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BOOLEAN_PROTOTYPE]) ||
+                proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_STRING_PROTOTYPE]) ||
+                proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE]))
+                return mal_value_from_string(mal_intrinsic_ascii(vm, tag));
         }
     } else if (mal_value_is_string(this_value)) {
         tag = "[object String]";

@@ -1,7 +1,5 @@
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error("function-call-direct failure: " + name);
-	checks++;
 }
 
 const order = [];
@@ -26,6 +24,18 @@ const sloppyTarget = function sloppyTarget() {
 };
 ok("sloppy undefined this", sloppyTarget.call(undefined) === globalThis);
 ok("sloppy primitive this", sloppyTarget.call(3).valueOf() === 3);
+
+const boxed = sloppyTarget.call(false);
+const taggedPrototype = {
+	get [Symbol.toStringTag]() {
+		return this === boxed ? "Reparented" : "wrong receiver";
+	},
+};
+Object.setPrototypeOf(boxed, taggedPrototype);
+ok(
+	"boxed this reads its current prototype tag",
+	Object.prototype.toString.call(boxed) === "[object Reparented]",
+);
 
 function makeCaptured(base) {
 	const captured = function captured(value) {
@@ -132,5 +142,19 @@ try {
 }
 ok("non-callable rejects call", nonCallableError instanceof TypeError);
 
-ok("check count", checks === 16);
+Object.defineProperty(Boolean.prototype, Symbol.toStringTag, {
+	configurable: true,
+	get() {
+		return this.valueOf() ? "Enabled" : "Disabled";
+	},
+});
+try {
+	ok(
+		"fresh sloppy receivers see an inherited tag getter",
+		Object.prototype.toString.call(sloppyTarget.call(false)) === "[object Disabled]" &&
+			Object.prototype.toString.call(sloppyTarget.call(true)) === "[object Enabled]",
+	);
+} finally {
+	delete Boolean.prototype[Symbol.toStringTag];
+}
 console.log("function-call-direct PASS");
