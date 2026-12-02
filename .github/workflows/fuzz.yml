@@ -98,8 +98,11 @@ jobs:
         with:
           native-cache: linux-native-1
       - run: npm run env:check -- --json
+      # Seed 42 switches an integer to -0; every configuration must agree on it.
       - name: Check CLI replay across configurations
-        run: npm run test:unit:full-only -- tests/fuzz-cli.test.ts
+        run: |
+          npm run --silent fuzz -- replay --seed 42 > "$RUNNER_TEMP/replay.json"
+          jq -e '.verdict == "agreement" and (.groups | length == 1) and ([.outcomes[].runs] | all(. == 2))' "$RUNNER_TEMP/replay.json"
 
   discover:
     if: github.ref == 'refs/heads/main'
