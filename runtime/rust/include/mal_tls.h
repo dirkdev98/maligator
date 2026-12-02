@@ -63,10 +63,9 @@ void mal_tls_acceptor_free(MalTlsAcceptor **handle);
 intptr_t mal_tls_session_info(
     const MalTlsClient *handle, int32_t kind, uint8_t *output, size_t output_len);
 
-/* A client certificate is presented only when both `cert_pem` and `key_pem` are nonempty. */
-/* The leaf peer certificate's DER length (copying at most `output_len`), or -1 without one. */
+/* Indexed DER from the transmitted chain. Returns -1 at its end; optional issuer_index is SIZE_MAX without an issuer. */
 intptr_t mal_tls_session_peer_certificate(
-    const MalTlsClient *handle, uint8_t *output, size_t output_len);
+    const MalTlsClient *handle, size_t index, size_t *issuer_index, uint8_t *output, size_t output_len);
 /* MalX509Record records (S subject, I issuer, F string, B Buffer) describing a DER certificate the way
  * Node's getPeerCertificate does; returns the full length or -1 for malformed DER. */
 intptr_t mal_tls_x509_describe(

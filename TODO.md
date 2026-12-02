@@ -1129,16 +1129,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       fields, issuerCertificate, and the DEP0179/DEP0181 warnings of the Hash and Hmac
       constructors.
 
-- [ ] tls and https: Give HTTPS server request sockets `authorized`, `authorizationError` and
-      `getPeerCertificate()`. Support deferred start with `new tls.TLSSocket(socket, options)`
-      and implement `setDefaultCACertificates`. rootCertificates uses the system store
-      rather than Node's NSS list, and no certificate compression is offered. Plain
-      'connection' listeners on a tls.Server see a TLSSocket where Node passes the raw
-      socket. Peer certificate gaps include detailed issuer chains, public-key
-      metadata, `ext_key_usage` and `infoAccess`. Complete TLS options on HTTPS Agents
-      and support Buffer `cert` and `key`, `pfx` and Node's `ERR_OSSL_*` codes for
-      malformed credentials.
-      https.Server needs 'connection' and TLSSocket-like sockets for 'tlsClientError'.
+- [ ] tls and https: Implement `setDefaultCACertificates`, PKCS#12 (`pfx`) and
+      Node's remaining `ERR_OSSL_*` codes for malformed credentials. Complete TLS
+      options on HTTPS Agents. Support TLSSocket construction around an unconnected
+      socket or a user-supplied Duplex. Include issuers found only in the trust
+      store, public-key metadata, `ext_key_usage` and `infoAccess` in peer
+      certificates. rootCertificates uses the system store rather than Node's NSS
+      list, and no certificate compression is offered. Plain 'connection' listeners
+      on a tls.Server see a TLSSocket where Node passes the raw socket. https.Server
+      needs 'connection' and TLSSocket-like sockets for 'tlsClientError'.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.

@@ -68,6 +68,11 @@ typedef struct MalNodeNetSocketState {
     MalTlsClientConfig *tls_config;
     MalValue tls_options;
     MalValue tls_hostname;
+    MalValue tls_parent;
+    /* Earlier writes belong to the plaintext protocol, including segments still awaiting completion. */
+    u64 tls_first_write;
+    bool tls_start_requested;
+    bool tls_bare;
 #if MAL_REALMS
     MalRealm *realm;
 #endif
@@ -139,6 +144,8 @@ typedef struct MalNodeNetTls {
     bool (*accept)(MalVm *, MalValue, MalNodeNetSocketState *, MalTlsServerConfig *);
     void (*hello)(MalVm *, MalNodeNetSocketState *, MalTcpProgress *);
     void (*describe)(MalVm *, MalNodeNetSocketState *);
+    typeof(mal_tcp_activate_tls) *activate;
+    typeof(mal_tcp_tls_feed_owned) *feed_owned;
 } MalNodeNetTls;
 
 static void net_release_client_config(MalVm *vm, MalTlsClientConfig **config) {
@@ -1052,6 +1059,13 @@ static bool net_chunk_bytes(
 }
 
 static bool net_pump_writes(MalNodeNetSocketState *state) {
+    if (state->tls_first_write != 0
+        && (state->write_head == nullptr || state->write_head->token >= state->tls_first_write)) {
+        if (!state->tls_start_requested) return true;
+        state->tls_first_write = 0;
+        MalHost *host = mal_host(state->vm);
+        if (!host->node_net_tls->activate(host, state->operation)) return false;
+    }
     if (state->resolving || state->write_in_flight || state->write_head == nullptr) {
         return true;
     }
@@ -1077,7 +1091,7 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
 }
 
 static void net_maybe_shutdown_write(MalNodeNetSocketState *state) {
-    if (!state->ending || !state->connected || state->destroyed || state->finish_scheduled
+    if (state->tls_first_write != 0 || !state->ending || !state->connected || state->destroyed || state->finish_scheduled
         || state->write_in_flight || state->write_head != nullptr) return;
     if (mal_tcp_shutdown_write(mal_host(state->vm), state->operation)) {
         state->finish_scheduled = true;
@@ -1220,6 +1234,14 @@ static MalValue net_socket_destroy(
     (void) new_target;
     (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
+    if (state == nullptr && mal_value_is_object(receiver)) {
+        for (MalNodeNetSocketState *wrapped = net_sockets; wrapped != nullptr; wrapped = wrapped->next) {
+            if (wrapped->vm == vm && wrapped->tls_parent == receiver) {
+                net_socket_destroy(vm, wrapped->receiver, args, argc, new_target, callee);
+                return receiver;
+            }
+        }
+    }
     net_clear_idle_timeout(vm, receiver, state);
     if (state == nullptr) {
         // Even without a handle, the default socket hook owns 'close'.
@@ -1476,6 +1498,7 @@ static void net_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(state->destroy_error);
         mal_gc_mark_value(state->tls_options);
         mal_gc_mark_value(state->tls_hostname);
+        mal_gc_mark_value(state->tls_parent);
         mal_gc_mark_value(state->lookup_callback);
         mal_gc_mark_value(state->attempt_errors);
         mal_gc_mark_value(state->server);
@@ -1601,19 +1624,18 @@ static void net_x509_name_add(MalVm *vm, MalValue name, const char *key, MalValu
     mal_gc_unroot(&root);
 }
 
-MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session) {
+static MalValue net_peer_certificate_at(MalVm *vm, const MalTlsClient *session, usize index,
+    usize length) {
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    i64 length = mal_tls_session_peer_certificate(session, nullptr, 0);
-    byte *der = length > 0 ? malloc((usize) length) : nullptr;
-    if (der == nullptr
-        || mal_tls_session_peer_certificate(session, der, (usize) length) != length) {
-        if (length > 0) mal_vm_throw_allocation_error(vm);
+    byte *der = malloc(length);
+    if (der == nullptr || mal_tls_session_peer_certificate(session, index, nullptr, der, length) != (intptr_t) length) {
+        mal_vm_throw_allocation_error(vm);
         free(der);
         mal_gc_unroot(&root);
-        return roots[0];
+        return mal_value_new_undefined();
     }
     intptr_t records_length = mal_tls_x509_describe(der, (usize) length, nullptr, 0);
     byte *records = records_length > 0 ? malloc((usize) records_length) : nullptr;
@@ -1658,18 +1680,95 @@ MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session) {
     return roots[0];
 }
 
+MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session, bool detailed) {
+    if (session == nullptr) return mal_value_new_null();
+    MalValue roots[3] = {0};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (usize index = 0;; index++) {
+        usize issuer = SIZE_MAX;
+        intptr_t length = mal_tls_session_peer_certificate(session, index,
+            detailed ? &issuer : nullptr, nullptr, 0);
+        if (length <= 0) {
+            if (index == 0) roots[0] = mal_value_from_object(mal_intrinsic_new_object(vm));
+            break;
+        }
+        roots[2] = net_peer_certificate_at(vm, session, index, (usize) length);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        if (index == 0) roots[0] = roots[2];
+        else net_set(vm, roots[1], "issuerCertificate", roots[2]);
+        if (!detailed || issuer == SIZE_MAX) break;
+        if (issuer == index) {
+            net_set(vm, roots[2], "issuerCertificate", roots[2]);
+            break;
+        }
+        roots[1] = roots[2];
+    }
+    MalValue result = roots[0];
+    mal_gc_unroot(&root);
+    return result;
+}
+
 static MalValue net_tls_get_peer_certificate(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalNodeNetSocketState *state = net_state(receiver);
+    if (state == nullptr || state->destroyed) return mal_value_new_null();
+    const MalTlsClient *session = mal_tcp_tls_session(mal_host(vm), state->operation);
+    return session == nullptr ? mal_value_from_object(mal_intrinsic_new_object(vm))
+        : mal_node_tls_peer_certificate(vm, session, argc > 0 && mal_value_is_truthy(args[0]));
+}
+
+static MalValue net_tls_authorize(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
     (void) args; (void) argc; (void) new_target; (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
-    return mal_node_tls_peer_certificate(vm, state == nullptr || state->destroyed ? nullptr
-        : mal_tcp_tls_session(mal_host(vm), state->operation));
+    if (state == nullptr || state->destroyed) return mal_value_new_undefined();
+    const MalTlsClient *session = mal_tcp_tls_session(mal_host(vm), state->operation);
+    if (session == nullptr || mal_tls_client_is_handshaking(session)) return mal_value_new_undefined();
+    if (state->tls_server) {
+        mal_node_tls_server_verdict(vm, receiver, session);
+        state->secure = true;
+        net_emit(vm, state->server, "secureConnection", &receiver, 1);
+    } else {
+        MalValue error = mal_node_tls_verify_peer(vm, session, receiver, state->tls_options, state->tls_hostname, false);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            MalCompletion exception = vm->completion;
+            MalRootSpan root;
+            mal_gc_root(&root, &exception.value, 1);
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+            net_socket_destroy(vm, receiver, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
+            vm->completion = exception;
+            mal_gc_unroot(&root);
+        } else if (mal_value_is_truthy(error)) {
+            net_socket_destroy(vm, receiver, &error, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        } else if (!state->destroyed) {
+            state->secure = true;
+            mal_tcp_tls_verified(mal_host(vm), state->operation);
+            net_set(vm, receiver, "secureConnecting", mal_value_new_boolean(false));
+            net_emit(vm, receiver, "secureConnect", nullptr, 0);
+        }
+    }
+    return mal_value_new_undefined();
+}
+
+static bool net_tls_listen_secure(MalVm *vm, MalValue socket) {
+    MalValue args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, "secure")), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, args, countof(args));
+    args[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, "onSecure"),
+        0, net_tls_authorize));
+    MalCompletion result = net_call_method(vm, socket, "once", args, 2);
+    mal_gc_unroot(&root);
+    return result.kind != MAL_COMPLETION_THROW;
 }
 
 void mal_node_net_tls_identity(MalValue socket, MalValue options, MalValue hostname) {
     MalNodeNetSocketState *state = net_state(socket);
     state->tls_options = options;
     state->tls_hostname = hostname;
+    if (!state->tls_bare) net_tls_listen_secure(state->vm, socket);
 }
 
 static void net_tls_describe(MalVm *vm, MalNodeNetSocketState *state) {
@@ -1680,37 +1779,35 @@ static void net_tls_describe(MalVm *vm, MalNodeNetSocketState *state) {
         mal_value_is_undefined(value) ? mal_value_new_boolean(false) : value);
     if (state->tls_server) {
         value = net_tls_info_value(vm, state, MAL_TLS_INFO_SERVER_NAME);
-        net_set(vm, state->receiver, "servername",
-            mal_value_is_undefined(value) ? mal_value_new_boolean(false) : value);
-        value = net_tls_info_value(vm, state, MAL_TLS_INFO_PEER_CERTIFIED);
-        net_set(vm, state->receiver, "authorized", mal_value_new_boolean(!mal_value_is_undefined(value)));
-        value = net_tls_info_value(vm, state, MAL_TLS_INFO_AUTHORIZATION_ERROR);
-        net_set(vm, state->receiver, "authorizationError", mal_value_is_undefined(value) ? mal_value_new_null() : value);
-    } else {
-        value = mal_node_tls_verify_peer(vm, mal_tcp_tls_session(mal_host(vm), state->operation),
-            state->receiver, state->tls_options, state->tls_hostname, false);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            MalCompletion exception = vm->completion;
-            value = exception.value;
-            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-            net_socket_destroy(vm, state->receiver, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined());
-            vm->completion = exception;
-        } else if (mal_value_is_truthy(value)) {
-            net_socket_destroy(vm, state->receiver, &value, 1, mal_value_new_undefined(), mal_value_new_undefined());
-        }
-        if (state->destroyed || vm->completion.kind == MAL_COMPLETION_THROW) {
-            mal_gc_unroot(&root);
-            return;
-        }
-        mal_tcp_tls_verified(mal_host(vm), state->operation);
+        net_set(vm, state->receiver, "servername", mal_value_is_undefined(value) ? mal_value_new_boolean(false) : value);
     }
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(state->receiver),
-        (const byte *) "getProtocol", 0, net_tls_get_protocol);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(state->receiver),
-        (const byte *) "getCipher", 0, net_tls_get_cipher);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(state->receiver),
-        (const byte *) "getPeerCertificate", 1, net_tls_get_peer_certificate);
+    if (state->tls_bare) {
+        state->secure = true;
+        if (!state->tls_server) mal_tcp_tls_verified(mal_host(vm), state->operation);
+    }
     mal_gc_unroot(&root);
+}
+
+static MalValue net_tls_start(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) new_target; (void) callee;
+    MalNodeNetSocketState *state = net_state(receiver);
+    if (state != nullptr && state->tls_first_write != 0 && !state->destroyed) {
+        state->tls_start_requested = true;
+        net_pump_writes(state);
+        net_maybe_shutdown_write(state);
+    }
+    return mal_value_new_undefined();
+}
+
+void mal_node_net_tls_methods(MalVm *vm, MalObject *prototype) {
+    mal_intrinsic_define_method_n(vm, prototype,
+        (const byte *) "getProtocol", 0, net_tls_get_protocol);
+    mal_intrinsic_define_method_n(vm, prototype,
+        (const byte *) "getCipher", 0, net_tls_get_cipher);
+    mal_intrinsic_define_method_n(vm, prototype,
+        (const byte *) "getPeerCertificate", 1, net_tls_get_peer_certificate);
+    mal_intrinsic_define_method_n(vm, prototype, "_start", 0, net_tls_start);
 }
 
 
@@ -1855,13 +1952,7 @@ static void net_dispatch_progress_in_context(
         net_set(vm, state->receiver, "encrypted", mal_value_new_boolean(true));
         mal_host(vm)->node_net_tls->describe(vm, state);
         if (state->destroyed || vm->completion.kind == MAL_COMPLETION_THROW) return;
-        state->secure = true;
-        if (state->tls_server) {
-            MalValue socket = state->receiver;
-            net_emit(vm, state->server, "secureConnection", &socket, 1);
-        } else {
-            net_emit(vm, state->receiver, "secureConnect", nullptr, 0);
-        }
+        net_emit(vm, state->receiver, "secure", nullptr, 0);
         return;
     }
     if (progress->kind == MAL_TCP_CONNECTED) {
@@ -1898,6 +1989,13 @@ static void net_dispatch_progress_in_context(
         return;
     }
     if (progress->kind == MAL_TCP_DATA) {
+        if (progress->decrypted && !state->secure) return;
+        if (mal_value_is_object(state->tls_parent) && !progress->decrypted) {
+            MalHost *host = mal_host(vm);
+            host->node_net_tls->feed_owned(host, state->operation, progress->bytes, progress->length);
+            progress->bytes = nullptr;
+            return;
+        }
         state->bytes_read += progress->length;
         if (state->idle_timeout != nullptr) {
             net_refresh_idle_timeout(vm, state->idle_timeout);
@@ -1927,40 +2025,53 @@ static void net_dispatch_progress(
     mal_async_context_scope_exit(vm, &scope);
 }
 
-bool mal_node_net_start_tls(
-    MalVm *vm, MalValue socket,
-    const byte *server_name, usize server_name_length,
-    const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure) {
-    MalNodeNetSocketState *state = net_state(socket);
-    if (state == nullptr || state->vm != vm || !state->connected
-        || state->destroyed || state->resolving
-        || !mal_tcp_start_tls(mal_host(vm), state->operation,
-            server_name, server_name_length, ca_pem, ca_pem_length,
-            alpn, alpn_length, tls_options, insecure)) {
-        return false;
-    }
-    /* TLSWrap is a new async resource even though this adapter reuses the
-     * JavaScript socket object. TLS handshake/data progress inherits the context
-     * active at tls.connect(); the underlying handle still owns terminal events,
-     * and queued writes retain their per-write captures. */
+bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTlsClientConfig *client,
+    const MalTlsServerConfig *server, bool bare) {
+    MalNodeNetSocketState *state = net_state(raw);
+    if (state == nullptr || state->vm != vm || !state->connected || state->destroyed || state->ending
+        || !mal_tcp_wrap_tls(mal_host(vm), state->operation, client, server)) return false;
+    state->tls_parent = raw;
     state->tls_context = mal_async_context_capture(vm);
-    return true;
+    state->receiver = socket;
+    state->tls_bare = bare;
+    state->tls_server = server != nullptr;
+    state->tls_first_write = state->next_write_token;
+    state->tls_start_requested = !bare || server != nullptr;
+    state->read_paused = false;
+    net_set(vm, socket, "pending", mal_value_new_boolean(false));
+    net_set_endpoints(vm, socket, state->operation);
+    MalValue pending;
+    if (!net_get(vm, raw, "readableLength", &pending)) goto fail;
+    if (mal_value_is_truthy(pending)) {
+        MalCompletion chunk = net_call_method(vm, raw, "read", nullptr, 0);
+        byte *bytes;
+        usize length;
+        if (chunk.kind == MAL_COMPLETION_THROW) goto fail;
+        if (!mal_value_is_nil(chunk.value)) {
+            if (!net_chunk_bytes(vm, chunk.value, &bytes, &length)) goto fail;
+            mal_tcp_tls_feed_owned(mal_host(vm), state->operation, bytes, length);
+        }
+    }
+    if (net_pump_writes(state) && vm->completion.kind != MAL_COMPLETION_THROW) return true;
+fail:
+    (void) mal_tcp_cancel(mal_host(vm), state->operation);
+    return false;
 }
 
 static void net_dispatch_terminal(
     MalVm *vm, MalNodeNetSocketState *state, MalHostTask *task,
     MalTcpTerminal *terminal) {
     MalValue socket = state->receiver;
+    MalValue owners[] = {socket, state->tls_parent};
     MalRootSpan socket_root;
-    mal_gc_root(&socket_root, &socket, 1);
+    mal_gc_root(&socket_root, owners, countof(owners));
     net_clear_idle_timeout(vm, socket, state);
     bool had_error = task->result == MAL_HOST_TERMINAL_ERROR
         || !mal_value_is_nil(state->destroy_error);
     MalValue error = state->destroy_error;
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
-    bool tls_client_error = state->tls_server && !state->secure
+    bool tls_client_error = state->tls_server && !state->tls_bare && !state->secure
         && task->result == MAL_HOST_TERMINAL_ERROR && mal_value_is_nil(error);
     if (tls_client_error) {
         MalNodeNetServerState *server = net_server_state(state->server);
@@ -2007,6 +2118,12 @@ static void net_dispatch_terminal(
     MalValue close_arg = mal_value_new_boolean(had_error);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         net_emit(vm, state->receiver, "close", &close_arg, 1);
+    }
+    if (mal_value_is_object(owners[1])) {
+        net_set(vm, owners[1], "destroyed", mal_value_new_boolean(true));
+        net_set(vm, owners[1], "readable", mal_value_new_boolean(false));
+        net_set(vm, owners[1], "writable", mal_value_new_boolean(false));
+        if (vm->completion.kind != MAL_COMPLETION_THROW) net_emit(vm, owners[1], "close", &close_arg, 1);
     }
     mal_gc_unroot(&root);
     mal_gc_unroot(&socket_root);
@@ -2396,6 +2513,11 @@ static MalTlsServerConfig *net_server_config(MalVm *vm, MalValue server, MalValu
         pem[i] = mal_string_to_utf8(mal_value_to_string(fields[i + 1]), &lengths[i]);
         if (pem[i] == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
     }
+    if (mal_value_is_truthy(fields[SNI_REQUEST_CERT]) && mal_value_is_undefined(fields[SNI_CA])
+        && mal_tcp_tls_default_roots(&pem[2], &lengths[2]) != MAL_TLS_STATUS_OK) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unable to load TLS trust roots");
+        goto done;
+    }
     if (mal_tls_server_config_create(pem[0], lengths[0], pem[1], lengths[1], pem[2], lengths[2],
         pem[3], lengths[3], mal_value_is_truthy(fields[SNI_REQUEST_CERT]), mal_value_is_truthy(fields[SNI_REJECT]),
         &config) != MAL_TLS_STATUS_OK) {
@@ -2467,7 +2589,7 @@ static bool net_accept_tls(
     }
     socket->tls_server = true;
     socket->tls_context = mal_async_context_capture(vm);
-    return true;
+    return net_tls_listen_secure(vm, socket->receiver);
 }
 
 void mal_node_net_install_tls(MalVm *vm) {
@@ -2480,6 +2602,8 @@ void mal_node_net_install_tls(MalVm *vm) {
         .accept = net_accept_tls,
         .hello = net_sni_hello,
         .describe = net_tls_describe,
+        .activate = mal_tcp_activate_tls,
+        .feed_owned = mal_tcp_tls_feed_owned,
     };
     MalHost *host = mal_host(vm);
     if (host != nullptr) host->node_net_tls = &tls;

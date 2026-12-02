@@ -1573,6 +1573,10 @@ bool mal_http_server_replace_tls(MalHttpServer *server, MalTlsServerConfig *conf
     return true;
 }
 
+const MalTlsClient *mal_http_conn_tls_session(const MalHttpConn *conn) {
+    return conn == nullptr ? nullptr : conn->tls;
+}
+
 void mal_http_conn_tls_failure(const MalHttpConn *conn, char *out, usize capacity) {
     if (capacity == 0) return;
     out[0] = '\0';

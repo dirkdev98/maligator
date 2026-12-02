@@ -12,11 +12,15 @@ MalValue mal_node_tls_server_add_context(
 MalValue mal_node_tls_server_set_secure_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
 
+bool mal_node_tls_throw_credential_error(MalVm *vm, int status);
+bool mal_node_tls_pem(MalVm *vm, MalValue value, const char *name, MalValue *out);
+
 /** Normalize scalar TLS key credentials with Node's optional string passphrase. */
 bool mal_node_tls_private_key(MalVm *vm, MalValue options, MalValue *key);
 
 typedef struct MalTlsClient MalTlsClient;
-MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session);
+MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session, bool detailed);
+void mal_node_tls_server_verdict(MalVm *vm, MalValue socket, const MalTlsClient *session);
 /* Snapshots the effective identity callback and rejection policy on a private options copy. */
 bool mal_node_tls_identity_options(MalVm *vm, MalValue options);
 /* Sets the socket's authorization state. A truthy result is the error to destroy it with. */

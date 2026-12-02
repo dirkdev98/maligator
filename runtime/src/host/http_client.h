@@ -123,6 +123,7 @@ typedef struct MalHttpAgentConnect {
     const byte *ca;
     usize ca_length;
     const MalTlsClientOptions *tls_options;
+    int *tls_status;
     u32 timeout_ms;
     u32 attempt_timeout_ms;
     u32 keep_alive_msecs;

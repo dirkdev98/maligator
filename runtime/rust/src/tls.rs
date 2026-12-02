@@ -219,18 +219,20 @@ type ClientIdentity = (Vec<CertificateDer<'static>>, rustls::pki_types::PrivateK
 
 // Node presents a client certificate only when both halves are configured.
 fn client_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<Option<ClientIdentity>, i32> {
-    if cert_pem.is_empty() || key_pem.is_empty() {
+    let mut chain = Vec::new();
+    if !cert_pem.is_empty() {
+        for certificate in CertificateDer::pem_slice_iter(cert_pem) {
+            chain.push(certificate.map_err(|_| MAL_TLS_STATUS_BAD_CERT)?);
+        }
+        if chain.is_empty() {
+            return Err(MAL_TLS_STATUS_BAD_CERT);
+        }
+    }
+    if key_pem.is_empty() {
         return Ok(None);
     }
-    let mut chain = Vec::new();
-    for certificate in CertificateDer::pem_slice_iter(cert_pem) {
-        chain.push(certificate.map_err(|_| MAL_TLS_STATUS_BAD_CERT)?);
-    }
-    if chain.is_empty() {
-        return Err(MAL_TLS_STATUS_BAD_CERT);
-    }
     let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| MAL_TLS_STATUS_BAD_KEY)?;
-    Ok(Some((chain, key)))
+    Ok((!chain.is_empty()).then_some((chain, key)))
 }
 
 static CONFIGS: OnceLock<Mutex<VecDeque<Arc<ClientPolicy>>>> = OnceLock::new();
@@ -718,6 +720,33 @@ impl ClientCertVerifier for DeferredClientVerifier {
 }
 
 #[derive(Debug)]
+struct EmptyClientTrust(rustls::crypto::WebPkiSupportedAlgorithms);
+
+impl ClientCertVerifier for EmptyClientTrust {
+    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] { &[] }
+
+    fn verify_client_cert(
+        &self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))
+    }
+
+    fn verify_tls12_signature(
+        &self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0)
+    }
+
+    fn verify_tls13_signature(
+        &self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { self.0.supported_schemes() }
+}
+
+#[derive(Debug)]
 struct NoServerCertificate;
 
 // Node accepts a context without credentials and fails each handshake instead.
@@ -740,15 +769,19 @@ fn server_config(
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|_| MAL_TLS_STATUS_ERROR)?;
-    let builder = if request_cert && !ca_pem.is_empty() {
+    let builder = if request_cert {
         let mut roots = RootCertStore::empty();
         for certificate in CertificateDer::pem_slice_iter(ca_pem) {
             let certificate = certificate.map_err(|_| MAL_TLS_STATUS_BAD_CA)?;
             roots.add(certificate).map_err(|_| MAL_TLS_STATUS_BAD_CA)?;
         }
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-            .build()
-            .map_err(|_| MAL_TLS_STATUS_BAD_CA)?;
+        let verifier: Arc<dyn ClientCertVerifier> = if roots.is_empty() {
+            Arc::new(EmptyClientTrust(provider.signature_verification_algorithms))
+        } else {
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|_| MAL_TLS_STATUS_BAD_CA)?
+        };
         if reject_unauthorized {
             builder.with_client_cert_verifier(verifier)
         } else {
@@ -1288,18 +1321,33 @@ pub unsafe extern "C" fn mal_tls_client_free(handle: *mut *mut MalTlsClient) {
 #[no_mangle]
 /// # Safety
 /// `handle` must be live; `output` is valid for `output_len` bytes. Returns the
-/// leaf peer certificate's DER length, or -1 without one.
+/// indexed peer certificate's DER length, or -1 at the end of the transmitted chain.
 pub unsafe extern "C" fn mal_tls_session_peer_certificate(
     handle: *const MalTlsClient,
+    index: usize,
+    issuer_index: *mut usize,
     output_pointer: *mut u8,
     output_len: usize,
 ) -> isize {
     let Some(handle) = (unsafe { handle.as_ref() }) else {
         return -1;
     };
-    let Some(certificate) = handle.connection.peer_certificates().and_then(|chain| chain.first()) else {
+    let chain = handle.connection.peer_certificates().unwrap_or(&[]);
+    let Some(certificate) = chain.get(index) else {
         return -1;
     };
+    if !issuer_index.is_null() {
+        let issuer = if self_signed(certificate) {
+            index
+        } else {
+            // TLS chains run from leaf to issuer. A peer can also send unrelated certificates.
+            let issued_by_next = chain.get(index + 1).and_then(|next| {
+                Some(crate::x509::parse(certificate)?.issuer_tlv == crate::x509::parse(next)?.subject_tlv)
+            });
+            if issued_by_next == Some(true) { index + 1 } else { usize::MAX }
+        };
+        unsafe { *issuer_index = issuer };
+    }
     if let Some(output) = unsafe { output(output_pointer, output_len) } {
         let length = certificate.len().min(output.len());
         output[..length].copy_from_slice(&certificate[..length]);

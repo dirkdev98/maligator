@@ -1048,6 +1048,7 @@ const memberGroups: ReadonlyArray<
 		"hasColors",
 		"getWindowSize",
 	],
+	[["TlsSocket"], streamState, "_start"],
 	[
 		["NodeConsole"],
 		formatting,

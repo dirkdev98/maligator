@@ -26,6 +26,7 @@ usize mal_node_net_read_addresses(MalVm *vm, MalValue socket, MalValue host, u16
 MalValue mal_node_net_aggregate_error(MalVm *vm, MalValue errors);
 
 bool mal_node_net_drain(MalVm *vm);
+void mal_node_net_tls_methods(MalVm *vm, MalObject *prototype);
 void mal_node_net_install_tls(MalVm *vm);
 typedef struct MalTlsClientOptions MalTlsClientOptions;
 typedef struct MalTlsClientConfig MalTlsClientConfig;
@@ -33,11 +34,9 @@ typedef struct MalTlsClientConfig MalTlsClientConfig;
 MalValue mal_node_net_connect_tls(
     MalVm *vm, MalValue socket, MalValue options, MalTlsClientConfig *config);
 void mal_node_net_tls_identity(MalValue socket, MalValue options, MalValue hostname);
-bool mal_node_net_start_tls(
-    MalVm *vm, MalValue socket,
-    const byte *server_name, usize server_name_length,
-    const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure);
+typedef struct MalTlsServerConfig MalTlsServerConfig;
+bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTlsClientConfig *client,
+    const MalTlsServerConfig *server, bool bare);
 /* Rebuilds a listening TLS server's config from its `_sharedCreds`; a server not yet listening
  * reads them at listen. */
 bool mal_node_net_server_refresh_tls(MalVm *vm, MalValue server);

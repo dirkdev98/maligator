@@ -1465,9 +1465,12 @@ static bool client_start(
     client->tls_operations = tls;
     if (tls != nullptr) {
         const char *verify_name = agent != nullptr && agent->server_name != nullptr ? agent->server_name : host_name;
-        if (tls->create((const byte *)verify_name, strlen(verify_name),
-                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, tls_options, agent != nullptr && agent->insecure, &client->tls)
-            != MAL_TLS_STATUS_OK) goto fail_client;
+        int status = tls->create((const byte *)verify_name, strlen(verify_name),
+                ca_pem, ca_pem_length, (const byte *)"http/1.1", 8, tls_options, agent != nullptr && agent->insecure, &client->tls);
+        if (status != MAL_TLS_STATUS_OK) {
+            if (agent != nullptr && agent->tls_status != nullptr) *agent->tls_status = status;
+            goto fail_client;
+        }
     }
     if (!client->supplied_stream) {
         if (!mal_reactor_retain_work(&host->reactor)) goto fail_client;

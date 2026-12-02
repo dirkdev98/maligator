@@ -24,6 +24,7 @@
 #include "object_ops.h"
 #include "posix_fs.h"
 #include "tcp.h"
+#include "text_buffer.h"
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -52,27 +53,6 @@ static bool node_tls_utf8(
     return true;
 }
 
-static bool node_tls_ca_bytes(
-    MalVm *vm, MalValue value, byte **bytes, usize *length) {
-    if (mal_value_is_string(value)) return node_tls_utf8(vm, value, bytes, length);
-    MalBufferSourceSpan span;
-    if ((!mal_value_is_typed_array_object(value) && !mal_value_is_data_view_object(value))
-        || mal_buffer_source_span(value, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "The options.ca property must be a string or an ArrayBuffer view", "ERR_INVALID_ARG_TYPE");
-        return false;
-    }
-    // An explicit empty CA must still bypass the default trust store.
-    *bytes = malloc(span.length > 0 ? span.length : 1);
-    if (*bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    mal_buffer_source_span_read(&span, 0, *bytes, span.length);
-    *length = span.length;
-    return true;
-}
-
 /*
  * Options this connector does not implement. Accepting one silently would be
  * the worst outcome available: every name below either supplies a credential,
@@ -86,8 +66,6 @@ static const char *const NODE_TLS_UNSUPPORTED_OPTIONS[] = {
     "maxVersion", "secureProtocol",
     "session", "sessionIdContext", "requestOCSP", "psk", "pskCallback",
 };
-
-static bool node_tls_pem(MalVm *vm, MalValue value, const char *name, MalValue *out);
 
 bool mal_node_tls_private_key(MalVm *vm, MalValue options, MalValue *key) {
     MalValue roots[] = {options, *key, mal_value_new_undefined()};
@@ -191,21 +169,27 @@ bool mal_node_tls_identity_options(MalVm *vm, MalValue options) {
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static MalValue node_tls_connect(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) new_target;
-    (void) callee;
-    if (argc < 1 || !mal_value_is_object(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "tls.connect options must be an object");
-        return mal_value_new_undefined();
-    }
+static MalValue node_tls_new_socket(MalVm *vm, MalValue prototype) {
+    MalCompletion wrapper = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
+    if (wrapper.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &wrapper.value, 1);
+    MalObject *socket = mal_value_to_object(wrapper.value);
+    mal_object_set_prototype(socket, mal_value_to_object(prototype));
+    mal_intrinsic_define_data(vm, socket, "encrypted", mal_value_new_boolean(true), TLS_VISIBLE);
+    mal_intrinsic_define_data(vm, socket, "secureConnecting", mal_value_new_boolean(true), TLS_VISIBLE);
+    mal_intrinsic_define_data(vm, socket, "authorized", mal_value_new_boolean(false), TLS_VISIBLE);
+    mal_intrinsic_define_data(vm, socket, "authorizationError", mal_value_new_null(), TLS_VISIBLE);
+    mal_gc_unroot(&root);
+    return wrapper.value;
+}
+
+static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw_socket,
+    MalValue socket_prototype, bool bare) {
     // [0] options [1] socket [2] servername [3] ca [4] rejectUnauthorized
-    // [5] ALPNProtocols [6] "secureConnect" [7] the selected ALPN protocol [8] cert [9] key
+    // [5] ALPNProtocols [6] result socket [7] the selected ALPN protocol [8] cert [9] key
     MalValue roots[] = {
-        args[0], mal_value_new_undefined(), mal_value_new_undefined(),
+        options, raw_socket, mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -213,9 +197,9 @@ static MalValue node_tls_connect(
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[0] = mal_vm_op_copy_data_properties(vm, roots[0], nullptr, 0, 0, 0);
-    if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_node_tls_identity_options(vm, roots[0])
-        || !node_tls_get(vm, roots[0], "socket", &roots[1])
+    if (!bare) roots[0] = mal_vm_op_copy_data_properties(vm, roots[0], nullptr, 0, 0, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || (!bare && !mal_node_tls_identity_options(vm, roots[0]))
+        || (!bare && !node_tls_get(vm, roots[0], "socket", &roots[1]))
         || !node_tls_get(vm, roots[0], "servername", &roots[2])
         || !node_tls_get(vm, roots[0], "ca", &roots[3])
         || !node_tls_get(vm, roots[0], "rejectUnauthorized", &roots[4])
@@ -225,8 +209,8 @@ static MalValue node_tls_connect(
     }
     {
         MalValue raw;
-        if (!node_tls_get(vm, roots[0], "cert", &raw) || !node_tls_pem(vm, raw, "cert", &roots[8])
-            || !node_tls_get(vm, roots[0], "key", &raw) || !node_tls_pem(vm, raw, "key", &roots[9])) {
+        if (!node_tls_get(vm, roots[0], "cert", &raw) || !mal_node_tls_pem(vm, raw, "cert", &roots[8])
+            || !node_tls_get(vm, roots[0], "key", &raw) || !mal_node_tls_pem(vm, raw, "key", &roots[9])) {
             mal_gc_unroot(&root);
             return mal_value_new_undefined();
         }
@@ -288,8 +272,8 @@ static MalValue node_tls_connect(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    if (!mal_value_is_undefined(roots[3])
-        && !node_tls_ca_bytes(vm, roots[3], &ca_pem, &ca_pem_length)) {
+    if (!mal_node_tls_pem(vm, roots[3], "ca", &roots[3])
+        || (!mal_value_is_undefined(roots[3]) && !node_tls_utf8(vm, roots[3], &ca_pem, &ca_pem_length))) {
         free(server_name);
         free(cert_pem);
         free(key_pem);
@@ -319,58 +303,60 @@ static MalValue node_tls_connect(
     }
     MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, false, nullptr};
     bool started = false;
-    if (direct) {
-        MalTlsClientConfig *config = nullptr;
-        if (mal_tcp_tls_create_client_config(server_name, server_name_length,
-                ca_pem, ca_pem_length, alpn, alpn_length, &tls_options, insecure, &config)
-            == MAL_TLS_STATUS_OK) {
-            MalCompletion socket = mal_vm_construct_value(vm,
-                vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
-            if (socket.kind != MAL_COMPLETION_THROW) {
-                roots[1] = socket.value;
-                mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "encrypted",
-                    mal_value_new_boolean(true), TLS_VISIBLE);
-                MalValue connected = mal_node_net_connect_tls(vm, roots[1], roots[0], config);
+    MalTlsClientConfig *config = nullptr;
+    int status = mal_tcp_tls_create_client_config(server_name, server_name_length,
+        ca_pem, ca_pem_length, alpn, alpn_length, &tls_options, insecure, &config);
+    if (status == MAL_TLS_STATUS_OK) {
+        roots[6] = node_tls_new_socket(vm, socket_prototype);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            if (direct) {
+                MalValue connected = mal_node_net_connect_tls(vm, roots[6], roots[0], config);
                 config = nullptr;
                 started = !mal_value_is_undefined(connected) && vm->completion.kind != MAL_COMPLETION_THROW;
+            } else {
+                started = mal_node_net_wrap_tls(vm, roots[1], roots[6], config, nullptr, bare);
             }
         }
-        mal_tls_client_config_free(&config);
-    } else {
-        started = mal_node_net_start_tls(vm, roots[1],
-            server_name, server_name_length, ca_pem, ca_pem_length,
-            alpn, alpn_length, &tls_options, insecure);
     }
+    mal_tls_client_config_free(&config);
     free(server_name);
     free(ca_pem);
     free(alpn);
     free(cert_pem);
     free(key_pem);
     if (!started) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW)
+        if (vm->completion.kind != MAL_COMPLETION_THROW && !mal_node_tls_throw_credential_error(vm, status))
             mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                                "Failed to start TLS on socket");
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    mal_node_net_tls_identity(roots[1], roots[0], roots[2]);
-    MalValue socket_prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    if (mal_value_is_object(socket_prototype)) {
-        mal_object_set_prototype(mal_value_to_object(roots[1]), mal_value_to_object(socket_prototype));
-    }
-    if (argc > 1 && mal_value_is_callable(args[1])) {
-        roots[6] = mal_value_from_string(
-            mal_intrinsic_ascii(vm, (const byte *) "secureConnect"));
-        MalValue once;
-        if (node_tls_get(vm, roots[1], "once", &once)) {
-            MalValue once_args[] = {roots[6], args[1]};
-            mal_vm_call_value(vm, once, roots[1], once_args, 2);
-        }
-    }
-    MalValue result = roots[1];
+    mal_node_net_tls_identity(roots[6], roots[0], roots[2]);
+    MalValue result = roots[6];
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? mal_value_new_undefined() : result;
+    return result;
+}
+
+static MalValue node_tls_connect(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    if (argc < 1 || !mal_value_is_object(args[0])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "tls.connect options must be an object");
+        return mal_value_new_undefined();
+    }
+    MalValue prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    MalValue socket = node_tls_client_socket(vm, args[0], mal_value_new_undefined(), prototype, false);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && argc > 1 && mal_value_is_callable(args[1])) {
+        MalRootSpan root;
+        mal_gc_root(&root, &socket, 1);
+        MalValue once;
+        if (node_tls_get(vm, socket, "once", &once)) {
+            MalValue once_args[] = {mal_value_from_string(mal_intrinsic_ascii(vm, "secureConnect")), args[1]};
+            mal_vm_call_value(vm, once, socket, once_args, 2);
+        }
+        mal_gc_unroot(&root);
+    }
+    return socket;
 }
 
 /* The system bundles the TLS client trusts by default, in its search order. */
@@ -831,6 +817,16 @@ static const char *node_tls_verify_reason(const char *code) {
     return "unable to verify the first certificate";
 }
 
+void mal_node_tls_server_verdict(MalVm *vm, MalValue socket, const MalTlsClient *session) {
+    bool authorized = mal_tls_session_info(session, MAL_TLS_INFO_PEER_CERTIFIED, nullptr, 0) >= 0;
+    mal_intrinsic_define_data(vm, mal_value_to_object(socket), "authorized", mal_value_new_boolean(authorized), TLS_VISIBLE);
+    byte code[64];
+    intptr_t length = authorized ? -1 : mal_tls_session_info(session, MAL_TLS_INFO_AUTHORIZATION_ERROR, code, sizeof(code));
+    MalValue error = length > 0 && (usize) length <= sizeof(code)
+        ? node_tls_string(vm, (const char *) code, (usize) length) : mal_value_new_null();
+    mal_intrinsic_define_data(vm, mal_value_to_object(socket), "authorizationError", error, TLS_VISIBLE);
+}
+
 MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalValue socket,
     MalValue options, MalValue hostname, bool verified_identity) {
     MalValue undefined = mal_value_new_undefined();
@@ -848,7 +844,7 @@ MalValue mal_node_tls_verify_peer(MalVm *vm, const MalTlsClient *session, MalVal
         roots[3] = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             node_tls_verify_reason(code), code);
     } else if (!verified_identity) {
-        roots[1] = mal_node_tls_peer_certificate(vm, session);
+        roots[1] = mal_node_tls_peer_certificate(vm, session, false);
         if (vm->completion.kind == MAL_COMPLETION_THROW
             || !node_tls_get(vm, options, "checkServerIdentity", &roots[2])) goto done;
         MalCompletion verdict = mal_vm_call_value(vm, roots[2], options, roots, 2);
@@ -876,29 +872,59 @@ done:
 
 static const char *const node_tls_credentials[] = {"_malCert", "_malKey", "_malCa"};
 
-/* Node takes PEM as a string, a Buffer, or an array of either. */
-static bool node_tls_pem(MalVm *vm, MalValue value, const char *name, MalValue *out) {
-    *out = mal_value_new_undefined();
-    if (mal_value_is_undefined(value) || mal_value_is_null(value) || mal_value_is_string(value)) {
-        if (mal_value_is_string(value)) *out = value;
+static bool node_tls_pem_entry(MalVm *vm, MalValue value, const char *name, MalValue *out) {
+    if (mal_value_is_string(value)) {
+        *out = value;
         return true;
     }
-    if (!mal_value_is_object(value)) {
-        char message[160];
-        snprintf(message, sizeof(message),
-            "The \"options.%s\" property must be of type string or an instance of Buffer, TypedArray, or DataView.",
-            name);
-        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_TYPE");
+    MalBufferSourceSpan span;
+    if ((!mal_value_is_typed_array_object(value) && !mal_value_is_data_view_object(value))
+        || mal_buffer_source_span(value, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        char label[32];
+        snprintf(label, sizeof(label), "options.%s", name);
+        mal_node_throw_invalid_arg_type(vm, label, "a string or an ArrayBuffer view", value);
         return false;
     }
-    bool array = mal_value_is_array_object(value);
-    MalValue method;
-    if (!node_tls_get(vm, value, array ? "join" : "toString", &method)) return false;
-    MalValue separator = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "\n"));
-    MalCompletion result = mal_vm_call_value(vm, method, value, &separator, array ? 1 : 0);
-    if (result.kind == MAL_COMPLETION_THROW) return false;
-    *out = result.value;
-    return true;
+    byte *bytes = malloc(span.length == 0 ? 1 : span.length);
+    if (bytes == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    mal_buffer_source_span_read(&span, 0, bytes, span.length);
+    *out = node_tls_string(vm, (const char *) bytes, span.length);
+    free(bytes);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+bool mal_node_tls_pem(MalVm *vm, MalValue value, const char *name, MalValue *out) {
+    if (mal_value_is_nil(value)) {
+        *out = mal_value_new_undefined();
+        return true;
+    }
+    if (!mal_value_is_array_object(value)) return node_tls_pem_entry(vm, value, name, out);
+    MalValue entries[] = {value, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, entries, countof(entries));
+    MalTextBuffer pem = {.heap = &vm->heap};
+    u32 count = mal_array_object_length(mal_value_to_array_object(value));
+    bool ok = true;
+    for (u32 i = 0; i < count; i++) {
+        if (!mal_vm_get_property(vm, entries[0], mal_key_index(i), &entries[1])
+            || !node_tls_pem_entry(vm, entries[1], name, &entries[1])) {
+            ok = false;
+            break;
+        }
+        if (i != 0) mal_text_buffer_push(&pem, '\n');
+        mal_text_buffer_append_string(&pem, mal_value_to_string(entries[1]));
+    }
+    if (ok && pem.status != MAL_TEXT_BUFFER_OK) {
+        mal_vm_throw_allocation_error(vm);
+        ok = false;
+    }
+    if (ok) *out = mal_value_from_string(mal_text_buffer_finish(&vm->heap, &pem));
+    mal_text_buffer_dispose(&pem);
+    mal_gc_unroot(&root);
+    return ok;
 }
 
 static bool node_tls_credential_values(MalVm *vm, MalValue options, MalValue *values) {
@@ -908,11 +934,31 @@ static bool node_tls_credential_values(MalVm *vm, MalValue options, MalValue *va
     static const char *const names[] = {"cert", "key", "ca"};
     for (usize i = 0; i < 3; i++) {
         MalValue raw;
-        if (!node_tls_get(vm, options, names[i], &raw) || !node_tls_pem(vm, raw, names[i], &values[i])) {
+        if (!node_tls_get(vm, options, names[i], &raw) || !mal_node_tls_pem(vm, raw, names[i], &values[i])) {
             return false;
         }
     }
     return mal_node_tls_private_key(vm, options, &values[1]);
+}
+
+bool mal_node_tls_throw_credential_error(MalVm *vm, int status) {
+    switch (status) {
+        case MAL_TLS_STATUS_BAD_CERT:
+        case MAL_TLS_STATUS_BAD_CA:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "error:0480006C:PEM routines::no start line", "ERR_OSSL_PEM_NO_START_LINE");
+            return true;
+        case MAL_TLS_STATUS_BAD_KEY:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "error:1E08010C:DECODER routines::unsupported", "ERR_OSSL_UNSUPPORTED");
+            return true;
+        case MAL_TLS_STATUS_KEY_MISMATCH:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "error:05800074:x509 certificate routines::key values mismatch", "ERR_OSSL_X509_KEY_VALUES_MISMATCH");
+            return true;
+        default:
+            return false;
+    }
 }
 
 static bool node_tls_validate_credentials(MalVm *vm, const MalValue *values) {
@@ -927,21 +973,8 @@ static bool node_tls_validate_credentials(MalVm *vm, const MalValue *values) {
         int status = mal_tls_server_config_create(pem[0], lengths[0], pem[1], lengths[1],
             pem[2], lengths[2], nullptr, 0, lengths[2] > 0, 1, &config);
         mal_tls_server_config_free(&config);
-        // OpenSSL's codes and messages, which callers match on.
-        if (status == MAL_TLS_STATUS_BAD_CERT || status == MAL_TLS_STATUS_BAD_CA) {
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "error:0480006C:PEM routines::no start line", "ERR_OSSL_PEM_NO_START_LINE");
-            ok = false;
-        } else if (status == MAL_TLS_STATUS_BAD_KEY) {
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "error:1E08010C:DECODER routines::unsupported", "ERR_OSSL_UNSUPPORTED");
-            ok = false;
-        } else if (status == MAL_TLS_STATUS_KEY_MISMATCH) {
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "error:05800074:x509 certificate routines::key values mismatch",
-                "ERR_OSSL_X509_KEY_VALUES_MISMATCH");
-            ok = false;
-        } else if (status != MAL_TLS_STATUS_OK) {
+        if (mal_node_tls_throw_credential_error(vm, status)) ok = false;
+        else if (status != MAL_TLS_STATUS_OK) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to create TLS context");
             ok = false;
         }
@@ -1218,11 +1251,39 @@ static MalValue node_tls_connection_listener(
 
 static MalValue node_tls_socket_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
-    // Node's constructor only wraps; the handshake waits for internals this adapter lacks.
-    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-        "new tls.TLSSocket() is not supported; use tls.connect({ socket })");
-    return mal_value_new_undefined();
+    (void) receiver;
+    if (argc == 0 || !mal_value_is_object(args[0])) {
+        mal_node_throw_invalid_arg_type(vm, "socket", "a connected net.Socket", argc > 0 ? args[0] : mal_value_new_undefined());
+        return mal_value_new_undefined();
+    }
+    MalValue roots[5] = {0};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = argc > 1 && mal_value_is_object(args[1])
+        ? mal_vm_op_copy_data_properties(vm, args[1], nullptr, 0, 0, 0)
+        : mal_value_from_object(mal_intrinsic_new_object(vm));
+    roots[1] = mal_vm_function_prototype(vm, mal_value_is_undefined(new_target) ? callee : new_target);
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !node_tls_get(vm, roots[0], "isServer", &roots[2])) goto done;
+    if (!mal_value_is_truthy(roots[2])) {
+        roots[4] = node_tls_client_socket(vm, roots[0], args[0], roots[1], true);
+        goto done;
+    }
+    if (!node_tls_reject_unsupported(vm, roots[0]) || !node_tls_get(vm, roots[0], "secureContext", &roots[2])) goto done;
+    if (!mal_value_is_object(roots[2])) roots[2] = node_tls_secure_context(vm, roots[0], mal_value_new_undefined());
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !node_tls_get(vm, roots[0], "ALPNProtocols", &roots[3])
+        || !node_tls_server_alpn(vm, roots[3], &roots[3])) goto done;
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "_malAlpn", roots[3], MAL_PROPERTY_CONFIGURABLE);
+    roots[4] = node_tls_new_socket(vm, roots[1]);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalTlsServerConfig *config = mal_node_net_context_config(vm, roots[0], roots[2], nullptr);
+    if (config != nullptr && !mal_node_net_wrap_tls(vm, args[0], roots[4], nullptr, config, true)
+        && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to wrap connected socket");
+    }
+    mal_tls_server_config_free(&config);
+done:
+    mal_gc_unroot(&root);
+    return roots[4];
 }
 
 static void node_tls_install_server(
@@ -1328,6 +1389,7 @@ void mal_host_install_node_tls(
     roots[1] = node_tls_class(vm, mal_value_to_object(module), "TLSSocket", node_tls_socket_constructor,
         vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE], nullptr, nullptr, nullptr, 0);
     roots[1] = mal_vm_function_prototype(vm, roots[1]);
+    mal_node_net_tls_methods(vm, mal_value_to_object(roots[1]));
     roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "connect"), 1, node_tls_connect, &roots[1], 1));

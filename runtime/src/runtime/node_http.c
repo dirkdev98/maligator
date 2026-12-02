@@ -4181,7 +4181,8 @@ static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
             &state->cached_identity_verified);
     }
     double delay = http_agent_number(vm, state->agent, "keepAliveMsecs");
-    MalHttpAgentConnect options = {.host_name = state->host, .insecure = state->insecure, .local_address = state->local_address,
+    int tls_status = MAL_TLS_STATUS_OK;
+    MalHttpAgentConnect options = {.tls_status = &tls_status, .host_name = state->host, .insecure = state->insecure, .local_address = state->local_address,
         .server_name = state->server_name, .port = state->port, .ca = (const byte *) state->ca, .ca_length = state->ca_len, .tls_options = &tls_options,
         .timeout_ms = http_timer_delay(state->timeout_ms), .attempt_timeout_ms = state->connect_options.timeout_ms,
         .keep_alive_msecs = delay >= 0 && delay <= UINT32_MAX ? (u32) delay : 0,
@@ -4193,6 +4194,7 @@ static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
     bool reused;
     MalHostHandle operation;
     if (!connect(mal_host(vm), &options, &operation, &reused)) {
+        if (tls_status != MAL_TLS_STATUS_OK && mal_node_tls_throw_credential_error(vm, tls_status)) return false;
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to start HTTP request");
         return false;
     }
@@ -7251,6 +7253,14 @@ static MalValue http_tls_client_error(MalVm *vm, int error, const char *failure)
     return value;
 }
 
+static MalValue http_tls_peer_certificate(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    MalNodeHttpSocketState *state = http_socket_for_receiver(receiver);
+    return mal_node_tls_peer_certificate(vm, state == nullptr ? nullptr : mal_http_conn_tls_session(state->conn),
+        argc > 0 && mal_value_is_truthy(args[0]));
+}
+
 /* Node's https.Server is a tls.Server, so its handshake outcomes reach JavaScript first. */
 static bool http_server_drain_tls(MalVm *vm, MalNodeHttpServerState *state) {
     if (http_server_drain_hello(vm, state)) return true;
@@ -7266,6 +7276,8 @@ static bool http_server_drain_tls(MalVm *vm, MalNodeHttpServerState *state) {
         MalNodeHttpSocketState *socket = state->secure_head;
         http_socket_unqueue_secure(socket);
         roots[1] = http_server_socket_facade(vm, socket->conn, state->receiver);
+        mal_node_tls_server_verdict(vm, roots[1], mal_http_conn_tls_session(socket->conn));
+        mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[1]), "getPeerCertificate", 1, http_tls_peer_certificate);
         roots[0] = mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "secureConnection"));
     } else {
         MalNodeHttpTlsError *entry = state->tls_errors;
@@ -7985,21 +7997,16 @@ static bool http_client_tls_options(MalVm *vm, MalValue *roots, MalNodeHttpClien
     state->insecure = http_agent_field(vm, roots[15], "rejectUnauthorized") == mal_value_new_boolean(false);
     state->identity_checker = http_agent_field(vm, roots[15], "checkServerIdentity");
     state->sessions = &mal_node_https_sessions;
-    if (vm->completion.kind == MAL_COMPLETION_THROW || !http_client_option(vm, options, "ca", &roots[4])) return false;
-    if (!mal_value_is_undefined(roots[4])
-        && !http_client_replace_string(vm, roots[4], &state->ca, &state->ca_len)) {
-        return false;
-    }
-    if (!http_client_option(vm, options, "cert", &roots[4])) return false;
-    if (!mal_value_is_undefined(roots[4])
-        && !http_client_replace_string(vm, roots[4], &state->cert, &state->cert_len)) {
-        return false;
-    }
-    if (!http_client_option(vm, options, "key", &roots[4])
-        || !mal_node_tls_private_key(vm, options, &roots[4])) return false;
-    if (!mal_value_is_undefined(roots[4])
-        && !http_client_replace_string(vm, roots[4], &state->key, &state->key_len)) {
-        return false;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    const char *names[] = {"ca", "cert", "key"};
+    char **pem[] = {&state->ca, &state->cert, &state->key};
+    usize *lengths[] = {&state->ca_len, &state->cert_len, &state->key_len};
+    for (usize i = 0; i < countof(names); i++) {
+        if (!http_client_option(vm, options, names[i], &roots[4])
+            || !mal_node_tls_pem(vm, roots[4], names[i], &roots[4])) return false;
+        if (i == 2 && !mal_node_tls_private_key(vm, options, &roots[4])) return false;
+        if (!mal_value_is_undefined(roots[4])
+            && !http_client_replace_string(vm, roots[4], pem[i], lengths[i])) return false;
     }
     return true;
 }

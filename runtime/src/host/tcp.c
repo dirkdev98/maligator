@@ -46,6 +46,7 @@ typedef struct MalTcpConnection {
     bool connecting;
     bool tls_connected_reported;
     bool awaiting_identity;
+    bool tls_deferred;
     bool read_paused;
     bool report_read_end;
     bool read_ended;
@@ -174,6 +175,7 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection) {
             return ENOMEM;
         }
         progress->kind = MAL_TCP_DATA;
+        progress->decrypted = true;
         progress->bytes = plain;
         progress->length = produced;
         if (!tcp_progress(connection, progress)) return ENOMEM;
@@ -306,7 +308,7 @@ static void tcp_read_ready(void *data) {
 }
 
 static bool tcp_arm_read(MalTcpConnection *connection) {
-    if (connection->read_op.active || connection->read_paused || connection->read_ended
+    if (connection->read_op.active || connection->read_paused || connection->read_ended || connection->tls_deferred
         || (connection->awaiting_identity && connection->tls_connected_reported)) return true;
     connection->read_op = (MalOp) {
         .fd = connection->fd,
@@ -503,7 +505,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
 
 static bool tcp_flush(MalTcpConnection *connection) {
     if (connection->connecting) return true;
-    return connection->tls_operations == nullptr
+    return connection->tls_operations == nullptr || connection->tls_deferred
         ? tcp_flush_raw(connection) : connection->tls_operations->flush(connection);
 }
 
@@ -684,21 +686,7 @@ bool mal_tcp_set_no_delay(MalHost *host, MalHostHandle operation, bool enabled) 
     return mal_net_no_delay(connection->fd, enabled);
 }
 
-int mal_tcp_tls_create_client_config(
-    const byte *server_name, usize server_name_length,
-    const byte *ca_pem, usize ca_pem_length,
-    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
-    MalTlsClientConfig **out) {
-    static const MalTlsClientOptions anonymous = {0};
-    if (tls_options == nullptr) tls_options = &anonymous;
-    // Insecure clients still load the default roots: authorizationError reports their verdict.
-    if (ca_pem != nullptr) {
-        return mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
-            (const uint8_t *)ca_pem, ca_pem_length, (const uint8_t *)alpn, alpn_length,
-            tls_options->cert_pem, tls_options->cert_pem_length,
-            tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
-            tls_options->node_identity, tls_options->agent_sessions, tls_options->previous, out);
-    }
+int mal_tcp_tls_default_roots(byte **out, usize *length) {
     static const char *bundles[] = {
         "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
@@ -716,7 +704,7 @@ int mal_tcp_tls_create_client_config(
             free(roots); return MAL_TLS_STATUS_ERROR;
         }
         MalTlsClientConfig *validation = nullptr;
-        int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
+        int status = mal_tls_client_config_create((const uint8_t *)"localhost", 9,
             (const uint8_t *)extra, extra_length, nullptr, 0, nullptr, 0, nullptr, 0, 0, 1, 0, 0, nullptr, &validation);
         mal_tls_client_config_free(&validation);
         if (status != MAL_TLS_STATUS_OK || roots_length == SIZE_MAX || extra_length > SIZE_MAX - roots_length - 1) {
@@ -730,6 +718,30 @@ int mal_tcp_tls_create_client_config(
         roots_length += extra_length;
         free(extra);
     }
+    *out = roots;
+    *length = roots_length;
+    return MAL_TLS_STATUS_OK;
+}
+
+int mal_tcp_tls_create_client_config(
+    const byte *server_name, usize server_name_length,
+    const byte *ca_pem, usize ca_pem_length,
+    const byte *alpn, usize alpn_length, const MalTlsClientOptions *tls_options, bool insecure,
+    MalTlsClientConfig **out) {
+    static const MalTlsClientOptions anonymous = {0};
+    if (tls_options == nullptr) tls_options = &anonymous;
+    // Insecure clients still load the default roots: authorizationError reports their verdict.
+    if (ca_pem != nullptr) {
+        return mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
+            (const uint8_t *)ca_pem, ca_pem_length, (const uint8_t *)alpn, alpn_length,
+            tls_options->cert_pem, tls_options->cert_pem_length,
+            tls_options->key_pem, tls_options->key_pem_length, insecure ? 1 : 0, !tls_options->omit_sni,
+            tls_options->node_identity, tls_options->agent_sessions, tls_options->previous, out);
+    }
+    byte *roots = nullptr;
+    usize roots_length = 0;
+    int loaded = mal_tcp_tls_default_roots(&roots, &roots_length);
+    if (loaded != MAL_TLS_STATUS_OK) return loaded;
     int status = mal_tls_client_config_create((const uint8_t *)server_name, server_name_length,
         (const uint8_t *)roots, roots_length, (const uint8_t *)alpn, alpn_length,
         tls_options->cert_pem, tls_options->cert_pem_length,
@@ -777,6 +789,36 @@ static bool tcp_start_tls_session(
         return false;
     }
     return true;
+}
+
+bool mal_tcp_wrap_tls(MalHost *host, MalHostHandle operation, const MalTlsClientConfig *client,
+    const MalTlsServerConfig *server) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection == nullptr || connection->connecting || connection->tls_operations != nullptr) return false;
+    int status = server != nullptr ? mal_tls_server_create(server, &connection->tls)
+        : mal_tls_client_from_config(client, &connection->tls);
+    if (status != MAL_TLS_STATUS_OK) return false;
+    connection->tls_operations = &tcp_tls_operations;
+    connection->awaiting_identity = client != nullptr;
+    connection->tls_deferred = true;
+    mal_reactor_cancel_op(&host->reactor, &connection->read_op);
+    return true;
+}
+
+bool mal_tcp_activate_tls(MalHost *host, MalHostHandle operation) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection == nullptr || !connection->tls_deferred) return false;
+    connection->tls_deferred = false;
+    connection->read_paused = false;
+    if (tcp_flush(connection) && tcp_arm_read(connection)) return true;
+    tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, errno == 0 ? EPROTO : errno);
+    return false;
+}
+
+void mal_tcp_tls_feed_owned(MalHost *host, MalHostHandle operation, byte *bytes, usize length) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection != nullptr && connection->tls != nullptr) tcp_read_tls(connection, bytes, length);
+    else free(bytes);
 }
 
 bool mal_tcp_start_tls(

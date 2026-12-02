@@ -28,6 +28,7 @@ typedef struct MalTcpProgress {
     byte *bytes;
     usize length;
     u64 write_token;
+    bool decrypted;
     MalHostHandle accepted;
 } MalTcpProgress;
 
@@ -77,6 +78,8 @@ typedef struct MalTlsClientOptions {
     const struct MalTlsTicket *previous;
 } MalTlsClientOptions;
 
+/* Caller owns the system and NODE_EXTRA_CA_CERTS bundle. */
+int mal_tcp_tls_default_roots(byte **out, usize *length);
 /* Borrowed until the connection closes. */
 const MalTlsClient *mal_tcp_tls_session(MalHost *host, MalHostHandle operation);
 void mal_tcp_tls_verified(MalHost *host, MalHostHandle operation);
@@ -84,6 +87,11 @@ void mal_tcp_tls_verified(MalHost *host, MalHostHandle operation);
 bool mal_tcp_start_tls_server_sni(MalHost *host, MalHostHandle operation);
 /* Continues a reported ClientHello under `config`; false ends the connection with EPROTO. */
 bool mal_tcp_tls_select(MalHost *host, MalHostHandle operation, const MalTlsServerConfig *config);
+/* Prepare the TLS record layer while pre-upgrade writes finish on the raw stream. */
+bool mal_tcp_wrap_tls(MalHost *host, MalHostHandle operation, const MalTlsClientConfig *client,
+    const MalTlsServerConfig *server);
+bool mal_tcp_activate_tls(MalHost *host, MalHostHandle operation);
+void mal_tcp_tls_feed_owned(MalHost *host, MalHostHandle operation, byte *bytes, usize length);
 bool mal_tcp_start_tls(
     MalHost *host, MalHostHandle operation,
     const byte *server_name, usize server_name_length,

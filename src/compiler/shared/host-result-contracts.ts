@@ -3946,7 +3946,8 @@ export const HOST_OBJECT_RESULTS: {
 			...exportsWithContracts(
 				[returned(STRING | NULL), "getProtocol"],
 				[returned(OBJECT | UNDEFINED), "getCipher"],
-				[returned(OBJECT), "getPeerCertificate"],
+				[returned(OBJECT | NULL), "getPeerCertificate"],
+				[returned(UNDEFINED), "_start"],
 			),
 		]),
 		HttpAgent: httpAgentMethods("HttpAgent"),
