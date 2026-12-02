@@ -139,6 +139,12 @@ const arrayMutations: Record<string, string> = {
 		"total += values.length + weight(values[values.length - 1]); values.length = 0; values.push(item, 2, 3);",
 };
 
+const viewMutations: Record<string, string> = {
+	"overlapSet()": "view.set(view.subarray(from, from + 3), to);",
+	"overlapCopyWithin()": "view.copyWithin(to, from, from + 3);",
+	"sortWindow()": "view.subarray(from, from + 3).sort();",
+};
+
 const families: Array<Family> = [
 	{
 		name: "integer",
@@ -982,8 +988,26 @@ function write() {
 	},
 	{
 		name: "typed-array",
-		operations: ["store()"],
-		scenario(choose) {
+		operations: ["store()", ...Object.keys(viewMutations)],
+		scenario(choose, operation) {
+			if (operation !== "store()") {
+				const type = choose(["BigInt64Array", "BigUint64Array"]);
+				const first = choose(["-1n", "-4n", "9007199254740993n"]);
+				return {
+					setup: `const initial = new ${type}([${first}, 20n, 3n, 2n]);
+const backing = new ${type}([91n, 0n, 0n, 0n, 0n, 92n]);
+const view = backing.subarray(1, 5);
+let from = 0, to = 1;
+function ${operation} {
+  view.set(initial);
+  ${viewMutations[operation]}
+  return view[1];
+}`,
+					transitionKind: `${type}-shift-window`,
+					transition: "from = 1; to = 0;",
+					observations: [["backing", 'backing.join(",")']],
+				};
+			}
 			const [type, initial, converted] = choose([
 				["Int8Array", "1", "255"],
 				["Uint8Array", "1", "-1"],
@@ -1055,13 +1079,19 @@ function store() { value[slot] = input; return value[slot]; }`,
 			"matched(pattern.test(text))",
 			'text.replace(pattern, "<$2:$1>")',
 			"text.split(pattern)",
+			"Array.from(text.matchAll(pattern), capture)",
+			"text.replace(pattern, renderGroup)",
 		],
 		scenario(choose, operation) {
+			const stickyFlags = operation.includes("matchAll") ? "gy" : "y";
 			const [transitionKind, transition] = choose([
-				["sticky", "pattern = /([ab])(2)?/y;"],
+				[
+					"sticky",
+					`pattern = /(?<letter>[ab])(?<digit>2)?/${stickyFlags}; pattern.lastIndex = 2;`,
+				],
 				["global-last-index", "pattern.lastIndex = 2;"],
-				["unicode", "pattern = /(\\u{1f680})(b)?/gu;"],
-				["lookbehind", "pattern = /(?<=a)(2)(b)?/g;"],
+				["unicode", "pattern = /(?<letter>\\u{1f680})(?<digit>b)?/gu;"],
+				["lookbehind", "pattern = /(?<=a)(?<letter>2)(?<digit>b)?/g;"],
 				["unmatched-capture", 'text = "bab";'],
 				[
 					"inherited-exec",
@@ -1071,8 +1101,19 @@ function store() { value[slot] = input; return value[slot]; }`,
 						"execReads++; return RegExp.prototype.exec;",
 					),
 				],
+				["set-intersection", "pattern = /(?<letter>[[a-c]&&[b-d]])(?<digit>2)?/gv;"],
+				["set-subtraction", "pattern = /(?<letter>[[a-c]--[b]])(?<digit>2)?/gv;"],
 			] as const);
-			let setup = 'let pattern = /([ab])(2)?/g; let text = "a2b\\ud83d\\ude80b";';
+			let setup =
+				'let pattern = /(?<letter>[ab])(?<digit>2)?/g; let text = "a2b\\ud83d\\ude80b";';
+			if (operation.includes("matchAll"))
+				setup += `
+function capture(hit) { return [hit.index, hit[0], hit.groups.letter, hit.groups.digit]; }`;
+			if (operation.includes("renderGroup"))
+				setup += `
+function renderGroup(match, first, second, offset, input, groups) {
+  return "[" + offset + ":" + groups.letter + ":" + (groups.digit ?? "-") + "]";
+}`;
 			const observations: Array<Observation> = [["lastIndex", "pattern.lastIndex"]];
 			if (transitionKind === "inherited-exec") {
 				setup += "\nlet execReads = 0;";
@@ -1252,14 +1293,52 @@ async function ${operation} {
 			"readRoute()",
 			"bridge.read()",
 			"space.viaPeer()",
+			"readDynamic()",
+			"readInterop()",
 		],
-		scenario(choose) {
+		scenario(choose, operation) {
+			if (operation === "readDynamic()" || operation === "readInterop()") {
+				const dynamic = operation === "readDynamic()";
+				const initial = choose([1, 3, 7]);
+				const files: Record<string, string> = {
+					"state.mjs": `import { readPeer } from "./peer.mjs";
+export const initial = await Promise.resolve(${initial});
+export let current = initial;
+export function set(value) { current = value; }
+export function read() { return readPeer(); }
+`,
+					"peer.mjs":
+						'import { current } from "./state.mjs";\nexport function readPeer() { return current; }\n',
+					"bridge.cjs": "exports.step = value => value + 1;\n",
+				};
+				if (dynamic)
+					files["late.mjs"] = 'export { readPeer as read } from "./peer.mjs";\n';
+				const reader = dynamic
+					? 'async function readDynamic() { const sibling = await import("./late.mjs"); return sibling.read(); }'
+					: "function readInterop() { return bridge.step(current) + namedStep(readCycle()); }";
+				return {
+					files,
+					imports: `import { current, initial, read as readCycle, set } from "./state.mjs";
+import bridge, { step as namedStep } from "./bridge.cjs";`,
+					async: dynamic,
+					setup: `set(initial);\n${reader}`,
+					...change(choose, [
+						["advance-live-export", "set(namedStep(current));"],
+						["negate-live-export", "set(-bridge.step(current));"],
+					]),
+					observations: [
+						["live", "current"],
+						["cycle", "readCycle()"],
+						["sameExport", "namedStep === bridge.step"],
+					],
+				};
+			}
 			const depth = choose([0, 1, 2, 3]);
 			const cycle = choose([false, true]);
 			const bridgeFirst = choose([false, true]);
 			const getter = choose([false, true]);
 			const initial = choose([1, 3, 7]);
-			const [transitionKind, change] = choose([
+			const [transitionKind, transition] = choose([
 				["write-live-export", "space.set(current + bridge.data.step);"],
 				["write-through-commonjs", "bridge.set(current * 2);"],
 				["write-through-namespace", "space.set(-current);"],
@@ -1309,7 +1388,7 @@ log.push("entry");`;
 				files,
 				imports,
 				setup: "space.set(bridge.data.initial);",
-				transition: change,
+				transition,
 				transitionKind,
 				observations: [
 					["evaluation", 'log.join(",")'],
@@ -1355,8 +1434,35 @@ let text = "aba", encoding = "utf8";`,
 			"view.equals(expected)",
 			'view.slice(1, 3).toString("hex")',
 			'view.subarray(1, 3).toString("hex")',
+			"view.indexOf(expected.subarray(0, 2))",
+			'Buffer.concat([view, expected]).toString("hex")',
+			"data.getUint32(0, little)",
+			"data.setUint32(0, word, little)",
 		],
-		scenario(choose) {
+		scenario(choose, operation) {
+			if (operation.startsWith("data.")) {
+				const word = choose([0x01020304, 0x7f0080ff, 0xfedcba98]);
+				const little = choose([false, true]);
+				return {
+					setup: `const original = new ArrayBuffer(8, { maxByteLength: 16 });
+let data = new DataView(original, 1), little = ${little};
+const word = ${word};
+data.setUint32(0, 0x12345678, false);`,
+					...change(choose, [
+						["reverse-endian", "little = !little;"],
+						["grow-buffer", "original.resize(12);"],
+						[
+							"transfer-buffer",
+							"data = new DataView(original.transferToFixedLength(), 1);",
+						],
+					]),
+					observations: [
+						["bytes", 'new Uint8Array(data.buffer).join(",")'],
+						["length", "data.byteLength"],
+						["originalLength", "original.byteLength"],
+					],
+				};
+			}
 			const word = choose([0x1234, 0xfedc]);
 			return {
 				setup: `const word = ${word};

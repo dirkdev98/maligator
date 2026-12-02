@@ -144,7 +144,7 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 });
 
 it("retains successful RegExp tests when the final global match misses", () => {
-	const output = runNode(generate(2147455599));
+	const output = runNode(generate(91588799));
 	const hits = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.matches=number:(\\d+)$`, "m").exec(output)?.[1]);
 	expect(output).toContain("after.result=boolean:false\n");
@@ -235,7 +235,7 @@ it("loads both Node built-ins in a combined single-file program", () => {
 });
 
 it("reduces a shared Buffer write while retaining the changed backing bytes on replay", async () => {
-	const seed = 2043267597;
+	const seed = 3150809088;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -269,7 +269,7 @@ it("changes the module binding while the paired async generator keeps its input"
 });
 
 it("reduces a module graph while preserving a disagreement that depends on its JSON input", async () => {
-	const seed = 1837992297;
+	const seed = 622106500;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -500,3 +500,73 @@ it("includes the final transform chunk when async iteration drains the stream", 
 		expect(output).toContain(`after.result=utf16:${utf16("0|x|false|end")}\n`);
 	}
 });
+
+it("observes the same DataView word written in opposite byte orders", () => {
+	const sample = measure(generate(309616687));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`before.bytes=utf16:${utf16("0,152,186,220,254,0,0,0")}\n`);
+		expect(output).toContain(`after.bytes=utf16:${utf16("0,254,220,186,152,0,0,0")}\n`);
+	}
+});
+
+it.each([
+	[2880870270, 12, 11, 0x78563412],
+	[1032765934, 0, 7, 0x12345678],
+])(
+	"observes the DataView word and both lengths after growth or transfer (seed %i)",
+	(seed, original, view, word) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`after.originalLength=number:${original}\n`);
+			expect(output).toContain(`after.length=number:${view}\n`);
+			expect(output).toContain(`after.result=number:${word}\n`);
+		}
+	},
+);
+
+it.each([
+	[3410551764, "91,-1,-1,20,3,92", "91,20,3,2,2,92"],
+	[4185105598, "91,18446744073709551612,18446744073709551612,20,3,92", "91,20,3,2,2,92"],
+	[1457683801, "91,3,20,18446744073709551615,2,92", "91,18446744073709551615,2,3,20,92"],
+] as const)(
+	"observes changes to a BigInt subarray through its backing array (seed %i)",
+	(seed, before, after) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`before.backing=utf16:${utf16(before)}\n`);
+			expect(output).toContain(`after.backing=utf16:${utf16(after)}\n`);
+		}
+	},
+);
+
+it("starts matchAll at the sticky cursor and leaves the original cursor in place", () => {
+	const sample = measure(generate(347257637));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`after.result=utf16:${utf16('[[2,"b","b",null]]')}\n`);
+		expect(output).toContain("after.lastIndex=number:2\n");
+	}
+});
+
+it("passes named captures and match offsets to the replacement after set subtraction", () => {
+	const sample = measure(generate(807944467));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`before.result=utf16:${utf16("[0:a:2][2:b:-]🚀[5:b:-]")}\n`);
+		expect(output).toContain(`after.result=utf16:${utf16("[0:a:2]b🚀b")}\n`);
+	}
+});
+
+it.each([
+	[3937513517, 7, -8],
+	[2380164160, 16, -14],
+])(
+	"reads an awaited module's reassigned export through its sibling (seed %i)",
+	(seed, before, after) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`before.result=number:${before}\n`);
+			expect(output).toContain(`after.result=number:${after}\n`);
+			expect(output).toContain("after.cycle=number:-8\n");
+			expect(output).toContain("after.sameExport=boolean:true\n");
+		}
+	},
+);
