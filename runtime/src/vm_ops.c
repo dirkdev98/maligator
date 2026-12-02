@@ -10862,6 +10862,12 @@ void mal_op_create_array_from_iterable(
             callable->registers[instruction->as.create_array_from_iterable.src]);
 }
 
+static void mal_vm_define_copied_property(MalObject *target, MalKey key, MalValue value) {
+    MalPropertyDesc data = mal_intrinsic_data_desc(
+        value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(target, key, &data);
+}
+
 MalValue mal_vm_op_copy_data_properties(
     MalVm *vm, MalValue source, const MalValue *excluded_keys, i32 excluded_count,
     u8 copy_mode, u8 trailing_capacity
@@ -10969,7 +10975,7 @@ MalValue mal_vm_op_copy_data_properties(
                 bool skip;
                 MAL_COPY_KEY_EXCLUDED(key, skip);
                 if (skip) continue;
-                mal_object_set(
+                mal_vm_define_copied_property(
                     copy, key,
                     mal_value_from_string(mal_intrinsic_code_unit(
                         vm, mal_string_segment_code_unit_at(&segment, i))));
@@ -11011,7 +11017,7 @@ MalValue mal_vm_op_copy_data_properties(
                 ok = false;
                 break;
             }
-            mal_object_set(copy, key, value);
+            mal_vm_define_copied_property(copy, key, value);
         }
         mal_gc_unroot(&keys_span);
     } else if (mal_value_is_object(source)) {
@@ -11033,7 +11039,7 @@ MalValue mal_vm_op_copy_data_properties(
                 goto done;
             }
 
-            mal_object_set(copy, key, value);
+            mal_vm_define_copied_property(copy, key, value);
         }
     }
     // Other primitives carry no own enumerable properties.
@@ -11192,10 +11198,8 @@ static bool mal_vm_try_merge_plain_data_properties(MalObject *target, MalValue s
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (!mal_value_is_string(prop->key) || !(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
-        MalPropertyDesc data = mal_intrinsic_data_desc(
-            mal_object_field_load(source_object, prop->slot),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_object_define_own(target, (MalKey) {.kind = MAL_KEY_STRING, .value = prop->key}, &data);
+        mal_vm_define_copied_property(target, (MalKey) {.kind = MAL_KEY_STRING, .value = prop->key},
+            mal_object_field_load(source_object, prop->slot));
     }
     return true;
 }
@@ -11221,11 +11225,9 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
         usize offset = 0;
         while (mal_string_iterator_next(&iterator, &segment)) {
             for (usize i = 0; i < segment.length; i++) {
-                MalPropertyDesc desc = mal_intrinsic_data_desc(
+                mal_vm_define_copied_property(target, mal_key_index(offset + i),
                     mal_value_from_string(mal_intrinsic_code_unit(
-                        vm, mal_string_segment_code_unit_at(&segment, i))),
-                    MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-                mal_object_define_own(target, mal_key_index(offset + i), &desc);
+                        vm, mal_string_segment_code_unit_at(&segment, i))));
             }
             offset += segment.length;
         }
@@ -11258,12 +11260,7 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
         MalValue value;
         if (!mal_vm_get_property(vm, source, key, &value)) break;
 
-        // CreateDataProperty: own enumerable data property, no inherited setters.
-        MalPropertyDesc data = mal_intrinsic_data_desc(
-            value,
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE
-        );
-        mal_object_define_own(target, key, &data);
+        mal_vm_define_copied_property(target, key, value);
     }
     mal_rooted_key_snapshot_dispose(&keys);
     mal_gc_unroot(&root);

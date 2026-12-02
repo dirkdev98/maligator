@@ -71,7 +71,7 @@ check(
 );
 
 const symbol = Symbol("copied");
-const symbolSource = { omitted: 1, keep: 2, [symbol]: 3 };
+const symbolSource = { omitted: 1, keep: 2, ["__proto__"]: 4, [symbol]: 3 };
 const [, symbolRest] = omitStatic(symbolSource);
 check(
 	"symbol fallback",
@@ -79,6 +79,20 @@ check(
 		symbolRest[symbol] === 3 &&
 		Object.getOwnPropertySymbols(symbolRest)[0] === symbol,
 );
+
+const [, proxyRest] = omitComputed(new Proxy(symbolSource, {}), "omitted");
+for (const rest of [symbolRest, proxyRest]) {
+	const descriptor = Object.getOwnPropertyDescriptor(rest, "__proto__");
+	check(
+		"object rest defines an own __proto__ data property",
+		Object.getPrototypeOf(rest) === Object.prototype &&
+			descriptor?.value === 4 &&
+			descriptor.writable &&
+			descriptor.enumerable &&
+			descriptor.configurable &&
+			Reflect.ownKeys(rest).map(String).join(",") === "keep,__proto__,Symbol(copied)",
+	);
+}
 
 let getterCalls = 0;
 const accessorSource = { omitted: 1, keep: 2 };
