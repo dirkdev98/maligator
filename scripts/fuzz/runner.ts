@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	PerformanceProcessInterruptedError,
+	PerformanceProcessTimeoutError,
 	runBoundedProcess,
 } from "../performance-process.ts";
 import type { Program } from "./generator.ts";
@@ -96,7 +97,11 @@ function recordProcessError(
 	error: unknown,
 	failure: "build failure" | "execution failure",
 ) {
-	if (error instanceof PerformanceProcessInterruptedError) throw error;
+	if (
+		error instanceof PerformanceProcessInterruptedError ||
+		error instanceof FuzzDeadlineError
+	)
+		throw error;
 	outcome.signal =
 		error instanceof Error
 			? /^process terminated by (SIG[A-Z0-9]+):/.exec(error.message)?.[1]
@@ -267,6 +272,71 @@ export function comparisonWorkload(program: Program, iterations?: PhaseValues) {
 	return { args, screen };
 }
 
+export class FuzzDeadlineError extends Error {}
+
+/** The first production link populates both the baked compiler archive and the ThinLTO cache. */
+export async function prepareEvalRuntimes(
+	cases: Iterable<{ program: Program; all: boolean }>,
+): Promise<void> {
+	const prepared = new Set<string>();
+	const deadline = Date.now() + 25 * 60_000;
+	for (const { program, all } of cases) {
+		const engine = buildConfig(program).engine;
+		if (!engine.eval) continue;
+		for (const mode of all ? ["production", "development"] : ["production"]) {
+			const label = `${mode} eval, ${engine.primordials} primordials, Intl ${engine.intl.enabled ? "on" : "off"}`;
+			const identity = JSON.stringify([mode, engine]);
+			if (prepared.has(identity)) continue;
+			const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-prepare-"));
+			let recentOutput = "";
+			try {
+				writeProgram(
+					{ ...program, files: undefined, source: 'console.log(eval("1"));\n' },
+					cwd,
+				);
+				console.log(`Preparing ${label}`);
+				const start = Date.now();
+				const remaining = deadline - start;
+				if (remaining <= 0) throw new Error("Eval runtime preparation budget exhausted");
+				const result = await runBoundedProcess(
+					process.execPath,
+					[
+						join(root, "src/index.ts"),
+						"build",
+						"case.mjs",
+						...(mode === "production" ? ["--production"] : []),
+						"--verbose",
+					],
+					{
+						cwd,
+						environment: executionEnvironment(),
+						timeoutMs: remaining,
+						onStderr(chunk) {
+							recentOutput = (recentOutput + chunk).slice(-1200);
+						},
+					},
+				);
+				if (
+					result.exitCode !== 0 ||
+					!result.stdout.trim() ||
+					result.stderr.includes("native code generation declined")
+				)
+					throw new Error(`Preparing ${label} failed: ${result.stderr.slice(-4000)}`);
+				prepared.add(identity);
+				console.log(`Prepared ${label} in ${((Date.now() - start) / 1000).toFixed(1)} s`);
+			} catch (error) {
+				if (error instanceof PerformanceProcessTimeoutError)
+					throw new Error(`Preparing ${label}: ${error.message}\n${recentOutput}`, {
+						cause: error,
+					});
+				throw error;
+			} finally {
+				rmSync(cwd, { force: true, recursive: true });
+			}
+		}
+	}
+}
+
 export async function compare(
 	program: Program,
 	all: boolean,
@@ -285,10 +355,35 @@ export async function compare(
 		interpreted: skipped(),
 		development: skipped(),
 	};
-	const invoke = (exe: string, args: Array<string>, ms: number) => {
-		const time = Math.min(deadline - Date.now(), ms);
-		if (time <= 0) throw new Error("Run budget exhausted");
-		return runBoundedProcess(exe, args, { cwd, environment: env, timeoutMs: time });
+	const invoke = async (
+		exe: string,
+		args: Array<string>,
+		ms: number,
+		captureBuildLog = false,
+	) => {
+		let recentBuildOutput = "";
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw new FuzzDeadlineError("Batch deadline reached");
+		try {
+			return await runBoundedProcess(exe, args, {
+				cwd,
+				environment: env,
+				timeoutMs: Math.min(remaining, ms),
+				onStderr: captureBuildLog
+					? (chunk) => {
+							recentBuildOutput = (recentBuildOutput + chunk).slice(-1200);
+						}
+					: undefined,
+			});
+		} catch (error) {
+			if (remaining < ms && error instanceof PerformanceProcessTimeoutError)
+				throw new FuzzDeadlineError("Batch deadline reached");
+			if (error instanceof PerformanceProcessTimeoutError && recentBuildOutput)
+				throw new PerformanceProcessTimeoutError(
+					`${error.message}\n${recentBuildOutput}`,
+				);
+			throw error;
+		}
 	};
 	let iterations = options.iterations;
 	const executables = new Map<Engine, string>([["node", process.execPath]]);
@@ -343,9 +438,8 @@ export async function compare(
 				const built = await invoke(
 					process.execPath,
 					[join(root, "src/index.ts"), "build", "case.mjs", "--verbose", ...flags],
-					// The first build per configuration compiles its runtime archive cold, which
-					// took over three minutes for development builds on hosted runners.
 					600_000,
+					true,
 				).finally(() => {
 					outcome.buildMs = Math.round(performance.now() - start);
 				});
@@ -426,6 +520,22 @@ export async function compare(
 			}
 		}
 		return { ...classify(program, outcomes), iterations, measurement };
+	} catch (error) {
+		if (!(error instanceof FuzzDeadlineError)) throw error;
+		// Finishing the diagnostic engines can cross the deadline after a crash or disagreement.
+		if (
+			!engines.some(
+				(engine) =>
+					outcomes[engine].status !== "unexecuted" &&
+					outcomes[engine].status !== "success",
+			) &&
+			!(
+				outcomes.production.status === "success" &&
+				!sameOutput(outcomes.node, outcomes.production)
+			)
+		)
+			throw error;
+		return { ...classify(program, outcomes), iterations };
 	} finally {
 		rmSync(cwd, { force: true, recursive: true });
 	}

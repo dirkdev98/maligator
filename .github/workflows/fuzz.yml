@@ -42,7 +42,7 @@ jobs:
   replay:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scope == 'full')
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
       issues: read
@@ -107,7 +107,7 @@ jobs:
   discover:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:

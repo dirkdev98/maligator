@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { batchSucceeded } from "./fuzz/batch.ts";
 import type { BatchReport } from "./fuzz/batch.ts";
 import { generate, maxPhaseIterations } from "./fuzz/generator.ts";
 import { listIssues, reconcile } from "./fuzz/issues.ts";
@@ -104,7 +105,7 @@ async function main() {
 			issues: values.issues,
 			minutes: integer("minutes", values.minutes, 1, 50),
 		});
-		if (!result.complete) process.exitCode = 1;
+		if (!batchSucceeded(result)) process.exitCode = 1;
 		return;
 	}
 	if (command !== "reconcile")
@@ -124,6 +125,7 @@ async function main() {
 			) as BatchReport;
 			if (report.part !== name || report.tested !== tested || report.run !== run)
 				throw new Error(`Unexpected report identity: ${name}`);
+			report.skipped ??= [];
 			return report;
 		});
 	if (reports.length === 0) throw new Error("No fuzz reports to reconcile");
@@ -145,6 +147,11 @@ async function main() {
 			(r) => `- ${r.part}: ${r.exercised}/${r.selected}, complete=${r.complete}`,
 		),
 		...missing.map((name) => `- ${name}: no report`),
+		...reports.flatMap((r) =>
+			r.skipped.length
+				? [`- ${r.part} skipped at the batch deadline: ${r.skipped.join(", ")}`]
+				: [],
+		),
 		...actions.map((action) => `- ${action}`),
 		"",
 		`| Exercised family | ${reports.map((r) => r.part).join(" | ")} |`,
@@ -171,6 +178,6 @@ async function main() {
 	console.log(lines.join("\n"));
 	if (process.env.GITHUB_STEP_SUMMARY)
 		appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
-	if (!merged.complete) process.exitCode = 1;
+	if (missing.length || !reports.every(batchSucceeded)) process.exitCode = 1;
 }
 await main();

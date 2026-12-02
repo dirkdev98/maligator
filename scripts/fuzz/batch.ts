@@ -9,7 +9,8 @@ import { confirmation, perfSignature, phaseRatio, phases, screens } from "./perf
 import type { Phase } from "./perf.ts";
 import { programText } from "./program.ts";
 import { regenerate, revision } from "./replay.ts";
-import { compare, digest } from "./runner.ts";
+import type { Repro } from "./replay.ts";
+import { compare, digest, FuzzDeadlineError, prepareEvalRuntimes } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
 import { shrink } from "./shrink.ts";
 
@@ -34,6 +35,7 @@ export interface BatchReport extends Report {
 	exercised: number;
 	familyCounts: Record<string, number>;
 	problems: Array<string>;
+	skipped: Array<string>;
 	worst: Array<{
 		seed: number;
 		workload: string;
@@ -55,7 +57,6 @@ export async function batch(options: {
 }): Promise<BatchReport> {
 	const { directory, base, count, shard, shards } = options;
 	const tested = revision();
-	const deadline = Date.now() + options.minutes * 60_000;
 	const part = options.issues ? "replays" : `batch-${shard}`;
 	const run = process.env.GITHUB_RUN_ID ?? "local";
 	const report: BatchReport = {
@@ -74,6 +75,7 @@ export async function batch(options: {
 		findings: [],
 		replays: [],
 		problems: [],
+		skipped: [],
 		worst: [],
 	};
 	mkdirSync(directory, { recursive: true });
@@ -118,6 +120,11 @@ export async function batch(options: {
 		report.familyCounts[family] = (report.familyCounts[family] ?? 0) + 1;
 		report.exercised++;
 	};
+	type Selection = { program: Program; seed: number } & (
+		| { number: number; repro: Repro }
+		| { index: number }
+	);
+	const cases: Array<Selection> = [];
 	const seen = new Set<string>();
 	try {
 		if (options.issues) {
@@ -126,7 +133,6 @@ export async function batch(options: {
 			).filter((i) => i.state === "open" && i.body?.includes("<!-- maligator-fuzz-v1 "));
 			report.selected = open.length;
 			for (const issue of open) {
-				if (Date.now() >= deadline) break;
 				const repro = marker(issue);
 				if (!repro) {
 					report.problems.push(`#${issue.number}: invalid replay marker`);
@@ -141,17 +147,40 @@ export async function batch(options: {
 					);
 					if (repro.phase && perfSignature(p, repro.phase) !== repro.signature)
 						throw new Error("Replay performance signature mismatch");
-					const result = await compare(p, !repro.phase, deadline, {
+					cases.push({ program: p, seed: repro.seed, number: issue.number, repro });
+				} catch (error) {
+					report.problems.push(`#${issue.number}: ${String(error)}`);
+				}
+			}
+		} else {
+			for (let index = shard; index < count; index += shards)
+				cases.push({ ...discoveryCase(base, index), index });
+			report.selected = cases.length;
+		}
+		await prepareEvalRuntimes(
+			cases.map((entry) => ({
+				program: entry.program,
+				all: "repro" in entry && !entry.repro.phase,
+			})),
+		);
+		const deadline = Date.now() + options.minutes * 60_000;
+		for (const entry of cases) {
+			const { program, seed } = entry;
+			try {
+				if (Date.now() >= deadline) throw new FuzzDeadlineError("Batch deadline reached");
+				if ("repro" in entry) {
+					const { number, repro } = entry;
+					const result = await compare(program, !repro.phase, deadline, {
 						iterations: repro.iterations,
 						confirm: repro.phase ? "always" : "never",
 					});
 					report.replays.push({
-						number: issue.number,
+						number,
 						repro,
 						result,
-						transitionKind: p.transitionKind,
+						transitionKind: program.transitionKind,
 					});
-					record(p, repro.seed, result, { number: issue.number });
+					record(program, repro.seed, result, { number });
 					if (
 						repro.phase &&
 						result.verdict === "divergence" &&
@@ -168,30 +197,20 @@ export async function batch(options: {
 								iterations: repro.iterations,
 								signature: result.signature,
 							},
-							source: p.source,
-							files: p.files,
-							caseParts: p.caseParts,
-							workload: `${p.family} / ${p.operation}`,
-							transition: p.transition,
+							source: program.source,
+							files: program.files,
+							caseParts: program.caseParts,
+							workload: `${program.family} / ${program.operation}`,
+							transition: program.transition,
 							result,
 						});
 					}
-					exercised(p.family);
+					exercised(program.family);
 					if (result.verdict === "inconclusive")
-						report.problems.push(`#${issue.number}: inconclusive replay`);
-				} catch (error) {
-					if (error instanceof PerformanceProcessInterruptedError) throw error;
-					report.problems.push(`#${issue.number}: ${String(error)}`);
+						report.problems.push(`#${number}: inconclusive replay`);
+					continue;
 				}
-			}
-		} else {
-			const indices = Array.from({ length: count }, (_, i) => i).filter(
-				(i) => i % shards === shard,
-			);
-			report.selected = indices.length;
-			for (const index of indices) {
-				if (Date.now() >= deadline) break;
-				const { seed, program } = discoveryCase(base, index);
+				const { index } = entry;
 				const result = await compare(program, false, deadline);
 				const workload = record(program, seed, result, { base, index });
 				exercised(program.family);
@@ -235,10 +254,14 @@ export async function batch(options: {
 					result,
 					async (candidate) => {
 						if (Date.now() >= reduceBy) return;
-						return compare(candidate, false, reduceBy, {
-							iterations: result.iterations,
-							confirm: "never",
-						});
+						try {
+							return await compare(candidate, false, reduceBy, {
+								iterations: result.iterations,
+								confirm: "never",
+							});
+						} catch (error) {
+							if (!(error instanceof FuzzDeadlineError)) throw error;
+						}
 					},
 				);
 				report.findings.push({
@@ -257,11 +280,23 @@ export async function batch(options: {
 					transition: reduced.transition,
 					workload: `${reduced.family} / ${reduced.operation}`,
 				});
+			} catch (error) {
+				const label = "number" in entry ? `#${entry.number}` : `Seed ${seed}`;
+				if (error instanceof FuzzDeadlineError) report.skipped.push(label);
+				else if (
+					"number" in entry &&
+					!(error instanceof PerformanceProcessInterruptedError)
+				)
+					report.problems.push(`${label}: ${String(error)}`);
+				else throw error;
 			}
 		}
 		report.complete =
 			report.exercised === report.selected && report.problems.length === 0;
 		return report;
+	} catch (error) {
+		report.problems.push(String(error));
+		throw error;
 	} finally {
 		report.worst = report.worst
 			.sort((a, b) => b.screenRatio - a.screenRatio)
@@ -269,7 +304,16 @@ export async function batch(options: {
 		const file = join(directory, `${part}.json`);
 		writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
 		console.log(
-			`${part}: ${report.exercised}/${report.selected} cases, ${report.findings.length} findings, complete=${report.complete}. ${file}`,
+			`${part}: ${report.exercised}/${report.selected} cases, ${report.findings.length} findings, skipped=${report.skipped.length}, complete=${report.complete}. ${file}`,
 		);
 	}
+}
+
+export function batchSucceeded(report: BatchReport): boolean {
+	return (
+		report.problems.length === 0 &&
+		((report.complete && report.exercised === report.selected) ||
+			(report.skipped.length > 0 &&
+				report.exercised + report.skipped.length === report.selected))
+	);
 }

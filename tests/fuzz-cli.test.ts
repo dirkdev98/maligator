@@ -3,10 +3,11 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { batch, batchSucceeded, discoveryCase } from "../scripts/fuzz/batch.ts";
 import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { writeProgram } from "../scripts/fuzz/program.ts";
-import { classify } from "../scripts/fuzz/runner.ts";
+import { classify, compare, FuzzDeadlineError } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 import { shrink } from "../scripts/fuzz/shrink.ts";
 import { loadBuildConfig } from "../src/build-config.ts";
@@ -627,3 +628,37 @@ it("receives the complete loopback response after the handler changes status and
 		expect(output).toContain("after.status=number:201\n");
 	}
 });
+
+it("lists cases outside the batch budget as skipped and preserves incomplete coverage", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "maligator-fuzz-budget-"));
+	try {
+		const report = await batch({
+			directory,
+			base: "batch-deadline",
+			count: 2,
+			shard: 0,
+			shards: 1,
+			minutes: 0,
+		});
+		expect(report.skipped).toEqual(
+			[0, 1].map((i) => `Seed ${discoveryCase("batch-deadline", i).seed}`),
+		);
+		expect(report.exercised).toBe(0);
+		expect(report.complete).toBe(false);
+		expect(batchSucceeded(report)).toBe(true);
+		expect(batchSucceeded({ ...report, problems: ["Engine timed out"] })).toBe(false);
+	} finally {
+		rmSync(directory, { force: true, recursive: true });
+	}
+});
+
+it("distinguishes a truncated execution budget from the engine's own timeout", async () => {
+	const program = { ...generate(42), source: "setInterval(() => {}, 1000);" };
+	await expect(compare(program, false, Date.now() + 150)).rejects.toBeInstanceOf(
+		FuzzDeadlineError,
+	);
+	const result = await compare(program, false, Date.now() + 60_000);
+	expect(result.verdict).toBe("inconclusive");
+	expect(result.outcomes.node.status).toBe("infrastructure");
+	expect(result.outcomes.node.output).toContain("process timed out");
+}, 10_000);

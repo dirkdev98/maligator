@@ -27,6 +27,8 @@ export interface BoundedProcessResult {
 	readonly exitCode: number;
 }
 
+export class PerformanceProcessTimeoutError extends Error {}
+
 export class PerformanceProcessInterruptedError extends Error {
 	readonly signal: NodeJS.Signals;
 
@@ -107,7 +109,11 @@ export function runBoundedProcess(
 			cleanup();
 			stopProcessGroup(child, "SIGKILL");
 			if (timedOut) {
-				reject(new Error(`process timed out after ${options.timeoutMs} ms`));
+				reject(
+					new PerformanceProcessTimeoutError(
+						`process timed out after ${options.timeoutMs} ms`,
+					),
+				);
 				return;
 			}
 			if (interrupted !== undefined) {

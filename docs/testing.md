@@ -892,7 +892,10 @@ use `--perf --iterations BEFORE,AFTER` to confirm at the original loop counts.
 A manual dispatch accepts `scope`, `cases`, `seed_base` and `dry_run`. The
 default `discover` scope only looks for new cases and closes nothing; `full`
 also replays open issues and checks CLI replay across configurations. Replay
-installs the native toolchain only when an issue is open. Keep dry run enabled
+installs the native toolchain only when an issue is open. Each batch builds its selected
+eval runtime configurations before starting the case budget. The summary lists cases
+the batch deadline cut short. Engine timeouts still fail the batch or produce findings.
+Keep dry run enabled
 to preview issue decisions. The summary shows family coverage and
 the largest measurable screen ratios. Each shard's JSONL artifact retains
 the case seed, build times, phase timings and confirmation samples.
