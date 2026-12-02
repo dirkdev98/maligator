@@ -319,6 +319,15 @@ check(
 		Object.getOwnPropertyDescriptor(sealedEmpty, "length").writable,
 	"sealed empty length stays writable",
 );
+const hollow = [1, 2];
+delete hollow[0];
+delete hollow[1];
+Object.preventExtensions(hollow);
+check(Object.isSealed(hollow), "a non-extensible array of holes is sealed");
+check(
+	!Object.isSealed(Object.preventExtensions([1, 2])),
+	"non-extensible packed elements stay configurable",
+);
 sealedEmpty.length = 2;
 check(
 	sealedEmpty.length === 2 && !Object.hasOwn(sealedEmpty, 0),

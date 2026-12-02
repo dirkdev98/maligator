@@ -1942,6 +1942,42 @@ bool mal_builtin_object_set_integrity(
 }
 
 /**
+ * TestIntegrityLevel for an object without table properties, whose attributes live in
+ * the shape and, for a dense array, in one set shared by every element. Returns false
+ * when a table holds properties that only the property iterator can examine.
+ */
+static bool mal_builtin_object_test_untabled_integrity(
+    const MalObject *object, bool check_writable, bool *result
+) {
+    if (mal_object_has_public_overflow(object)) return false;
+    MalPropertyFlags failing =
+        MAL_PROPERTY_CONFIGURABLE | (check_writable ? MAL_PROPERTY_WRITABLE : MAL_PROPERTY_NONE);
+    if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
+        const MalArrayObject *array = (const MalArrayObject *) object;
+        // The shared set describes present elements only, and holes may leave none.
+        if (array->dense_maybe_holey) return false;
+        if (array->dense_count != 0 &&
+            (mal_array_object_dense_element_flags(array) & failing)) {
+            *result = false;
+            return true;
+        }
+    }
+    // Shaped properties are data properties, so writability applies to each.
+    for (u32 i = 0; i < object->shape->inline_count; i++) {
+        const MalShapeProp *prop = &object->shape->props[i];
+        if (mal_value_is_symbol(prop->key) && mal_symbol_is_private(mal_value_to_symbol(prop->key))) {
+            continue;
+        }
+        if (prop->attrs & failing) {
+            *result = false;
+            return true;
+        }
+    }
+    *result = true;
+    return true;
+}
+
+/**
  * TestIntegrityLevel: non-extensible with no configurable (and for frozen no
  * writable data) own properties.
  */
@@ -1964,6 +2000,10 @@ static bool mal_builtin_object_test_integrity(
         if (type == MAL_HEAP_ARRAY_OBJECT && check_writable &&
             ((const MalArrayObject *) mal_value_to_object(target))->length_writable) {
             *result = false;
+            return true;
+        }
+        if (mal_builtin_object_test_untabled_integrity(
+                mal_value_to_object(target), check_writable, result)) {
             return true;
         }
         *result = true;
