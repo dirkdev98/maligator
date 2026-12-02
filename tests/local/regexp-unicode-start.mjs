@@ -69,4 +69,32 @@ for (const [name, [source, flags, subject, start]] of Object.entries(specs)) {
 			]
 		: [null, pattern.lastIndex];
 }
+const splits = {
+	trailInsidePair: ["🚀", /\ude80/u],
+	trailCodeUnits: ["🚀", /\ude80/],
+	emptyBetweenCodePoints: ["a🚀b", /(?:)/u],
+	emptyBetweenCodeUnits: ["a🚀b", /(?:)/],
+	loneTrail: ["🚀\ude80", /\ude80/u],
+	loneLeads: ["\ude80🚀\ud83d", /\ud83d/u],
+	leadBeforePair: ["\ud83d🚀", /\ud83d/u],
+	astralCaptures: ["a2b🚀b", /(\u{1f680})(b)?/gu],
+	property: ["x\u{1f600}y\u{1f601}z", /\p{Emoji_Presentation}/u],
+	sets: ["x\u{1f600}y\u{1f601}z", /[\u{1f600}-\u{1f64f}]/v],
+	lookaheadTrail: ["🚀🚀", /(?=\ude80)/u],
+	lookbehindLead: ["🚀🚀", /(?<=\ud83d)/u],
+	dotAll: ["🚀", /./su],
+	sticky: ["abc", /(?:)/uy],
+};
+for (const [name, [subject, pattern]] of Object.entries(splits)) {
+	const units = (parts) =>
+		parts.map((part) =>
+			part === undefined
+				? null
+				: Array.from({ length: part.length }, (_, index) => part.charCodeAt(index)),
+		);
+	output[`split.${name}`] = [
+		units(subject.split(pattern)),
+		units(subject.split(pattern, 2)),
+	];
+}
 console.log(JSON.stringify(output));

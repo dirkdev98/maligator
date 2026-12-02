@@ -3410,11 +3410,12 @@ static MalValue regexp_proto_split(MalVm *vm, MalValue this_value, const MalValu
     }
     MalValue limit_value = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    // Unicode mode advances by code points, which a forward search would not reproduce;
-    // a limit that is not already a Number could run user code mid-algorithm.
+    // A limit that is not already a Number could run user code mid-algorithm. Unicode
+    // patterns take no code-unit fast plan, so their forward search steps over whole
+    // surrogate pairs from a code point boundary, as the sticky splitter's
+    // AdvanceStringIndex does.
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical) &&
-        (canonical->flag_bits & (MAL_REGEXP_JS_UNICODE | MAL_REGEXP_JS_UNICODE_SETS)) == 0 &&
         (mal_value_is_undefined(limit_value) || mal_ops_is_number(limit_value))) {
         u32 canonical_limit = mal_value_is_undefined(limit_value)
             ? 0xFFFFFFFFu
