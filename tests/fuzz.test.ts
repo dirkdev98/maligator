@@ -121,6 +121,7 @@ function finding(seed: number): Finding {
 		},
 		source: p.source,
 		files: p.files,
+		caseParts: p.caseParts,
 		workload: `${p.family} / ${p.operation}`,
 		transitionKind: p.transitionKind,
 		transition: p.transition,
@@ -387,6 +388,31 @@ it.each([
 	const body = issueBody(finding, report());
 	expect(body).toContain(`| ${label} | `);
 	expect(body).toContain('url.search = "?a=two+words&b=%2B";');
+});
+
+it.each([finding, slowdown])(
+	"shows the setup, operation and transition ahead of the runnable program",
+	(makeFinding) => {
+		const entry = makeFinding(205618348);
+		const [excerpt, runnable] = issueBody(entry, report()).split(
+			"<summary>Full runnable program</summary>",
+		);
+		expect(excerpt).toContain(entry.caseParts![0]!.setup);
+		expect(excerpt).toContain("\nparams.toString()\n");
+		expect(excerpt).toContain('url.search = "?a=two+words&b=%2B";');
+		expect(excerpt).not.toContain("function sample(");
+		expect(runnable).toContain(entry.source);
+	},
+);
+
+it("includes the sibling module sources alongside the code under test", () => {
+	const entry = finding(1837992297);
+	const [excerpt] = issueBody(entry, report()).split("## Result");
+	expect(excerpt).toContain("### Case modules");
+	for (const [file, source] of Object.entries(entry.files!)) {
+		expect(excerpt).toContain(`\`${file}\``);
+		expect(excerpt).toContain(source.trimEnd());
+	}
 });
 
 it("files only confirmed performance findings with agreeing observations", () => {

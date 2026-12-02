@@ -22,7 +22,7 @@ export interface Issue {
 }
 export interface Finding extends Pick<
 	Program,
-	"source" | "files" | "transitionKind" | "transition"
+	"source" | "files" | "caseParts" | "transitionKind" | "transition"
 > {
 	repro: Repro;
 	workload?: string;
@@ -201,6 +201,10 @@ export function issueTitle({ repro, workload, transitionKind, result }: Finding)
 		: `Fuzz disagreement at ${result.observation} (${repro.signature.slice(0, 12)})`;
 }
 
+function sourceBlock([name, code]: [string, string]): string {
+	return `\`${name}\`\n\n\`\`\`${name.endsWith(".json") ? "json" : "js"}\n${code.trimEnd()}\n\`\`\``;
+}
+
 export function issueBody(finding: Finding, report: Report): string {
 	const { repro, result } = finding;
 	let command = `npm run fuzz -- replay --seed ${repro.seed} --recipe ${repro.recipe.join(",")} --generator ${repro.generator} --digest ${repro.digest}`;
@@ -213,8 +217,7 @@ export function issueBody(finding: Finding, report: Report): string {
 		const rows = [
 			issueTitle(finding),
 			"",
-			"The warm phase repeats the operation on the initial state, and the second phase repeats it after the case applies the following change.",
-			...(finding.transition ? ["", "```js", finding.transition, "```"] : []),
+			"The warm phase repeats the operation on the initial state, and the second phase repeats it after the transition.",
 			"",
 			"| Phase | Iterations | Node screen (ms) | Production screen (ms) | Node confirmation range (ms) | Production confirmation range (ms) | Paired ratios |",
 			"| --- | ---: | ---: | ---: | --- | --- | --- |",
@@ -243,14 +246,38 @@ export function issueBody(finding: Finding, report: Report): string {
 	return [
 		`<!-- maligator-fuzz-v1 ${JSON.stringify(repro)} -->`,
 		`<!-- fuzz-run ${report.run} -->`,
+		"## Code under test",
+		...(finding.caseParts?.flatMap((part, i, parts) => [
+			...(parts.length > 1
+				? [`### ${i === 0 ? "Left" : "Right"} case (${part.family})`]
+				: []),
+			"**Setup**",
+			`\`\`\`js\n${part.setup}\n\`\`\``,
+			"**Measured operation**",
+			`\`\`\`js\n${part.operation}\n\`\`\``,
+		]) ?? [
+			`The recorded generator includes ${finding.workload ?? "the case"} in the full program below.`,
+		]),
+		...(finding.transition
+			? [
+					finding.caseParts?.length === 2
+						? "**Transition in the left case**"
+						: "**Transition**",
+					`\`\`\`js\n${finding.transition}\n\`\`\``,
+				]
+			: []),
+		...(finding.files
+			? ["### Case modules", ...Object.entries(finding.files).map(sourceBlock)]
+			: []),
+		"## Result",
 		details,
 		`Tested at \`${report.tested}\` with ${report.node}. [Run](${report.link}).`,
 		`Build config: \`${JSON.stringify(result.config)}\`\n\nSeed: ${repro.seed}\n\nGenerator: \`${repro.generator}\`\n\nSource SHA-256: \`${repro.digest}\``,
 		`\`\`\`sh\n${command}\n\`\`\``,
-		...Object.entries(sources(finding)).map(([name, text]) => {
-			const heading = finding.files ? `\`${name}\`\n\n` : "";
-			return `${heading}\`\`\`${name.endsWith(".json") ? "json" : "js"}\n${text}\`\`\``;
-		}),
+		"<details>\n<summary>Full runnable program</summary>",
+		"The harness records values with `observe()`, runs the calibration and measurement loops in `sample()`, and selects the run mode from `process.argv`.",
+		...Object.entries(sources(finding)).map(sourceBlock),
+		"</details>",
 		...engines
 			.filter((engine) => result.outcomes[engine].status !== "unexecuted")
 			.map((engine) => {

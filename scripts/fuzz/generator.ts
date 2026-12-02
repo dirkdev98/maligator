@@ -3134,6 +3134,7 @@ export const familyNames = [...families.map((family) => family.name), "combined"
 export interface Program {
 	source: string;
 	files?: Record<string, string>;
+	caseParts?: Array<{ family: string; setup: string; operation: string }>;
 	fixedChoices?: number;
 	family: string;
 	engine?: { primordials: "locked" | "mutable"; eval: boolean; intl: boolean };
@@ -3290,6 +3291,11 @@ if (process.argv[2] === "calibrate") {
 	return {
 		source,
 		files: modules.length ? Object.fromEntries(modules) : undefined,
+		caseParts: scenarios.map((scenario, i) => ({
+			family: participants[i]!.name,
+			setup: [scenario.imports, scenario.setup].filter(Boolean).join("\n"),
+			operation: operations[i]!,
+		})),
 		family: combined ? "combined" : first.name,
 		engine: {
 			primordials: mutable ? "mutable" : "locked",

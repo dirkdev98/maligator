@@ -154,6 +154,9 @@ export async function batch(options: {
 							},
 							source: p.source,
 							files: p.files,
+							caseParts: p.caseParts,
+							workload: `${p.family} / ${p.operation}`,
+							transition: p.transition,
 							result,
 						});
 					}
@@ -204,6 +207,7 @@ export async function batch(options: {
 							result,
 							source: program.source,
 							files: program.files,
+							caseParts: program.caseParts,
 						});
 					}
 				}
@@ -234,6 +238,9 @@ export async function batch(options: {
 					result: reducedResult,
 					source: reduced.source,
 					files: reduced.files,
+					caseParts: reduced.caseParts,
+					transition: reduced.transition,
+					workload: `${reduced.family} / ${reduced.operation}`,
 				});
 			}
 		}
