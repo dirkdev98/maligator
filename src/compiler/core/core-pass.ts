@@ -1,6 +1,7 @@
 import type {
 	CoreAnalysisDefinition,
 	CoreAnalysisManager,
+	CoreAnalysisRequest,
 } from "./core-analysis-manager.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreFunctionFeatureBits } from "./core-function-features.ts";
@@ -109,6 +110,7 @@ export class CoreFunctionPassContextDriver implements CoreFunctionPassContext {
 	readonly item: CoreFunctionPassWorkItem;
 	readonly #analyses: CoreAnalysisManager;
 	readonly #pass: CoreFunctionPass;
+	readonly #request: CoreAnalysisRequest;
 	#remainingEdits = 0;
 	readonly #candidateIndex:
 		| {
@@ -126,20 +128,20 @@ export class CoreFunctionPassContextDriver implements CoreFunctionPassContext {
 		analyses: CoreAnalysisManager,
 		pass: CoreFunctionPass,
 		functionId: CoreFunctionId,
+		/** The distinct registry IDs of `pass.candidates.opcodes`. */
+		candidateOpcodes: ReadonlyArray<CoreOpcodeId> | undefined,
 	) {
 		this.program = program;
 		this.compilationContext = compilationContext;
 		this.#analyses = analyses;
 		this.#pass = pass;
 		this.item = Object.freeze({ function: functionId });
+		this.#request = Object.freeze({ scope: "function", function: functionId });
 		if (pass.candidates !== undefined) {
-			const opcodes = new Set<CoreOpcodeId>();
-			for (const opcode of pass.candidates.opcodes) {
-				const descriptor = program.registry.get(opcode);
-				if (descriptor !== undefined) opcodes.add(descriptor.id);
-			}
+			if (candidateOpcodes === undefined)
+				throw new Error(`Core pass ${pass.name} candidates need resolved opcodes`);
 			this.#candidateIndex = {
-				opcodes: [...opcodes],
+				opcodes: candidateOpcodes,
 				sites: undefined,
 				versions: [],
 				instructions: [],
@@ -221,9 +223,6 @@ export class CoreFunctionPassContextDriver implements CoreFunctionPassContext {
 				`Core pass ${this.#pass.name} queried undeclared analysis ${definition.key}`,
 			);
 		}
-		return this.#analyses.get(definition, {
-			scope: "function",
-			function: this.item.function,
-		});
+		return this.#analyses.get(definition, this.#request);
 	}
 }

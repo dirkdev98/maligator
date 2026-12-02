@@ -144,6 +144,24 @@ describe("Core function features", () => {
 		]);
 	});
 
+	it("lists interleaved sites of several opcodes in instruction order", () => {
+		const program = new CoreProgram(coreOpcodeRegistry);
+		const builder = new CoreFunctionBuilder(program);
+		const entry = builder.createBlock();
+		const kinds = ["createNull", "createUndefined", "createNull", "createNull"];
+		const values = kinds.map((kind) => builder.appendInstruction(entry, kind, [])[0]!);
+		builder.setTerminator(entry, { kind: "return", value: values.at(-1)! });
+		const fn = program.function(builder.finish(entry).function);
+		const sites = values.map((value) =>
+			coreInstructionId(fn.kernel.valueDefinitionOwner(value)),
+		);
+		const opcodes = ["createUndefined", "createBoolean", "createNull"].map(
+			(opcode) => coreOpcodeRegistry.require(opcode).id,
+		);
+
+		expect(fn.opcodeSites().instructions(opcodes)).toEqual(sites);
+	});
+
 	it("does not infer cycles from block identity order", () => {
 		const program = new CoreProgram(coreOpcodeRegistry);
 		const builder = new CoreFunctionBuilder(program);

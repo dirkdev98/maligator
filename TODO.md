@@ -427,16 +427,25 @@ Runtime eval may remove source closure without invalidating authority closure.
       any body edit, reusing only per-function scans. Neither shows as its own owner in
       the self-compile owner sample, so price them before changing them.
 
-- [ ] Find a cheaper precondition for `value-kind-observation-folding` and
-      `fold-static-property-reads`. Both already start from their opcode-site
-      candidates, yet each costs about 0.7 s of Node self-compile for 15 and 71 edits.
-      Split that time between the analyses they query and their per-candidate checks
-      first; only a check that needs no analysis can skip more functions.
+- [ ] Make the analyses behind `value-kind-observation-folding` and
+      `fold-static-property-reads` cheaper. No check without an analysis skips their
+      candidates: every equality, `!`, typeof comparison and property read needs value
+      kinds or a static value to decide. On the full Node self-compile the first spends
+      0.27 of its 0.66 s building conditional value kinds, 0.20 s on local value kinds
+      and 0.05 s on loop ranges. The second spends 0.64 of its 0.71 s in static-value
+      queries; on the shape input all but 8 of its 17,659 queries miss, and global and
+      captured cell loads take 40% of their time, because exclusions cannot cache a
+      result that depends on program-wide cell proofs. Track which cells a static-value
+      result reads, so an edit invalidates only those results. A lazy block-parameter
+      fixpoint in conditional value kinds saves only about 0.2% of shape compile.
 
-- [ ] Profile cross-call transforms, instance-method hints and static value analysis
-      before converting more Core opcode-name reads. These are the largest remaining
-      owners on the frozen self-compile. Keep names where they form part of a diagnostic
-      or a lowering contract. Price further conversions against the whole compiler.
+- [ ] Price the remaining cross-call discovery owners before converting more Core
+      opcode-name reads. `discoverProgramValueKindObservations` costs about 2% of the
+      full Node self-compile: 0.9 s recomputing program value kinds after each wave's
+      edits and 0.2 s building loop ranges for every relational comparison.
+      `offerFunctionCandidates` costs 1.3 s, spread over inline-target checks, capture
+      contexts and region costs. Keep names where they form part of a diagnostic or a
+      lowering contract.
 
 - [ ] Measure a single numeric discriminator per target instruction, deriving names
       for diagnostics and readers that need them. Storing both fields cut frozen

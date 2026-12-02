@@ -728,9 +728,10 @@ function privateArrayUses(
 
 function privateNumericArraySeeds(fn: CoreFunctionStore): Array<CorePrivateArraySeed> {
 	const seeds: Array<CorePrivateArraySeed> = [];
-	for (const instruction of fn.instructionIds()) {
+	for (const instruction of fn
+		.opcodeSites()
+		.instructions([Op.createArray as CoreOpcodeId])) {
 		if (
-			fn.instructionCode(instruction) !== Op.createArray ||
 			fn.instructionAttributes(instruction).length !== 0 ||
 			fn.kernel.instructionResultCount(instruction) !== 1
 		)
@@ -745,12 +746,10 @@ function privateNumericArraySeeds(fn: CoreFunctionStore): Array<CorePrivateArray
 
 function privatePackedRestArraySeeds(fn: CoreFunctionStore): Array<CorePrivateArraySeed> {
 	const seeds: Array<CorePrivateArraySeed> = [];
-	for (const instruction of fn.instructionIds()) {
-		if (
-			fn.instructionCode(instruction) !== Op.createRestArguments ||
-			fn.kernel.instructionResultCount(instruction) !== 1
-		)
-			continue;
+	for (const instruction of fn
+		.opcodeSites()
+		.instructions([Op.createRestArguments as CoreOpcodeId])) {
+		if (fn.kernel.instructionResultCount(instruction) !== 1) continue;
 		seeds.push({
 			allocation: instruction,
 			root: fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
@@ -2081,11 +2080,15 @@ function capturedNumberContribution(
 		if (index >= 0) aliased.push(packCapturedCell(fn.id, index));
 	const stores: Array<CapturedNumberStore> = [];
 	const memo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
-	for (const instruction of fn.instructionIds()) {
+	const sites = fn.opcodeSites();
+	for (const opcode of sites.opcodes)
+		if (fn.registry.byId(opcode).opcode.startsWith("with")) dynamicScope = true;
+	for (const instruction of sites.instructions([
+		Op.createPrivateNames as CoreOpcodeId,
+		Op.storeCaptured as CoreOpcodeId,
+	])) {
 		const opcode = fn.instructionCode(instruction) | 0;
-		if (opcode < 0) continue;
-		if (fn.instructionOpcodeName(instruction).startsWith("with")) dynamicScope = true;
-		else if (opcode === Op.createPrivateNames) {
+		if (opcode === Op.createPrivateNames) {
 			const attributes = fn.instructionAttributes(instruction);
 			for (const index of attributes.capturedIndices as ReadonlyArray<number>)
 				aliased.push(packCapturedCell(attributes.functionIndex as number, index));

@@ -2,8 +2,13 @@ import type { CoreAnalysisDefinition } from "./core-analysis-manager.ts";
 import { coreReadsGlobalBindingInitialized } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
-import { coreInstructionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import { coreInstructionId, coreOpcodeId } from "./core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+	CoreValueId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreStaticValue, CoreStaticValueAnalysis } from "./core-static-values.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -56,6 +61,16 @@ function cellKey(
 	}
 	return undefined;
 }
+
+// Every opcode that rebinds a scope or that `cellKey` names.
+const CELL_SCAN_OPCODES: ReadonlyArray<CoreOpcodeId> = [
+	Op.envPush,
+	Op.envCopy,
+	Op.loadGlobal,
+	Op.storeGlobal,
+	Op.loadCaptured,
+	Op.storeCaptured,
+].map(coreOpcodeId);
 
 function hasInitializationCheck(
 	fn: CoreFunctionStore,
@@ -159,9 +174,8 @@ export class CoreStaticCellIndex {
 			const fn = this.#program.function(functionId),
 				found = new Map<string, Array<CellAccess>>();
 			let reboundScopes: Set<number> | undefined;
-			for (const instruction of fn.instructionIds()) {
+			for (const instruction of fn.opcodeSites().instructions(CELL_SCAN_OPCODES)) {
 				const opcode = fn.kernel.instructionOpcode(instruction) | 0;
-				if (opcode < 0) continue;
 				if (opcode === Op.envPush || opcode === Op.envCopy)
 					(reboundScopes ??= new Set()).add(
 						fn.instructionAttributes(instruction).scopeId as number,

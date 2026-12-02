@@ -618,14 +618,12 @@ export class CoreStaticValueAnalysis {
 	}
 
 	assertCurrent(): void {
-		if (
-			this.#program.function(this.#fn.id) !== this.#fn ||
-			!CORE_STATIC_VALUE_FUNCTION_DEPENDENCIES.every(
-				(domain) => this.#versions[domain] === this.#fn.version(domain),
-			) ||
-			this.#program.programVersion("data") !== this.#dataVersion
-		)
-			throw new Error("Stale static-value facts");
+		let current =
+			this.#program.function(this.#fn.id) === this.#fn &&
+			this.#program.programVersion("data") === this.#dataVersion;
+		for (const domain of CORE_STATIC_VALUE_FUNCTION_DEPENDENCIES)
+			current &&= this.#versions[domain] === this.#fn.version(domain);
+		if (!current) throw new Error("Stale static-value facts");
 	}
 
 	#refreshCells(): void {

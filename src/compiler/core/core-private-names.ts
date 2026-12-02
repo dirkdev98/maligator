@@ -2,7 +2,12 @@ import type { CoreCompilationContext } from "./core-compilation.ts";
 import { buildCoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+	CoreValueId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 import {
@@ -89,9 +94,9 @@ export class CoreModulePrivateNameIndex {
 			this.#functionSlots.set(id, slots);
 			if (!this.#program.hasFunction(id)) continue;
 			const fn = this.#program.function(id);
-			for (const instruction of fn.instructionIds()) {
-				if (fn.instructionCode(instruction) < 0) continue;
-				if (fn.instructionOpcode(instruction) !== Op.storeGlobal) continue;
+			for (const instruction of fn
+				.opcodeSites()
+				.instructions([Op.storeGlobal as CoreOpcodeId])) {
 				const slot = fn.instructionAttributes(instruction).index;
 				if (typeof slot !== "number" || !this.#evaluators.has(slot)) continue;
 				const writers =

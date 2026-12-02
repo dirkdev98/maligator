@@ -4,7 +4,7 @@ import { coreInstanceMethodTargets } from "./core-instance-method-hints.ts";
 import type { CoreInstanceMethodHints } from "./core-instance-method-hints.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
-import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import type { CoreFunctionId, CoreInstructionId, CoreOpcodeId } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import type { CoreProgramFlowState } from "./core-program-flow-analysis.ts";
@@ -246,10 +246,10 @@ function coreCallFrequencyGraph(
 				reach(site.instruction, flow.targets.targets(caller, argument).functions);
 		}
 		if (iteratorNexts.length === 0) continue;
-		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionCode(instruction) === Op.iteratorStep)
-				reach(instruction, iteratorNexts);
-		}
+		for (const instruction of fn
+			.opcodeSites()
+			.instructions([Op.iteratorStep as CoreOpcodeId]))
+			reach(instruction, iteratorNexts);
 	}
 	return { functions, entries, edges };
 }

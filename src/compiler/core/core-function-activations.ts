@@ -5,7 +5,12 @@ import { buildCoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
-import type { CoreBlockId, CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import type {
+	CoreBlockId,
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -102,8 +107,9 @@ export function coreSingleActivationFunctions(
 	>();
 	for (const id of program.functionIds()) {
 		const fn = program.function(id);
-		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionCode(instruction) !== Op.createFunction) continue;
+		for (const instruction of fn
+			.opcodeSites()
+			.instructions([Op.createFunction as CoreOpcodeId])) {
 			const target = fn.instructionAttributes(instruction).functionIndex;
 			if (typeof target !== "number" || !program.hasFunction(target as CoreFunctionId))
 				continue;

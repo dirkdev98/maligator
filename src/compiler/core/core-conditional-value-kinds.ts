@@ -312,13 +312,11 @@ export function analyzeCoreConditionalValueKinds(
 	let roots: ReturnType<typeof coreCanonicalValueRoots> | undefined;
 	const root = (value: CoreValueId) =>
 		(roots ??= coreCanonicalValueRoots(fn, cfg)).get(value) ?? value;
-	const callOpcode = fn.registry.get("call")?.id;
-	const builtinOpcode = fn.registry.get("callKnown")?.id;
-	const constructOpcode = fn.registry.get("construct")?.id;
-	for (const instruction of fn.instructionIds()) {
-		const opcode = fn.kernel.instructionOpcode(instruction);
-		if (opcode !== callOpcode && opcode !== builtinOpcode && opcode !== constructOpcode)
-			continue;
+	const callOpcodes = ["call", "callKnown", "construct"].flatMap((name) => {
+		const descriptor = fn.registry.get(name);
+		return descriptor === undefined ? [] : [descriptor.id];
+	});
+	for (const instruction of fn.opcodeSites().instructions(callOpcodes)) {
 		const facts = callFacts(instruction)?.onReturn;
 		if (facts === undefined) continue;
 		const start = fn.kernel.instructionOperandStart(instruction);

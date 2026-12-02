@@ -93,6 +93,13 @@ function sortedFunctions(
 
 const runWithoutOwner: CoreOptimizationOwnerRunner = (_owner, run) => run();
 
+// Every function session's manager registers the same module-level definitions,
+// so each definition's dependency lists are copied once per process.
+const registeredDefinitions = new WeakMap<
+	CoreAnalysisDefinition<unknown>,
+	RegisteredAnalysis
+>();
+
 // Deferred results must not retain the manager's analysis cache through instrumentation callbacks.
 function analysisInstrumentation(
 	report: CoreOptimizationReportBuilder,
@@ -252,30 +259,39 @@ export class CoreAnalysisManager {
 			);
 		}
 		if (this.#validatedDefinitions.has(definition)) return;
-		const functionDependencies = definition.functionDependencies ?? [];
-		const programDependencies = definition.programDependencies ?? [];
-		const programFunctionDependencies = definition.programFunctionDependencies ?? [];
-		if (definition.scope === "program" && programDependencies.length === 0) {
-			throw new Error(
-				`Program analysis ${definition.key} must declare an explicit program dependency`,
-			);
+		let normalized = registeredDefinitions.get(definition);
+		if (normalized === undefined) {
+			const programDependencies = definition.programDependencies ?? [];
+			if (definition.scope === "program" && programDependencies.length === 0) {
+				throw new Error(
+					`Program analysis ${definition.key} must declare an explicit program dependency`,
+				);
+			}
+			normalized = Object.freeze({
+				scope: definition.scope,
+				functionDependencies: Object.freeze([...(definition.functionDependencies ?? [])]),
+				programDependencies: Object.freeze([...programDependencies]),
+				programFunctionDependencies: Object.freeze([
+					...(definition.programFunctionDependencies ?? []),
+				]),
+			});
+			registeredDefinitions.set(definition, normalized);
 		}
 		const registered = this.#registered.get(definition.key);
 		if (
 			registered !== undefined &&
-			(registered.scope !== definition.scope ||
-				!sameValues(registered.functionDependencies, functionDependencies) ||
-				!sameValues(registered.programDependencies, programDependencies) ||
-				!sameValues(registered.programFunctionDependencies, programFunctionDependencies))
+			registered !== normalized &&
+			(registered.scope !== normalized.scope ||
+				!sameValues(registered.functionDependencies, normalized.functionDependencies) ||
+				!sameValues(registered.programDependencies, normalized.programDependencies) ||
+				!sameValues(
+					registered.programFunctionDependencies,
+					normalized.programFunctionDependencies,
+				))
 		) {
 			throw new Error(`Core analysis key ${definition.key} has conflicting dependencies`);
 		}
-		this.#registered.set(definition.key, {
-			scope: definition.scope,
-			functionDependencies: [...functionDependencies],
-			programDependencies: [...programDependencies],
-			programFunctionDependencies: [...programFunctionDependencies],
-		});
+		this.#registered.set(definition.key, normalized);
 		this.#validatedDefinitions.add(definition);
 	}
 
@@ -343,19 +359,20 @@ export class CoreAnalysisManager {
 		}
 		const functionDependencies = definition.functionDependencies ?? [];
 		let versionIndex = 0;
-		const functionMatches = (functionId: CoreFunctionId): boolean => {
-			const fn = this.#program.function(functionId);
+		if (request.scope === "function") {
+			const fn = this.#program.function(request.function);
 			for (let index = 0; index < functionDependencies.length; index++) {
 				const domain = functionDependencies[index]!;
 				if (fn.version(domain) !== cached.functionVersions[versionIndex++]) return false;
 			}
-			return true;
-		};
-		if (request.scope === "function") {
-			if (!functionMatches(request.function)) return false;
 		} else if (request.scope === "scc") {
 			for (const functionId of sortedFunctions(request.functions)) {
-				if (!functionMatches(functionId)) return false;
+				const fn = this.#program.function(functionId);
+				for (let index = 0; index < functionDependencies.length; index++) {
+					const domain = functionDependencies[index]!;
+					if (fn.version(domain) !== cached.functionVersions[versionIndex++])
+						return false;
+				}
 			}
 		} else {
 			for (let index = 0; index < functionDependencies.length; index++) {
@@ -371,10 +388,10 @@ export class CoreAnalysisManager {
 	}
 
 	#contextIdentity<Result>(definition: CoreAnalysisDefinition<Result>): unknown {
-		if (this.#contextIdentities.has(definition)) {
-			return this.#contextIdentities.get(definition);
-		}
-		const identity = definition.contextIdentity?.(this.#context);
+		if (definition.contextIdentity === undefined) return undefined;
+		const known = this.#contextIdentities.get(definition);
+		if (known !== undefined || this.#contextIdentities.has(definition)) return known;
+		const identity = definition.contextIdentity(this.#context);
 		this.#contextIdentities.set(definition, identity);
 		return identity;
 	}

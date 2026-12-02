@@ -6,7 +6,12 @@ import type {
 import { CoreEditor } from "./core-editor.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+	CoreValueId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CORE_PROGRAM_FLOW_BODY } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -42,12 +47,10 @@ function globalWrites(fn: CoreFunctionStore): ReadonlyArray<GlobalWrite> {
 		);
 	};
 	const writes: Array<GlobalWrite> = [];
-	for (const instruction of fn.instructionIds()) {
-		if (
-			fn.instructionCode(instruction) !== Op.storeGlobal ||
-			fn.kernel.instructionOperandCount(instruction) !== 1
-		)
-			continue;
+	for (const instruction of fn
+		.opcodeSites()
+		.instructions([Op.storeGlobal as CoreOpcodeId])) {
+		if (fn.kernel.instructionOperandCount(instruction) !== 1) continue;
 		const slot = fn.instructionAttributes(instruction).index;
 		if (typeof slot !== "number") continue;
 		const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));

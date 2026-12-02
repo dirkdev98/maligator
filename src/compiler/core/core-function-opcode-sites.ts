@@ -31,14 +31,28 @@ export class CoreFunctionOpcodeSites {
 		return false;
 	}
 
+	/** Sites of `opcodes` in instruction ID order, which passes choose candidates in. */
 	instructions(opcodes: ReadonlyArray<CoreOpcodeId>): Array<CoreInstructionId> {
 		const result: Array<CoreInstructionId> = [];
+		const heads: Array<number> = [];
 		for (const opcode of opcodes) {
-			for (let site = this.#first[opcode] ?? -1; site >= 0; site = this.#next[site]! - 1)
-				result.push(site as CoreInstructionId);
+			const first = this.#first[opcode];
+			if (first !== undefined) heads.push(first);
 		}
-		// Passes choose candidates in instruction ID order across opcode families.
-		if (opcodes.length > 1) result.sort((left, right) => left - right);
+		// Each chain ascends, so repeatedly taking the lowest head merges them in order.
+		while (heads.length > 0) {
+			let lowest = 0;
+			for (let index = 1; index < heads.length; index++)
+				if (heads[index]! < heads[lowest]!) lowest = index;
+			const site = heads[lowest]!;
+			result.push(site as CoreInstructionId);
+			const next = this.#next[site]! - 1;
+			if (next >= 0) heads[lowest] = next;
+			else {
+				heads[lowest] = heads[heads.length - 1]!;
+				heads.pop();
+			}
+		}
 		return result;
 	}
 }

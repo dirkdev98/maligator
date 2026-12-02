@@ -184,10 +184,11 @@ import type {
 	CoreFunctionId,
 	CoreInstructionId,
 	CoreInstructionEffects,
+	CoreOpcodeId,
 	CoreRepresentation,
 	CoreValueId,
 } from "./core-ir.ts";
-import { coreInstructionId } from "./core-ir.ts";
+import { coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import { coreEvaluatorGlobalWrites, coreGlobalSlotUses } from "./core-module-globals.ts";
 import type { CoreGlobalSlotUses } from "./core-module-globals.ts";
 import { coreArgumentObservation } from "./core-native-entry-analysis.ts";
@@ -200,6 +201,7 @@ import {
 	instantiateNativeInvocation,
 } from "./core-native-invocations.ts";
 import type { CoreNativeInvocation } from "./core-native-invocations.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import { coreModulePrivateNames } from "./core-private-names.ts";
 import type { CoreModulePrivateNameIndex } from "./core-private-names.ts";
@@ -530,6 +532,11 @@ function immutableCaptureValue(
 	} else if (!flow.instructionDominatesBlock(from, to)) return undefined;
 	return caller.kernel.operandAt(caller.kernel.instructionOperandStart(store));
 }
+
+const MAPPED_REST_FORWARDING_OPCODES: ReadonlyArray<CoreOpcodeId> = [
+	Op.callRestArguments,
+	Op.constructRestArguments,
+].map(coreOpcodeId);
 
 const CAPTURE_ENVIRONMENT_REBINDS = new Set([
 	"envPush",
@@ -971,19 +978,11 @@ function inlineTarget(
 		fn.metadata.capturedCount !== 0
 	)
 		return undefined;
-	let hasArgumentSnapshots = false;
-	const restProducers: Array<CoreInstructionId> = [];
-	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode === "loadArgument") hasArgumentSnapshots = true;
-		if (
-			(opcode === "callRestArguments" || opcode === "constructRestArguments") &&
-			fn.instructionAttributes(instruction).mappedArguments === true
-		)
-			return undefined;
-		if (opcode === "createRestArgumentsState") restProducers.push(instruction);
-	}
+	const sites = fn.opcodeSites();
+	const hasArgumentSnapshots = sites.hasAny([Op.loadArgument]);
+	for (const instruction of sites.instructions(MAPPED_REST_FORWARDING_OPCODES))
+		if (fn.instructionAttributes(instruction).mappedArguments === true) return undefined;
+	const restProducers = sites.instructions([Op.createRestArgumentsState as CoreOpcodeId]);
 	if (restProducers.length > 0) {
 		// Linear forwarding creates and consumes a fresh state in one expansion.
 		// A caller suspension cannot divide that lifetime when the callee cannot suspend.

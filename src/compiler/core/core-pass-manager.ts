@@ -8,7 +8,7 @@ import {
 } from "./core-function-features.ts";
 import { verifyCoreChangeSet } from "./core-ir-verifier.ts";
 import type { CoreVerificationProfile } from "./core-ir-verifier.ts";
-import type { CoreFunctionId, CoreOpcodeId } from "./core-ir.ts";
+import type { CoreFunctionId, CoreOpcodeId, CoreOpcodeRegistry } from "./core-ir.ts";
 import { CoreLocalOptimizer, CoreLocalRuleRegistry } from "./core-local-optimizer.ts";
 import type { CoreLocalOptimizerOptions } from "./core-local-optimizer.ts";
 import { CORE_OPTIMIZATION_OWNER } from "./core-optimization-owners.ts";
@@ -22,6 +22,7 @@ import type {
 	CoreFunctionPass,
 	CoreFunctionPassAdmissionContext,
 	CoreOptimizationStage,
+	CorePassWakeKind,
 } from "./core-pass.ts";
 import type { CoreChangeSet, CoreProgram } from "./core-store.ts";
 
@@ -56,13 +57,42 @@ export interface CoreFunctionPassSchedulerOptions {
 	>;
 }
 
-function wakesForChanges(pass: CoreFunctionPass, changes: CoreChangeSet): boolean {
-	for (const wake of pass.wakesOn) {
-		if (changes.domains.includes(wake as never)) return true;
-		if (changes.programDomains.includes(wake as never)) return true;
-	}
-	return false;
+// A function and a program domain with the same name share a bit, because a pass
+// wakes on a name in either list of a change set.
+const WAKE_BITS: Readonly<Record<CorePassWakeKind, number>> = {
+	body: 1 << 0,
+	cfg: 1 << 1,
+	exceptionFlow: 1 << 2,
+	calls: 1 << 3,
+	memoryEffects: 1 << 4,
+	facts: 1 << 5,
+	normalResults: 1 << 6,
+	representations: 1 << 7,
+	specializationInputs: 1 << 8,
+	functions: 1 << 9,
+	data: 1 << 10,
+	sourcePositions: 1 << 11,
+};
+
+function wakeMask(domains: ReadonlyArray<CorePassWakeKind>): number {
+	let mask = 0;
+	for (const domain of domains) mask |= WAKE_BITS[domain];
+	return mask;
 }
+
+/** What scheduling needs from a validated pass, resolved against one opcode registry. */
+interface CoreFunctionPassPlan {
+	readonly wakes: number;
+	readonly requiredOpcodes: ReadonlyArray<CoreOpcodeId> | undefined;
+	readonly candidateOpcodes: ReadonlyArray<CoreOpcodeId> | undefined;
+}
+
+// Every function's scheduler runs the same pass objects, so validation and opcode
+// resolution happen once per registry rather than once per function.
+const passPlans = new WeakMap<
+	CoreOpcodeRegistry,
+	WeakMap<CoreFunctionPass, CoreFunctionPassPlan>
+>();
 
 function passOwner(pass: CoreFunctionPass): CoreOptimizationOwnerId {
 	switch (pass.name) {
@@ -91,7 +121,7 @@ export class CoreFunctionPassScheduler {
 	readonly #localRules: CoreLocalRuleRegistry | undefined;
 	readonly #localBudget: CoreFunctionPassSchedulerOptions["localOptimizationBudget"];
 	readonly #features: CoreFunctionFeatureIndex;
-	readonly #passOpcodeIds = new WeakMap<CoreFunctionPass, ReadonlyArray<CoreOpcodeId>>();
+	readonly #passPlans: WeakMap<CoreFunctionPass, CoreFunctionPassPlan>;
 	readonly #passContexts = new WeakMap<CoreFunctionPass, CoreFunctionPassContextDriver>();
 	readonly #admissionContext: CoreFunctionPassAdmissionContext;
 	#localSeeded = false;
@@ -128,6 +158,12 @@ export class CoreFunctionPassScheduler {
 		this.#features =
 			options.featureIndex ??
 			new CoreFunctionFeatureIndex(program, this.#localRules?.dispatch);
+		let plans = passPlans.get(program.registry);
+		if (plans === undefined) {
+			plans = new WeakMap();
+			passPlans.set(program.registry, plans);
+		}
+		this.#passPlans = plans;
 		if (
 			!Number.isSafeInteger(this.#optionalMaxRunsPerWorkItem) ||
 			this.#optionalMaxRunsPerWorkItem < 1
@@ -142,7 +178,10 @@ export class CoreFunctionPassScheduler {
 		initialChanges?: ReadonlyArray<CoreChangeSet>,
 		seed: CoreFunctionPassSeedOptions = {},
 	): ReadonlyArray<CoreChangeSet> {
-		for (const pass of passes) this.#validatePass(stage, pass);
+		const plans = passes.map((pass) => this.#plan(stage, pass));
+		const contexts = new Array<CoreFunctionPassContextDriver | undefined>(passes.length);
+		const contextFor = (passIndex: number) =>
+			(contexts[passIndex] ??= this.#passContext(passes[passIndex]!, plans[passIndex]!));
 		const localKey = passes.length;
 		const queue: Array<number> = [];
 		const deferred: Array<number> = [];
@@ -178,9 +217,10 @@ export class CoreFunctionPassScheduler {
 					pass.requiredFunctionFeatures
 			)
 				return;
+			const requiredOpcodes = plans[passIndex]!.requiredOpcodes;
 			if (
-				pass.requiredFunctionOpcodesAny !== undefined &&
-				!this.#features.hasAnyOpcode(this.#functionId, this.#opcodeIds(pass))
+				requiredOpcodes !== undefined &&
+				!this.#features.hasAnyOpcode(this.#functionId, requiredOpcodes)
 			)
 				return;
 			status[passIndex] = previous | PASS_PENDING;
@@ -218,8 +258,9 @@ export class CoreFunctionPassScheduler {
 				);
 			}
 			if (enqueueLocalWork) enqueueLocal(changes);
+			const changed = wakeMask(changes.domains) | wakeMask(changes.programDomains);
 			for (let passIndex = 0; passIndex < passes.length; passIndex++) {
-				if (wakesForChanges(passes[passIndex]!, changes)) enqueuePass(passIndex);
+				if ((plans[passIndex]!.wakes & changed) !== 0) enqueuePass(passIndex);
 			}
 		};
 		if (initialChanges === undefined) {
@@ -283,7 +324,7 @@ export class CoreFunctionPassScheduler {
 				continue;
 			}
 			const candidateContext =
-				pass.candidates === undefined ? undefined : this.#passContext(pass);
+				pass.candidates === undefined ? undefined : contextFor(key);
 			const candidates = candidateContext?.candidateInstructions();
 			if (candidates?.length === 0) {
 				status[key] = PASS_UNCHANGED;
@@ -315,7 +356,7 @@ export class CoreFunctionPassScheduler {
 			const passStartedAt = this.#report.collectsDetails ? Date.now() : 0;
 			const remainingEdits = pass.budget.maxEdits - used.edits;
 			const owner = passOwner(pass);
-			const passContext = candidateContext ?? this.#passContext(pass);
+			const passContext = candidateContext ?? contextFor(key);
 			const context = passContext.prepare(remainingEdits);
 			const changes = this.#report.collectsDetails
 				? this.#report.measureOwner(owner, () => run(context))
@@ -346,10 +387,39 @@ export class CoreFunctionPassScheduler {
 		return appliedChanges;
 	}
 
-	#validatePass(stage: CoreOptimizationStage, pass: CoreFunctionPass): void {
+	#plan(stage: CoreOptimizationStage, pass: CoreFunctionPass): CoreFunctionPassPlan {
 		if (pass.stage !== stage) {
 			throw new Error(`Core pass ${pass.name} belongs to ${pass.stage}, not ${stage}`);
 		}
+		const known = this.#passPlans.get(pass);
+		if (known !== undefined) return known;
+		this.#validatePass(pass);
+		const registry = this.#program.registry;
+		let complete = true;
+		const resolve = (opcodes: ReadonlyArray<string>) =>
+			opcodes.flatMap((opcode) => {
+				const descriptor = registry.get(opcode);
+				if (descriptor !== undefined) return [descriptor.id];
+				complete = false;
+				return [];
+			});
+		const plan: CoreFunctionPassPlan = Object.freeze({
+			wakes: wakeMask(pass.wakesOn),
+			requiredOpcodes:
+				pass.requiredFunctionOpcodesAny === undefined
+					? undefined
+					: resolve(pass.requiredFunctionOpcodesAny),
+			candidateOpcodes:
+				pass.candidates === undefined
+					? undefined
+					: [...new Set(resolve(pass.candidates.opcodes))],
+		});
+		// The registry can still define a missing opcode, which must then reach the pass.
+		if (complete) this.#passPlans.set(pass, plan);
+		return plan;
+	}
+
+	#validatePass(pass: CoreFunctionPass): void {
 		if (pass.name.length === 0) throw new Error("Core pass name is empty");
 		if (
 			pass.requiredFunctionFeatures !== undefined &&
@@ -383,18 +453,10 @@ export class CoreFunctionPassScheduler {
 		}
 	}
 
-	#opcodeIds(pass: CoreFunctionPass): ReadonlyArray<CoreOpcodeId> {
-		let ids = this.#passOpcodeIds.get(pass);
-		if (ids !== undefined) return ids;
-		ids = pass.requiredFunctionOpcodesAny!.flatMap((opcode) => {
-			const descriptor = this.#program.registry.get(opcode);
-			return descriptor === undefined ? [] : [descriptor.id];
-		});
-		this.#passOpcodeIds.set(pass, ids);
-		return ids;
-	}
-
-	#passContext(pass: CoreFunctionPass): CoreFunctionPassContextDriver {
+	#passContext(
+		pass: CoreFunctionPass,
+		plan: CoreFunctionPassPlan,
+	): CoreFunctionPassContextDriver {
 		let context = this.#passContexts.get(pass);
 		if (context === undefined) {
 			context = new CoreFunctionPassContextDriver(
@@ -403,6 +465,7 @@ export class CoreFunctionPassScheduler {
 				this.#analyses,
 				pass,
 				this.#functionId,
+				plan.candidateOpcodes,
 			);
 			this.#passContexts.set(pass, context);
 		}

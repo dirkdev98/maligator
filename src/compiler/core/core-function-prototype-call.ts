@@ -7,6 +7,7 @@ import type {
 	CoreBlockId,
 	CoreFunctionId,
 	CoreInstructionId,
+	CoreOpcodeId,
 	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
@@ -115,10 +116,10 @@ export function coreBindingWrites(
 	>();
 	for (const functionId of functions) {
 		const fn = program.function(functionId);
-		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionCode(instruction) < 0) continue;
+		for (const instruction of fn
+			.opcodeSites()
+			.instructions([Op.storeGlobal as CoreOpcodeId, Op.storeCaptured as CoreOpcodeId])) {
 			const opcode = fn.instructionOpcodeName(instruction);
-			if (opcode !== "storeGlobal" && opcode !== "storeCaptured") continue;
 			const key = coreBindingKey(fn, instruction, opcode);
 			if (key === undefined) continue;
 			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));

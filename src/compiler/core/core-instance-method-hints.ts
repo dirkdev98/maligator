@@ -3,8 +3,13 @@ import {
 	coreCommonJsRequiredModule,
 	coreDirectCreatedFunction,
 } from "./core-ir-call-targets.ts";
-import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
-import { coreFunctionId, coreInstructionId } from "./core-ir.ts";
+import type {
+	CoreFunctionId,
+	CoreInstructionId,
+	CoreOpcodeId,
+	CoreValueId,
+} from "./core-ir.ts";
+import { coreFunctionId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -283,6 +288,16 @@ function addHint(
 	hints.set(stringIndex, targets);
 }
 
+// Every opcode the hint scan below reads.
+const HINT_SOURCE_OPCODES: ReadonlyArray<CoreOpcodeId> = [
+	Op.createObjectShaped,
+	Op.storePropertyStatic,
+	Op.storeProperty,
+	Op.storeGlobal,
+	Op.storeCaptured,
+	Op.defineProperty,
+].map(coreOpcodeId);
+
 export function coreInstanceMethodHints(
 	program: CoreProgram,
 	context?: CoreCompilationContext,
@@ -301,8 +316,7 @@ export function coreInstanceMethodHints(
 	const propertyStores: Array<FunctionPropertyStore> = [];
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
-		for (const instruction of fn.instructionIds()) {
-			if (fn.instructionCode(instruction) < 0) continue;
+		for (const instruction of fn.opcodeSites().instructions(HINT_SOURCE_OPCODES)) {
 			const opcode = fn.instructionOpcodeName(instruction);
 			if (opcode === "createObjectShaped" && fn.metadata.toolchain !== true) {
 				literals.push({ fn, instruction });
