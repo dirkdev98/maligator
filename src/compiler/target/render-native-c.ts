@@ -14867,7 +14867,12 @@ class NativeInstructionEmission {
 							`r${instruction.dst} = ${this.callValue(instruction.dst, parsed)};`,
 							this.callPoll(),
 						];
-					} else if ((kind & COMPILER_VALUE_KIND_NUMBER) !== 0) {
+					} else if (
+						(kind & COMPILER_VALUE_KIND_NUMBER) !== 0 &&
+						// A projected RegExp capture parses its number from the subject's range below.
+						this.context.nativeRegExpExecProjectionAction?.role !== "number" &&
+						this.context.nativeRegExpIteratorProjectionAction?.role !== "number"
+					) {
 						guard =
 							kind === COMPILER_VALUE_KIND_NUMBER
 								? "true"
