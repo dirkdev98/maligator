@@ -26,6 +26,21 @@ replace("aaa;aa", /a+/y, "#");
 replace("aaa;aa", /a+/g, "#");
 replace("a;a;ab;a", /a(?=$|;)/g, "x");
 replace("ab b ab", /(a)?(b)/g, "$2:$1");
+const named = /(?:(?<leaf>a)|(?<leaf>b))(?<tail>.)?/g;
+for (const source of ["aba", "a😀b"]) {
+	observations.push(
+		source.replaceAll(named, "$&:$1:$<leaf>:$<tail>:$<missing>:$$<leaf>"),
+	);
+}
+observations.push("a".replace(/(a)/, "$<absent$1>"));
+const changedGroups = /(?<old>a)/;
+changedGroups.lastIndex = {
+	valueOf() {
+		changedGroups.compile("(?<fresh>b)");
+		return 0;
+	},
+};
+observations.push("b".replace(changedGroups, "$<old>/$<fresh>"));
 replace("aabczabz", /(([a-c]{1,3})z)/g, "$2/$1");
 replace("xabccc", /((ab)(c+))$/g, "$3/$2/$1");
 replace("bab", /((a{0})b)/g, "$2/$1");
@@ -42,6 +57,17 @@ Object.defineProperty(customExec, "exec", {
 	},
 });
 observations.push("xyz".replace(customExec, "!"), execCalls);
+let groupReads = 0;
+const customGroups = {
+	get leaf() {
+		return ++groupReads;
+	},
+};
+const customNamed = /(?<leaf>a)/;
+Object.defineProperty(customNamed, "exec", {
+	value: () => ({ 0: "a", index: 0, length: 1, groups: customGroups }),
+});
+observations.push("a".replace(customNamed, "$<leaf>:$<leaf>"), groupReads);
 class CustomReplace extends RegExp {
 	[Symbol.replace](source) {
 		return source.length;

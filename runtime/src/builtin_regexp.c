@@ -1047,6 +1047,18 @@ static inline MalRegExpGroupLayout *regexp_group_layout(MalVm *vm, MalRegExpObje
     return re->group_layout != nullptr ? re->group_layout : regexp_group_layout_create(vm, re);
 }
 
+static u32 regexp_participating_named_capture(
+    const MalRegExpGroupLayout *layout, const int32_t *offsets, const MalString *name
+) {
+    for (u32 i = 0; i < layout->count; i++) {
+        const MalRegExpNamedCapture *capture = &layout->captures[i];
+        if (offsets[2 * capture->capture] >= 0 && mal_string_equals(capture->name, name)) {
+            return capture->capture;
+        }
+    }
+    return UINT32_MAX;
+}
+
 // Both named views select values from their already built numeric captures. In
 // particular, an indices name must reuse that capture's pair, even when another
 // capture has the same range. Duplicate names select the participating alternative.
@@ -1474,15 +1486,7 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
                 }
                 u32 capture_index = request == nullptr ? projection->indices[i] : request->capture_index;
                 if (request != nullptr && request->kind == MAL_REGEXP_PROJECT_NAMED_CAPTURE) {
-                    capture_index = UINT32_MAX;
-                    for (u32 named = 0; named < layout->count; named++) {
-                        const MalRegExpNamedCapture *capture = &layout->captures[named];
-                        if (mal_string_equals(capture->name, request->name) &&
-                            caps[2 * capture->capture] >= 0) {
-                            capture_index = capture->capture;
-                            break;
-                        }
-                    }
+                    capture_index = regexp_participating_named_capture(layout, caps, request->name);
                 }
                 MalValue value = mal_value_new_undefined();
                 int32_t capture_start = capture_index == UINT32_MAX ? -1 : caps[2 * capture_index];
@@ -2672,20 +2676,15 @@ static MalValue regexp_proto_match(MalVm *vm, MalValue this_value, const MalValu
     }
 }
 
-// ---------------------------------------------------------------------------
-// GetSubstitution + RegExp.prototype[@@replace]
-// ---------------------------------------------------------------------------
-
-// GetSubstitution(matched, str, position, captures[], capture_count, named, replacement).
-// Captures are either ToString'd strings or undefined, or match-offset pairs
-// into str (-1 when unmatched) whose matched text is str's own range; named is
-// the groups object or undefined. Appends the expanded replacement into `out`.
 typedef struct RegexpSubstitutionMatch {
     MalString *matched;
     usize matched_offset;
     usize matched_length;
     const MalValue *captures;
-    const int32_t *capture_offsets;
+    // A canonical result borrows the matcher's name layout and the whole match's
+    // offset row. A custom result can supply observable getters on its groups object.
+    MalRegExpObject *regexp;
+    const int32_t *offsets;
     i64 capture_count;
 } RegexpSubstitutionMatch;
 
@@ -2711,6 +2710,7 @@ static bool regexp_get_substitution(
         MalString *inserted = nullptr;
         usize inserted_offset = 0;
         usize inserted_length = 0;
+        i64 capture = -1;
         if (next == '$') {
             // Keep the first `$` as the end of the literal run; skip the second.
             if (!regexp_builder_append_range(vm, out, replacement, literal_start, i + 1 - literal_start)) {
@@ -2742,66 +2742,72 @@ static bool regexp_get_substitution(
                 c16 second = mal_string_code_unit_at(replacement, i + 2);
                 if (second >= '0' && second <= '9') two = one * 10 + (second - '0');
             }
-            i64 n = -1;
             if (two >= 1 && two <= capture_count) {
-                n = two;
+                capture = two;
                 consumed = 3;
             } else if (one >= 1 && one <= capture_count) {
-                n = one;
+                capture = one;
                 consumed = 2;
-            }
-            if (n < 0) {
+            } else {
                 i++;
                 continue;
             }
-            if (match->capture_offsets != nullptr) {
-                int32_t start = match->capture_offsets[2 * (n - 1)];
-                if (start >= 0) {
-                    inserted = str;
-                    inserted_offset = (usize) start;
-                    inserted_length = (usize) (match->capture_offsets[2 * (n - 1) + 1] - start);
+        } else if (next == '<' && (match->regexp != nullptr || !mal_value_is_undefined(named))) {
+            const MalRegExpGroupLayout *layout = nullptr;
+            if (match->regexp != nullptr) {
+                layout = regexp_group_layout(vm, match->regexp);
+                if (layout == nullptr) return false;
+                if (layout->count == 0) {
+                    i++;
+                    continue;
                 }
-            } else if (!mal_value_is_undefined(match->captures[n - 1])) {
-                inserted = mal_value_to_string(match->captures[n - 1]);
-                inserted_length = mal_string_length(inserted);
             }
-        } else if (next == '<' && !mal_value_is_undefined(named)) {
-            // $<name>
             usize close = i + 2;
             while (close < rlen && mal_string_code_unit_at(replacement, close) != '>') close++;
             if (close == rlen) {
                 i++;
                 continue;
             }
-            if (!regexp_builder_append_range(vm, out, replacement, literal_start, i - literal_start)) {
-                return false;
-            }
-            usize name_length = close - (i + 2);
-            c16 stack_name[64];
-            c16 *name_units = name_length <= countof(stack_name)
-                ? stack_name : malloc(sizeof(c16) * name_length);
-            if (name_units == nullptr) abort();
-            mal_string_copy_range_to(replacement, i + 2, name_length, name_units);
-            MalString *name = mal_property_atomize_string(
-                vm, mal_string_new_copy(&vm->heap, name_units, name_length));
-            if (name_units != stack_name) free(name_units);
-            MalValue value;
-            if (!mal_vm_get_property(vm, named, (MalKey){.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)}, &value)) {
-                return false;
-            }
-            if (!mal_value_is_undefined(value)) {
-                MalString *value_str;
-                if (!mal_vm_to_string(vm, value, &value_str)) {
+            MalString *name = mal_string_new_slice(&vm->heap, replacement, i + 2, close - (i + 2));
+            consumed = close + 1 - i;
+            if (layout != nullptr) {
+                u32 index = regexp_participating_named_capture(layout, match->offsets, name);
+                if (index != UINT32_MAX) capture = index;
+            } else {
+                if (!regexp_builder_append_range(vm, out, replacement, literal_start, i - literal_start)) {
                     return false;
                 }
-                if (!regexp_builder_append_string(vm, out, value_str)) return false;
+                MalKey key = {
+                    .kind = MAL_KEY_STRING,
+                    .value = mal_value_from_string(mal_property_atomize_string(vm, name)),
+                };
+                MalValue value;
+                if (!mal_vm_get_property(vm, named, key, &value)) return false;
+                if (!mal_value_is_undefined(value)) {
+                    MalString *value_str;
+                    if (!mal_vm_to_string(vm, value, &value_str) ||
+                        !regexp_builder_append_string(vm, out, value_str)) return false;
+                }
+                i = close + 1;
+                literal_start = i;
+                continue;
             }
-            i = close + 1;
-            literal_start = i;
-            continue;
         } else {
             i++;
             continue;
+        }
+        if (capture >= 0) {
+            if (match->offsets != nullptr) {
+                int32_t start = match->offsets[2 * capture];
+                if (start >= 0) {
+                    inserted = str;
+                    inserted_offset = (usize) start;
+                    inserted_length = (usize) (match->offsets[2 * capture + 1] - start);
+                }
+            } else if (!mal_value_is_undefined(match->captures[capture - 1])) {
+                inserted = mal_value_to_string(match->captures[capture - 1]);
+                inserted_length = mal_string_length(inserted);
+            }
         }
         if (!regexp_builder_append_range(vm, out, replacement, literal_start, i - literal_start) ||
             (inserted != nullptr &&
@@ -2814,16 +2820,14 @@ static bool regexp_get_substitution(
     return regexp_builder_append_range(vm, out, replacement, literal_start, rlen - literal_start);
 }
 
-static bool regexp_template_has_dollar(MalString *replacement, bool named_only) {
-    if (!named_only && replacement->storage < MAL_STRING_STORAGE_DEPENDENT && replacement->latin1) {
+static bool regexp_template_has_dollar(MalString *replacement) {
+    if (replacement->storage < MAL_STRING_STORAGE_DEPENDENT && replacement->latin1) {
         MalStringSegment segment = mal_string_flat_segment(replacement);
         return segment.length != 0 && memchr(segment.latin1_units, '$', segment.length) != nullptr;
     }
     usize length = mal_string_length(replacement);
     for (usize i = 0; i < length; i++) {
-        if (mal_string_code_unit_at(replacement, i) != '$') continue;
-        if (!named_only) return true;
-        if (i + 1 < length && mal_string_code_unit_at(replacement, i + 1) == '<') return true;
+        if (mal_string_code_unit_at(replacement, i) == '$') return true;
     }
     return false;
 }
@@ -2903,7 +2907,8 @@ static MalValue regexp_canonical_replace(
             .matched = s,
             .matched_offset = position,
             .matched_length = (usize) (pairs[1] - pairs[0]),
-            .capture_offsets = pairs + 2,
+            .regexp = re,
+            .offsets = pairs,
             .capture_count = offsets.groups - 1,
         };
         if (!regexp_builder_append_range(
@@ -3045,10 +3050,9 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
         if (functional && !regexp_source_may_name_groups(canonical->source)) {
             return regexp_canonical_replace_function(vm, canonical, this_value, s, replace_value);
         }
-        bool literal = !functional && !regexp_template_has_dollar(replace_string, false);
-        if (!functional && (literal || !regexp_template_has_dollar(replace_string, true) ||
-                !regexp_source_may_name_groups(canonical->source))) {
-            return regexp_canonical_replace(vm, canonical, this_value, s, replace_string, literal);
+        if (!functional) {
+            return regexp_canonical_replace(vm, canonical, this_value, s, replace_string,
+                !regexp_template_has_dollar(replace_string));
         }
     }
 
