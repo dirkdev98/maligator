@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { generate } from "./generator.ts";
 import type { Program } from "./generator.ts";
 import type { Phase, PhaseValues } from "./perf.ts";
+import { programText } from "./program.ts";
 import { digest, root } from "./runner.ts";
 
 export interface Repro {
@@ -49,7 +50,7 @@ export async function regenerate(
 			generate: typeof generate;
 		};
 		const program = historical.generate(seed, recipe);
-		if (expected !== undefined && digest(program.source) !== expected)
+		if (expected !== undefined && digest(programText(program)) !== expected)
 			throw new Error("Source digest mismatch");
 		return program;
 	} finally {

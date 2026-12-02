@@ -1,10 +1,11 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { BatchReport } from "./fuzz/batch.ts";
 import { generate, maxPhaseIterations } from "./fuzz/generator.ts";
 import { listIssues, reconcile } from "./fuzz/issues.ts";
 import { confirmation, phases } from "./fuzz/perf.ts";
+import { programText, writeProgram } from "./fuzz/program.ts";
 import { regenerate, revision } from "./fuzz/replay.ts";
 import { compare, digest } from "./fuzz/runner.ts";
 
@@ -34,7 +35,7 @@ async function main() {
 			digest: { type: "string" },
 			perf: { type: "boolean" },
 			iterations: { type: "string" },
-			cases: { type: "string", default: "600" },
+			cases: { type: "string", default: "800" },
 			base: { type: "string" },
 			shard: { type: "string", default: "0" },
 			shards: { type: "string", default: "1" },
@@ -56,10 +57,14 @@ async function main() {
 		const program = values.generator
 			? await regenerate(seed, recipe, values.generator, values.digest)
 			: generate(seed, recipe);
-		if (values.digest && digest(program.source) !== values.digest)
+		if (values.digest && digest(programText(program)) !== values.digest)
 			throw new Error("Source digest mismatch");
-		if (command === "print") process.stdout.write(program.source);
-		else {
+		if (command === "print") {
+			if (values.directory) {
+				mkdirSync(values.directory);
+				writeProgram(program, values.directory);
+			} else process.stdout.write(programText(program));
+		} else {
 			const counts = values.iterations
 				?.split(",")
 				.map((n) => integer("phase iterations", n, 1, maxPhaseIterations));

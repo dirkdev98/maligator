@@ -5,6 +5,7 @@ import { decisions, issueBody } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
+import { programText } from "../scripts/fuzz/program.ts";
 import { classify, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
@@ -62,11 +63,12 @@ function finding(seed: number): Finding {
 		repro: {
 			seed,
 			signature,
-			digest: digest(p.source),
+			digest: digest(programText(p)),
 			recipe: p.choices,
 			generator: tested,
 		},
 		source: p.source,
+		files: p.files,
 		result: {
 			...agreed,
 			verdict: "divergence",
@@ -101,7 +103,7 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 
 it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
 	for (const [seed, primordials] of [
-		[3082943034, "mutable"],
+		[3219462341, "mutable"],
 		[42, "locked"],
 	] as const) {
 		const program = generate(seed);
@@ -201,7 +203,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(2967671628);
+	const program = generate(3929271828);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
@@ -264,20 +266,20 @@ it("rejects noisy confirmations even if every paired ratio is five", () => {
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
-	const original = generate(3824943430);
+	const original = generate(3816266512);
 	const choices = [...original.choices];
 	choices[2] = 0;
 	choices[3] = 0;
-	const variant = generate(3824943430, choices);
+	const variant = generate(3816266512, choices);
 	const signature = perfSignature(original, "after");
 	expect(original.source).not.toBe(variant.source);
 	expect(perfSignature(variant, "after")).toBe(signature);
 	const operation = [...choices];
 	operation[1] = 0;
-	expect(perfSignature(generate(3824943430, operation), "after")).not.toBe(signature);
+	expect(perfSignature(generate(3816266512, operation), "after")).not.toBe(signature);
 	const different = [...choices];
 	different[4] = 0;
-	expect(perfSignature(generate(3824943430, different), "after")).not.toBe(signature);
+	expect(perfSignature(generate(3816266512, different), "after")).not.toBe(signature);
 	expect(perfSignature(original, "before")).not.toBe(signature);
 });
 
@@ -365,4 +367,19 @@ it("keeps a closed performance signature closed on rediscovery", () => {
 	expect(decisions([existing], { ...report(), findings: [cliff] })).toEqual([
 		{ action: "recurrence", number: 1 },
 	]);
+});
+
+it("hashes every path and file in a module case independently of insertion order", () => {
+	const entry = generate(42);
+	const files = { "input.json": "1", "reader.cjs": "module.exports = 2;" };
+	const hash = (extra: Record<string, string>) =>
+		digest(programText({ ...entry, files: extra }));
+	expect(hash(files)).toBe(
+		hash({ "reader.cjs": files["reader.cjs"], "input.json": "1" }),
+	);
+	expect(hash(files)).not.toBe(hash({ ...files, "input.json": "2" }));
+	expect(hash(files)).not.toBe(
+		hash({ "moved.json": "1", "reader.cjs": files["reader.cjs"] }),
+	);
+	expect(hash(files)).not.toBe(digest(programText({ ...entry, source: "", files })));
 });

@@ -10,6 +10,7 @@ import {
 import type { Program } from "./generator.ts";
 import { confirmationPairs, phases, screens, validIterations } from "./perf.ts";
 import type { Measurement, PhaseValues } from "./perf.ts";
+import { writeProgram } from "./program.ts";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
 function buildConfig(program: Program) {
@@ -37,6 +38,7 @@ type Status =
 	| "unstable";
 interface Outcome {
 	status: Status;
+	signal?: string;
 	output: string;
 	runs: number;
 	hotOutput?: string;
@@ -94,10 +96,32 @@ const productFailures: ReadonlyArray<Status> = [
 function failureClass(outcome: Outcome): string {
 	if (outcome.status !== "execution failure") return outcome.status;
 	return (
+		outcome.signal ??
 		/SIG[A-Z0-9]+/.exec(outcome.output)?.[0] ??
 		/^exit -?\d+/.exec(outcome.output)?.[0] ??
 		"malformed output"
 	);
+}
+
+const externalTerminations = new Set(["SIGKILL", "SIGTERM", "SIGINT", "SIGHUP"]);
+
+function recordProcessError(
+	outcome: Outcome,
+	error: unknown,
+	failure: "build failure" | "execution failure",
+) {
+	if (error instanceof PerformanceProcessInterruptedError) throw error;
+	outcome.signal =
+		error instanceof Error
+			? /^process terminated by (SIG[A-Z0-9]+):/.exec(error.message)?.[1]
+			: undefined;
+	// The OOM killer and runner shutdowns end processes with these signals, so they say
+	// nothing about the program; any other signal is a crash the program caused.
+	outcome.status =
+		outcome.signal === undefined || externalTerminations.has(outcome.signal)
+			? "infrastructure"
+			: failure;
+	outcome.output = String(error).slice(-2000);
 }
 
 function sameOutput(a: Outcome, b: Outcome) {
@@ -250,7 +274,10 @@ export async function compare(
 	program: Program,
 	all: boolean,
 	deadline = Infinity,
-	perf: { iterations?: PhaseValues; confirm?: "always" | "screen" | "never" } = {},
+	options: {
+		iterations?: PhaseValues;
+		confirm?: "always" | "screen" | "never";
+	} = {},
 ): Promise<CaseResult> {
 	const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-"));
 	const env = executionEnvironment();
@@ -266,7 +293,7 @@ export async function compare(
 		if (time <= 0) throw new Error("Run budget exhausted");
 		return runBoundedProcess(exe, args, { cwd, environment: env, timeoutMs: time });
 	};
-	let iterations = perf.iterations;
+	let iterations = options.iterations;
 	const timed = !!program.transitionKind;
 	const executables = new Map<Engine, string>([["node", process.execPath]]);
 	const execute = async (
@@ -309,12 +336,7 @@ export async function compare(
 			if (!confirming) outcome.screenMs = timing?.ms;
 			return timing?.ms;
 		} catch (error) {
-			if (error instanceof PerformanceProcessInterruptedError) throw error;
-			outcome.status =
-				error instanceof Error && error.message.startsWith("process terminated by SIG")
-					? "execution failure"
-					: "infrastructure";
-			outcome.output = String(error).slice(-2000);
+			recordProcessError(outcome, error, "execution failure");
 		}
 	};
 	const exercise = async (engine: Engine, repeat: boolean) => {
@@ -361,16 +383,11 @@ export async function compare(
 			)
 				await execute(engine);
 		} catch (error) {
-			if (error instanceof PerformanceProcessInterruptedError) throw error;
-			outcome.status =
-				error instanceof Error && error.message.startsWith("process terminated by SIG")
-					? "build failure"
-					: "infrastructure";
-			outcome.output = String(error).slice(-2000);
+			recordProcessError(outcome, error, "build failure");
 		}
 	};
 	try {
-		writeFileSync(join(cwd, "case.mjs"), program.source);
+		writeProgram(program, cwd);
 		writeFileSync(
 			join(cwd, "maligator.build.ts"),
 			`export default ${JSON.stringify(buildConfig(program))};\n`,
@@ -392,8 +409,8 @@ export async function compare(
 				};
 				measurement = { iterations, screen, pairs: [] };
 				if (
-					perf.confirm === "always" ||
-					(perf.confirm !== "never" && phases.some((phase) => screens(screen, phase)))
+					options.confirm === "always" ||
+					(options.confirm !== "never" && phases.some((phase) => screens(screen, phase)))
 				) {
 					for (let i = 0; i < confirmationPairs; i++) {
 						const first = i % 2 === 0 ? "production" : "node";

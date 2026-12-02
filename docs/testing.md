@@ -821,17 +821,30 @@ Maligator build. A different value, or a production build or run that fails wher
 completes, triggers production interpreted and development builds that classify
 it. Each case records labeled values and the configurations that agree. The
 workflow keeps the observations and incomplete stages in its artifacts.
+A crash signal in a production build or run is a finding like a different value.
+SIGKILL, SIGTERM, SIGINT and SIGHUP come from the runner, such as the OOM killer,
+so they count as infrastructure.
 
 Each program builds in its own directory. Cases that replace a built-in method
 or override an array's iterator use `engine.primordials: "mutable"`. They restore
 the method after each scenario so calibration and measurement start with the
 original built-ins. The replay result and shard report include the build config.
 
-Print a seed as a standalone module or replay it across all configurations.
+Print a seed or replay it across all configurations.
 
 ```sh
 npm run --silent fuzz -- --seed 42 > case.mjs
 npm run fuzz -- replay --seed 42
+```
+
+Single-file cases print as JavaScript. A module case prints a JSON object mapping
+each filename to its source. Its digest covers the sorted filenames and contents,
+including the entry, CommonJS modules and JSON inputs. To run either kind under
+Node, write the files to a new directory.
+
+```sh
+npm run --silent fuzz -- --seed 3041712678 --directory fuzz-case
+node fuzz-case/case.mjs
 ```
 
 The same program also times the hot loop before and after the transition. A
@@ -839,6 +852,10 @@ short pass records the original observations. Node calibrates each phase toward
 3 ms, up to 262144 iterations. Both engines then start with fresh case state
 and run the same counts, checking the amplified loop's observations as well.
 Setup, the transition, output and process startup fall outside the timers.
+Async cases time each operation through settlement of both branches and its
+queued microtask. They record completion order and settled values. Combined
+cases run both families in each iteration and change only the left family's
+state between phases.
 
 A production/Node ratio of at least 5x screens a phase for four fresh pairs
 with alternating execution order. Each Node sample must reach 1 ms. All four

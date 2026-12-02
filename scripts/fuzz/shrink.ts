@@ -1,6 +1,7 @@
 import { parseModule } from "meriyah";
 import { generate } from "./generator.ts";
 import type { Program } from "./generator.ts";
+import { programText } from "./program.ts";
 import type { CaseResult } from "./runner.ts";
 
 export async function shrink(
@@ -14,13 +15,15 @@ export async function shrink(
 	let best = original;
 	let bestResult = result;
 	// Family and operation identify the observation being reduced.
-	for (let i = best.choices.length - 1; i >= 2; i--) {
+	for (let i = best.choices.length - 1; i >= (original.fixedChoices ?? 2); i--) {
 		for (let value = 0; value < best.choices[i]!; value++) {
 			const choices = [...best.choices];
 			choices[i] = value;
 			const candidate = generate(seed, choices);
 			const observed =
-				candidate.source === best.source ? bestResult : await compare(candidate);
+				programText(candidate) === programText(best)
+					? bestResult
+					: await compare(candidate);
 			if (observed?.verdict === "divergence" && observed.signature === result.signature) {
 				best = candidate;
 				bestResult = observed;

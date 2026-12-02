@@ -7,6 +7,7 @@ import { marker } from "./issues.ts";
 import type { Issue, Report } from "./issues.ts";
 import { confirmation, perfSignature, phaseRatio, phases, screens } from "./perf.ts";
 import type { Phase } from "./perf.ts";
+import { programText } from "./program.ts";
 import { regenerate, revision } from "./replay.ts";
 import { compare, digest } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
@@ -79,7 +80,7 @@ export async function batch(options: {
 			family,
 			operation,
 			transitionKind,
-			digest: digest(program.source),
+			digest: digest(programText(program)),
 			result,
 		};
 		appendFileSync(log, `${JSON.stringify(row)}\n`);
@@ -150,6 +151,7 @@ export async function batch(options: {
 								signature: result.signature,
 							},
 							source: p.source,
+							files: p.files,
 							result,
 						});
 					}
@@ -190,13 +192,14 @@ export async function batch(options: {
 								seed,
 								generator: tested,
 								recipe: program.choices,
-								digest: digest(program.source),
+								digest: digest(programText(program)),
 								signature,
 								phase,
 								iterations: m.iterations,
 							},
 							result,
 							source: program.source,
+							files: program.files,
 						});
 					}
 				}
@@ -221,11 +224,12 @@ export async function batch(options: {
 						generator: tested,
 						recipe: reduced.choices,
 						iterations: reducedResult.iterations,
-						digest: digest(reduced.source),
+						digest: digest(programText(reduced)),
 						signature: result.signature,
 					},
 					result: reducedResult,
 					source: reduced.source,
+					files: reduced.files,
 				});
 			}
 		}

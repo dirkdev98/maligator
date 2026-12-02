@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import type { Program } from "./generator.ts";
 import { confirmation, perfSignature, phases, screens, validIterations } from "./perf.ts";
+import { programText, sources } from "./program.ts";
 import { regenerate } from "./replay.ts";
 import type { Repro } from "./replay.ts";
 import { classify, engines } from "./runner.ts";
@@ -11,9 +13,8 @@ export interface Issue {
 	state: "open" | "closed";
 	body: string | null;
 }
-export interface Finding {
+export interface Finding extends Pick<Program, "source" | "files"> {
 	repro: Repro;
-	source: string;
 	workload?: string;
 	result: CaseResult;
 }
@@ -229,7 +230,10 @@ export function issueBody(finding: Finding, report: Report): string {
 		`Tested at \`${report.tested}\` with ${report.node}. [Run](${report.link}).`,
 		`Build config: \`${JSON.stringify(result.config)}\`\n\nSeed: ${repro.seed}\n\nGenerator: \`${repro.generator}\`\n\nSource SHA-256: \`${repro.digest}\``,
 		`\`\`\`sh\n${command}\n\`\`\``,
-		`\`\`\`js\n${finding.source}\`\`\``,
+		...Object.entries(sources(finding)).map(([name, text]) => {
+			const heading = finding.files ? `\`${name}\`\n\n` : "";
+			return `${heading}\`\`\`${name.endsWith(".json") ? "json" : "js"}\n${text}\`\`\``;
+		}),
 		...engines
 			.filter((engine) => result.outcomes[engine].status !== "unexecuted")
 			.map((engine) => {
@@ -240,7 +244,8 @@ export function issueBody(finding: Finding, report: Report): string {
 }
 
 export async function reconcile(report: Report, dryRun: boolean): Promise<Array<string>> {
-	for (const { repro, source, result } of report.findings) {
+	for (const finding of report.findings) {
+		const { repro, result } = finding;
 		if (
 			repro.generator !== report.tested &&
 			!report.replays.some(
@@ -261,7 +266,7 @@ export async function reconcile(report: Report, dryRun: boolean): Promise<Array<
 			repro.digest,
 		);
 		if (
-			program.source !== source ||
+			programText(program) !== programText(finding) ||
 			(repro.phase
 				? perfSignature(program, repro.phase) !== repro.signature ||
 					classify(program, result.outcomes).verdict !== "agreement"
