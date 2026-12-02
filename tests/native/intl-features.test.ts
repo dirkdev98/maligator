@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -85,4 +86,17 @@ describe("engine.intl.features (service subset)", () => {
 			});
 		},
 	);
+});
+
+it("resolves locale hour cycles without the DateTimeFormat service", () => {
+	const fixture = "tests/local/intl-hour-cycles.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-hour-cycles",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });

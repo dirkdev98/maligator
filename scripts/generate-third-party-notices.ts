@@ -301,7 +301,7 @@ const document = [
 	"",
 	"## Unicode CLDR",
 	"",
-	"The generated Intl decimal digits, unit patterns and locale inheritance tables derive from Unicode CLDR.",
+	"The runtime derives its locale preferences, decimal digits and unit formatting tables from Unicode CLDR.",
 	"",
 	fence(read("runtime/vendor/cldr/LICENSE")),
 	"",

@@ -160,7 +160,7 @@ static MalString *intl_locale_field_string(MalVm *vm, const MalString *tag, i32 
     if (!intl_tag_utf8(tag, in, sizeof(in), &in_len)) {
         return mal_string_new_ascii(&vm->heap, (const byte *) "", 0);
     }
-    byte out[160];
+    byte out[sizeof(in)];
     i32 n = mal_i18n_locale_field(in, in_len, field, out, (i32) sizeof(out));
     if (n == MAL_LOCALE_FIELD_ABSENT) return nullptr;
     if (n < 0) {
@@ -823,6 +823,24 @@ static MalValue intl_locale_minimize(MalVm *vm, MalValue this_value, const MalVa
     return intl_locale_transform(vm, this_value, mal_i18n_locale_minimize);
 }
 
+static MalValue intl_locale_get_hour_cycles(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalIntlObject *locale;
+    if (!intl_this(vm, self, MAL_INTL_LOCALE, &locale,
+            "Intl.Locale.prototype.getHourCycles called on incompatible receiver")) {
+        return mal_value_new_undefined();
+    }
+    MalValue cycle = mal_value_from_string(intl_locale_field_string(
+        vm, mal_value_to_string(locale->data), MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE));
+    MalRootSpan root;
+    mal_gc_root(&root, &cycle, 1);
+    MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
+    intl_array_push(vm, result, 0, cycle);
+    mal_gc_unroot(&root);
+    return mal_value_from_array_object(result);
+}
+
 static MalValue intl_locale_get_text_info(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
     (void) arg_count;
@@ -864,6 +882,7 @@ static void intl_install_locale(MalVm *vm, MalObject *intl_object) {
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, intl_locale_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "maximize", 0, intl_locale_maximize);
     mal_intrinsic_define_method_n(vm, prototype, "minimize", 0, intl_locale_minimize);
+    mal_intrinsic_define_method_n(vm, prototype, "getHourCycles", 0, intl_locale_get_hour_cycles);
     mal_intrinsic_define_method_n(vm, prototype, "getTextInfo", 0, intl_locale_get_text_info);
 
     intl_define_getter(vm, prototype, "baseName", intl_locale_get_base_name);

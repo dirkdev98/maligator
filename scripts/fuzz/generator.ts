@@ -2290,8 +2290,24 @@ async function ${operation} {
 			"new Date(date).setUTCMinutes(60)",
 			"new Date(date).setUTCSeconds(60)",
 			"new Date(date).setUTCMilliseconds(1000)",
+			"locale.getHourCycles().join()",
 		],
 		scenario(choose, operation) {
+			if (operation === "locale.getHourCycles().join()") {
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("en-US");',
+					...change(choose, [
+						["language-region", 'locale = new Intl.Locale("fr-CA");'],
+						["region-override", 'locale = new Intl.Locale("en-US-u-rg-gbzzzz");'],
+						[
+							"hour-cycle-option",
+							'locale = new Intl.Locale("en", { hourCycle: "h24" });',
+						],
+					]),
+					observations: [["locale", "locale.toString()"]],
+				};
+			}
 			let setup = "let date = new Date(Date.UTC(2000, 1, 28, 23, 59, 59, 999));";
 			if (operation === "fields()")
 				setup += `

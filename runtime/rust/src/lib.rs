@@ -72,7 +72,7 @@ pub mod crypto_cipher;
 pub mod crypto_pkey;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 15;
+pub const MAL_I18N_ABI_VERSION: u32 = 16;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -100,6 +100,9 @@ mod intl_parts;
 mod intl_unit;
 #[cfg(any(feature = "intl-relative-time-format", feature = "intl-duration-format", feature = "intl-number-format"))]
 mod intl_decimal;
+
+#[cfg(feature = "intl")]
+mod intl_hour_cycles;
 
 #[cfg(feature = "intl")]
 mod intl {
@@ -159,6 +162,39 @@ pub unsafe extern "C" fn mal_i18n_locale_direction(tag_ptr: *const u8, tag_len: 
     }
 }
 
+fn subdivision_region(
+    locale: &icu_locale::Locale,
+    key: icu_locale::extensions::unicode::Key,
+) -> Option<icu_locale::subtags::Region> {
+    let value = locale.extensions.unicode.keywords.get(&key)?.as_single_subtag()?;
+    let subdivision = icu_locale::extensions::unicode::SubdivisionId::try_from_str(value.as_str()).ok()?;
+    let mut region_locale = icu_locale::Locale::from(icu_locale::LanguageIdentifier::from(Some(subdivision.region)));
+    icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut region_locale);
+    region_locale.id.region
+}
+
+fn locale_hour_cycle(mut locale: icu_locale::Locale) -> String {
+    use icu_locale::extensions::unicode::key;
+    if let Some(value) = locale.extensions.unicode.keywords.get(&key!("hc")) {
+        return value.to_string();
+    }
+    let language = locale.id.language;
+    let lookup = |region: icu_locale::subtags::Region| {
+        crate::intl_hour_cycles::preferred(language.as_str(), region.as_str())
+    };
+    if let Some(cycle) = subdivision_region(&locale, key!("rg")).and_then(lookup) {
+        return cycle.to_string();
+    }
+    let region = locale.id.region
+        .or_else(|| subdivision_region(&locale, key!("sd")))
+        .or_else(|| {
+            maximize_locale(&locale_expander(), &mut locale.id);
+            locale.id.region
+        });
+    let region = region.unwrap_or(icu_locale::subtags::region!("001"));
+    lookup(region).unwrap_or("h23").to_string()
+}
+
 /// Add likely subtags (Intl.Locale.prototype.maximize) and write the result.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_maximize(tag_ptr: *const u8, tag_len: usize, out: *mut u8, out_cap: i32) -> i32 {
@@ -196,6 +232,7 @@ pub const MAL_LOCALE_FIELD_NUMERIC: i32 = 8;
 pub const MAL_LOCALE_FIELD_NUMBERING_SYSTEM: i32 = 9;
 pub const MAL_LOCALE_FIELD_VARIANTS: i32 = 10;
 pub const MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK: i32 = 11;
+pub const MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE: i32 = 12;
 pub const MAL_LOCALE_FIELD_ABSENT: i32 = -2;
 
 /// Extract a subtag or Unicode-extension keyword (the Intl.Locale getters).
@@ -210,6 +247,7 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
     };
     let keyword = |k| locale.extensions.unicode.keywords.get(&k).map(|v| v.to_string()).unwrap_or_default();
     let value = match field {
+        MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE => locale_hour_cycle(locale),
         MAL_LOCALE_FIELD_BASE_NAME => locale.id.to_string(),
         MAL_LOCALE_FIELD_LANGUAGE => locale.id.language.to_string(),
         MAL_LOCALE_FIELD_SCRIPT => locale.id.script.map(|s| s.to_string()).unwrap_or_default(),
