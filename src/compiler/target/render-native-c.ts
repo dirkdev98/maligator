@@ -14847,29 +14847,32 @@ class NativeInstructionEmission {
 				const first = instruction.arguments[0];
 				const second = instruction.arguments[1];
 				const numericKernel = MATH_NUMBER_KERNELS[instruction.operation];
-				if (
-					instruction.operation === "Number" &&
-					first !== undefined &&
-					this.operandKind(first) === COMPILER_VALUE_KIND_BIGINT
-				) {
+				if (instruction.operation === "Number" && first !== undefined) {
+					const kind = this.operandKind(first) ?? COMPILER_VALUE_KIND_TOP;
 					const input = this.boxedOperand(first);
-					guard = "true";
-					direct = [
-						this.storeNumber(instruction.dst, `mal_ops_to_number(${input})`),
-						this.callPoll(),
-					];
-				} else if (
-					instruction.operation === "Number" &&
-					first !== undefined &&
-					this.operandKind(first) === COMPILER_VALUE_KIND_STRING
-				) {
-					const input = this.boxedOperand(first);
-					const parsed = `mal_ops_string_range_to_number(mal_value_to_string(${input}), 0, mal_value_to_string(${input})->length)`;
-					guard = "true";
-					direct = [
-						`r${instruction.dst} = ${this.callValue(instruction.dst, parsed)};`,
-						this.callPoll(),
-					];
+					if (kind === COMPILER_VALUE_KIND_BIGINT) {
+						guard = "true";
+						direct = [
+							this.storeNumber(instruction.dst, `mal_ops_to_number(${input})`),
+							this.callPoll(),
+						];
+					} else if (kind === COMPILER_VALUE_KIND_STRING) {
+						const parsed = `mal_ops_string_range_to_number(mal_value_to_string(${input}), 0, mal_value_to_string(${input})->length)`;
+						guard = "true";
+						direct = [
+							`r${instruction.dst} = ${this.callValue(instruction.dst, parsed)};`,
+							this.callPoll(),
+						];
+					} else if ((kind & COMPILER_VALUE_KIND_NUMBER) !== 0) {
+						guard =
+							kind === COMPILER_VALUE_KIND_NUMBER
+								? "true"
+								: `mal_ops_is_number(${input})`;
+						direct = [
+							`r${instruction.dst} = ${this.callValue(instruction.dst, input)};`,
+							this.callPoll(),
+						];
+					}
 				} else if (
 					instruction.operation === "BigInt" &&
 					first !== undefined &&
