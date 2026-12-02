@@ -160,7 +160,11 @@ import {
 import { CORE_LOOP_INDUCTION_ANALYSIS } from "./core-ir-loops.ts";
 import type { CoreIntegerRangeQuery, CoreIntegerRangeState } from "./core-ir-loops.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
-import { CORE_LOCAL_FACT_BUNDLE_ANALYSIS } from "./core-ir-provenance.ts";
+import {
+	CORE_LOCAL_FACT_BUNDLE_ANALYSIS,
+	CORE_LOCAL_SPECIALIZATION_CANDIDATES_ANALYSIS,
+} from "./core-ir-provenance.ts";
+import type { CoreLocalSpecializationCandidate } from "./core-ir-provenance.ts";
 import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
 import {
 	CORE_PRIMITIVE_EFFECT_FACT,
@@ -1964,6 +1968,28 @@ function coreInstanceMethodHintsForAccessor(
 	);
 }
 
+// These projections keep a split or exec result virtual and refuse blocks under an
+// exception handler, such as a for-of body's iterator close. Inlined there, a callee's
+// projection cannot form again, so its call stays and reaches the specialized body.
+const HANDLER_FREE_PROJECTIONS: ReadonlySet<CoreLocalSpecializationCandidate["kind"]> =
+	new Set(["string-split-projection", "string-split-cursor", "regexp-exec-projection"]);
+
+function inliningDropsProjection(
+	analyses: CoreAnalysisManager,
+	caller: CoreFunctionStore,
+	site: CoreInstructionId,
+	target: CoreFunctionId,
+): boolean {
+	if (caller.kernel.blockHandlerBlock(caller.instructionBlock(site)) === undefined)
+		return false;
+	return analyses
+		.get(CORE_LOCAL_SPECIALIZATION_CANDIDATES_ANALYSIS, {
+			scope: "function",
+			function: target,
+		})
+		.candidates.some((candidate) => HANDLER_FREE_PROJECTIONS.has(candidate.kind));
+}
+
 function offerFunctionCandidates(
 	program: CoreProgram,
 	analyses: CoreAnalysisManager,
@@ -2256,15 +2282,17 @@ function offerFunctionCandidates(
 		if (finiteTargets !== undefined) {
 			const targetSetKind = closedFiniteTargets === undefined ? "open-hints" : "closed";
 			const inlines = finiteTargets.map((target) =>
-				inlineTarget(
-					program,
-					fn,
-					target,
-					invocation,
-					undefined,
-					undefined,
-					positionalArgumentCount(fn, site.instruction),
-				),
+				inliningDropsProjection(analyses, fn, site.instruction, target)
+					? undefined
+					: inlineTarget(
+							program,
+							fn,
+							target,
+							invocation,
+							undefined,
+							undefined,
+							positionalArgumentCount(fn, site.instruction),
+						),
 			);
 			const generatedCodeCost = inlines.reduce(
 				(cost, inline) =>
@@ -2430,15 +2458,17 @@ function offerFunctionCandidates(
 			callbackInline?.linear || consumerProof?.created === false
 				? consumerProof
 				: undefined;
-		const inline = inlineTarget(
-			program,
-			fn,
-			target,
-			invocation,
-			captureContext,
-			synchronousCallback,
-			positionalArgumentCount(fn, site.instruction),
-		);
+		const inline = inliningDropsProjection(analyses, fn, site.instruction, target)
+			? undefined
+			: inlineTarget(
+					program,
+					fn,
+					target,
+					invocation,
+					captureContext,
+					synchronousCallback,
+					positionalArgumentCount(fn, site.instruction),
+				);
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
 			(globalTargetUses.get(target) ?? 0) < 2;
