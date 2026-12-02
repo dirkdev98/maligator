@@ -22,7 +22,7 @@ it.each([
 	try {
 		writeFileSync(
 			path.join(directory, "owner.ffi.ts"),
-			`export default ${JSON.stringify({ headers: ["owner.h"], functions: { owner_watch_child: { params: { callback: { callback } } } } })};\n`,
+			`export default ${JSON.stringify({ headers: ["owner.h"], find: [{ libraries: ["owner"] }], functions: { owner_watch_child: { params: { callback: { callback } } } } })};\n`,
 		);
 		expect(() =>
 			loadLibraryContract(
@@ -31,7 +31,7 @@ it.each([
 				directory,
 				stripCompactTypes,
 			),
-		).toThrow();
+		).toThrow("callback.owner");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -45,7 +45,7 @@ it.each([
 	try {
 		writeFileSync(
 			path.join(directory, "owner.ffi.ts"),
-			`export default ${JSON.stringify({ headers: ["owner.h"], types: { OwnerResult: { handle: {}, fields: { first: field } } } })};\n`,
+			`export default ${JSON.stringify({ headers: ["owner.h"], find: [{ libraries: ["owner"] }], types: { OwnerResult: { handle: {}, fields: { first: field } } } })};\n`,
 		);
 		expect(() =>
 			loadLibraryContract(
@@ -54,7 +54,7 @@ it.each([
 				directory,
 				stripCompactTypes,
 			),
-		).toThrow();
+		).toThrow("fields.first");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

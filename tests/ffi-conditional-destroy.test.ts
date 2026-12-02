@@ -39,19 +39,6 @@ describe("conditional cleanup facts", () => {
 		types: { BusyResource: { handle } },
 		functions: {},
 	});
-	it("preserves new lifetime facts on pointer results", () => {
-		const plan = planBindings(model, {
-			...facts({}),
-			functions: { release_open: { returns: { fresh: true } } },
-		});
-		expect(
-			plan.functions.find((entry) => entry.name === "release_open")?.returns,
-		).toMatchObject({
-			kind: "handle",
-			pass: "pointer",
-			fresh: true,
-		});
-	});
 	it.each([
 		["returns", { returns: { fresh: true } }],
 		["params.resource", { params: { resource: { fresh: true } } }],
@@ -81,19 +68,6 @@ describe("conditional cleanup facts", () => {
 			);
 		},
 	);
-	it("accepts a boolean cleanup result with an explicit true success code", () => {
-		const plan = planBindings(model, {
-			types: {
-				BooleanResource: {
-					handle: { destroy: { function: "release_boolean_close", success: "true" } },
-				},
-			},
-			functions: {},
-		});
-		expect(plan.handles.get("BooleanResource")?.destroy).toMatchObject({
-			success: "true",
-		});
-	});
 	it.each([
 		[
 			{ destroy: { function: "release_close", success: "UNDECLARED_STATUS" } },

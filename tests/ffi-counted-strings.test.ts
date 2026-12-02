@@ -41,9 +41,9 @@ describe("counted UTF-8 contracts", () => {
 				types: {},
 				functions: { text_length: { params: { text: { string: { length } } } } },
 			});
-			const binding = plan.functions.find((entry) => entry.name === "text_length")!;
-			expect(binding.params.map((entry) => entry.name)).toEqual(["text"]);
-			expect(binding.params[0]?.value).toMatchObject({ kind: "string", counted: true });
+			expect([...generateDeclarations([{ name: "text", plan }])].join("")).toContain(
+				"export function text_length(text: string): number;",
+			);
 		},
 	);
 	it("declares counted results and async twins as strings", () => {

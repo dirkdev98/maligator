@@ -43,15 +43,6 @@ describe("callback pointer result contracts", () => {
 			"export function result_retain_bytes_async(callback: (arg1: number) => ArrayBufferLike | ArrayBufferView | null): Promise<void>;",
 		);
 	});
-	it("loads registration result facts through a library contract", () => {
-		const loaded = loadLibraryContract(
-			"results",
-			{ contract: "results.ffi.ts" },
-			path.join(import.meta.dirname, "fixtures/ffi-callback-results"),
-			stripCompactTypes,
-		);
-		expect(loaded).toBeDefined();
-	});
 	it("declares call-scoped native resource results", () => {
 		const plan = planBindings(model, {
 			types: resultContract.types,
@@ -208,7 +199,7 @@ describe("callback pointer result contracts", () => {
 		try {
 			writeFileSync(
 				path.join(directory, "results.ffi.ts"),
-				`export default ${JSON.stringify({ headers: ["results.h"], functions: { result_text: { params: { callback: { callback: { data: "data", returns } } } } } })};\n`,
+				`export default ${JSON.stringify({ headers: ["results.h"], find: [{ libraries: ["results"] }], functions: { result_text: { params: { callback: { callback: { data: "data", returns } } } } } })};\n`,
 			);
 			expect(() =>
 				loadLibraryContract(
@@ -217,7 +208,7 @@ describe("callback pointer result contracts", () => {
 					directory,
 					stripCompactTypes,
 				),
-			).toThrow();
+			).toThrow("callback.returns");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

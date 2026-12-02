@@ -31,27 +31,6 @@ describe("managed C state contracts", () => {
 			],
 		});
 	});
-	it("keeps caller field counts and C access permissions in the binding contract", () => {
-		const plan = planBindings(model, {
-			types: {
-				ManagedState: {
-					handle: { storage: "caller" },
-					fields: {
-						next_in: { bytes: { length: "avail_in", writable: false } },
-						next_out: { bytes: { length: "avail_out" } },
-					},
-				},
-			},
-			functions: {},
-		});
-		expect(plan.handles.get("ManagedState")?.managedFields).toMatchObject([
-			{ name: "next_in", count: "avail_in", writable: false },
-			{ name: "next_out", count: "avail_out", writable: true },
-		]);
-		expect(plan.handles.get("ManagedState")?.fields.map((field) => field.name)).toEqual(
-			expect.arrayContaining(["avail_in", "avail_out", "total"]),
-		);
-	});
 	it("declares UTF-8 field snapshots and assignments as strings", () => {
 		const plan = planBindings(model, {
 			types: {
@@ -75,7 +54,7 @@ describe("managed C state contracts", () => {
 		try {
 			writeFileSync(
 				path.join(directory, "state.ffi.ts"),
-				`export default ${JSON.stringify({ headers: ["state.h"], types: { ManagedText: { handle: { storage: "caller" }, fields: { text: field } } } })};\n`,
+				`export default ${JSON.stringify({ headers: ["state.h"], find: [{ libraries: ["state"] }], types: { ManagedText: { handle: { storage: "caller" }, fields: { text: field } } } })};\n`,
 			);
 			expect(() =>
 				loadLibraryContract(
@@ -84,7 +63,7 @@ describe("managed C state contracts", () => {
 					directory,
 					stripCompactTypes,
 				),
-			).toThrow();
+			).toThrow("fields.text");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

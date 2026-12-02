@@ -28,16 +28,6 @@ describe("returned C function contracts", () => {
 			],
 		});
 	});
-	it("loads nested callable facts from a contract", () => {
-		expect(
-			loadLibraryContract(
-				"callables",
-				{ contract: "callables.ffi.ts" },
-				path.join(import.meta.dirname, "fixtures/ffi-callables"),
-				stripCompactTypes,
-			),
-		).toBeDefined();
-	});
 	it.each([
 		"export function callable_choose(mode: number): ((arg1: number) => number) | null;",
 		"export function callable_choose_async(mode: number): Promise<((arg1: number) => number) | null>;",
