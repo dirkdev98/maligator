@@ -416,6 +416,15 @@ Runtime eval may remove source closure without invalidating authority closure.
       buffer invalidation. First bound the saving against a same-order indexed control;
       retain only if repeated execution repays analysis and generated-code growth.
 
+- [ ] Give inlined Array callback loops a dense-element path. Callbacks held in `let`
+      and `const` cells now inline, but `every`, `reduce` and `forEach` over a small
+      dense array still run 4-8x Node's time: each element does a generic `in` check
+      and a `loadProperty` with an f64 index, because the inlined loop follows the
+      length the method read rather than an array known to be dense. A guarded path for
+      a plain hole-free Array that rechecks its length after each callback could use
+      int32 indices and direct element loads. The fuzzer's `array-callback` cases
+      measure it.
+
 ## Compiler throughput and analysis scalability
 
 - [ ] Bound aggregate work and retained state for analysis extensions, including
@@ -655,6 +664,13 @@ Keep content parity, physical encoding, allocation traffic, and retained memory
 distinct when measuring text work.
 
 ## Focused performance work
+
+- [ ] Resolve `C.prototype.m.call(receiver)` and getter calls on class instances.
+      With `this.x` behind a getter that calls a private method, one `read()` costs
+      about 20 ns as `value.read()` and 42 ns as `Base.prototype.read.call(value)`,
+      against about 1.6 ns in Node, which inlines both. Call targets do not follow
+      loads of class prototype methods, so the `.call` stays a generic
+      `Function.prototype.call`, and the getter stays a full accessor call.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the
