@@ -91,6 +91,39 @@ switch (process.env.OBJECT_GROWTH_CASE) {
 		);
 		break;
 	}
+	case "integrity": {
+		class Record {
+			#count = 0;
+			increment() {
+				return ++this.#count;
+			}
+		}
+		const record = new Record();
+		for (let i = 0; i < 80; i++) {
+			Object.defineProperty(record, "fixed" + i, { value: i });
+		}
+		const key = Symbol("mutable");
+		Object.defineProperty(record, key, { writable: true });
+		let getterCalls = 0;
+		Object.defineProperty(record, "computed", {
+			configurable: true,
+			get() {
+				return ++getterCalls;
+			},
+		});
+		record[42] = 1;
+		Object.preventExtensions(record);
+		const observe = () =>
+			console.log(Object.isSealed(record), Object.isFrozen(record), getterCalls);
+		observe();
+		delete record[42];
+		Object.defineProperty(record, "computed", { configurable: false });
+		observe();
+		Object.defineProperty(record, key, { writable: false });
+		observe();
+		console.log(record.increment());
+		break;
+	}
 	default:
 		throw new Error("Unknown object growth case");
 }

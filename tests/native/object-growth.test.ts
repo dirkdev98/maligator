@@ -37,6 +37,7 @@ describe("object slot growth", () => {
 		],
 		["churn", "preserves surviving object values amid short-lived growing objects"],
 		["freeze", "preserves frozen descriptors after growth"],
+		["integrity", "observes descriptor changes on a non-extensible dictionary"],
 	])("%s %s", (scenario) => {
 		const env = { OBJECT_GROWTH_CASE: scenario, MAL_HOST_GC: "1" };
 		const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {

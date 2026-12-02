@@ -1995,8 +1995,7 @@ static bool mal_builtin_object_test_integrity(
 
     MalHeapType type = mal_value_heap_type(target);
     if (type == MAL_HEAP_OBJECT || type == MAL_HEAP_ARRAY_OBJECT) {
-        // The iterator yields an array's elements but not its `length`, which lives
-        // on the array and is never configurable, so only its writability can fail.
+        // Array length is stored separately and is never configurable.
         if (type == MAL_HEAP_ARRAY_OBJECT && check_writable &&
             ((const MalArrayObject *) mal_value_to_object(target))->length_writable) {
             *result = false;
@@ -2008,9 +2007,11 @@ static bool mal_builtin_object_test_integrity(
         }
         *result = true;
         MalPropertyIter iter;
+        // Ordinary descriptors have no lookup effects, so any failing row settles
+        // the result without first ordering indexed keys across the dictionary.
         mal_property_iter_init(
             &iter, mal_value_to_object(target),
-            MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
+            MAL_PROPERTY_ITER_STORAGE_ORDER);
         MalKey key;
         MalPropertyDesc desc;
         while (mal_property_iter_next(&iter, &key, &desc)) {
