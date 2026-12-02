@@ -77,29 +77,69 @@ async function secure() {
 	assert.equal(result.body, "origin.example:80 /echo onetwo");
 }
 
-async function tunnel() {
+async function forward() {
 	let stream;
 	const agent = new (class extends http.Agent {
-		createConnection(opts, callback) {
-			stream = net.connect(Number(process.env.PROXY_PORT), "127.0.0.1");
-			stream.on("connect", () =>
-				stream.write(
-					"CONNECT " + opts.host + ":80 HTTP/1.1\r\nHost: " + opts.host + "\r\n\r\n",
-				),
-			);
-			let head = "";
-			const handshake = (chunk) => {
-				head += chunk.toString();
-				if (!head.endsWith("\r\n\r\n")) return;
-				assert.ok(head.startsWith("HTTP/1.1 200"));
-				stream.removeListener("data", handshake);
-				callback(null, stream);
-			};
-			stream.on("data", handshake);
+		addRequest(req, opts) {
+			req.path = "http://" + opts.host + req.path;
+			req.setHeader("Proxy-Connection", "close");
+			super.addRequest(req, opts);
+		}
+		createSocket(req, opts, callback) {
+			setImmediate(() => {
+				req._header = null;
+				req._implicitHeader();
+				assert.ok(req._header.startsWith("POST http://origin.example/echo HTTP/1.1\r\n"));
+				super.createSocket(req, opts, callback);
+			});
+		}
+		createConnection() {
+			stream = net.connect(port, "127.0.0.1");
+			return stream;
 		}
 	})();
+	const result = await exchange(http, { agent }, () => stream);
+	assert.equal(result.body, "origin.example http://origin.example/echo onetwo");
+}
+
+async function tunnel(secure, direct) {
+	let stream;
+	const api = secure ? https : http;
+	function connectTunnel(opts, assign) {
+		stream = net.connect(Number(process.env.PROXY_PORT), "127.0.0.1");
+		stream.on("connect", () =>
+			stream.write(
+				"CONNECT " +
+					opts.host +
+					":" +
+					(secure ? 443 : 80) +
+					" HTTP/1.1\r\nHost: " +
+					opts.host +
+					"\r\n\r\n",
+			),
+		);
+		let head = "";
+		const handshake = (chunk) => {
+			head += chunk.toString();
+			if (!head.endsWith("\r\n\r\n")) return;
+			assert.ok(head.startsWith("HTTP/1.1 200"));
+			stream.removeListener("data", handshake);
+			if (secure) {
+				stream = tls.connect({ socket: stream, servername: "localhost" });
+				stream.once("secureConnect", () => assign(stream));
+			} else assign(stream);
+		};
+		stream.on("data", handshake);
+	}
+	const agent = new api.Agent();
+	if (direct)
+		agent.addRequest = (req, opts) =>
+			connectTunnel(opts, (socket) => req.onSocket(socket));
+	else
+		agent.createConnection = (opts, done) =>
+			connectTunnel(opts, (socket) => done(null, socket));
 	assert.equal(
-		(await exchange(http, { agent }, () => stream)).body,
+		(await exchange(api, { agent }, () => stream)).body,
 		"origin.example /echo onetwo",
 	);
 }
@@ -270,7 +310,10 @@ const cases = {
 	tcp: () => pooled(http),
 	tlsPool: () => pooled(https),
 	secure,
-	tunnel,
+	tunnel: () => tunnel(false, false),
+	forward,
+	onSocket: () => tunnel(false, true),
+	tlsTunnel: () => tunnel(true, true),
 	duplex,
 	factoryError,
 	closed,

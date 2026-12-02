@@ -222,13 +222,16 @@ typedef enum MalNodeHttpRequestReadyKind {
 } MalNodeHttpRequestReadyKind;
 
 typedef struct MalNodeHttpResponseWrite {
-    u64 token;
+    union { u64 token; usize frame_length; };
     byte *bytes;
     usize length;
     usize offset;
     MalValue callback;
     MalAsyncContext *async_context;
     bool end_write;
+    bool raw;
+    bool grouped;
+    bool group_end;
     struct MalNodeHttpResponseWrite *next;
 } MalNodeHttpResponseWrite;
 
@@ -317,6 +320,19 @@ static_assert(sizeof(MalNodeHttpRequestState) <= 512,
 enum { HTTP_STREAM_ERROR, HTTP_STREAM_END, HTTP_STREAM_CLOSE, HTTP_STREAM_DATA, HTTP_STREAM_EVENTS };
 static const char *const http_stream_events[] = {"error", "end", "close", "data"};
 
+typedef struct MalNodeHttpRawWrite {
+    MalVm *vm;
+    MalHostHandle operation;
+    MalValue socket;
+    MalValue callback;
+    MalAsyncContext *context;
+    usize length;
+    struct MalNodeHttpRawWrite *next;
+} MalNodeHttpRawWrite;
+
+static MAL_ISOLATE_LOCAL MalNodeHttpRawWrite *http_raw_writes;
+static MAL_ISOLATE_LOCAL MalNodeHttpRawWrite *http_raw_tail;
+
 typedef struct MalNodeHttpAgentSocket {
     MalVm *vm;
     MalValue socket;
@@ -325,6 +341,8 @@ typedef struct MalNodeHttpAgentSocket {
     MalHttpClientIdle *idle;
     MalHttpAgentSocket transport;
     bool supplied;
+    usize raw_bytes;
+    bool raw_backpressured;
     bool had_error;
     bool session_reused;
     MalValue ticket_checker;
@@ -394,6 +412,7 @@ typedef struct MalNodeHttpClientState {
     usize method_len;
     char *path;
     usize path_len;
+    MalNodeHttpResponseWrite *cork_start;
     MalNodeHttpResponseWrite *write_head;
     MalNodeHttpResponseWrite *write_tail;
     usize queued_write_bytes;
@@ -2969,6 +2988,14 @@ static void http_client_free(MalNodeHttpClientState *state) {
 
 static void http_client_cleanup(MalVm *vm) {
     MalHost *host = mal_host(vm);
+    MalNodeHttpRawWrite *previous = nullptr;
+    for (MalNodeHttpRawWrite **raw = &http_raw_writes; *raw != nullptr;) {
+        MalNodeHttpRawWrite *write = *raw;
+        if (write->vm != vm) { previous = write; raw = &write->next; continue; }
+        if (http_raw_tail == write) http_raw_tail = previous;
+        *raw = write->next;
+        free(write);
+    }
     MalNodeHttpAgentSocket **link = &http_agent_sockets;
     while (*link != nullptr) {
         MalNodeHttpAgentSocket *socket = *link;
@@ -3024,7 +3051,7 @@ static void http_cleanup(MalVm *vm) {
         if (request->vm == vm) http_request_remove(request);
         request = next;
     }
-    if (http_clients != nullptr || http_agent_sockets != nullptr) http_client_hooks->cleanup(vm);
+    if (http_clients != nullptr || http_agent_sockets != nullptr || http_raw_writes != nullptr) http_client_hooks->cleanup(vm);
     // The indices are shared by VMs on this mutator; live rows keep their storage.
     if (http_response_index_count == 0) {
         free(http_response_index);
@@ -3171,7 +3198,6 @@ static bool http_client_enqueue(
         mal_vm_throw_allocation_error(vm);
         return false;
     }
-    write->token = state->next_write_token++;
     write->bytes = bytes;
     write->length = length;
     write->callback = callback;
@@ -3286,6 +3312,9 @@ MalValue mal_node_http_connect_error(MalVm *vm, const MalHttpClientResult *resul
     return aggregate;
 }
 
+static bool http_client_replace_string(MalVm *vm, MalValue value, char **target, usize *length);
+static bool http_client_validate_endpoint(MalVm *vm, const char *host, const char *path, usize path_len);
+
 static bool http_client_start_request(
     MalVm *vm, MalNodeHttpClientState *state, i64 automatic_length, bool streaming) {
     if (state->headers_committed) return true;
@@ -3327,6 +3356,12 @@ static bool http_client_start_request(
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ClientRequest is not writable");
         goto done;
     }
+    if (state->custom_admission) {
+        MalValue path;
+        if (!mal_vm_get_static(vm, owner, "path", &path)
+            || !http_client_replace_string(vm, path, &state->path, &state->path_len)
+            || !http_client_validate_endpoint(vm, state->host, state->path, state->path_len)) goto done;
+    }
     usize request_length = state->method_len + 1 + state->path_len + 11 + headers.length;
     request = malloc(request_length);
     if (request == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
@@ -3357,11 +3392,60 @@ static bool http_client_start_request(
     return ok;
 }
 
-static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
-    if (!state->socket_published || !state->headers_committed || state->write_in_flight
-        || state->final_submitted || state->cancelled) {
-        return true;
+static MalValue http_client_implicit_header(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalNodeHttpClientState *state = http_client_state(receiver);
+    if (state == nullptr || !http_client_start_request(vm, state, -1, true)) return mal_value_new_undefined();
+    if (state->pending_head == nullptr) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Cannot render headers after they are sent", "ERR_HTTP_HEADERS_SENT");
+        return mal_value_new_undefined();
     }
+    usize length;
+    byte *bytes = mal_http_client_encode_head(state->pending_head, state->pending_head_length,
+        state->content_length, state->wire_keep_alive, &length);
+    if (bytes == nullptr) mal_vm_throw_allocation_error(vm);
+    else {
+        http_define(vm, receiver, "_header", http_ascii_value(vm, (const char *) bytes, length));
+        free(bytes);
+    }
+    return mal_value_new_undefined();
+}
+
+static bool http_socket_submit_write(MalNodeHttpAgentSocket *socket, byte *bytes, usize length,
+    MalValue callback, MalAsyncContext *context) {
+    MalNodeHttpRawWrite *raw = calloc(1, sizeof(*raw));
+    if (raw == nullptr || !mal_http_agent_socket_write(&socket->transport, bytes, length, &raw->operation)) {
+        free(raw);
+        mal_vm_throw_allocation_error(socket->vm);
+        return false;
+    }
+    raw->vm = socket->vm;
+    raw->socket = socket->socket;
+    bool completed = mal_host_operation_state(&mal_host(socket->vm)->tasks, raw->operation) == MAL_HOST_OPERATION_TERMINAL_QUEUED;
+    if (completed) socket->raw_bytes -= length;
+    raw->length = completed ? 0 : length;
+    raw->callback = callback;
+    raw->context = context;
+    if (http_raw_tail != nullptr) http_raw_tail->next = raw;
+    else http_raw_writes = raw;
+    http_raw_tail = raw;
+    return true;
+}
+
+static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
+    if (!state->socket_published || state->cancelled || state->write_in_flight) return true;
+    while (state->write_head != nullptr && state->write_head->raw) {
+        MalNodeHttpResponseWrite *write = state->write_head;
+        if (!http_socket_submit_write(state->assigned, write->bytes, write->length, write->callback, write->async_context))
+            return false;
+        state->write_head = write->next;
+        if (write->next == nullptr) state->write_tail = nullptr;
+        state->queued_write_bytes -= write->length;
+        free(write);
+    }
+    if (!state->headers_committed || state->final_submitted
+        || (state->cork_start != nullptr && state->write_head == state->cork_start)) return true;
     if (state->pending_head != nullptr) {
         if (!mal_http_agent_send_head(mal_host(vm), state->operation, state->pending_head, state->pending_head_length,
                 state->content_length, state->wire_keep_alive)) {
@@ -3391,9 +3475,11 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
         }
         if (selected > 0) memcpy(segment, write->bytes + write->offset, selected);
     }
-    MalHttpClientWriteResult result = mal_http_client_write_owned(
+    MalHttpClientWriteResult result = mal_http_client_write_frame_owned(
         mal_host(vm), state->operation, segment, selected,
-        write->token, end_stream);
+        state->next_write_token++, end_stream,
+        write->grouped ? (write->offset == 0 ? write->frame_length : 0) : selected,
+        write->grouped ? (completes_write && write->group_end) : selected != 0);
     if (result != MAL_HTTP_CLIENT_WRITE_ACCEPTED) {
         if (!transfer) free(segment);
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
@@ -3408,6 +3494,27 @@ static bool http_client_pump(MalVm *vm, MalNodeHttpClientState *state) {
     state->write_in_flight = true;
     if (end_stream) state->final_submitted = true;
     return true;
+}
+
+static void http_client_uncork(MalNodeHttpClientState *state) {
+    MalNodeHttpResponseWrite *first = state->cork_start;
+    if (first == nullptr) return;
+    state->cork_start = nullptr;
+    usize length = 0;
+    for (MalNodeHttpResponseWrite *write = first; write != nullptr; write = write->next) {
+        length += write->length;
+        write->grouped = true;
+    }
+    first->frame_length = length;
+    state->write_tail->group_end = length != 0;
+}
+
+static void http_client_uncork_job(MalVm *vm, void *data, MalValue request, bool rejected) {
+    (void) data; (void) rejected;
+    MalNodeHttpClientState *state = http_client_state(request);
+    if (state == nullptr || state->cork_start == nullptr) return;
+    http_client_uncork(state);
+    http_client_pump(vm, state);
 }
 
 static MalValue http_client_write(
@@ -3433,6 +3540,12 @@ static MalValue http_client_write(
     if (!http_client_start_request(vm, state, -1, true)) {
         http_client_rollback_enqueue(state, previous_tail);
         return mal_value_new_boolean(false);
+    }
+    // Node buffers a published socket's chunked writes together until end or next tick.
+    // Raw writes go straight to the socket while this chunk is still being assembled.
+    if (state->socket_published && state->content_length < 0 && state->cork_start == nullptr && length > 0) {
+        state->cork_start = state->write_tail;
+        mal_vm_enqueue_next_tick_job(vm, http_client_uncork_job, nullptr, state->request);
     }
     if (!http_client_pump(vm, state)) {
         return mal_value_new_boolean(false);
@@ -3562,7 +3675,7 @@ static double http_agent_number(MalVm *vm, MalValue agent, const char *key) {
 
 static MalArrayObject *http_agent_bucket(MalVm *vm, MalValue agent, const char *field, MalValue name, bool create) {
     MalValue map = http_agent_data(vm, agent, field);
-    if (!mal_value_is_object(map)) return nullptr;
+    if (!mal_value_is_object(map) || !mal_value_is_string(name)) return nullptr;
     MalObject *object = mal_value_to_object(map);
     MalKey key = mal_key_from_value(name);
     MalPropertyLookup found = mal_object_get_own(object, key);
@@ -3807,6 +3920,79 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
     return mal_value_new_undefined();
 }
 
+static void http_socket_update_length(MalNodeHttpAgentSocket *s) {
+    MalValue writable = http_agent_data(s->vm, s->socket, "_writableState");
+    if (mal_value_is_object(writable)) http_define(s->vm, writable, "length", mal_value_from_f64((double) s->raw_bytes));
+}
+
+static void http_socket_maybe_drain(MalNodeHttpAgentSocket *s) {
+    if (s == nullptr || !s->raw_backpressured || s->raw_bytes > 0
+        || mal_http_agent_socket_write_pending(&s->transport)) return;
+    s->raw_backpressured = false;
+    http_emit(s->vm, s->socket, "drain");
+}
+
+static MalValue http_socket_write_failed(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt;
+    MalNativeFunctionObject *job = mal_value_to_native_function_object(callee);
+    MalValue error = mal_native_function_object_get_slot(job, 1);
+    return mal_vm_call_value(vm, mal_native_function_object_get_slot(job, 0), mal_value_new_undefined(), &error, 1).value;
+}
+
+static MalValue http_socket_write(MalVm *vm, MalValue socket, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalNodeHttpAgentSocket *s = http_agent_socket(vm, socket);
+    MalValue callback = argc > 1 && mal_value_is_callable(args[argc - 1]) ? args[argc - 1] : mal_value_new_undefined();
+    if (s == nullptr || s->transport.transport == nullptr) {
+        if (mal_value_is_callable(callback)) {
+            MalValue slots[] = {callback, http_client_coded_error(vm, "write after end", "ERR_STREAM_WRITE_AFTER_END")};
+            http_enqueue_destroy_task(vm, "socketWriteAfterEnd", http_socket_write_failed, slots, countof(slots));
+        }
+        return mal_value_new_boolean(false);
+    }
+    MalValue chunk = argc == 0 ? mal_value_new_undefined() : args[0];
+    if (mal_value_is_string(chunk) && argc > 1 && mal_value_is_string(args[1]))
+        chunk = mal_node_buffer_from_value(vm, chunk, args[1]);
+    byte *bytes;
+    usize length;
+    if (vm->completion.kind == MAL_COMPLETION_THROW || !http_response_chunk_owned(vm, chunk, &bytes, &length))
+        return mal_value_new_boolean(false);
+    MalNodeHttpClientState *state = http_clients;
+    while (state != nullptr && state->assigned != s) state = state->next;
+    if (length > SIZE_MAX - s->raw_bytes) { free(bytes); mal_vm_throw_allocation_error(vm); return mal_value_new_boolean(false); }
+    s->raw_bytes += length;
+    bool ok;
+    if (state == nullptr) {
+        ok = http_socket_submit_write(s, bytes, length, callback, mal_async_context_capture(vm));
+        if (!ok) free(bytes);
+    } else {
+        MalNodeHttpResponseWrite *previous = state->write_tail;
+        if (!http_client_enqueue(vm, state, bytes, length, callback, false)) { s->raw_bytes -= length; return mal_value_new_boolean(false); }
+        MalNodeHttpResponseWrite *write = state->write_tail;
+        write->raw = true;
+        MalNodeHttpResponseWrite *before = state->pending_head != nullptr && !state->write_in_flight
+            ? state->write_head : state->cork_start;
+        if (before != nullptr && before != write) {
+            previous->next = nullptr;
+            state->write_tail = previous;
+            MalNodeHttpResponseWrite **link = &state->write_head;
+            while (*link != before) link = &(*link)->next;
+            write->next = before;
+            *link = write;
+        }
+        ok = http_client_pump(vm, state);
+    }
+    if (!ok) { s->raw_bytes -= length; return mal_value_new_boolean(false); }
+    MalValue writable = http_agent_data(vm, socket, "_writableState");
+    double high_water = http_agent_number(vm, writable, "highWaterMark");
+    http_socket_update_length(s);
+    bool below = s->raw_bytes == 0 || (double) s->raw_bytes < high_water;
+    if (!below) s->raw_backpressured = true;
+    return mal_value_new_boolean(below);
+}
+
 static MalValue http_socket_bytes_read(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
@@ -3876,7 +4062,8 @@ static MalNodeHttpAgentSocket *http_agent_new_socket(MalNodeHttpClientState *sta
     s->vm = vm;
     s->socket = socket;
     s->supplied = !mal_value_is_undefined(supplied);
-    s->agent = state->agent;
+    // A custom addRequest can assign its own stream without entering the Agent pool.
+    s->agent = mal_value_is_undefined(state->name) ? mal_value_new_undefined() : state->agent;
     s->name = state->name;
     s->timeout_id = -1;
     s->next = http_agent_sockets;
@@ -3899,6 +4086,7 @@ static MalNodeHttpAgentSocket *http_agent_new_socket(MalNodeHttpClientState *sta
     http_define(vm, s->socket, "connecting", mal_value_new_boolean(true));
     http_define(vm, s->socket, "readyState", http_ascii_value(vm, "opening", 7));
     MalObject *facade = mal_value_to_object(s->socket);
+    mal_intrinsic_define_method_n(vm, facade, "write", 3, http_socket_write);
     mal_intrinsic_define_method_n(vm, facade, "ref", 0, http_socket_ref);
     mal_intrinsic_define_method_n(vm, facade, "unref", 0, http_socket_unref);
     mal_intrinsic_define_method_n(vm, facade, "setNoDelay", 1, http_socket_no_delay);
@@ -4050,27 +4238,35 @@ static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
     return true;
 }
 
+static MalValue http_client_on_socket(MalVm *vm, MalValue request, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalNodeHttpClientState *state = http_client_state(request);
+    MalValue socket = argc ? args[0] : mal_value_new_undefined();
+    if (state == nullptr || state->cancelled) {
+        if (mal_value_is_object(socket)) http_call_method(vm, socket, "destroy", nullptr, 0);
+    } else if (argc > 1 && mal_value_is_truthy(args[1])) {
+        state->factory_error = true;
+        http_client_cancel(vm, state, args[1]);
+        http_enqueue_destroy_task(vm, "connectionError", http_client_destroy_unstarted, &request, 1);
+    } else if (!mal_value_is_object(socket)) {
+        mal_node_throw_invalid_arg_type(vm, "socket", "a Duplex stream", socket);
+    } else if (state->assigned == nullptr && !http_agent_attach(state, nullptr, false, socket)) {
+        http_client_cancel(vm, state, vm->completion.value);
+    }
+    return mal_value_new_undefined();
+}
+
 static MalValue http_factory_created(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) receiver; (void) nt;
     MalNativeFunctionObject *callback = mal_value_to_native_function_object(callee);
     MalValue request = mal_native_function_object_get_slot(callback, 0);
     if (mal_value_is_undefined(request)) return mal_value_new_undefined();
-    MalNodeHttpClientState *state = http_client_state(request);
     mal_native_function_object_set_slot(callback, 0, mal_value_new_undefined());
     MalValue socket = argc > 1 ? args[1] : mal_value_new_undefined();
-    if (state == nullptr || state->cancelled) {
-        if (mal_value_is_object(socket)) http_call_method(vm, socket, "destroy", nullptr, 0);
-    } else if (argc && mal_value_is_truthy(args[0])) {
-        state->factory_error = true;
-        http_client_cancel(vm, state, args[0]);
-        http_enqueue_destroy_task(vm, "connectionError", http_client_destroy_unstarted, &request, 1);
-    } else if (!mal_value_is_object(socket)) {
-        mal_node_throw_invalid_arg_type(vm, "socket", "a Duplex stream", socket);
-    } else if (!http_agent_attach(state, nullptr, false, socket)) {
-        http_client_cancel(vm, state, vm->completion.value);
-    }
-    return mal_value_new_undefined();
+    MalValue assign[] = {socket, argc > 0 ? args[0] : mal_value_new_undefined()};
+    return http_client_on_socket(vm, request, assign, 2, nt, callee);
 }
 
 static MalValue http_agent_create_connection(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -4389,7 +4585,7 @@ static void http_agent_release(MalNodeHttpClientState *state) {
     if (!state->response_complete || !state->consumed || !state->upload_complete || state->cancelled || state->released) return;
     MalVm *vm = state->vm;
     MalNodeHttpAgentSocket *s = state->assigned;
-    MalValue agent = state->agent, name = state->name;
+    MalValue agent = s->agent, name = s->name;
     state->released = true;
     http_define(vm, state->request, "destroyed", mal_value_new_boolean(true));
     http_outgoing_emit_close(vm, state->request);
@@ -4411,7 +4607,7 @@ static void http_agent_release(MalNodeHttpClientState *state) {
     if (idle == nullptr && !keep_stream) {
         http_agent_forget(s);
         http_agent_service_queue(vm, agent, name);
-        if (eligible) http_agent_emit_free(state, socket);
+        if (eligible && !mal_value_is_nil(agent)) http_agent_emit_free(state, socket);
         return;
     }
     http_agent_remove(vm, agent, "sockets", name, socket);
@@ -4576,6 +4772,7 @@ static MalValue http_client_end(
             return mal_value_new_undefined();
         }
     }
+    http_client_uncork(state);
     if (!http_client_pump(vm, state)) {
         state->ending = false;
         return mal_value_new_undefined();
@@ -5409,6 +5606,12 @@ static void http_client_mark(MalNodeHttpClientState *state) {
 }
 
 static void http_client_scan_roots(MalVm *vm) {
+    for (MalNodeHttpRawWrite *raw = http_raw_writes; raw != nullptr; raw = raw->next) {
+        if (raw->vm != vm) continue;
+        mal_gc_mark_value(raw->socket);
+        mal_gc_mark_value(raw->callback);
+        mal_gc_mark_value(mal_async_internal_value((MalHeapHeader *) raw->context));
+    }
     for (MalNodeHttpAgentSocket *socket = http_agent_sockets; socket != nullptr; socket = socket->next) {
         if (socket->vm != vm) continue;
         mal_gc_mark_value(socket->socket);
@@ -5821,7 +6024,7 @@ static void http_client_dispatch_write(
     const MalHttpClientProgress *progress) {
     MalNodeHttpResponseWrite *write = state->write_head;
     if (write == nullptr || !state->write_in_flight
-        || write->token != progress->token
+        || progress->token + 1 != state->next_write_token
         || state->active_write_bytes != progress->length) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
                            "Invalid HTTP upload completion");
@@ -6054,6 +6257,7 @@ static void http_client_dispatch_progress(
     }
     if (progress->kind == MAL_HTTP_CLIENT_PROGRESS_WRITE_COMPLETE) {
         http_client_dispatch_write(vm, state, progress);
+        if (state->assigned != nullptr && state->assigned->raw_backpressured) http_socket_maybe_drain(state->assigned);
         if (state->consumed) http_agent_release(state);
         return;
     }
@@ -6312,6 +6516,34 @@ static bool http_client_drain(MalVm *vm) {
     if (mal_host_tasks_pending(&host->tasks) == 0) return false;
     MalHostTask task;
     if (!mal_host_peek_task(&host->tasks, &task)) return false;
+    MalNodeHttpRawWrite *previous = nullptr;
+    for (MalNodeHttpRawWrite **link = &http_raw_writes; *link != nullptr; link = &(*link)->next) {
+        MalNodeHttpRawWrite *raw = *link;
+        if (raw->vm != vm || raw->operation != task.operation) { previous = raw; continue; }
+        if (!mal_host_next_task(&host->tasks, &task)) return false;
+        bool success = task.result == MAL_HOST_TERMINAL_OK;
+        mal_host_task_release(&host->tasks, &task);
+        MalValue roots[] = {raw->socket, raw->callback, mal_value_new_undefined()};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope, raw->context);
+        *link = raw->next;
+        if (http_raw_tail == raw) http_raw_tail = previous;
+        MalNodeHttpAgentSocket *s = http_agent_socket(vm, roots[0]);
+        if (s != nullptr) {
+            s->raw_bytes -= raw->length;
+            http_socket_update_length(s);
+            if (success) http_socket_maybe_drain(s);
+        }
+        free(raw);
+        if (!success) roots[2] = http_client_coded_error(vm, "Socket closed during write", "EPIPE");
+        if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_callable(roots[1]))
+            mal_vm_call_value(vm, roots[1], mal_value_new_undefined(), &roots[2], success ? 0 : 1);
+        mal_async_context_scope_exit(vm, &scope);
+        mal_gc_unroot(&root);
+        return true;
+    }
     MalNodeHttpClientState **link = &http_clients;
     while (*link != nullptr
            && ((*link)->vm != vm || (*link)->operation != task.operation)) {
@@ -7889,7 +8121,6 @@ static MalValue http_request_common(
     }
     MalValue transport = secure ? mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0)
         : vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_MODULE];
-    MalValue agent_constructor = http_agent_field(vm, transport, "Agent");
     if (!http_client_option(vm, options, "agent", &roots[11])) goto fail_endpoint;
     bool direct_factory = mal_value_is_nil(roots[11]) && mal_value_is_callable(http_agent_field(vm, options, "createConnection"));
     if (mal_value_is_nil(roots[11]) && !direct_factory) roots[11] = http_agent_field(vm, transport, "globalAgent");
@@ -7900,7 +8131,8 @@ static MalValue http_request_common(
         if (fresh.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
         roots[11] = fresh.value;
     }
-    if (!direct_factory && !mal_vm_instanceof(vm, roots[11], agent_constructor)) {
+    MalValue admission = roots[14] = http_agent_field(vm, roots[11], "addRequest");
+    if (!direct_factory && !mal_value_is_callable(admission)) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
         mal_node_throw_invalid_arg_type(vm, "options.agent", "an Agent-like Object", roots[11]);
         goto fail_endpoint;
@@ -7909,22 +8141,21 @@ static MalValue http_request_common(
     MalValue factory = http_agent_field(vm, direct_factory ? options : state->agent, "createConnection");
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
     bool default_factory = !direct_factory && mal_node_http_default_factory(factory, secure);
-    if (!mal_value_is_callable(factory)) {
+    bool overridden = !direct_factory && !http_native_is(admission, http_agent_add_request);
+    if (!overridden && !mal_value_is_callable(factory)) {
         mal_node_throw_invalid_arg_type(vm, "createConnection", "a function", factory);
         goto fail_endpoint;
     }
     state->factory = roots[7] = default_factory ? mal_value_new_undefined() : factory;
-    MalValue admission = roots[14] = http_agent_field(vm, state->agent, "addRequest");
-    if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
-    bool overridden = !direct_factory && !http_native_is(admission, http_agent_add_request);
     bool host_transport = default_factory && !overridden
         && http_native_is(http_agent_field(vm, state->agent, "createSocket"), http_agent_create_socket);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
-    state->custom_admission = default_factory && !host_transport;
+    state->custom_admission = overridden || (default_factory && !host_transport);
     roots[12] = mal_value_is_object(options) ? mal_vm_op_clone_object(vm, options, 0)
         : mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto fail_endpoint;
     state->connection_options = roots[12];
+    if (!options_only) http_define_own(vm, roots[12], "protocol", http_ascii_value(vm, protocol, protocol_len));
     http_define_own(vm, roots[12], "host", http_ascii_value(vm, state->host, host_len));
     if (!http_client_option(vm, roots[0], "port", &roots[4])) goto fail_endpoint;
     if (!mal_value_is_undefined(roots[4])
@@ -8156,6 +8387,7 @@ static MalValue http_request_common(
         call[1] = mal_value_is_object(options) ? mal_vm_op_clone_object(vm, options, 0)
             : mal_value_from_object(mal_object_new(&vm->heap, nullptr));
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            if (!options_only) http_define_own(vm, call[1], "protocol", http_ascii_value(vm, expected_protocol, strlen(expected_protocol)));
             http_define(vm, call[1], "host", http_ascii_value(vm, state->host, strlen(state->host)));
             http_define(vm, call[1], "port", mal_value_from_i32(state->port));
             mal_vm_call_value(vm, call[2], state->agent, call, 2);
@@ -8581,6 +8813,8 @@ static void http_client_install_constructors(MalVm *vm, MalObject *module, MalOb
     mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[0]), (const byte *) "setTimeout", 2,
         http_client_set_timeout);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), "_implicitHeader", 0, http_client_implicit_header);
+    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), "onSocket", 2, http_client_on_socket);
     roots[1] = http_constructor(vm, "ClientRequest", 3,
                                   http_client_request_constructor, roots[0]);
     mal_object_set_prototype(mal_value_to_object(roots[1]), mal_value_to_object(

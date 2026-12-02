@@ -3969,7 +3969,7 @@ export const HOST_OBJECT_RESULTS: {
 			...exportsWithContracts(
 				[hostObject("HttpClientRequest", undefined, OBJECT | UNDEFINED), "setTimeout"],
 				[returned(BOOLEAN), "write"],
-				[returned(UNDEFINED), "abort"],
+				[returned(UNDEFINED), "abort", "onSocket", "_implicitHeader"],
 			),
 		]),
 		HttpServer: httpServerMethods("HttpServer"),

@@ -87,16 +87,22 @@ beforeAll(async () => {
 		});
 	}
 	proxy.on("connect", (req, client, head) => {
-		if (req.url !== "origin.example:80") {
+		if (req.url !== "origin.example:80" && req.url !== "origin.example:443") {
 			client.destroy();
 			return;
 		}
-		const upstream = connect(port(origin), "127.0.0.1", () => {
-			client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-			if (head.length) upstream.write(head);
-			upstream.pipe(client).pipe(upstream);
-		});
+		const upstream = connect(
+			port(req.url.endsWith(":443") ? secure : origin),
+			"127.0.0.1",
+			() => {
+				client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+				if (head.length) upstream.write(head);
+				upstream.pipe(client).pipe(upstream);
+			},
+		);
 		client.on("close", () => upstream.destroy());
+		client.on("error", () => upstream.destroy());
+		upstream.on("error", () => client.destroy());
 	});
 });
 afterAll(async () => {
@@ -116,6 +122,12 @@ it.each([
 	["queues writes during the handshake and reuses a supplied TLS socket", "tlsPool"],
 	["sends HTTPS through the TLS socket passed to a request factory callback", "secure"],
 	["waits for the Agent to establish a CONNECT tunnel before writing HTTP", "tunnel"],
+	["sends the absolute request target prepared by a forward proxy Agent", "forward"],
+	["uses the tunneled socket assigned by a custom addRequest", "onSocket"],
+	[
+		"waits for TLS over a CONNECT tunnel before assigning the request socket",
+		"tlsTunnel",
+	],
 	["frames requests and parses split chunked responses over a Duplex", "duplex"],
 	["propagates factory errors in request and Agent event order", "factoryError"],
 	["reports a supplied socket hang-up before request close", "closed"],

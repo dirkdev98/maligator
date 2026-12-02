@@ -1210,12 +1210,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       Node enables alongside `import` and `require` now that `require()` loads ES
       modules. Test the general resolver rather than pinned dependency paths.
 
-- [ ] Support raw `request.socket.write()` on host-created HTTP/1 connections.
-      Order raw writes with request headers and framed body bytes, including write
-      callbacks, backpressure and writes pending when the Agent frees a socket.
-      Exercise published proxy packages that supply sockets through `req.onSocket()`
-      or delay assignment until a CONNECT tunnel or TLS handshake completes.
-
 - [ ] Exercise postgres.js logical replication, prepared transactions, negotiated TLS,
       and primary or standby selection against a dedicated topology. Keep
       topology-dependent tests separate from the deterministic local baseline.

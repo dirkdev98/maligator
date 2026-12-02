@@ -978,6 +978,7 @@ const memberGroups: ReadonlyArray<
 		"setSecureContext",
 		"addContext",
 	],
+	[["HttpClientRequest"], requestOptions, "onSocket"],
 	[
 		["HttpClientRequest", "HttpOutgoingMessage", "HttpServerResponse"],
 		requestOptions,

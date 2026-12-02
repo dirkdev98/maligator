@@ -141,6 +141,7 @@ MalHttpAgentConnectFn mal_http_agent_connect;
 MalHttpAgentConnectFn mal_https_agent_connect;
 const MalTlsClient *mal_http_agent_tls_session(MalHost *host, MalHostHandle operation);
 void mal_http_agent_tls_verified(MalHost *host, MalHostHandle operation);
+byte *mal_http_client_encode_head(const byte *, usize, i64, bool, usize *);
 bool mal_http_agent_send_head(MalHost *, MalHostHandle, const byte *, usize, i64, bool);
 /* A supplied stream owns its I/O. Feed one owned chunk,
  * acknowledge its write callbacks, and pause it while the codec waits for credit. */
@@ -162,6 +163,9 @@ typedef struct MalHttpAgentSocket {
 } MalHttpAgentSocket;
 
 void mal_http_agent_socket_bind(MalHost *, MalHostHandle, MalHttpAgentSocket *);
+bool mal_http_agent_socket_write_pending(const MalHttpAgentSocket *);
+/* Takes ownership on success. Completion belongs to the socket write across Agent transfers. */
+bool mal_http_agent_socket_write(MalHttpAgentSocket *, byte *bytes, usize length, MalHostHandle *operation);
 void mal_http_agent_socket_unbind(MalHttpAgentSocket *);
 void mal_http_agent_socket_ref(MalHttpAgentSocket *, bool referenced);
 void mal_http_agent_socket_no_delay(MalHttpAgentSocket *, bool enabled);
@@ -189,6 +193,10 @@ MalHttpClientWriteResult mal_http_client_write_owned(
     usize length,
     u64 token,
     bool end_stream);
+/* A chunk may span multiple upload segments. Only its first segment supplies the
+ * frame length, and only its last supplies the trailing CRLF. */
+MalHttpClientWriteResult mal_http_client_write_frame_owned(
+    MalHost *, MalHostHandle, byte *, usize, u64, bool end_stream, usize frame_length, bool frame_end);
 bool mal_http_client_read_credit(
     MalHost *host, MalHostHandle operation, usize bytes);
 /* After the upload ends, a response waiting for credit can let the loop exit.
