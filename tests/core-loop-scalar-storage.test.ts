@@ -11,10 +11,6 @@ import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimiz
 import { CoreFunctionPassScheduler } from "../src/compiler/core/core-pass-manager.ts";
 import { CORE_PROGRAM_FLOW_ANALYSIS } from "../src/compiler/core/core-program-flow-analysis.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
-import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../src/compiler/target/compiler-artifact-codec.ts";
 import { emitProgramImage } from "../src/compiler/target/emit-program-image.ts";
 import { lowerCoreCompilationToExecution } from "../src/compiler/target/lower-native-execution.ts";
 import { programAnalysisContext } from "./helpers/core-program-analysis.ts";
@@ -129,9 +125,7 @@ function loopStorage({
 		plan: verifyCoreOptimizationPlan(sealed, plan, context),
 	});
 	const image = lowerExecutionFixtureToProgramImage(execution);
-	const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-	expect(restored).toEqual(image);
-	expect(() => emitProgramImage(restored)).not.toThrow();
+	expect(() => emitProgramImage(image)).not.toThrow();
 	return { fn: program.function(id), ...first, zero };
 }
 

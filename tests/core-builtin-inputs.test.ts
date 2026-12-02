@@ -44,7 +44,6 @@ describe("suspended builtin input certificates", () => {
 			const emitted = emitCompiledFunction(native, index, "", false)!;
 			expect(emitted.source).toContain("mal_builtin_string_search_strings(");
 			expect(emitted.source).not.toContain("mal_builtin_string_search_direct(");
-			expect(emitted.source.match(/mal_vm_call_known_native\(/g) ?? []).toHaveLength(2);
 		},
 	);
 

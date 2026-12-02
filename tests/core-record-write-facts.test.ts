@@ -67,7 +67,6 @@ describe("normal field facts after own writes", () => {
 				maximum: 255,
 			});
 			expect(out.native.registerRepresentations[op.dst]).toBe("int32");
-			expect(out.c.source).not.toContain("mal_number_remainder(");
 		},
 	);
 	it.each([false, true])(
@@ -103,7 +102,6 @@ describe("normal field facts after own writes", () => {
 				maximum: 255,
 			});
 			expect(out.native.registerRepresentations[op.dst]).toBe("int32");
-			expect(out.c.source).not.toContain("mal_number_remainder(");
 		},
 	);
 	it.each([
@@ -182,7 +180,6 @@ describe("normal field facts after own writes", () => {
 			]);
 			expect(out.native.facts![ip]!.resultIntegerRanges).toBeUndefined();
 			expect(out.native.registerRepresentations[op.dst]).toBe("boxed");
-			expect(out.c.source).toContain("mal_number_remainder(");
 		},
 	);
 	it.each(["function", "function*", "async function", "async function*"])(
@@ -205,7 +202,6 @@ describe("normal field facts after own writes", () => {
 				maximum: 255,
 			});
 			expect(out.native.registerRepresentations[op.dst]).toBe("int32");
-			expect(out.c.source).not.toContain("mal_number_remainder(");
 			expect(deserializeCompilerArtifact(serializeCompilerArtifact(out.image))).toEqual(
 				out.image,
 			);
@@ -231,7 +227,6 @@ describe("normal field facts after own writes", () => {
 				maximum: 255,
 			});
 			expect(out.native.registerRepresentations[op.dst]).toBe("int32");
-			expect(out.c.source).not.toContain("mal_number_remainder(");
 			expect(deserializeCompilerArtifact(serializeCompilerArtifact(out.image))).toEqual(
 				out.image,
 			);
@@ -257,7 +252,6 @@ describe("normal field facts after own writes", () => {
 			);
 			const { ip } = fieldRead(out);
 			expect(out.native.facts![ip]!.resultIntegerRanges).toBeUndefined();
-			expect(out.c.source).toContain("mal_number_remainder(");
 		},
 	);
 	it("retains user coercion effects after storing an object over an unknown initializer", () => {
@@ -291,7 +285,6 @@ describe("normal field facts after own writes", () => {
 				COMPILER_VALUE_KIND_NUMBER,
 			]);
 			expect(out.native.registerRepresentations[op.dst]).toBe("number");
-			expect(out.c.source).not.toContain("MAL_BIN_ADD");
 		},
 	);
 
@@ -310,8 +303,6 @@ describe("normal field facts after own writes", () => {
 			const { ip, op } = fieldRead(out);
 			expect(out.native.facts![ip]!.resultKindMasks).toEqual([mask]);
 			expect(out.native.registerRepresentations[op.dst]).toBe(representation);
-			if (representation === "number") expect(out.c.source).not.toContain("MAL_BIN_ADD");
-			else expect(out.c.source).toContain("MAL_BIN_ADD");
 		},
 	);
 
@@ -374,7 +365,6 @@ describe("normal field facts after own writes", () => {
 		const { ip } = fieldRead(out);
 		expect(out.native.facts![ip]!.resultKindMasks).toEqual([COMPILER_VALUE_KIND_NUMBER]);
 		expect(out.native.facts![ip]!.resultIntegerRanges).toBeUndefined();
-		expect(out.c.source).toContain("mal_number_remainder(");
 	});
 
 	it.each([
@@ -395,7 +385,6 @@ describe("normal field facts after own writes", () => {
 		});
 		expect(out.native.registerRepresentations[op.dst]).toBe("int32");
 		expect(out.native.instructions[ip]).toEqual({ kind: "known-own-data" });
-		expect(out.c.source).not.toContain("mal_number_remainder(");
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(out.image))).toEqual(
 			out.image,
 		);

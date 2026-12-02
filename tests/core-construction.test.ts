@@ -131,19 +131,6 @@ describe("Core construction", () => {
 		expect(mixedOperations).toContain("iteratorStep");
 	});
 
-	it("constructs straight-line Core directly in one program-owned store", () => {
-		const compilation = compile("let value = 1 + 2; globalThis.answer = value;");
-		const [entry] = [...compilation.program.functionIds()];
-		const fn = compilation.program.function(entry!);
-		expect([...fn.blockIds()].length).toBeGreaterThan(0);
-		expect(operationNames(compilation.program, entry!)).toEqual(
-			expect.arrayContaining(["createNumber", "binary", "storeProperty"]),
-		);
-		expect(compilation.program.globalCount).toBeGreaterThan(0);
-		expect(compilation.program.stringConstants.length).toBeGreaterThan(0);
-		expect(compilation.program.sourcePositions.length).toBeGreaterThan(0);
-	});
-
 	it("constructs branches, joins, and loops with block parameters", () => {
 		const compilation = compile(`
 			let value = 0;

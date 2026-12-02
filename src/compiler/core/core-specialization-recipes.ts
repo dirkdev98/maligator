@@ -58,32 +58,6 @@ function recipeStorage(
 	return storage;
 }
 
-export interface CoreSpecializationRecipeStorageStatistics {
-	readonly recipes: number;
-	readonly numericBytes: number;
-	readonly payloadCells: number;
-	readonly strings: number;
-	readonly guards: number;
-	readonly proofs: number;
-}
-
-export function coreSpecializationRecipeStorageStatistics(
-	table: CoreSpecializationRecipeTable,
-): CoreSpecializationRecipeStorageStatistics {
-	const storage = recipeStorage(table);
-	const numericBytes = Object.values(storage)
-		.filter((value): value is ArrayBufferView => ArrayBuffer.isView(value))
-		.reduce((total, value) => total + value.byteLength, 0);
-	return Object.freeze({
-		recipes: table.count,
-		numericBytes,
-		payloadCells: storage.payload.length,
-		strings: storage.strings.length,
-		guards: storage.guards.length,
-		proofs: storage.proofs.length,
-	});
-}
-
 const RECIPE_KINDS = Object.freeze([
 	"guarded-direct-call",
 	"stack-object-plan",

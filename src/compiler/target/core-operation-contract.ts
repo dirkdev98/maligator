@@ -120,7 +120,7 @@ let targetOperationContracts:
 	| undefined;
 
 /** Derived on first use, like the opcode registry it reads. */
-export function coreTargetOperationContracts(): ReturnType<
+function coreTargetOperationContracts(): ReturnType<
 	typeof createCoreTargetOperationContracts
 > {
 	return (targetOperationContracts ??=

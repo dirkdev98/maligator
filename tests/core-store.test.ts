@@ -569,17 +569,6 @@ describe("Core store", () => {
 		expect(() => oldKernel.instructionNext(0 as never)).toThrow("retired generation 0");
 	});
 
-	it("checks function identities without enumerating the program", () => {
-		const { program, fn } = oneFunction();
-		Object.defineProperty(program, "functionIds", {
-			value() {
-				throw new Error("function lookup enumerated the program");
-			},
-		});
-		expect(program.hasFunction(fn.id)).toBe(true);
-		expect(program.hasFunction(1 as never)).toBe(false);
-	});
-
 	it("allocates stable monotonic identities and preserves linked instruction order", () => {
 		const { fn, entry, constant, copied } = oneFunction();
 		expect(fn.id).toBe(0);

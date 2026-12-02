@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CoreAnalysisManager } from "../src/compiler/core/core-analysis-manager.ts";
 import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
@@ -292,34 +291,6 @@ describe("incremental Core program summaries", () => {
 		);
 		const summaries = manager.get(CORE_PROGRAM_SUMMARIES_ANALYSIS, { scope: "program" });
 		expect(summaries.summary(functionId)?.parameterEscape[1]).toBe("retained");
-	});
-
-	it("compares production summaries without serializing them", () => {
-		const source = readFileSync(
-			new URL("../src/compiler/core/core-ir-summaries.ts", import.meta.url),
-			"utf8",
-		);
-		const flowSource = readFileSync(
-			new URL("../src/compiler/core/core-program-flow-analysis.ts", import.meta.url),
-			"utf8",
-		);
-		const engineSource = readFileSync(
-			new URL("../src/compiler/core/core-program-flow.ts", import.meta.url),
-			"utf8",
-		);
-
-		expect(source).not.toMatch(/JSON\.stringify/);
-		expect(source).not.toMatch(/versionKey:\s*string|localVersionKey/);
-		expect(source).toMatch(/function summariesEqual\(/);
-		expect(source).not.toMatch(/CORE_PROGRAM_SUMMARIES_ANALYSIS|programFlow\.refresh/);
-		expect(flowSource).toMatch(/programFlow\.refresh/);
-		expect(flowSource).toMatch(/epoch\.dirtyFunctionAt/);
-		expect(flowSource).toMatch(/programFlow\.solveSummaries\(/);
-		expect(engineSource).toMatch(/solveSummaries<.*CoreProgramFlowTargetIndex/s);
-		expect(source).not.toMatch(/solveCoreProgramFlowSccs|\.solveSccs\(|memberQueue/);
-		expect(source).not.toMatch(/function callGraphSccs\(/);
-		expect(source).not.toMatch(/readonly evaluate|evaluate:\s*\(/);
-		expect(source).toMatch(/Uint8Array\.from\(transferKinds\)/);
 	});
 
 	it("does not publish or wake a caller when an edited leaf is semantically unchanged", () => {

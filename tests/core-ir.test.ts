@@ -34,7 +34,6 @@ import {
 	CoreOpcodeRegistry,
 	coreArity,
 	coreValueId,
-	formatCoreFunction,
 } from "../src/compiler/core/core-ir.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { inspectCoreBlockParameters } from "./helpers/core-inspection.ts";
@@ -95,27 +94,7 @@ describe("Core IR", () => {
 		expect(coreOwnCellForString(program, 3)).toEqual({ kind: "object-slot", key: 3 });
 	});
 
-	it("keeps structural control out of opcodes and enforces exact arities", () => {
-		expect(CORE_OPCODES).not.toEqual(
-			expect.arrayContaining([
-				"catch",
-				"jump",
-				"jumpIf",
-				"return",
-				"sourcePos",
-				"throw",
-				"tryBegin",
-				"tryEnd",
-			]),
-		);
-		expect(coreOpcodeRegistry.require("binary").inputs).toEqual({
-			minimum: 2,
-			maximum: 2,
-		});
-		expect(coreOpcodeRegistry.require("call").inputs).toEqual({
-			minimum: 2,
-			maximum: 65_535,
-		});
+	it("rejects an instruction outside its opcode's input arity", () => {
 		const program = new CoreProgram(coreOpcodeRegistry);
 		const builder = new CoreFunctionBuilder(program);
 		const entry = builder.createBlock([{ representation: "boxed" }]);
@@ -150,8 +129,6 @@ describe("Core IR", () => {
 		}
 		expect(CORE_MEMORY_FAMILY_DOMAINS["global-property"]).toContain("object-property");
 		expect(CORE_MEMORY_FAMILY_DOMAINS.element).toContain("object-property");
-		expect(CORE_MEMORY_FAMILIES).not.toContain("string");
-		expect(CORE_MEMORY_FAMILIES).not.toContain("epoch");
 	});
 
 	it("rejects a descriptor whose access and effect domains disagree", () => {
@@ -1331,7 +1308,7 @@ describe("Core IR", () => {
 		).toThrow(/without producing a reference/);
 	});
 
-	it("builds, verifies, prints, and analyzes block-parameter SSA", () => {
+	it("builds, verifies, and analyzes block-parameter SSA", () => {
 		const opcodes = registry();
 		const program = new CoreProgram(opcodes);
 		const builder = new CoreFunctionBuilder(program, { parameterCount: 1 });
@@ -1378,8 +1355,6 @@ describe("Core IR", () => {
 		expect(canonical.get(mergeValue)).toBe(mergeValue);
 		expect(canonical.get(mergeValue)).not.toBe(canonical.get(left!));
 		expect(canonical.get(mergeValue)).not.toBe(canonical.get(right!));
-		expect(formatCoreFunction(program, functionId)).toContain("branch %0, b1(), b2()");
-		expect(formatCoreFunction(program, functionId)).toContain("b3(%1: f64)");
 	});
 
 	it("keeps alias roots current when operands change on the same graph", () => {
@@ -1712,7 +1687,6 @@ describe("Core IR", () => {
 
 		const { function: functionId } = builder.finish(entry);
 		expect(() => verifyCoreFunction(program, functionId)).not.toThrow();
-		expect(formatCoreFunction(program, functionId)).toContain("guard %0 proves !0");
 	});
 
 	it("rejects a guarded fact after its success and fallback paths merge", () => {

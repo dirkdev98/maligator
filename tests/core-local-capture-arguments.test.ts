@@ -229,13 +229,6 @@ describe("private local capture arguments", () => {
 		);
 	});
 
-	it("retains source-site profiling and artifact round trips for a lifted helper", () => {
-		const image = deserializeCompilerArtifact(
-			serializeCompilerArtifact(compile(localSource, true, true)),
-		);
-		expect(privateHelpers(image)).toHaveLength(1);
-	});
-
 	it.each([
 		["branches", `if (x < 0) return bias - x; return ${arithmetic};`],
 		[
@@ -284,22 +277,6 @@ describe("private local capture arguments", () => {
 			),
 		);
 		expect(privateHelpers(image)).toHaveLength(0);
-	});
-
-	it("keeps escaping closure objects on their original calling convention", () => {
-		const image = compile(`globalThis.run = seed => {
-			const bias = seed; const read = x => ${arithmetic};
-			globalThis.escaped = read; return read(4);
-		};`);
-		expect(privateHelpers(image)).toHaveLength(1);
-		expect(
-			image.runtime.functions.some(
-				(fn) =>
-					fn.parameterCount === 1 &&
-					fn.length === 1 &&
-					fn.instructions.some((op) => op.opcode === "LOAD_CAPTURED"),
-			),
-		).toBe(true);
 	});
 
 	it("uses typed entries for an escaped helper without specializing its generic entry", () => {

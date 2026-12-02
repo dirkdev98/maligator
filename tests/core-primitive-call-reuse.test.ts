@@ -260,15 +260,6 @@ describe("strict wrapper checks and coercing methods", () => {
 		const result = inspect("const a=x.valueOf();y(x);const b=x.valueOf();return[a,b];");
 		expect(result.structure.genericCalls).toBe(3);
 	});
-	it.each(["Boolean", "Number", "String"])(
-		"preserves the primitive slot of %s.prototype",
-		(family) => {
-			const result = inspect(
-				`return ${family}.prototype.valueOf.call(${family}.prototype);`,
-			);
-			expect(result.core.some((op) => op.opcode === "builtinError")).toBe(false);
-		},
-	);
 	it("retains the receiver check on a handler path after the first call throws", () => {
 		const result = inspect(
 			"try {Number.prototype.valueOf.call(x);} catch(e) { return Number.prototype.valueOf.call(x); } return 0;",

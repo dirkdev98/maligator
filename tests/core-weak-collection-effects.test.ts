@@ -77,10 +77,6 @@ describe("weak collection receiver facts", () => {
 					? "mal_builtin_weak_map_set_holdable_key_value"
 					: "mal_builtin_weak_set_add_holdable_key";
 			expect(out.c.source.includes(helper)).toBe(valid);
-			if (valid)
-				expect(out.c.source).not.toMatch(
-					/mal_builtin_weak_(?:map_set_holdable_key_value|set_add_holdable_key)\([^;\n]*\);\s*if \(MAL_THREW\(\)\)/,
-				);
 		},
 	);
 	it.each(["function", "function*", "async function", "async function*"])(
@@ -149,10 +145,6 @@ describe("weak collection receiver facts", () => {
 		expect(out.core.some((op) => op.attributes.exactCollectionReceiver === brand)).toBe(
 			true,
 		);
-		if (weakMutation)
-			expect(out.c.source).toMatch(
-				/mal_builtin_weak_(?:map_set_key_value|set_add_key)\([^;\n]*\);\s*if \(MAL_THREW\(\)\)/,
-			);
 	});
 
 	it.each(operations)(

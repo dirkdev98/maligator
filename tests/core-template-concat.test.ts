@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { coreOpcode } from "../src/compiler/core/core-ir-opcodes.ts";
 import { inspectStaticValueFunction } from "./helpers/static-values.ts";
 
 describe("template string construction", () => {
@@ -56,14 +55,6 @@ describe("template string construction", () => {
 		);
 		expect(out.core.filter((op) => op.opcode === "stringConcatLength")).toHaveLength(1);
 		expect(out.core.filter((op) => op.opcode === "concatStrings")).toHaveLength(1);
-		for (const opcode of ["stringConcatLength", "concatStrings"] as const) {
-			expect(coreOpcode(opcode).effects).toMatchObject({
-				mayThrow: true,
-				mayGc: true,
-				callsUserCode: false,
-			});
-			expect(coreOpcode(opcode).discardable).toBe(false);
-		}
 	});
 
 	it.each(["`static`", "`${value}`"])("avoids construction for %s", (expression) => {

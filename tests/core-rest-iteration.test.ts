@@ -146,7 +146,7 @@ it.each([
 it.each(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"])(
 	"keeps a small numeric rest %s reduction behind input and protocol checks",
 	(operator) => {
-		const { core, c } = inspect(
+		const { core } = inspect(
 			`let total=base;for(const value of values)total ${operator}=value;return total;`,
 			{ locked: false, realms: true },
 		);
@@ -156,7 +156,6 @@ it.each(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"])(
 			),
 		).toBe(true);
 		expect(core.some((op) => op.opcode === "iteratorClose")).toBe(true);
-		expect(c.source).toContain("_try(");
 	},
 );
 

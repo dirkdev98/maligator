@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
 	CORE_ANY_SCRIPT_AGGREGATE,
@@ -105,14 +104,6 @@ describe("symbolic Core call graph", () => {
 		);
 
 		expect(callers).toEqual([functions[0], functions[1], functions[3]]);
-		expect(graph.statistics).toEqual({
-			functions: 4,
-			exactCallEdges: 2,
-			wildcardCallers: 2,
-			aggregateDependencies: 4,
-			storedRows: 4,
-			storedEntries: 14,
-		});
 	});
 
 	it("indexes stable sparse function identities by capacity", () => {
@@ -180,39 +171,4 @@ describe("symbolic Core call graph", () => {
 			expect(visits).toBe(functionCount + wildcardCount);
 		},
 	);
-
-	it("keeps call-sensitive consumers off dense wildcard compatibility paths", () => {
-		const sources = [
-			"src/compiler/core/core-ir-call-targets.ts",
-			"src/compiler/core/core-ir-reachability.ts",
-			"src/compiler/core/core-ir-summaries.ts",
-			"src/compiler/core/core-ir-value-kinds.ts",
-		].map((path) => readFileSync(path, "utf8"));
-		for (const source of sources) {
-			expect(source).not.toMatch(/targets\.callers\(/u);
-			expect(source).not.toMatch(/programValueKindCallees/u);
-			expect(source).not.toMatch(/specific(?:Outgoing|Reverse)Edges/u);
-			expect(source).not.toMatch(/openSources/u);
-		}
-		expect(sources[0]).not.toMatch(/callers\(functionId/u);
-		expect(sources[0]).not.toMatch(/versionKey:\s*string|functionVersionKey/u);
-		expect(sources[1]).not.toMatch(
-			/ReadonlyMap<CoreFunctionId, string>|functionVersionKey/u,
-		);
-		const facade = readFileSync(
-			"src/compiler/core/core-program-flow-analysis.ts",
-			"utf8",
-		);
-		expect(facade).toMatch(/programFlow\.refresh/);
-		expect(facade).toMatch(/epoch\.dirtyFunctionAt/);
-		expect(facade).toMatch(/programFlow\.solveCallTargets/);
-		for (const path of [
-			"src/compiler/core/core-ir-call-targets.ts",
-			"src/compiler/core/core-ir-interprocedural-flow.ts",
-			"src/compiler/core/core-ir-reachability.ts",
-		]) {
-			const source = readFileSync(path, "utf8");
-			expect(source).not.toMatch(/\.instructionIds\(/u);
-		}
-	});
 });

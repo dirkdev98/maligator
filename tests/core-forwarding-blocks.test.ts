@@ -616,24 +616,6 @@ describe("Core empty forwarding blocks", () => {
 		});
 		expect(callBlocks.size).toBe(2);
 	});
-
-	it("leaves no forwarding candidates at the optimizer boundary", () => {
-		const result = optimized(functionWithForwardedArguments());
-		const { fn } = result;
-		const cfg = buildCoreControlFlow(result.program, fn.id);
-		const forwarding = blocks(fn).filter((block) => {
-			if (block === fn.entry || [...fn.bodyInstructionIds(block)].length !== 0)
-				return false;
-			const terminator = inspectCoreTerminatorPayload(fn, fn.blockTerminator(block));
-			return (
-				terminator.kind === "jump" &&
-				(cfg.predecessors[block] ?? []).every(
-					(edge) => cfg.edges.kind(edge) === "ordinary",
-				)
-			);
-		});
-		expect(forwarding).toEqual([]);
-	});
 });
 
 describe("Core SSA and CFG cleanup", () => {

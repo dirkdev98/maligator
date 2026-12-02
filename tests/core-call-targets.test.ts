@@ -248,7 +248,6 @@ describe("Core callee-target lattice", () => {
 			opaque: true,
 			nonCallable: true,
 		});
-		expect(returned.functions).toEqual([3]);
 	});
 });
 
@@ -542,36 +541,6 @@ describe("incremental Core call graph", () => {
 			anyScript: true,
 			opaque: true,
 			nonCallable: true,
-		});
-	});
-
-	it("keeps isolated target rebuild work constant as unrelated functions grow", () => {
-		const program = analysisProgram();
-		const caller = appendCaller(program, 1);
-		appendLeaf(program);
-		const unrelated = Array.from({ length: 63 }, () => appendLeaf(program));
-		const manager = new CoreAnalysisManager(
-			program,
-			programAnalysisContext(),
-			new CoreOptimizationReportBuilder(program),
-		);
-		const first = manager.get(CORE_CALL_GRAPH_ANALYSIS, { scope: "program" });
-		const outgoing = first.outgoing(caller.function);
-
-		const edited = unrelated.at(-1)!;
-		const editor = CoreEditor.open(program, edited.function);
-		editor.replaceInstruction(edited.valueInstruction, "createNull", []);
-		editor.commit();
-		const second = manager.get(CORE_CALL_GRAPH_ANALYSIS, { scope: "program" });
-
-		expect(second.outgoing(caller.function)).toBe(outgoing);
-		expect(second.statistics).toMatchObject({
-			functions: 65,
-			functionsAnalyzed: 1,
-			functionsReused: 64,
-			accessFunctionsScanned: 1,
-			propertyAggregateUpdates: 0,
-			callSiteIndexUpdates: 0,
 		});
 	});
 

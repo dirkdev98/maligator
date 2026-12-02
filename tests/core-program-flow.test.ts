@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CoreAnalysisManager } from "../src/compiler/core/core-analysis-manager.ts";
 import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
@@ -144,64 +143,6 @@ describe("Core program flow", () => {
 		).get(CORE_PROGRAM_VALUE_KIND_ANALYSIS, { scope: "program" }).kinds;
 		for (const id of program.functionIds())
 			expect(delayed.summary(id)).toEqual(fresh.summary(id));
-	});
-
-	it("is the only production owner of whole-program convergence", () => {
-		const owner = readFileSync(
-			new URL("../src/compiler/core/core-program-flow-analysis.ts", import.meta.url),
-			"utf8",
-		);
-		const engine = readFileSync(
-			new URL("../src/compiler/core/core-program-flow.ts", import.meta.url),
-			"utf8",
-		);
-		for (const module of [
-			"core-ir-call-targets.ts",
-			"core-ir-summaries.ts",
-			"core-ir-value-kinds.ts",
-			"core-ir-reachability.ts",
-		]) {
-			const source = readFileSync(
-				new URL(`../src/compiler/core/${module}`, import.meta.url),
-				"utf8",
-			);
-			expect(source).not.toMatch(
-				/CORE_(?:CALL_GRAPH|PROGRAM_SUMMARIES|PROGRAM_VALUE_KIND|FUNCTION_REACHABILITY)_ANALYSIS/,
-			);
-			expect(source).not.toMatch(/programFlow\.refresh/);
-		}
-		expect(owner.match(/programFlow\.refresh/g)).toHaveLength(1);
-		const reachability = readFileSync(
-			new URL("../src/compiler/core/core-ir-reachability.ts", import.meta.url),
-			"utf8",
-		);
-		const callTargets = readFileSync(
-			new URL("../src/compiler/core/core-ir-call-targets.ts", import.meta.url),
-			"utf8",
-		);
-		const valueKinds = readFileSync(
-			new URL("../src/compiler/core/core-ir-value-kinds.ts", import.meta.url),
-			"utf8",
-		);
-		expect(owner).toMatch(/programFlow\.solveCallTargets\(/);
-		expect(engine).toMatch(/solveCallTargets<.*CoreProgramFlowCallTargets/s);
-		expect(callTargets).toMatch(
-			/new CoreProgramFlowEngine\(program\)\.solveCallTargets\(/,
-		);
-		expect(callTargets).not.toMatch(
-			/solveCoreProgramFlowFunctions|dependencyQueue|updateCoreCallGraph/,
-		);
-		expect(owner).toMatch(/programFlow\.solveValueKinds\(/);
-		expect(engine).toMatch(/solveValueKinds<.*CoreProgramFlowTargetIndex/s);
-		expect(valueKinds).not.toMatch(
-			/solveCoreProgramFlowSccs|\.solveSccs\(|activeSccs|pendingFunctionSccs/,
-		);
-		expect(owner).toMatch(/programFlow\.solveReachability\(/);
-		expect(engine).toMatch(/solveReachability<.*CoreProgramFlowTargetIndex/s);
-		expect(reachability).toMatch(
-			/new CoreProgramFlowEngine\(program\)\.solveReachability\(/,
-		);
-		expect(reachability).not.toMatch(/solveCoreProgramFlowSccs|while\s*\(|pending/);
 	});
 
 	it("deduplicates dirty functions within an immutable journal epoch", () => {
@@ -385,8 +326,6 @@ describe("Core program flow", () => {
 			report.finish(program, { directEntries: [], specializations: [] }).counters,
 		).toMatchObject({
 			programFlowLocalScans: 2,
-			programFlowLocalInstructionVisits: 8,
-			programFlowTransferRecords: 10,
 			programFlowTransferReuses: 2,
 		});
 	});

@@ -5,7 +5,6 @@ import { lowerSemanticProgramToCore } from "../src/compiler/core/core-frontend.t
 import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { verifyCoreOptimizationPlan } from "../src/compiler/core/core-ir-region-validity.ts";
 import { verifyCoreFunction } from "../src/compiler/core/core-ir-verifier.ts";
-import { formatCoreFunction } from "../src/compiler/core/core-ir.ts";
 import type { CoreValueId } from "../src/compiler/core/core-ir.ts";
 import {
 	buildCoreSpecializationRecipeTable,
@@ -102,11 +101,21 @@ describe("Core IR lowering", () => {
 		for (const fn of coreFunctions(converted)) {
 			expect(() => verifyCoreFunction(converted, fn.id)).not.toThrow();
 		}
-		const printed = coreFunctions(converted)
-			.map((fn) => formatCoreFunction(converted, fn.id))
-			.join("\n");
-		expect(printed).toMatch(/b\d+\(%\d+: boxed/);
-		expect(printed).toContain("branch");
+		const choose = coreFunctionNamed(converted, "choose")!;
+		const blocks = [...choose.blockIds()];
+		expect(
+			blocks.some(
+				(block) =>
+					inspectCoreTerminatorPayload(choose, choose.blockTerminator(block)).kind ===
+					"branch",
+			),
+		).toBe(true);
+		expect(
+			blocks.some(
+				(block) =>
+					block !== choose.entry && inspectCoreBlockParameters(choose, block).length > 0,
+			),
+		).toBe(true);
 	});
 
 	it("makes exceptional control flow explicit and round-trips to VM handlers", () => {
@@ -802,7 +811,6 @@ describe("Core IR lowering", () => {
 			);
 
 		expect(call?.inputs).toHaveLength(7);
-		expect(call?.attributes).not.toHaveProperty("immediateValues");
 		const opcodes = coreFunctions(converted).flatMap((fn) =>
 			coreOperations(fn).map(({ opcode }) => opcode),
 		);

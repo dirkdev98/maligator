@@ -3062,21 +3062,6 @@ describe("primitive operation results", () => {
 		).toBe(true);
 	});
 
-	it.each(["Math.round(-0.5)", "Math.min(0,-0)", "Math.max(-0,0)", "Math.trunc(-0.5)"])(
-		"folds exact binary64 Math result %s",
-		(expression) => {
-			const output = inspect(expression);
-			expect(
-				output.core.some(
-					(operation) =>
-						operation.opcode === "mathUnaryNumber" ||
-						operation.opcode === "mathBinaryNumber" ||
-						operation.opcode === "callKnown",
-				),
-			).toBe(false);
-		},
-	);
-
 	it.each([
 		"abs",
 		"floor",

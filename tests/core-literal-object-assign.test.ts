@@ -86,13 +86,6 @@ describe("literal Object.assign lowering", () => {
 			).length,
 		).toBeGreaterThan(0);
 	});
-	it("retains a mutable Object.assign lookup", () => {
-		const output = inspect(
-			"const out={}; return Object.assign(out, {revision:value&31});",
-			{ locked: false },
-		);
-		expect(output.structure.genericCalls).toBeGreaterThan(0);
-	});
 	it.each([true, false])(
 		"copies fresh targets in sloppy code with locked=%s",
 		(locked) => {

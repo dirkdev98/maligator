@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-	CORE_OPCODES,
-	coreOpcodeRegistry,
-} from "../src/compiler/core/core-ir-opcodes.ts";
+import { coreOpcodeRegistry } from "../src/compiler/core/core-ir-opcodes.ts";
 import { CoreOpcodeRegistry, coreArity } from "../src/compiler/core/core-ir.ts";
-import {
-	coreTargetOperationContracts,
-	verifyCoreTargetOperationContracts,
-} from "../src/compiler/target/core-operation-contract.ts";
+import { verifyCoreTargetOperationContracts } from "../src/compiler/target/core-operation-contract.ts";
 
 function clonedRegistry(
 	replace?: (
@@ -47,26 +41,6 @@ describe("Core target operation contract", () => {
 			maySuspend: false,
 		});
 	});
-	it("publishes lowering, representation, and safepoint ownership for every Core opcode", () => {
-		expect([...coreTargetOperationContracts().keys()]).toEqual(CORE_OPCODES);
-		expect(coreTargetOperationContracts().get("createF64")).toMatchObject({
-			targetType: "createF64",
-			outputCount: 1,
-			representation: "core-value-register",
-			safepoint: "instruction-effects",
-		});
-		expect(coreTargetOperationContracts().get("asyncStart")).toMatchObject({
-			outputCount: 0,
-			representation: "none",
-		});
-		expect(coreTargetOperationContracts().get("rootUse")).toMatchObject({
-			targetType: "rootUse",
-			outputCount: 0,
-			representation: "none",
-			safepoint: "instruction-effects",
-		});
-	});
-
 	it("rejects a canonical registry that omits a target lowering", () => {
 		const incomplete = clonedRegistry((opcode, descriptor) =>
 			opcode === "binary" ? null : descriptor,

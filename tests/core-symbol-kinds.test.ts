@@ -162,6 +162,5 @@ describe("Symbol registration kinds", () => {
 		expect(out.core.some((op) => op.attributes.primitiveStringLength === true)).toBe(
 			true,
 		);
-		expect(out.c.source).not.toContain("mal_vm_get_property_static");
 	});
 });

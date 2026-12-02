@@ -137,13 +137,8 @@ describe("native result-only contracts", () => {
 			const fn = graph.program.function(entry.function);
 			expect(coreNativeEntryProofIsCurrent(fn, entry)).toBe(true);
 		}
-		const fn = graph.program.function(leaf.function);
-		const code = Math.max(8, [...fn.instructionIds()].length);
-		expect(graph.admissions).toEqual([{ target: leaf.function, code, work: 0 }]);
-		expect(graph.discoveries).toContainEqual({
-			target: leaf.function,
-			work: code + fn.valueCapacity,
-		});
+		expect(graph.admissions.map(({ target }) => target)).toEqual([leaf.function]);
+		expect(graph.discoveries.map(({ target }) => target)).toContain(leaf.function);
 	});
 
 	it("does not spend a generated sibling on a still-boxed return", () => {

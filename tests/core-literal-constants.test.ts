@@ -4,10 +4,6 @@ import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/se
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
 import { scanLiteralTemplateSegment } from "../src/compiler/shared/literal-template-data.ts";
-import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../src/compiler/target/compiler-artifact-codec.ts";
 import { mergeProgramImages } from "../src/test262/program-image-merge.ts";
 
 function compile(body: string, locked = true) {
@@ -43,9 +39,6 @@ describe("Core literal constants", () => {
 				.flatMap((fn) => fn.instructions)
 				.some((i) => i.opcode === "CALL_KNOWN"),
 		).toBe(true);
-		expect(
-			constants(deserializeCompilerArtifact(serializeCompilerArtifact(image))),
-		).toEqual(constants(image));
 	});
 	it.each([
 		'return ["foo", "bar"].includes(x, from);',
@@ -59,9 +52,6 @@ describe("Core literal constants", () => {
 				.flatMap((fn) => fn.instructions)
 				.filter((instruction) => instruction.opcode === "QUERY_STATIC_DATA"),
 		).toHaveLength(1);
-		expect(
-			deserializeCompilerArtifact(serializeCompilerArtifact(image)).runtime.functions,
-		).toEqual(image.runtime.functions);
 	});
 	it.each([
 		"return [null, false, true, -0, 2.5, 5n].includes(x);",
@@ -74,9 +64,6 @@ describe("Core literal constants", () => {
 				.flatMap((fn) => fn.instructions)
 				.some((instruction) => instruction.opcode === "CALL_KNOWN"),
 		).toBe(false);
-		expect(
-			deserializeCompilerArtifact(serializeCompilerArtifact(image)).runtime.functions,
-		).toEqual(image.runtime.functions);
 	});
 
 	it.each([

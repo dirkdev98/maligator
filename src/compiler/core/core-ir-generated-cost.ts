@@ -53,11 +53,6 @@ export const CORE_GENERATED_CODE_COST_WEIGHTS = Object.freeze({
 		materializationPath: 6,
 		stateSynchronization: 2,
 	}),
-	admission: Object.freeze({
-		maximumEstimatedBinaryBytes: 16_384,
-		baseCompilerWork: 128,
-		benefitLoopScale: 16,
-	}),
 });
 
 export interface CoreGeneratedCodeCost {
@@ -272,17 +267,4 @@ export function coreGeneratedCodeOverheadCost(
 	overhead: CoreGeneratedCodeOverhead,
 ): CoreGeneratedCodeCost {
 	return generatedCodeCost(undefined, [], overhead);
-}
-
-export function coreGeneratedCodeAdmitsRegion(
-	cost: CoreGeneratedCodeCost,
-	benefitScore: number,
-): boolean {
-	const weights = CORE_GENERATED_CODE_COST_WEIGHTS.admission;
-	return (
-		cost.estimatedBinaryBytes <= weights.maximumEstimatedBinaryBytes &&
-		cost.compileScore <=
-			weights.baseCompilerWork +
-				benefitScore * cost.loopFrequency * weights.benefitLoopScale
-	);
 }

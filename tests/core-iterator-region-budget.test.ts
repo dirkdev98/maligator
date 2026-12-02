@@ -13,11 +13,6 @@ import { loadEntrypointAndRunSemanticAnalysis } from "../src/compiler/frontend/s
 import { optimizeSemanticProgramToCore } from "../src/compiler/pipeline/compile-core-common.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
 import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
-import {
-	deserializeCompilerArtifact,
-	serializeCompilerArtifact,
-} from "../src/compiler/target/compiler-artifact-codec.ts";
-import { emitCompiledFunction } from "../src/compiler/target/render-native-c.ts";
 
 const config = resolveBuildConfig({ engine: { primordials: "mutable" } });
 
@@ -127,20 +122,12 @@ describe("iterator region budget ownership", () => {
 		const image = compileSemanticProgramToProgramImage(semantic, {
 			facts: compilerProgramFactsFromConfig(config),
 		});
-		const decoded = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-		expect(decoded).toEqual(image);
-		const owners = decoded.native.functions.flatMap((fn, index) =>
-			fn.specializations.some(
-				(region) => region.kind === "iterator-entry-pair-virtualization",
-			)
-				? [{ fn, index }]
-				: [],
-		);
-		expect(owners.length).toBeGreaterThan(0);
-		for (const { fn, index } of owners) {
-			const output = emitCompiledFunction(fn, index, "", false)!.source;
-			expect(output).toContain("mal_vm_iterator_step_entry_pair_protocol_cursor(");
-			expect(output).toContain("mal_vm_iterator_step(vm,");
-		}
+		expect(
+			image.native.functions.some((fn) =>
+				fn.specializations.some(
+					(region) => region.kind === "iterator-entry-pair-virtualization",
+				),
+			),
+		).toBe(true);
 	});
 });

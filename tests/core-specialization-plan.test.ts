@@ -27,7 +27,6 @@ import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimiz
 import { CORE_PROGRAM_SUMMARIES_ANALYSIS } from "../src/compiler/core/core-program-flow-analysis.ts";
 import {
 	buildCoreSpecializationRecipeTable,
-	coreSpecializationRecipeStorageStatistics,
 	projectCoreSpecializationRecipes,
 } from "../src/compiler/core/core-specialization-recipes.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
@@ -487,7 +486,6 @@ describe("late Core specialization plan", () => {
 		);
 		expect(callbackPlan).toBe(compilation.plan);
 		expect(Object.isFrozen(compilation.plan.recipes)).toBe(true);
-		expect(Object.keys(compilation.plan.recipes)).toEqual(["count"]);
 		const selection = planSpecializations(compilation.plan).find(
 			(candidate) => candidate.kind === "string-split-projection",
 		);
@@ -545,10 +543,6 @@ describe("late Core specialization plan", () => {
 		});
 		expect(first.plan.statistics.generatedCodeConsumed).toBeGreaterThan(0);
 		expect(first.plan.statistics.compilerWorkConsumed).toBeGreaterThan(0);
-		const storage = coreSpecializationRecipeStorageStatistics(first.plan.recipes);
-		expect(storage.recipes).toBe(1);
-		expect(storage.payloadCells).toBeGreaterThan(0);
-		expect(storage.numericBytes).toBeGreaterThan(0);
 
 		const declined = buildCoreOptimizationPlan(
 			program,

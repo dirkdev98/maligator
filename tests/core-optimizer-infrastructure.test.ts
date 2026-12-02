@@ -203,37 +203,21 @@ describe("Core optimizer infrastructure", () => {
 	});
 	it("charges nested owner scopes exclusively", () => {
 		const { program } = programWithTwoFunctions();
-		const allocatedBytes = vi
-			.fn<() => number>()
-			.mockReturnValueOnce(100)
-			.mockReturnValueOnce(110)
-			.mockReturnValueOnce(120)
-			.mockReturnValueOnce(150)
-			.mockReturnValueOnce(200)
-			.mockReturnValueOnce(210);
-		const collections = vi
-			.fn<() => number>()
-			.mockReturnValueOnce(0)
-			.mockReturnValueOnce(0)
-			.mockReturnValueOnce(0)
-			.mockReturnValueOnce(1)
-			.mockReturnValueOnce(2)
-			.mockReturnValueOnce(3);
-		Reflect.set(globalThis, "__mal_gc_allocated_bytes", allocatedBytes);
-		Reflect.set(globalThis, "__mal_gc_collections", collections);
-		const now = vi
-			.spyOn(Date, "now")
-			.mockReturnValueOnce(0)
-			.mockReturnValueOnce(1)
-			.mockReturnValueOnce(2)
-			.mockReturnValueOnce(5)
-			.mockReturnValueOnce(10)
-			.mockReturnValueOnce(11);
+		const clock = { ms: 0, allocatedBytes: 100, collections: 0 };
+		Reflect.set(globalThis, "__mal_gc_allocated_bytes", () => clock.allocatedBytes);
+		Reflect.set(globalThis, "__mal_gc_collections", () => clock.collections);
+		const now = vi.spyOn(Date, "now").mockImplementation(() => clock.ms);
 		try {
 			const report = new CoreOptimizationReportBuilder(program, "full");
-			report.measureOwner(CORE_OPTIMIZATION_OWNER.constructionStructuralCleanup, () =>
-				report.measureOwner(CORE_OPTIMIZATION_OWNER.denseGenerationBarrier, () => {}),
-			);
+			Object.assign(clock, { ms: 1, allocatedBytes: 110 });
+			report.measureOwner(CORE_OPTIMIZATION_OWNER.constructionStructuralCleanup, () => {
+				Object.assign(clock, { ms: 2, allocatedBytes: 120 });
+				report.measureOwner(CORE_OPTIMIZATION_OWNER.denseGenerationBarrier, () => {
+					Object.assign(clock, { ms: 5, allocatedBytes: 150, collections: 1 });
+				});
+				Object.assign(clock, { ms: 10, allocatedBytes: 200, collections: 2 });
+			});
+			Object.assign(clock, { ms: 11, allocatedBytes: 210, collections: 3 });
 			const owners = report.finish(program, {
 				directEntries: [],
 				specializations: [],
@@ -1187,7 +1171,7 @@ describe("Core optimizer infrastructure", () => {
 		).toThrow("conflicting dependencies");
 	});
 
-	it("reports queue and budget work without a global round counter", () => {
+	it("reports queue and budget work across function sessions", () => {
 		const { program, functions } = programWithTwoFunctions();
 		const report = new CoreOptimizationReportBuilder(program);
 		for (const { id } of functions) {
@@ -1203,7 +1187,6 @@ describe("Core optimizer infrastructure", () => {
 		const finished = report.finish(program, { directEntries: [], specializations: [] });
 		expect(finished.queue).toEqual({ pushes: 2, pops: 2, maximumDepth: 1 });
 		expect(finished.budget).toMatchObject({ workItems: 2, edits: 0 });
-		expect(Object.keys(finished)).not.toContain("rounds");
 	});
 
 	it("reports the active worklist stage when per-pass verification fails", () => {

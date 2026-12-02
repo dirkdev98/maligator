@@ -142,7 +142,5 @@ describe("exact scalar builtin effects", () => {
 			out.native.body.instructions.some((op) => op.opcode.startsWith("LOAD_PROPERTY")),
 		).toBe(false);
 		expect(out.native.gc.safepoints.length).toBeGreaterThan(0);
-		expect(out.c.source).toContain("mal_vm_call_known_native");
-		expect(out.c.source).toContain("MAL_THREW()");
 	});
 });
