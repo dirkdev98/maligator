@@ -666,12 +666,9 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Resolve `C.prototype.m.call(receiver)` and getter calls on class instances.
-      The runtime already forwards the intrinsic `.call`, but Core loses the method
-      target across the `C.prototype.m` load. Use the class layout to predict the
-      target and guard the loaded function. A getter such as `this.x` needs its own
-      guard on the receiver and descriptor before running any getter effects, so
-      shadowing or replacing the getter still takes effect.
+- [ ] Specialize getter reads such as `this.x` in class methods. Check the
+      receiver and the current descriptor before running getter effects so that
+      shadowing, subclass overrides and getter replacement take effect exactly once.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the

@@ -43,6 +43,11 @@ export interface CoreClassLayout {
 
 export interface CoreClassLayoutIndex {
 	readonly layouts: ReadonlyMap<CoreFunctionId, CoreClassLayout>;
+	/** Predicted class whose prototype a static property load reads. */
+	prototypeLayout(
+		fn: CoreFunctionStore,
+		load: CoreInstructionId,
+	): CoreClassLayout | undefined;
 	/** Names some object literal or store outside `this` gives an own data property. */
 	readonly ordinaryKeys: ReadonlySet<number>;
 	/** Instance methods and accessors by the constructor of the class defining them. */
@@ -129,9 +134,9 @@ function isThis(fn: CoreFunctionStore, value: CoreValueId): boolean {
 	return definition !== undefined && fn.instructionOpcode(definition) === Op.loadThis;
 }
 
-function isPrototypeKey(program: CoreProgram, stringIndex: number | undefined): boolean {
+function isPrototypeKey(program: CoreProgram, stringIndex: unknown): boolean {
 	const units =
-		stringIndex === undefined ? undefined : program.stringConstants[stringIndex];
+		typeof stringIndex === "number" ? program.stringConstants[stringIndex] : undefined;
 	return (
 		units !== undefined &&
 		units.length === 9 &&
@@ -656,6 +661,20 @@ export function coreClassLayouts(program: CoreProgram): CoreClassLayoutIndex {
 	}
 	return Object.freeze({
 		layouts,
+		prototypeLayout(fn: CoreFunctionStore, load: CoreInstructionId) {
+			if (
+				fn.instructionOpcode(load) !== Op.loadPropertyStatic ||
+				!isPrototypeKey(program, fn.instructionAttributes(load).stringIndex)
+			)
+				return undefined;
+			const owner = fn.kernel.operandAt(fn.kernel.instructionOperandStart(load));
+			const binding = bindingOf(fn, owner);
+			const constructor =
+				binding === undefined
+					? coreDirectCreatedFunction(fn, owner)
+					: bindings.get(binding);
+			return constructor === undefined ? undefined : layouts.get(constructor);
+		},
 		ordinaryKeys: ordinaryDataKeys(program),
 		methodClass,
 		family,

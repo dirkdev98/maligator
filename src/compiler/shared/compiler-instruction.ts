@@ -688,7 +688,7 @@ type CompilerOperation =
 			 * %Function.prototype.call% before calling `target` with shifted arguments.
 			 */
 			directFunctionCall?: true;
-			/** Exact ordinary script target used by directFunctionCall, when known. */
+			/** Script target whose index directFunctionCall checks against the loaded function. */
 			directCallTargetFunctionIndex?: number;
 			/**
 			 * COMPILE-ONLY: exact ordinary script target of the callback argument for a

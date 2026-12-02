@@ -88,6 +88,28 @@ function intrinsicCheckCallers(
 }
 
 describe("Function.prototype.call, apply and bind sites", () => {
+	it("guards the declaring class method when intrinsic call forwards a borrowed receiver", () => {
+		const image = compile(`
+			class Base { read() { return this.x; } }
+			class Derived extends Base { read() { return this.y; } }
+			globalThis.borrow = value => Base.prototype.read.call(value);
+			globalThis.derived = Derived;
+		`);
+		const base = image.native.classLayouts?.find(({ constructor }) => {
+			const name = image.runtime.functions[constructor]!.nameStringIndex;
+			return String.fromCharCode(...image.runtime.stringConstants[name]!) === "Base";
+		});
+		const target = base?.methods[1];
+		expect(target).toEqual(expect.any(Number));
+		expect(image.native.functions.flatMap((fn) => fn.instructions)).toContainEqual(
+			expect.objectContaining({
+				kind: "call",
+				directFunctionCall: true,
+				directCallTargetFunctionIndex: target,
+			}),
+		);
+	});
+
 	it("forwards a private literal through builtin apply when the target is unknown", () => {
 		const callers = intrinsicCheckCallers(
 			`function invoke(target, value) {

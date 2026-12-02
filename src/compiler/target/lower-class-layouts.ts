@@ -24,6 +24,7 @@ import {
 	coreSpecializationRecipeAnchorsAt,
 	coreSpecializationRecipeFunctionAt,
 	coreSpecializationRecipeKindAt,
+	coreSpecializationRecipePayloadAt,
 	coreSpecializationRecipeRepresentationAt,
 	coreSpecializationRecipeTargetFunctionsAt,
 } from "../core/core-specialization-recipes.ts";
@@ -77,6 +78,11 @@ const HEAP_BRAND_PRODUCERS: ReadonlySet<string> = new Set([
 
 export interface CoreClassLayoutPlan {
 	readonly layouts: ReadonlyArray<CoreTargetClassLayout>;
+	/** Script method to guard when the realm's intrinsic call forwards its receiver. */
+	readonly prototypeCallTargets: ReadonlyMap<
+		CoreFunctionId,
+		ReadonlyMap<CoreInstructionId, CoreFunctionId>
+	>;
 	/** Allocation capacity for each class and its statically known parents. */
 	readonly receiverReserves: ReadonlyMap<CoreFunctionId, number>;
 	readonly sites: ReadonlyMap<
@@ -454,8 +460,51 @@ export function planCoreClassLayouts(
 		CoreFunctionId,
 		Map<CoreInstructionId, ReadonlyArray<number>>
 	>();
-	if (layouts.length === 0)
-		return { layouts, sites, receiverReserves, methodCalls: methodCallTargets };
+	const prototypeCallTargets = new Map<
+		CoreFunctionId,
+		Map<CoreInstructionId, CoreFunctionId>
+	>();
+	const planResult = {
+		layouts,
+		sites,
+		receiverReserves,
+		methodCalls: methodCallTargets,
+		prototypeCallTargets,
+	};
+	if (layouts.length === 0) return planResult;
+	const recipes = compilation.plan.recipes;
+	for (let row = 0; row < recipes.count; row++) {
+		if (coreSpecializationRecipeKindAt(recipes, row) !== "function-call-chain") continue;
+		const chain = coreSpecializationRecipePayloadAt(
+			recipes,
+			row,
+			"function-call-chain",
+			"functionCall",
+		);
+		if (chain.targetFunction !== undefined) continue;
+		const caller = coreSpecializationRecipeFunctionAt(recipes, row);
+		const fn = program.function(caller);
+		const target = fn.kernel.operandAt(fn.kernel.instructionOperandStart(chain.call) + 1);
+		const method = rootDefinition(fn, target);
+		if (method === undefined || fn.instructionOpcodeName(method) !== "loadPropertyStatic")
+			continue;
+		const receiver = rootDefinition(
+			fn,
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(method)),
+		);
+		if (receiver === undefined) continue;
+		const name = fn.instructionAttributes(method).stringIndex;
+		const prediction = index
+			.prototypeLayout(fn, receiver)
+			?.methods.find((method) => method.stringIndex === name);
+		if (prediction === undefined || !live(prediction.target)) continue;
+		let calls = prototypeCallTargets.get(caller);
+		if (calls === undefined) {
+			calls = new Map<CoreInstructionId, CoreFunctionId>();
+			prototypeCallTargets.set(caller, calls);
+		}
+		calls.set(chain.call, prediction.target);
+	}
 	const site = (
 		classes: ReadonlyArray<CoreFunctionId> | undefined,
 		select: (layout: PlannedLayout) => number | undefined,
@@ -500,6 +549,13 @@ export function planCoreClassLayouts(
 			if (
 				(receiverOpcode === "loadThis" && fn.metadata.isClassConstructor) ||
 				(receiverOpcode !== undefined && UNDER_CONSTRUCTION.has(receiverOpcode))
+			)
+				continue;
+			// Instance-layout guards normally miss on the class prototype itself.
+			if (
+				receiver !== undefined &&
+				receiverOpcode === "loadPropertyStatic" &&
+				index.prototypeLayout(fn, receiver) !== undefined
 			)
 				continue;
 			const own =
@@ -577,5 +633,5 @@ export function planCoreClassLayouts(
 		}
 		if (functionSites !== undefined) sites.set(core, functionSites);
 	}
-	return { layouts, sites, receiverReserves, methodCalls: methodCallTargets };
+	return planResult;
 }

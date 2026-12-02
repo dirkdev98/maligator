@@ -68,7 +68,6 @@ import type { CompilerSiteFacts } from "../shared/compiler-facts.ts";
 import { knownFact } from "../shared/compiler-facts.ts";
 import { COMPILER_TWO_ADDRESS_OPERANDS } from "../shared/compiler-instruction.ts";
 import type {
-	CompilerClassLayoutSite,
 	CompilerImmediateValue,
 	CompilerInstruction,
 	CompilerNumericSortCallback,
@@ -117,6 +116,7 @@ import {
 	executionLoopBackedgeInstructions,
 	executionSafepointRoots,
 } from "./execution-liveness.ts";
+import type { CoreClassLayoutPlan } from "./lower-class-layouts.ts";
 import { planCoreClassLayouts } from "./lower-class-layouts.ts";
 import { planCoreExactArrayAccesses } from "./lower-exact-arrays.ts";
 import type { CoreExactArrayAccess } from "./lower-exact-arrays.ts";
@@ -1862,9 +1862,7 @@ function prepareFunctionForTargets(
 	blockOrder: ReadonlyArray<CoreBlockId>,
 	siteFacts: ReadonlyMap<string, CompilerSiteFacts>,
 	instructionSites: WeakMap<object, CompilerSiteFacts>,
-	classLayoutSites: ReadonlyMap<CoreInstructionId, CompilerClassLayoutSite> | undefined,
-	classLayoutCalls: ReadonlyMap<CoreInstructionId, ReadonlyArray<number>> | undefined,
-	receiverReserve: number | undefined,
+	classLayouts: CoreClassLayoutPlan,
 	exactArrayAccesses: ReadonlyMap<CoreInstructionId, CoreExactArrayAccess>,
 	foreignCalls: ReadonlyMap<CoreInstructionId, FfiDirectEntry>,
 ) {
@@ -2046,9 +2044,10 @@ function prepareFunctionForTargets(
 				"functionCall",
 			);
 			plannedDirectFunctionCalls.set(call.call, true);
-			if (call.targetFunction !== undefined) {
-				plannedDirectCallTargets.set(call.call, call.targetFunction);
-			}
+			const target =
+				call.targetFunction ??
+				classLayouts.prototypeCallTargets.get(coreFunction.id)?.get(call.call);
+			if (target !== undefined) plannedDirectCallTargets.set(call.call, target);
 		}
 	}
 
@@ -2122,9 +2121,9 @@ function prepareFunctionForTargets(
 		blockOrder,
 		siteFacts,
 		instructionSites,
-		classLayoutSites,
-		classLayoutCalls,
-		receiverReserve,
+		classLayoutSites: classLayouts.sites.get(coreFunction.id),
+		classLayoutCalls: classLayouts.methodCalls.get(coreFunction.id),
+		receiverReserve: classLayouts.receiverReserves.get(coreFunction.id),
 		exactArrayAccesses,
 		privatePackedRestElements,
 		privatePackedRestAllocations,
@@ -3719,9 +3718,7 @@ export function prepareCoreCompilationToTargets(
 			blockOrders.get(core)!,
 			compilation.context.facts.sites,
 			compilation.context.facts.instructionSites,
-			classLayouts.sites.get(core),
-			classLayouts.methodCalls.get(core),
-			classLayouts.receiverReserves.get(core),
+			classLayouts,
 			planCoreExactArrayAccesses(compilation, core),
 			coreForeignCalls(compilation.program.function(core), foreignSlots),
 		);

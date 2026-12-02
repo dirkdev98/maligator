@@ -235,3 +235,52 @@ console.log(
 	retained.map((list) => list.join("|")).join(" "),
 	retained[0] === retained[1],
 );
+
+function exerciseClassCalls(offset) {
+	let reads = 0;
+	class Base {
+		get value() {
+			reads++;
+			return offset;
+		}
+		read() {
+			return this.value;
+		}
+	}
+	class Derived extends Base {
+		get value() {
+			return super.value + 1;
+		}
+		read() {
+			return "override";
+		}
+	}
+	const read = (receiver) => Base.prototype.read.call(receiver);
+	const base = new Base();
+	const derived = new Derived();
+	console.log(read(base), read(derived), reads);
+	Object.defineProperty(base, "value", { value: 17 });
+	Object.defineProperty(Base.prototype, "value", {
+		get() {
+			reads += 2;
+			return 23;
+		},
+	});
+	console.log(read(base), read(derived), reads);
+	const original = Base.prototype.read;
+	Base.prototype.read = function () {
+		return this === derived;
+	};
+	console.log(read(derived), read(base), reads);
+	Object.defineProperty(Base.prototype, "read", {
+		get() {
+			reads++;
+			return original;
+		},
+	});
+	original.call = function (receiver) {
+		return this === original && receiver === base;
+	};
+	console.log(read(base), reads);
+}
+exerciseClassCalls(7);
