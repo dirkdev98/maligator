@@ -3311,7 +3311,7 @@ function emitNumericLoopRegion(
 					const cached = [
 						`if (${id}_o->shape == ${id}_shape${op.icIndex} || mal_shape_slot_holds_data_key(${id}_o->shape, ${id}_slot${op.icIndex}, ${id}_key${op.icIndex})) {`,
 						`  ${id}_f = mal_object_field_load_shaped(${id}_o, ${id}_slot${op.icIndex});`,
-						`} else if (!mal_vm_object_try_load_polymorphic(${id}_o, ${id}_key${op.icIndex}, &${row}, &${id}_f)) ${restart}`,
+						`} else if (!mal_vm_object_try_load_polymorphic(${id}_o, ${id}_key${op.icIndex}, &${row}, true, &${id}_f)) ${restart}`,
 					].join(" ");
 					// A class layout serves the original read without filling that row, so the
 					// cells it guards on come first: their shapes hold the keys as data slots.

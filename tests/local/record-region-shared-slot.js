@@ -46,11 +46,26 @@ function withInheritedValue(count) {
 	return rows;
 }
 
+function withMovingField(count) {
+	const rows = Array.from({ length: count }, (_, i) =>
+		i % 2 ? { [`key${i}`]: -i, value: i } : { value: i, [`key${i}`]: -i },
+	);
+	rows.push({
+		tail: 0,
+		get value() {
+			reads.push("tail");
+			return 17;
+		},
+	});
+	return rows;
+}
+
 const outputs = [
 	total(branchRows(64), 6),
 	total(withGetter(64), 6),
 	total(withOtherKeyFirst(64), 6),
 	total(withDictionaryRow(64), 6),
 	total(withInheritedValue(64), 6),
+	total(withMovingField(64), 6),
 ];
 console.log(JSON.stringify({ outputs, reads: reads.length }));

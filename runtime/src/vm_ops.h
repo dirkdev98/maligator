@@ -1908,8 +1908,19 @@ static inline MalValue mal_vm_object_poly_load(
     return mal_object_field_load_shaped(object, mal_ic_poly_slot(ic, index));
 }
 
+/** Whether `shape` keeps the data property `key` in inline field `slot`. */
+static inline __attribute__((always_inline)) bool mal_shape_slot_holds_data_key(
+    const MalShape *shape, u32 slot, MalValue key
+) {
+    return slot < shape->inline_count && shape->props[slot].key == key &&
+        !(shape->props[slot].attrs & MAL_PROPERTY_ACCESSOR);
+}
+
+// Record loops can meet more shapes than the cache holds while their fields
+// alternate between the same few slots. Each slot is only a hint on a new shape.
 static inline __attribute__((always_inline)) bool mal_vm_object_try_load_polymorphic(
-    const MalObject *object, MalValue key, MalInlineCache *ic, MalValue *out
+    const MalObject *object, MalValue key, const MalInlineCache *ic, bool allow_shared_slot,
+    MalValue *out
 ) {
     if (ic->mode == MAL_IC_MODE_SHAPE && ic->poly_count > 0 && key == ic->key) {
         for (u8 i = 0; i < ic->poly_count; i++) {
@@ -1918,22 +1929,17 @@ static inline __attribute__((always_inline)) bool mal_vm_object_try_load_polymor
                 *out = mal_vm_object_poly_load(object, ic, i);
                 return true;
             }
+            if (allow_shared_slot && ic->prim_kind == 0) {
+                u8 slot = mal_ic_poly_slot(ic, i);
+                if (mal_shape_slot_holds_data_key(object->shape, slot, key)) {
+                    MAL_PERF_COUNT(ic_load_slot_key_hits);
+                    *out = mal_object_field_load_shaped(object, slot);
+                    return true;
+                }
+            }
         }
     }
     return false;
-}
-
-/**
- * A shape's props are indexed by slot, so a site whose field sits at the same slot
- * in every shape it meets hits by checking this shape's key at that slot. A fresh
- * row's zero key never equals a property key.
- */
-/** Whether `shape` keeps the data property `key` in inline field `slot`. */
-static inline __attribute__((always_inline)) bool mal_shape_slot_holds_data_key(
-    const MalShape *shape, u32 slot, MalValue key
-) {
-    return slot < shape->inline_count && shape->props[slot].key == key &&
-        !(shape->props[slot].attrs & MAL_PROPERTY_ACCESSOR);
 }
 
 static inline __attribute__((always_inline)) bool mal_vm_object_try_load_slot_key(
@@ -1956,7 +1962,7 @@ static inline bool mal_vm_object_try_load_remaining(
         return mal_vm_own_table_try_load(object, key, ic, out);
     }
     return (key == ic->key && mal_vm_object_try_load_slot_key(object, ic, out)) ||
-        mal_vm_object_try_load_polymorphic(object, key, ic, out);
+        mal_vm_object_try_load_polymorphic(object, key, ic, false, out);
 }
 
 static inline bool mal_vm_object_try_load(const MalObject *object, MalValue key, MalInlineCache *ic,

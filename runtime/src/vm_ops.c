@@ -3735,7 +3735,7 @@ mal_vm_property_try_load_static_rows(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
 ) {
     MalValue value;
-    if (object != nullptr ? mal_vm_object_try_load_polymorphic(object, ic->key, ic, &value)
+    if (object != nullptr ? mal_vm_object_try_load_polymorphic(object, ic->key, ic, false, &value)
                           : mal_vm_function_metadata_try_load(receiver, ic, &value)) {
         return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
     }
@@ -3759,7 +3759,7 @@ mal_vm_property_try_load_static_rows_full(
         const MalObject *own = mal_vm_as_own_slot_object(receiver);
         if (own != nullptr &&
             (mal_vm_object_try_load_monomorphic(own, ic->key, ic, &value) ||
-             mal_vm_object_try_load_polymorphic(own, ic->key, ic, &value))) {
+             mal_vm_object_try_load_polymorphic(own, ic->key, ic, false, &value))) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
         }
     }
