@@ -3116,13 +3116,24 @@ function emitNumericLoopRegion(
 			counter.limitOffset === 0
 				? local(counter.bound)
 				: `(${local(counter.bound)} + ${cF64Literal(counter.limitOffset)})`;
+		const unitLength =
+			counter.stride === 1 &&
+			!inclusive &&
+			counter.limitOffset === 0 &&
+			boundObject !== undefined;
 		guards.push(
 			`${index} >= 0.0`,
-			`${index} <= UINT32_MAX`,
-			`${index} == trunc(${index})`,
+			...(unitLength ? [] : [`${index} <= UINT32_MAX`]),
+			...(integral.has(counter.index) ? [] : [`${index} == trunc(${index})`]),
 			`${bound} ${ascending ? ">" : "<"}${inclusive ? "=" : ""} ${index}`,
-			ascending ? `${bound} <= UINT32_MAX` : `${bound} >= ${inclusive ? "0.0" : "-1.0"}`,
-			`${bound} == trunc(${bound})`,
+			...(unitLength
+				? []
+				: [
+						ascending
+							? `${bound} <= UINT32_MAX`
+							: `${bound} >= ${inclusive ? "0.0" : "-1.0"}`,
+						`${bound} == trunc(${bound})`,
+					]),
 		);
 		const range = `${id}_range`,
 			last = `${id}_last`;
@@ -3134,7 +3145,9 @@ function emitNumericLoopRegion(
 		rangePrelude.push(
 			`  bool ${range} = ${guards.join(" && ")};`,
 			// The direction and endpoint guards make both unsigned operands a nonempty integral range.
-			`  f64 ${last} = ${range} ? (f64) ((u64) ${index} ${ascending ? "+" : "-"} (${distance} / (u32) ${stride}) * (u32) ${stride}) : 0.0;`,
+			unitLength
+				? `  f64 ${last} = ${bound} - 1.0;`
+				: `  f64 ${last} = ${range} ? (f64) ((u64) ${index} ${ascending ? "+" : "-"} (${distance} / (u32) ${stride}) * (u32) ${stride}) : 0.0;`,
 		);
 		guards.length = 0;
 		guards.push(range);
@@ -3146,9 +3159,12 @@ function emitNumericLoopRegion(
 					? value
 					: `${cF64Literal(view.byteScale)} * ${value}`;
 			const low = `(${scaled(ascending ? index : last)} + ${cF64Literal(view.minOffset)})`;
-			const high = `(${scaled(ascending ? last : index)} + ${cF64Literal(view.maxOffset + 1)})`;
+			const exactEnd = unitLength && view.maxOffset === 0 && view.byteScale === undefined;
+			const high = exactEnd
+				? bound
+				: `(${scaled(ascending ? last : index)} + ${cF64Literal(view.maxOffset + 1)})`;
 			if (view.minOffset !== 0) guards.push(`${low} >= 0.0`);
-			guards.push(`${high} <= UINT32_MAX`);
+			if (!exactEnd) guards.push(`${high} <= UINT32_MAX`);
 			if (view.byteScale !== undefined) {
 				typedViewGuards.push(`(u32) ${high} <= ${id}_d${view.object}.length`);
 				continue;
