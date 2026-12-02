@@ -391,6 +391,15 @@ __attribute__((noinline)) MalString *mal_ops_to_string(MalHeap *heap, MalValue v
     if (mal_value_is_string(value)) {
         return mal_value_to_string(value);
     }
+    // Collection keys expose integral Numbers as doubles. Both representations
+    // have the same decimal spelling and can share the VM's small integer strings.
+    if (mal_value_is_f64(value)) {
+        f64 number = mal_value_to_f64(value);
+        if (number >= 0 && number < MAL_SMALL_UINT_STRING_CACHE_CAPACITY &&
+            (f64) (i32) number == number) {
+            value = mal_value_from_i32((i32) number);
+        }
+    }
     if (mal_value_is_int32(value) &&
         (u32) mal_value_to_i32(value) < MAL_SMALL_UINT_STRING_CACHE_CAPACITY) {
         MalString *const *cache = mal_vm_from_heap(heap)->small_uint_string_cache;

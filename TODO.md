@@ -491,6 +491,10 @@ Runtime eval may remove source closure without invalidating authority closure.
 An existing iterator cursor is not, by itself, permission to delete its language
 object. Retained loop experiments preserve effects, authoritative state and fallback.
 
+- [ ] Isolate the cost of deleting and reinserting a Set member during iteration.
+      Compare a numeric accumulator with the string-producing walk before changing
+      storage or cursor lifetime. A reinserted member must be visited in its new position.
+
 - [ ] Keep loops nested in `for...of`, `for...in` and `try` canonical where it pays. The
       body of a `for...of` sits inside the iterator-close handler, so a nested loop has
       handler edges and gets no induction or indexed-loop plan. Removing the handler is

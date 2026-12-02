@@ -251,3 +251,7 @@ for (const input of numericInputs) {
 	);
 }
 console.log(numericEffects.join(","));
+
+for (const key of new Set([-0, 3, 3.5, 1023, 1024, -1, NaN, Infinity])) {
+	console.log(key + ",", String(key));
+}
