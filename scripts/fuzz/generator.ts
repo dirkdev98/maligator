@@ -82,6 +82,18 @@ function commonJS(binding: string, source: string) {
 	};
 }
 
+const generatorSteps: Record<string, string> = {
+	"resume()": "iterator.next(sent)",
+	"close()": "iterator.return(sent)",
+	"raise()": "iterator.throw(new RangeError())",
+};
+const generatorLoops: Record<string, string> = {
+	"head()": "const [head] = walk(); return head;",
+	"spread()": 'return [...walk()].join(",");',
+	"breakLoop()":
+		"let seen; for (const value of walk()) { seen = value; break; } return seen;",
+};
+
 const families: Array<Family> = [
 	{
 		name: "integer",
@@ -334,9 +346,45 @@ function concatenate() {
 	},
 	{
 		name: "control",
-		operations: ["consume(false)", "consume(true)"],
-		scenario(choose) {
+		operations: ["consume(false)", "consume(true)", "complete(false)", "complete(true)"],
+		scenario(choose, operation) {
 			const limit = choose([3, 4, 5]);
+			if (operation.startsWith("complete"))
+				return {
+					setup: `let policy = { mode: 0 }, readers;
+function complete(willReturn) {
+  readers = [];
+  outer: for (let i = 0; i < ${limit}; i++) {
+    for (let j = 0; j < 2; j++) {
+      readers.push(() => i * 10 + j);
+      if (i !== 1 || j !== 1) continue;
+      try {
+        if (willReturn) return i;
+        break outer;
+      } finally {
+        switch (policy.mode) {
+          case 1:
+            const captured = i + j;
+            readers.push(() => captured);
+          case 2: continue outer;
+          case 3: return -i;
+          case 4: break outer;
+        }
+      }
+    }
+  }
+  return readers.length;
+}`,
+					...change(choose, [
+						["fallthrough-continue", "policy = Object.create({ mode: 1 });"],
+						["finally-return", "policy = { get mode() { calls++; return 3; } };"],
+						["finally-break", "policy.mode = 4;"],
+					]),
+					observations: [
+						["captured", 'readers.map(read => read()).join(",")'],
+						["getterCalls", "calls"],
+					],
+				};
 			return {
 				setup: `let action = 0;
 let gate = { x: 1 };
@@ -496,10 +544,16 @@ function remove() {
 			"value.sort(callback)",
 			"value.map(callback, receiver)",
 			"value.some(callback, receiver)",
+			"value.flatMap(callback)",
+			"value.findLast(callback)",
+			"value.findLastIndex(callback)",
+			"Array.prototype.map.call(value, callback)",
+			"value.toSorted(callback)",
 		],
 		scenario(choose, operation) {
 			const bump = choose([1, 2, 4]);
-			const sort = operation === "value.sort(callback)";
+			const sort =
+				operation === "value.sort(callback)" || operation === "value.toSorted(callback)";
 			const reduce = operation === "value.reduce(callback, 0)";
 			const transitions: Array<[kind: string, change: string]> = [
 				["hole", "delete value[1];"],
@@ -524,6 +578,16 @@ function remove() {
 					["write-next-element", "mutate = true;"],
 					["throw-in-callback", "fail = true;"],
 				);
+			else
+				transitions.push([
+					"equal-sort-keys",
+					"value = [21, 12, 11, 22]; callback = (a, b) => Math.trunc(a / 10) - Math.trunc(b / 10);",
+				]);
+			if (operation === "Array.prototype.map.call(value, callback)")
+				transitions.push([
+					"array-like",
+					"value = Object.assign(Object.create({ get 1() { return 7; } }), { 0: 2, 3: 4, length: 4 });",
+				]);
 			const [transitionKind, transition] = choose(transitions);
 			// A sort may compare different pairs on different engines. Only its final order is observable here.
 			if (sort)
@@ -538,7 +602,8 @@ let callback = function(a, b) { return this ? b - a : a - b; };`,
 			let answer = "n > 2";
 			if (reduce) answer = "sum + n";
 			if (operation === "value.every(callback)") answer = "n < 4";
-			if (operation.startsWith("value.map(")) answer = "n";
+			if (operation.includes(".map")) answer = "n";
+			if (operation === "value.flatMap(callback)") answer = "[n, , n + 1]";
 			return {
 				setup: `let value = [1, 3, 2, 4];
 const receiver = { offset: ${bump} };
@@ -2001,6 +2066,430 @@ function decode() {
 					["firstWrite", "prefix"],
 					["lastWrite", "suffix"],
 				],
+			};
+		},
+	},
+	{
+		name: "generator-delegation",
+		operations: [...Object.keys(generatorSteps), ...Object.keys(generatorLoops)],
+		scenario(choose, operation) {
+			const sent = choose([3, 5, 9]);
+			const step = generatorSteps[operation];
+			const body = step
+				? `const iterator = walk();
+  first = iterator.next().value;
+  const rows = [];
+  let step = ${step};
+  while (!step.done) { rows.push("yield=" + step.value); step = iterator.next(); }
+  rows.push("return=" + step.value);
+  return rows.join(",");`
+				: generatorLoops[operation];
+			const observations: Array<Observation> = [["trace", "trace"]];
+			if (step) observations.push(["first", "first"]);
+			return {
+				setup: `const sent = ${sent}; let trace${step ? ", first" : ""};
+class Feed {
+  *[Symbol.iterator]() {
+    try { const reply = yield 1; yield reply; return 4; }
+    catch (e) { trace += e.name; return sent; }
+    finally { trace += "i"; }
+  }
+}
+let feed = new Feed();
+function* walk() {
+  try { const value = yield* feed; trace += "r"; return value; }
+  finally { trace += "o"; }
+}
+function ${operation} {
+  trace = "";
+  ${body}
+}`,
+				...change(choose, [
+					["array-delegate", "feed = [3, , sent];"],
+					[
+						"subclass-delegate",
+						"feed = new (class extends Feed { *[Symbol.iterator]() { yield 2; return yield* super[Symbol.iterator](); } })();",
+					],
+					[
+						"replace-delegate-method",
+						'Feed.prototype[Symbol.iterator] = function* () { try { yield sent; } finally { trace += "f"; yield 8; } };',
+					],
+				]),
+				observations,
+			};
+		},
+	},
+	{
+		name: "async-generator",
+		operations: ["collect(false)", "collect(true)"],
+		scenario(choose) {
+			const n = choose([2, 5, 9]);
+			return {
+				async: true,
+				setup: `let feed = [1, 2], trace;
+async function* walk() {
+  try { yield* feed; }
+  finally {
+    await new Promise(resolve => queueMicrotask(() => { trace += "f"; resolve(); }));
+  }
+}
+async function collect(stop) {
+  trace = "";
+  let sum = 0;
+  for await (const value of walk()) {
+    trace += "v"; sum += value;
+    if (stop) break;
+  }
+  return sum;
+}`,
+				...change(choose, [
+					["promised-elements", `feed = [Promise.resolve(${n}), 3];`],
+					[
+						"async-delegate",
+						`feed = { async *[Symbol.asyncIterator]() {
+    try { yield Promise.resolve(${n}); yield 4; } finally { await 0; trace += "i"; }
+  } };`,
+					],
+				]),
+				observations: [["trace", "trace"]],
+			};
+		},
+	},
+	{
+		name: "object-pattern",
+		operations: ["unpack()", "copy()"],
+		scenario(choose, operation) {
+			const n = choose([2, 5, 9]);
+			const unpack = operation === "unpack()";
+			const read = unpack
+				? `let picked;
+function key() { trace += "k"; return "row"; }
+function fallback() { trace += "d"; return ${n}; }
+function unpack() {
+  trace = "";
+  const { [key()]: { amount = fallback() } = {}, ...rest } = source;
+  picked = amount;
+  return rest;
+}`
+				: 'function copy() { trace = ""; return { first: 0, ...source, last: 8 }; }';
+			return {
+				setup: `const token = Symbol("item");
+const source = { row: { amount: 1 }, extra: 2, ["__proto__"]: 4, [token]: 5 };
+let trace;
+Object.defineProperty(source, "hidden", { get() { trace += "h"; return 0; } });
+${read}`,
+				...change(choose, [
+					[
+						"data-to-getters",
+						`Object.defineProperties(source, {
+    row: { get() { trace += "r"; return { get amount() { trace += "a"; return undefined; } }; } },
+    extra: { get() { trace += "e"; return ${n}; } },
+    [token]: { get() { trace += "s"; return 7; } }
+  });`,
+					],
+					[
+						"inherited-row",
+						'delete source.row; Object.setPrototypeOf(source, { get row() { trace += "p"; return undefined; } });',
+					],
+					[
+						"nonenumerable-symbol",
+						"Object.defineProperty(source, token, { enumerable: false }); source[2] = 8; source.row = {};",
+					],
+				]),
+				result:
+					'result && Reflect.ownKeys(result).map(k => k === token ? "symbol" : k).join(",")',
+				observations: [
+					["trace", "trace"],
+					...(unpack ? ([["picked", "picked"]] satisfies Array<Observation>) : []),
+					["extra", "result?.extra"],
+					["symbol", "result?.[token]"],
+					[
+						"protoKey",
+						'result && Object.getOwnPropertyDescriptor(result, "__proto__")?.value',
+					],
+					[
+						"ordinaryPrototype",
+						"!!result && Object.getPrototypeOf(result) === Object.prototype",
+					],
+				],
+			};
+		},
+	},
+	{
+		name: "array-pattern",
+		operations: ["unpack()", "pack(...input)", "[0, ...input]"],
+		scenario(choose, operation) {
+			const n = choose([3, 5, 9]);
+			const unpack = operation === "unpack()";
+			const read = unpack
+				? `let closed = 0;
+function fallback() { calls++; return ${n}; }
+function unpack() {
+  const [first = fallback(), , [inner = fallback()] = [], ...tail] = input;
+  return [first, inner, ...tail];
+}`
+				: operation.startsWith("pack(")
+					? "function pack(...items) { return items; }"
+					: "";
+			return {
+				setup: `let input = [1, 2, [3, 4], 5];\n${read}`,
+				...change(choose, [
+					["holes-and-defaults", "input = [, 2, [, 4], undefined];"],
+					[
+						"generator-argument",
+						`input = { *[Symbol.iterator]() {
+    yield undefined; yield 2;
+    yield ${unpack ? `(function* () { try { yield ${n}; yield 8; } finally { closed++; } })()` : `[${n}, 8]`};
+    yield 7;
+  } };`,
+					],
+					[
+						"index-getter",
+						"Object.defineProperty(input, 0, { get() { calls++; return undefined; } });",
+					],
+				]),
+				result:
+					'result?.map(v => v === undefined ? "undefined" : Array.isArray(v) ? "[" + v.join(",") + "]" : v).join("|")',
+				observations: [
+					["length", "result?.length"],
+					["calls", "calls"],
+					...(unpack ? ([["closed", "closed"]] satisfies Array<Observation>) : []),
+				],
+			};
+		},
+	},
+	{
+		name: "proxy-reflect",
+		operations: ["update()", "checkFixed()"],
+		scenario(choose, operation) {
+			const n = choose([3, 5, 9]);
+			if (operation === "checkFixed()") {
+				const [transitionKind, read, trap] = choose([
+					["get-invariant", 'Reflect.get(view, "fixed")', "get() { return 0; }"],
+					[
+						"own-keys-invariant",
+						'Reflect.ownKeys(view).join(",")',
+						"ownKeys() { return []; }",
+					],
+					[
+						"define-invariant",
+						'Reflect.defineProperty(view, "fixed", { value: 2 })',
+						"defineProperty() { return true; }",
+					],
+				] as const);
+				return {
+					setup: `const target = { fixed: 1 }; let view = target;
+function checkFixed() { return ${read}; }`,
+					transitionKind,
+					transition: `Object.defineProperty(target, "fixed", { value: ${n}, configurable: false, writable: false }); view = new Proxy(target, { ${trap} });`,
+					observations: [],
+				};
+			}
+			return {
+				setup: `let view = { score: 1 }, trace, keys;
+const handler = {
+  get(t, k, r) { trace += "g" + k + ","; return Reflect.get(t, k, r); },
+  set(t, k, v, r) { trace += "s" + k + ","; return Reflect.set(t, k, v, r); },
+  has(t, k) { trace += "h" + k + ","; return Reflect.has(t, k); },
+  deleteProperty(t, k) { trace += "x" + k + ","; return Reflect.deleteProperty(t, k); },
+  ownKeys(t) { trace += "keys,"; return Reflect.ownKeys(t); },
+  getOwnPropertyDescriptor(t, k) { trace += "d" + k + ","; return Reflect.getOwnPropertyDescriptor(t, k); },
+  defineProperty(t, k, d) { trace += "p" + k + ","; return Reflect.defineProperty(t, k, d); }
+};
+function update() {
+  trace = "";
+  const found = Reflect.has(view, "score");
+  const old = Reflect.get(view, "score");
+  const wrote = Reflect.set(view, "score", old === 1 ? ${n} : 1);
+  const defined = Reflect.defineProperty(view, "temp", { value: old, configurable: true });
+  keys = Reflect.ownKeys(view);
+  const saved = Reflect.getOwnPropertyDescriptor(view, "temp").value;
+  const removed = Reflect.deleteProperty(view, "temp");
+  return [found, wrote, defined, saved, removed, Reflect.get(view, "score")];
+}`,
+				...change(choose, [
+					[
+						"array-proxy",
+						"view = new Proxy(Object.assign([4, , 6], { score: 1 }), handler);",
+					],
+					[
+						"class-proxy",
+						"view = new Proxy(new (class { cell = 1; get score() { return this.cell; } set score(v) { this.cell = v; } })(), handler);",
+					],
+				]),
+				result: 'result?.join(",")',
+				observations: [
+					["trace", "trace"],
+					["keys", 'keys?.join(",")'],
+				],
+			};
+		},
+	},
+	{
+		name: "array-method",
+		operations: [
+			"value.flat(2)",
+			"value.slice().copyWithin(1, 0, 3)",
+			"value.slice().fill(8, 1, -1)",
+			"value.at(-2)",
+			"value.toSorted()",
+			"value.toSpliced(1, 1, 8)",
+			"value.toReversed()",
+			"value.with(-2, 8)",
+			"value.includes(NaN)",
+			"value.indexOf(NaN)",
+			"value.includes(-0)",
+			"value.indexOf(-0)",
+			"value.includes(undefined)",
+			"value.indexOf(undefined)",
+		],
+		scenario(choose, operation) {
+			const n = choose([2, 5, 9]);
+			const nested = operation === "value.flat(2)";
+			const last = nested ? `[1, , [${n}]]` : String(n);
+			return {
+				setup: `class Items extends Array {}
+let value = [3, 1, 2, ${last}];
+function snapshot(v) {
+  if (!Array.isArray(v)) return Object.is(v, -0) ? "-0" : v;
+  const cells = [];
+  for (let i = 0; i < v.length; i++) cells.push(Object.hasOwn(v, i) ? String(snapshot(v[i])) : "hole");
+  return "[" + cells.join(",") + "]";
+}`,
+				...change(choose, [
+					["holey", `value = [, -0, NaN, ${last}];`],
+					["array-subclass", `value = new Items(NaN, -0, 1, ${last});`],
+					[
+						"indexed-getter",
+						`Object.defineProperty(value, 1, { get() { calls++; return -0; } }); value[2] = NaN;`,
+					],
+				]),
+				result: "Array.isArray(result) ? snapshot(result) : result",
+				observations: [
+					["getterCalls", "calls"],
+					["subclassResult", "result instanceof Items"],
+					["input", "snapshot(value)"],
+				],
+			};
+		},
+	},
+	{
+		name: "math-edge",
+		operations: [
+			"Math.fround(x)",
+			"Math.clz32(x)",
+			"Math.imul(x, y)",
+			"Math.hypot(x, y)",
+			"Math.trunc(x)",
+			"Math.sign(x)",
+			"Math.min(x, y)",
+			"Math.max(x, y)",
+			"x ** y",
+			"x % y",
+			"x << y",
+			"x >> y",
+			"x >>> y",
+		],
+		scenario(choose, operation) {
+			// hypot and exponentiation have implementation-approximated finite results. These
+			// inputs take only the branches for which ECMAScript specifies the exact value.
+			let inputs: Array<[string, string, string]> = [
+				["signed-zero", "-0", "0"],
+				["nan", "NaN", "-0"],
+				["negative-fraction", "-7.5", "2.25"],
+				["negative-divisor", "-6", "-3"],
+				["binary32-tie", "16777217", "3"],
+				["uint32-boundary", "4294967295", "3"],
+			];
+			if (operation === "Math.hypot(x, y)")
+				inputs = [
+					["infinity-and-nan", "-Infinity", "NaN"],
+					["finite-and-nan", "3", "NaN"],
+					["signed-zero", "-0", "-0"],
+				];
+			else if (operation === "x ** y")
+				inputs = [
+					["negative-fractional-power", "-4", "0.5"],
+					["negative-odd-reciprocal", "-Infinity", "-3"],
+					["negative-zero-reciprocal", "-0", "-3"],
+					["unit-infinite-power", "-1", "Infinity"],
+				];
+			else if (operation.includes(">>") || operation.includes("<<"))
+				inputs = [
+					["negative-count", "-9", "-1"],
+					["large-count", "-2147483648", "4294967329"],
+					["fractional-count", "4294967295", "-32.5"],
+				];
+			const [kind, x, y] = choose(inputs);
+			const boxed = choose([false, true]);
+			return {
+				setup: "let x = 0, y = 0;",
+				transitionKind: boxed ? `coerce-${kind}` : kind,
+				transition: `x = ${boxed ? `{ valueOf() { calls++; return ${x}; } }` : x}; y = ${y};`,
+				observations: [["coercions", "calls"]],
+			};
+		},
+	},
+	{
+		name: "querystring",
+		operations: ["qs.parse(input, sep, eq)", "qs.stringify(input, sep, eq)"],
+		scenario(choose, operation) {
+			const key = choose(["item", "q", "é"]);
+			const parse = operation.startsWith("qs.parse");
+			return {
+				imports: 'import qs from "node:querystring";',
+				setup: `let sep = "&", eq = "=", input = ${parse ? '"item=one"' : '{ item: "one" }'};`,
+				...change(
+					choose,
+					parse
+						? [
+								["repeat-key", `input = "${key}=one&${key}=&${key}=a+b";`],
+								["encoded-values", `input = "${key}=%C3%A9&bad=%GG&__proto__=value";`],
+								[
+									"custom-separators",
+									`sep = ";;"; eq = "=>"; input = "${key}=>x;;empty=>";`,
+								],
+							]
+						: [
+								["array-value", `input = { ["${key}"]: ["one", "", "a b"], nil: null };`],
+								[
+									"value-getter",
+									`Object.defineProperty(input, "item", { get() { calls++; return ["${key}", "é"]; } });`,
+								],
+								[
+									"custom-separators",
+									`sep = ";;"; eq = "=>"; input = { ["${key}"]: "x y", empty: "" };`,
+								],
+							],
+				),
+				result: parse ? "JSON.stringify(result)" : "result",
+				observations: parse
+					? [["nullPrototype", "!!result && Object.getPrototypeOf(result) === null"]]
+					: [["getterCalls", "calls"]],
+			};
+		},
+	},
+	{
+		name: "zlib-roundtrip",
+		operations: [
+			"zlib.inflateSync(zlib.deflateSync(input))",
+			"zlib.gunzipSync(zlib.gzipSync(input))",
+		],
+		scenario(choose) {
+			const n = choose([1, 128, 254]);
+			return {
+				imports: 'import zlib from "node:zlib";',
+				setup: 'let input = "seed", expected = Buffer.from(input);',
+				...change(choose, [
+					["empty-buffer", "input = Buffer.alloc(0); expected = Buffer.alloc(0);"],
+					["utf8-text", 'input = "aé🚀"; expected = Buffer.from(input);'],
+					[
+						"offset-byte-view",
+						`input = new Uint8Array([99, 0, ${n}, 255, 88]).subarray(1, 4); expected = Buffer.from([0, ${n}, 255]);`,
+					],
+				]),
+				result: 'result?.toString("hex")',
+				observations: [["equal", "result?.equals(expected)"]],
 			};
 		},
 	},

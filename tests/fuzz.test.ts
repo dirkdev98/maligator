@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { generate } from "../scripts/fuzz/generator.ts";
+import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
@@ -22,6 +22,27 @@ function observations(program: Program, node: string, production = node): CaseRe
 		production: { ...reference, output: production },
 	});
 }
+
+it("replays each family's operation as its scenario choices are reduced", () => {
+	const covered = new Set<string>();
+	for (let i = 1; i <= 1024 && covered.size < familyNames.length; i++) {
+		const seed = Math.imul(i, 2654435761) >>> 0;
+		const original = generate(seed);
+		if (covered.has(original.family)) continue;
+		const recipe = [...original.choices];
+		for (let slot = recipe.length - 1; slot >= original.fixedChoices!; slot--) {
+			recipe[slot] = 0;
+			const replay = generate(seed, recipe);
+			expect([replay.family, replay.operation, replay.choices]).toEqual([
+				original.family,
+				original.operation,
+				recipe,
+			]);
+		}
+		covered.add(original.family);
+	}
+	expect(covered).toEqual(new Set(familyNames));
+});
 
 it("accepts UTF-16 only as complete code units in value observations", () => {
 	const program = generate(42);
@@ -131,7 +152,7 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 
 it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
 	for (const [seed, primordials] of [
-		[247592081, "mutable"],
+		[2616082615, "mutable"],
 		[42, "locked"],
 	] as const) {
 		const program = generate(seed);
@@ -231,7 +252,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(226010632);
+	const program = generate(2595383427);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
