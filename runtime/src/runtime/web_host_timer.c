@@ -715,7 +715,6 @@ static void timeout_prototype_install(MalVm *vm) {
     timeout_id_symbol = roots[1];
     timeout_shape = mal_shape_add_property(mal_shape_root(&vm->heap), timeout_id_key(), MAL_PROPERTY_NONE);
     timeout_vm = vm;
-    (void) mal_vm_register_runtime_cleanup(vm, timeout_runtime_cleanup);
     mal_gc_unroot(&root);
 }
 
@@ -765,6 +764,10 @@ static MalValue mal_host_clear_timeout_native(
 
 void mal_host_timers_install(MalVm *vm, MalObject *global_this) {
     if (timeout_vm == vm) return;
+    if (!mal_vm_register_runtime_cleanup(vm, timeout_runtime_cleanup)) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
     mal_gc_register_root_source(mal_host_timers_scan_roots, nullptr);
     timeout_prototype_install(vm);
     mal_intrinsic_define_method_n(vm, global_this, "setTimeout", 2, mal_host_set_timeout_native);

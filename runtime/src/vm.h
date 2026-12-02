@@ -936,6 +936,7 @@ typedef enum MalFunctionKind {
 } MalFunctionKind;
 
 typedef struct MalVm MalVm;
+typedef void (*MalRuntimeCleanup)(MalVm *vm);
 typedef struct MalEnv MalEnv;
 
 struct MalGeneratorObject;
@@ -2514,8 +2515,9 @@ typedef struct MalVm {
     MalPreparedValue *prepared_values;
 
     /** Runtime modules reached by this isolate register their teardown here. */
-    void (*runtime_cleanups[16])(MalVm *vm);
+    MalRuntimeCleanup *runtime_cleanups;
     usize runtime_cleanup_count;
+    usize runtime_cleanup_capacity;
 
     /**
      * Lazily allocated strong roots for repeated 2-4-unit concatenations. Keep
@@ -3188,8 +3190,8 @@ typedef MalVmFrame MalCallable;
  */
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program);
 
-/** Register one idempotent runtime-module teardown with the owning isolate. */
-bool mal_vm_register_runtime_cleanup(MalVm *vm, void (*cleanup)(MalVm *vm));
+/** Register a teardown once per isolate. Teardowns run in reverse registration order. */
+bool mal_vm_register_runtime_cleanup(MalVm *vm, MalRuntimeCleanup cleanup);
 
 // Close native producers while their reactor and mutator-owned roots still exist.
 void mal_vm_run_runtime_cleanups(MalVm *vm);

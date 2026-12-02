@@ -872,7 +872,9 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->web_groups_published = 0;
     vm->console_node_hooks = nullptr;
     vm->prepared_values = nullptr;
+    vm->runtime_cleanups = nullptr;
     vm->runtime_cleanup_count = 0;
+    vm->runtime_cleanup_capacity = 0;
     vm->active_job = nullptr;
     vm->kept_objects = nullptr;
     vm->kept_count = 0;
@@ -1121,12 +1123,20 @@ void mal_vm_clear_kept_objects(MalVm *vm) {
     vm->kept_count = 0;
 }
 
-bool mal_vm_register_runtime_cleanup(MalVm *vm, void (*cleanup)(MalVm *vm)) {
+bool mal_vm_register_runtime_cleanup(MalVm *vm, MalRuntimeCleanup cleanup) {
     if (cleanup == nullptr) return false;
     for (usize i = 0; i < vm->runtime_cleanup_count; i++) {
         if (vm->runtime_cleanups[i] == cleanup) return true;
     }
-    if (vm->runtime_cleanup_count == countof(vm->runtime_cleanups)) return false;
+    if (vm->runtime_cleanup_count == vm->runtime_cleanup_capacity) {
+        usize capacity;
+        if (!mal_checked_size_growth(vm->runtime_cleanup_capacity, vm->runtime_cleanup_count + 1,
+                16, SIZE_MAX / sizeof(*vm->runtime_cleanups), &capacity)) return false;
+        MalRuntimeCleanup *cleanups = realloc(vm->runtime_cleanups, capacity * sizeof(*cleanups));
+        if (cleanups == nullptr) return false;
+        vm->runtime_cleanups = cleanups;
+        vm->runtime_cleanup_capacity = capacity;
+    }
     vm->runtime_cleanups[vm->runtime_cleanup_count++] = cleanup;
     return true;
 }
@@ -1134,9 +1144,12 @@ bool mal_vm_register_runtime_cleanup(MalVm *vm, void (*cleanup)(MalVm *vm)) {
 void mal_vm_run_runtime_cleanups(MalVm *vm) {
     mal_gc_begin_teardown(vm);
     while (vm->runtime_cleanup_count > 0) {
-        void (*cleanup)(MalVm *vm) = vm->runtime_cleanups[--vm->runtime_cleanup_count];
+        MalRuntimeCleanup cleanup = vm->runtime_cleanups[--vm->runtime_cleanup_count];
         cleanup(vm);
     }
+    free(vm->runtime_cleanups);
+    vm->runtime_cleanups = nullptr;
+    vm->runtime_cleanup_capacity = 0;
 }
 
 void mal_vm_free(MalVm *vm) {

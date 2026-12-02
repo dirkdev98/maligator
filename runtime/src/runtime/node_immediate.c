@@ -286,13 +286,16 @@ static MalValue node_clear_immediate(
 }
 
 void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {
+    if (!mal_vm_register_runtime_cleanup(vm, immediate_runtime_cleanup)) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
     if (!node_immediate_roots_installed) {
         mal_gc_register_root_source(node_immediate_scan_roots, nullptr);
         mal_host_set_immediate_drain(node_immediate_drain);
         node_immediate_roots_installed = true;
     }
     immediate_prototype_install(vm);
-    (void) mal_vm_register_runtime_cleanup(vm, immediate_runtime_cleanup);
     mal_intrinsic_define_method_n(vm, global_this, "setImmediate", 1, node_set_immediate);
     mal_intrinsic_define_method_n(vm, global_this, "clearImmediate", 1, node_clear_immediate);
 }
