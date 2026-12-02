@@ -8,6 +8,8 @@ import {
 	runBoundedProcess,
 } from "../performance-process.ts";
 import type { Program } from "./generator.ts";
+import { confirmationPairs, phases, screens, validIterations } from "./perf.ts";
+import type { Measurement, PhaseValues } from "./perf.ts";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
 export const config = {
@@ -35,6 +37,8 @@ interface Outcome {
 	status: Status;
 	output: string;
 	runs: number;
+	hotOutput?: string;
+	screenMs?: PhaseValues;
 	buildMs?: number;
 	toolchain?: Array<string>;
 }
@@ -44,6 +48,8 @@ export interface CaseResult {
 	groups: Array<Array<Engine>>;
 	signature?: string;
 	observation?: string;
+	iterations?: PhaseValues;
+	measurement?: Measurement;
 }
 
 export function digest(value: string): string {
@@ -91,12 +97,16 @@ function failureClass(outcome: Outcome): string {
 	);
 }
 
+function sameOutput(a: Outcome, b: Outcome) {
+	return a.output === b.output && a.hotOutput === b.hotOutput;
+}
+
 export function classify(program: Program, outcomes: CaseResult["outcomes"]): CaseResult {
 	const groups: Array<Array<Engine>> = [];
 	for (const engine of engines) {
 		const outcome = outcomes[engine];
 		if (outcome.status !== "success") continue;
-		const group = groups.find(([first]) => outcomes[first!].output === outcome.output);
+		const group = groups.find(([first]) => sameOutput(outcomes[first!], outcome));
 		if (group) group.push(engine);
 		else groups.push([engine]);
 	}
@@ -132,7 +142,11 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 			const outcome = outcomes[engine];
 			return (
 				outcome.status !== "unexecuted" &&
-				(outcome.status !== "success" || !completeOutput(program, outcome.output))
+				(outcome.status !== "success" ||
+					typeof outcome.hotOutput !== typeof node.hotOutput ||
+					!completeOutput(program, outcome.output) ||
+					(outcome.hotOutput !== undefined &&
+						!completeOutput(program, outcome.hotOutput)))
 			);
 		})
 	)
@@ -141,8 +155,13 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 		return result;
 	if (groups.length === 1) return { ...result, verdict: "agreement" };
 	if (engines.some((engine) => outcomes[engine].runs !== 2)) return result;
-	const lines = engines.map((engine) => outcomes[engine].output.trimEnd().split("\n"));
-	const { labels } = program;
+	const lines = engines.map((engine) => {
+		const outcome = outcomes[engine];
+		return (outcome.output + (outcome.hotOutput ?? "")).trimEnd().split("\n");
+	});
+	const labels = node.hotOutput
+		? [...program.labels, ...program.labels.map((label) => `hot.${label}`)]
+		: program.labels;
 	const firstProductionDifference = lines[0]!.findIndex(
 		(line, i) => line !== lines[1]![i],
 	);
@@ -194,10 +213,36 @@ function completeOutput(program: Program, output: string): boolean {
 	);
 }
 
+function readTiming(program: Program, stderr: string, iterations?: PhaseValues) {
+	const rows = stderr.trimEnd().split("\n");
+	const counts = { before: 0, after: 0 };
+	const ms = { before: 0, after: 0 };
+	let hotOutput = "";
+	for (const phase of phases) {
+		const index = rows.findIndex((line) => line.startsWith(`fuzz-time ${phase} `));
+		const frame = /^fuzz-time (before|after) (\d+) (\S+)$/.exec(rows[index] ?? "");
+		if (!frame) throw new Error(`Missing phase timing: ${phase}`);
+		counts[phase] = Number(frame[2]);
+		ms[phase] = Number(frame[3]);
+		if (
+			!Number.isFinite(ms[phase]) ||
+			ms[phase] < 0 ||
+			(iterations && counts[phase] !== iterations[phase])
+		)
+			throw new Error(`Invalid phase timing: ${phase}`);
+		const fields = program.labels.filter((label) => label.startsWith(`${phase}.`)).length;
+		hotOutput += `${rows.slice(index - fields, index).join("\n")}\n`;
+	}
+	if (!validIterations(counts) || !completeOutput(program, hotOutput))
+		throw new Error("Invalid measured workload");
+	return { counts, ms, hotOutput };
+}
+
 export async function compare(
 	program: Program,
 	all: boolean,
 	deadline = Infinity,
+	perf: { iterations?: PhaseValues; confirm?: "always" | "screen" | "never" } = {},
 ): Promise<CaseResult> {
 	const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-"));
 	const env = executionEnvironment();
@@ -213,12 +258,60 @@ export async function compare(
 		if (time <= 0) throw new Error("Run budget exhausted");
 		return runBoundedProcess(exe, args, { cwd, environment: env, timeoutMs: time });
 	};
+	let iterations = perf.iterations;
+	const timed = !!program.transitionKind;
+	const executables = new Map<Engine, string>([["node", process.execPath]]);
+	const execute = async (
+		engine: Engine,
+		confirming = false,
+	): Promise<PhaseValues | undefined> => {
+		const outcome = outcomes[engine];
+		const args = engine === "node" ? ["case.mjs"] : [];
+		if (timed)
+			args.push(
+				...(iterations
+					? ["measure", String(iterations.before), String(iterations.after)]
+					: ["calibrate"]),
+			);
+		try {
+			const result = await invoke(executables.get(engine)!, args, 4_000);
+			if (!confirming) outcome.runs++;
+			if (result.exitCode !== 0 || !completeOutput(program, result.stdout)) {
+				outcome.status = "execution failure";
+				outcome.output =
+					result.exitCode !== 0
+						? `exit ${result.exitCode}: ${result.stderr.slice(-2000)}`
+						: "Incomplete or unexpected observation stream";
+				return;
+			}
+			const timing = timed ? readTiming(program, result.stderr, iterations) : undefined;
+			iterations ??= timing?.counts;
+			const hotOutput = timing?.hotOutput;
+			if (
+				outcome.status === "success" &&
+				(outcome.output !== result.stdout || outcome.hotOutput !== hotOutput)
+			) {
+				outcome.status = "unstable";
+				outcome.output += `\nRepeated execution:\n${result.stdout}${hotOutput ?? ""}`;
+				return;
+			}
+			outcome.status = "success";
+			outcome.output = result.stdout;
+			outcome.hotOutput = hotOutput;
+			if (!confirming) outcome.screenMs = timing?.ms;
+			return timing?.ms;
+		} catch (error) {
+			if (error instanceof PerformanceProcessInterruptedError) throw error;
+			outcome.status =
+				error instanceof Error && error.message.startsWith("process terminated by SIG")
+					? "execution failure"
+					: "infrastructure";
+			outcome.output = String(error).slice(-2000);
+		}
+	};
 	const exercise = async (engine: Engine, repeat: boolean) => {
-		let stage: Status = engine === "node" ? "execution failure" : "build failure";
 		const outcome = outcomes[engine];
 		try {
-			let exe = process.execPath;
-			let args = ["case.mjs"];
 			if (engine !== "node") {
 				const flags = engine === "development" ? [] : ["--production"];
 				if (engine === "interpreted") flags.push("--no-compiled");
@@ -227,8 +320,9 @@ export async function compare(
 					process.execPath,
 					[join(root, "src/index.ts"), "build", "case.mjs", "--verbose", ...flags],
 					180_000,
-				);
-				outcome.buildMs = Math.round(performance.now() - start);
+				).finally(() => {
+					outcome.buildMs = Math.round(performance.now() - start);
+				});
 				outcome.toolchain = built.stderr
 					.split("\n")
 					.map((line) => line.trim())
@@ -248,43 +342,19 @@ export async function compare(
 					outcome.output = built.stderr.slice(-4000);
 					return;
 				}
-				exe = resolve(cwd, built.stdout.trim());
-				args = [];
+				executables.set(engine, resolve(cwd, built.stdout.trim()));
 			}
-			stage = "execution failure";
-			const execute = async () => {
-				const result = await invoke(exe, args, 4_000);
-				outcome.runs++;
-				if (result.exitCode !== 0) {
-					outcome.status = "execution failure";
-					outcome.output = `exit ${result.exitCode}: ${result.stderr.slice(-2000)}`;
-					return;
-				}
-				// Only completed, labeled language observations enter the issue workflow.
-				if (!completeOutput(program, result.stdout)) {
-					outcome.status = "execution failure";
-					outcome.output = "Incomplete or unexpected observation stream";
-					return;
-				}
-				if (outcome.runs > 1 && outcome.output !== result.stdout) {
-					outcome.status = "unstable";
-					outcome.output += `\nSecond execution:\n${result.stdout}`;
-					return;
-				}
-				outcome.status = "success";
-				outcome.output = result.stdout;
-			};
-			await execute();
+			await execute(engine);
 			if (
 				outcome.status === "success" &&
-				(repeat || (engine === "production" && outcome.output !== outcomes.node.output))
+				(repeat || (engine === "production" && !sameOutput(outcome, outcomes.node)))
 			)
-				await execute();
+				await execute(engine);
 		} catch (error) {
 			if (error instanceof PerformanceProcessInterruptedError) throw error;
 			outcome.status =
 				error instanceof Error && error.message.startsWith("process terminated by SIG")
-					? stage
+					? "build failure"
 					: "infrastructure";
 			outcome.output = String(error).slice(-2000);
 		}
@@ -296,19 +366,49 @@ export async function compare(
 			`export default ${JSON.stringify(config)};\n`,
 		);
 		await exercise("node", true);
+		let measurement: Measurement | undefined;
 		if (outcomes.node.status === "success") {
 			await exercise("production", all);
+			if (
+				iterations &&
+				outcomes.node.screenMs &&
+				outcomes.production.screenMs &&
+				outcomes.production.status === "success" &&
+				sameOutput(outcomes.node, outcomes.production)
+			) {
+				const screen = {
+					node: outcomes.node.screenMs,
+					production: outcomes.production.screenMs,
+				};
+				measurement = { iterations, screen, pairs: [] };
+				if (
+					perf.confirm === "always" ||
+					(perf.confirm !== "never" && phases.some((phase) => screens(screen, phase)))
+				) {
+					for (let i = 0; i < confirmationPairs; i++) {
+						const first = i % 2 === 0 ? "production" : "node";
+						const second = first === "node" ? "production" : "node";
+						const a = await execute(first, true);
+						if (!a) break;
+						const b = await execute(second, true);
+						if (!b) break;
+						measurement.pairs.push(
+							first === "node" ? { node: a, production: b } : { node: b, production: a },
+						);
+					}
+				}
+			}
 			if (
 				all ||
 				productFailures.includes(outcomes.production.status) ||
 				(outcomes.production.status === "success" &&
-					outcomes.production.output !== outcomes.node.output)
+					!sameOutput(outcomes.production, outcomes.node))
 			) {
 				await exercise("interpreted", true);
 				await exercise("development", true);
 			}
 		}
-		return classify(program, outcomes);
+		return { ...classify(program, outcomes), iterations, measurement };
 	} finally {
 		rmSync(cwd, { force: true, recursive: true });
 	}

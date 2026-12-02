@@ -2,10 +2,14 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { PerformanceProcessInterruptedError } from "../performance-process.ts";
 import { familyNames, generate } from "./generator.ts";
+import type { Program } from "./generator.ts";
 import { marker } from "./issues.ts";
 import type { Issue, Report } from "./issues.ts";
+import { confirmation, perfSignature, phaseRatio, phases, screens } from "./perf.ts";
+import type { Phase } from "./perf.ts";
 import { regenerate, revision } from "./replay.ts";
 import { compare, digest } from "./runner.ts";
+import type { CaseResult } from "./runner.ts";
 import { shrink } from "./shrink.ts";
 
 export function caseSeed(base: string, index: number): number {
@@ -18,6 +22,13 @@ export interface BatchReport extends Report {
 	exercised: number;
 	familyCounts: Record<string, number>;
 	problems: Array<string>;
+	worst: Array<{
+		seed: number;
+		workload: string;
+		phase: Phase;
+		screenRatio: number;
+		confirmation: string;
+	}>;
 }
 
 export async function batch(options: {
@@ -50,11 +61,45 @@ export async function batch(options: {
 		findings: [],
 		replays: [],
 		problems: [],
+		worst: [],
 	};
 	mkdirSync(directory, { recursive: true });
 	const log = join(directory, `${part}.jsonl`);
 	writeFileSync(log, "");
-	const record = (data: unknown) => appendFileSync(log, `${JSON.stringify(data)}\n`);
+	const record = (
+		program: Program,
+		seed: number,
+		result: CaseResult,
+		context: { number: number } | { index: number; base: string },
+	) => {
+		const { family, operation, transitionKind } = program;
+		const row = {
+			...context,
+			seed,
+			family,
+			operation,
+			transitionKind,
+			digest: digest(program.source),
+			result,
+		};
+		appendFileSync(log, `${JSON.stringify(row)}\n`);
+		const workload = `${family} / ${operation} / ${transitionKind}`;
+		const m = result.measurement;
+		if (result.verdict === "agreement" && m) {
+			for (const phase of phases) {
+				const ratio = phaseRatio(m.screen, phase);
+				if (ratio !== undefined)
+					report.worst.push({
+						seed,
+						workload,
+						phase,
+						screenRatio: ratio,
+						confirmation: m.pairs.length ? confirmation(m, phase) : "screen only",
+					});
+			}
+		}
+		return workload;
+	};
 	const exercised = (family: string) => {
 		report.familyCounts[family] = (report.familyCounts[family] ?? 0) + 1;
 		report.exercised++;
@@ -80,9 +125,34 @@ export async function batch(options: {
 						repro.generator,
 						repro.digest,
 					);
-					const result = await compare(p, true, deadline);
+					if (repro.phase && perfSignature(p, repro.phase) !== repro.signature)
+						throw new Error("Replay performance signature mismatch");
+					const result = await compare(p, !repro.phase, deadline, {
+						iterations: repro.iterations,
+						confirm: repro.phase ? "always" : "never",
+					});
 					report.replays.push({ number: issue.number, repro, result });
-					record({ number: issue.number, family: p.family, result });
+					record(p, repro.seed, result, { number: issue.number });
+					if (
+						repro.phase &&
+						result.verdict === "divergence" &&
+						result.signature &&
+						!seen.has(result.signature)
+					) {
+						seen.add(result.signature);
+						report.findings.push({
+							repro: {
+								seed: repro.seed,
+								generator: repro.generator,
+								recipe: repro.recipe,
+								digest: repro.digest,
+								iterations: repro.iterations,
+								signature: result.signature,
+							},
+							source: p.source,
+							result,
+						});
+					}
 					exercised(p.family);
 					if (result.verdict === "inconclusive")
 						report.problems.push(`#${issue.number}: inconclusive replay`);
@@ -101,18 +171,34 @@ export async function batch(options: {
 				const seed = caseSeed(base, index);
 				const program = generate(seed);
 				const result = await compare(program, false, deadline);
-				record({
-					base,
-					index,
-					seed,
-					family: program.family,
-					digest: digest(program.source),
-					result,
-				});
+				const workload = record(program, seed, result, { base, index });
 				exercised(program.family);
 				if (result.verdict === "inconclusive") {
 					report.problems.push(`Seed ${seed}: inconclusive comparison`);
 					continue;
+				}
+				if (result.verdict === "agreement" && result.measurement) {
+					const m = result.measurement;
+					for (const phase of phases) {
+						if (!screens(m.screen, phase) || confirmation(m, phase) !== "cliff") continue;
+						const signature = perfSignature(program, phase);
+						if (seen.has(signature)) continue;
+						seen.add(signature);
+						report.findings.push({
+							workload,
+							repro: {
+								seed,
+								generator: tested,
+								recipe: program.choices,
+								digest: digest(program.source),
+								signature,
+								phase,
+								iterations: m.iterations,
+							},
+							result,
+							source: program.source,
+						});
+					}
 				}
 				if (!result.signature || seen.has(result.signature)) continue;
 				seen.add(result.signature);
@@ -123,7 +209,10 @@ export async function batch(options: {
 					result,
 					async (candidate) => {
 						if (Date.now() >= reduceBy) return;
-						return compare(candidate, false, reduceBy);
+						return compare(candidate, false, reduceBy, {
+							iterations: result.iterations,
+							confirm: "never",
+						});
 					},
 				);
 				report.findings.push({
@@ -131,6 +220,7 @@ export async function batch(options: {
 						seed,
 						generator: tested,
 						recipe: reduced.choices,
+						iterations: reducedResult.iterations,
 						digest: digest(reduced.source),
 						signature: result.signature,
 					},
@@ -143,6 +233,9 @@ export async function batch(options: {
 			report.exercised === report.selected && report.problems.length === 0;
 		return report;
 	} finally {
+		report.worst = report.worst
+			.sort((a, b) => b.screenRatio - a.screenRatio)
+			.slice(0, 10);
 		const file = join(directory, `${part}.json`);
 		writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
 		console.log(

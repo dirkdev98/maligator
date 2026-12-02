@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { generate } from "./generator.ts";
 import type { Program } from "./generator.ts";
+import type { Phase, PhaseValues } from "./perf.ts";
 import { digest, root } from "./runner.ts";
 
 export interface Repro {
 	signature: string;
+	phase?: Phase;
+	iterations?: PhaseValues;
 	seed: number;
 	recipe: Array<number>;
 	generator: string;

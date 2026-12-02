@@ -2,8 +2,9 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { BatchReport } from "./fuzz/batch.ts";
-import { generate } from "./fuzz/generator.ts";
+import { generate, maxPhaseIterations } from "./fuzz/generator.ts";
 import { listIssues, reconcile } from "./fuzz/issues.ts";
+import { confirmation, phases } from "./fuzz/perf.ts";
 import { regenerate, revision } from "./fuzz/replay.ts";
 import { compare, digest } from "./fuzz/runner.ts";
 
@@ -31,6 +32,8 @@ async function main() {
 			recipe: { type: "string" },
 			generator: { type: "string" },
 			digest: { type: "string" },
+			perf: { type: "boolean" },
+			iterations: { type: "string" },
 			cases: { type: "string", default: "600" },
 			base: { type: "string" },
 			shard: { type: "string", default: "0" },
@@ -39,6 +42,7 @@ async function main() {
 			minutes: { type: "string", default: "45" },
 			directory: { type: "string" },
 			"dry-run": { type: "boolean" },
+			"without-replays": { type: "boolean" },
 			apply: { type: "boolean" },
 		},
 	});
@@ -56,8 +60,24 @@ async function main() {
 			throw new Error("Source digest mismatch");
 		if (command === "print") process.stdout.write(program.source);
 		else {
-			const result = await compare(program, true);
-			console.log(JSON.stringify(result, null, 2));
+			const counts = values.iterations
+				?.split(",")
+				.map((n) => integer("phase iterations", n, 1, maxPhaseIterations));
+			if (counts && counts.length !== 2)
+				throw new Error("--iterations requires before,after");
+			if ((values.perf || counts) && !program.transitionKind)
+				throw new Error("Historical generator has no phase timing");
+			const result = await compare(program, !values.perf, Infinity, {
+				confirm: values.perf ? "always" : "never",
+				iterations: counts ? { before: counts[0]!, after: counts[1]! } : undefined,
+			});
+			const phaseResults =
+				result.verdict === "agreement" && result.measurement
+					? Object.fromEntries(
+							phases.map((p) => [p, confirmation(result.measurement, p)]),
+						)
+					: undefined;
+			console.log(JSON.stringify({ ...result, phaseResults }, null, 2));
 			if (result.verdict === "inconclusive") process.exitCode = 1;
 		}
 		return;
@@ -85,7 +105,9 @@ async function main() {
 	if (command !== "reconcile")
 		throw new Error("Use --seed, replay, batch, list or reconcile");
 	if (values.apply && values["dry-run"]) throw new Error("Choose --apply or --dry-run");
-	const names = ["replays", ...Array.from({ length: shards }, (_, i) => `batch-${i}`)];
+	const batches = Array.from({ length: shards }, (_, i) => `batch-${i}`);
+	// Without replays nothing can close, so a discover-only run is still complete.
+	const names = values["without-replays"] ? batches : ["replays", ...batches];
 	const tested = process.env.GITHUB_SHA ?? revision();
 	const run = process.env.GITHUB_RUN_ID ?? "local";
 	const missing = names.filter((name) => !existsSync(join(directory, `${name}.json`)));
@@ -127,6 +149,19 @@ async function main() {
 			(family) =>
 				`| ${family} | ${reports.map((r) => r.familyCounts[family] ?? 0).join(" | ")} |`,
 		),
+		"",
+		"Highest measurable production/Node screen ratios",
+		"",
+		"| Seed | Workload | Phase | Screen | Confirmation |",
+		"| ---: | --- | --- | ---: | --- |",
+		...reports
+			.flatMap((r) => r.worst)
+			.sort((a, b) => b.screenRatio - a.screenRatio)
+			.slice(0, 10)
+			.map(
+				(row) =>
+					`| ${row.seed} | ${row.workload} | ${row.phase} | ${row.screenRatio.toFixed(2)}x | ${row.confirmation} |`,
+			),
 	];
 	console.log(lines.join("\n"));
 	if (process.env.GITHUB_STEP_SUMMARY)

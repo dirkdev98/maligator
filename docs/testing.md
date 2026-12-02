@@ -815,9 +815,9 @@ WPT removes its per-run native scratch tree on exit; pass
 
 ## Differential fuzzing
 
-The [nightly workflow](../.github/workflows/fuzz.yml) replays open fuzz issues, then
-compares deterministic JavaScript programs under Node and a production Maligator
-build. A different value, or a production build or run that fails where Node
+The [nightly workflow](../.github/workflows/fuzz.yml) replays open fuzz issues
+while it compares deterministic JavaScript programs under Node and a production
+Maligator build. A different value, or a production build or run that fails where Node
 completes, triggers production interpreted and development builds that classify
 it. Each case records labeled values and the configurations that agree. The
 workflow keeps the observations and incomplete stages in its artifacts.
@@ -829,11 +829,31 @@ npm run --silent fuzz -- --seed 42 > case.mjs
 npm run fuzz -- replay --seed 42
 ```
 
-For a reduced case, run the replay command in its issue from a trusted checkout
-with full main history. It regenerates the source at the recorded generator
-revision and checks its SHA-256 before execution. A manual dispatch accepts
-`cases`, `seed_base` and `dry_run`. The run summary shows how many cases each shard
-exercised per family. Keep dry run enabled to preview issue decisions.
+The same program also times the hot loop before and after the transition. A
+short pass records the original observations. Node calibrates each phase toward
+3 ms, up to 262144 iterations. Both engines then start with fresh case state
+and run the same counts, checking the amplified loop's observations as well.
+Setup, the transition, output and process startup fall outside the timers.
+
+A production/Node ratio of at least 5x screens a phase for four fresh pairs
+with alternating execution order. Each Node sample must reach 1 ms. All four
+ratios must reach 5x, and each engine's longest sample must be within 1.5x of
+its shortest. A confirmed phase with matching observations can file a
+`fuzz-perf` issue. Replay closes it when all four ratios fall below 5x under
+the same measurement rules. A disagreement during performance replay goes
+through the correctness issue workflow. The labels share a limit of three new
+issues per night. Filing pauses for a label while it has more than five open.
+
+Run the replay command in the issue from a trusted checkout with full main
+history. It regenerates and checks the recorded source. Performance replays
+use `--perf --iterations BEFORE,AFTER` to confirm at the original loop counts.
+A manual dispatch accepts `scope`, `cases`, `seed_base` and `dry_run`. The
+default `discover` scope only looks for new cases and closes nothing; `full`
+also replays open issues and checks CLI replay across configurations. Replay
+installs the native toolchain only when an issue is open. Keep dry run enabled
+to preview issue decisions. The summary shows family coverage and
+the largest measurable screen ratios. Each shard's JSONL artifact retains
+the case seed, build times, phase timings and confirmation samples.
 
 ## Manual Diagnostics
 
