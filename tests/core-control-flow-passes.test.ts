@@ -1486,6 +1486,36 @@ describe("Core control-flow analyses and passes", () => {
 		expect(native.registerRepresentations[lengthOp.dst]).toBe("number");
 	});
 
+	it.each([
+		{ element: "+value", storage: "f64" },
+		{ element: "value", storage: "boxed" },
+	])(
+		"selects $storage accumulator storage for sum + ($element)",
+		({ element, storage }) => {
+			const program = optimizeSource(`
+			function reduce(values) {
+				return values.reduce((sum, value) => sum + (${element}), 0);
+			}
+			globalThis.result = reduce(globalThis.values);
+		`);
+			const fn = coreFunctionNamed(program, "reduce")!;
+			const operations = coreOperations(fn);
+			const elementProducer = operations.find(({ opcode, attributes }) =>
+				element === "value"
+					? opcode === "loadProperty"
+					: opcode === "unary" && attributes.operator === "+",
+			);
+			const sum = operations.find(
+				({ opcode, attributes, inputs }) =>
+					opcode === "binary" &&
+					attributes.operator === "+" &&
+					inputs[1] === elementProducer?.outputs[0],
+			);
+			if (!sum) throw new Error("Missing inlined reduction");
+			expect(fn.valueRepresentation(sum.inputs[0]!)).toBe(storage);
+		},
+	);
+
 	it("retains a private array length load when a mixed-root alias can shrink it", () => {
 		const program = optimizeSource(`
 			function shorten(flag) {

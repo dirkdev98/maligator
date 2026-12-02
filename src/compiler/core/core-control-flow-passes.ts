@@ -1314,9 +1314,16 @@ const selectLoopScalarRepresentations: CoreFunctionPass = {
 				else connect(first, value, opcode === "move");
 			}
 		}
-		const inductionRoots = new Set([...inductionValues].map(discovery.root));
+		const numericLoopRoots = new Set([...inductionValues].map(discovery.root));
+		for (const header of new Set(inductions.map(({ loop }) => loop.header))) {
+			const start = fn.kernel.blockParameterStart(header);
+			for (let i = 0; i < fn.kernel.blockParameterCount(header); i++) {
+				const carried = fn.kernel.blockParameterValue(start + i);
+				if (numeric(carried)) numericLoopRoots.add(discovery.root(carried));
+			}
+		}
 		const selected = [...fn.valueIds()].filter(
-			(value) => inductionRoots.has(discovery.root(value)) && numeric(value),
+			(value) => numericLoopRoots.has(discovery.root(value)) && numeric(value),
 		);
 		const blocked = new Set<number>();
 		const representations = new Map<number, CoreRepresentation>();

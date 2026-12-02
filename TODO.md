@@ -422,18 +422,14 @@ Runtime eval may remove source closure without invalidating authority closure.
       retain only if repeated execution repays analysis and generated-code growth.
 
 - [ ] Close the remaining gap in inlined Array callback loops and indexed `for` loops.
-      The inlined loop already fuses each `in` check with its dense element load, yet
-      a `reduce` over 8 numbers costs about 20 ns against Node's 6 ns, and the same sum
-      as an indexed `for` loop about 9 ns against 4 ns. Both keep the index as an f64
-      converted on every element load, box the accumulator, and store the frame
-      position on every iteration; the `reduce` call also loads the method through the
-      out-of-line inherited-value probe and runs the iteration guard. For a loop counting
-      up from zero by one, prove the final increment fits the chosen representation.
-      An exact Array length fits uint32, including lengths above INT32_MAX. Keep a
-      generic continuation for a bound that can become an arbitrary JavaScript value.
-      Reload the captured array and its length after each callback. Array methods keep
-      their initial length and check the current element at each visit. Measure both the
-      `array-callback` cases and the `closure` reader over a captured steps array.
+      A unit-stride index bounded by an exact Array length has a uint32 final update.
+      Array methods snapshot that length and test each element at the time of its visit.
+      Numeric reductions can carry their accumulator unboxed. For a captured array that
+      a callback can replace, measure a guarded uint32 loop that reloads the receiver
+      and its length after the call and continues with ordinary JavaScript comparison
+      when the bound changes type. Keep string concatenation possible in unchecked sums.
+      Measure the remaining method-identity and receiver guards on the eight-element
+      loops and the captured reader in the `closure` fuzzer.
 
 ## Compiler throughput and analysis scalability
 
