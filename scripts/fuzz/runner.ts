@@ -319,7 +319,9 @@ export async function compare(
 				const built = await invoke(
 					process.execPath,
 					[join(root, "src/index.ts"), "build", "case.mjs", "--verbose", ...flags],
-					180_000,
+					// The first build per configuration compiles its runtime archive cold, which
+					// took over three minutes for development builds on hosted runners.
+					600_000,
 				).finally(() => {
 					outcome.buildMs = Math.round(performance.now() - start);
 				});
