@@ -27,6 +27,11 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
+- [ ] Extend differential conformance coverage across supported primordial, eval and
+      Intl configurations within the nightly budget. Cover property and call sites with
+      multiple receiver shapes, and hot catches, rethrows and finally blocks. Replays
+      need the build configuration used for each observation.
+
 - [ ] Extend runtime-gap coverage for a selected Intl, promise or weak-collection
       consumer, separating conversion, traversal and checksum cost. Preserve
       input-scaling coverage.
@@ -422,11 +427,13 @@ Runtime eval may remove source closure without invalidating authority closure.
       as an indexed `for` loop about 9 ns against 4 ns. Both keep the index as an f64
       converted on every element load, box the accumulator, and store the frame
       position on every iteration; the `reduce` call also loads the method through the
-      out-of-line inherited-value probe and runs the iteration guard. Int32 induction
-      variables bounded by an array length would serve both. Measure the fuzzer's
+      out-of-line inherited-value probe and runs the iteration guard. For a loop counting
+      up from zero by one, prove the final increment fits the chosen representation.
+      An exact Array length fits uint32, including lengths above INT32_MAX. Keep a
+      generic continuation for a bound that can become an arbitrary JavaScript value.
+      Reload the captured array and its length after each callback. Array methods keep
+      their initial length and check the current element at each visit. Measure both the
       `array-callback` cases and the `closure` reader over a captured steps array.
-      The latter must see a callback replace the array or change its length before
-      the next loop test.
 
 ## Compiler throughput and analysis scalability
 
