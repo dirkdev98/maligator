@@ -382,6 +382,16 @@ it("counts both labels toward the per-run filing limit", () => {
 	);
 });
 
+it("files correctness findings before slowdowns under the per-run cap", () => {
+	const cliffs = [42, 0, 2113875956].map((seed) => slowdown(seed));
+	const divergence = finding(7);
+	const candidates = { ...report(), findings: [...cliffs, divergence] };
+	const created = decisions([], candidates).flatMap((decision) =>
+		decision.action === "create" ? [decision.finding] : [],
+	);
+	expect(created).toEqual([divergence, ...cliffs.slice(0, 2)]);
+});
+
 it("closes a performance issue only when its recorded phase and iteration counts recover", () => {
 	const cliff = slowdown(42);
 	const existing: Issue = {

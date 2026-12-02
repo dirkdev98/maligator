@@ -140,7 +140,11 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 			open[issue.category ?? (repro.phase ? "fuzz-perf" : "fuzz")]--;
 		}
 	}
-	for (const finding of report.findings) {
+	const byPriority = [
+		...report.findings.filter((f) => !f.repro.phase),
+		...report.findings.filter((f) => f.repro.phase),
+	];
+	for (const finding of byPriority) {
 		const { signature, phase } = finding.repro;
 		const category = phase ? "fuzz-perf" : "fuzz";
 		if (!signature || seen.has(signature) || !confirmedFinding(finding)) continue;
