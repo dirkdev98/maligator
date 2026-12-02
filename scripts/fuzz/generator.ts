@@ -158,8 +158,41 @@ const families: Array<Family> = [
 			"value.x + 1",
 			"value.y",
 			"readNested()",
+			"sumFields()",
+			"sumMethods()",
 		],
 		scenario(choose, operation) {
+			if (operation === "sumFields()" || operation === "sumMethods()") {
+				const width = choose([2, 4, 8]);
+				const increment = choose([1, 3, 7]);
+				const layouts = [
+					"value: 1, bias: 1, factor: 2, score",
+					"score, value: 2, bias: 1, factor: 2",
+					"bias: 1, value: 3, score, factor: 2",
+					"factor: 2, score, value: 4, bias: 1",
+					"value: 5, factor: 2, score, bias: 1",
+					"score, bias: 1, value: 6, factor: 2",
+					"bias: 1, score, factor: 2, value: 7",
+					"factor: 2, value: 8, bias: 1, score",
+				];
+				const records = layouts.slice(0, width).map((fields) => `{ ${fields} }`);
+				const read = operation === "sumFields()" ? "record.value" : "record.score()";
+				return {
+					setup: `function score() { return this.value * this.factor + this.bias; }
+const records = [${records.join(", ")}], first = records[0];
+function ${operation} {
+  let total = 0;
+  for (const record of records) total += ${read};
+  return total;
+}`,
+					transitionKind: `reinsert-field-${width}-layouts`,
+					transition: `const saved = first.value; delete first.value; first.value = saved + ${increment};`,
+					observations: [
+						["records", "records.length"],
+						["keys", 'Object.keys(first).join(",")'],
+					],
+				};
+			}
 			if (operation === "readNested()") {
 				const width = choose([5, 6, 8, 12]);
 				const receivers = Array.from(

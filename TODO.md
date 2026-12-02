@@ -27,9 +27,10 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
-- [ ] Cover property and call sites with multiple receiver shapes, and hot catches,
-      rethrows and finally blocks in differential conformance programs. Check that the
-      nightly discovery shards finish within budget across engine configurations.
+- [ ] Cover the transition from a single receiver layout to many layouts, dictionary
+      transitions, and hot catches, rethrows and finally blocks in differential
+      conformance programs. Check that the nightly discovery shards finish within budget
+      across engine configurations.
 
 - [ ] Extend runtime-gap coverage for a selected Intl, promise or weak-collection
       consumer, separating conversion, traversal and checksum cost. Preserve

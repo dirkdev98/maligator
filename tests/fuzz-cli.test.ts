@@ -366,3 +366,20 @@ it("observes descriptor conversion order before any property is installed", () =
 		expect(output).toContain(`after.result=utf16:${utf16("1,2,b")}\n`);
 	}
 });
+
+it.each([
+	[72986036, 2, 3, 10],
+	[535203442, 4, 10, 17],
+	[56502658, 8, 80, 82],
+])(
+	"reads each receiver after a field moves to the end of its key order (seed %i)",
+	(seed, width, before, after) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`before.records=number:${width}\n`);
+			expect(output).toContain(`before.result=number:${before}\n`);
+			expect(output).toContain(`after.result=number:${after}\n`);
+			expect(output).toContain(`after.keys=utf16:${utf16("bias,factor,score,value")}\n`);
+		}
+	},
+);
