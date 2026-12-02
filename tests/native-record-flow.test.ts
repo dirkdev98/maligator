@@ -115,7 +115,6 @@ describe("record storage on surviving entry flow", () => {
 			expect(fn.recordCalls![0]!.loads).toHaveLength(2);
 			expect(contract.recordCalls).toHaveLength(1);
 			expect(contract.recordCalls![0]!.loads).toHaveLength(1);
-			expect(fn.recordCalls![0]!.loads).toHaveLength(2);
 			expect(
 				deserializeCompilerArtifact(serializeCompilerArtifact(image)).native,
 			).toEqual(image.native);

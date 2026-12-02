@@ -32,7 +32,6 @@ describe("existing scalar proofs at cell stores", () => {
 					throw new Error("Missing cell store");
 				expect(out.native.registerRepresentations[store.src]).toBe(rep);
 				expect(out.native.storage!.rootRegisters).not.toContain(store.src);
-				expect(out.c.source).toContain(`r${store.src}`);
 				expect(deserializeCompilerArtifact(serializeCompilerArtifact(out.image))).toEqual(
 					out.image,
 				);

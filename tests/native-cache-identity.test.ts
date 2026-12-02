@@ -25,12 +25,10 @@ describe("native cache identity", () => {
 			...direct,
 			PATH: [...npmPrefix, ...searchPath].join(path.delimiter),
 		});
-		const nestedPath = nested.PATH;
 
 		expect(nativeBuildEnvironmentFingerprint(nested)).toBe(
 			nativeBuildEnvironmentFingerprint(direct),
 		);
-		expect(nested.PATH).toBe(nestedPath);
 	});
 
 	it("shares the native environment identity between npm and direct node launches", () => {

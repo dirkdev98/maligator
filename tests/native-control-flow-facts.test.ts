@@ -253,7 +253,6 @@ describe("native branch and reachability contracts", () => {
 			};
 			const contract = nativeControlFlowContract(native, select(native));
 			expect(contract.gc.safepoints).toEqual(value ? [point] : []);
-			if (value) expect(contract.gc.safepoints[0]).toBe(point);
 			expect(native.gc.safepoints).toEqual([point]);
 			const adjacent = {
 				...native,

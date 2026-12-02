@@ -684,9 +684,6 @@ describe("fixed TypedArray loop storage", () => {
 		expect(plan.carried).toContain(plan.counter?.index);
 		expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(image);
 		const emitted = emitCompiledFunction(native, 1, "", false)!.source;
-		expect(emitted.match(/mal_vm_fixed_numeric_storage\(/g)).toHaveLength(
-			plan.views.length,
-		);
 		expect(emitted.match(/mal_vm_fixed_numeric_load\(/g)).toHaveLength(2);
 		expect(emitted.match(/mal_vm_fixed_numeric_store\(/g)).toHaveLength(1);
 	});

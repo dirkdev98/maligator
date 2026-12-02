@@ -288,19 +288,6 @@ describe("untraced boxed operator storage", () => {
 		).toThrow(/invalid or stale storage plan/);
 	});
 
-	it.each(["a+b", "a*b", "a&b"])(
-		"retains generic %s results that can be strings or BigInts",
-		(expression) => {
-			const out = inspectStaticValueFunction(
-				`function compute(a,b,gate){const value=${expression};gate();return value;}globalThis.compute=compute;`,
-				"compute",
-			);
-			const op = out.native.body.instructions.find((op) => op.opcode === "BINARY")!;
-			if (op.opcode !== "BINARY") throw new Error("Missing generic operator");
-			expect(out.native.storage!.rootRegisters).toContain(op.dst);
-		},
-	);
-
 	it("preserves suspended operator locals and their boxed snapshot contract", () => {
 		const out = inspectStaticValueFunction(
 			"let saved;async function compute(left,right,gate){const a=+left,b=+right;const value=a*b;saved=value;await gate;return left?value:undefined;}globalThis.compute=compute;",

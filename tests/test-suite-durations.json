@@ -563,7 +563,6 @@
 				"tests/native-renderer-analysis.test.ts": 0.3,
 				"tests/native-root-mask-edges.test.ts": 0,
 				"tests/native-root-mask-generic-continuation.test.ts": 0,
-				"tests/native-root-mask-state.test.ts": 0,
 				"tests/native-root-masks.test.ts": 0,
 				"tests/native-root-profitability.test.ts": 0,
 				"tests/native-root-publication-continuations.test.ts": 0.4,

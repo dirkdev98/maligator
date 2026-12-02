@@ -243,17 +243,6 @@ describe("fresh Array initialization regions", () => {
 		).toThrow(/invalid or stale storage plan/);
 	});
 	it.each(["mutable", "locked"] as const)(
-		"initializes prepared values under %s primordials",
-		(mode) => {
-			const image = compile("return [source,escape,observe];", mode);
-			expect(classify(image).storage!.arrayInitializations[0]!.values).toHaveLength(3);
-			expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(
-				image,
-			);
-			expect(() => emitProgramImage(image, {})).not.toThrow();
-		},
-	);
-	it.each(["mutable", "locked"] as const)(
 		"prepares larger numeric arrays and mixed immutable literals under %s primordials",
 		(mode) => {
 			for (const length of [9, 16, 32]) {

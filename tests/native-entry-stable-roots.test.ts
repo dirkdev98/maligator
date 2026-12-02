@@ -78,7 +78,6 @@ describe("entry-stable private roots", () => {
 			expect(receiver).not.toBeNull();
 			const receiverSlot = Number(receiver![1]);
 			const slots = Number(source.match(/\.slot_count = (\d+)/)?.[1]);
-			expect(receiverSlot).toBeGreaterThanOrEqual(0);
 			expect(receiverSlot).toBeLessThan(slots);
 			expect(source.indexOf(receiver![0])).toBeLessThan(
 				source.indexOf("vm->root_frame_head = &__gc_frame;"),

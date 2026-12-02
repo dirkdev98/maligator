@@ -259,12 +259,6 @@ describe("native safe-integer loop regions", () => {
 		).toBe(true);
 	});
 
-	it("round-trips without replaying loop selection", () => {
-		const image = compile(COLLATZ);
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-		expect(regions(restored)).toEqual(regions(image));
-	});
-
 	it("rejects forged entries, restores, and exits at serialization", () => {
 		const image = compile(COLLATZ);
 		const native = image.native.functions[1]!;

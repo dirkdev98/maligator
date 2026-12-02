@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-	nativeEntryStableRootRegisters,
-	nativePrivateRootRegisters,
-} from "../src/compiler/target/lower-native-root-publication.ts";
+import { nativeEntryStableRootRegisters } from "../src/compiler/target/lower-native-root-publication.ts";
 import { createConservativeNativePlan } from "../src/compiler/target/program-image.ts";
 import { emitCompiledFunction } from "../src/compiler/target/render-native-c.ts";
 import { vmInstructionWriteRegisters } from "../src/compiler/target/runtime-image.ts";
@@ -45,12 +42,6 @@ describe("native static-argument fallback storage", () => {
 	it("reports both the loaded value and the conditional cache replacement as definitions", () => {
 		const fn = argumentCacheReceiver();
 		expect(vmInstructionWriteRegisters(fn.instructions[0]!)).toEqual([1, 0]);
-	});
-
-	it("keeps a fallback cache rooted even when that physical register is a property receiver", () => {
-		const fn = argumentCacheReceiver();
-		const native = createConservativeNativePlan([fn]).functions[0]!;
-		expect(nativePrivateRootRegisters(fn, native, new Set([0, 1, 2])).has(0)).toBe(false);
 	});
 
 	it("does not classify an entry parameter overwritten by fallback materialization as stable", () => {

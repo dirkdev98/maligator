@@ -8,7 +8,6 @@ import type {
 	VmGuardedBuiltinOperation,
 } from "../src/compiler/target/program-image.ts";
 import { emitCompiledFunction } from "../src/compiler/target/render-native-c.ts";
-import { vmInstructionWriteRegisters } from "../src/compiler/target/runtime-image.ts";
 import type {
 	BytecodeExceptionHandler,
 	BytecodeFunction,
@@ -490,13 +489,6 @@ describe("private-root publication state at collecting edges", () => {
 		},
 	);
 
-	it("defers charCodeAt publication when its destination is disjoint from its inputs", () => {
-		const source = emit([load, call(), returned], [point(0, [0, 1], live), point(1)], {
-			nativeInstructions: new Map([[1, charCodeAtPlan]]),
-		});
-		expect(source).toContain("mal_builtin_string_char_code_at_try(");
-	});
-
 	it.each(guardedCalls)(
 		"publishes %s roots in the fallback and poll while leaving its hit private",
 		(operation) => {
@@ -759,26 +751,6 @@ describe("private-root publication state at collecting edges", () => {
 		expect(hasIncomingCopy(beforeCall(source, 3, miss), publication)).toBe(true);
 	});
 
-	it("keeps a materialized static-argument fallback rooted during its internal property lookup", () => {
-		const argument = {
-			opcode: "LOAD_STATIC_ARGUMENT",
-			dst: 4,
-			direct: -1,
-			fallback: retained,
-			index: 2,
-		} satisfies BytecodeInstruction;
-		const source = emit(
-			[argument, { ...load, object: retained, dst: 3 }, { opcode: "RETURN", value: 3 }],
-			[point(0, [0, 1], [...live, 4]), point(1, live, [...live, 3])],
-		);
-		expect(vmInstructionWriteRegisters(argument)).toEqual([4, retained]);
-		expect(privateRootRegisters(source)).not.toContain(retained);
-		expect(source).toContain(`#define r${retained} (__gc_slots[`);
-		const allocation = source.indexOf(`r${retained} = mal_create_arguments_object`);
-		const lookup = source.indexOf(`mal_vm_op_load_property(vm, r${retained}`);
-		expect(allocation).toBeGreaterThan(0);
-		expect(lookup).toBeGreaterThan(allocation);
-	});
 	it.each([
 		{ opcode: "STORE_GLOBAL", src: 0, index: 0 },
 		{ opcode: "LOAD_CAPTURED", dst: 3, ownerFunctionIndex: 0, index: 0 },

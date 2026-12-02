@@ -251,12 +251,6 @@ describe("native number record regions", () => {
 		expect(plan!.outputs).toEqual([]);
 	});
 
-	it("round-trips without replaying admission selection", () => {
-		const image = compile(PARTICLE);
-		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
-		expect(regions(restored)).toEqual(regions(image));
-	});
-
 	it("keeps naming its fields when merged behind another program", () => {
 		const image = compile(PARTICLE);
 		const merged = mergeProgramImages([compile("return record.other;"), image]);

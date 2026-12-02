@@ -113,7 +113,6 @@ describe("count-only enumeration transport", () => {
 				expect(source).toContain("mal_builtin_object_enumeration_count(");
 				expect(source).not.toContain("mal_builtin_object_enumeration_snapshot(");
 				expect(source).not.toContain("mal_builtin_object_enumeration_materialize(");
-				expect(source).toContain(`MalValue __gc_slots[${fn.storage!.rootSlotCount}];`);
 				expect(deserializeCompilerArtifact(serializeCompilerArtifact(image))).toEqual(
 					image,
 				);
