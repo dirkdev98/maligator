@@ -21,15 +21,19 @@ const jobsDone = new Promise((resolve) => {
 await jobsDone;
 note("after microtasks");
 
+// Settle on the last timer rather than a longer delay: a runner that starts the first
+// timer late would otherwise see that delay expire before the nested timer.
 const timersDone = new Promise((resolve) => {
 	setTimeout(() => {
 		storage.enterWith("timer");
 		note("enterWith timer");
 		Promise.resolve().then(() => note("job from enterWith timer"));
-		setTimeout(() => note("timer from enterWith timer"), 0);
+		setTimeout(() => {
+			note("timer from enterWith timer");
+			resolve();
+		}, 0);
 	}, 0);
 	setTimeout(() => note("next timer"), 0);
-	setTimeout(resolve, 5);
 });
 await timersDone;
 note("after timers");
