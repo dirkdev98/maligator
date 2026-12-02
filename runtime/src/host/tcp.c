@@ -41,6 +41,7 @@ typedef struct MalTcpConnection {
     usize tls_ciphertext_length;
     usize tls_ciphertext_offset;
     usize queued_write_bytes;
+    usize write_limit;
     MalTimer connect_deadline;
     bool attempt_timed_out;
     bool connecting;
@@ -614,12 +615,18 @@ void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 ti
         mal_reactor_now_ns() + (i64) timeout_ms * 1000000);
 }
 
+void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    if (connection != nullptr) connection->write_limit = limit;
+}
+
 bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 write_token) {
     MalTcpConnection *connection = host == nullptr ? nullptr : tcp_find(host, operation);
-    if (connection == nullptr || bytes == nullptr || length == 0
-        || length > MAL_TCP_WRITE_MAX - connection->queued_write_bytes) {
+    if (connection == nullptr || bytes == nullptr || length == 0) return false;
+    usize limit = connection->write_limit == 0 ? MAL_TCP_WRITE_MAX : connection->write_limit;
+    if (connection->queued_write_bytes > limit || length > limit - connection->queued_write_bytes) {
         return false;
     }
     MalTcpWrite *write = calloc(1, sizeof(MalTcpWrite));

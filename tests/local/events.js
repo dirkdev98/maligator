@@ -198,12 +198,19 @@ ac.signal.addEventListener("abort", (event) => {
 	abortEvent = event;
 });
 let onabortFired = 0;
-ac.signal.onabort = () => onabortFired++;
+ac.signal.onabort = (event) => {
+	onabortFired++;
+	check(
+		"onabort sees the signal during dispatch",
+		event.currentTarget === ac.signal && event.eventPhase === Event.AT_TARGET,
+	);
+};
 ac.abort("boom");
 check("aborted", ac.signal.aborted === true);
 check("reason", ac.signal.reason === "boom");
 check("abort listener fired", abortFired === 1);
 check("abort event is trusted", abortTrusted);
+check("abort dispatch clears currentTarget", abortEvent.currentTarget === null);
 new EventTarget().dispatchEvent(abortEvent);
 check("script redispatch clears trusted state", abortEvent.isTrusted === false);
 check("onabort fired", onabortFired === 1);

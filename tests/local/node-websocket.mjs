@@ -293,6 +293,102 @@ console.log(
 	new ErrorEvent("x") instanceof Event,
 );
 
+{
+	const event = new MessageEvent("original", { data: "original" });
+	const result = event.initMessageEvent("updated", true, true, 42, "here", "id");
+	console.log(
+		"initMessageEvent",
+		event.type,
+		result instanceof MessageEvent,
+		result.type,
+		result.bubbles,
+		result.cancelable,
+		result.data,
+		result.origin,
+		result.lastEventId,
+		result.source,
+		result.ports.length,
+	);
+	const { port1, port2 } = new MessageChannel();
+	const ports = [port1];
+	const withPort = event.initMessageEvent(
+		"ports",
+		false,
+		false,
+		null,
+		"",
+		"",
+		port2,
+		ports,
+	);
+	ports.pop();
+	console.log(
+		"event ports",
+		withPort.source === port2,
+		Object.isFrozen(withPort.ports),
+		withPort.ports[0] === port1,
+	);
+	port1.close();
+	port2.close();
+	try {
+		event.initMessageEvent("invalid", false, false, null, "", "", null, [{}]);
+	} catch (err) {
+		console.log("invalid port", err.name);
+	}
+}
+
+{
+	const target = new EventTarget();
+	const event = new Event("changed", { composed: true, cancelable: true });
+	const names = [
+		"type",
+		"bubbles",
+		"composed",
+		"cancelable",
+		"eventPhase",
+		"currentTarget",
+		"target",
+		"srcElement",
+		"timeStamp",
+		"defaultPrevented",
+		"returnValue",
+		"cancelBubble",
+	];
+	console.log(
+		"event field getters",
+		names
+			.map(
+				(name) =>
+					!Object.hasOwn(event, name) &&
+					typeof Object.getOwnPropertyDescriptor(Event.prototype, name)?.get ===
+						"function",
+			)
+			.join(","),
+		Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted").get.call(event),
+	);
+	target.addEventListener("changed", (e) => {
+		e.returnValue = false;
+		e.cancelBubble = true;
+		console.log(
+			"during dispatch",
+			e.eventPhase,
+			e.currentTarget === target,
+			e.srcElement === target,
+			e.composed,
+			e.defaultPrevented,
+			e.cancelBubble,
+		);
+	});
+	console.log(
+		"after dispatch",
+		target.dispatchEvent(event),
+		event.currentTarget,
+		event.target === target,
+		event.eventPhase,
+		event.cancelBubble,
+	);
+}
+
 for (const [url, protocols] of [
 	["ftp://x"],
 	["ws://x/#frag"],

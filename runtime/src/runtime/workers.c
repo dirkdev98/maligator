@@ -1069,12 +1069,13 @@ static void port_finalize(void *native) {
     }
 }
 
-static const MalEventTargetNativeOps g_port_ops = {.trace = port_trace, .finalize = port_finalize};
+static const MalEventTargetNativeOps g_port_ops = {.trace = port_trace, .finalize = port_finalize, .message_port = true};
+static const MalEventTargetNativeOps g_broadcast_ops = {.trace = port_trace, .finalize = port_finalize};
 
 static PortRecord *receiver_record(MalValue value) {
     if (!mal_value_is_heap_type(value, MAL_HEAP_EVENT_TARGET_OBJECT)) return nullptr;
     MalEventTargetObject *object = (MalEventTargetObject *) mal_value_to_object(value);
-    return object->native_ops == &g_port_ops ? object->native : nullptr;
+    return object->native_ops == &g_port_ops || object->native_ops == &g_broadcast_ops ? object->native : nullptr;
 }
 
 static PortRecord *port_record(MalValue value) {
@@ -1575,9 +1576,7 @@ static MalValue message_event_new(MalVm *vm, const char *type, MalValue data, Ma
         mal_object_set_integrity_level(mal_value_to_object(roots[3]), true);
         roots[2] = mal_web_message_event_new(vm, type, roots[0], roots[3], mal_value_new_null());
         if (mal_value_is_object(roots[2])) {
-            MalObject *event = mal_value_to_object(roots[2]);
-            mal_intrinsic_define_data(vm, event, (const byte *) "target", roots[1], MAL_PROPERTY_ENUMERABLE);
-            mal_intrinsic_define_data(vm, event, (const byte *) "currentTarget", roots[1], MAL_PROPERTY_ENUMERABLE);
+            mal_event_begin_delivery(vm, roots[2], roots[1]);
             MalValue made = roots[2];
             mal_gc_unroot(&root);
             return made;
@@ -1585,10 +1584,8 @@ static MalValue message_event_new(MalVm *vm, const char *type, MalValue data, Ma
     }
     roots[2] = mal_event_new(vm, type, true);
     MalObject *event = mal_value_to_object(roots[2]);
-    mal_intrinsic_define_data(vm, event, (const byte *) "type", str_value(vm, type), MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, event, (const byte *) "data", roots[0], MAL_PROPERTY_ENUMERABLE);
-    mal_intrinsic_define_data(vm, event, (const byte *) "target", roots[1], MAL_PROPERTY_ENUMERABLE);
-    mal_intrinsic_define_data(vm, event, (const byte *) "currentTarget", roots[1], MAL_PROPERTY_ENUMERABLE);
+    mal_event_begin_delivery(vm, roots[2], roots[1]);
     if (strcmp(type, "close") != 0) {
         mal_intrinsic_define_data(vm, event, (const byte *) "origin", str_value(vm, ""), MAL_PROPERTY_ENUMERABLE);
         mal_intrinsic_define_data(vm, event, (const byte *) "lastEventId", str_value(vm, ""), MAL_PROPERTY_ENUMERABLE);
@@ -1622,9 +1619,7 @@ static MalValue error_event_new(MalVm *vm, MalValue error, MalValue target) {
             roots[3] = own.desc.value;
         }
     }
-    mal_intrinsic_define_data(vm, event, (const byte *) "type", str_value(vm, "error"), MAL_PROPERTY_ENUMERABLE);
-    mal_intrinsic_define_data(vm, event, (const byte *) "target", roots[1], MAL_PROPERTY_ENUMERABLE);
-    mal_intrinsic_define_data(vm, event, (const byte *) "currentTarget", roots[1], MAL_PROPERTY_ENUMERABLE);
+    mal_event_begin_delivery(vm, roots[2], roots[1]);
     mal_intrinsic_define_data(vm, event, (const byte *) "error", roots[0], MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, event, (const byte *) "message", roots[3], MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, event, (const byte *) "filename", str_value(vm, ""), MAL_PROPERTY_ENUMERABLE);
@@ -1669,6 +1664,7 @@ static bool port_dispatch(MalVm *vm, PortRecord *port, const char *name, MalValu
                 mal_vm_call_value(vm, handler, roots[0], &roots[3], 1);
                 ok = !thrown(vm);
             }
+            mal_event_end_delivery(vm, roots[3]);
         }
     }
     mal_gc_unroot(&root);
@@ -2284,6 +2280,7 @@ static MalValue broadcast_construct(MalVm *vm, MalValue receiver, const MalValue
     mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[2]));
     PortRecord *port = receiver_record(roots[3]);
     port->broadcast = true;
+    mal_value_to_event_target_object(roots[3])->native_ops = &g_broadcast_ops;
     port_edge_store(port, &port->name, roots[1]);
     // Node starts and refs the handle at construction by listening for 'message'.
     port_start(vm, port);
@@ -2937,7 +2934,11 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
     } else {
         if (thread->reason == REASON_ERROR) {
             MalValue event = error_event_new(vm, roots[1], roots[0]);
+            MalRootSpan root;
+            mal_gc_root(&root, &event, 1);
             ok = event_target_emit(vm, roots[0], "error", event);
+            mal_event_end_delivery(vm, event);
+            mal_gc_unroot(&root);
         }
     }
     mal_promise_fulfill(vm, mal_value_to_promise_object(roots[3]), roots[2]);

@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use self::brotli::{BrotliDecoder, BrotliEncoder};
 use deflate::{DeflateDecoder, DeflateEncoder};
 
-pub const MAL_ZLIB_ABI_VERSION: u32 = 3;
+pub const MAL_ZLIB_ABI_VERSION: u32 = 4;
 
 pub const MAL_ZLIB_FORMAT_ZLIB: u32 = 1;
 pub const MAL_ZLIB_FORMAT_GZIP: u32 = 2;
@@ -166,6 +166,23 @@ pub unsafe extern "C" fn mal_zlib_create_deflate_decoder(
     out_handle: *mut *mut MalZlibStream,
 ) -> i32 {
     unsafe { create_stream(out_handle, || DeflateDecoder::new(format)) }
+}
+
+/// # Safety
+/// `out_handle` must be null or point to aligned, writable storage for one pointer.
+#[no_mangle]
+pub unsafe extern "C" fn mal_zlib_create_raw_inflater(
+    window_bits: u8,
+    out_handle: *mut *mut MalZlibStream,
+) -> i32 {
+    unsafe {
+        create_stream(out_handle, || {
+            if !(8..=15).contains(&window_bits) {
+                return None;
+            }
+            DeflateDecoder::with_window(MAL_ZLIB_FORMAT_RAW, window_bits)
+        })
+    }
 }
 
 /// # Safety

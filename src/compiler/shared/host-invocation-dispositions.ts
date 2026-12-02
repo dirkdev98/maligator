@@ -615,6 +615,11 @@ const eventMethods = new Set([
 const memberGroups: ReadonlyArray<
 	readonly [ReadonlyArray<string>, string, ...Array<string>]
 > = [
+	[
+		["MessageEvent"],
+		"Constructs a message event and retains the supplied data and ports.",
+		"initMessageEvent",
+	],
 	[["AbortController", "AbortSignal"], listenerState, "abort", "throwIfAborted"],
 	[["AbortListener"], listenerState, "[Symbol.dispose]"],
 	[
@@ -1550,6 +1555,23 @@ const gettersByBrand: ReadonlyArray<
 		"Reads Buffer backing-store identity or offset; detached and incompatible receivers differ.",
 		"parent",
 		"offset",
+	],
+	[
+		[...eventBrands],
+		"Reads the dispatch target, flags or creation time of a branded event.",
+		"target",
+		"currentTarget",
+		"srcElement",
+		"timeStamp",
+		"type",
+		"eventPhase",
+		"cancelable",
+		"defaultPrevented",
+		"returnValue",
+		"cancelBubble",
+		"bubbles",
+		"composed",
+		"isTrusted",
 	],
 	[
 		["DOMException", "CloseEvent", "ErrorEvent", "MessageEvent"],

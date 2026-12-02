@@ -28,6 +28,7 @@ typedef struct MalEventListener {
 typedef struct MalEventTargetNativeOps {
     void (*trace)(void *native);
     void (*finalize)(void *native);
+    bool message_port;
 } MalEventTargetNativeOps;
 
 typedef struct MalEventTargetObject {
@@ -70,4 +71,7 @@ void mal_dom_exception_throw(MalVm *vm, const byte *message, const byte *name);
 /* Install DOMException / Event / EventTarget / AbortController / AbortSignal on
  * globalThis (host entry only). */
 void mal_events_install(MalVm *vm, MalObject *global_this);
+/* Bracket host deliveries that call handlers outside EventTarget.dispatchEvent. */
+void mal_event_begin_delivery(MalVm *vm, MalValue event, MalValue target);
+void mal_event_end_delivery(MalVm *vm, MalValue event);
 MalValue mal_event_new(MalVm *vm, const char *type, bool trusted);

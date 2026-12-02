@@ -1165,10 +1165,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] zlib zstd and the zip archive APIs.
 
-- [ ] WebSocket: try further resolved addresses after a refused connect (Happy
-      Eyeballs like Node's autoSelectFamily), offer permessage-deflate, and bound send
-      backpressure and message size. Web events: base Event fields as prototype
-      getters like Node, and MessageEvent.prototype.initMessageEvent.
+- [ ] Give Node Event instances a prototype-only `isTrusted` descriptor while
+      preserving the required own accessor for the web conformance host.
 
 - [ ] Implement worker_threads locks and navigator.locks with request/query,
       exclusive/shared modes, ifAvailable, steal and signal, using process-wide ownership

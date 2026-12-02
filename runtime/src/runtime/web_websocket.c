@@ -22,18 +22,51 @@
 #include "host.h"
 #include "intrinsics.h"
 #include "node_module.h"
+#include "mal_zlib.h"
 #include "object.h"
 #include "object_ops.h"
 #include "tcp.h"
 #include "utf8.h"
 #include "value_ops.h"
 #include "vm_ops.h"
+#include "web_blob_object.h"
 #include "web_events_message.h"
 #include "web_events_object.h"
 #include "web_host_timer.h"
 #include "web_surface.h"
 
 enum { WS_CONNECTING = 0, WS_OPEN = 1, WS_CLOSING = 2, WS_CLOSED = 3 };
+
+enum {
+    WS_MAX_HEADER = 16 * 1024,
+    WS_MAX_MESSAGE = 128 * 1024 * 1024,
+    WS_MAX_PENDING = 16 * 1024 * 1024,
+    WS_MAX_PENDING_FRAMES = 16384,
+    WS_MAX_WIRE_QUEUE = 17 * 1024 * 1024,
+};
+
+typedef struct WsBuffer {
+    byte *data;
+    usize length;
+    usize capacity;
+} WsBuffer;
+
+static bool ws_append(WsBuffer *buffer, const byte *data, usize length, usize limit) {
+    if (length > limit - buffer->length) return false;
+    usize needed = buffer->length + length;
+    if (needed > buffer->capacity) {
+        usize capacity = buffer->capacity * 2;
+        if (capacity > limit) capacity = limit;
+        if (capacity < needed) capacity = needed;
+        byte *grown = realloc(buffer->data, capacity);
+        if (grown == nullptr) return false;
+        buffer->data = grown;
+        buffer->capacity = capacity;
+    }
+    if (length != 0) memcpy(buffer->data + buffer->length, data, length);
+    buffer->length = needed;
+    return true;
+}
 
 typedef struct MalWebSocket {
     MalVm *vm;
@@ -43,7 +76,10 @@ typedef struct MalWebSocket {
     bool secure;
     /* The handle is a DNS lookup until the connect starts. */
     bool resolving;
-    u16 port;
+    MalDnsResult *addresses;
+    usize address_cursor[2];
+    int preferred_family;
+    usize next_family;
     char *server_name;
     char *request;
     usize request_length;
@@ -53,8 +89,17 @@ typedef struct MalWebSocket {
     byte *input;
     usize input_length;
     usize input_capacity;
-    byte *message;
-    usize message_length;
+    WsBuffer message;
+    usize message_wire_length;
+    bool compressed;
+    u8 server_window;
+    u8 client_window;
+    bool server_no_takeover;
+    bool client_no_takeover;
+    MalZlibStream *inflater;
+    MalZlibStream *deflater;
+    usize pending_frames;
+    usize buffered;
     u8 message_opcode;
     bool close_sent;
     bool close_received;
@@ -162,14 +207,25 @@ static void ws_free(MalWebSocket *ws) {
     free(ws->request);
     free(ws->protocols);
     free(ws->input);
-    free(ws->message);
+    free(ws->message.data);
+    mal_zlib_free(&ws->inflater);
+    mal_zlib_free(&ws->deflater);
+    mal_dns_result_release(ws->addresses);
     free(ws);
 }
 
-static void ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usize length, bool counted) {
+static void ws_cleanup(MalVm *vm) {
+    for (MalWebSocket *ws = ws_list, *next; ws != nullptr; ws = next) {
+        next = ws->next;
+        if (ws->vm == vm) ws_free(ws);
+    }
+}
+
+static bool ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usize length, u64 token) {
     usize header = 2 + (length < 126 ? 0 : length <= 0xffff ? 2 : 8) + 4;
+    if (ws->pending_frames >= WS_MAX_PENDING_FRAMES && opcode != 0x8) return false;
     byte *frame = malloc(header + length);
-    if (frame == nullptr) return;
+    if (frame == nullptr) return false;
     usize at = 0;
     frame[at++] = (byte) (0x80 | opcode);
     if (length < 126) {
@@ -183,34 +239,31 @@ static void ws_write_frame(MalWebSocket *ws, u8 opcode, const byte *payload, usi
         for (int i = 7; i >= 0; i--) frame[at++] = (byte) ((u64) length >> (8 * i));
     }
     byte mask[4];
-    (void) mal_host_entropy(mask, sizeof mask);
+    if (mal_host_entropy(mask, sizeof mask) != 0) { free(frame); return false; }
     memcpy(frame + at, mask, 4);
     at += 4;
     for (usize i = 0; i < length; i++) frame[at + i] = payload[i] ^ mask[i & 3];
     // The write token carries the payload length that bufferedAmount gives back on completion.
-    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, header + length, counted ? (u64) length + 1 : 0)) {
+    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, frame, header + length, token)) {
         free(frame);
+        return false;
     }
+    ws->pending_frames++;
+    return true;
 }
 
-static void ws_buffered_add(MalVm *vm, MalValue receiver, f64 amount) {
-    MalValue current = ws_slot(vm, receiver, "bufferedAmount");
-    f64 value = mal_ops_is_number(current) ? mal_ops_number_as_f64(current) : 0;
-    ws_set_slot(vm, receiver, "bufferedAmount", mal_value_from_f64(value + amount));
-}
-
-static void ws_send_close(MalWebSocket *ws, u16 code, const byte *reason, usize reason_length) {
-    if (ws->close_sent) return;
+static bool ws_send_close(MalWebSocket *ws, u16 code, const byte *reason, usize reason_length) {
+    if (ws->close_sent) return false;
     byte payload[125];
     usize length = 0;
     if (code != 0) {
         payload[0] = (byte) (code >> 8);
         payload[1] = (byte) code;
-        memcpy(payload + 2, reason, reason_length);
+        if (reason_length != 0) memcpy(payload + 2, reason, reason_length);
         length = 2 + reason_length;
     }
     ws->close_sent = true;
-    ws_write_frame(ws, 0x8, payload, length, false);
+    return ws_write_frame(ws, 0x8, payload, length, UINT64_MAX);
 }
 
 /* Fires close (after error when the connection failed) and releases the state. */
@@ -224,6 +277,7 @@ static void ws_finish(MalVm *vm, MalWebSocket *ws) {
                             : ws_ascii(vm, "");
     bool failed = ws->failed;
     MalAsyncContext *context = ws->async_context;
+    ws_set_slot(vm, roots[0], "bufferedAmount", mal_value_from_f64((f64) ws->buffered));
     ws_free(ws);
     ws_set_slot(vm, roots[0], "readyState", mal_value_from_i32(WS_CLOSED));
     MalAsyncContextScope scope;
@@ -256,41 +310,70 @@ static void ws_finish(MalVm *vm, MalWebSocket *ws) {
 
 /* The connection's terminal task, which cancellation queues, fires the events. */
 static void ws_fail(MalVm *vm, MalWebSocket *ws, u16 code) {
-    if (code != 0 && ws->handshake_done) ws_send_close(ws, code, nullptr, 0);
+    if (ws->failed) return;
     ws->failed = true;
     ws_set_slot(vm, ws->receiver, "readyState", mal_value_from_i32(WS_CLOSING));
+    if (code != 0 && ws->handshake_done && ws_send_close(ws, code, nullptr, 0)) return;
     if (ws->operation != 0) {
         (void) (ws->resolving ? mal_dns_cancel(mal_host(vm), ws->operation) : mal_tcp_cancel(mal_host(vm), ws->operation));
     }
 }
 
-static MalValue ws_header_value(const char *head, const char *name, char *out, usize capacity) {
-    usize name_length = strlen(name);
-    for (const char *line = strstr(head, "\r\n"); line != nullptr; line = strstr(line + 2, "\r\n")) {
-        const char *start = line + 2;
-        if (strncasecmp(start, name, name_length) == 0 && start[name_length] == ':') {
-            const char *value = start + name_length + 1;
-            while (*value == ' ' || *value == '\t') value++;
-            const char *end = strstr(value, "\r\n");
-            usize length = end == nullptr ? strlen(value) : (usize) (end - value);
-            while (length > 0 && (value[length - 1] == ' ' || value[length - 1] == '\t')) length--;
-            if (length >= capacity) length = capacity - 1;
-            memcpy(out, value, length);
-            out[length] = '\0';
-            return mal_value_new_boolean(true);
+static char *ws_trim(char *value) {
+    value += strspn(value, " \t");
+    usize length = strlen(value);
+    while (length && (value[length - 1] == ' ' || value[length - 1] == '\t')) value[--length] = 0;
+    return value;
+}
+
+static bool ws_negotiate_deflate(MalWebSocket *ws, char *extensions) {
+    char *next = strchr(extensions, ';');
+    if (next != nullptr) *next++ = 0;
+    if (strcmp(ws_trim(extensions), "permessage-deflate") != 0) return false;
+    while (next != nullptr) {
+        char *parameter = next;
+        next = strchr(parameter, ';');
+        if (next != nullptr) *next++ = 0;
+        char *value = strchr(parameter, '=');
+        if (value != nullptr) *value++ = 0;
+        parameter = ws_trim(parameter);
+        if (strcmp(parameter, "server_no_context_takeover") == 0) {
+            if (value != nullptr || ws->server_no_takeover) return false;
+            ws->server_no_takeover = true;
+        } else if (strcmp(parameter, "client_no_context_takeover") == 0) {
+            if (value != nullptr || ws->client_no_takeover) return false;
+            ws->client_no_takeover = true;
+        } else {
+            u8 *bits;
+            if (strcmp(parameter, "server_max_window_bits") == 0) bits = &ws->server_window;
+            else if (strcmp(parameter, "client_max_window_bits") == 0) bits = &ws->client_window;
+            else return false;
+            if (*bits || value == nullptr) return false;
+            value = ws_trim(value);
+            usize length = strlen(value);
+            if (length >= 2 && value[0] == '"' && value[length - 1] == '"') {
+                value[--length] = 0;
+                value++;
+                length--;
+            }
+            if (length == 1 && (*value == '8' || *value == '9')) *bits = (u8) (*value - '0');
+            else if (length == 2 && value[0] == '1' && value[1] >= '0' && value[1] <= '5')
+                *bits = (u8) (10 + value[1] - '0');
+            else return false;
         }
     }
-    out[0] = '\0';
-    return mal_value_new_boolean(false);
+    if (!ws->server_window) ws->server_window = 15;
+    if (!ws->client_window) ws->client_window = 15;
+    return true;
 }
 
 static bool ws_token_listed(const char *list, const char *token) {
     usize length = strlen(token);
     for (const char *at = list; at != nullptr && *at != '\0';) {
-        while (*at == ' ' || *at == ',') at++;
+        while (*at == ' ' || *at == '\t' || *at == ',') at++;
         const char *end = strchr(at, ',');
         usize part = end == nullptr ? strlen(at) : (usize) (end - at);
-        while (part > 0 && at[part - 1] == ' ') part--;
+        while (part > 0 && (at[part - 1] == ' ' || at[part - 1] == '\t')) part--;
         if (part == length && strncasecmp(at, token, length) == 0) return true;
         at = end;
     }
@@ -302,25 +385,52 @@ static bool ws_handshake(MalVm *vm, MalWebSocket *ws) {
     for (usize i = 0; i + 3 < ws->input_length; i++) {
         if (memcmp(ws->input + i, "\r\n\r\n", 4) == 0) { end = ws->input + i + 4; break; }
     }
-    if (end == nullptr) return true;
+    if (end == nullptr) {
+        if (ws->input_length < WS_MAX_HEADER) return true;
+        ws_fail(vm, ws, 0);
+        return false;
+    }
     usize head_length = (usize) (end - ws->input);
     char *head = malloc(head_length + 1);
     if (head == nullptr) { ws_fail(vm, ws, 0); return false; }
     memcpy(head, ws->input, head_length);
     head[head_length] = '\0';
-    char value[256];
-    bool ok = strncmp(head, "HTTP/1.1 101", 12) == 0;
-    ok = ok && mal_value_to_boolean(ws_header_value(head, "Upgrade", value, sizeof value)) && strcasecmp(value, "websocket") == 0;
-    ok = ok && mal_value_to_boolean(ws_header_value(head, "Connection", value, sizeof value)) && ws_token_listed(value, "upgrade");
-    ok = ok && mal_value_to_boolean(ws_header_value(head, "Sec-WebSocket-Accept", value, sizeof value))
-        && strcmp(value, ws->accept) == 0;
-    // No extension was offered, so any accepted one fails the connection.
-    ok = ok && !mal_value_to_boolean(ws_header_value(head, "Sec-WebSocket-Extensions", value, sizeof value));
-    char protocol[256];
-    bool has_protocol = mal_value_to_boolean(ws_header_value(head, "Sec-WebSocket-Protocol", protocol, sizeof protocol));
-    if (ok && has_protocol) ok = ws->protocols != nullptr && ws_token_listed(ws->protocols, protocol);
-    free(head);
-    if (!ok) { ws_fail(vm, ws, 0); return false; }
+    bool ok = head_length <= WS_MAX_HEADER && strlen(head) == head_length
+        && strncmp(head, "HTTP/1.1 101", 12) == 0;
+    bool upgrade = false, connection = false;
+    char *accept = nullptr, *extensions = nullptr, *protocol = nullptr;
+    char *line = strstr(head, "\r\n");
+    while (ok && line != nullptr) {
+        line += 2;
+        if (*line == '\r') break;
+        char *end_line = strstr(line, "\r\n");
+        if (end_line == nullptr) { ok = false; break; }
+        *end_line = 0;
+        char *value = strchr(line, ':');
+        if (value == nullptr) { ok = false; break; }
+        *value++ = 0;
+        char **field = nullptr;
+        if (strcasecmp(line, "Upgrade") == 0) upgrade |= ws_token_listed(ws_trim(value), "websocket");
+        else if (strcasecmp(line, "Connection") == 0) connection |= ws_token_listed(ws_trim(value), "upgrade");
+        else if (strcasecmp(line, "Sec-WebSocket-Accept") == 0) field = &accept;
+        else if (strcasecmp(line, "Sec-WebSocket-Extensions") == 0) field = &extensions;
+        else if (strcasecmp(line, "Sec-WebSocket-Protocol") == 0) field = &protocol;
+        if (field != nullptr) {
+            if (*field != nullptr) { ok = false; break; }
+            *field = ws_trim(value);
+        }
+        line = end_line;
+    }
+    ok = ok && upgrade && connection
+        && accept && strcmp(accept, ws->accept) == 0
+        && (protocol == nullptr || (ws->protocols && ws_token_listed(ws->protocols, protocol)));
+    if (ok && extensions != nullptr) {
+        char *parameters = strdup(extensions);
+        ok = parameters != nullptr && ws_negotiate_deflate(ws, parameters);
+        free(parameters);
+        if (ok) ws_set_slot(vm, ws->receiver, "extensions", ws_ascii(vm, extensions));
+    }
+    if (!ok) { free(head); ws_fail(vm, ws, 0); return false; }
     memmove(ws->input, end, ws->input_length - head_length);
     ws->input_length -= head_length;
     ws->handshake_done = true;
@@ -328,17 +438,17 @@ static bool ws_handshake(MalVm *vm, MalWebSocket *ws) {
     MalRootSpan root;
     mal_gc_root(&root, &receiver, 1);
     ws_set_slot(vm, receiver, "readyState", mal_value_from_i32(WS_OPEN));
-    ws_set_slot(vm, receiver, "protocol", has_protocol ? ws_ascii(vm, protocol) : ws_ascii(vm, ""));
+    if (protocol != nullptr) ws_set_slot(vm, receiver, "protocol", ws_ascii(vm, protocol));
+    free(head);
     ws_dispatch(vm, receiver, mal_event_new(vm, "open", false));
     bool alive = ws_find(receiver) == ws;
     mal_gc_unroot(&root);
     return alive;
 }
 
-static void ws_deliver(MalVm *vm, MalWebSocket *ws, u8 opcode, byte *payload, usize length) {
-    // WHATWG: a message that arrives once closing has started is dropped.
-    MalValue ready = ws_slot(vm, ws->receiver, "readyState");
-    if (!mal_ops_is_number(ready) || mal_ops_number_as_f64(ready) != WS_OPEN) return;
+static void ws_deliver(MalVm *vm, MalWebSocket *ws, u8 opcode, WsBuffer *message) {
+    byte *payload = message->data;
+    usize length = message->length;
     MalValue roots[] = {ws->receiver, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -353,11 +463,11 @@ static void ws_deliver(MalVm *vm, MalWebSocket *ws, u8 opcode, byte *payload, us
         }
         roots[1] = mal_value_from_string(text);
     } else {
-        byte *copy = malloc(length > 0 ? length : 1);
-        if (copy == nullptr) { mal_gc_unroot(&root); return; }
-        if (length > 0) memcpy(copy, payload, length);
+        if (!payload || message->capacity != length) payload = realloc(payload, length ? length : 1);
+        if (payload == nullptr) { mal_gc_unroot(&root); ws_fail(vm, ws, 1011); return; }
+        message->data = nullptr;
         roots[1] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), copy, (u32) length, true));
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), payload, (u32) length, true));
         MalValue type = ws_slot(vm, roots[0], "binaryType");
         if (!(mal_value_is_string(type) && mal_string_equals_ascii(mal_value_to_string(type), "arraybuffer"))) {
             roots[2] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
@@ -377,13 +487,56 @@ static void ws_deliver(MalVm *vm, MalWebSocket *ws, u8 opcode, byte *payload, us
     mal_gc_unroot(&root);
 }
 
+static const byte ws_sync_tail[] = {0, 0, (byte) 0xff, (byte) 0xff};
+
+/* RFC 7692 omits the four trailing octets of a sync flush at each message boundary. */
+static u16 ws_pump(MalZlibStream *stream, const byte *input, usize length, int flush,
+    WsBuffer *output, usize limit) {
+    u8 chunk[16384];
+    for (;;) {
+        usize consumed, produced;
+        int status = mal_zlib_pump(stream, (const u8 *) input, length, chunk, sizeof chunk,
+            flush, &consumed, &produced);
+        if (status < 0) return 1007;
+        if (!ws_append(output, (const byte *) chunk, produced, limit)) return 1009;
+        if (consumed) input += consumed;
+        length -= consumed;
+        if (status == MAL_ZLIB_STATUS_STREAM_END) {
+            /* BFINAL terminates this DEFLATE stream. Subsequent blocks start byte-aligned. */
+            mal_zlib_reset(stream);
+        }
+        if (!length && status != MAL_ZLIB_STATUS_NEED_OUTPUT) return 0;
+        if (!consumed && !produced) return 1007;
+    }
+}
+
+static u16 ws_inflate(MalWebSocket *ws, const byte *payload, usize size, bool fin) {
+    if (ws->inflater == nullptr && mal_zlib_create_raw_inflater(ws->server_window, &ws->inflater) < 0)
+        return 1011;
+    u16 code = ws_pump(ws->inflater, payload, size, 0, &ws->message, WS_MAX_MESSAGE);
+    if (!code && fin) {
+        code = ws_pump(ws->inflater, ws_sync_tail, sizeof ws_sync_tail, 0, &ws->message, WS_MAX_MESSAGE);
+        if (ws->server_no_takeover) mal_zlib_reset(ws->inflater);
+    }
+    return code;
+}
+
 /* Parses complete frames; false once the state is gone. */
 static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
     while (ws->input_length >= 2) {
         const u8 *in = (const u8 *) ws->input;
         bool fin = in[0] & 0x80;
         u8 opcode = in[0] & 0x0f;
-        if ((in[0] & 0x70) != 0 || (in[1] & 0x80) != 0) { ws_fail(vm, ws, 1002); return false; }
+        bool compressed = in[0] & 0x40;
+        bool data_start = opcode == 1 || opcode == 2;
+        bool control = opcode >= 8;
+        if ((in[0] & 0x30) || (in[1] & 0x80) || (compressed && (!ws->server_window || !data_start))
+            || (opcode == 0 && !ws->message_opcode) || (data_start && ws->message_opcode)
+            || (!data_start && opcode != 0 && opcode != 8 && opcode != 9 && opcode != 10)
+            || (control && (!fin || (in[1] & 0x7f) > 125))) {
+            ws_fail(vm, ws, 1002);
+            return false;
+        }
         u64 length = in[1] & 0x7f;
         usize at = 2;
         if (length == 126) {
@@ -396,60 +549,45 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
             for (int i = 0; i < 8; i++) length = length << 8 | in[2 + i];
             at = 10;
         }
+        if (!control && length > WS_MAX_MESSAGE - ws->message_wire_length) {
+            ws_fail(vm, ws, 1009);
+            return false;
+        }
         if (length > ws->input_length - at) return true;
         byte *payload = ws->input + at;
         const u8 *bytes = in + at;
         usize size = (usize) length;
-        bool control = opcode >= 0x8;
-        if (control && (!fin || size > 125)) { ws_fail(vm, ws, 1002); return false; }
-        bool alive = true;
+
         if (opcode == 0x8) {
             ws->close_received = true;
             ws->close_code = size >= 2 ? (u16) (bytes[0] << 8 | bytes[1]) : 1005;
             ws->reason_length = size > 2 ? size - 2 : 0;
-            memcpy(ws->reason, payload + 2, ws->reason_length);
+            if (ws->reason_length) memcpy(ws->reason, payload + 2, ws->reason_length);
             ws_set_slot(vm, ws->receiver, "readyState", mal_value_from_i32(WS_CLOSING));
             // Like undici, the echoed close carries the code but not the reason.
-            if (!ws->close_sent) ws_send_close(ws, size >= 2 ? ws->close_code : 0, nullptr, 0);
+            if (!ws->close_sent && !ws_send_close(ws, size >= 2 ? ws->close_code : 0, nullptr, 0)) {
+                ws_fail(vm, ws, 0); return false;
+            }
             (void) mal_tcp_shutdown_write(mal_host(vm), ws->operation);
         } else if (opcode == 0x9) {
-            if (!ws->close_sent) ws_write_frame(ws, 0xA, payload, size, false);
-        } else if (opcode == 0xA) {
-        } else if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
-            if ((opcode == 0 && ws->message_opcode == 0) || (opcode != 0 && ws->message_opcode != 0)) {
-                ws_fail(vm, ws, 1002);
-                return false;
+            if (!ws->close_sent && !ws_write_frame(ws, 0xA, payload, size, 1)) {
+                ws_fail(vm, ws, 0); return false;
             }
-            if (opcode != 0) ws->message_opcode = opcode;
-            if (fin && ws->message_length == 0) {
-                u8 kind = ws->message_opcode;
-                ws->message_opcode = 0;
-                byte *copy = malloc(size > 0 ? size : 1);
-                if (copy != nullptr && size > 0) memcpy(copy, payload, size);
-                usize consumed = at + size;
-                memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
-                ws->input_length -= consumed;
-                MalValue receiver = ws->receiver;
-                MalRootSpan root;
-                mal_gc_root(&root, &receiver, 1);
-                if (copy != nullptr && !ws->close_received) ws_deliver(vm, ws, kind, copy, size);
-                free(copy);
-                alive = ws_find(receiver) == ws;
-                mal_gc_unroot(&root);
-                if (!alive) return false;
-                continue;
+        } else if (!control) {
+            if (data_start) {
+                ws->message_opcode = opcode;
+                ws->compressed = compressed;
             }
-            byte *grown = realloc(ws->message, ws->message_length + size + 1);
-            if (grown == nullptr) { ws_fail(vm, ws, 1009); return false; }
-            ws->message = grown;
-            memcpy(ws->message + ws->message_length, payload, size);
-            ws->message_length += size;
+            ws->message_wire_length += size;
+            u16 code = 0;
+            if (ws->compressed) code = ws_inflate(ws, payload, size, fin);
+            else if (!ws_append(&ws->message, payload, size, WS_MAX_MESSAGE)) code = 1009;
+            if (code) { ws_fail(vm, ws, code); return false; }
             if (fin) {
                 u8 kind = ws->message_opcode;
-                byte *message = ws->message;
-                usize message_length = ws->message_length;
-                ws->message = nullptr;
-                ws->message_length = 0;
+                WsBuffer message = ws->message;
+                ws->message = (WsBuffer) {0};
+                ws->message_wire_length = 0;
                 ws->message_opcode = 0;
                 usize consumed = at + size;
                 memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
@@ -457,16 +595,13 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
                 MalValue receiver = ws->receiver;
                 MalRootSpan root;
                 mal_gc_root(&root, &receiver, 1);
-                if (!ws->close_received) ws_deliver(vm, ws, kind, message, message_length);
-                free(message);
-                alive = ws_find(receiver) == ws;
+                if (!ws->close_sent && !ws->close_received) ws_deliver(vm, ws, kind, &message);
+                free(message.data);
+                bool alive = ws_find(receiver) == ws && !ws->failed;
                 mal_gc_unroot(&root);
                 if (!alive) return false;
                 continue;
             }
-        } else {
-            ws_fail(vm, ws, 1002);
-            return false;
         }
         usize consumed = at + size;
         memmove(ws->input, ws->input + consumed, ws->input_length - consumed);
@@ -476,8 +611,11 @@ static bool ws_frames(MalVm *vm, MalWebSocket *ws) {
 }
 
 static void ws_on_data(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize length) {
+    if (ws->failed) return;
     if (ws->input_length + length > ws->input_capacity) {
-        usize capacity = (ws->input_length + length) * 2;
+        usize needed = ws->input_length + length;
+        usize capacity = needed * 2;
+        if (capacity > WS_MAX_MESSAGE + 10) capacity = needed > WS_MAX_MESSAGE + 10 ? needed : WS_MAX_MESSAGE + 10;
         byte *grown = realloc(ws->input, capacity);
         if (grown == nullptr) { ws_fail(vm, ws, 1009); return; }
         ws->input = grown;
@@ -490,10 +628,40 @@ static void ws_on_data(MalVm *vm, MalWebSocket *ws, const byte *bytes, usize len
 }
 
 static void ws_send_request(MalWebSocket *ws) {
-    byte *copy = malloc(ws->request_length);
-    if (copy == nullptr) return;
-    memcpy(copy, ws->request, ws->request_length);
-    if (!mal_tcp_write_owned(mal_host(ws->vm), ws->operation, copy, ws->request_length, 0)) free(copy);
+    if (mal_tcp_write_owned(mal_host(ws->vm), ws->operation, ws->request, ws->request_length, 0))
+        ws->request = nullptr;
+    else ws_fail(ws->vm, ws, 0);
+}
+
+static const struct sockaddr *ws_address(MalWebSocket *ws, usize group, socklen_t *length) {
+    usize total = mal_dns_result_address_count(ws->addresses);
+    while (ws->address_cursor[group] < total) {
+        const struct sockaddr *address = mal_dns_result_address(ws->addresses, ws->address_cursor[group], length);
+        if ((address->sa_family != ws->preferred_family) == (group != 0)) return address;
+        ws->address_cursor[group]++;
+    }
+    return nullptr;
+}
+
+/* Keep resolver order within each family, alternating until a TCP handshake succeeds. */
+static bool ws_next_address(MalWebSocket *ws) {
+    for (;;) {
+        usize group = ws->next_family;
+        socklen_t length;
+        const struct sockaddr *address = ws_address(ws, group, &length);
+        if (address == nullptr) {
+            group ^= 1;
+            address = ws_address(ws, group, &length);
+        }
+        if (address == nullptr) return false;
+        ws->address_cursor[group]++;
+        ws->next_family = group ^ 1;
+        if (mal_tcp_connect_address_start(mal_host(ws->vm), address, length, &ws->operation)) {
+            if (ws_address(ws, ws->next_family, nullptr) || ws_address(ws, group, nullptr))
+                mal_tcp_set_connect_deadline(mal_host(ws->vm), ws->operation, 250);
+            return true;
+        }
+    }
 }
 
 static bool mal_web_websocket_drain(MalVm *vm) {
@@ -508,30 +676,12 @@ static bool mal_web_websocket_drain(MalVm *vm) {
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, ws->async_context);
     if (ws->resolving && task.kind == MAL_HOST_TASK_TERMINAL) {
-        // Like Node's autoSelectFamily fallback order, an IPv4 answer is tried before IPv6.
-        MalDnsResult *result = data;
-        struct sockaddr_storage address;
-        socklen_t length = 0;
-        for (int pass = 0; pass < 2 && length == 0 && result != nullptr; pass++) {
-            for (usize i = 0; i < mal_dns_result_address_count(result); i++) {
-                socklen_t candidate_length = 0;
-                const struct sockaddr *candidate = mal_dns_result_address(result, i, &candidate_length);
-                if (candidate == nullptr || candidate_length > sizeof address) continue;
-                if (pass == 0 && candidate->sa_family != AF_INET) continue;
-                memcpy(&address, candidate, candidate_length);
-                length = candidate_length;
-                break;
-            }
-        }
-        if (result != nullptr) mal_dns_result_release(result);
+        ws->addresses = data;
         ws->resolving = false;
         ws->operation = 0;
-        if (length > 0) {
-            if (address.ss_family == AF_INET) ((struct sockaddr_in *) &address)->sin_port = htons(ws->port);
-            else ((struct sockaddr_in6 *) &address)->sin6_port = htons(ws->port);
-        }
-        if (length == 0 || task.result != MAL_HOST_TERMINAL_OK
-            || !mal_tcp_connect_address_start(host, (struct sockaddr *) &address, length, &ws->operation)) {
+        const struct sockaddr *first = mal_dns_result_address(ws->addresses, 0, nullptr);
+        if (first != nullptr) ws->preferred_family = first->sa_family;
+        if (ws->failed || task.result != MAL_HOST_TERMINAL_OK || !ws_next_address(ws)) {
             ws->operation = 0;
             ws->failed = true;
             ws_finish(vm, ws);
@@ -539,6 +689,9 @@ static bool mal_web_websocket_drain(MalVm *vm) {
     } else if (task.kind == MAL_HOST_TASK_PROGRESS) {
         MalTcpProgress *progress = data;
         if (progress->kind == MAL_TCP_CONNECTED) {
+            mal_dns_result_release(ws->addresses);
+            ws->addresses = nullptr;
+            mal_tcp_set_write_limit(host, ws->operation, WS_MAX_WIRE_QUEUE);
             (void) mal_tcp_read_resume(host, ws->operation);
             if (ws->secure) {
                 if (!mal_tcp_start_tls(host, ws->operation, (const byte *) ws->server_name, strlen(ws->server_name),
@@ -553,13 +706,20 @@ static bool mal_web_websocket_drain(MalVm *vm) {
         } else if (progress->kind == MAL_TCP_DATA) {
             ws_on_data(vm, ws, progress->bytes, progress->length);
         } else if (progress->kind == MAL_TCP_WRITE_COMPLETE && progress->write_token > 0) {
-            ws_buffered_add(vm, ws->receiver, -(f64) (progress->write_token - 1));
+            ws->pending_frames--;
+            if (progress->write_token == UINT64_MAX) {
+                if (ws->failed) (void) mal_tcp_cancel(host, ws->operation);
+            } else if (progress->write_token > 1) {
+                ws->buffered -= (usize) (progress->write_token - 1);
+            }
         }
         mal_tcp_progress_free(progress);
     } else {
         ws->operation = 0;
-        if (!ws->close_received) ws->failed = true;
-        ws_finish(vm, ws);
+        if (ws->failed || ws->addresses == nullptr || !ws_next_address(ws)) {
+            if (!ws->close_received) ws->failed = true;
+            ws_finish(vm, ws);
+        }
         if (data != nullptr) mal_tcp_terminal_free(data);
     }
     mal_async_context_scope_exit(vm, &scope);
@@ -753,7 +913,11 @@ static MalValue mal_web_websocket_constructor(
     ws->server_name = strdup(host);
     byte nonce[16];
     char key[25];
-    (void) mal_host_entropy(nonce, sizeof nonce);
+    if (mal_host_entropy(nonce, sizeof nonce) != 0) {
+        ws_free(ws);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unable to generate WebSocket handshake key");
+        goto done;
+    }
     usize key_length = mal_base64_encode(nonce, sizeof nonce, MAL_BASE64_ALPHABET_STANDARD, true, (byte *) key);
     key[key_length] = '\0';
     char concatenated[64];
@@ -769,6 +933,7 @@ static MalValue mal_web_websocket_constructor(
     if (ws->request != nullptr) {
         int written = snprintf(ws->request, capacity,
             "GET %s%s HTTP/1.1\r\nHost: %s%s%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"
             "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n%s%s%s\r\n",
             pathname && pathname[0] ? pathname : "/", search ? search : "", host, default_port ? "" : ":",
             default_port ? "" : port, key, ws->protocols ? "Sec-WebSocket-Protocol: " : "",
@@ -778,11 +943,12 @@ static MalValue mal_web_websocket_constructor(
     ws->next = ws_list;
     ws_list = ws;
     u16 port_number = default_port ? (secure ? 443 : 80) : (u16) strtoul(port, nullptr, 10);
-    ws->port = port_number;
+    char service[6];
+    snprintf(service, sizeof service, "%u", port_number);
     ws->resolving = !literal;
     bool started = ws->request != nullptr
         && (literal ? mal_tcp_connect_start(mal_host(vm), numeric, port_number, &ws->operation)
-                    : mal_dns_start(mal_host(vm), numeric, nullptr, &ws->operation) == MAL_DNS_START_OK);
+                    : mal_dns_start(mal_host(vm), numeric, service, &ws->operation) == MAL_DNS_START_OK);
     if (!started) {
         ws->resolving = false;
         // Node reports even an immediate failure asynchronously, so it goes through the task queue.
@@ -808,6 +974,10 @@ static MalValue mal_web_websocket_getter(
     if (!mal_value_is_object(slots)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
         return mal_value_new_undefined();
+    }
+    if (mal_string_equals_ascii(mal_value_to_string(name), "bufferedAmount")) {
+        MalWebSocket *ws = ws_find(receiver);
+        if (ws != nullptr) return mal_value_from_f64((f64) ws->buffered);
     }
     MalPropertyLookup lookup = mal_object_get_own(mal_value_to_object(slots), mal_key_from_value(name));
     return lookup.present ? lookup.desc.value : mal_value_new_null();
@@ -868,61 +1038,76 @@ static MalValue mal_web_websocket_handler_set(
     return mal_value_new_undefined();
 }
 
-static bool ws_payload(MalVm *vm, MalValue data, byte **out, usize *length, u8 *opcode) {
-    *out = nullptr;
-    *length = 0;
-    if (mal_value_is_heap_type(data, MAL_HEAP_BLOB_OBJECT)) {
-        // A Blob's bytes are immutable and live in the object itself.
-        typedef struct { MalObject object; MalObjectStorage storage; byte *bytes; usize length; } BlobView;
-        BlobView *blob = (BlobView *) mal_value_to_heap(data);
-        *out = malloc(blob->length > 0 ? blob->length : 1);
-        if (*out == nullptr) return false;
-        if (blob->length > 0) memcpy(*out, blob->bytes, blob->length);
-        *length = blob->length;
-        *opcode = 0x2;
-        return true;
+static bool ws_send_message(MalWebSocket *ws, u8 opcode, const byte *payload, usize length) {
+    u64 token = (u64) length + 1;
+    if (!ws->client_window) return ws_write_frame(ws, opcode, payload, length, token);
+    /* An empty stored block needs no dictionary and leaves the existing context intact. */
+    if (!length) return ws_write_frame(ws, opcode | 0x40, "\0", 1, token);
+    if (ws->deflater == nullptr && mal_zlib_create_deflate_encoder(MAL_ZLIB_FORMAT_RAW, -1,
+        ws->client_window, &ws->deflater) < 0) return false;
+    WsBuffer compressed = {0};
+    u16 code = ws_pump(ws->deflater, payload, length, 2, &compressed, WS_MAX_WIRE_QUEUE);
+    bool ok = !code && compressed.length >= sizeof ws_sync_tail;
+    if (ok) {
+        compressed.length -= sizeof ws_sync_tail;
+        ok = memcmp(compressed.data + compressed.length, ws_sync_tail, sizeof ws_sync_tail) == 0
+            && ws_write_frame(ws, opcode | 0x40, compressed.data, compressed.length, token);
     }
-    MalBufferSourceSpan span;
-    if (mal_buffer_source_span(data, &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
-        *out = malloc(span.length > 0 ? span.length : 1);
-        if (*out == nullptr) return false;
-        if (span.length > 0) mal_buffer_source_span_read(&span, 0, *out, span.length);
-        *length = span.length;
-        *opcode = 0x2;
-        return true;
-    }
-    MalString *text = mal_value_is_string(data) ? mal_value_to_string(data) : mal_ops_to_string(&vm->heap, data);
-    if (text == nullptr) return false;
-    *out = mal_string_to_utf8(text, length);
-    *opcode = 0x1;
-    return *out != nullptr;
+    free(compressed.data);
+    if (ws->client_no_takeover) mal_zlib_reset(ws->deflater);
+    return ok;
 }
 
 static MalValue mal_web_websocket_send(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) new_target, (void) callee;
-    MalValue slots = mal_web_node_event_slots(receiver);
-    if (!mal_value_is_object(slots)) {
+    if (!mal_value_is_object(mal_web_node_event_slots(receiver))) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
         return mal_value_new_undefined();
     }
-    MalValue state = ws_slot(vm, receiver, "readyState");
-    i32 ready = mal_ops_is_number(state) ? (i32) mal_ops_number_as_f64(state) : WS_CLOSED;
-    if (ready == WS_CONNECTING) {
+    if (argc < 1) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "WebSocket.send requires a message");
+        return mal_value_new_undefined();
+    }
+    MalValue data = args[0];
+    MalBlobObject *blob = mal_value_is_heap_type(data, MAL_HEAP_BLOB_OBJECT) ? (MalBlobObject *) mal_value_to_heap(data) : nullptr;
+    MalBufferSourceSpan span;
+    MalString *text = nullptr;
+    if (blob == nullptr && mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        text = mal_value_is_string(data) ? mal_value_to_string(data) : mal_ops_to_string(&vm->heap, data);
+        if (text == nullptr || vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    }
+    /* String coercion may have closed this socket or sent other messages. */
+    MalWebSocket *ws = ws_find(receiver);
+    if (ws == nullptr || ws->failed || ws->close_sent) return mal_value_new_undefined();
+    if (!ws->handshake_done) {
         mal_dom_exception_throw(vm, (const byte *) "Sent before connected.", (const byte *) "InvalidStateError");
         return mal_value_new_undefined();
     }
-    byte *payload;
-    usize length;
-    u8 opcode;
-    if (!ws_payload(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &payload, &length, &opcode)) {
-        return mal_value_new_undefined();
+    usize limit = WS_MAX_PENDING - ws->buffered;
+    usize length = text ? mal_string_length(text) : blob ? blob->length : span.length;
+    byte *owned = nullptr;
+    const byte *payload = nullptr;
+    if (length <= limit && ws->pending_frames < WS_MAX_PENDING_FRAMES) {
+        if (text != nullptr) {
+            /* The usual encoder reserves three bytes per UTF-16 unit. Near the queue
+             * limit, size the replacement-mode UTF-8 exactly before allocating. */
+            if (length <= limit / 3) owned = mal_string_to_utf8(text, &length);
+            else {
+                length = mal_string_utf8_length(text);
+                if (length <= limit) {
+                    owned = malloc(length + 1);
+                    if (owned != nullptr) mal_string_utf8_encode_into(text, owned, length, nullptr, nullptr);
+                }
+            }
+            payload = owned;
+        } else if (blob != nullptr) payload = blob->bytes;
+        else payload = mal_buffer_source_span_private(&span, &owned);
     }
-    MalWebSocket *ws = ws_find(receiver);
-    // Per the spec, data sent after closing starts still counts toward bufferedAmount.
-    ws_buffered_add(vm, receiver, (f64) length);
-    if (ready == WS_OPEN && ws != nullptr && !ws->close_sent) ws_write_frame(ws, opcode, payload, length, true);
-    free(payload);
+    if (length > limit || (payload == nullptr && length) || !ws_send_message(ws, text ? 1 : 2, payload, length))
+        ws_fail(vm, ws, 0);
+    else ws->buffered += length;
+    free(owned);
     return mal_value_new_undefined();
 }
 
@@ -964,7 +1149,7 @@ static MalValue mal_web_websocket_close(
         ws_fail(vm, ws, 0);
     } else if (ws != nullptr && ready == WS_OPEN) {
         ws_set_slot(vm, receiver, "readyState", mal_value_from_i32(WS_CLOSING));
-        ws_send_close(ws, code, reason, reason_length);
+        if (!ws_send_close(ws, code, reason, reason_length)) ws_fail(vm, ws, 0);
     }
     free(reason);
     return mal_value_new_undefined();
@@ -983,6 +1168,10 @@ void mal_web_websocket_install(MalVm *vm, MalObject *module) {
         if (!mal_value_is_object(vm->intrinsics[required[i]])) return;
     }
     if (!mal_web_node_events_ensure(vm)) return;
+    if (!mal_vm_register_runtime_cleanup(vm, ws_cleanup)) {
+        mal_vm_throw_allocation_error(vm);
+        return;
+    }
     if (!ws_roots_installed) {
         mal_gc_register_root_source(ws_scan_roots, nullptr);
         mal_host_register_macrotask_drain(mal_web_websocket_drain, false);

@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MAL_ZLIB_ABI_VERSION 3u
+#define MAL_ZLIB_ABI_VERSION 4u
 
 typedef struct MalZlibStream MalZlibStream;
 
@@ -38,6 +38,8 @@ uint32_t mal_zlib_abi_version(void);
 typedef int32_t MalZlibCreate(uint32_t format, int32_t level, int32_t window_bits,
                               MalZlibStream **out_handle);
 MalZlibCreate mal_zlib_create_deflate_decoder;
+/* RFC 7692 uses the negotiated 8..15 bit history window in each direction. */
+int32_t mal_zlib_create_raw_inflater(uint8_t window_bits, MalZlibStream **out_handle);
 MalZlibCreate mal_zlib_create_deflate_encoder;
 MalZlibCreate mal_zlib_create_brotli_decoder;
 MalZlibCreate mal_zlib_create_brotli_encoder;

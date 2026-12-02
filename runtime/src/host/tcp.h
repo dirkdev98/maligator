@@ -54,6 +54,8 @@ bool mal_tcp_connect_tls_address_start(
     const MalTlsClientConfig *config, MalHostHandle *operation);
 /* Only bounds the TCP handshake. A completed connect or cancellation disarms it. */
 void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
+/* Protocols with bounded whole-frame writes can select their own queue budget. */
+void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit);
 bool mal_tcp_write_owned(
     MalHost *host, MalHostHandle operation, byte *bytes, usize length,
     u64 write_token);

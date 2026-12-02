@@ -21,9 +21,9 @@ enum DecodeState {
 }
 
 impl DecodeState {
-    fn zlib(header: bool) -> Self {
+    fn zlib(header: bool, bits: u8) -> Self {
         Self::Zlib {
-            decoder: Inflate::new(header, 15),
+            decoder: Inflate::new(header, bits),
             complete: false,
         }
     }
@@ -41,18 +41,27 @@ impl DecodeState {
 pub(super) struct DeflateDecoder {
     format: u32,
     state: DecodeState,
+    bits: u8,
 }
 
 impl DeflateDecoder {
     pub(super) fn new(format: u32) -> Option<Self> {
+        Self::with_window(format, 15)
+    }
+
+    pub(super) fn with_window(format: u32, bits: u8) -> Option<Self> {
         let state = match format {
-            MAL_ZLIB_FORMAT_ZLIB => DecodeState::zlib(true),
-            MAL_ZLIB_FORMAT_RAW => DecodeState::zlib(false),
+            MAL_ZLIB_FORMAT_ZLIB => DecodeState::zlib(true, bits),
+            MAL_ZLIB_FORMAT_RAW => DecodeState::zlib(false, bits),
             MAL_ZLIB_FORMAT_GZIP => DecodeState::gzip(),
             MAL_ZLIB_FORMAT_UNZIP => DecodeState::Unzip,
             _ => return None,
         };
-        Some(Self { format, state })
+        Some(Self {
+            format,
+            state,
+            bits,
+        })
     }
 }
 
@@ -66,7 +75,7 @@ impl Codec for DeflateDecoder {
             self.state = if first == 0x1f {
                 DecodeState::gzip()
             } else {
-                DecodeState::zlib(true)
+                DecodeState::zlib(true, self.bits)
             };
         }
 
@@ -133,7 +142,8 @@ impl Codec for DeflateDecoder {
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.format).expect("reset uses the validated creation format");
+        *self = Self::with_window(self.format, self.bits)
+            .expect("reset uses the validated creation format");
     }
 }
 

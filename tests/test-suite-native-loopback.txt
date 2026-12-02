@@ -48,6 +48,8 @@ tests/native/node-tls-authentication.test.ts
 tests/native/node-tls-large-transfer.test.ts
 tests/native/node-tls-server.test.ts
 tests/native/node-tls.test.ts
+tests/native/node-websocket.test.ts
+tests/native/websocket-transfer.test.ts
 tests/native/postgres-auth.test.ts
 tests/native/server.test.ts
 

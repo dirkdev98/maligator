@@ -4526,7 +4526,10 @@ export const HOST_OBJECT_RESULTS: {
 		CustomEvent: eventMethods,
 		CloseEvent: eventMethods,
 		ErrorEvent: eventMethods,
-		MessageEvent: eventMethods,
+		MessageEvent: new Map([
+			...eventMethods,
+			["initMessageEvent", hostObject("MessageEvent")],
+		]),
 		EventTarget: eventTargetMethods,
 		WebSocket: new Map([
 			...eventTargetMethods,
