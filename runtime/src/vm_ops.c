@@ -7912,51 +7912,6 @@ static bool mal_ic_chain_object_admits(const MalObject *object, MalKey key) {
          !mal_vm_key_is_prototype(key));
 }
 
-/*
- * Builtin receivers with no exotic string-named own properties: their named properties
- * live in MalObject storage, so the receiver's shape proves which names it owns.
- */
-static bool mal_ic_builtin_storage_receiver(MalHeapType type) {
-    switch (type) {
-        case MAL_HEAP_MAP_OBJECT:
-        case MAL_HEAP_SET_OBJECT:
-        case MAL_HEAP_WEAK_MAP_OBJECT:
-        case MAL_HEAP_WEAK_SET_OBJECT:
-        case MAL_HEAP_WEAK_REF_OBJECT:
-        case MAL_HEAP_FINALIZATION_REGISTRY_OBJECT:
-        case MAL_HEAP_DATE_OBJECT:
-        case MAL_HEAP_REGEXP_OBJECT:
-        case MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT:
-        case MAL_HEAP_PROMISE_OBJECT:
-        case MAL_HEAP_ARRAY_BUFFER_OBJECT:
-        case MAL_HEAP_DATA_VIEW_OBJECT:
-        case MAL_HEAP_ITERATOR_OBJECT:
-        case MAL_HEAP_ITERATOR_HELPER_OBJECT:
-        case MAL_HEAP_DISPOSABLE_STACK_OBJECT:
-        case MAL_HEAP_TEMPORAL_OBJECT:
-        case MAL_HEAP_INTL_OBJECT:
-        case MAL_HEAP_RESPONSE_OBJECT:
-        case MAL_HEAP_REQUEST_OBJECT:
-        case MAL_HEAP_HEADERS_OBJECT:
-        case MAL_HEAP_HEADERS_ITERATOR_OBJECT:
-        case MAL_HEAP_BLOB_OBJECT:
-        case MAL_HEAP_FORM_DATA_OBJECT:
-        case MAL_HEAP_FORM_DATA_ITERATOR_OBJECT:
-        case MAL_HEAP_URL_OBJECT:
-        case MAL_HEAP_URL_SEARCH_PARAMS_OBJECT:
-        case MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT:
-        case MAL_HEAP_EVENT_TARGET_OBJECT:
-        case MAL_HEAP_READABLE_STREAM_OBJECT:
-        case MAL_HEAP_NODE_ZLIB_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
-        case MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT:
-            return true;
-        default:
-            return false;
-    }
-}
-
 static bool mal_ic_try_record_inherited_slot(
     MalValue receiver, MalValue key_value, MalPropertyResolution resolution,
     MalInlineCache *ic, bool count_fill
@@ -7964,11 +7919,7 @@ static bool mal_ic_try_record_inherited_slot(
     MalHeapType receiver_type = mal_value_heap_type(receiver);
     MalObject *object = mal_value_to_object(receiver);
     MalKey key = mal_key_from_value(key_value);
-    // Generators, C library handles and builtin-storage receivers keep their state in
-    // internal fields, so their own properties resolve like an ordinary object's.
-    bool internal_state = receiver_type == MAL_HEAP_GENERATOR_OBJECT ||
-        receiver_type == MAL_HEAP_FFI_HANDLE_OBJECT ||
-        mal_ic_builtin_storage_receiver(receiver_type);
+    bool internal_state = mal_ic_internal_state_receiver(receiver_type);
     if ((!internal_state && !mal_ic_chain_object_admits(object, key)) ||
         (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
         return false;

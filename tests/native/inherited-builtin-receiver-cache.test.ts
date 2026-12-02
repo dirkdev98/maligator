@@ -25,13 +25,13 @@ describe("inherited properties on builtin receivers", () => {
 			encoding: "utf-8",
 		});
 		expect(run.status, run.stderr || run.stdout).toBe(0);
-		expect(run.stdout).toContain("INHERITED BUILTIN RECEIVER PASS 27");
+		expect(run.stdout).toContain("INHERITED BUILTIN RECEIVER PASS 34");
 		// The subclass sites record once instead of failing on each of their ~400 reads.
 		expect(icStat(run.stderr, "inherited_reject_chain")).toBeLessThan(100);
 		// The warm `byteLength` sites read the extent through their rows, not the getter.
 		expect(icStat(run.stderr, "load_byte_length_hits")).toBeGreaterThan(150);
 		expect(runToStdout(binary, { env: STRESS_ENV })).toContain(
-			"INHERITED BUILTIN RECEIVER PASS 27",
+			"INHERITED BUILTIN RECEIVER PASS 34",
 		);
 	});
 });

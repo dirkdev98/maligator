@@ -141,4 +141,44 @@ for (let i = 0; i < 40; i++) if (header(headers) === "1") headerHits++;
 equal(headerHits, 40, "warm Headers method site");
 Object.defineProperty(headers, "get", { value: () => "own", configurable: true });
 equal(header(headers), "own", "Headers own method shadow");
+
+let getterCalls = 0;
+const routed = new Map([[1, 10]]);
+const router = {
+	__proto__: Map.prototype,
+	get get() {
+		getterCalls++;
+		return Map.prototype.get;
+	},
+};
+Object.setPrototypeOf(routed, router);
+let routedTotal = 0;
+for (let i = 0; i < 60; i++) routedTotal += read(routed, 1);
+equal(routedTotal, 600, "Map method through an inherited getter");
+equal(getterCalls, 60, "inherited getter runs on every warm read");
+Object.defineProperty(routed, "get", { value: () => -1, configurable: true });
+equal(read(routed, 1), -1, "own method shadows the inherited getter");
+delete routed.get;
+Object.defineProperty(router, "get", {
+	get: () => () => "redefined",
+	configurable: true,
+});
+equal(read(routed, 1), "redefined", "inherited getter redefined after warm-up");
+Object.setPrototypeOf(routed, Map.prototype);
+equal(read(routed, 1), 10, "builtin prototype restored after a getter row");
+function describe(collection) {
+	return collection.description;
+}
+const sized = new Set([1, 2, 3]);
+Object.setPrototypeOf(sized, {
+	__proto__: Set.prototype,
+	get description() {
+		return "size " + this.size;
+	},
+});
+let description;
+for (let i = 0; i < 40; i++) description = describe(sized);
+equal(description, "size 3", "inherited getter receives the Set as this");
+sized.add(4);
+equal(describe(sized), "size 4", "inherited getter reads the Set's current state");
 console.log("INHERITED BUILTIN RECEIVER PASS " + checks);
