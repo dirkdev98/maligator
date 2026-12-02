@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { discoveryCase } from "../scripts/fuzz/batch.ts";
 import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
@@ -6,7 +7,7 @@ import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
 import { buildConfig, programText } from "../scripts/fuzz/program.ts";
-import { classify, digest } from "../scripts/fuzz/runner.ts";
+import { classify, comparisonWorkload, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
 function sampleOutput(program: Program) {
@@ -366,6 +367,7 @@ function slowdown(
 	m: Measurement = series(...Array<Pair>(4).fill(samplePair(2, 10))),
 ): Finding {
 	const original = finding(seed);
+	const program = generate(seed);
 	return {
 		...original,
 		repro: {
@@ -374,7 +376,7 @@ function slowdown(
 			iterations: m.iterations,
 			signature: perfSignature(generate(seed), "after"),
 		},
-		result: { ...agreed, measurement: m },
+		result: { ...observations(program, sampleOutput(program)), measurement: m },
 	};
 }
 
@@ -413,6 +415,76 @@ it("includes the sibling module sources alongside the code under test", () => {
 		expect(excerpt).toContain(`\`${file}\``);
 		expect(excerpt).toContain(source.trimEnd());
 	}
+});
+
+it("keeps eval cases in discovery at a lower frequency than unrestricted draws", () => {
+	let unrestricted = 0,
+		selected = 0;
+	for (let index = 0; index < 2048; index++) {
+		const seed = Number.parseInt(
+			digest(JSON.stringify(["selection", index])).slice(0, 8),
+			16,
+		);
+		if (generate(seed).engine?.eval) unrestricted++;
+		if (discoveryCase("selection", index).program.engine?.eval) selected++;
+	}
+	expect(selected).toBeGreaterThan(0);
+	expect(selected).toBeLessThan(unrestricted);
+});
+
+it("runs new eval cases for ordinary observations without calibrating a screen", () => {
+	expect(comparisonWorkload(generate(3663241916))).toEqual({ args: [], screen: false });
+});
+
+it("keeps recorded eval loop counts available for correctness replay", () => {
+	expect(comparisonWorkload(generate(3663241916), { before: 64, after: 128 })).toEqual({
+		args: ["measure", "64", "128"],
+		screen: false,
+	});
+});
+
+it("files an eval disagreement while ignoring a confirmed slowdown on the same case", () => {
+	const seed = 3663241916;
+	const slow = slowdown(seed);
+	const difference = finding(seed);
+	difference.result.config = slow.result.config;
+	expect(decisions([], { ...report(), findings: [slow, difference] })).toEqual([
+		{ action: "create", finding: difference },
+	]);
+});
+
+it("closes a recorded eval slowdown only after its amplified observations agree", () => {
+	const entry = slowdown(3663241916);
+	const { outcomes } = entry.result;
+	const replay = {
+		number: 8,
+		repro: entry.repro,
+		result: {
+			...entry.result,
+			measurement: undefined,
+			iterations: entry.repro.iterations,
+			outcomes: {
+				...outcomes,
+				node: { ...outcomes.node, hotOutput: outcomes.node.output },
+				production: { ...outcomes.production, hotOutput: outcomes.production.output },
+			},
+		},
+	};
+	const previous: Issue = {
+		number: 8,
+		state: "open",
+		category: "fuzz-perf",
+		body: issueBody(entry, report()),
+	};
+	const close = (items: Report["replays"]) =>
+		decisions([previous], { ...report(), replays: items });
+	expect(close([replay])).toEqual([{ action: "close", number: 8 }]);
+	expect(
+		close([{ ...replay, result: { ...replay.result, verdict: "divergence" } }]),
+	).toEqual([]);
+	expect(
+		close([{ ...replay, result: { ...replay.result, iterations: undefined } }]),
+	).toEqual([]);
 });
 
 it("files only confirmed performance findings with agreeing observations", () => {

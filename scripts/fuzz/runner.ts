@@ -257,6 +257,16 @@ function readTiming(program: Program, stderr: string, iterations?: PhaseValues) 
 	return { counts, ms, hotOutput };
 }
 
+export function comparisonWorkload(program: Program, iterations?: PhaseValues) {
+	const screen = !!program.transitionKind && !program.engine?.eval;
+	if (!program.transitionKind || (!screen && !iterations)) return { args: [], screen };
+	// Recorded counts can reproduce a correctness finding in the amplified loop.
+	const args = iterations
+		? ["measure", String(iterations.before), String(iterations.after)]
+		: ["calibrate"];
+	return { args, screen };
+}
+
 export async function compare(
 	program: Program,
 	all: boolean,
@@ -281,20 +291,15 @@ export async function compare(
 		return runBoundedProcess(exe, args, { cwd, environment: env, timeoutMs: time });
 	};
 	let iterations = options.iterations;
-	const timed = !!program.transitionKind;
 	const executables = new Map<Engine, string>([["node", process.execPath]]);
 	const execute = async (
 		engine: Engine,
 		confirming = false,
 	): Promise<PhaseValues | undefined> => {
 		const outcome = outcomes[engine];
+		const workload = comparisonWorkload(program, iterations);
 		const args = engine === "node" ? ["case.mjs"] : [];
-		if (timed)
-			args.push(
-				...(iterations
-					? ["measure", String(iterations.before), String(iterations.after)]
-					: ["calibrate"]),
-			);
+		args.push(...workload.args);
 		try {
 			const result = await invoke(executables.get(engine)!, args, 4_000);
 			if (!confirming) outcome.runs++;
@@ -306,7 +311,9 @@ export async function compare(
 						: "Incomplete or unexpected observation stream";
 				return;
 			}
-			const timing = timed ? readTiming(program, result.stderr, iterations) : undefined;
+			const timing = workload.args.length
+				? readTiming(program, result.stderr, iterations)
+				: undefined;
 			iterations ??= timing?.counts;
 			const hotOutput = timing?.hotOutput;
 			if (
@@ -320,8 +327,8 @@ export async function compare(
 			outcome.status = "success";
 			outcome.output = result.stdout;
 			outcome.hotOutput = hotOutput;
-			if (!confirming) outcome.screenMs = timing?.ms;
-			return timing?.ms;
+			if (workload.screen && !confirming) outcome.screenMs = timing?.ms;
+			return workload.screen ? timing?.ms : undefined;
 		} catch (error) {
 			recordProcessError(outcome, error, "execution failure");
 		}

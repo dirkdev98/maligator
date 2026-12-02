@@ -13,8 +13,19 @@ import { compare, digest } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
 import { shrink } from "./shrink.ts";
 
-export function caseSeed(base: string, index: number): number {
-	return Number.parseInt(digest(JSON.stringify([base, index])).slice(0, 8), 16);
+export function discoveryCase(
+	base: string,
+	index: number,
+): { seed: number; program: Program } {
+	const hash = digest(JSON.stringify([base, index]));
+	const seed = Number.parseInt(hash.slice(0, 8), 16);
+	const program = generate(seed);
+	// Use independent digest bits for the redraw so both primordial policies survive.
+	if (program.engine?.eval && Number.parseInt(hash[8]!, 16) >= 8) {
+		const replacement = Number.parseInt(hash.slice(9, 17), 16);
+		return { seed: replacement, program: generate(replacement) };
+	}
+	return { seed, program };
 }
 
 export interface BatchReport extends Report {
@@ -175,8 +186,7 @@ export async function batch(options: {
 			report.selected = indices.length;
 			for (const index of indices) {
 				if (Date.now() >= deadline) break;
-				const seed = caseSeed(base, index);
-				const program = generate(seed);
+				const { seed, program } = discoveryCase(base, index);
 				const result = await compare(program, false, deadline);
 				const workload = record(program, seed, result, { base, index });
 				exercised(program.family);

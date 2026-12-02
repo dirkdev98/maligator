@@ -103,6 +103,12 @@ function confirmedFinding({ repro, result }: Finding): boolean {
 
 function fixedReplay({ repro, result }: Replay): boolean {
 	if (result.verdict !== "agreement") return false;
+	if (repro.phase && result.config.engine.eval)
+		return (
+			phases.every((p) => repro.iterations?.[p] === result.iterations?.[p]) &&
+			result.outcomes.node.hotOutput !== undefined &&
+			result.outcomes.node.hotOutput === result.outcomes.production.hotOutput
+		);
 	if (repro.phase)
 		return (
 			phases.every((p) => repro.iterations?.[p] === result.measurement?.iterations[p]) &&
@@ -115,6 +121,9 @@ function fixedReplay({ repro, result }: Replay): boolean {
 
 export function decisions(issues: Array<Issue>, report: Report): Array<Decision> {
 	const actions: Array<Decision> = [];
+	const findings = report.findings.filter(
+		(f) => !f.repro.phase || !f.result.config.engine.eval,
+	);
 	let openSlowdowns = issues.filter(
 		(i) =>
 			i.state === "open" &&
@@ -126,7 +135,7 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 		if (
 			!repro ||
 			issue.state !== "open" ||
-			report.findings.some((f) => f.repro.signature === repro.signature)
+			findings.some((f) => f.repro.signature === repro.signature)
 		)
 			continue;
 		const replay = report.replays.find(
@@ -147,8 +156,8 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 		}
 	}
 	const byPriority = [
-		...report.findings.filter((f) => !f.repro.phase),
-		...report.findings.filter((f) => f.repro.phase),
+		...findings.filter((f) => !f.repro.phase),
+		...findings.filter((f) => f.repro.phase),
 	];
 	for (const finding of byPriority) {
 		const { signature, phase } = finding.repro;

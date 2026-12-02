@@ -849,7 +849,9 @@ npm run --silent fuzz -- --seed 1837992297 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
-The same program also times the hot loop before and after the transition. A
+Programs that use `eval` or `Function` run for correctness. Discovery draws them
+less often because dynamically compiled code runs in the interpreter. Other cases
+also time the hot loop before and after the transition. A
 short pass records the original observations. Node calibrates each phase toward
 3 ms, up to 262144 iterations. Both engines then start with fresh case state
 and run the same counts, checking the amplified loop's observations as well.
@@ -873,7 +875,9 @@ ratios must reach 5x, and each engine's longest sample must be within 1.5x of
 its shortest. A confirmed phase with matching observations can file a
 `fuzz-perf` issue. The title names the transition, and the timing table identifies
 the warm phase before it and the phase after it. Replay closes it when all four ratios fall below 5x under
-the same measurement rules. A disagreement during performance replay goes
+the same measurement rules. For an eval-enabled case, replay checks the original
+and amplified observations at the recorded counts. Agreement can close an existing
+slowdown issue without a timing comparison. A disagreement during performance replay goes
 through the correctness issue workflow. Reconciliation files every new confirmed
 correctness finding first, then files confirmed slowdowns until eight `fuzz-perf`
 issues are open. Closing a recovered slowdown frees a slot in the same run.
