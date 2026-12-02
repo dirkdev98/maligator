@@ -1957,7 +1957,15 @@ static bool mal_builtin_object_test_integrity(
         return true;
     }
 
-    if (mal_value_heap_type(target) == MAL_HEAP_OBJECT) {
+    MalHeapType type = mal_value_heap_type(target);
+    if (type == MAL_HEAP_OBJECT || type == MAL_HEAP_ARRAY_OBJECT) {
+        // The iterator yields an array's elements but not its `length`, which lives
+        // on the array and is never configurable, so only its writability can fail.
+        if (type == MAL_HEAP_ARRAY_OBJECT && check_writable &&
+            ((const MalArrayObject *) mal_value_to_object(target))->length_writable) {
+            *result = false;
+            return true;
+        }
         *result = true;
         MalPropertyIter iter;
         mal_property_iter_init(
