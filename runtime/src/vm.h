@@ -2410,6 +2410,7 @@ typedef struct MalVm {
      * reachable.
      */
     MalWatchedLookupEntry watched_lookup_cache[MAL_WATCHED_LOOKUP_CACHE_CAPACITY];
+    void *iterator_symbol_entry_hint;
 
     /**
      * Lazily interned Latin-1 one-code-unit strings. The atom table owns and roots

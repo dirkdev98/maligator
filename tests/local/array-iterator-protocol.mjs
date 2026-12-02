@@ -11,6 +11,18 @@ const dense = [1, 2, 3];
 console.log("dense", walk(dense));
 console.log("holes", walk([1, , 3]));
 
+const custom = { [Symbol.iterator]: () => [1].values() };
+console.log("custom", walk(custom));
+custom[Symbol.iterator] = () => [2].values();
+console.log("replaced", walk(custom));
+Object.defineProperty(custom, Symbol.iterator, {
+	get() {
+		console.log("iterator getter", this === custom);
+		return () => [3].values();
+	},
+});
+console.log("accessor", walk(custom));
+
 const growing = [1, 2];
 console.log(
 	"growth",

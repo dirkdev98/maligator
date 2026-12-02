@@ -928,9 +928,20 @@ static bool mal_vm_try_get_iterator_method(
         }
         MalObject *object = mal_value_to_object(receiver);
         if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) {
-            MalPropertyLookup own = static_name == nullptr
-                ? mal_object_get_own(object, key)
-                : mal_object_get_own_static(vm, object, static_name);
+            MalPropertyLookup own;
+            if (static_name == nullptr) {
+                // Well-known symbols live in overflow. Row handles can survive a
+                // replacement or refer to a different key on another receiver.
+                const MalTable *table = mal_object_overflow(object);
+                u8 flags;
+                if (table != nullptr && mal_table_identity_hint_read(table,
+                        vm->iterator_symbol_entry_hint, MAL_TABLE_SYMBOL | (key.value & MAKS_PTR),
+                        value_out, &flags) && !(flags & MAL_PROPERTY_ACCESSOR)) return true;
+                own = mal_object_get_own(object, key);
+                vm->iterator_symbol_entry_hint = own.entry;
+            } else {
+                own = mal_object_get_own_static(vm, object, static_name);
+            }
             if (own.present) {
                 if (own.desc.flags & MAL_PROPERTY_ACCESSOR) return false;
                 *value_out = own.desc.value;
@@ -1090,11 +1101,10 @@ bool mal_vm_get_iterator_from_method(
     if (!mal_value_is_native_function_object(method) ||
         mal_native_function_object_callback(mal_value_to_native_function_object(method)) !=
             mal_builtin_iterator_prototype_iterator) {
-        MalCompletion completion = mal_vm_call_value(vm, method, value, nullptr, 0);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
+        iterator = mal_vm_call_cached_value(vm, method, value, nullptr, 0);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
             return false;
         }
-        iterator = completion.value;
     }
 
     if (!mal_value_is_object(iterator)) {
@@ -1376,12 +1386,12 @@ static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord
         return false;
     }
 
-    MalCompletion completion = mal_vm_call_value(vm, return_method, record->iterator, nullptr, 0);
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
+    MalValue result = mal_vm_call_cached_value(vm, return_method, record->iterator, nullptr, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return false; // a throwing return propagates
     }
 
-    if (!mal_value_is_object(completion.value)) {
+    if (!mal_value_is_object(result)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator return result is not an object");
         return false;
     }
