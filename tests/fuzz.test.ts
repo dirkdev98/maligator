@@ -43,7 +43,6 @@ it("accepts UTF-16 only as complete code units in value observations", () => {
 	expect(observations(program, encodedError).verdict).toBe("inconclusive");
 });
 
-const today = "2026-10-12";
 const tested = "a".repeat(40);
 const success = {
 	status: "success",
@@ -92,12 +91,11 @@ function report(...seeds: Array<number>): Report {
 		replays: [],
 	};
 }
-function issue(seed: number, state: Issue["state"] = "open", date = "2026-10-11"): Issue {
+function issue(seed: number, state: Issue["state"] = "open", run = "previous"): Issue {
 	return {
 		number: seed,
 		state,
-		created_at: date,
-		body: issueBody(finding(seed), { ...report(), run: "previous" }),
+		body: issueBody(finding(seed), { ...report(), run }),
 	};
 }
 
@@ -116,14 +114,14 @@ it("reports mutable primordials for built-in overrides and locked primordials fo
 });
 
 it("deduplicates a finding across shards and after an issue was filed", () => {
-	expect(decisions([], report(1, 1), today).map((d) => d.action)).toEqual(["create"]);
-	expect(decisions([issue(1)], report(1, 1), today)).toEqual([
+	expect(decisions([], report(1, 1)).map((d) => d.action)).toEqual(["create"]);
+	expect(decisions([issue(1)], report(1, 1))).toEqual([
 		{ action: "duplicate", number: 1 },
 	]);
 });
 
 it("records a closed signature as a recurrence", () => {
-	expect(decisions([issue(2, "closed")], report(2), today)).toEqual([
+	expect(decisions([issue(2, "closed")], report(2))).toEqual([
 		{ action: "recurrence", number: 2 },
 	]);
 });
@@ -133,18 +131,15 @@ it("stops filing while more than five fuzz issues are open", () => {
 		decisions(
 			[1, 2, 3, 4, 5].map((n) => issue(n)),
 			report(6, 7),
-			today,
 		).map((d) => d.action),
 	).toEqual(["create", "cap"]);
 });
 
-it("counts issues already filed tonight toward the three-issue limit on retry", () => {
+it("counts issues this run already filed toward the three-issue limit on retry", () => {
 	expect(
-		decisions(
-			[issue(1, "closed", today), issue(2, "open", today)],
-			report(3, 4),
-			today,
-		).map((d) => d.action),
+		decisions([issue(1, "closed", "123"), issue(2, "open", "123")], report(3, 4)).map(
+			(d) => d.action,
+		),
 	).toEqual(["create", "cap"]);
 });
 
@@ -169,15 +164,15 @@ it("reports a production crash where Node completes as a finding", () => {
 });
 
 it("files a repeated divergence even when other cases were inconclusive", () => {
-	expect(
-		decisions([], { ...report(2), complete: false }, today).map((d) => d.action),
-	).toEqual(["create"]);
+	expect(decisions([], { ...report(2), complete: false }).map((d) => d.action)).toEqual([
+		"create",
+	]);
 });
 
 it("closes only the recorded case after stable agreement on every configuration", () => {
 	const replay = { number: 1, repro: finding(1).repro, result: agreed };
 	const close = (entry: typeof replay) =>
-		decisions([issue(1)], { ...report(), replays: [entry] }, today);
+		decisions([issue(1)], { ...report(), replays: [entry] });
 	expect(close(replay)).toEqual([{ action: "close", number: 1 }]);
 	expect(
 		close({ ...replay, repro: { ...replay.repro, digest: digest("different source") } }),
@@ -307,7 +302,7 @@ it("files only confirmed performance findings with agreeing observations", () =>
 	const cliff = slowdown(42);
 	const partial = slowdown(42, series(samplePair(2, 10)));
 	const actions = (f: Finding) =>
-		decisions([], { ...report(), findings: [f] }, today).map((d) => d.action);
+		decisions([], { ...report(), findings: [f] }).map((d) => d.action);
 	expect(actions(cliff)).toEqual(["create"]);
 	expect(actions(partial)).toEqual([]);
 	for (const verdict of ["divergence", "inconclusive"] as const) {
@@ -320,19 +315,19 @@ it("keeps the open-issue cap separate for each label", () => {
 	const open = [1, 2, 3, 4, 5, 6].map((n) => issue(n));
 	const candidates = { ...report(), findings: [finding(7), cliff] };
 	const actions = (issues: Array<Issue>) =>
-		decisions(issues, candidates, today).map((d) => d.action);
+		decisions(issues, candidates).map((d) => d.action);
 	expect(actions(open)).toEqual(["cap", "create"]);
 	expect(actions(open.map((i) => ({ ...i, category: "fuzz-perf", body: null })))).toEqual(
 		["create", "cap"],
 	);
 });
 
-it("counts both labels toward the nightly filing limit", () => {
+it("counts both labels toward the per-run filing limit", () => {
 	const cliffs = [42, 0, 2113875956].map((seed) => slowdown(seed));
 	const candidates = { ...report(), findings: [finding(7), ...cliffs] };
-	expect(
-		decisions([issue(8, "closed", today)], candidates, today).map((d) => d.action),
-	).toEqual(["create", "create", "cap", "cap"]);
+	expect(decisions([issue(8, "closed", "123")], candidates).map((d) => d.action)).toEqual(
+		["create", "create", "cap", "cap"],
+	);
 });
 
 it("closes a performance issue only when its recorded phase and iteration counts recover", () => {
@@ -343,20 +338,16 @@ it("closes a performance issue only when its recorded phase and iteration counts
 		body: issueBody(cliff, report()),
 	};
 	const replay = (m: Measurement) =>
-		decisions(
-			[existing],
-			{
-				...report(),
-				replays: [
-					{
-						number: existing.number,
-						repro: cliff.repro,
-						result: { ...agreed, measurement: m },
-					},
-				],
-			},
-			today,
-		).map((d) => d.action);
+		decisions([existing], {
+			...report(),
+			replays: [
+				{
+					number: existing.number,
+					repro: cliff.repro,
+					result: { ...agreed, measurement: m },
+				},
+			],
+		}).map((d) => d.action);
 	const under = series(...Array<Pair>(4).fill(samplePair(2, 9)));
 	expect(replay(under)).toEqual(["close"]);
 	expect(replay({ ...under, pairs: [] })).toEqual([]);
@@ -371,7 +362,7 @@ it("keeps a closed performance signature closed on rediscovery", () => {
 		category: "fuzz-perf",
 		body: issueBody(cliff, report()),
 	};
-	expect(decisions([existing], { ...report(), findings: [cliff] }, today)).toEqual([
+	expect(decisions([existing], { ...report(), findings: [cliff] })).toEqual([
 		{ action: "recurrence", number: 1 },
 	]);
 });

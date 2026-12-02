@@ -9,7 +9,6 @@ export interface Issue {
 	number: number;
 	category?: "fuzz" | "fuzz-perf";
 	state: "open" | "closed";
-	created_at: string;
 	body: string | null;
 }
 export interface Finding {
@@ -103,21 +102,16 @@ function fixedReplay({ repro, result }: Replay): boolean {
 	);
 }
 
-export function decisions(
-	issues: Array<Issue>,
-	report: Report,
-	date: string,
-): Array<Decision> {
+export function decisions(issues: Array<Issue>, report: Report): Array<Decision> {
 	const actions: Array<Decision> = [];
 	const open = { fuzz: 0, "fuzz-perf": 0 };
 	for (const i of issues)
 		if (i.state === "open")
 			open[i.category ?? (marker(i)?.phase ? "fuzz-perf" : "fuzz")]++;
+	// The limit is per run, so a retried run counts what it already filed and manual
+	// exploratory runs between nightly ones can still file.
 	let opened = issues.filter(
-		(i) =>
-			marker(i) &&
-			(i.created_at.startsWith(date) ||
-				i.body?.includes(`<!-- fuzz-run ${report.run} -->`)),
+		(i) => marker(i) && i.body?.includes(`<!-- fuzz-run ${report.run} -->`),
 	).length;
 	const seen = new Set<string>();
 	for (const issue of issues) {
@@ -275,7 +269,7 @@ export async function reconcile(report: Report, dryRun: boolean): Promise<Array<
 		)
 			throw new Error("Finding does not match the recorded generator or observations");
 	}
-	const actions = decisions(listIssues(), report, new Date().toISOString().slice(0, 10));
+	const actions = decisions(listIssues(), report);
 	const ready = new Set<string>();
 	return actions.map((decision) => {
 		if ("number" in decision) {

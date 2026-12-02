@@ -847,7 +847,7 @@ its shortest. A confirmed phase with matching observations can file a
 `fuzz-perf` issue. Replay closes it when all four ratios fall below 5x under
 the same measurement rules. A disagreement during performance replay goes
 through the correctness issue workflow. The labels share a limit of three new
-issues per night. Filing pauses for a label while it has more than five open.
+issues per run. Filing pauses for a label while it has more than five open.
 
 Run the replay command in the issue from a trusted checkout with full main
 history. It regenerates and checks the recorded source. Performance replays
