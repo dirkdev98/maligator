@@ -25,10 +25,13 @@ function observations(program: Program, node: string, production = node): CaseRe
 
 it("replays each family's operation as its scenario choices are reduced", () => {
 	const covered = new Set<string>();
-	for (let i = 1; i <= 1024 && covered.size < familyNames.length; i++) {
+	const operations = new Set<string>();
+	for (let i = 1; i <= 1024; i++) {
 		const seed = Math.imul(i, 2654435761) >>> 0;
 		const original = generate(seed);
-		if (covered.has(original.family)) continue;
+		const key = JSON.stringify([original.family, original.operation]);
+		if (operations.has(key)) continue;
+		operations.add(key);
 		const recipe = [...original.choices];
 		for (let slot = recipe.length - 1; slot >= original.fixedChoices!; slot--) {
 			recipe[slot] = 0;

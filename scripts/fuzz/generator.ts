@@ -265,8 +265,62 @@ const state = makeReaders();`,
 	},
 	{
 		name: "class",
-		operations: ["value.x", "value.read()", "Base.prototype.read.call(value)"],
-		scenario(choose) {
+		operations: [
+			"value.x",
+			"value.read()",
+			"Base.prototype.read.call(value)",
+			"describe.call(other)",
+			'value.get("entry")',
+			"value.slice(1)",
+			"chain()",
+		],
+		scenario(choose, operation) {
+			if (operation === "describe.call(other)")
+				return {
+					setup: `class Fault extends Error {
+  describe = () => this.message;
+}
+const value = new Fault("first"), other = new Fault("other");
+let describe = value.describe;`,
+					...change(choose, [
+						["edit-message", 'value.message = "edited";'],
+						["borrow-arrow", "describe = other.describe;"],
+					]),
+					observations: [["errorSubclass", "value instanceof Error"]],
+				};
+			if (operation === 'value.get("entry")')
+				return {
+					setup: `class Table extends Map {
+  get(key) { calls++; return super.get(key); }
+}
+let value = new Table([["entry", 1]]);`,
+					...change(choose, [
+						["update-entry", 'value.set("entry", 3);'],
+						["base-map", 'value = new Map([["entry", 2]]);'],
+					]),
+					observations: [["overrides", "calls"]],
+				};
+			if (operation === "value.slice(1)" || operation === "chain()") {
+				const promise = operation === "chain()";
+				const parent = promise ? "Promise" : "Array";
+				return {
+					async: promise,
+					setup: `class Items extends ${parent} {
+  static get [Symbol.species]() { calls++; return species; }
+}
+let species = Items;
+${promise ? "const value = Items.resolve(1); let subclass; function chain() { const next = value.then(n => n + 1); subclass = next instanceof Items; return next; }" : "const value = new Items(1, 2, 3);"}`,
+					...change(choose, [
+						["base-species", `species = ${parent};`],
+						["default-species", "species = null;"],
+					]),
+					result: promise ? "result" : 'result?.join(",")',
+					observations: [
+						["subclass", promise ? "subclass" : "result instanceof Items"],
+						["speciesReads", "calls"],
+					],
+				};
+			}
 			const literal = choose(["0", "-0", "1.5", "2147483647"]);
 			return {
 				setup: `class Base {
@@ -1210,14 +1264,26 @@ const params = url.searchParams;${rewrite}`,
 		},
 	},
 	{
-		name: "util-format",
+		name: "node-util",
 		operations: [
 			'format("%s %d %%", text, n)',
 			'format("extra", record)',
 			"inspect(record)",
 			"inspect(text)",
+			"isDeepStrictEqual(left, right)",
 		],
 		scenario(choose, operation) {
+			if (operation === "isDeepStrictEqual(left, right)")
+				return {
+					imports: 'import { isDeepStrictEqual } from "node:util";',
+					setup: "const left = { items: [NaN, 0] }; let right = { items: [NaN, 0] };",
+					...change(choose, [
+						["signed-zero", "right.items[1] = -0;"],
+						["array-hole", "delete right.items[0];"],
+						["different-prototype", "Object.setPrototypeOf(right, null);"],
+					]),
+					observations: [],
+				};
 			const imports = 'import { format, inspect } from "node:util";';
 			if (operation.includes("record"))
 				return {
@@ -1270,6 +1336,13 @@ const params = url.searchParams;${rewrite}`,
 			'text.replaceAll("a", "[$&]")',
 			'text.replaceAll("a", (match, index) => { calls++; return index + match; })',
 			"text.at(index)",
+			"text.codePointAt(index)",
+			'text.replace(/(?<letter>a)(.)?/, "$&:$1:$<letter>")',
+			'text.replaceAll(/(?<letter>a)(.)?/g, "$&:$1:$<letter>")',
+			'text.split("a", index).join("|")',
+			"String.raw`a\\n${text}z`",
+			"text.isWellFormed()",
+			"text.toWellFormed()",
 		],
 		scenario(choose) {
 			const width = choose([3, 5, 8]);
@@ -1342,8 +1415,32 @@ const params = url.searchParams;${rewrite}`,
 	},
 	{
 		name: "private-brand",
-		operations: ["Base.owns(item)", "Derived.owns(item)", "item.value", "update()"],
-		scenario(choose) {
+		operations: [
+			"Base.owns(item)",
+			"Derived.owns(item)",
+			"item.value",
+			"update()",
+			"Brand.has(owner)",
+			"Brand.read.call(owner)",
+		],
+		scenario(choose, operation) {
+			if (operation.startsWith("Brand."))
+				return {
+					setup: `let order = "";
+class Brand {
+  static #n = 2;
+  static { order += this.#n; this.#n++; }
+  static has(obj) { return #n in obj; }
+  static read() { return this.#n; }
+}
+class Child extends Brand { static { order += "C"; } }
+let owner = Brand;`,
+					...change(choose, [
+						["subclass-constructor", "owner = Child;"],
+						["unbranded-instance", "owner = new Brand();"],
+					]),
+					observations: [["initialization", "order"]],
+				};
 			const n = choose([1, 3, 7]);
 			return {
 				setup: `let initialized = "";
@@ -1379,9 +1476,36 @@ function update() { item.value = ${n}; return item.value; }`,
 			'Object.defineProperty(obj, "field", { value: obj.field ^ 1 }).field',
 			'Reflect.defineProperty(obj, "field", { configurable: true })',
 			"writeLoop()",
+			"readItem()",
+			"Object.isFrozen(obj)",
+			"Object.isSealed(obj)",
 		],
 		scenario(choose, operation) {
 			const n = choose([1, 5, 17]);
+			if (
+				["readItem()", "Object.isFrozen(obj)", "Object.isSealed(obj)"].includes(operation)
+			) {
+				const [kind, setup, key] = choose([
+					["shaped", `const obj = { field: ${n} };`, '"field"'],
+					[
+						"dictionary",
+						`const obj = { field: ${n} }; for (let i = 0; i < 96; i++) obj["key" + i] = i;`,
+						'"field"',
+					],
+					["dense", `const obj = [${n}, 3];`, "0"],
+				] as const);
+				const level = choose(["preventExtensions", "seal", "freeze"]);
+				return {
+					setup: `${setup} function readItem() { return obj[${key}]; }`,
+					transitionKind: `${kind}-${level}`,
+					transition: `Object.${level}(obj);`,
+					observations: [
+						["extensible", "Object.isExtensible(obj)"],
+						["writable", `Object.getOwnPropertyDescriptor(obj, ${key}).writable`],
+						["configurable", `Object.getOwnPropertyDescriptor(obj, ${key}).configurable`],
+					],
+				};
+			}
 			if (operation === "writeLoop()")
 				return {
 					setup: `let freezeAt = -1, writes;
@@ -1722,9 +1846,32 @@ function ${operation} {
 		},
 	},
 	{
-		name: "event-emitter",
-		operations: ['dispatch("work")', 'dispatch("error")'],
-		scenario(choose) {
+		name: "event-dispatch",
+		operations: ['dispatch("work")', 'dispatch("error")', "fireEvent()", "abort()"],
+		scenario(choose, operation) {
+			if (operation === "fireEvent()" || operation === "abort()") {
+				const abort = operation === "abort()";
+				return {
+					setup: `let mode = "normal", order;
+function ${operation} {
+  ${abort ? 'const controller = new AbortController(), target = controller.signal, name = "abort";' : 'const target = new EventTarget(), name = "work";'}
+  order = "";
+  function last() { order += "L"; }
+  target.addEventListener(name, e => {
+    order += "F";
+    if (mode === "remove") target.removeEventListener(name, last);
+    if (mode === "stop") e.stopImmediatePropagation();
+  }, { once: true });
+  target.addEventListener(name, last);
+  ${abort ? 'controller.abort("first"); controller.abort("second"); return target.reason;' : "target.dispatchEvent(new Event(name)); target.dispatchEvent(new Event(name)); return order;"}
+}`,
+					...change(choose, [
+						["remove-during-dispatch", 'mode = "remove";'],
+						["stop-immediate", 'mode = "stop";'],
+					]),
+					observations: abort ? [["order", "order"]] : [],
+				};
+			}
 			return {
 				imports: 'import { EventEmitter } from "node:events";',
 				setup: `const token = Symbol("token"), payload = new Error();
@@ -1900,9 +2047,68 @@ let item = { match: true };`,
 		},
 	},
 	{
-		name: "symbol-keys",
-		operations: ["Reflect.ownKeys(record)", "Object.getOwnPropertySymbols(record)"],
-		scenario(choose) {
+		name: "object-keys",
+		operations: [
+			"Reflect.ownKeys(record)",
+			"Object.getOwnPropertySymbols(record)",
+			"Object.entries(record)",
+			"Object.fromEntries(entries)",
+			"Object.getOwnPropertyDescriptors(record)",
+			"Object.groupBy(items, keyOf)",
+			"Map.groupBy(items, keyOf)",
+			"define()",
+		],
+		scenario(choose, operation) {
+			if (operation.includes(".groupBy(")) {
+				const object = operation.startsWith("Object.");
+				return {
+					setup: `let items = [1, 2, 3]; const even = Symbol("even");
+function keyOf(n) { calls++; return n % 2 ? "odd" : even; }`,
+					...change(choose, [
+						["reverse-groups", "items = [2, 3, 4];"],
+						["one-group", "items = [1, 3];"],
+					]),
+					result: object
+						? 'result && Reflect.ownKeys(result).map(k => result[k].join(",")).join("|")'
+						: 'result && [...result.values()].map(v => v.join(",")).join("|")',
+					observations: [
+						["keyCalls", "calls"],
+						[
+							"evenGroup",
+							object ? 'result?.[even]?.join(",")' : 'result?.get(even)?.join(",")',
+						],
+					],
+				};
+			}
+			if (operation === "Object.fromEntries(entries)")
+				return {
+					setup:
+						'const token = Symbol("entry"); let entries = [["first", 1], [token, 2]];',
+					...change(choose, [
+						["duplicate-entry", 'entries.push(["first", 3]);'],
+						["prototype-key", 'entries.push(["__proto__", 4]);'],
+					]),
+					result:
+						'result && Reflect.ownKeys(result).map(k => (k === token ? "symbol" : k) + "=" + result[k]).join(",")',
+					observations: [],
+				};
+			if (operation === "define()")
+				return {
+					setup: `let keys = ["b", "a"], order, target;
+function define() {
+  order = ""; target = {};
+  const descriptors = {};
+  for (const key of keys) Object.defineProperty(descriptors, key, {
+    enumerable: true, get() { order += key + Object.keys(target).length; return { value: key, enumerable: true }; }
+  });
+  return Object.keys(Object.defineProperties(target, descriptors)).join(",");
+}`,
+					...change(choose, [
+						["index-first", 'keys = ["b", "2", "1"];'],
+						["reverse-definitions", "keys.reverse();"],
+					]),
+					observations: [["descriptorReads", "order"]],
+				};
 			const name = choose(["fuzz", "seed", ""]);
 			return {
 				setup: `const name = ${JSON.stringify(name)};
@@ -1919,7 +2125,12 @@ function label(k) { return k === local ? "local" : k === registered ? "registere
 						"record.b = 5; record[1] = 6; Object.defineProperty(record, local, { enumerable: false });",
 					],
 				]),
-				result: 'result?.map(label).join(",")',
+				result:
+					operation === "Object.entries(record)"
+						? 'result?.map(([k, v]) => k + "=" + v).join(",")'
+						: operation === "Object.getOwnPropertyDescriptors(record)"
+							? 'result && Reflect.ownKeys(result).map(k => label(k) + "=" + result[k].value + ":" + result[k].enumerable).join(",")'
+							: 'result?.map(label).join(",")',
 				observations: [
 					["registryKey", "Symbol.keyFor(key)"],
 					["same", "key === Symbol.for(name)"],

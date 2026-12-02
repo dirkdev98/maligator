@@ -193,7 +193,7 @@ it("waits for the losing promise and records both settlements after a race", () 
 });
 
 it("loads both Node built-ins in a combined single-file program", () => {
-	const sample = measure(generate(3893888496));
+	const sample = measure(generate(3893888496, [56, 24, 23, 3, 4, 1, 4, 3, 1]));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`after.left.result=utf16:${utf16("'two words'")}\n`);
 		expect(output).toContain(`after.right.result=utf16:${utf16(".js")}\n`);
@@ -323,4 +323,12 @@ it("reduces a delegated return while preserving the yield from its finally block
 	const replay = generate(seed, reduced.program.choices);
 	expect(replay.source.length).toBeLessThan(original.source.length);
 	expect(planted(replay).signature).toBe(mismatch.signature);
+});
+
+it("observes descriptor conversion order before any property is installed", () => {
+	const sample = measure(generate(4056806069));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`after.descriptorReads=utf16:${utf16("1020b0")}\n`);
+		expect(output).toContain(`after.result=utf16:${utf16("1,2,b")}\n`);
+	}
 });
