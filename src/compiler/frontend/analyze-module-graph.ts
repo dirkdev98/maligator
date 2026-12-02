@@ -63,6 +63,7 @@ function analyzeModuleRecord(record: ModuleRecord): SemanticFile {
 		withDynamicNodes: new Set(),
 		staticArgumentsAccesses: new Map(),
 		argumentsCopyBindings: new Set(),
+		scalarArguments: new Map(),
 		argumentsCopyAccesses: new Map(),
 		argumentsCopyCalls: new Map(),
 		argumentsAliasDeclarators: new Set(),

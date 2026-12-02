@@ -8,6 +8,25 @@ function argumentWrite(value) {
 	return value;
 }
 
+function changeMappedLength(value) {
+	const own = Object.hasOwn(arguments, 0);
+	arguments.length += 2;
+	const change = () => {
+		value = 11;
+	};
+	change();
+	const previous = arguments[0];
+	arguments[0] = 17;
+	return [
+		arguments.length,
+		own,
+		Object.hasOwn(arguments, 0),
+		previous,
+		value,
+		arguments[0],
+	];
+}
+
 function deleted(value) {
 	delete arguments[0];
 	value = 20;
@@ -129,6 +148,11 @@ const cases = {
 	],
 	parameterWrite: () => parameterWrite(1),
 	argumentWrite: () => argumentWrite(1),
+	changedLength: () => [
+		changeMappedLength(),
+		changeMappedLength(undefined),
+		changeMappedLength(5, 6),
+	],
 	deleteUnmaps: () => deleted(1),
 	shortened: () => shortened(1),
 	extended: () => extended(1, 2),

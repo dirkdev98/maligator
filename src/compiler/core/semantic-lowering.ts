@@ -573,6 +573,7 @@ interface CoreFrontendFunction {
 
 	blocks: Array<CoreFrontendBlock>;
 	argumentsObjectRegister?: number;
+	scalarArguments?: Map<ESTree.Node, ScalarArgument>;
 	/** Prologue snapshots for statically classified direct arguments reads. */
 	staticArgumentsRegisters?: Map<ESTree.Node, number>;
 	/** Live parameter bindings for statically classified mapped index reads. */
@@ -6430,7 +6431,7 @@ function compileFunctionParams(
 	// The arguments object snapshots the frame arguments, which parameter
 	// initialization never mutates; creating it before the parameter logic
 	// keeps it available to default value expressions.
-	const argumentsBinding = getArgumentsBinding(fn, node);
+	let argumentsBinding = getArgumentsBinding(fn, node);
 	const canMapArguments =
 		!(fn.strict ?? fn.semanticFile.strict) &&
 		node.params.every((param) => param.type === "Identifier");
@@ -6451,6 +6452,16 @@ function compileFunctionParams(
 		fn.semanticFile.argumentsCopyBindings.has(argumentsBinding)
 	)
 		fn.argumentsCopyPlan = true;
+	if (canMapArguments && argumentsBinding && !fn.isGenerator && !fn.isAsync) {
+		prepareScalarArguments(
+			program,
+			fn,
+			cursor,
+			argumentsBinding,
+			mappedParameterBindings,
+		);
+		if (fn.scalarArguments) argumentsBinding = undefined;
+	}
 	const materializesArguments =
 		fn.argumentsCopyPlan !== true &&
 		(argumentsBinding?.usageNodes.some(
@@ -11183,6 +11194,7 @@ function prepareTailCallLoop(
 	fn.tcoEligible =
 		!fn.isGenerator &&
 		fn.argumentsObjectRegister === undefined &&
+		fn.scalarArguments === undefined &&
 		(fn.staticArgumentsRegisters?.size ?? 0) === 0 &&
 		functionNode.params.every((param) => param.type === "Identifier") &&
 		!containsTailCallBlocker(functionNode.body);
@@ -12410,6 +12422,11 @@ function compileChainElement(
 	node: ESTree.Expression,
 	shortCircuits: Array<Extract<CompilerInstruction, { type: "jumpIf" }>>,
 ): number {
+	const cell = fn.scalarArguments?.get(node);
+	if (cell && node.type === "MemberExpression")
+		return readScalarArgument(fn, cursor, cell);
+	if (cell && node.type === "CallExpression")
+		return compileCall(program, fn, cursor, node);
 	if (node.type === "MemberExpression") {
 		retainHostMember(program, fn, node);
 		if (node.object.type === "Super") {
@@ -12681,6 +12698,33 @@ function compileAssignment(
 
 	if (assignmentExpression.left.type !== "MemberExpression") {
 		return -1;
+	}
+
+	const cell = fn.scalarArguments?.get(assignmentExpression.left);
+	if (cell) {
+		const operator = assignmentExpression.operator;
+		const current = operator === "=" ? undefined : readScalarArgument(fn, cursor, cell);
+		const right = compileExpression(program, fn, cursor, assignmentExpression.right);
+		const value = current === undefined ? right : nextCoreVariable(fn);
+		if (current !== undefined)
+			cursor.block.emitter.emit({
+				type: "binary",
+				registers: [value, current, right],
+				operator: assignmentOperatorToBinaryOperator(operator),
+			});
+		cursor.block.emitter.emit({ type: "move", registers: [cell.value, value] });
+		const mapping = cell.mapping;
+		if (mapping) {
+			cursor.block.emitter.emit({
+				type: "createBoolean",
+				registers: [mapping.own],
+				value: true,
+			});
+			ifArgumentSupplied(fn, cursor, mapping.supplied, () =>
+				storeRegisterAtLocation(cursor.block, mapping.parameter, value),
+			);
+		}
+		return value;
 	}
 
 	if (assignmentExpression.left.property.type === "PrivateIdentifier") {
@@ -14578,6 +14622,8 @@ function compileMemberExpression(
 	cursor: CoreFrontendCursor,
 	memberExpression: ESTree.MemberExpression,
 ): number {
+	const cell = fn.scalarArguments?.get(memberExpression);
+	if (cell) return readScalarArgument(fn, cursor, cell);
 	const staticArgumentsResult = compileStaticArgumentsMember(
 		program,
 		fn,
@@ -14608,6 +14654,97 @@ function staticArgumentsAccess(
 	return fn.argumentsCopyPlan === true
 		? fn.semanticFile.argumentsCopyAccesses.get(usage)
 		: fn.semanticFile.staticArgumentsAccesses.get(usage);
+}
+
+interface ScalarArgument {
+	value: number;
+	/** A supplied index follows its formal even after changing length. An absent index is independent. */
+	mapping?: { supplied: number; own: number; parameter: BindingLocation };
+}
+
+function prepareScalarArguments(
+	program: CoreFrontendContext,
+	fn: CoreFrontendFunction,
+	cursor: CoreFrontendCursor,
+	binding: Binding,
+	parameters: ReadonlyMap<number, Binding>,
+): void {
+	const uses = fn.semanticFile.scalarArguments.get(binding);
+	if (
+		!uses ||
+		program.evalDirect ||
+		program.facts.world.eval !== "disabled" ||
+		!compilerFactIsWorldInvariant(program.facts.protectors.get("array-elements")) ||
+		!compilerFactIsWorldInvariant(program.facts.builtinIdentities.get("Object.hasOwn")) ||
+		!compilerFactIsWorldInvariant(program.facts.immutableGlobalBindings.get("Object")) ||
+		[...uses.values()].some((key) => key !== "length" && !parameters.has(key))
+	)
+		return;
+	const count = nextCoreVariable(fn);
+	cursor.block.emitter.emit({ type: "loadArgumentCount", registers: [count] });
+	const cells = new Map<number | "length", ScalarArgument>();
+	fn.scalarArguments = new Map();
+	for (const [site, key] of uses) {
+		let cell = cells.get(key);
+		if (!cell) {
+			if (key === "length") {
+				const value = nextCoreVariable(fn);
+				cursor.block.emitter.emit({ type: "move", registers: [value, count] });
+				cell = { value };
+			} else {
+				const index = compileNumberLiteral(fn, cursor, key);
+				const supplied = nextCoreVariable(fn);
+				const own = nextCoreVariable(fn);
+				cursor.block.emitter.emit(
+					{ type: "binary", registers: [supplied, index, count], operator: "<" },
+					{ type: "move", registers: [own, supplied] },
+				);
+				cell = {
+					value: compileUndefined(fn, cursor),
+					mapping: {
+						supplied,
+						own,
+						parameter: getOrCreateBindingLocation(program, fn, parameters.get(key)!),
+					},
+				};
+			}
+			cells.set(key, cell);
+		}
+		fn.scalarArguments.set(site, cell);
+	}
+}
+
+function ifArgumentSupplied(
+	fn: CoreFrontendFunction,
+	cursor: CoreFrontendCursor,
+	supplied: number,
+	emit: () => void,
+): void {
+	const branch = emitBranch(fn, cursor, supplied);
+	const body = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
+	patchBranchJumps(branch.whenTrue, body);
+	cursor.block = fn.blocks[body]!;
+	emit();
+	const join = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
+	cursor.block.emitter.emit({ type: "jump", blocks: [join] });
+	patchBranchJumps(branch.whenFalse, join);
+	cursor.block = fn.blocks[join]!;
+}
+
+function readScalarArgument(
+	fn: CoreFrontendFunction,
+	cursor: CoreFrontendCursor,
+	cell: ScalarArgument,
+): number {
+	const result = nextCoreVariable(fn);
+	cursor.block.emitter.emit({ type: "move", registers: [result, cell.value] });
+	const mapping = cell.mapping;
+	if (mapping)
+		ifArgumentSupplied(fn, cursor, mapping.supplied, () => {
+			const value = loadRegisterFromLocation(fn, cursor.block, mapping.parameter);
+			cursor.block.emitter.emit({ type: "move", registers: [result, value] });
+		});
+	return result;
 }
 
 function compileStaticArgumentsMember(
@@ -16455,6 +16592,12 @@ function compileCall(
 	cursor: CoreFrontendCursor,
 	callExpression: ESTree.CallExpression,
 ): number {
+	const owned = fn.scalarArguments?.get(callExpression)?.mapping;
+	if (owned) {
+		const result = nextCoreVariable(fn);
+		cursor.block.emitter.emit({ type: "move", registers: [result, owned.own] });
+		return result;
+	}
 	const copyStart = fn.argumentsCopyPlan
 		? fn.semanticFile.argumentsCopyCalls.get(callExpression)
 		: undefined;

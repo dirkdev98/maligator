@@ -67,6 +67,8 @@ export interface SemanticFile {
 	 * builtin receives the object and the classification above applies.
 	 */
 	argumentsCopyBindings: Set<Binding>;
+	/** Static members and own-index queries when the binding never escapes. */
+	scalarArguments: Map<Binding, ReadonlyMap<ESTree.Node, number | "length">>;
 	/** Reads of an `argumentsCopyBindings` binding, valid only under that plan. */
 	argumentsCopyAccesses: Map<ESTree.Node, StaticArgumentsAccess>;
 	/** Copy calls of an `argumentsCopyBindings` binding, with their start index. */
@@ -290,6 +292,7 @@ export function analyzeSourceAndRunSemanticAnalysis(
 		withDynamicNodes: new Set(),
 		staticArgumentsAccesses: new Map(),
 		argumentsCopyBindings: new Set(),
+		scalarArguments: new Map(),
 		argumentsCopyAccesses: new Map(),
 		argumentsCopyCalls: new Map(),
 		argumentsAliasDeclarators: new Set(),
@@ -980,6 +983,61 @@ function canLazilyMaterializeArgumentsUse(
 	);
 }
 
+function scalarArgumentsUses(
+	file: SemanticFile,
+	binding: Binding,
+	members: ReadonlyMap<ESTree.Node, StaticArgumentsAccess>,
+	parents: Map<ESTree.Node, ESTree.Node>,
+): ReadonlyMap<ESTree.Node, number | "length"> | undefined {
+	const uses = new Map<ESTree.Node, number | "length">();
+	let written = false;
+	for (const usage of binding.usageNodes) {
+		const access = members.get(usage);
+		if (access && access.kind !== "element") {
+			const parent = parents.get(access.member);
+			if (
+				parent?.type === "AssignmentExpression" &&
+				parent.left === access.member &&
+				parent.operator !== "&&=" &&
+				parent.operator !== "||=" &&
+				parent.operator !== "??="
+			) {
+				written = true;
+			} else if (!isDirectArgumentsRead(access.member, parents)) return undefined;
+			uses.set(access.member, access.kind === "length" ? "length" : access.index);
+			continue;
+		}
+		const call = parents.get(usage);
+		if (
+			!canLazilyMaterializeArgumentsUse(file, usage, binding) ||
+			call?.type !== "CallExpression" ||
+			call.optional ||
+			call.arguments.length !== 2 ||
+			call.arguments[0] !== usage ||
+			call.callee.type !== "MemberExpression" ||
+			call.callee.computed ||
+			call.callee.optional ||
+			call.callee.property.type !== "Identifier" ||
+			call.callee.property.name !== "hasOwn" ||
+			call.callee.object.type !== "Identifier" ||
+			call.callee.object.name !== "Object" ||
+			file.withDynamicNodes.has(call.callee.object) ||
+			file.nodeToBinding.get(call.callee.object)?.undeclared !== true
+		)
+			return undefined;
+		const key = call.arguments[1];
+		if (
+			key?.type !== "Literal" ||
+			typeof key.value !== "number" ||
+			!Number.isSafeInteger(key.value) ||
+			key.value < 0
+		)
+			return undefined;
+		uses.set(call, key.value);
+	}
+	return written ? uses : undefined;
+}
+
 /**
  * Classify direct `arguments.length` and canonical constant-index reads. A
  * binding whose every use is direct remains fully static. A mixed binding is lazy
@@ -1093,6 +1151,10 @@ function classifyStaticArgumentsUsage(file: SemanticFile): void {
 		}
 
 		if (!owner) continue;
+		if (!owner.strict && !file.directEvalVisibleBindings.has(binding)) {
+			const scalar = scalarArgumentsUses(file, binding, byNode, parents);
+			if (scalar) file.scalarArguments.set(binding, scalar);
+		}
 		const parameterUsages = binding.usageNodes.filter((usage) =>
 			usageIsInFunctionParameters(usage, owner, parents),
 		);
