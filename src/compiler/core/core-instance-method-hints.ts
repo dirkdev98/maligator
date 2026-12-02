@@ -635,6 +635,11 @@ export interface CoreAccessorHints {
 	readonly setters: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Names some object literal, store, or definition also gives an ordinary property. */
 	readonly ordinary: ReadonlySet<number>;
+	siblingGetter(
+		fn: CoreFunctionStore,
+		receiver: CoreValueId,
+		name: number,
+	): CoreFunctionId | undefined;
 }
 
 /** Object keys of a literal template value starting at `position`; returns the next position. */
@@ -667,10 +672,12 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	const getters = new Map<number, Array<CoreFunctionId>>();
 	const setters = new Map<number, Array<CoreFunctionId>>();
 	const ordinary = new Set<number>();
+	const siblingGetters = new Map<CoreFunctionId, ReadonlyMap<number, CoreFunctionId>>();
 	// A store of a name with a class setter is usually that setter's call.
 	const stored = new Set<number>();
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
+		const prototypeGetters = new Map<CoreValueId, Map<number, CoreFunctionId>>();
 		for (const instruction of fn.instructionIds()) {
 			const opcode = fn.instructionCode(instruction) | 0;
 			if (opcode < 0) continue;
@@ -729,14 +736,51 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 				ordinary.add(stringIndex);
 				continue;
 			}
+			if (hints === getters) {
+				let entries = prototypeGetters.get(receiver);
+				if (!entries) {
+					entries = new Map<number, CoreFunctionId>();
+					prototypeGetters.set(receiver, entries);
+				}
+				entries.set(stringIndex, target);
+			}
 			const targets = hints.get(stringIndex) ?? [];
 			if (!targets.includes(target)) targets.push(target);
 			hints.set(stringIndex, targets);
 		}
+		for (const [prototype, entries] of prototypeGetters) {
+			for (
+				let use = fn.kernel.valueFirstUse(prototype);
+				use >= 0;
+				use = fn.kernel.useNext(use)
+			) {
+				if (!fn.kernel.useLive(use) || fn.kernel.useOperand(use) !== 0) continue;
+				const definition = fn.kernel.useInstruction(use);
+				const opcode = fn.instructionCode(definition);
+				if (opcode !== Op.defineProperty && opcode !== Op.defineAccessor) continue;
+				const method = coreDirectCreatedFunction(
+					fn,
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition) + 2),
+				);
+				if (method !== undefined) siblingGetters.set(method, entries);
+			}
+		}
 	}
 	for (const stringIndex of stored)
 		if (!setters.has(stringIndex)) ordinary.add(stringIndex);
-	return { getters, setters, ordinary };
+	return {
+		getters,
+		setters,
+		ordinary,
+		siblingGetter(fn, receiver, name) {
+			const target = siblingGetters.get(fn.id)?.get(name);
+			if (target === undefined) return undefined;
+			const definition = movedDefinition(fn, receiver);
+			return definition !== undefined && fn.instructionCode(definition) === Op.loadThis
+				? target
+				: undefined;
+		},
+	};
 }
 
 /** The receiver and expected accessor of a getter or setter probe result. */

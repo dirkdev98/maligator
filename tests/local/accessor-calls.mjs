@@ -136,4 +136,37 @@ for (let round = 0; round < 50; round++) {
 show("mixed in a loop", seen.slice(-mixed.length).join(","));
 show("mixed written", mixed.map((value) => String(value.celsius)).join(","));
 
+function makeMeter(offset) {
+	let reads = 0;
+	return class Meter {
+		get sample() {
+			if (++reads === 3) throw new RangeError();
+			return offset + reads;
+		}
+		sampleMeter() {
+			return this.sample;
+		}
+	};
+}
+const First = makeMeter(10);
+const Second = makeMeter(20);
+const meter = new Second();
+const sample = () => First.prototype.sampleMeter.call(meter);
+show("borrowed method", sample());
+Object.defineProperty(meter, "sample", { value: 3, configurable: true });
+show("shadowed getter", sample());
+delete meter.sample;
+show("restored meter", sample());
+try {
+	sample();
+} catch (error) {
+	show("third read throws", error.name);
+}
+Object.defineProperty(
+	Second.prototype,
+	"sample",
+	Object.getOwnPropertyDescriptor(First.prototype, "sample"),
+);
+show("getter from another evaluation", sample());
+
 console.log(lines.join("\n"));

@@ -390,9 +390,9 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
-- [ ] Compare nested getters that read `super` with a direct read on the same receiver.
-      Measure the cost of entering the two getters, including after reparenting the
-      home object or replacing the superclass accessor.
+- [ ] Measure a guarded lookup of `super.leaf` using the current prototype of the
+      getter's home object. Compare with a direct inherited read after reparenting
+      the home object and after replacing the superclass accessor.
 
 - [ ] Measure how much of a hot eval-created closure's call cost remains in bytecode
       dispatch and how much goes to reading caller bindings. Compare with a function
@@ -681,13 +681,6 @@ Keep content parity, physical encoding, allocation traffic, and retained memory
 distinct when measuring text work.
 
 ## Focused performance work
-
-- [ ] Specialize getter reads such as `this.x` in class methods. Check the
-      receiver and the current descriptor before running getter effects so that
-      shadowing, subclass overrides and getter replacement take effect exactly once.
-      Try a direct call to the defining class's getter using the resolved closure's
-      environment. Compare it with the inherited-getter cache both before and after
-      replacement, including instances from separate evaluations of the same class.
 
 - [ ] Profile the remaining gap on public semver parsing. Strict x-ranges,
       comparators and hyphen ranges have complete plans. Loose forms use the

@@ -31,21 +31,31 @@ function accessorSites(
 		if (typeof header === "string") continue;
 		const opcode = header.opcode;
 		if (opcode !== "loadPropertyStatic" && opcode !== "storePropertyStatic") continue;
-		// Outside loops an accessor call costs less than the code its probe adds.
-		loopBlocks ??= new Set(
-			buildCoreControlFlow(program, fn.id).loops.flatMap((loop) => [...loop.blocks]),
-		);
-		if (!loopBlocks.has(fn.instructionBlock(instruction))) continue;
 		const setter = opcode === "storePropertyStatic";
 		const attributes = fn.instructionAttributes(instruction);
 		const stringIndex = attributes.stringIndex;
-		const targets =
-			typeof stringIndex === "number" && !hints.ordinary.has(stringIndex)
-				? (setter ? hints.setters : hints.getters).get(stringIndex)
-				: undefined;
+		if (typeof stringIndex !== "number") continue;
+		let target = setter
+			? undefined
+			: hints.siblingGetter(
+					fn,
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
+					stringIndex,
+				);
+		if (target === undefined) {
+			loopBlocks ??= new Set(
+				buildCoreControlFlow(program, fn.id).loops.flatMap((loop) => [...loop.blocks]),
+			);
+			if (
+				!loopBlocks.has(fn.instructionBlock(instruction)) ||
+				hints.ordinary.has(stringIndex)
+			)
+				continue;
+			const targets = (setter ? hints.setters : hints.getters).get(stringIndex);
+			if (targets?.length !== 1 || !accessible(targets[0]!)) continue;
+			target = targets[0]!;
+		}
 		if (
-			targets?.length !== 1 ||
-			!accessible(targets[0]!) ||
 			attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true ||
 			attributes.knownOwnSlot !== undefined ||
 			fn.instructionEffectRefinement(instruction) !== undefined ||
@@ -57,7 +67,7 @@ function accessorSites(
 				) !== "boxed")
 		)
 			continue;
-		sites.push({ instruction, target: targets[0]!, setter });
+		sites.push({ instruction, target, setter });
 	}
 	return sites;
 }
@@ -172,14 +182,14 @@ function exposeAccessorSite(
 
 /**
  * Class accessors run through each access site's rooted miss path and a generic
- * call. Where exactly one class defines an accessor for a static name, expose
- * that call so later transforms can bind and inline it.
+ * call. A method's defining prototype hints at the getter for a read on this.
+ * Other receivers need an unambiguous name in a loop to repay the probe.
  */
 export function exposeCoreAccessorCalls(compilation: ConstructedCoreCompilation): number {
 	const program = compilation.program;
 	const hints = coreAccessorHints(program);
 	if (hints.getters.size === 0 && hints.setters.size === 0) return 0;
-	// Only accessors small enough for the later expansion repay the probe at every site.
+	// A name alone justifies a loop probe only when the accessor can expand inline.
 	const small = new Map<CoreFunctionId, boolean>();
 	const accessible = (target: CoreFunctionId): boolean => {
 		let admitted = small.get(target);
