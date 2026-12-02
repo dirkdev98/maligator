@@ -1303,10 +1303,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       shows lower main-thread GC time without higher process CPU or peak RSS; otherwise
       remove the bit. Nothing outside the collector reads it yet, though a loop over a
       pointer-free vector could skip per-element heap checks.
-- [ ] Take the next minor-pause lever from the full self-compile's split in
-      `MAL_GC_STATS` (roots, remembered owners by kind, survivor drain, weak pass,
-      survivors by type). On the frozen input most minor marking is per traced survivor,
-      not per element slot.
+- [ ] Measure the cost of tracing shape keys per object with the existing minor drain
+      order. The root scan already retains the keys through shape transitions. Removing
+      the duplicate visits and tracing survivors in windows of 64 cut full self-compile
+      minor pauses 17% across three local pairs, with peak RSS up 5.9%, but the Linux
+      diagnostic showed minor pauses 6.42 to 6.35 s, total GC pauses -0.1 s, wall and
+      CPU within noise and peak RSS 3% lower. Raw Express used 0.25% more instructions
+      and spent 1.4% longer in GC pauses across five local pairs. Price the shape-key
+      visits separately before changing traversal order or adding prefetch.
 - [ ] Decide whether to retain the existing ephemeron pending index using a representative
       weak-cache workload and a no-weak-entry control, recording scan work, total CPU,
       pause time and bounded index memory. Remove or simplify the optimization if it
