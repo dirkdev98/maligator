@@ -16,6 +16,33 @@ function deleted(value) {
 	return [missing, value, arguments[0]];
 }
 
+function shortened(value) {
+	arguments.length = 0;
+	value = 8;
+	const inherited = Object.create(arguments);
+	const before = inherited[0];
+	inherited[0] = 11;
+	const shadowed = [value, inherited[0]];
+	Object.defineProperty(arguments, 0, { writable: false });
+	value = 14;
+	return [
+		arguments.length,
+		Object.hasOwn(arguments, 0),
+		before,
+		shadowed,
+		arguments[0],
+		value,
+	];
+}
+
+function borrowedMethods(first, second) {
+	Array.prototype.reverse.call(arguments);
+	const reversed = [first, second];
+	Array.prototype.pop.call(arguments);
+	arguments[1] = 15;
+	return [reversed, second, arguments[1]];
+}
+
 function defaultParameter(value = 4) {
 	value = 9;
 	const original = arguments[0];
@@ -77,6 +104,8 @@ const cases = {
 	parameterWrite: () => parameterWrite(1),
 	argumentWrite: () => argumentWrite(1),
 	deleteUnmaps: () => deleted(1),
+	shortened: () => shortened(1),
+	borrowedMethods: () => borrowedMethods(1, 2),
 	defaults: () => [defaultParameter(1), defaultParameter()],
 	rest: () => restParameter(1, 2, 3),
 	destructuring: () => destructuredParameter({ value: 1 }),

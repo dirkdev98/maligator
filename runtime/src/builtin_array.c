@@ -283,7 +283,7 @@ static bool mal_builtin_array_set_or_throw(MalVm *vm, MalValue receiver, MalKey 
         return false;
     }
 
-    if (mal_value_is_proxy_object(receiver)) {
+    if (mal_value_is_proxy_object(receiver) || mal_value_heap_type(receiver) == MAL_HEAP_ARGUMENTS_OBJECT) {
         if (mal_vm_set_property(vm, receiver, key, value, receiver)) {
             return true;
         }
@@ -329,7 +329,7 @@ static bool mal_builtin_array_delete_or_throw(MalVm *vm, MalValue receiver, MalK
         return true;
     }
 
-    if (mal_value_is_proxy_object(receiver)) {
+    if (mal_value_is_proxy_object(receiver) || mal_value_heap_type(receiver) == MAL_HEAP_ARGUMENTS_OBJECT) {
         if (mal_vm_delete_property(vm, receiver, key)) {
             return true;
         }
