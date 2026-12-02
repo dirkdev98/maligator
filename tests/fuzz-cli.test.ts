@@ -42,6 +42,13 @@ function measure(program: Program) {
 	return execute(program, ["measure", "64", "128"]);
 }
 
+function utf16(text: string) {
+	return text
+		.split("")
+		.map((c) => c.charCodeAt(0).toString(16).padStart(4, "0"))
+		.join("");
+}
+
 function observations(program: Program, node: string, production = node): CaseResult {
 	const reference = { status: "success", runs: 2, output: node } as const;
 	return classify(program, {
@@ -103,7 +110,7 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 });
 
 it("retains successful RegExp tests when the final global match misses", () => {
-	const output = runNode(generate(4112119562));
+	const output = runNode(generate(3898765868));
 	const hits = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.matches=number:(\\d+)$`, "m").exec(output)?.[1]);
 	expect(output).toContain("after.result=boolean:false\n");
@@ -111,7 +118,7 @@ it("retains successful RegExp tests when the final global match misses", () => {
 });
 
 it("reduces a surrogate pair disagreement while retaining its observation on replay", async () => {
-	const seed = 87938838;
+	const seed = 2597591692;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -133,7 +140,7 @@ it("reduces a surrogate pair disagreement while retaining its observation on rep
 });
 
 it("preserves the original map observations while timing both phases on the same map", () => {
-	const program = generate(3929271828, [8, 2, 0, 0, 0]);
+	const program = generate(683129967, [8, 2, 0, 0, 0]);
 	const measured = measure(program);
 	expect(measured.stdout).toBe(runNode(program));
 	expect(measured.stdout).toContain("after.mapped=number:9\n");
@@ -141,7 +148,7 @@ it("preserves the original map observations while timing both phases on the same
 });
 
 it("restores the original push after a timed scenario", () => {
-	const program = generate(3219462341);
+	const program = generate(1121811471);
 	const measured = measure({
 		...program,
 		source: `const originalPush = Array.prototype.push;\n${program.source}\nconsole.log(Array.prototype.push === originalPush);`,
@@ -153,7 +160,7 @@ it("restores the original push after a timed scenario", () => {
 });
 
 it("reduces a JSON indentation disagreement to a replayable recipe", async () => {
-	const seed = 1535767908;
+	const seed = 2770584695;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -175,9 +182,7 @@ it("reduces a JSON indentation disagreement to a replayable recipe", async () =>
 });
 
 it("waits for the losing promise and records both settlements after a race", () => {
-	const sample = measure(generate(4115263180));
-	const utf16 = (text: string) =>
-		Array.from(text, (c) => c.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+	const sample = measure(generate(2225608988));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(
 			`after.order=utf16:${utf16("get,chain,micro,delay,right,resolve,done,left")}\n`,
@@ -187,8 +192,39 @@ it("waits for the losing promise and records both settlements after a race", () 
 	}
 });
 
+it("loads both Node built-ins in a combined single-file program", () => {
+	const sample = measure(generate(1351213119));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`after.left.result=utf16:${utf16("'two words'")}\n`);
+		expect(output).toContain(`after.right.result=utf16:${utf16(".js")}\n`);
+	}
+});
+
+it("reduces a shared Buffer write while retaining the changed backing bytes on replay", async () => {
+	const seed = 1919135919;
+	const original = generate(seed);
+	const planted = (program: Program) => {
+		const output = runNode(program);
+		const backing = `after.backing=utf16:${utf16("2109fedc042c")}\n`;
+		return observations(
+			program,
+			output,
+			output.replace(backing, "after.backing=utf16:\n"),
+		);
+	};
+	const mismatch = planted(original);
+	expect(mismatch.observation).toBe("after.backing");
+	const reduced = await shrink(seed, original, mismatch, (p) =>
+		Promise.resolve(planted(p)),
+	);
+	expect(reduced.program.source.length).toBeLessThan(original.source.length);
+	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
+		mismatch.signature,
+	);
+});
+
 it("changes the module binding while the paired async generator keeps its input", () => {
-	const program = generate(2139707069);
+	const program = generate(1245375357);
 	const measured = measure(program);
 	for (const output of [measured.stdout, measured.stderr]) {
 		expect(output).toContain("before.left.result=number:7\n");
@@ -199,7 +235,7 @@ it("changes the module binding while the paired async generator keeps its input"
 });
 
 it("reduces a module graph while preserving a disagreement that depends on its JSON input", async () => {
-	const seed = 571313816;
+	const seed = 147926525;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);

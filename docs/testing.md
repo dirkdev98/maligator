@@ -843,7 +843,7 @@ including the entry, CommonJS modules and JSON inputs. To run either kind under
 Node, write the files to a new directory.
 
 ```sh
-npm run --silent fuzz -- --seed 3041712678 --directory fuzz-case
+npm run --silent fuzz -- --seed 147926525 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
@@ -856,6 +856,11 @@ Async cases time each operation through settlement of both branches and its
 queued microtask. They record completion order and settled values. Combined
 cases run both families in each iteration and change only the left family's
 state between phases.
+
+Runtime API cases use in-memory data. For example, a Buffer case can write
+through a view and record both the view and its backing bytes. String results
+record UTF-16 code units so a lone surrogate stays distinguishable from a
+replacement character.
 
 A production/Node ratio of at least 5x screens a phase for four fresh pairs
 with alternating execution order. Each Node sample must reach 1 ms. All four

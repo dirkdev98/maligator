@@ -60,6 +60,20 @@ const asyncOperations: Record<string, string> = {
     for await (const value of sequence()) { order.push("yield"); answer += value; }`,
 };
 
+function change(choose: Choose, variants: ReadonlyArray<readonly [string, string]>) {
+	const [transitionKind, transition] = choose(variants);
+	return { transitionKind, transition };
+}
+
+const textChanges = [
+	["empty", 'text = "";'],
+	["accented", 'text = "aéa";'],
+	["surrogate-pair", 'text = "a\\u{1f680}a";'],
+	["lone-high-surrogate", 'text = "a\\ud800a";'],
+	["lone-low-surrogate", 'text = "a\\udc00a";'],
+	["replacement-character", 'text = "a\\ufffda";'],
+] as const;
+
 const families: Array<Family> = [
 	{
 		name: "integer",
@@ -690,14 +704,18 @@ function store() { value[slot] = input; return value[slot]; }`,
 			"value << shift",
 			"value >> shift",
 			"value % 7n",
+			"BigInt.asIntN(width, value)",
+			"BigInt.asUintN(width, value)",
 		],
-		scenario(choose) {
+		scenario(choose, operation) {
 			const bits = choose([64, 128]);
 			const offset = choose([-1, 0, 1]);
 			const sign = choose([1, -1]);
-			const shift = choose([1, 63, 64, 127, 128]);
+			const argument = operation.startsWith("BigInt.")
+				? `width = ${choose([0, 1, 8, 63, 64, 128])}`
+				: `shift = ${choose([1, 63, 64, 127, 128])}n`;
 			return {
-				setup: `let value = 3n; const shift = ${shift}n;`,
+				setup: `let value = 3n; const ${argument};`,
 				transitionKind: `boundary-${bits}`,
 				transition: `value = ${BigInt(sign) * (2n ** BigInt(bits) + BigInt(offset))}n;`,
 				observations: [["input", "value"]],
@@ -976,6 +994,511 @@ log.push("entry");`;
 			};
 		},
 	},
+	{
+		name: "buffer-codec",
+		operations: [
+			'Buffer.from(text, encoding).toString("utf8")',
+			'Buffer.from(text, encoding).toString("hex")',
+			'Buffer.from(text, encoding).toString("base64")',
+			"Buffer.concat([prefix, Buffer.from(text, encoding)])",
+			"Buffer.alloc(text.length, prefix[0])",
+		],
+		scenario(choose) {
+			const n = choose([1, 2, 4]);
+			return {
+				setup: `const prefix = Buffer.alloc(${n}, 33);
+let text = "aba", encoding = "utf8";`,
+				...change(choose, [
+					...textChanges,
+					["hex-input", 'text = "61c3a9"; encoding = "hex";'],
+					["base64-input", 'text = "YcOp"; encoding = "base64";'],
+				]),
+				result: 'Buffer.isBuffer(result) ? result.toString("hex") : result',
+				observations: [["encoding", "encoding"]],
+			};
+		},
+	},
+	{
+		name: "buffer-view",
+		operations: [
+			"view.readUInt16LE(0)",
+			"view.readUInt32BE(0)",
+			"view.writeUInt16BE(word, 1)",
+			"view.writeUInt32LE(word, 0)",
+			"Buffer.compare(view, expected)",
+			"view.equals(expected)",
+			'view.slice(1, 3).toString("hex")',
+			'view.subarray(1, 3).toString("hex")',
+		],
+		scenario(choose) {
+			const word = choose([0x1234, 0xfedc]);
+			return {
+				setup: `const word = ${word};
+const backing = Buffer.from([33, 1, 2, 3, 4, 44]);
+const expected = Buffer.from([1, 2, 3, 4]);
+let view = Buffer.from(expected);`,
+				...change(choose, [
+					["shared-slice", "view = backing.slice(1, 5); backing[1] = 9;"],
+					["shared-subarray", "view = backing.subarray(1, 5); backing[1] = 9;"],
+					["fresh-copy", "view = Buffer.from(backing.subarray(1, 5)); backing[1] = 9;"],
+				]),
+				observations: [
+					["bytes", 'view.toString("hex")'],
+					["backing", 'backing.toString("hex")'],
+				],
+			};
+		},
+	},
+	{
+		name: "text-codec",
+		operations: ["encoder.encode(text)", "decoder.decode(bytes)"],
+		scenario(choose, operation) {
+			if (operation === "encoder.encode(text)")
+				return {
+					setup: 'const encoder = new TextEncoder(); let text = "aba";',
+					...change(choose, textChanges),
+					result: 'result?.join(",")',
+					observations: [["input", "text"]],
+				};
+			const [transitionKind, bytes] = choose([
+				["empty", []],
+				["accented", [0xc3, 0xa9]],
+				["surrogate-pair", [0xf0, 0x9f, 0x9a, 0x80]],
+				["replacement-character", [0xef, 0xbf, 0xbd]],
+				["truncated-utf8", [0x61, 0xe2, 0x82]],
+			] as const);
+			return {
+				setup: "const decoder = new TextDecoder(); let bytes = Uint8Array.of(65);",
+				transitionKind,
+				transition: `bytes = Uint8Array.of(${bytes.join(", ")});`,
+				observations: [["bytes", 'bytes.join(",")']],
+			};
+		},
+	},
+	{
+		name: "url",
+		operations: [
+			"new URL(url.href).href",
+			"params.toString()",
+			'params.getAll("a").join("|")',
+			"JSON.stringify([...params])",
+			"new URLSearchParams(url.search).toString()",
+			"rewrite()",
+		],
+		scenario(choose, operation) {
+			const value = choose(["!", "é", "x + y"]);
+			const rewrite =
+				operation === "rewrite()"
+					? `
+function rewrite() {
+  const copy = new URLSearchParams(url.search);
+  copy.set("a", ${JSON.stringify(value)});
+  copy.append("b", "v");
+  return copy.toString();
+}`
+					: "";
+			return {
+				setup: `const url = new URL("../items?a=1&b=2&a=3", "https://example.test/shop/");
+const params = url.searchParams;${rewrite}`,
+				...change(choose, [
+					["append-param", `params.append("a", ${JSON.stringify(value)});`],
+					["set-param", `params.set("a", ${JSON.stringify(value)});`],
+					["delete-param", 'params.delete("a");'],
+					["sort-params", "params.sort();"],
+					["replace-search", 'url.search = "?a=two+words&b=%2B";'],
+					["empty-search", 'url.search = "";'],
+				]),
+				observations: [["href", "url.href"]],
+			};
+		},
+	},
+	{
+		name: "posix-path",
+		operations: [
+			"posix.normalize(input)",
+			'posix.join("/root", input)',
+			'posix.relative("/root", posix.resolve("/root", input))',
+			"posix.format(posix.parse(input))",
+			"posix.extname(input)",
+		],
+		scenario(choose) {
+			return {
+				imports: 'import posix from "node:path/posix";',
+				setup: 'let input = "dir/file.js";',
+				...change(choose, [
+					["empty", 'input = "";'],
+					["parent-segment", 'input = "../dir/./file";'],
+					["absolute", 'input = "/dir//sub/../é/";'],
+					["dotfile", 'input = "dir/.config";'],
+					["multiple-extensions", 'input = "./dir/file.tar.gz";'],
+				]),
+				observations: [["input", "input"]],
+			};
+		},
+	},
+	{
+		name: "util-format",
+		operations: [
+			'format("%s %d %%", text, n)',
+			'format("extra", record)',
+			"inspect(record)",
+			"inspect(text)",
+		],
+		scenario(choose, operation) {
+			const imports = 'import { format, inspect } from "node:util";';
+			if (operation.includes("record"))
+				return {
+					imports,
+					setup: "let record = {};",
+					...change(choose, [
+						["numeric-field", "record = { value: 1 };"],
+						["boolean-field", "record = { value: false };"],
+					]),
+					observations: [["field", "record.value"]],
+				};
+			return {
+				imports,
+				setup: 'let text = "hello"; const n = 4;',
+				...change(choose, [
+					["empty", 'text = "";'],
+					["spaces", 'text = "two words";'],
+					["percent", 'text = "%s";'],
+				]),
+				observations: [["input", "text"]],
+			};
+		},
+	},
+	{
+		name: "structured-clone",
+		operations: ["structuredClone(input)"],
+		scenario(choose) {
+			const n = choose([2, 5, 9]);
+			return {
+				setup: "const input = { left: { n: 1 }, right: { n: 1 }, items: [1] };",
+				...change(choose, [
+					["shared-child", "input.right = input.left;"],
+					["nested-array", `input.items = [input.left, [${n}]];`],
+					["mutated-child", `input.left.n = ${n};`],
+				]),
+				result: "JSON.stringify(result)",
+				observations: [
+					["detachedChild", "result?.left !== input.left"],
+					["sharedChild", "result?.left === result?.right"],
+					["arrayAlias", "result?.items[0] === result?.left"],
+				],
+			};
+		},
+	},
+	{
+		name: "string-format",
+		operations: [
+			'text.padStart(width, "ab")',
+			'text.padEnd(width, "ab")',
+			'text.replaceAll("a", "[$&]")',
+			'text.replaceAll("a", (match, index) => { calls++; return index + match; })',
+			"text.at(index)",
+		],
+		scenario(choose) {
+			const width = choose([3, 5, 8]);
+			const index = choose([-1, 0, 1, 2]);
+			return {
+				setup: `let text = "aba"; const width = ${width}, index = ${index};`,
+				...change(choose, textChanges),
+				observations: [["replacements", "calls"]],
+			};
+		},
+	},
+	{
+		name: "number-format",
+		operations: [
+			"n.toFixed(digits)",
+			"n.toPrecision(digits)",
+			"n.toExponential(digits)",
+			"n.toString(radix)",
+		],
+		scenario(choose, operation) {
+			if (operation === "n.toString(radix)") {
+				const radix = choose([2, 8, 16, 36]);
+				return {
+					setup: `let n = 7; const radix = ${radix};`,
+					...change(choose, [
+						["signed-zero", "n = -0;"],
+						["negative", "n = -255;"],
+						["wide-integer", "n = 4294967295;"],
+					]),
+					observations: [["radix", "radix"]],
+				};
+			}
+			const digits = choose([1, 2, 4]);
+			return {
+				setup: `let n = 12; const digits = ${digits};`,
+				...change(choose, [
+					["signed-zero", "n = -0;"],
+					["rounding-tie", "n = 1.25;"],
+					["decimal-fraction", "n = 1.005;"],
+					["negative-fraction", "n = -0.00125;"],
+					["exponent", "n = 1e21;"],
+					["nonfinite", "n = Infinity;"],
+				]),
+				observations: [["input", "n"]],
+			};
+		},
+	},
+	{
+		name: "number-parse",
+		operations: [
+			"Number.parseFloat(text)",
+			"Number.parseInt(text)",
+			"Number.parseInt(text, radix)",
+		],
+		scenario(choose) {
+			const radix = choose([2, 10, 16]);
+			return {
+				setup: `let text = "10"; const radix = ${radix};`,
+				...change(choose, [
+					["empty", 'text = "";'],
+					["signed-zero", 'text = " -0!";'],
+					["hex-prefix", 'text = "0xfz";'],
+					["incomplete-exponent", 'text = "1.25e+";'],
+					["fraction-and-tail", 'text = "  -.5e2px";'],
+					["infinity-and-tail", 'text = "+Infinity!";'],
+				]),
+				observations: [["input", "text"]],
+			};
+		},
+	},
+	{
+		name: "private-brand",
+		operations: ["Base.owns(item)", "Derived.owns(item)", "item.value", "update()"],
+		scenario(choose) {
+			const n = choose([1, 3, 7]);
+			return {
+				setup: `let initialized = "";
+class Base {
+  static { initialized += "B"; }
+  #n = ${n};
+  static owns(obj) { return #n in obj; }
+  get value() { return this.#n; }
+  set value(n) { this.#n = n; }
+}
+class Derived extends Base {
+  static { initialized += "D"; }
+  #twice() { return super.value * 2; }
+  static owns(obj) { return #twice in obj; }
+  get value() { return this.#twice(); }
+  set value(n) { super.value = n + 1; }
+}
+let item = new Derived();
+function update() { item.value = ${n}; return item.value; }`,
+				...change(choose, [
+					["base-instance", "item = new Base();"],
+					["unbranded-prototype", "item = Object.create(Derived.prototype);"],
+					["plain-object", `item = { value: ${n} };`],
+				]),
+				observations: [["initialization", "initialized"]],
+			};
+		},
+	},
+	{
+		name: "descriptor",
+		operations: [
+			'Reflect.set(obj, "field", obj.field ^ 1)',
+			'Object.defineProperty(obj, "field", { value: obj.field ^ 1 }).field',
+			'Reflect.defineProperty(obj, "field", { configurable: true })',
+			"writeLoop()",
+		],
+		scenario(choose, operation) {
+			const n = choose([1, 5, 17]);
+			if (operation === "writeLoop()")
+				return {
+					setup: `let freezeAt = -1, writes;
+function writeLoop() {
+  const obj = { field: ${n} };
+  writes = 0;
+  for (let i = 0; i < 4; i++) {
+    if (i === freezeAt) Object.freeze(obj);
+    if (Reflect.set(obj, "field", i)) writes++;
+  }
+  return obj.field;
+}`,
+					transitionKind: "freeze-mid-loop",
+					transition: `freezeAt = ${choose([1, 2, 3])};`,
+					observations: [["writes", "writes"]],
+				};
+			return {
+				setup: `const obj = { field: ${n} };`,
+				...change(choose, [
+					["non-writable", 'Object.defineProperty(obj, "field", { writable: false });'],
+					[
+						"non-configurable",
+						'Object.defineProperty(obj, "field", { configurable: false });',
+					],
+					["frozen", "Object.freeze(obj);"],
+				]),
+				observations: [
+					["value", "obj.field"],
+					["writable", 'Object.getOwnPropertyDescriptor(obj, "field").writable'],
+					["configurable", 'Object.getOwnPropertyDescriptor(obj, "field").configurable'],
+				],
+			};
+		},
+	},
+	{
+		name: "coercion",
+		operations: ["numeric()", "concat()", "stringify()"],
+		scenario(choose) {
+			const n = choose([2, 4, 8]);
+			return {
+				setup: `let order = "";
+const value = {
+  valueOf() { order += "v"; return ${n}; },
+  toString() { order += "s"; return "3"; }
+};
+function numeric() { order = ""; return +value; }
+function concat() { order = ""; return value + ""; }
+function stringify() { order = ""; return String(value); }`,
+				...change(choose, [
+					[
+						"exotic-primitive",
+						'value[Symbol.toPrimitive] = hint => { order += hint; return "5"; };',
+					],
+					["valueof-fallback", 'value.valueOf = () => { order += "v"; return {}; };'],
+					["tostring-fallback", 'value.toString = () => { order += "s"; return {}; };'],
+				]),
+				observations: [["order", "order"]],
+			};
+		},
+	},
+	{
+		name: "short-circuit",
+		operations: [
+			"base?.[key()]?.value",
+			"box.field ??= rhs()",
+			"box.field ||= rhs()",
+			"box.field &&= rhs()",
+		],
+		scenario(choose, operation) {
+			if (operation.startsWith("base?"))
+				return {
+					setup:
+						'let base = { child: { value: 3 } }; function key() { calls++; return "child"; }',
+					...change(choose, [
+						["null-base", "base = null;"],
+						["missing-child", "base = {};"],
+						["null-child", "base.child = null;"],
+					]),
+					observations: [["keys", "calls"]],
+				};
+			return {
+				setup: `let initial = 1, writes = 0, assigned;
+const box = { get field() { return initial; }, set field(next) { writes++; assigned = next; } };
+function rhs() { calls++; return 7; }`,
+				...change(choose, [
+					["null", "initial = null;"],
+					["undefined", "initial = undefined;"],
+					["zero", "initial = 0;"],
+					["empty-string", 'initial = "";'],
+				]),
+				observations: [
+					["assignments", "writes"],
+					["assigned", "assigned"],
+					["rhsCalls", "calls"],
+				],
+			};
+		},
+	},
+	{
+		name: "tagged-template",
+		operations: ["site()"],
+		scenario(choose) {
+			const n = choose([2, 3, 5]);
+			return {
+				setup: `let first, same, frozen, input = 1;
+function tag(strings, x) {
+  first ??= strings;
+  same = first === strings;
+  frozen = Object.isFrozen(strings) && Object.isFrozen(strings.raw);
+  return strings[0] + x + strings.raw[0];
+}
+function leftSite() { return tag\`line\\n\${input}!\`; }
+function rightSite() { return tag\`line\\n\${input}!\`; }
+let site = leftSite;`,
+				...change(choose, [
+					["same-site", `input = ${n};`],
+					["different-site", `input = ${n}; site = rightSite;`],
+				]),
+				observations: [
+					["sameStrings", "same"],
+					["frozen", "frozen"],
+				],
+			};
+		},
+	},
+	{
+		name: "iterator-protocol",
+		operations: ["visit()", "head()", "[...input]", "Array.from(input, x => x * 2)"],
+		scenario(choose, operation) {
+			const length = choose([2, 3, 4]);
+			const transitions: Array<[string, string]> = [
+				["empty-iterator", "limit = 0;"],
+				["single-element", "limit = 1;"],
+			];
+			if (operation === "visit()") transitions.push(["early-break", "stop = true;"]);
+			if (operation.startsWith("Array.from"))
+				transitions.push(["array-like", "input = { 0: 8, 1: 9, length: 2 };"]);
+			return {
+				setup: `let limit = ${length}, stop = false, requests = 0;
+let input = { [Symbol.iterator]() {
+  let i = 0;
+  return {
+    next() { requests++; return i < limit ? { value: ++i, done: false } : { done: true }; },
+    return() { calls++; return { done: true }; }
+  };
+} };
+function visit() {
+  let sum = 0;
+  for (const n of input) { sum += n; if (stop) break; }
+  return sum;
+}
+function head() { const [first] = input; return first; }`,
+				...change(choose, transitions),
+				result: 'Array.isArray(result) ? result.join(",") : result',
+				observations: [
+					["nextCalls", "requests"],
+					["returnCalls", "calls"],
+				],
+			};
+		},
+	},
+	{
+		name: "collection-iteration",
+		operations: ["walkMap()", "walkSet()"],
+		scenario(choose, operation) {
+			const map = operation === "walkMap()";
+			const n = choose([4, 7, 9]);
+			return {
+				setup: `let edit = () => {};
+function ${operation} {
+  const values = ${map ? "new Map([[1, 1], [2, 2], [3, 3]])" : "new Set([1, 2, 3])"};
+  let seen = "";
+  for (const ${map ? "[key, value]" : "key"} of values) {
+    seen += ${map ? 'key + "=" + value' : "key"} + ",";
+    if (key === 1) edit(values);
+  }
+  return seen;
+}`,
+				...change(choose, [
+					["delete-next", "edit = values => values.delete(2);"],
+					["append", `edit = values => values.${map ? `set(${n}, ${n})` : `add(${n})`};`],
+					[
+						"reinsert-next",
+						`edit = values => { values.delete(2); values.${map ? `set(2, ${n})` : "add(2)"}; };`,
+					],
+				]),
+				observations: [],
+			};
+		},
+	},
 ];
 
 export const maxPhaseIterations = 262144;
@@ -1083,8 +1606,9 @@ return [before, after];`;
 	if (changing.cleanup)
 		afterPhase = `try {\n  ${afterPhase.replaceAll("\n", "\n  ")}\n} finally { ${combined ? "left.cleanup();" : changing.cleanup} }`;
 	const modules = scenarios.find((s) => s.files);
+	const imports = scenarios.flatMap((s) => (s.imports ? [s.imports] : [])).join("\n");
 	const source = `"use strict";
-${modules?.imports ? `${modules.imports}\n` : ""}function observe(label, v, timed) {
+${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
   let text = typeof v + ":" + String(v);
   if (Object.is(v, -0)) text = "number:-0";
   if (typeof v === "string" && !label.endsWith(".error")) {

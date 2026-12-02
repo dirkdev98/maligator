@@ -239,7 +239,8 @@ function completeOutput(program: Program, output: string): boolean {
 			const value = row.slice(prefix.length);
 			return (
 				observedValue.test(value) ||
-				(!label.endsWith(".error") && encodedString.test(value))
+				(!label.endsWith(".error") &&
+					(value === "object:null" || encodedString.test(value)))
 			);
 		})
 	);

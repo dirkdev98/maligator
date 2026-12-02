@@ -44,6 +44,19 @@ it("accepts UTF-16 only as complete code units in value observations", () => {
 	expect(observations(program, encodedError).verdict).toBe("inconclusive");
 });
 
+it("accepts a null result while rejecting an opaque object's printed representation", () => {
+	const program = generate(42);
+	const output = sampleOutput(program).replace(
+		"after.result=undefined:undefined",
+		"after.result=object:null",
+	);
+	expect(observations(program, output).verdict).toBe("agreement");
+	expect(
+		observations(program, output.replace("object:null", "object:[object Object]"))
+			.verdict,
+	).toBe("inconclusive");
+});
+
 const tested = "a".repeat(40);
 const success = {
 	status: "success",
@@ -103,7 +116,7 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 
 it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
 	for (const [seed, primordials] of [
-		[3219462341, "mutable"],
+		[1121811471, "mutable"],
 		[42, "locked"],
 	] as const) {
 		const program = generate(seed);
@@ -203,7 +216,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(3929271828);
+	const program = generate(683129967);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
@@ -266,20 +279,21 @@ it("rejects noisy confirmations even if every paired ratio is five", () => {
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
-	const original = generate(3816266512);
+	const seed = 1322331748;
+	const original = generate(seed);
 	const choices = [...original.choices];
 	choices[2] = 0;
 	choices[3] = 0;
-	const variant = generate(3816266512, choices);
+	const variant = generate(seed, choices);
 	const signature = perfSignature(original, "after");
 	expect(original.source).not.toBe(variant.source);
 	expect(perfSignature(variant, "after")).toBe(signature);
 	const operation = [...choices];
 	operation[1] = 0;
-	expect(perfSignature(generate(3816266512, operation), "after")).not.toBe(signature);
+	expect(perfSignature(generate(seed, operation), "after")).not.toBe(signature);
 	const different = [...choices];
 	different[4] = 0;
-	expect(perfSignature(generate(3816266512, different), "after")).not.toBe(signature);
+	expect(perfSignature(generate(seed, different), "after")).not.toBe(signature);
 	expect(perfSignature(original, "before")).not.toBe(signature);
 });
 
@@ -367,6 +381,18 @@ it("keeps a closed performance signature closed on rediscovery", () => {
 	expect(decisions([existing], { ...report(), findings: [cliff] })).toEqual([
 		{ action: "recurrence", number: 1 },
 	]);
+});
+
+it.each([
+	[undefined, "f4918c8ac9858f83b2c0307536179d6bd283bc7c20ba34b53074721f43611f4a"],
+	[
+		{ "input.json": "2\n" },
+		"4b98c8a24bd4a9f7ae941f5ea1c3b105e84dae4be641d41789ac36e00d2f3f2e",
+	],
+] as const)("preserves the recorded replay digest for files %j", (files, expected) => {
+	expect(digest(programText({ source: "export const value = 2;\n", files }))).toBe(
+		expected,
+	);
 });
 
 it("hashes every path and file in a module case independently of insertion order", () => {
