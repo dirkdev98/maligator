@@ -3228,6 +3228,17 @@ static bool mal_vm_inherited_stub_site(const MalInlineCache *site) {
     }
 }
 
+static bool mal_vm_inherited_stub_try_load_key(
+    const MalVm *vm, MalValue receiver, const MalObject *object, MalValue key, MalValue *out
+) {
+    const MalInlineCache *stub =
+        &vm->inherited_property_stub[mal_inherited_stub_hash(
+            object->shape, mal_object_prototype(object), key)];
+    return mal_vm_inherited_try_load(vm, receiver, key, stub, out) ||
+        mal_vm_inherited_try_load(
+            vm, receiver, key, stub + MAL_INHERITED_STUB_CACHE_SET_COUNT, out);
+}
+
 bool mal_vm_inherited_stub_try_load_static(
     const MalVm *vm, MalValue receiver, const MalObject *object,
     const MalInlineCache *site, MalValue *out
@@ -3236,12 +3247,7 @@ bool mal_vm_inherited_stub_try_load_static(
         !mal_vm_inherited_stub_site(site)) {
         return false;
     }
-    const MalInlineCache *stub =
-        &vm->inherited_property_stub[mal_inherited_stub_hash(
-            object->shape, mal_object_prototype(object), site->key)];
-    return mal_vm_inherited_try_load(vm, receiver, site->key, stub, out) ||
-        mal_vm_inherited_try_load(
-            vm, receiver, site->key, stub + MAL_INHERITED_STUB_CACHE_SET_COUNT, out);
+    return mal_vm_inherited_stub_try_load_key(vm, receiver, object, site->key, out);
 }
 
 static bool mal_ic_key_is_stable_string(MalValue key);
@@ -3708,6 +3714,12 @@ mal_vm_property_try_load_static_rows(
     if (object != nullptr ? mal_vm_object_try_load_polymorphic(object, ic->key, ic, &value)
                           : mal_vm_function_metadata_try_load(receiver, ic, &value)) {
         return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
+    }
+    // An ordinary shape row has no exotic or watched handler. After its own
+    // slots miss, only the shared inherited row can answer a nonmegamorphic site.
+    if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE && !ic->megamorphic) {
+        bool hit = mal_vm_inherited_stub_try_load_static(vm, receiver, object, ic, &value);
+        return (MalStaticPropertyProbeResult) {.hit = hit, .value = hit ? value : MAL_VALUE_UNDEFINED};
     }
     MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
 }
@@ -8973,6 +8985,32 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
         if (read.kind == MAL_PROPERTY_READ_DATA) {
             MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
             return read.value;
+        }
+    }
+    const MalObject *object = mal_vm_as_object(object_value);
+    if (object != nullptr && mal_ic_key_is_stable_string(key_value) &&
+        (ic->mode != MAL_IC_MODE_SHAPE || ic->shape != nullptr)) {
+        // Compiled constants and the VM atoms used by shared rows can be distinct strings.
+        MalValue stub_key = key_value;
+        const MalString *name = mal_value_to_string(key_value);
+        if (!name->property_atom) {
+            MalString *atom = mal_vm_string_constant_atom(vm, name);
+            if (atom != nullptr) {
+                stub_key = mal_value_from_string(atom);
+                if (vm->property_stub != nullptr) {
+                    const MalPropertyStubEntry *own =
+                        &vm->property_stub[mal_stub_hash(object->shape, stub_key)];
+                    if (own->shape == object->shape && own->key == stub_key) {
+                        MAL_PERF_COUNT(ic_load_mega_hits);
+                        return mal_object_field_load(object, own->slot);
+                    }
+                }
+            }
+        }
+        MalValue value;
+        if (vm->inherited_property_stub != nullptr &&
+            mal_vm_inherited_stub_try_load_key(vm, object_value, object, stub_key, &value)) {
+            return value;
         }
     }
     return mal_vm_op_load_property_ic_impl(
