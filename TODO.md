@@ -390,6 +390,10 @@ Runtime eval may remove source closure without invalidating authority closure.
 
 ## Performance diagnosis and admission
 
+- [ ] Compare nested getters that read `super` with a direct read on the same receiver.
+      Measure the cost of entering the two getters, including after reparenting the
+      home object or replacing the superclass accessor.
+
 - [ ] Measure how much of a hot eval-created closure's call cost remains in bytecode
       dispatch and how much goes to reading caller bindings. Compare with a function
       built by `Function` and an equivalent source closure before specializing either

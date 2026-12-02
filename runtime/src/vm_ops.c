@@ -9845,6 +9845,24 @@ void mal_vm_op_store_super_property(
 MalValue mal_vm_op_load_super_property(
     MalVm *vm, MalValue base, MalValue key_value, MalValue receiver
 ) {
+    // A named own property on an ordinary super base needs no prototype walk.
+    // The getter still receives the original this, including when a method is borrowed.
+    if (mal_value_is_heap_type(base, MAL_HEAP_OBJECT) && mal_value_is_string(key_value) &&
+        mal_value_to_string(key_value)->array_index_impossible) {
+        MalObject *object = mal_value_to_object(base);
+        MalTable *table = mal_object_overflow(object);
+        if (table != nullptr && object->shape->inline_count == 0) {
+            MalPropertyRead read = mal_property_read(table,
+                (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
+            if (read.kind == MAL_PROPERTY_READ_DATA) return read.value;
+            if (read.kind == MAL_PROPERTY_READ_ACCESSOR) {
+                if (!mal_value_is_callable(read.value)) return MAL_VALUE_UNDEFINED;
+                MalCompletion completion = mal_vm_call_cached_checked(vm, read.value, receiver, nullptr, 0);
+                return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
+            }
+        }
+    }
+
     if (mal_value_is_nil(base)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Cannot read properties of null or undefined");

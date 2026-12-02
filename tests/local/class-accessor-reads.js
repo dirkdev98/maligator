@@ -255,3 +255,32 @@ console.log(
 	"hot again",
 	outcome(() => hotSum(stores, kernels, 2)),
 );
+
+class BaseGauge {
+	get value() {
+		return this.reading;
+	}
+}
+class Gauge extends BaseGauge {
+	get value() {
+		return super.value;
+	}
+}
+const gauge = new Gauge();
+gauge.reading = 3;
+const readGauge = Object.getOwnPropertyDescriptor(Gauge.prototype, "value").get;
+console.log("gauge", gauge.value, readGauge.call({ reading: 7 }));
+Object.defineProperty(BaseGauge.prototype, "value", { configurable: true, value: 11 });
+console.log("data", gauge.value);
+Object.defineProperty(BaseGauge.prototype, "value", {
+	get() {
+		throw new RangeError();
+	},
+	configurable: true,
+});
+console.log(
+	"throwing getter",
+	outcome(() => gauge.value),
+);
+delete BaseGauge.prototype.value;
+console.log("deleted", gauge.value);
