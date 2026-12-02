@@ -3323,6 +3323,14 @@ static __attribute__((noinline)) MalValue mal_vm_indexed_load_keyed_full(
 MalValue mal_vm_indexed_load_keyed(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
 ) {
+    if (mal_value_is_heap_type(object_value, MAL_HEAP_ARGUMENTS_OBJECT) &&
+        mal_value_is_int32(key_value) && mal_value_to_i32(key_value) >= 0) {
+        const MalArgumentsObject *arguments = (const MalArgumentsObject *) mal_value_to_heap(object_value);
+        // Deleting an index or replacing its data descriptor with an accessor
+        // severs the map. A live slot therefore supplies the own property's value.
+        i32 slot = mal_arguments_object_mapped_slot(arguments, mal_key_index(mal_value_to_i32(key_value)));
+        if (slot >= 0) return arguments->env->slots[slot];
+    }
     // Keys cycling through one record miss the site's row on most reads; answer them
     // from the shared stub, which holds only stable names, before the complete load.
     if (vm->property_stub != nullptr && mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) &&

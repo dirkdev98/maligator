@@ -43,6 +43,15 @@ function borrowedMethods(first, second) {
 	return [reversed, second, arguments[1]];
 }
 
+function extended(first) {
+	arguments.length += 2;
+	first = 9;
+	const extended = [arguments.length, arguments[0], arguments[1], 2 in arguments];
+	Object.defineProperty(arguments, 0, { get: () => 11 });
+	first = 13;
+	return [extended, arguments[0], first];
+}
+
 function defaultParameter(value = 4) {
 	value = 9;
 	const original = arguments[0];
@@ -105,6 +114,7 @@ const cases = {
 	argumentWrite: () => argumentWrite(1),
 	deleteUnmaps: () => deleted(1),
 	shortened: () => shortened(1),
+	extended: () => extended(1, 2),
 	borrowedMethods: () => borrowedMethods(1, 2),
 	defaults: () => [defaultParameter(1), defaultParameter()],
 	rest: () => restParameter(1, 2, 3),
