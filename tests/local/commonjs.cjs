@@ -29,6 +29,11 @@ const identityB = require("./commonjs-identity.cjs");
 check(identityA === identityB);
 check(identityA.loads === 1);
 
+globalThis.commonJsKeyOrder = "main";
+const computedKey = require("./commonjs-computed-key.cjs");
+check(globalThis.commonJsKeyOrder === "main key");
+check(computedKey.computed === 1);
+
 const cycleA = require("./commonjs-cycle-a.cjs");
 const cycleB = require("./commonjs-cycle-b.cjs");
 check(cycleA.bSawA === true);

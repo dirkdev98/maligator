@@ -324,9 +324,18 @@ export function isPureDataCjsModule(ast: ESTree.Program): boolean {
 		}
 	};
 
+	// A computed key runs ToPropertyKey, which can call user code such as an object
+	// literal's toString, so only string and number literal keys stay side-effect-free.
+	const isPureKey = (node: ESTree.MemberExpression): boolean =>
+		!node.computed ||
+		(node.property.type === "Literal" &&
+			(typeof node.property.value === "string" ||
+				typeof node.property.value === "number"));
+
 	const isExportTarget = (node: ESTree.Node): boolean =>
 		isModuleExports(node) ||
 		(node.type === "MemberExpression" &&
+			isPureKey(node) &&
 			(isExportsIdentifier(node.object) || isModuleExports(node.object)));
 
 	return ast.body.every((statement) => {
