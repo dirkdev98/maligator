@@ -12,7 +12,6 @@ import { regenerate, revision } from "./replay.ts";
 import type { Repro } from "./replay.ts";
 import { compare, digest, FuzzDeadlineError, prepareEvalRuntimes } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
-import { shrink } from "./shrink.ts";
 
 export function discoveryCase(
 	base: string,
@@ -248,6 +247,7 @@ export async function batch(options: {
 				if (!result.signature || seen.has(result.signature)) continue;
 				seen.add(result.signature);
 				const reduceBy = Math.min(deadline, Date.now() + 90_000);
+				const { shrink } = await import("./shrink.ts");
 				const { program: reduced, result: reducedResult } = await shrink(
 					seed,
 					program,
