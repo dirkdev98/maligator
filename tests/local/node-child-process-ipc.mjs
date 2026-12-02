@@ -12,6 +12,9 @@ const child =
 			})
 		: fork(entry, [mode], options);
 
+// Node can unref the pipe when the large send completes. Keep reading until EOF
+// even if the child process handle closes first.
+if (mode === "spawn") child.channel.ref();
 console.log("open", child.connected, child.stdio.length);
 child.on("message", (message, handle) => {
 	console.log("message", JSON.stringify(message), typeof handle);

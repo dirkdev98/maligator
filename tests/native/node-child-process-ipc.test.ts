@@ -35,6 +35,19 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+// Node can reap an abruptly exiting child before reading EOF. Maligator drains
+// the channel before publishing exit, so only Node's observations are reordered.
+function nodeSpawnTranscript(stdout: string): string {
+	const channel: Array<string> = [];
+	const lifecycle: Array<string> = [];
+	for (const line of stdout.trimEnd().split("\n")) {
+		if (line.startsWith("exit ") || line.startsWith("close ")) lifecycle.push(line);
+		else channel.push(line);
+	}
+	expect(lifecycle).toEqual(["exit 0 null", "close 0 null"]);
+	return `${[...channel, ...lifecycle].join("\n")}\n`;
+}
+
 it.each([
 	["delivers fork messages in order across partial writes and disconnect", "exchange"],
 	["drains an explicit IPC descriptor before publishing child exit", "spawn"],
@@ -59,7 +72,9 @@ it.each([
 			MAL_IPC_ENTRY: invocation.args[0] ?? invocation.executable,
 			MAL_IPC_EXEC: invocation.args.length ? invocation.executable : "",
 		};
-		expect(runToStdout(parent[backend], { env })).toBe(expected);
+		expect(runToStdout(parent[backend], { env })).toBe(
+			mode === "spawn" ? nodeSpawnTranscript(expected) : expected,
+		);
 	}
 });
 
@@ -70,11 +85,13 @@ it("exchanges JSON with Node on either side of the IPC pipe", () => {
 		MAL_IPC_EXEC: process.execPath,
 	};
 	const runNodeParent = (env: NodeJS.ProcessEnv) =>
-		execFileSync(process.execPath, [parentFixture], {
-			env: { ...process.env, ...env },
-			encoding: "utf8",
-			timeout: 10000,
-		});
+		nodeSpawnTranscript(
+			execFileSync(process.execPath, [parentFixture], {
+				env: { ...process.env, ...env },
+				encoding: "utf8",
+				timeout: 10000,
+			}),
+		);
 	const expected = runNodeParent(node);
 	expect(runToStdout(parent.compiled, { env: node })).toBe(expected);
 	expect(
