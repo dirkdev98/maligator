@@ -86,7 +86,9 @@ static MalValue mal_builtin_set_construct(
     bool nominated = false;
 
     // Adder and iterator getters can explicitly collect before population starts.
-    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_ADD), &roots[1])) {
+    if ((weak || !mal_vm_try_capture_exact_collection_method(vm, roots[0],
+            MAL_INTRINSIC_SET_PROTOTYPE, MAL_INTRINSIC_SET_PROTOTYPE_ADD, &roots[1])) &&
+        !mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_ADD), &roots[1])) {
         goto done;
     }
     if (!mal_value_is_callable(roots[1])) {
@@ -110,8 +112,18 @@ static MalValue mal_builtin_set_construct(
     // The builtin adder runs no code, so nothing can observe the ArrayIterator this skips.
     if (direct_set_adder && mal_vm_deferred_array_values_begin(vm, args[0], &array_cursor)) {
         record.iterator = args[0];
-        (void) mal_set_object_reserve(
-            set, mal_array_object_length(mal_value_to_array_object(record.iterator)));
+        MalArrayObject *array = mal_value_to_array_object(record.iterator);
+        (void) mal_set_object_reserve(set, array->length);
+        // Own data elements and the intrinsic adder leave no call that can
+        // change the input or expose the iterator between steps.
+        if (!array->dense_deopted && !array->dense_maybe_holey && array->dense_count == array->length) {
+            for (u32 i = 0; i < array->length; i++) {
+                mal_perf_collection_iteration_step(array);
+                mal_set_object_add(set, array->elements[i]);
+            }
+            ret = roots[0];
+            goto done;
+        }
         while (true) {
             bool done;
             if (!mal_vm_deferred_values_step(

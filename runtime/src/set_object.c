@@ -622,21 +622,37 @@ void mal_set_object_add_canonical(MalSetObject *set, MalValue key) {
     mal_set_storage_add_canonical(set, key);
 }
 
-// A present int32 member on hashed int32 storage needs no canonical domain test.
+// Integer members have a unique canonical representation in either storage layout.
 __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue value) {
     if (!mal_value_is_int32(value)) {
         if (value == MAL_VALUE_NEGATIVE_ZERO) value = mal_value_from_f64(0.0);
         mal_set_storage_add_canonical(set, value);
         return;
     }
-    const MalSetStorage *storage = set->entries;
+    MalSetStorage *storage = set->entries;
     i32 key = mal_value_to_i32(value);
     MalValue canonical = mal_value_from_f64((f64) key);
-    if (storage == nullptr || storage->payload == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
+    if (storage == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
         mal_set_object_add_canonical(set, canonical);
         return;
     }
     MAL_PERF_COUNT(set_storage_int32_lookups);
+    if (storage->payload == nullptr) {
+        for (u32 i = 0; i < storage->count; i++) {
+            if (storage->small[i] == canonical) return;
+        }
+        if (storage->count < MAL_SET_SMALL_CAPACITY) {
+            // Pinned cursors must encounter a reinserted member at the tail.
+            storage->small[storage->count++] = canonical;
+            storage->size++;
+            MAL_PERF_COUNT(set_storage_small_inserts);
+            mal_perf_collection_key_value(set, value);
+            mal_perf_collection_mutation(set, storage->size);
+            return;
+        }
+        mal_set_object_add_general(set, canonical);
+        return;
+    }
     u64 hash = mal_key_hash_mix(canonical);
     if (mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) == UINT32_MAX) {
         mal_set_object_add_general(set, canonical);
