@@ -431,14 +431,13 @@ Runtime eval may remove source closure without invalidating authority closure.
 - [ ] Close the remaining gap in inlined Array callback loops and indexed `for` loops.
       A unit-stride index bounded by an exact Array length has a uint32 final update.
       Array methods snapshot that length and test each element at the time of its visit.
-      Numeric reductions can carry their accumulator unboxed. For a captured array that
-      a callback can replace, isolate the reader call and accumulator costs before
-      changing induction. Reload the receiver and its length after the call and use
-      ordinary JavaScript comparison when the bound changes type. Keep string
-      concatenation possible in unchecked sums.
+      Numeric reductions can carry their accumulator unboxed. For captured reader arrays,
+      measure the remaining indexed load and sum after guarded reader dispatch. Reload a
+      replaceable bound and receiver after the call. Preserve ordinary comparison and
+      string concatenation when inputs change type.
       Measure the remaining method-identity and receiver guards on the eight-element
-      loops and the captured reader in the `closure` fuzzer. For holey `map`, isolate result allocation
-      and callback work after the combined element probe.
+      loops. For holey `map`, isolate result allocation and callback work after the
+      combined element probe.
 
 ## Compiler throughput and analysis scalability
 

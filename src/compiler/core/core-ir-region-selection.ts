@@ -28,7 +28,7 @@ import type { CoreInstanceMethodHints } from "./core-instance-method-hints.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
 import {
 	coreDirectBuiltinCallbackTarget,
-	coreMappedElementFunctionHints,
+	coreElementFunctionHints,
 	coreValueIsLoadedGlobalProperty,
 } from "./core-ir-call-targets.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
@@ -1396,14 +1396,14 @@ function guardedCallOpportunities(
 		}
 		for (const site of outgoing) {
 			const loopDepth = loopDepths.get(fn.instructionBlock(site.instruction)) ?? 0;
-			const mappedHints =
+			const elementHints =
 				site.targets.functions.length === 0
-					? coreMappedElementFunctionHints(program, fn, site.callee)
+					? coreElementFunctionHints(program, fn, site.callee, loopDepth > 0)
 					: [];
 			const candidateHints =
 				site.targets.functions.length === 0 && site.open
-					? mappedHints.length > 0
-						? mappedHints
+					? elementHints.length > 0
+						? elementHints
 						: coreInstanceMethodTargets(
 								fn,
 								site.callee,
@@ -1418,7 +1418,7 @@ function guardedCallOpportunities(
 			// outside loops target lowering adds it, and only in worlds that keep its
 			// producer intrinsic.
 			const guessed =
-				mappedHints.length > 0
+				elementHints.length > 0
 					? undefined
 					: (candidateHints ?? (site.open ? site.targets.functions : undefined));
 			const bodyEntryGuess =

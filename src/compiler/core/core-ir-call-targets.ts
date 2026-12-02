@@ -50,7 +50,7 @@ import type {
 	CoreOpcodeId,
 	CoreValueId,
 } from "./core-ir.ts";
-import { coreInstructionId } from "./core-ir.ts";
+import { coreFunctionId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import { coreNativeInvocation } from "./core-native-invocations.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CoreProgramFlowEngine } from "./core-program-flow.ts";
@@ -585,15 +585,65 @@ export function coreDirectBuiltinCallbackTarget(
 	return callback === undefined ? undefined : coreDirectCreatedFunction(fn, callback);
 }
 
+function pushedClosureHint(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	capture: CoreInstructionId,
+): ReadonlyArray<CoreFunctionId> {
+	const { functionIndex, index } = fn.instructionAttributes(capture);
+	if (typeof functionIndex !== "number" || functionIndex < 0) return [];
+	const ownerId = coreFunctionId(functionIndex);
+	if (!program.hasFunction(ownerId)) return [];
+	const owner = program.function(ownerId);
+	if (owner.instructionCapacity > 64) return [];
+	const kernel = owner.kernel;
+	let hint: CoreFunctionId | undefined;
+	for (const store of owner
+		.opcodeSites()
+		.instructions([coreOpcodeId(Op.storeCaptured)])) {
+		const slot = owner.instructionAttributes(store);
+		if (slot.functionIndex !== functionIndex || slot.index !== index) continue;
+		const array = instructionOperand(owner, store, 0)!;
+		if (
+			kernel.valueUseCount(array) > 16 ||
+			kernel.valueDefinitionKind(array) !== 1 ||
+			owner.instructionCode(coreInstructionId(kernel.valueDefinitionOwner(array))) !==
+				Op.createArray
+		)
+			continue;
+		for (let use = kernel.valueFirstUse(array); use >= 0; use = kernel.useNext(use)) {
+			if (kernel.useOperand(use) !== 1) continue;
+			const call = coreInstructionId(kernel.useInstruction(use));
+			if (
+				owner.instructionCode(call) !== Op.call ||
+				kernel.instructionOperandCount(call) !== 3
+			)
+				continue;
+			const known = owner.instructionAttributes(call).knownBuiltinCall as
+				| { readonly operation?: unknown }
+				| undefined;
+			if (known?.operation !== "Array.prototype.push") continue;
+			const target = coreDirectCreatedFunction(
+				owner,
+				instructionOperand(owner, call, 2)!,
+			);
+			if (target === undefined) continue;
+			if (hint !== undefined && hint !== target) return [];
+			hint = target;
+		}
+	}
+	return hint === undefined ? [] : [hint];
+}
+
 /**
- * Mapper return identities nominate element callees without asserting a factory's
- * identity, its result's brand or its contents. Consumers must guard the loaded
- * callee and retain the original call, including for replaced methods and Proxies.
+ * Element producers nominate functions for an identity guard at the call site.
+ * The loaded callee and its own environment remain authoritative after mutation.
  */
-export function coreMappedElementFunctionHints(
+export function coreElementFunctionHints(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	callee: CoreValueId,
+	inLoop: boolean,
 ): ReadonlyArray<CoreFunctionId> {
 	const definition = (value: CoreValueId): CoreInstructionId | undefined => {
 		for (let depth = 0; depth < 8; depth++) {
@@ -607,7 +657,10 @@ export function coreMappedElementFunctionHints(
 	const load = definition(callee);
 	if (load === undefined || fn.instructionOpcode(load) !== Op.loadProperty) return [];
 	const factory = definition(instructionOperand(fn, load, 0)!);
-	if (factory === undefined || fn.instructionOpcode(factory) !== Op.call) return [];
+	if (factory === undefined) return [];
+	if (fn.instructionOpcode(factory) === Op.loadCaptured)
+		return inLoop ? pushedClosureHint(program, fn, factory) : [];
+	if (fn.instructionOpcode(factory) !== Op.call) return [];
 	const method = definition(instructionOperand(fn, factory, 0)!);
 	if (method === undefined || fn.instructionOpcode(method) !== Op.loadPropertyStatic)
 		return [];

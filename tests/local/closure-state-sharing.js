@@ -142,6 +142,26 @@ let checksum = 0;
 for (let i = 0; i < 100; i++) checksum += readers[i & 1]();
 check("same code keeps distinct closure state", checksum, 500);
 
+function readerList(offset) {
+	const list = [];
+	for (let i = 0; i < 2; i++) list.push(() => offset + i);
+	return {
+		list,
+		sum() {
+			let result = 0;
+			for (let i = 0; i < list.length; i++) result += list[i]();
+			return result;
+		},
+	};
+}
+const original = readerList(1);
+original.list[0] = readerList(10).list[0];
+check("pushed reader uses its own closure", original.sum(), 12);
+original.list[1] = function () {
+	return this === original.list ? 5 : 0;
+};
+check("replacement reader receives the array", original.sum(), 15);
+
 function makeCounter() {
 	let value = 0;
 	return {
