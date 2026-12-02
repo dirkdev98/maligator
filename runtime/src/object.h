@@ -279,6 +279,43 @@ static inline void mal_object_field_store(MalObject *object, u32 ordinal, MalVal
     mal_object_field_store_shaped(object, ordinal, value);
 }
 
+typedef struct MalObjectSetSite {
+    const MalShape *shape;
+    MalValue key;
+    const MalObject *prototype;
+    u64 epoch;
+    /** The shape after an addition; null for an own-slot write. */
+    MalShape *child;
+    u32 slot;
+} MalObjectSetSite;
+
+#define MAL_OBJECT_SET_SITES 512
+
+static inline MalObjectSetSite *mal_object_set_entry(
+    MalObjectSetSite *sites, const MalShape *shape, MalValue key
+) {
+    uptr hash = ((uptr) shape >> 4) ^ ((uptr) key >> 3) * 0x9e3779b1u;
+    return &sites[(hash ^ hash >> 9) % MAL_OBJECT_SET_SITES];
+}
+
+/** Find a proven ordinary string-key addition without allocating or running user code. */
+static inline MalShape *mal_object_cached_string_add_shape(
+    const MalIsolateLocals *isolate, const MalObject *object, MalValue key
+) {
+    if (object->is_prototype || object->watched_method_proto || !object->extensible ||
+        mal_object_has_public_overflow(object) || mal_object_is_process_environment(object)) return nullptr;
+    MalObjectSetSite *sites = isolate->object_set_sites;
+    if (sites == nullptr) return nullptr;
+    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, key);
+    if (site->shape != object->shape || site->key != key || site->child == nullptr ||
+        site->epoch == 0 || site->epoch != isolate->prototype_chain_epoch ||
+        site->prototype != mal_object_prototype(object)) return nullptr;
+    return site->child;
+}
+
+/** Append the last field of a proven shape transition, initializing it before publishing the shape. */
+void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue value);
+
 void mal_object_field_initialize(
     MalObject *object, const MalShape *shape, u32 ordinal, MalValue value);
 

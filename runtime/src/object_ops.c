@@ -356,12 +356,8 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
         if (child == nullptr) {
             child = mal_shape_add_property(object->shape, key, (u8) MAL_PROPERTY_WRITABLE);
         }
-        u32 count = child->inline_count;
-        mal_object_grow_slots(object, object->shape->inline_count, count);
-        mal_object_field_initialize(object, child, count - 1, value);
-        object->shape = child;
-        mal_value_to_symbol(key.value)->private_entry_hint = count;
-        mal_gc_card(&object->header, key.value);
+        mal_object_append_shaped_field(object, child, value);
+        mal_value_to_symbol(key.value)->private_entry_hint = child->inline_count;
         return true;
     }
     bool private_only = !mal_object_has_public_overflow(object);
@@ -959,15 +955,7 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
             MalShape *child = mal_shape_add_property(
                 object->shape, key,
                 (u8) (mal_object_desc_is_default_data(desc) ? MAL_DEFAULT_DATA_FLAGS : desc->flags));
-            u32 count = child->inline_count;
-            mal_object_grow_slots(object, object->shape->inline_count, count);
-            mal_object_field_initialize(object, child, count - 1, desc->value);
-            object->shape = child;
-            // Old object gains a new shaped property. The value is carded here;
-            // the canonical property atom is retained by vm->atoms and the
-            // heap-owned transition tree is scanned as a root.
-            mal_gc_card(&object->header, desc->value);
-            mal_gc_card(&object->header, key.value);
+            mal_object_append_shaped_field(object, child, desc->value);
             return MAL_DEFINE_OWN_APPLIED;
         }
         // Object already carries dictionary props: fall through to the table path.
@@ -1201,18 +1189,6 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
  * mal_object_set, which otherwise resolves the key through the prototype chain and
  * then searches the shape again.
  */
-typedef struct MalObjectSetSite {
-    const MalShape *shape;
-    MalValue key;
-    const MalObject *prototype;
-    u64 epoch;
-    /** The shape after an addition; null for an own-slot write. */
-    MalShape *child;
-    u32 slot;
-} MalObjectSetSite;
-
-#define MAL_OBJECT_SET_SITES 512
-
 static MAL_ISOLATE_LOCAL MalObjectSetSite g_object_set_sites[MAL_OBJECT_SET_SITES];
 
 static MalObjectSetSite *mal_object_set_site(const MalShape *shape, MalValue key) {
@@ -1222,49 +1198,49 @@ static MalObjectSetSite *mal_object_set_site(const MalShape *shape, MalValue key
         memset(g_object_set_sites, 0, sizeof(g_object_set_sites));
         sites = isolate->object_set_sites = g_object_set_sites;
     }
-    uptr hash = ((uptr) shape >> 4) ^ ((uptr) key >> 3) * 0x9e3779b1u;
-    return &sites[(hash ^ hash >> 9) % MAL_OBJECT_SET_SITES];
+    return mal_object_set_entry(sites, shape, key);
 }
 
 // Prototype mutations bump the epoch, and so does freeing a prototype before its
 // address can return; the receiver's own keys are exactly its shape's. A symbol key
 // must be one the shape tree retains, so no later symbol reuses its address.
-static bool mal_object_set_is_cacheable(const MalObject *object, MalKey key) {
+static bool mal_object_set_receiver_cacheable(const MalObject *object, MalKey key) {
     return (key.kind == MAL_KEY_STRING ||
             (key.kind == MAL_KEY_SYMBOL && mal_value_to_symbol(key.value)->shape_resident)) &&
         object->header.type == MAL_HEAP_OBJECT &&
         !object->is_prototype && !object->watched_method_proto && object->extensible &&
-        !mal_object_has_public_overflow(object) && mal_prototype_chain_epoch != 0;
+        !mal_object_has_public_overflow(object);
 }
 
-static bool mal_object_try_cached_add(
-    MalObject *object, const MalObjectSetSite *site, MalKey key, MalValue value
+static bool mal_object_set_is_cacheable(const MalObject *object, MalKey key) {
+    return mal_object_set_receiver_cacheable(object, key) && mal_prototype_chain_epoch != 0;
+}
+
+static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
+    MalObject *object, MalKey key, MalValue value, bool additions_only
 ) {
-    if (site->prototype != mal_object_prototype(object) ||
-        site->epoch != mal_prototype_chain_epoch) {
-        MAL_PERF_COUNT(object_set_cache_misses);
-        return false;
-    }
-    MAL_PERF_COUNT(object_set_cache_hits);
-    MalShape *child = site->child;
-    u32 count = child->inline_count;
-    mal_object_grow_slots(object, object->shape->inline_count, count);
-    mal_object_field_initialize(object, child, count - 1, value);
-    object->shape = child;
-    mal_gc_card(&object->header, value);
-    mal_gc_card(&object->header, key.value);
-    return true;
-}
-
-static bool mal_object_try_cached_set(MalObject *object, MalKey key, MalValue value) {
-    const MalObjectSetSite *site = mal_object_set_site(object->shape, key.value);
+    if (!mal_object_set_receiver_cacheable(object, key)) return false;
+    MalIsolateLocals *isolate = mal_isolate_locals();
+    MalObjectSetSite *sites = isolate->object_set_sites;
+    if (sites == nullptr || isolate->prototype_chain_epoch == 0) return false;
+    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, key.value);
     if (site->shape != object->shape || site->key != key.value) {
+        if (!additions_only) MAL_PERF_COUNT(object_set_cache_misses);
+        return false;
+    }
+    if (site->child == nullptr) {
+        if (additions_only) return false;
+        MAL_PERF_COUNT(object_set_cache_hits);
+        mal_object_field_store_shaped(object, site->slot, value);
+        return true;
+    }
+    if (site->prototype != mal_object_prototype(object) ||
+        site->epoch != isolate->prototype_chain_epoch) {
         MAL_PERF_COUNT(object_set_cache_misses);
         return false;
     }
-    if (site->child != nullptr) return mal_object_try_cached_add(object, site, key, value);
     MAL_PERF_COUNT(object_set_cache_hits);
-    mal_object_field_store(object, site->slot, value);
+    mal_object_append_shaped_field(object, site->child, value);
     return true;
 }
 
@@ -1344,10 +1320,7 @@ void mal_object_set_fields(
 }
 
 bool mal_object_add_cached(MalObject *object, MalKey key, MalValue value) {
-    if (!mal_object_set_is_cacheable(object, key)) return false;
-    const MalObjectSetSite *site = mal_object_set_site(object->shape, key.value);
-    return site->shape == object->shape && site->key == key.value && site->child != nullptr &&
-        mal_object_try_cached_add(object, site, key, value);
+    return mal_object_try_cached_set(object, key, value, true);
 }
 
 void mal_object_note_added_property(const MalObject *object, const MalShape *shape, MalKey key) {
@@ -1362,14 +1335,11 @@ static void mal_object_set_new_own(MalObject *object, MalKey key, MalValue value
     if (cacheable) mal_object_record_add(object, shape, key);
 }
 
-bool mal_object_set(MalObject *object, MalKey key, MalValue value) {
+static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, MalKey key, MalValue value) {
     // Reassigning or adding a property on a watched built-in, such as
     // `String.prototype.charCodeAt = fn`, invalidates the lookups it can reach.
     if (object->watched_method_proto) {
         mal_invalidate_watched_key(object, key);
-    }
-    if (mal_object_set_is_cacheable(object, key) && mal_object_try_cached_set(object, key, value)) {
-        return true;
     }
     void *resolved_entry;
     MalPropertyResolution resolution =
@@ -1430,4 +1400,11 @@ bool mal_object_set(MalObject *object, MalKey key, MalValue value) {
     mal_object_define_own(object, key, &resolution.desc);
 
     return true;
+}
+
+bool mal_object_set(MalObject *object, MalKey key, MalValue value) {
+    if (mal_object_try_cached_set(object, key, value, false)) {
+        return true;
+    }
+    return mal_object_set_slow(object, key, value);
 }

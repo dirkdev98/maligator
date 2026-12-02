@@ -9411,12 +9411,7 @@ static void mal_vm_op_store_object_property_ic(
             if (mal_object_note_prototype_mutation(object)) {
                 MAL_PERF_COUNT(prototype_epoch_define_invalidations);
             }
-            mal_object_grow_slots(
-                object, source->inline_count, child->inline_count);
-            mal_object_field_initialize(object, child, child->inline_count - 1, value);
-            object->shape = child;
-            mal_gc_card(&object->header, value);
-            mal_gc_card(&object->header, key.value);
+            mal_object_append_shaped_field(object, child, value);
             // Only sites already serving another key or shape read the table, and
             // every symbol site, since it fills no transition row.
             if ((ic->shape != nullptr || shape_symbol) && !object->primordial_locked) {
@@ -9439,7 +9434,7 @@ static void mal_vm_op_store_object_property_ic(
     mal_vm_op_store_property_keyed(vm, object_value, key, value, strict);
 }
 
-void mal_vm_op_store_property_ic(
+static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
     // Setter rows hit before key conversion; the caller has rooted its operands.
@@ -9519,6 +9514,25 @@ void mal_vm_op_store_property_ic(
     mal_vm_op_store_object_property_ic(
         vm, object_value, key.value, &key, value, strict, ic);
     if (retarget && ic->key == key.value) ic->key = key_value;
+}
+
+__attribute__((noinline)) void mal_vm_op_store_property_ic(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
+) {
+    if (ic->shape != nullptr && mal_value_is_string(key_value) &&
+        mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) &&
+        object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
+        MalObject *object = mal_value_to_object(object_value);
+        if (!object->primordial_locked) {
+            MalShape *child = mal_object_cached_string_add_shape(vm->isolate, object, key_value);
+            if (child != nullptr) {
+                MAL_PERF_COUNT(object_set_cache_hits);
+                mal_object_append_shaped_field(object, child, value);
+                return;
+            }
+        }
+    }
+    mal_vm_op_store_property_ic_slow(vm, object_value, key_value, value, strict, ic);
 }
 
 void mal_op_load_property(MalCallable *callable, const MalInstruction *instruction) {

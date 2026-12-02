@@ -2979,19 +2979,13 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
     if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
         key == ic->key && mal_object_prototype(object) == ic->obj &&
         mal_object_strings_shaped(object) && object->extensible) {
-        const MalShape *child = ic->poly_shape[0];
-        u32 old_count = object->shape->inline_count;
         if (object->watched_method_proto) {
             mal_invalidate_watched_key(object, mal_key_from_value(key));
         }
         if (mal_object_note_prototype_mutation(object)) {
             MAL_PERF_COUNT(prototype_epoch_define_invalidations);
         }
-        mal_object_grow_slots(object, old_count, child->inline_count);
-        mal_object_field_initialize(object, child, ic->slot, value);
-        object->shape = (MalShape *) child;
-        mal_gc_card(&object->header, value);
-        mal_gc_card(&object->header, key);
+        mal_object_append_shaped_field(object, (MalShape *) ic->poly_shape[0], value);
         MAL_PERF_COUNT(ic_store_transition_hits);
         return true;
     }

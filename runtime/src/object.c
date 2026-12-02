@@ -395,6 +395,20 @@ static u32 mal_object_inline_slot_capacity(MalObject *object) {
         ? object->inline_payload_eights : MAL_SHAPE_MAX_INLINE_SLOTS;
 }
 
+void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue value) {
+    u32 count = child->inline_count;
+    u32 ordinal = count - 1;
+    assert(ordinal == object->shape->inline_count);
+    mal_object_grow_slots(object, ordinal, count);
+    ((MalValue *) mal_object_fields_nonempty(object))[ordinal] = value;
+    object->shape = child;
+    // The slot was outside the published shape. Only the two new edges can need a barrier.
+    if (mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
+        mal_gc_card(&object->header, value);
+        mal_gc_card(&object->header, child->props[ordinal].key);
+    }
+}
+
 void mal_object_field_initialize(
     MalObject *object, const MalShape *shape, u32 ordinal, MalValue value
 ) {
