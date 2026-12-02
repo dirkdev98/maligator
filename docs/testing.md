@@ -873,8 +873,9 @@ ratios must reach 5x, and each engine's longest sample must be within 1.5x of
 its shortest. A confirmed phase with matching observations can file a
 `fuzz-perf` issue. Replay closes it when all four ratios fall below 5x under
 the same measurement rules. A disagreement during performance replay goes
-through the correctness issue workflow. The labels share a limit of three new
-issues per run. Filing pauses for a label while it has more than five open.
+through the correctness issue workflow. Reconciliation files every new confirmed
+correctness finding first, then files confirmed slowdowns until eight `fuzz-perf`
+issues are open. Closing a recovered slowdown frees a slot in the same run.
 
 Run the replay command in the issue from a trusted checkout with full main
 history. It regenerates and checks the recorded source. Performance replays

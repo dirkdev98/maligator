@@ -105,14 +105,10 @@ function fixedReplay({ repro, result }: Replay): boolean {
 
 export function decisions(issues: Array<Issue>, report: Report): Array<Decision> {
 	const actions: Array<Decision> = [];
-	const open = { fuzz: 0, "fuzz-perf": 0 };
-	for (const i of issues)
-		if (i.state === "open")
-			open[i.category ?? (marker(i)?.phase ? "fuzz-perf" : "fuzz")]++;
-	// The limit is per run, so a retried run counts what it already filed and manual
-	// exploratory runs between nightly ones can still file.
-	let opened = issues.filter(
-		(i) => marker(i) && i.body?.includes(`<!-- fuzz-run ${report.run} -->`),
+	let openSlowdowns = issues.filter(
+		(i) =>
+			i.state === "open" &&
+			(i.category === "fuzz-perf" || (i.category === undefined && marker(i)?.phase)),
 	).length;
 	const seen = new Set<string>();
 	for (const issue of issues) {
@@ -137,7 +133,7 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 		);
 		if (replay && fixedReplay(replay)) {
 			actions.push({ action: "close", number: issue.number });
-			open[issue.category ?? (repro.phase ? "fuzz-perf" : "fuzz")]--;
+			if (repro.phase) openSlowdowns--;
 		}
 	}
 	const byPriority = [
@@ -146,7 +142,6 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 	];
 	for (const finding of byPriority) {
 		const { signature, phase } = finding.repro;
-		const category = phase ? "fuzz-perf" : "fuzz";
 		if (!signature || seen.has(signature) || !confirmedFinding(finding)) continue;
 		seen.add(signature);
 		const prior = issues.find((i) => marker(i)?.signature === signature);
@@ -155,11 +150,10 @@ export function decisions(issues: Array<Issue>, report: Report): Array<Decision>
 				action: prior.state === "open" ? "duplicate" : "recurrence",
 				number: prior.number,
 			});
-		else if (open[category] > 5 || opened >= 3) actions.push({ action: "cap", finding });
+		else if (phase && openSlowdowns >= 8) actions.push({ action: "cap", finding });
 		else {
 			actions.push({ action: "create", finding });
-			open[category]++;
-			opened++;
+			if (phase) openSlowdowns++;
 		}
 	}
 	return actions;

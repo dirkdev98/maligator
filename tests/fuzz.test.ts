@@ -180,21 +180,12 @@ it("records a closed signature as a recurrence", () => {
 	]);
 });
 
-it("stops filing while more than five fuzz issues are open", () => {
-	expect(
-		decisions(
-			[1, 2, 3, 4, 5].map((n) => issue(n)),
-			report(6, 7),
-		).map((d) => d.action),
-	).toEqual(["create", "cap"]);
-});
-
-it("counts issues this run already filed toward the three-issue limit on retry", () => {
-	expect(
-		decisions([issue(1, "closed", "123"), issue(2, "open", "123")], report(3, 4)).map(
-			(d) => d.action,
-		),
-	).toEqual(["create", "cap"]);
+it("files every new correctness finding regardless of the existing backlog and run history", () => {
+	const open = Array.from({ length: 10 }, (_, n) => issue(n, "open", "123"));
+	const candidates = report(10, 11, 12, 13);
+	expect(decisions(open, candidates)).toEqual(
+		candidates.findings.map((finding) => ({ action: "create", finding })),
+	);
 });
 
 it("reports a production crash where Node completes as a finding", () => {
@@ -365,34 +356,55 @@ it("files only confirmed performance findings with agreeing observations", () =>
 	}
 });
 
-it("keeps the open-issue cap separate for each label", () => {
-	const cliff = slowdown(42);
-	const open = [1, 2, 3, 4, 5, 6].map((n) => issue(n));
-	const candidates = { ...report(), findings: [finding(7), cliff] };
-	const actions = (issues: Array<Issue>) =>
-		decisions(issues, candidates).map((d) => d.action);
-	expect(actions(open)).toEqual(["cap", "create"]);
-	expect(actions(open.map((i) => ({ ...i, category: "fuzz-perf", body: null })))).toEqual(
-		["create", "cap"],
+function openSlowdowns(count: number): Array<Issue> {
+	return Array.from({ length: count }, (_, number) => ({
+		number,
+		state: "open",
+		category: "fuzz-perf",
+		body: null,
+	}));
+}
+
+it.each([0, 7])("files slowdowns up to eight open with %i already open", (open) => {
+	const findings = Array.from({ length: 9 }, (_, i) =>
+		slowdown(Math.imul(i + 1, 2654435761) >>> 0),
+	);
+	expect(
+		decisions([...openSlowdowns(open), issue(23)], { ...report(), findings }),
+	).toEqual(
+		findings.map((finding, i) => ({ action: open + i < 8 ? "create" : "cap", finding })),
 	);
 });
 
-it("counts both labels toward the per-run filing limit", () => {
-	const cliffs = [42, 0, 2113875956].map((seed) => slowdown(seed));
-	const candidates = { ...report(), findings: [finding(7), ...cliffs] };
-	expect(decisions([issue(8, "closed", "123")], candidates).map((d) => d.action)).toEqual(
-		["create", "create", "cap", "cap"],
-	);
+it("uses the slot a recovered slowdown frees in the same reconciliation", () => {
+	const fixed = slowdown(42),
+		next = slowdown(0);
+	const existing: Issue = { number: 8, state: "open", body: issueBody(fixed, report()) };
+	const recovered = series(...Array<Pair>(4).fill(samplePair(2, 9)));
+	const replay = {
+		number: existing.number,
+		repro: fixed.repro,
+		result: { ...agreed, measurement: recovered },
+	};
+	expect(
+		decisions([...openSlowdowns(7), existing], {
+			...report(),
+			findings: [next],
+			replays: [replay],
+		}),
+	).toEqual([
+		{ action: "close", number: existing.number },
+		{ action: "create", finding: next },
+	]);
 });
 
-it("files correctness findings before slowdowns under the per-run cap", () => {
+it("files correctness findings before slowdowns", () => {
 	const cliffs = [42, 0, 2113875956].map((seed) => slowdown(seed));
 	const divergence = finding(7);
 	const candidates = { ...report(), findings: [...cliffs, divergence] };
-	const created = decisions([], candidates).flatMap((decision) =>
-		decision.action === "create" ? [decision.finding] : [],
+	expect(decisions([], candidates)).toEqual(
+		[divergence, ...cliffs].map((finding) => ({ action: "create", finding })),
 	);
-	expect(created).toEqual([divergence, ...cliffs.slice(0, 2)]);
 });
 
 it("closes a performance issue only when its recorded phase and iteration counts recover", () => {
