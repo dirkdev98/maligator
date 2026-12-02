@@ -1440,8 +1440,26 @@ let text = "aba", encoding = "utf8";`,
 			'Buffer.concat([view, expected]).toString("hex")',
 			"data.getUint32(0, little)",
 			"data.setUint32(0, word, little)",
+			"sliceBlob()",
 		],
 		scenario(choose, operation) {
+			if (operation === "sliceBlob()") {
+				return {
+					async: true,
+					setup: `const blob = new Blob([Buffer.from([16, 32, 48, 64])]);
+let start = 1, end = 3;
+async function sliceBlob() {
+  const part = blob.slice(start, end, "TEXT/PLAIN");
+  return [part.type, ...(await part.bytes())].join(",");
+}`,
+					...change(choose, [
+						["relative-bounds", "start = -2; end = -1;"],
+						["rounded-bounds", "start = 1.5; end = 3.5;"],
+						["empty-range", "start = 3; end = 1;"],
+					]),
+					observations: [["sourceSize", "blob.size"]],
+				};
+			}
 			if (operation.startsWith("data.")) {
 				const word = choose([0x01020304, 0x7f0080ff, 0xfedcba98]);
 				const little = choose([false, true]);

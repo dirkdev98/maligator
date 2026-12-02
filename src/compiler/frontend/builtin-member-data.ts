@@ -531,6 +531,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		name: "fetch_members_1",
 		family: "fetch",
 		members: [
+			["fetch_members_1_slice", "slice", true],
 			["fetch_members_1_text", "text", false],
 			["fetch_members_1_arrayBuffer", "arrayBuffer", false],
 			["fetch_members_1_bytes", "bytes", false],

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -5,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertResultPass,
+	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
@@ -119,3 +121,17 @@ it("observes a body method replaced by a native timer callback", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("true\n");
 }, 120_000);
+
+it("slices File bytes into independent Blobs with Web IDL bounds", () => {
+	const fixture = "tests/local/blob-slice.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "blob-slice",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	}
+});

@@ -373,39 +373,19 @@ static bool mal_blob_append_bytes(
 }
 
 static bool mal_blob_normalize_type(
-    MalVm *vm, MalValue options, char **type_out, usize *length_out) {
-    *type_out = malloc(1);
-    if (*type_out == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return false;
-    }
-    (*type_out)[0] = '\0';
-    *length_out = 0;
-    if (!mal_value_is_object(options)) return true;
-
-    MalValue value;
-    if (!mal_vm_get_property(vm, options,
-            mal_intrinsic_string_key(vm, (const byte *) "type"), &value)) {
-        free(*type_out);
-        *type_out = nullptr;
-        return false;
-    }
-    if (mal_value_is_undefined(value)) return true;
-    MalString *string;
-    if (!mal_vm_to_string(vm, value, &string)) {
-        free(*type_out);
-        *type_out = nullptr;
-        return false;
-    }
-    usize length = mal_string_length(string);
-    const c16 *units = mal_string_code_units(string);
+    MalVm *vm, MalValue value, char **type_out, usize *length_out) {
+    MalString *string = nullptr;
+    if (!mal_value_is_undefined(value) && !mal_vm_to_string(vm, value, &string)) return false;
+    usize length = string == nullptr ? 0 : mal_string_length(string);
+    const c16 *units = string == nullptr ? nullptr : mal_string_code_units(string);
     for (usize i = 0; i < length; i++) {
-        if (units[i] < 0x20 || units[i] > 0x7E) return true;
+        if (units[i] < 0x20 || units[i] > 0x7E) {
+            length = 0;
+            break;
+        }
     }
-    char *type = realloc(*type_out, length + 1);
+    char *type = malloc(length + 1);
     if (type == nullptr) {
-        free(*type_out);
-        *type_out = nullptr;
         mal_vm_throw_allocation_error(vm);
         return false;
     }
@@ -1257,9 +1237,10 @@ static MalValue mal_blob_constructor(
 
     char *type = nullptr;
     usize type_length = 0;
-    if (!mal_blob_normalize_type(vm,
-            argc >= 2 ? args[1] : mal_value_new_undefined(),
-            &type, &type_length)) {
+    MalValue type_value = mal_value_new_undefined();
+    if ((argc >= 2 && mal_value_is_object(args[1]) &&
+            !mal_vm_get_property(vm, args[1], mal_intrinsic_string_key(vm, "type"), &type_value)) ||
+            !mal_blob_normalize_type(vm, type_value, &type, &type_length)) {
         goto blob_error;
     }
     if (bytes == nullptr) {
@@ -1307,6 +1288,45 @@ static MalValue mal_blob_get_type(
         ? mal_value_from_string(mal_string_new_ascii(
             &vm->heap, blob->type, blob->type_length))
         : mal_value_new_undefined();
+}
+
+static bool mal_blob_slice_bound(MalVm *vm, MalValue value, usize length, usize *bound) {
+    if (mal_value_is_undefined(value)) return true;
+    f64 n;
+    if (!mal_vm_to_number(vm, value, &n)) return false;
+    if (isnan(n)) n = 0;
+    // Web IDL [Clamp] rounds halfway values to the even integer before indexing.
+    f64 index = floor(n);
+    if (n - index > 0.5 || (n - index == 0.5 && fmod(index, 2.0) != 0)) index++;
+    if (index < 0) *bound = -index >= (f64) length ? 0 : length - (usize) -index;
+    else *bound = index >= (f64) length ? length : (usize) index;
+    return true;
+}
+
+static MalValue mal_blob_slice(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalBlobObject *blob = mal_blob_this(vm, self);
+    if (blob == nullptr) return mal_value_new_undefined();
+    usize start = 0, end = blob->length;
+    if ((argc >= 1 && !mal_blob_slice_bound(vm, args[0], blob->length, &start)) ||
+        (argc >= 2 && !mal_blob_slice_bound(vm, args[1], blob->length, &end))) {
+        return mal_value_new_undefined();
+    }
+    char *type;
+    usize type_length;
+    if (!mal_blob_normalize_type(vm, argc >= 3 ? args[2] : mal_value_new_undefined(),
+            &type, &type_length)) return mal_value_new_undefined();
+    usize length = end > start ? end - start : 0;
+    byte *bytes = malloc(length == 0 ? 1 : length);
+    if (bytes == nullptr) {
+        free(type);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    if (length > 0) memcpy(bytes, blob->bytes + start, length);
+    return mal_fetch_from_blob(mal_blob_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE]), bytes, length, type, type_length));
 }
 
 static MalValue mal_blob_text(
@@ -4561,12 +4581,22 @@ static void mal_file_install(MalVm *vm, MalObject *global_this, MalObject *blob_
     mal_gc_unroot(&root);
 }
 
+static void mal_fetch_define_web_method(MalVm *vm, MalObject *object, const byte *key,
+    i32 length, MalNativeFunctionCallback callback) {
+    MalNativeFunctionObject *function = mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, key), length, callback);
+    mal_intrinsic_define_data(vm, object, key, mal_value_from_native_function_object(function),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+}
+
 #define MAL_FETCH_MEMBERS_1(X) \
-    X(fetch_members_1_text, "text", 0, mal_blob_text) \
-    X(fetch_members_1_arrayBuffer, "arrayBuffer", 0, mal_blob_array_buffer) \
-    X(fetch_members_1_bytes, "bytes", 0, mal_blob_bytes) \
-    X(fetch_members_1_stream, "stream", 0, mal_blob_stream)
-MAL_DEFINE_BUILTIN_MEMBER_GROUP(fetch_members_1, MAL_FETCH_MEMBERS_1)
+    X(fetch_members_1_slice, "slice", mal_fetch_define_web_method, 0, mal_blob_slice) \
+    X(fetch_members_1_text, "text", mal_intrinsic_define_method_n, 0, mal_blob_text) \
+    X(fetch_members_1_arrayBuffer, "arrayBuffer", mal_intrinsic_define_method_n, 0, mal_blob_array_buffer) \
+    X(fetch_members_1_bytes, "bytes", mal_intrinsic_define_method_n, 0, mal_blob_bytes) \
+    X(fetch_members_1_stream, "stream", mal_intrinsic_define_method_n, 0, mal_blob_stream)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_members_1, MAL_FETCH_MEMBERS_1)
 #undef MAL_FETCH_MEMBERS_1
 
 #define MAL_FETCH_MEMBERS_2(X) \
