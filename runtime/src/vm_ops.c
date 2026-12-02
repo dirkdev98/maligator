@@ -7920,11 +7920,37 @@ static bool mal_ic_builtin_storage_receiver(MalHeapType type) {
     switch (type) {
         case MAL_HEAP_MAP_OBJECT:
         case MAL_HEAP_SET_OBJECT:
+        case MAL_HEAP_WEAK_MAP_OBJECT:
+        case MAL_HEAP_WEAK_SET_OBJECT:
+        case MAL_HEAP_WEAK_REF_OBJECT:
+        case MAL_HEAP_FINALIZATION_REGISTRY_OBJECT:
         case MAL_HEAP_DATE_OBJECT:
         case MAL_HEAP_REGEXP_OBJECT:
+        case MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT:
         case MAL_HEAP_PROMISE_OBJECT:
         case MAL_HEAP_ARRAY_BUFFER_OBJECT:
         case MAL_HEAP_DATA_VIEW_OBJECT:
+        case MAL_HEAP_ITERATOR_OBJECT:
+        case MAL_HEAP_ITERATOR_HELPER_OBJECT:
+        case MAL_HEAP_DISPOSABLE_STACK_OBJECT:
+        case MAL_HEAP_TEMPORAL_OBJECT:
+        case MAL_HEAP_INTL_OBJECT:
+        case MAL_HEAP_RESPONSE_OBJECT:
+        case MAL_HEAP_REQUEST_OBJECT:
+        case MAL_HEAP_HEADERS_OBJECT:
+        case MAL_HEAP_HEADERS_ITERATOR_OBJECT:
+        case MAL_HEAP_BLOB_OBJECT:
+        case MAL_HEAP_FORM_DATA_OBJECT:
+        case MAL_HEAP_FORM_DATA_ITERATOR_OBJECT:
+        case MAL_HEAP_URL_OBJECT:
+        case MAL_HEAP_URL_SEARCH_PARAMS_OBJECT:
+        case MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT:
+        case MAL_HEAP_EVENT_TARGET_OBJECT:
+        case MAL_HEAP_READABLE_STREAM_OBJECT:
+        case MAL_HEAP_NODE_ZLIB_OBJECT:
+        case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
+        case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
+        case MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT:
             return true;
         default:
             return false;

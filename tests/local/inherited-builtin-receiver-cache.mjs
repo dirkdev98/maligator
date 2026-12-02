@@ -115,4 +115,30 @@ const backing = new ArrayBuffer(24);
 let extents = 0;
 for (let i = 0; i < 100; i++) extents += viewBytes(bytes) + bufferBytes(backing);
 equal(extents, 100 * 36, "warm typed-array and ArrayBuffer byteLength sites");
+function serialize(params) {
+	return params.toString();
+}
+class Labelled extends URLSearchParams {
+	toString() {
+		return "labelled:" + super.toString();
+	}
+}
+const params = new URLSearchParams("a=1&b=2");
+let serialized = "";
+for (let i = 0; i < 40; i++) serialized = serialize(params);
+equal(serialized, "a=1&b=2", "warm URLSearchParams method site");
+equal(serialize(new Labelled("c=3")), "labelled:c=3", "URLSearchParams subclass method");
+Object.defineProperty(params, "toString", { value: () => "own", configurable: true });
+equal(serialize(params), "own", "URLSearchParams own method shadow");
+delete params.toString;
+equal(serialize(params), "a=1&b=2", "URLSearchParams own method removed");
+function header(headers) {
+	return headers.get("x-a");
+}
+const headers = new Headers({ "x-a": "1" });
+let headerHits = 0;
+for (let i = 0; i < 40; i++) if (header(headers) === "1") headerHits++;
+equal(headerHits, 40, "warm Headers method site");
+Object.defineProperty(headers, "get", { value: () => "own", configurable: true });
+equal(header(headers), "own", "Headers own method shadow");
 console.log("INHERITED BUILTIN RECEIVER PASS " + checks);
