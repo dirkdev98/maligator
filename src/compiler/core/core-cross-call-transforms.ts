@@ -163,6 +163,7 @@ import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import {
 	CORE_LOCAL_FACT_BUNDLE_ANALYSIS,
 	CORE_LOCAL_SPECIALIZATION_CANDIDATES_ANALYSIS,
+	coreMayHaveStringResultProjections,
 } from "./core-ir-provenance.ts";
 import type { CoreLocalSpecializationCandidate } from "./core-ir-provenance.ts";
 import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
@@ -488,6 +489,46 @@ interface InlineCaptureContext {
 	readonly moved?: true;
 }
 
+// Discovery resolves the captured reads of one caller's candidates in a row, each asking
+// for that caller's control flow. Keeping only the latest caller's flow, until discovery
+// ends, keeps memory flat; the versions are the ones the control-flow bundle rebuilds
+// that view by.
+let latestExceptionalControlFlow:
+	| {
+			readonly fn: CoreFunctionStore;
+			readonly cfg: number;
+			readonly exceptionFlow: number;
+			readonly memoryEffects: number;
+			readonly flow: ReturnType<typeof buildCoreControlFlow>;
+	  }
+	| undefined;
+
+function exceptionalControlFlowOf(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+): ReturnType<typeof buildCoreControlFlow> {
+	// An open editor's edits move no version until it commits.
+	if (fn.hasActiveEditor)
+		return buildCoreControlFlow(program, fn.id, { exceptions: true });
+	const cached = latestExceptionalControlFlow;
+	if (
+		cached?.fn === fn &&
+		cached.cfg === fn.version("cfg") &&
+		cached.exceptionFlow === fn.version("exceptionFlow") &&
+		cached.memoryEffects === fn.version("memoryEffects")
+	)
+		return cached.flow;
+	const flow = buildCoreControlFlow(program, fn.id, { exceptions: true });
+	latestExceptionalControlFlow = {
+		fn,
+		cfg: fn.version("cfg"),
+		exceptionFlow: fn.version("exceptionFlow"),
+		memoryEffects: fn.version("memoryEffects"),
+		flow,
+	};
+	return flow;
+}
+
 function immutableCaptureValue(
 	program: CoreProgram,
 	context: InlineCaptureContext,
@@ -516,7 +557,7 @@ function immutableCaptureValue(
 		(from !== caller.entry || caller.kernel.blockHandlerBlock(from) !== undefined)
 	)
 		return undefined;
-	const flow = buildCoreControlFlow(program, caller.id, { exceptions: true });
+	const flow = exceptionalControlFlowOf(program, caller);
 	if (
 		flow.loops.some((loop) => loop.blocks.has(from)) ||
 		flow.irreducibleCycles.some((cycle) => cycle.blocks.has(from))
@@ -589,12 +630,19 @@ function capturedCellWrites(
 		if (known === undefined) writes.set(key, [write]);
 		else known.push(write);
 	};
+	const scanned: Array<CoreOpcodeId> = [];
+	for (const name of [
+		"storeCaptured",
+		"createPrivateNames",
+		...CAPTURE_ENVIRONMENT_REBINDS,
+	]) {
+		const opcode = program.registry.get(name)?.id;
+		if (opcode !== undefined) scanned.push(opcode);
+	}
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
-		for (const instruction of fn.instructionIds()) {
-			const header = fn.instructionHeader(instruction);
-			if (typeof header === "string") continue;
-			const opcode = header.opcode;
+		for (const instruction of fn.opcodeSites().instructions(scanned)) {
+			const opcode = fn.instructionOpcodeName(instruction);
 			const attributes = fn.kernel.instructionAttributes(instruction);
 			const write = { function: functionId, instruction };
 			if (opcode === "storeCaptured")
@@ -882,6 +930,10 @@ function directCaptureContext(
 	callee: CoreValueId,
 	site: CoreInstructionId,
 	target: CoreFunctionId,
+	stable: (creation: CoreInstructionId, site: CoreInstructionId) => boolean = (
+		creation,
+		site,
+	) => captureEnvironmentIsStable(caller, creation, site),
 ): InlineCaptureContext | undefined {
 	if (
 		caller.kernel.valueDefinitionKind(callee) !== 1 ||
@@ -891,8 +943,7 @@ function directCaptureContext(
 	const creation = coreInstructionId(caller.kernel.valueDefinitionOwner(callee));
 	if (
 		caller.instructionOpcodeName(creation) !== "createFunction" ||
-		caller.instructionAttributes(creation).functionIndex !== target ||
-		!captureEnvironmentIsStable(caller, creation, site)
+		caller.instructionAttributes(creation).functionIndex !== target
 	)
 		return undefined;
 	let uses = 0;
@@ -918,7 +969,7 @@ function directCaptureContext(
 				caller.instructionKind(instruction) === "operation" &&
 				caller.instructionOpcodeName(instruction) === "call" &&
 				caller.kernel.useOperand(use) === 0 &&
-				captureEnvironmentIsStable(caller, creation, instruction)
+				stable(creation, instruction)
 			)
 				continue;
 			return undefined;
@@ -928,7 +979,7 @@ function directCaptureContext(
 		const position = caller.kernel.useOperand(use);
 		if (position < descriptor.callTransfer.arguments.firstOperand) return undefined;
 	}
-	if (uses !== 1) return undefined;
+	if (uses !== 1 || !stable(creation, site)) return undefined;
 	return { caller, callee, site, sameScopeChain: true };
 }
 
@@ -1974,12 +2025,16 @@ const HANDLER_FREE_PROJECTIONS: ReadonlySet<CoreLocalSpecializationCandidate["ki
 	new Set(["string-split-projection", "string-split-cursor", "regexp-exec-projection"]);
 
 function inliningDropsProjection(
+	program: CoreProgram,
 	analyses: CoreAnalysisManager,
 	caller: CoreFunctionStore,
 	site: CoreInstructionId,
 	target: CoreFunctionId,
 ): boolean {
-	if (caller.kernel.blockHandlerBlock(caller.instructionBlock(site)) === undefined)
+	if (
+		caller.kernel.blockHandlerBlock(caller.instructionBlock(site)) === undefined ||
+		!coreMayHaveStringResultProjections(program, program.function(target))
+	)
 		return false;
 	return analyses
 		.get(CORE_LOCAL_SPECIALIZATION_CANDIDATES_ANALYSIS, {
@@ -2003,6 +2058,7 @@ function offerFunctionCandidates(
 		| { readonly uses: CoreGlobalSlotUses; readonly context: CoreCompilationContext }
 		| undefined,
 	privateNames: CoreModulePrivateNameIndex,
+	inlineTargets: Map<string, InlineTarget | undefined>,
 	readAccessors: boolean,
 	accessorWork?: CoreReadAccessorWork,
 	clones: ReadonlySet<CoreFunctionId> = new Set(),
@@ -2039,6 +2095,37 @@ function offerFunctionCandidates(
 			blockFrequencies.set(block, loop);
 		}
 		return loop;
+	};
+	// Discovery leaves the caller unedited, and every call of a closure checks its other
+	// calls too, so each creation and call pair is walked once.
+	const stableCaptures = new Map<number, boolean>();
+	const captureStable = (creation: CoreInstructionId, call: CoreInstructionId) => {
+		const key = creation * fn.instructionCapacity + call;
+		let stable = stableCaptures.get(key);
+		if (stable === undefined) {
+			stable = captureEnvironmentIsStable(fn, creation, call);
+			stableCaptures.set(key, stable);
+		}
+		return stable;
+	};
+	const plainInline = (
+		target: CoreFunctionId,
+		invocation: "call" | "construct",
+		argumentCount: number | undefined,
+	) => {
+		const key = `${target}:${invocation}:${argumentCount}:${fn.metadata.strict}`;
+		if (inlineTargets.has(key)) return inlineTargets.get(key);
+		const inline = inlineTarget(
+			program,
+			fn,
+			target,
+			invocation,
+			undefined,
+			undefined,
+			argumentCount,
+		);
+		inlineTargets.set(key, inline);
+		return inline;
 	};
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
 	for (const site of outgoing) {
@@ -2164,7 +2251,13 @@ function offerFunctionCandidates(
 							callback,
 						) ??
 						movedModuleFunction(fn, iteration.callback, site.instruction, callback))
-					: directCaptureContext(fn, iteration.callback, site.instruction, callback);
+					: directCaptureContext(
+							fn,
+							iteration.callback,
+							site.instruction,
+							callback,
+							captureStable,
+						);
 			const inline = inlineTarget(
 				program,
 				fn,
@@ -2281,15 +2374,11 @@ function offerFunctionCandidates(
 		if (finiteTargets !== undefined) {
 			const targetSetKind = closedFiniteTargets === undefined ? "open-hints" : "closed";
 			const inlines = finiteTargets.map((target) =>
-				inliningDropsProjection(analyses, fn, site.instruction, target)
+				inliningDropsProjection(program, analyses, fn, site.instruction, target)
 					? undefined
-					: inlineTarget(
-							program,
-							fn,
+					: plainInline(
 							target,
 							invocation,
-							undefined,
-							undefined,
 							positionalArgumentCount(fn, site.instruction),
 						),
 			);
@@ -2406,7 +2495,13 @@ function offerFunctionCandidates(
 		const localCaptureContext =
 			exactTarget === undefined
 				? undefined
-				: directCaptureContext(fn, site.callee, site.instruction, exactTarget);
+				: directCaptureContext(
+						fn,
+						site.callee,
+						site.instruction,
+						exactTarget,
+						captureStable,
+					);
 		const captureContext =
 			localCaptureContext ??
 			(exactTarget === undefined
@@ -2447,6 +2542,7 @@ function offerFunctionCandidates(
 						consumerProof.argument,
 						site.instruction,
 						consumerProof.callback,
+						captureStable,
 					);
 		const callbackInline =
 			callbackContext === undefined
@@ -2457,17 +2553,25 @@ function offerFunctionCandidates(
 			callbackInline?.linear || consumerProof?.created === false
 				? consumerProof
 				: undefined;
-		const inline = inliningDropsProjection(analyses, fn, site.instruction, target)
+		const inline = inliningDropsProjection(
+			program,
+			analyses,
+			fn,
+			site.instruction,
+			target,
+		)
 			? undefined
-			: inlineTarget(
-					program,
-					fn,
-					target,
-					invocation,
-					captureContext,
-					synchronousCallback,
-					positionalArgumentCount(fn, site.instruction),
-				);
+			: captureContext === undefined && synchronousCallback === undefined
+				? plainInline(target, invocation, positionalArgumentCount(fn, site.instruction))
+				: inlineTarget(
+						program,
+						fn,
+						target,
+						invocation,
+						captureContext,
+						synchronousCallback,
+						positionalArgumentCount(fn, site.instruction),
+					);
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
 			(globalTargetUses.get(target) ?? 0) < 2;
@@ -3515,23 +3619,32 @@ export function discoverCoreCrossCallCandidates(
 		hints: instanceMethodHints,
 		work: accessorWork,
 	});
-	for (const functionId of functions) {
-		offerFunctionCandidates(
-			program,
-			analyses,
-			summaries,
-			service,
-			functionId,
-			instanceMethodHints,
-			fieldEntryNominees,
-			capturedCells,
-			singleActivations,
-			globalSlotUses,
-			privateNames,
-			readAccessors,
-			accessorWork,
-			clones,
-		);
+	// Discovery edits no function, so an expansion without a capture context or a held
+	// callback depends only on its target, invocation, argument count and strictness.
+	const inlineTargets = new Map<string, InlineTarget | undefined>();
+	try {
+		for (const functionId of functions) {
+			offerFunctionCandidates(
+				program,
+				analyses,
+				summaries,
+				service,
+				functionId,
+				instanceMethodHints,
+				fieldEntryNominees,
+				capturedCells,
+				singleActivations,
+				globalSlotUses,
+				privateNames,
+				inlineTargets,
+				readAccessors,
+				accessorWork,
+				clones,
+			);
+		}
+	} finally {
+		// A retained flow would keep its function, and so its program, alive between builds.
+		latestExceptionalControlFlow = undefined;
 	}
 }
 
@@ -5308,6 +5421,11 @@ function discoverProgramValueKindObservations(
 	const identity = createProgramValueIdentityQuery(program, analyses, flow);
 	const observationOpcodes = coreValueKindObservationOpcodes(program.registry);
 	const callOpcode = program.registry.get("call")?.id;
+	const scannedOpcodes: Array<CoreOpcodeId> = [];
+	observationOpcodes.forEach((name, opcode) => {
+		if (name !== undefined) scannedOpcodes.push(opcode as CoreOpcodeId);
+	});
+	if (callOpcode !== undefined) scannedOpcodes.push(callOpcode);
 	const integerRange = (
 		functionId: CoreFunctionId,
 		value: CoreValueId,
@@ -5345,12 +5463,9 @@ function discoverProgramValueKindObservations(
 		const root = (value: CoreValueId) => identity(functionId, value);
 		const callability = (value: CoreValueId) =>
 			coreCalleeTargetsCallability(flow.targets.targets(functionId, value));
-		for (let index = 0; index < fn.instructionCapacity; index++) {
-			const instruction = index as CoreInstructionId;
+		for (const instruction of fn.opcodeSites().instructions(scannedOpcodes)) {
 			if (fn.kernel.instructionLive(instruction) === 0) continue;
-			const opcodeId = fn.kernel.instructionOpcode(instruction);
-			const opcode = observationOpcodes[opcodeId];
-			if (opcode === undefined && opcodeId !== callOpcode) continue;
+			const opcode = observationOpcodes[fn.kernel.instructionOpcode(instruction)];
 			demand = false;
 			if (
 				opcode === "unary" &&

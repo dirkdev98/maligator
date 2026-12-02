@@ -57,7 +57,7 @@ import {
 	analyzeCoreValueKinds,
 } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
-import { coreFunctionId } from "./core-ir.ts";
+import { coreFunctionId, coreOpcodeId } from "./core-ir.ts";
 import type {
 	CoreAccessMode,
 	CoreBlockId,
@@ -4037,6 +4037,34 @@ function iteratorEntryPairVirtualizationCandidates(
 		if (candidates.length >= 8) break;
 	}
 	return candidates;
+}
+
+/**
+ * False when `fn` cannot hold a string-split projection, split cursor or RegExp exec
+ * projection. Each of them starts at a known `split` or `exec` call, or at a `split`,
+ * `exec` or `trim` read that a generic call consumes, so callers can skip discovering
+ * every local candidate of a function that has none of those sites.
+ */
+export function coreMayHaveStringResultProjections(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+): boolean {
+	if (fn.isGenerator || fn.isAsync) return false;
+	const sites = fn.opcodeSites();
+	for (const call of sites.instructions([coreOpcodeId(Op.callKnown)])) {
+		const operation = fn.instructionAttributes(call).operation;
+		if (operation === "String.prototype.split" || operation === "RegExp.prototype.exec")
+			return true;
+	}
+	if (!sites.hasAny([Op.call])) return false;
+	for (const read of sites.instructions([coreOpcodeId(Op.loadPropertyStatic)]))
+		if (
+			staticPropertyNamed(program, fn, read, "split") ||
+			staticPropertyNamed(program, fn, read, "exec") ||
+			staticPropertyNamed(program, fn, read, "trim")
+		)
+			return true;
+	return false;
 }
 
 /** Find split results whose private element reads can stay projected. */

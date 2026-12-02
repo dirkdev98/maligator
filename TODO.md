@@ -434,20 +434,28 @@ Runtime eval may remove source closure without invalidating authority closure.
       candidates: every equality, `!`, typeof comparison and property read needs value
       kinds or a static value to decide. On the full Node self-compile the first spends
       0.27 of its 0.66 s building conditional value kinds, 0.20 s on local value kinds
-      and 0.05 s on loop ranges. The second spends 0.64 of its 0.71 s in static-value
-      queries; on the shape input all but 8 of its 17,659 queries miss, and global and
-      captured cell loads take 40% of their time, because exclusions cannot cache a
-      result that depends on program-wide cell proofs. Track which cells a static-value
-      result reads, so an edit invalidates only those results. A lazy block-parameter
-      fixpoint in conditional value kinds saves only about 0.2% of shape compile.
+      and 0.05 s on loop ranges. The second spends 0.56 of its 0.63 s in static-value
+      queries; on the shape input all but 8 of its 17,659 queries miss. Global and
+      captured cell proofs are rebuilt after every edit: 36,879 times for 95,962 cell
+      queries, about 0.3 s. Invalidating a cell only when one of its accessors changes
+      keeps 309 of those proofs, because the function being optimized reads the cells
+      it queries, so its own edits drop them. Keeping proofs that read no other
+      function's uses, a primitive constant or a cell without a single writer, until a
+      writer changes keeps 4,804 (0.03 s). Most rebuilt proofs are object cells that
+      scan every reader's property reads; caching each reader's scan and read keys by
+      its body version is the remaining lever there. A lazy block-parameter fixpoint
+      in conditional value kinds saves only about 0.2% of shape compile.
 
-- [ ] Price the remaining cross-call discovery owners before converting more Core
-      opcode-name reads. `discoverProgramValueKindObservations` costs about 2% of the
-      full Node self-compile: 0.9 s recomputing program value kinds after each wave's
-      edits and 0.2 s building loop ranges for every relational comparison.
-      `offerFunctionCandidates` costs 1.3 s, spread over inline-target checks, capture
-      contexts and region costs. Keep names where they form part of a diagnostic or a
-      lowering contract.
+- [ ] Make program-flow re-solves cost what their dirty functions change. On the full
+      Node self-compile `discoverProgramValueKindObservations` spends 0.8 s in the
+      program value-kind solves of the first two cross-call waves, which evaluate
+      17,238 and 7,749 functions of about 11,600, and 0.15 s building loop ranges for
+      relational comparisons. A call-target re-solve that analyzes two functions
+      still costs about 70 ms, a twentieth of the initial 1.4 s solve: it copies the
+      cell, writer and reader maps, rebuilds tracked cells and both call graphs from
+      every function and walks every return SCC. Summaries and reachability add their
+      own whole-program passes, and each value-kind solve rebuilds its dependency
+      graph, SCCs and promise callbacks from every call site.
 
 - [ ] Measure a single numeric discriminator per target instruction, deriving names
       for diagnostics and readers that need them. Storing both fields cut frozen
