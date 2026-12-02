@@ -33,7 +33,7 @@ jobs:
   replay:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       issues: read
@@ -50,11 +50,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/fuzz.ts list > "$RUNNER_TEMP/fuzz-issues.json"
+      - name: Replay open cases
+        run: npm run fuzz -- batch --issues "$RUNNER_TEMP/fuzz-issues.json" --minutes 8
       - name: Check CLI replay on a manual dry run
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: npm run test:unit:full-only -- tests/fuzz-cli.test.ts
-      - name: Replay open cases
-        run: npm run fuzz -- batch --issues "$RUNNER_TEMP/fuzz-issues.json" --minutes 8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

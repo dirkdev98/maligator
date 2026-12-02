@@ -18,7 +18,8 @@ it("replays the same signed-zero observation through Node and each Maligator CLI
 			"--digest",
 			digest(generate(42).source),
 		],
-		{ encoding: "utf8", timeout: 110_000 },
+		// Each configuration can compile its runtime archive cold, about a minute on CI.
+		{ encoding: "utf8", timeout: 400_000 },
 	);
 	const result = JSON.parse(stdout) as CaseResult;
 	expect(result.groups).toEqual([["node", "production", "interpreted", "development"]]);
@@ -26,4 +27,4 @@ it("replays the same signed-zero observation through Node and each Maligator CLI
 		expect(outcome.runs).toBe(2);
 		expect(outcome.output).toContain("after.input=number:-0\n");
 	}
-}, 120_000);
+}, 420_000);
