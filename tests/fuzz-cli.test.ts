@@ -9,6 +9,7 @@ import { writeProgram } from "../scripts/fuzz/program.ts";
 import { classify } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 import { shrink } from "../scripts/fuzz/shrink.ts";
+import { loadBuildConfig } from "../src/build-config.ts";
 
 const representatives = new Map<string, number>();
 for (let i = 1; representatives.size < familyNames.length && i <= 1024; i++) {
@@ -48,6 +49,39 @@ function utf16(text: string) {
 		.map((c) => c.charCodeAt(0).toString(16).padStart(4, "0"))
 		.join("");
 }
+
+it("exports a reduced eval and Intl program with the policy needed to build it", () => {
+	const seed = 2431568747;
+	const original = generate(seed);
+	const recipe = [...original.choices].fill(0, original.fixedChoices);
+	const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-export-"));
+	try {
+		const directory = join(cwd, "reduced");
+		execFileSync(process.execPath, [
+			"scripts/fuzz.ts",
+			"--seed",
+			String(seed),
+			"--recipe",
+			recipe.join(","),
+			"--directory",
+			directory,
+		]);
+		expect(loadBuildConfig(undefined, directory).engine).toMatchObject({
+			primordials: "mutable",
+			eval: true,
+			intl: { enabled: true },
+		});
+		const output = execFileSync(process.execPath, ["case.mjs", "measure", "64", "128"], {
+			cwd: directory,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		expect(output).toContain(`before.result=utf16:${utf16("2")}\n`);
+		expect(output).toContain(`after.result=utf16:${utf16("13")}\n`);
+	} finally {
+		rmSync(cwd, { force: true, recursive: true });
+	}
+});
 
 function observations(program: Program, node: string, production = node): CaseResult {
 	const reference = { status: "success", runs: 2, output: node } as const;

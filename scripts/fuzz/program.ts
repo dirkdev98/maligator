@@ -4,6 +4,21 @@ import type { Program } from "./generator.ts";
 
 type Sources = Pick<Program, "source" | "files">;
 
+export function buildConfig(program: Program) {
+	return {
+		entry: "case.mjs",
+		outputName: "case",
+		engine: {
+			primordials: program.engine?.primordials ?? program.primordials ?? "locked",
+			eval: program.engine?.eval ?? false,
+			realms: false,
+			regexp: true,
+			temporal: false,
+			intl: { enabled: program.engine?.intl ?? false },
+		},
+	};
+}
+
 export function sources(program: Sources) {
 	return { ...program.files, "case.mjs": program.source };
 }
@@ -15,7 +30,12 @@ export function programText(program: Sources): string {
 	return `${JSON.stringify(files, Object.keys(files).sort(), 2)}\n`;
 }
 
-export function writeProgram(program: Sources, directory: string) {
+export function writeProgram(program: Program, directory: string) {
 	for (const [path, source] of Object.entries(sources(program)))
 		writeFileSync(join(directory, path), source, { flag: "wx" });
+	writeFileSync(
+		join(directory, "maligator.build.ts"),
+		`export default ${JSON.stringify(buildConfig(program))};\n`,
+		{ flag: "wx" },
+	);
 }

@@ -27,10 +27,9 @@ themselves commit the project to optimizing every API.
 
 ## Verification workflow
 
-- [ ] Extend differential conformance coverage across supported primordial, eval and
-      Intl configurations within the nightly budget. Cover property and call sites with
-      multiple receiver shapes, and hot catches, rethrows and finally blocks. Replays
-      need the build configuration used for each observation.
+- [ ] Cover property and call sites with multiple receiver shapes, and hot catches,
+      rethrows and finally blocks in differential conformance programs. Check that the
+      nightly discovery shards finish within budget across engine configurations.
 
 - [ ] Extend runtime-gap coverage for a selected Intl, promise or weak-collection
       consumer, separating conversion, traversal and checksum cost. Preserve

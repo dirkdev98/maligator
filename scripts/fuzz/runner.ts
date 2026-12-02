@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,23 +10,9 @@ import {
 import type { Program } from "./generator.ts";
 import { confirmationPairs, phases, screens, validIterations } from "./perf.ts";
 import type { Measurement, PhaseValues } from "./perf.ts";
-import { writeProgram } from "./program.ts";
+import { buildConfig, writeProgram } from "./program.ts";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
-function buildConfig(program: Program) {
-	return {
-		entry: "case.mjs",
-		outputName: "case",
-		engine: {
-			primordials: program.primordials ?? "locked",
-			eval: false,
-			realms: false,
-			regexp: true,
-			temporal: false,
-			intl: { enabled: false },
-		},
-	};
-}
 export const engines = ["node", "production", "interpreted", "development"] as const;
 type Engine = (typeof engines)[number];
 type Status =
@@ -389,10 +375,6 @@ export async function compare(
 	};
 	try {
 		writeProgram(program, cwd);
-		writeFileSync(
-			join(cwd, "maligator.build.ts"),
-			`export default ${JSON.stringify(buildConfig(program))};\n`,
-		);
 		await exercise("node", true);
 		let measurement: Measurement | undefined;
 		if (outcomes.node.status === "success") {

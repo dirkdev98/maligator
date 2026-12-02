@@ -5,6 +5,8 @@ interface Scenario {
 	setup: string;
 	transition: string;
 	transitionKind: string;
+	eval?: true;
+	intl?: true;
 	cleanup?: string;
 	result?: string;
 	observations: Array<Observation>;
@@ -222,8 +224,26 @@ delete child.value; ${inheritedGetter("child", '"value"', "calls++; return 7;")}
 	},
 	{
 		name: "closure",
-		operations: ["state.visit(0)", "state.visit(2)", "state.visit(0) + state.visit(2)"],
-		scenario(choose) {
+		operations: [
+			"state.visit(0)",
+			"state.visit(2)",
+			"state.visit(0) + state.visit(2)",
+			"evaluated()",
+			"constructed(input)",
+		],
+		scenario(choose, operation) {
+			if (operation === "evaluated()" || operation === "constructed(input)") {
+				const input = choose([3, 5, 9]);
+				const direct = operation === "evaluated()";
+				return {
+					eval: true,
+					setup: `let input = 2;
+${direct ? 'const evaluated = eval("() => input + 1");' : 'const constructed = Function("n", "return n * 2");'}`,
+					transitionKind: direct ? "eval-captured-binding" : "function-argument",
+					transition: `input = ${input};`,
+					observations: [["input", "input"]],
+				};
+			}
 			const binding = choose(["let", "var"]);
 			const [steps, transitionKind] = choose([
 				["[0, 1]", "integer-steps"],
@@ -1361,8 +1381,23 @@ const params = url.searchParams;${rewrite}`,
 			"n.toPrecision(digits)",
 			"n.toExponential(digits)",
 			"n.toString(radix)",
+			"formatter.format(n)",
+			"formatter.format(evaluated())",
 		],
 		scenario(choose, operation) {
+			if (operation.startsWith("formatter.")) {
+				const input = choose([12, 125, 1024]);
+				const evaluated = operation === "formatter.format(evaluated())";
+				return {
+					intl: true,
+					eval: evaluated || undefined,
+					setup: `const formatter = new Intl.NumberFormat("en-US", { numberingSystem: "latn", useGrouping: false, maximumFractionDigits: 0 });
+let n = 1;${evaluated ? ' const evaluated = eval("() => n + 1");' : ""}`,
+					transitionKind: "larger-integer",
+					transition: `n = ${input};`,
+					observations: [["input", "n"]],
+				};
+			}
 			if (operation === "n.toString(radix)") {
 				const radix = choose([2, 8, 16, 36]);
 				return {
@@ -2714,6 +2749,8 @@ export interface Program {
 	files?: Record<string, string>;
 	fixedChoices?: number;
 	family: string;
+	engine?: { primordials: "locked" | "mutable"; eval: boolean; intl: boolean };
+	// Historical generators recorded only this override.
 	primordials?: "mutable";
 	operation: string;
 	// Older standalone generators return only the correctness workload.
@@ -2787,6 +2824,12 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	// Changing a participant or its operation can change the shape of the remaining recipe.
 	const fixedChoices = choices.length;
 	const scenarios = participants.map((f, i) => f.scenario(choose, operations[i]!));
+	const evalEnabled = scenarios.some((s) => s.eval);
+	const intlEnabled = scenarios.some((s) => s.intl);
+	// A reduction keeps its engine policy even when every scenario choice is zeroed.
+	const mutable =
+		participants.some((f) => f.primordials === "mutable") ||
+		((evalEnabled || intlEnabled) && seed % 2 === 1);
 	const parts = scenarios.map((scenario, i) =>
 		component(
 			scenario,
@@ -2860,7 +2903,11 @@ if (process.argv[2] === "calibrate") {
 		source,
 		files: modules.length ? Object.fromEntries(modules) : undefined,
 		family: combined ? "combined" : first.name,
-		primordials: first.primordials,
+		engine: {
+			primordials: mutable ? "mutable" : "locked",
+			eval: evalEnabled,
+			intl: intlEnabled,
+		},
 		operation: !combined
 			? operations[0]!
 			: participants.map((f, i) => `${f.name}: ${operations[i]}`).join(" + "),

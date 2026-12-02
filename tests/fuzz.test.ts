@@ -5,7 +5,7 @@ import { decisions, issueBody } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import { confirmation, perfSignature, screens } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
-import { programText } from "../scripts/fuzz/program.ts";
+import { buildConfig, programText } from "../scripts/fuzz/program.ts";
 import { classify, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
@@ -153,19 +153,49 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 	};
 }
 
-it("reports mutable primordials for built-in overrides and locked primordials for ordinary cases", () => {
-	for (const [seed, primordials] of [
-		[2616082615, "mutable"],
-		[42, "locked"],
+it("replays each engine policy when all reducible choices are zeroed", () => {
+	for (const [seed, primordials, dynamic, intl] of [
+		[42, "locked", false, false],
+		[2616082615, "mutable", false, false],
+		[3663241916, "locked", true, false],
+		[3195926439, "mutable", true, false],
+		[937009284, "locked", false, true],
+		[3318362609, "mutable", false, true],
+		[408858366, "locked", true, true],
+		[2431568747, "mutable", true, true],
 	] as const) {
 		const program = generate(seed);
-		const result = observations(program, sampleOutput(program));
-		expect(result.config.engine.primordials).toBe(primordials);
-		expect(issueBody({ ...finding(seed), result }, report())).toContain(
-			JSON.stringify(result.config),
-		);
+		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
+		for (const p of [program, reduced]) {
+			const result = observations(p, sampleOutput(p));
+			expect(result.config.engine).toMatchObject({
+				primordials,
+				eval: dynamic,
+				intl: { enabled: intl },
+				realms: false,
+			});
+			expect(issueBody({ ...finding(seed), result }, report())).toContain(
+				JSON.stringify(result.config),
+			);
+		}
 	}
 });
+
+it.each([undefined, "mutable"] as const)(
+	"replays the historical %s primordial override",
+	(primordials) => {
+		expect(
+			buildConfig({ ...generate(42), primordials, engine: undefined }).engine,
+		).toEqual({
+			primordials: primordials ?? "locked",
+			eval: false,
+			realms: false,
+			regexp: true,
+			temporal: false,
+			intl: { enabled: false },
+		});
+	},
+);
 
 it("deduplicates a finding across shards and after an issue was filed", () => {
 	expect(decisions([], report(1, 1)).map((d) => d.action)).toEqual(["create"]);
