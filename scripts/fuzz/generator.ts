@@ -453,8 +453,56 @@ function concatenate() {
 	},
 	{
 		name: "control",
-		operations: ["consume(false)", "consume(true)", "complete(false)", "complete(true)"],
+		operations: [
+			"consume(false)",
+			"consume(true)",
+			"complete(false)",
+			"complete(true)",
+			'handle("catch")',
+			'handle("rethrow")',
+			'handle("replace")',
+		],
 		scenario(choose, operation) {
+			if (operation.startsWith("handle(")) {
+				const code = choose([3, 5, 9]);
+				return {
+					setup: `class CaseError extends Error {
+  constructor(code) { super(); this.code = code; }
+}
+let failing = false, trace, sameError;
+function handle(mode) {
+  let original;
+  trace = "try";
+  sameError = undefined;
+  try {
+    try {
+      if (failing) throw new CaseError(${code});
+      return 1;
+    } catch (e) {
+      trace += ",catch";
+      calls++;
+      original = e;
+      if (mode === "catch") return e.code;
+      throw e;
+    } finally {
+      trace += ",finally";
+      if (failing && mode === "replace") throw new CaseError(${code + 1});
+    }
+  } catch (e) {
+    trace += ",outer";
+    sameError = e === original;
+    return e instanceof CaseError ? e.code : -1;
+  }
+}`,
+					transitionKind: "normal-to-throw",
+					transition: "failing = true;",
+					observations: [
+						["caught", "calls"],
+						["trace", "trace"],
+						["sameError", "sameError"],
+					],
+				};
+			}
 			const limit = choose([3, 4, 5]);
 			if (operation.startsWith("complete"))
 				return {

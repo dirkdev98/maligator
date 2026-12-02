@@ -368,6 +368,25 @@ it("observes descriptor conversion order before any property is installed", () =
 });
 
 it.each([
+	[2622658170, 5, "try,catch,finally", "undefined:undefined"],
+	[2105892559, 3, "try,catch,finally,outer", "boolean:true"],
+	[2466489956, 6, "try,catch,finally,outer", "boolean:false"],
+] as const)(
+	"preserves the completion and error identity through finally (seed %i)",
+	(seed, result, trace, sameError) => {
+		const sample = measure(generate(seed));
+		expect(sample.stderr).toContain("after.caught=number:128\n");
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`before.trace=utf16:${utf16("try,finally")}\n`);
+			expect(output).toContain(`before.result=number:1\n`);
+			expect(output).toContain(`after.result=number:${result}\n`);
+			expect(output).toContain(`after.trace=utf16:${utf16(trace)}\n`);
+			expect(output).toContain(`after.sameError=${sameError}\n`);
+		}
+	},
+);
+
+it.each([
 	[72986036, 2, 3, 10],
 	[535203442, 4, 10, 17],
 	[56502658, 8, 80, 82],
