@@ -53,6 +53,9 @@ URL_PARSER_INSTALLERS.add(NODE_FS_NAMED_INSTALLER);
 URL_PARSER_INSTALLERS.add(WORKER_THREADS_INSTALLER_SYMBOL);
 URL_PARSER_INSTALLERS.add(hostInstallerSymbol("node:cluster"));
 URL_PARSER_INSTALLERS.add(hostInstallerSymbol("maligator:internal/workers"));
+// The digest installer shares node:crypto's C installer, whose stream and fetch
+// support reaches the URL bindings; without Ada those references cannot resolve.
+URL_PARSER_INSTALLERS.add(CRYPTO_DIGESTS_INSTALLER);
 
 export function imageUsesUrlParser(hostInstalls: RuntimeImage["hostInstalls"]): boolean {
 	return hostInstalls.some(({ installer }) => URL_PARSER_INSTALLERS.has(installer));

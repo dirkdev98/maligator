@@ -973,6 +973,15 @@ completions.
 
 ## Active host work
 
+- [ ] Stop linking Ada and libc++ into programs that only hash. The digest installer
+      shares node:crypto's `crypto_install`, whose stream and fetch support reaches
+      `mal_url_*`, so `CRYPTO_DIGESTS_INSTALLER` now selects the URL parser. Without it,
+      a closed production build on macOS failed to link, because ld64 resolves every
+      symbol the single Rust archive member references. Split `crypto_install` so
+      digests reach no URL code, then drop the installer from the URL parser set. If
+      ld64 still needs Ada for the member, give the URL bindings their own crate so
+      they load only when C code calls them.
+
 - [ ] Finish H1 with bounded teardown for resolvers stuck in
       getaddrinfo, a public one-turn pump, embedder access to the wake source, and
       runtime-owned timer state.
