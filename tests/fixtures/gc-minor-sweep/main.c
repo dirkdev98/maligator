@@ -837,11 +837,11 @@ static bool minor_defers_dead_owners_until_their_finalizers_run(MalHeap *heap) {
     CHECK(mal_heap_cell_block(fresh) != mal_heap_cell_block(owner));
     CHECK(owner->signature == signature(owner_id));
 
-    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, 1));
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, nullptr, 1));
     CHECK(g_finalized[owner_id] == 1 && heap->deferred_cells == 0);
     CHECK(mal_heap_current_usage(heap).raw_owned_bytes < raw_before);
     CHECK(occupancy_matches_cells(heap));
-    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, nullptr, (usize) -1));
     CHECK(g_finalized[owner_id] == 1 && live_cell(survivor, survivor_id));
     return true;
 }
@@ -894,7 +894,7 @@ static bool deferred_sweep_recycles_a_block_left_empty(MalHeap *heap) {
     u32 owner_id = owner->id;
     mal_heap_sweep_minor(heap, finalize_cell);
     CHECK(heap->deferred_cells == 1 && heap->free_blocks == nullptr);
-    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, nullptr, (usize) -1));
     CHECK(g_finalized[owner_id] == 1);
     CHECK(heap->free_blocks == mal_heap_cell_block(owner));
     return true;
@@ -908,7 +908,7 @@ static bool teardown_finalizes_deferred_owners_once(MalHeap *heap) {
     CHECK(g_finalized[owner_id] == 0);
     mal_heap_finalize_all(heap, finalize_cell);
     CHECK(g_finalized[owner_id] == 1 && heap->deferred_blocks == nullptr);
-    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, (usize) -1));
+    CHECK(mal_heap_sweep_deferred(heap, finalize_cell, nullptr, (usize) -1));
     CHECK(g_finalized[owner_id] == 1);
     return true;
 }
