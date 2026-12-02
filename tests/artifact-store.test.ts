@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -10,6 +11,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
 	artifactActionKey,
@@ -107,12 +109,32 @@ describe("layered artifact store", () => {
 		}
 	});
 
-	it("recovers a stale per-action publication lock", () => {
+	it("takes over a publication lock whose owner process died", () => {
 		const root = mkdtempSync(path.join(os.tmpdir(), "maligator-lock-"));
-		const producer = artifactProducer("example", 1, "implementation");
-		const action = artifactActionKey(producer, "input");
-		const result = withArtifactActionLock(root, "example", producer, action, () => 42);
-		expect(result).toBe(42);
+		try {
+			const producer = artifactProducer("example", 1, "implementation");
+			const action = artifactActionKey(producer, "input");
+			const abandon = spawnSync(
+				process.execPath,
+				[
+					"--input-type=module",
+					"--eval",
+					`import { withArtifactActionLock } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "../src/artifact-store.ts")).href)};
+					const [root, producer, action] = process.argv.slice(1);
+					withArtifactActionLock(root, "example", producer, action, () => process.exit(0));`,
+					root,
+					producer,
+					action,
+				],
+				{ encoding: "utf8" },
+			);
+			expect(abandon.status, abandon.stderr).toBe(0);
+			expect(
+				withArtifactActionLock(root, "example", producer, action, () => 42, 2_000),
+			).toBe(42);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	it("canonicalizes object key ordering", () => {

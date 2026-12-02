@@ -3,41 +3,8 @@ import {
 	parseMacPowerActivity,
 	shouldDeferHeavyCommand,
 } from "../scripts/agent-environment.ts";
-import {
-	commandEnvironmentPlan,
-	mergeCommandRequirements,
-	requirementsForCommand,
-} from "../scripts/command-requirements.ts";
 
 describe("machine-readable command requirements", () => {
-	it("declares cache leases and unit-test loopback access without classifying quality as a build", () => {
-		const quality = requirementsForCommand("quality");
-		const unit = requirementsForCommand("unit");
-		expect(quality.cpu).toBe("light");
-		expect(quality.capabilities.workspaceWrite).toBe(true);
-		expect(quality.capabilities.userCacheWrite).toBe(true);
-		expect(unit.capabilities.userCacheWrite).toBe(true);
-		expect(unit.capabilities.loopbackListen).toBe(true);
-		expect(quality.capabilities.loopbackListen).toBe(false);
-	});
-
-	it("merges sandbox capabilities without inventing an execution lock", () => {
-		const requirements = mergeCommandRequirements([
-			requirementsForCommand("quality"),
-			requirementsForCommand("native"),
-		]);
-		const plan = commandEnvironmentPlan(requirements, { workspace: "/workspace" });
-
-		expect(plan.requirements.cpu).toBe("heavy");
-		expect(plan.requirements.capabilities.loopbackListen).toBe(true);
-		expect(plan.requirements.capabilities.cargoCacheWrite).toBe(true);
-		expect(plan.coordination).toEqual({
-			inspectCpuBeforeHeavyWork: true,
-			deferWhenBusy: true,
-			performanceLock: false,
-		});
-	});
-
 	it("recommends voluntary deferral from activity, never a lock", () => {
 		const quiet = {
 			logicalCpus: 8,

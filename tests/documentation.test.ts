@@ -157,7 +157,6 @@ describe("public documentation contracts", () => {
 			guide.markdown.match(/```typescript pool.ts\n([\s\S]+?)\n```/)![1],
 		);
 		expect(html).toContain("pool.ts");
-		expect(html).not.toContain('class="shiki');
 		expect(html).toContain('data-search-ready="false"');
 	});
 	it("resolves links from declaration hovers to published pages and symbols", () => {

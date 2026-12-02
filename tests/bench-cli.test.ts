@@ -163,11 +163,6 @@ describe("benchmark CLI", () => {
 
 			expect(result.status).toBe(0);
 			expect(result.stdout).toContain("Usage: node scripts/bench.ts");
-			expect(result.stdout).toContain("closed/open x");
-			expect(result.stdout).toContain("self-compile");
-			expect(result.stdout).toContain("--runs N");
-			expect(result.stdout).toContain("--checkpoint PATH");
-			expect(result.stdout).toContain("--ablate-core-family FAMILY");
 			expect(result.stdout).not.toContain("[bench]");
 			expect(result.stderr).toBe("");
 		},

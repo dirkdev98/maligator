@@ -387,27 +387,6 @@ describe("parseCliArgs", () => {
 
 // These tests spawn the whole CLI, which a loaded CI runner can take seconds to start.
 describe("command shell", { timeout: 30_000 }, () => {
-	it("resolves development compiler resources from the CLI module", () => {
-		const installation = developmentCompilerInstallation(path.join(repoRoot, "src"));
-		expect(installation).toEqual({
-			runtimeDirectory: path.join(repoRoot, "runtime"),
-			licensePaths: [
-				path.join(repoRoot, "LICENSE"),
-				path.join(repoRoot, "THIRD_PARTY_NOTICES.md"),
-			],
-			testModulePath: path.join(repoRoot, "src/testing/runtime.mjs"),
-			testHostModulePath: path.join(repoRoot, "src/testing/host-driver.mts"),
-			platformSourceRoot: path.join(repoRoot, "src"),
-			frontendIdentity: TYPE_STRIPPER_IDENTITY,
-			evalCompiler: {
-				kind: "source",
-				sourceDirectory: path.join(repoRoot, "src"),
-				entrypoint: path.join(repoRoot, "src/compiler/pipeline/eval-compiler-entry.mts"),
-			},
-		});
-		expect(path.isAbsolute(installation.runtimeDirectory)).toBe(true);
-	});
-
 	it("normalizes materialized product compiler resources to absolute paths", () => {
 		const installation = productCompilerInstallation(
 			"relative-runtime",

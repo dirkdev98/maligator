@@ -1,5 +1,4 @@
-import { hash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -84,21 +83,18 @@ describe("Test262 ProgramImage cache", () => {
 		try {
 			const input = cacheInput(root);
 			storeTest262ProgramImage(input, programImage());
-			const key = test262ProgramImageCacheKey(input);
-			const generation = hash("sha256", input.compilerDigest, "hex");
-			const directory = path.join(
-				root,
-				"test262-program-images",
-				generation,
-				key.slice(0, 2),
-				key,
+			const artifacts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
+				(file) => path.basename(file) === "program.malc",
 			);
-			writeFileSync(path.join(directory, "program.malc"), "corrupt");
+			expect(artifacts).toHaveLength(1);
+			const artifact = path.join(root, artifacts[0]!);
+			writeFileSync(artifact, "corrupt");
 			expect(loadTest262ProgramImage(input)).toEqual({
 				state: "corrupt",
 				reason: "artifact integrity mismatch",
 			});
-			expect(existsSync(directory)).toBe(false);
+			expect(existsSync(artifact)).toBe(false);
+			expect(loadTest262ProgramImage(input).state).toBe("miss");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

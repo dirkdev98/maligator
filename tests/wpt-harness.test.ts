@@ -301,7 +301,7 @@ describe("curated WPT harness", () => {
 		expect(listFiles(fixtureRoot).sort()).toEqual([...registeredFiles].sort());
 	});
 
-	it("generates adapter, includes, and test source in declaration order", () => {
+	it("runs the adapter, includes, and test source in declaration order", () => {
 		const source = [
 			"// META: script=first.js",
 			"// META: script=second.js",
@@ -314,20 +314,13 @@ describe("curated WPT harness", () => {
 			],
 		});
 		const includes = [
-			{ path: "url/first.js", source: "var order = ['first'];" },
+			{
+				path: "url/first.js",
+				source: "var order = [typeof test === 'function' ? 'first' : 'before adapter'];",
+			},
 			{ path: "url/second.js", source: "order.push('second');" },
 		];
-		const parsed = runProgram(source, { entry, includes });
-		expect(parsed.subtests[0]?.status).toBe("PASS");
-		expect(parsed.program.indexOf("var __wpt_path")).toBeLessThan(
-			parsed.program.indexOf("var order = ['first']"),
-		);
-		expect(parsed.program.indexOf("var order = ['first']")).toBeLessThan(
-			parsed.program.indexOf("order.push('second')"),
-		);
-		expect(parsed.program.indexOf("order.push('second')")).toBeLessThan(
-			parsed.program.indexOf("test(function() { assert_array_equals(order"),
-		);
+		expect(runProgram(source, { entry, includes }).subtests[0]?.status).toBe("PASS");
 	});
 
 	it.each([

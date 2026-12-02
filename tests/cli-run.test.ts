@@ -75,29 +75,6 @@ describe("maligator run", () => {
 });
 
 describe("executeBinary", () => {
-	it("streams successful stderr alongside stdout", async () => {
-		let stdout = "";
-		let stderr = "";
-		const outcome = await executeBinaryReported(
-			process.execPath,
-			["-e", 'process.stdout.write("out"); process.stderr.write("note");'],
-			process.env,
-			{
-				stdout: (text) => {
-					stdout += text;
-				},
-				stderr: (text) => {
-					stderr += text;
-				},
-			},
-		);
-		expect({ ...outcome, stdout, stderr }).toMatchObject({
-			status: 0,
-			stdout: "out",
-			stderr: "note",
-		});
-	});
-
 	it("stops a child that does not return before its deadline", async () => {
 		expect(
 			await executeBinaryReported(

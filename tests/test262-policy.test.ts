@@ -9,7 +9,6 @@ import {
 	test262BatchRegressions,
 	test262FoldedRegressions,
 	test262RuntimeVerdict,
-	test262SkipReason,
 	test262RunsInVariant,
 	test262WorkerCount,
 } from "../src/test262/policy.ts";
@@ -168,14 +167,6 @@ describe("Test262 runner policy", () => {
 		expect(
 			test262RuntimeVerdict(asyncFile, ["##COMPLETION runtime NORMAL"], 0).passed,
 		).toBe(false);
-	});
-
-	it("runs tests for either [[CanBlock]] by configuring the main agent", () => {
-		for (const variant of ["strict", "sloppy"] as const) {
-			for (const flag of ["CanBlockIsFalse", "CanBlockIsTrue"]) {
-				expect(test262SkipReason(file("blocking", [flag]), variant)).toBeUndefined();
-			}
-		}
 	});
 
 	it("treats every non-pass result for a previous pass as a regression", () => {

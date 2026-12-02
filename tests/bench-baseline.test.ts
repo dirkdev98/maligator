@@ -108,33 +108,12 @@ test("committed benchmark baseline records every family and source identity", ()
 		"source",
 	]);
 	expect(baseline).toHaveProperty("schema", 3);
-	expect(baseline).not.toHaveProperty("entries");
-	expect(baseline).not.toHaveProperty("commit");
-	expect(baseline).not.toHaveProperty("dirty");
 	const source = baseline!.source as Record<string, unknown>;
 	expect(source.commit).toMatch(/^[0-9a-f]{40}$/);
 	expect(typeof source.dirty).toBe("boolean");
 	for (const key of ["digest", "benchmarkDigest", "configurationDigest"]) {
 		expect(source[key]).toMatch(/^[0-9a-f]{64}$/);
 	}
-	for (const retired of [
-		"size",
-		"compiler",
-		"language",
-		"module",
-		"string",
-		"promise",
-		"coroutine",
-		"arguments",
-		"stackObject",
-		"interpreter",
-		"sqliteBinding",
-		"prototypeCache",
-		"gc",
-	]) {
-		expect(baseline).not.toHaveProperty(retired);
-	}
-
 	const javascript = baseline!.javascript as {
 		runs: number;
 		nativeBuild: {

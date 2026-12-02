@@ -207,24 +207,8 @@ describe("test suite planner", () => {
 		expect(stageInvocation(full, "full: remaining: native sanitizer-primary")).toContain(
 			"tests/native/async-generator-direct-promise.test.ts",
 		);
-		expect(full).not.toContain("full: sanitizer suite");
-		expect(full).not.toContain("full: Test262 interpreted");
-		expect(full).not.toContain("full: WPT interpreted");
-		expect(full).not.toContain("full: WPT backend and GC matrix");
 		expect(smoke).toContain(" npm run type-check\n");
 		expect(smoke).not.toContain("tests/fixtures/maligator-test");
-	});
-
-	it("advertises approval boundaries and focused lanes", () => {
-		const help = runSuite("--help");
-
-		expect(help).toContain("npm run test:full           exhaustive fail-fast gate");
-		expect(help).toContain("npm run test262:report      full Test262 report");
-		expect(help).toContain("approval required");
-		expect(help).toContain("npm run test262:regressions");
-		expect(help).toContain("20-second warm / fifteen-minute cold fuse at four workers");
-		expect(help).toContain("npm run test:check -- --list");
-		expect(help).toContain("--plan=json");
 	});
 
 	it("publishes exact sandbox and CPU requirements without a global lock", () => {

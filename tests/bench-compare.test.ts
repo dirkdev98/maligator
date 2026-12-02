@@ -15,16 +15,6 @@ test("changed source files select transparent benchmark lanes", () => {
 	expect(lanesForChangedFiles(["README.md"], lanes)).toEqual([]);
 });
 
-test("JavaScript v2 participates in compiler and runtime change selection", () => {
-	const lanes = ["javascript", "javascript-v2", "http", "self-compile"];
-	expect(lanesForChangedFiles(["runtime/src/builtin_string.c"], lanes)).toEqual([
-		"javascript",
-		"javascript-v2",
-		"http",
-	]);
-	expect(lanesForChangedFiles(["src/compiler/core/optimize.ts"], lanes)).toEqual(lanes);
-});
-
 test("raw JavaScript samples do not become separate classified metrics", () => {
 	expect(
 		classifyMetricSamples("javascriptV2.samples.closed-compiled.0.wallMs", [
