@@ -1841,22 +1841,20 @@ void mal_op_create_module_namespace(MalCallable *callable, const MalInstruction 
     );
 }
 
-// Build one of a tagged template's two string arrays. Each element is a frozen
-// (enumerable, non-writable, non-configurable) data property; length is made
-// non-writable. The array is left EXTENSIBLE so the caller can attach `.raw`
-// before sealing — the caller flips extensibility off once it is done.
+// One of a tagged template's two string arrays, still unfrozen so the cooked array
+// can take `raw` first. Appending ordinary elements and freezing afterwards, as
+// GetTemplateObject does, keeps the array packed: per-element frozen definitions
+// would move every string into the property table and off the dense fast paths.
 static MalArrayObject *mal_vm_build_template_string_array(MalVm *vm, const i32 *indices, i32 count) {
     MalArrayObject *array = mal_value_to_array_object(mal_vm_op_create_array(vm, 0));
     for (i32 i = 0; i < count; i++) {
         MalValue element = indices[i] < 0
                                ? mal_value_new_undefined()
                                : mal_value_from_string(mal_vm_string_constant(vm, indices[i]));
-        MalKey key = mal_key_index(i);
-        MalPropertyDesc desc = {.flags = MAL_PROPERTY_ENUMERABLE, .value = element};
-        mal_object_define_own(&array->object, key, &desc);
+        if (!mal_array_object_fresh_dense_append(array, element)) {
+            mal_array_object_store(array, mal_key_index((u32) i), element);
+        }
     }
-    mal_array_object_set_length(array, (u32) count);
-    array->length_writable = false;
     return array;
 }
 
@@ -1872,16 +1870,19 @@ MalValue mal_vm_op_create_template_object(
     }
 
     MalArrayObject *raw = mal_vm_build_template_string_array(vm, raw_indices, count);
-    mal_object_set_extensible(&raw->object, false);
+    mal_object_set_integrity_level(&raw->object, true);
 
     MalArrayObject *cooked = mal_vm_build_template_string_array(vm, cooked_indices, count);
 
-    // `raw` is a frozen, non-enumerable own property of the cooked array; attach
-    // it before sealing the cooked array (a non-extensible object rejects it).
+    // A frozen object rejects new properties, so `raw` goes on before the freeze. It
+    // joins the shape directly: define_own keeps an array's attributed properties in a
+    // table, which would send every `strings.raw` read down the dictionary path.
     MalKey raw_key = mal_intrinsic_string_key(vm, "raw");
-    MalPropertyDesc raw_desc = {.flags = MAL_PROPERTY_NONE, .value = mal_value_from_array_object(raw)};
-    mal_object_define_own(&cooked->object, raw_key, &raw_desc);
-    mal_object_set_extensible(&cooked->object, false);
+    mal_object_append_shaped_field(
+        &cooked->object,
+        mal_shape_add_property(cooked->object.shape, raw_key, (u8) MAL_PROPERTY_NONE),
+        mal_value_from_array_object(raw));
+    mal_object_set_integrity_level(&cooked->object, true);
 
     MalValue result = mal_value_from_array_object(cooked);
     vm->globals[cache_slot] = result;
