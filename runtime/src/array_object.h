@@ -440,6 +440,42 @@ MalArrayObject *mal_array_object_new_reserved(
     MalHeap *heap, MalObject *prototype, u32 capacity
 );
 
+/** Allocate an unpublished Array whose dense and named storage both fit in its cell.
+ * Fill the named fields and any concurrently visible spare slots before allocating
+ * again. The caller publishes dense_count and cards the initialized references. */
+static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_shaped_cell(
+    MalHeap *heap, MalObject *prototype, MalShape *shape, u32 named_count, u32 count
+) {
+    assert(count <= MAL_ARRAY_INLINE_CAPACITY_MAX);
+    assert(shape->inline_count == named_count && named_count <= MAL_SHAPE_MAX_INLINE_SLOTS);
+    MalArrayObject *array = mal_heap_alloc_uninitialized(
+        heap, sizeof(*array) + sizeof(MalValue) * count +
+            sizeof(MalObjectFieldStorage) + sizeof(MalValue) * named_count,
+        MAL_HEAP_ARRAY_OBJECT);
+    MalHeapHeader header = array->object.header;
+    MalValue *dense = mal_array_object_inline_elements(array);
+    MalObjectFieldStorage *storage = (MalObjectFieldStorage *) (dense + count);
+    *array = (MalArrayObject) {
+        .object = {
+            .header = header,
+            .extensible = true,
+            .storage_kind = MAL_OBJECT_EXTERNAL,
+            .slot_capacity = (u8) named_count,
+            .shape = shape,
+        },
+        .object_storage = {.external = &storage->storage},
+        .elements = count == 0 ? nullptr : dense,
+        .capacity = count,
+        .length_writable = true,
+        .dense_elements_writable = true,
+        .dense_elements_configurable = true,
+        .inline_capacity = count,
+    };
+    storage->storage = (MalObjectStorage) {.prototype = prototype, .fields = storage->fields};
+    mal_object_mark_as_prototype(prototype);
+    return array;
+}
+
 /** Create a private Array with its final named shape and reserved dense capacity.
  * Named values must remain rooted across allocation. Elements are unpublished until
  * the caller appends them; named fields never borrow the dense element storage. */

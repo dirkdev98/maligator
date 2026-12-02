@@ -47,10 +47,6 @@ static bool regexp_throw_string_length(MalVm *vm) {
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// Strings + flags
-// ---------------------------------------------------------------------------
-
 // Out of line so that the Latin-1 path keeps no local array, which Darwin's stack
 // protector would otherwise guard on every call.
 static __attribute__((noinline)) MalString *regexp_inline_utf16_copy(
@@ -76,11 +72,12 @@ static MalValue regexp_substring(MalVm *vm, MalString *s, i32 start, i32 end) {
         return mal_value_from_string(s);
     }
     if (length == 1) {
-        return mal_value_from_string(
-            mal_intrinsic_code_unit(vm, mal_string_code_unit_at(s, (usize) start))
-        );
+        c16 unit = mal_string_code_unit_at(s, (usize) start);
+        MalString *cached = unit <= UINT8_MAX ? vm->code_unit_strings[unit] : nullptr;
+        return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
     }
-    if (length == 0 || length > MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+    if (length == 0) return mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
+    if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
         return mal_value_from_string(
             mal_string_new_slice(&vm->heap, s, (usize) start, length)
         );
@@ -983,10 +980,6 @@ static inline __attribute__((always_inline)) bool regexp_set_last_index(
     return regexp_set_last_index_slow(vm, r, value);
 }
 
-// ---------------------------------------------------------------------------
-// RegExpBuiltinExec result shaping
-// ---------------------------------------------------------------------------
-
 static MalRegExpGroupLayout regexp_unnamed_layout;
 
 static __attribute__((noinline)) MalRegExpGroupLayout *regexp_group_layout_create(
@@ -1109,7 +1102,7 @@ static MalValue regexp_build_indices(
             entry = mal_value_new_undefined();
         } else {
             MalValue values[2] = {
-                mal_value_from_f64((f64) cs), mal_value_from_f64((f64) ce),
+                mal_value_from_i32(cs), mal_value_from_i32(ce),
             };
             MalArrayObject *pair = mal_array_object_new_from_values(
                 &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
@@ -1289,6 +1282,99 @@ static int regexp_match_only(
     return 1;
 }
 
+static inline void regexp_capture_values(
+    MalVm *vm, MalString *s, const i32 *caps, i32 ngroups, MalValue *elements
+) {
+    elements[0] = caps[1] - caps[0] == (i32) mal_string_length(s)
+        ? mal_value_from_string(s) : regexp_substring(vm, s, caps[0], caps[1]);
+    for (i32 i = 1; i < ngroups; ++i) {
+        i32 start = caps[i * 2];
+        elements[i] = start < 0 ? mal_value_new_undefined()
+            : regexp_substring(vm, s, start, caps[i * 2 + 1]);
+    }
+}
+
+static __attribute__((noinline)) MalValue regexp_new_result_from_values(
+    MalVm *vm, MalString *s, const i32 *caps, i32 ngroups, MalShape *shape,
+    const MalRegExpGroupLayout *layout, bool has_indices
+) {
+    u32 named_count = has_indices ? 4 : 3;
+    // Named indices reuse their numeric pair objects. Those references occupy
+    // the temporary slots only until the capture strings are built.
+    MalValue inline_elements[32];
+    MalValue *elements = inline_elements;
+    if (ngroups > 32) {
+        elements = malloc(sizeof(MalValue) * (usize) ngroups);
+        if (elements == nullptr) {
+            regexp_throw_string_length(vm);
+            return mal_value_new_undefined();
+        }
+    }
+    MalValue indices = has_indices ? regexp_build_indices(vm, layout, caps, ngroups, elements)
+        : mal_value_new_undefined();
+    regexp_capture_values(vm, s, caps, ngroups, elements);
+    MalValue named_values[4] = {
+        mal_value_from_i32(caps[0]),
+        mal_value_from_string(s),
+        layout->count == 0 ? mal_value_new_undefined()
+            : regexp_build_groups(vm, layout, elements, (u32) ngroups),
+        indices,
+    };
+    MalArrayObject *array = mal_array_object_new_shaped_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        shape, named_values, named_count, elements, (u32) ngroups);
+    if (elements != inline_elements) free(elements);
+
+    return mal_value_from_array_object(array);
+}
+
+static __attribute__((noinline)) MalValue regexp_new_result(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const i32 *caps, i32 ngroups
+) {
+    MalRegExpGroupLayout *layout = regexp_group_layout(vm, re);
+    if (layout == nullptr) return mal_value_new_undefined();
+    bool has_indices = (re->flag_bits & MAL_REGEXP_JS_HAS_INDICES) != 0;
+    MalShape **shape_slot = has_indices
+        ? &vm->regexp_result_indices_shape
+        : &vm->regexp_result_shape;
+    if (*shape_slot == nullptr) {
+        MalString *keys[4] = {
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_INDEX),
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_INPUT),
+            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_GROUPS),
+            mal_intrinsic_ascii(vm, (const byte *) "indices"),
+        };
+        *shape_slot = mal_shape_from_string_keys(&vm->heap, keys, has_indices ? 4 : 3);
+    }
+
+#if !MAL_PERF_STATS
+    if (!has_indices && layout->count == 0 && ngroups <= (i32) MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        MalValue input = mal_value_from_string(s);
+        MalArrayObject *array = mal_array_object_new_shaped_cell(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+            *shape_slot, 3, (u32) ngroups);
+        MalValue *fields = (MalValue *) array->object_storage.external->fields;
+        fields[0] = mal_value_from_i32(caps[0]);
+        fields[1] = input;
+        fields[2] = mal_value_new_undefined();
+        // Allocation cannot collect or enter JS. A concurrent marker may observe
+        // spare slots, and the whole match makes this vector pointer-bearing.
+        if (mal_heap_concurrent_objects_possible() && vm->heap.concurrent_objects) {
+            for (i32 i = 0; i < ngroups; ++i) array->elements[i] = mal_value_new_undefined();
+        }
+        regexp_capture_values(vm, s, caps, ngroups, array->elements);
+        array->dense_count = (u32) ngroups;
+        array->length = (u32) ngroups;
+        if (mal_heap_mark_is_old(array->object.header.mark)) {
+            mal_gc_card(&array->object.header, input);
+            for (i32 i = 0; i < ngroups; ++i) mal_gc_card(&array->object.header, array->elements[i]);
+        }
+        return mal_value_from_array_object(array);
+    }
+#endif
+    return regexp_new_result_from_values(vm, s, caps, ngroups, *shape_slot, layout, has_indices);
+}
+
 // Shapes RegExpBuiltinExec's result for a match whose lastIndex effects are done.
 // `match_caps` holds the first 32 capture pairs; a wider match reads all of them
 // from the matcher's retained copy.
@@ -1296,7 +1382,6 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
     MalVm *vm, MalRegExpObject *re, MalString *s, RegexpBuiltinExecResult result_kind,
     const int32_t *match_caps, int32_t ngroups, RegexpCaptureProjection *projection
 ) {
-    bool has_indices = (re->flag_bits & MAL_REGEXP_JS_HAS_INDICES) != 0;
     const int32_t *caps = match_caps;
     int32_t *heap_caps = nullptr;
     if (ngroups > 32) {
@@ -1419,58 +1504,9 @@ static inline __attribute__((always_inline)) MalValue regexp_builtin_exec_result
         // repeating RegExpBuiltinExec and its lastIndex effects.
     }
 
-    MalRegExpGroupLayout *layout = regexp_group_layout(vm, re);
-    if (layout == nullptr) {
-        if (heap_caps != nullptr) free(heap_caps);
-        return mal_value_new_undefined();
-    }
-    // Allocation never collects, so the pieces wait in C storage until the result is
-    // created with all of them in one step. Creation order is unobservable: the
-    // result, its groups and its indices stay private until returned.
-    MalValue inline_elements[32];
-    MalValue *elements = inline_elements;
-    if (ngroups > 32) {
-        elements = malloc(sizeof(MalValue) * (usize) ngroups);
-        if (elements == nullptr) {
-            free(heap_caps);
-            regexp_throw_string_length(vm);
-            return mal_value_new_undefined();
-        }
-    }
-    MalValue indices = has_indices ? regexp_build_indices(vm, layout, caps, ngroups, elements)
-        : mal_value_new_undefined();
-    for (int32_t i = 0; i < ngroups; i++) {
-        int32_t cs = caps[2 * i];
-        int32_t ce = caps[2 * i + 1];
-        elements[i] = cs < 0 ? mal_value_new_undefined() : regexp_substring(vm, s, cs, ce);
-    }
-    MalValue named_values[4] = {
-        mal_value_from_f64((f64) match_start),
-        mal_value_from_string(s),
-        layout->count == 0 ? mal_value_new_undefined()
-            : regexp_build_groups(vm, layout, elements, (u32) ngroups),
-        indices,
-    };
-    MalShape **shape_slot = has_indices
-        ? &vm->regexp_result_indices_shape
-        : &vm->regexp_result_shape;
-    u32 named_count = has_indices ? 4 : 3;
-    if (*shape_slot == nullptr) {
-        MalString *keys[4] = {
-            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_INDEX),
-            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_INPUT),
-            mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_GROUPS),
-            mal_intrinsic_ascii(vm, (const byte *) "indices"),
-        };
-        *shape_slot = mal_shape_from_string_keys(&vm->heap, keys, named_count);
-    }
-    MalArrayObject *array = mal_array_object_new_shaped_from_values(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-        *shape_slot, named_values, named_count, elements, (u32) ngroups);
-    if (elements != inline_elements) free(elements);
-
+    MalValue result = regexp_new_result(vm, re, s, caps, ngroups);
     if (heap_caps != nullptr) free(heap_caps);
-    return mal_value_from_array_object(array);
+    return result;
 }
 
 // RegExpBuiltinExec(R, S) from its flags on, for the lastIndex its caller read and

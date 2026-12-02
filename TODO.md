@@ -651,8 +651,8 @@ distinct when measuring text work.
       parsing -15.8%, route decoding -12.7%), but loose versions, full x-ranges,
       comparators and hyphen ranges still take the general engine, and semver parsing
       runs at 2.4x Node's instructions. An isolated one-capture route hit costs about
-      1,373 instructions against Node's 805 and Bun's 630; profile full-result
-      construction on that caller.
+      1,297 instructions against Node's 789 and Bun's 641 after writing capture
+      strings directly into the result. Profile the matcher and result property reads.
 
 - [ ] Reuse one-unit strings above 0xFF. `mal_intrinsic_code_unit` caches units up to
       0xFF only, so `str[i]`, `charAt`, `for...of` and the String iterator allocate a
