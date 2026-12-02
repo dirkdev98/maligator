@@ -216,7 +216,7 @@ static MalValue async_hook_toggle(MalVm *vm, MalValue receiver, bool enable) {
             "Value of \"this\" must be of type AsyncHook", "ERR_INVALID_THIS");
         return mal_value_new_undefined();
     }
-    MalArrayObject *enabled = async_enabled_hooks(vm, true);
+    MalArrayObject *enabled = async_enabled_hooks(vm, enable);
     if (enabled == nullptr) return receiver;
     u32 length = mal_array_object_length(enabled);
     u32 found = length;
@@ -325,12 +325,35 @@ static MalValue async_trigger_async_id(
     return mal_value_from_f64((f64) vm->async_execution.trigger);
 }
 
+void mal_async_define_resource_class(MalVm *vm, MalValue prototype, const char *name,
+                                     i32 arity, MalNativeFunctionCallback construct) {
+    MalNativeFunctionObject *ctor = mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, name), arity, construct);
+    MalValue value = mal_value_from_native_function_object(ctor);
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    mal_native_function_object_set_constructor(ctor);
+    mal_intrinsic_define_data(vm, (MalObject *) ctor, "prototype", prototype, MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(prototype), "constructor", value,
+        MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_WRITABLE);
+    mal_gc_unroot(&root);
+}
+
 /* The bootstrap resource object that executionAsyncResource() reports outside any scope. */
 static MalValue async_execution_async_resource(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target;
-    return vm->async_execution.id != 0 ? vm->async_execution.resource
-        : mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    if (MAL_NODE_ASYNC_HOOKS && mal_value_is_callable(vm->async_execution.resource))
+        vm->async_execution.resource = mal_node_tick_resource(vm, vm->async_execution);
+    if (vm->async_execution.id != 0) return vm->async_execution.resource;
+    MalNativeFunctionObject *getter = mal_value_to_native_function_object(callee);
+    MalValue bootstrap = mal_native_function_object_get_slot(getter, 0);
+    if (mal_value_is_undefined(bootstrap)) {
+        bootstrap = mal_value_from_object(mal_intrinsic_new_object(vm));
+        mal_native_function_object_set_slot(getter, 0, bootstrap);
+    }
+    return bootstrap;
 }
 
 static MalValue async_destroy_job(
@@ -399,7 +422,8 @@ static MalValue async_resource_constructor(
     MalValue init_args[] = {mal_value_from_f64((f64) created->async_id),
         argc > 0 ? args[0] : mal_value_new_undefined(),
         mal_value_from_f64((f64) created->trigger_async_id), roots[3]};
-    async_hooks_emit(vm, HOOK_INIT, init_args, countof(init_args));
+    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+        vm->async_hook_emit(vm, HOOK_INIT, init_args, countof(init_args));
     MalValue instance = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[3];
     mal_gc_unroot(&root);
     return instance;
@@ -427,11 +451,11 @@ static MalValue async_resource_run_in_async_scope(
     MalRootSpan root;
     mal_gc_root(&root, &previous.resource, 1);
     vm->async_execution = (MalAsyncExecution) {state->async_id, state->trigger_async_id, receiver};
-    mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
+    if (MAL_NODE_ASYNC_HOOKS) mal_async_resource_emit_id(vm, HOOK_BEFORE, state->async_id);
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : mal_vm_call_value(vm, callback, this_arg, argc > 2 ? args + 2 : nullptr, argc > 2 ? argc - 2 : 0);
-    if (completion.kind != MAL_COMPLETION_THROW) {
+    if (MAL_NODE_ASYNC_HOOKS && completion.kind != MAL_COMPLETION_THROW) {
         mal_async_resource_emit_id(vm, HOOK_AFTER, state->async_id);
         if (vm->completion.kind == MAL_COMPLETION_THROW) completion = vm->completion;
     }
@@ -463,6 +487,7 @@ static MalValue async_resource_emit_destroy(
     (void) args; (void) argc; (void) new_target;
     MalAsyncResourceState *state = async_resource_require_receiver(vm, receiver, callee);
     if (state == nullptr) return mal_value_new_undefined();
+    if (!MAL_NODE_ASYNC_HOOKS) return receiver;
     // Node queues destroy hooks and runs those enabled when the queue drains.
     MalValue id = mal_value_from_f64((f64) state->async_id);
     MalValue job = mal_value_from_native_function_object(async_function_with_slots(
@@ -936,52 +961,13 @@ static MalValue async_local_storage_snapshot(
         vm, "bound", 1, async_snapshot_call, &context, 1));
 }
 
-/* ------------------------------------------------------------------------- */
-/* Installer                                                                 */
-/* ------------------------------------------------------------------------- */
-
-void mal_host_install_node_async_hooks(
-    MalVm *vm, const MalHostInstallSlot *slots, i32 count,
-    const MalHostLaunchContext *launch) {
-    (void) launch;
-    if (mal_node_module_install_cached(vm, "node:async_hooks", slots, count)) return;
-    enum {
-        MODULE,
-        RESOURCE_PROTO,
-        RESOURCE_CTOR,
-        STORAGE_PROTO,
-        STORAGE_CTOR,
-        SCOPE_PROTO,
-        SCOPE_CTOR,
-        RESOURCE_BRAND,
-        STORAGE_BRAND,
-        SCOPE_BRAND,
-        TEMP,
-        ROOT_COUNT,
-    };
-    MalValue roots[ROOT_COUNT];
-    for (i32 i = 0; i < ROOT_COUNT; i++) {
-        roots[i] = mal_value_new_undefined();
-    }
+static void async_install_resource_class(MalVm *vm, MalObject *cache) {
+    enum { RESOURCE_BRAND, RESOURCE_PROTO, RESOURCE_CTOR, TEMP, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, roots, ROOT_COUNT);
-
-    roots[RESOURCE_BRAND] =
-        mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
-    roots[STORAGE_BRAND] =
-        mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
-    roots[SCOPE_BRAND] =
-        mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
-    roots[RESOURCE_PROTO] = mal_value_from_object(mal_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
-    roots[STORAGE_PROTO] = mal_value_from_object(mal_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
-    roots[SCOPE_PROTO] = mal_value_from_object(mal_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
-
+    mal_gc_root(&root, roots, countof(roots));
+    roots[RESOURCE_BRAND] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    roots[RESOURCE_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalNativeFunctionObject *resource_constructor =
         async_function_with_brand(
             vm, "AsyncResource", 1, async_resource_constructor,
@@ -1027,6 +1013,51 @@ void mal_host_install_node_async_hooks(
     mal_intrinsic_define_data(
         vm, (MalObject *) resource_constructor, (const byte *) "bind",
         roots[TEMP], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+
+    mal_intrinsic_define_data(vm, cache, "AsyncResource", roots[RESOURCE_CTOR], MAL_PROPERTY_NONE);
+    mal_gc_unroot(&root);
+}
+
+MalValue mal_node_async_resource_class(MalVm *vm) {
+    static const MalNodeExportInstaller exports[] = {async_install_resource_class};
+    mal_node_module_install_selected(vm, "nodeAsyncResourceClass", nullptr, 0, exports, countof(exports));
+    MalValue cache = mal_node_module_get_cached(vm, "nodeAsyncResourceClass");
+    return mal_object_get_own(mal_value_to_object(cache), mal_intrinsic_static_string_key(vm, "AsyncResource")).desc.value;
+}
+
+void mal_host_install_node_async_hooks(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count,
+    const MalHostLaunchContext *launch) {
+    (void) launch;
+    if (mal_node_module_install_cached(vm, "node:async_hooks", slots, count)) return;
+    enum {
+        MODULE,
+        STORAGE_PROTO,
+        STORAGE_CTOR,
+        SCOPE_PROTO,
+        SCOPE_CTOR,
+        STORAGE_BRAND,
+        SCOPE_BRAND,
+        TEMP,
+        ROOT_COUNT,
+    };
+    MalValue roots[ROOT_COUNT];
+    for (i32 i = 0; i < ROOT_COUNT; i++) {
+        roots[i] = mal_value_new_undefined();
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, roots, ROOT_COUNT);
+
+    roots[STORAGE_BRAND] =
+        mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    roots[SCOPE_BRAND] =
+        mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    roots[STORAGE_PROTO] = mal_value_from_object(mal_object_new(
+        &vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
+    roots[SCOPE_PROTO] = mal_value_from_object(mal_object_new(
+        &vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
 
     MalValue scope_constructor_slots[] = {
         roots[STORAGE_BRAND], roots[SCOPE_BRAND]};
@@ -1138,7 +1169,7 @@ void mal_host_install_node_async_hooks(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
     mal_intrinsic_define_data(
         vm, mal_value_to_object(roots[MODULE]), (const byte *) "AsyncResource",
-        roots[RESOURCE_CTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
+        mal_node_async_resource_class(vm), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
             MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(
         vm, mal_value_to_object(roots[MODULE]),
@@ -1161,9 +1192,9 @@ void mal_host_install_node_async_hooks(
     roots[TEMP] = mal_value_from_native_function_object(
         async_function_with_slots(vm, "triggerAsyncId", 0, async_trigger_async_id, nullptr, 0));
     mal_intrinsic_define_data(vm, module, (const byte *) "triggerAsyncId", roots[TEMP], exported);
-    roots[SCOPE_BRAND] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalValue bootstrap = MAL_VALUE_UNDEFINED;
     roots[TEMP] = mal_value_from_native_function_object(async_function_with_slots(
-        vm, "executionAsyncResource", 0, async_execution_async_resource, &roots[SCOPE_BRAND], 1));
+        vm, "executionAsyncResource", 0, async_execution_async_resource, &bootstrap, 1));
     mal_intrinsic_define_data(vm, module, (const byte *) "executionAsyncResource", roots[TEMP], exported);
     static const char *const providers[] = {
         "NONE", "DIRHANDLE", "DNSCHANNEL", "ELDHISTOGRAM", "FILEHANDLE", "FILEHANDLECLOSEREQ",

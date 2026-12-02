@@ -16,6 +16,7 @@ import {
 	HTTP_SERVER_INSTALLER,
 	HTTP_WITHOUT_WEBSOCKET_INSTALLER,
 	imageUsesHost,
+	NODE_BUILTIN_LOADER_INSTALLER,
 	NODE_CONSOLE_HOOKS_INSTALLER,
 	NODE_ERROR_HOOKS_INSTALLER,
 	NODE_FETCH_BODY_BUFFER_INSTALLER,
@@ -120,12 +121,26 @@ const RUST_STD_FREE_INSTALLERS = new Set([
 	...RUST_INTL_INSTALLERS,
 ]);
 
+// Wire workers and runtime eval can request a builtin absent from the outer image.
+const ASYNC_HOOKS_INSTALLERS = new Set([
+	hostInstallerSymbol("node:async_hooks"),
+	NODE_BUILTIN_LOADER_INSTALLER,
+	WORKER_THREADS_INSTALLER_SYMBOL,
+	hostInstallerSymbol("node:cluster"),
+	hostInstallerSymbol("maligator:internal/workers"),
+]);
+
 export function resolveNativeHostFeatures(
 	images: ReadonlyArray<RuntimeImage["hostInstalls"]>,
 	resolvesInstallers = false,
 ): Required<NativeHostFeatures> {
 	return {
 		usesHost: resolvesInstallers || images.some(imageUsesHost),
+		usesAsyncHooks:
+			resolvesInstallers ||
+			images.some((installs) =>
+				installs.some(({ installer }) => ASYNC_HOOKS_INSTALLERS.has(installer)),
+			),
 		usesUrlParser: resolvesInstallers || images.some(imageUsesUrlParser),
 		usesTlsOrCrypto:
 			resolvesInstallers ||

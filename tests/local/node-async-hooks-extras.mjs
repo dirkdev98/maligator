@@ -1,4 +1,5 @@
 import {
+	AsyncLocalStorage,
 	AsyncResource,
 	asyncWrapProviders,
 	createHook,
@@ -139,7 +140,14 @@ const tracing = createHook({
 		const label = type + tracked.size;
 		tracked.set(id, label);
 		resources.set(id, resource);
-		trace.push(["init", label, name(trigger), name(executionAsyncId())]);
+		trace.push([
+			"init",
+			label,
+			name(trigger),
+			name(executionAsyncId()),
+			resource.constructor.name,
+			Object.getPrototypeOf(resource) === resource.constructor.prototype,
+		]);
 	},
 	before(id) {
 		if (tracked.has(id))
@@ -175,6 +183,133 @@ setTimeout(function () {
 		setTimeout(() => {
 			tracing.disable();
 			console.log(JSON.stringify(trace));
+			traceResourceConstructors().then(traceTicks);
 		}, 1);
 	});
 }, 1);
+
+async function traceResourceConstructors() {
+	const timer = setTimeout(() => {}, 60_000);
+	clearTimeout(timer);
+	const immediate = setImmediate(() => {});
+	clearImmediate(immediate);
+	const constructors = [];
+	await new Promise((done) => {
+		const idle = new timer.constructor(
+			function (arg) {
+				constructors.push([this === idle, arg, this.hasRef()]);
+				new immediate.constructor(
+					function (value) {
+						constructors.push([this.constructor === immediate.constructor, value]);
+						done();
+					},
+					["immediate"],
+				);
+			},
+			1,
+			["timeout"],
+			false,
+			false,
+		);
+		const before = new AsyncResource("before refresh").asyncId();
+		constructors.push([
+			idle.hasRef(),
+			idle.ref() === idle,
+			idle.refresh() === idle,
+			new AsyncResource("after refresh").asyncId() - before,
+		]);
+	});
+	console.log("timer resource constructors", JSON.stringify(constructors));
+}
+
+async function traceTicks() {
+	const tickTrace = [];
+	const tickIds = new Map();
+	const context = new AsyncLocalStorage();
+	await new Promise((done) => {
+		const parent = executionAsyncId();
+		process.nextTick(function first(value) {
+			const resource = executionAsyncResource();
+			tickTrace.push([
+				"first read without a hook",
+				resource.constructor.name,
+				resource.callback === first,
+				resource.args,
+				executionAsyncId() > 0,
+				triggerAsyncId() === parent,
+				resource === executionAsyncResource(),
+				value,
+			]);
+			done();
+		}, "first argument");
+	});
+	function original() {
+		tickTrace.push("original");
+	}
+	await new Promise((done) => {
+		function scheduled() {
+			tickTrace.push("scheduled");
+		}
+		process.nextTick(scheduled);
+		const late = createHook({
+			before() {
+				const resource = executionAsyncResource();
+				if (resource.callback !== scheduled) return;
+				resource.callback = () => {
+					tickTrace.push("replaced in before");
+					late.disable();
+					done();
+				};
+			},
+		}).enable();
+	});
+	let hook;
+	await new Promise((done) => {
+		hook = createHook({
+			init(id, type, trigger, resource) {
+				if (type !== "TickObject") return;
+				const label = tickIds.size;
+				tickIds.set(id, { label, resource });
+				tickTrace.push([
+					"init",
+					label,
+					tickIds.get(trigger)?.label,
+					resource.constructor.name,
+					resource.constructor.prototype === Object.getPrototypeOf(resource),
+					resource.args,
+				]);
+				if (resource.callback === original) {
+					context.enterWith("inside init");
+					resource.args = ["replacement", 42];
+					resource.callback = function (...args) {
+						tickTrace.push([
+							"callback",
+							this === undefined,
+							executionAsyncResource() === resource,
+							context.getStore(),
+							args,
+						]);
+						process.nextTick(done);
+					};
+				}
+			},
+			before(id) {
+				const tick = tickIds.get(id);
+				if (tick)
+					tickTrace.push([
+						"before",
+						tick.label,
+						executionAsyncId() === id,
+						executionAsyncResource() === tick.resource,
+					]);
+			},
+			after(id) {
+				const tick = tickIds.get(id);
+				if (tick) tickTrace.push(["after", tick.label, executionAsyncId() === id]);
+			},
+		}).enable();
+		context.run("registration", () => process.nextTick(original, "original argument"));
+	});
+	hook.disable();
+	console.log("nextTick resource dispatch", JSON.stringify(tickTrace));
+}

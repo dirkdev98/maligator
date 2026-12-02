@@ -61,6 +61,11 @@ typedef struct MalJob {
             MalHostJobFn fn;
             void *data;
             MalValue argument;
+            /* Tick callbacks carry the trigger low word in data. */
+            u64 tick_id;
+#if UINTPTR_MAX < UINT64_MAX
+            u32 tick_trigger_high;
+#endif
         } host;
     } as;
 } MalJob;
@@ -136,6 +141,8 @@ void mal_vm_enqueue_host_job(
     MalVm *vm, MalHostJobFn fn, void *data, bool is_reject, MalValue argument);
 
 /** Queue a host tick with one traced argument and caller-owned data. */
+void mal_vm_enqueue_tick_callback(MalVm *vm, MalHostJobFn fn, MalValue callback, u64 id, u64 trigger);
+
 void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument);
 
 /** Call a Node callback with no arguments when the next tick queue drains. */

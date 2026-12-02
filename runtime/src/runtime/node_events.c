@@ -1070,7 +1070,7 @@ static MalValue ee_resource_constructor(
         if (!mal_value_is_undefined(name)) roots[1] = name;
     }
     MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    MalValue constructor = mal_native_function_object_get_slot(function, 1);
+    MalValue constructor = mal_node_async_resource_class(vm);
     MalValue resource_args[] = {roots[1], roots[3]};
     MalCompletion completion = mal_vm_construct_value(vm, constructor, resource_args, 2);
     if (completion.kind == MAL_COMPLETION_THROW) goto done;
@@ -1863,22 +1863,19 @@ void mal_host_install_node_events(
                               (const byte *) "errorMonitor", roots[4], EE_WEC);
     mal_gc_unroot(&static_root);
 
-    mal_host_install_node_async_hooks(vm, nullptr, 0, launch);
-    MalValue async_module = mal_node_module_get_cached(vm, "node:async_hooks");
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
-    MalPropertyLookup async_constructor = mal_object_get_own(mal_value_to_object(async_module), ee_name_key(vm, "AsyncResource"));
     roots[5] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_static_ascii(vm, (const byte *) "events.asyncResource")));
     roots[6] = mal_value_from_object(mal_object_new(&vm->heap, prototype));
-    MalValue resource_slots[] = {roots[5], async_constructor.desc.value};
     MalNativeFunctionObject *resource_constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
-        function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitterAsyncResource"), 1, ee_resource_constructor, resource_slots, 2);
+        function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) "EventEmitterAsyncResource"), 1, ee_resource_constructor, &roots[5], 1);
     mal_native_function_object_set_constructor(resource_constructor);
     roots[7] = mal_value_from_native_function_object(resource_constructor);
     mal_intrinsic_define_data(vm, (MalObject *) resource_constructor, (const byte *) "prototype", roots[6], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[6]), (const byte *) "constructor", roots[7], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     roots[8] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
-        function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) "emit"), 1, ee_resource_emit, resource_slots, 1));
+        function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) "emit"), 1, ee_resource_emit, &roots[5], 1));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[6]), (const byte *) "emit", roots[8], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalValue resource_slots[] = {roots[5], MAL_VALUE_UNDEFINED};
     const char *resource_names[] = {"asyncResource", "asyncId", "triggerAsyncId", "emitDestroy"};
     for (usize index = 0; index < countof(resource_names); index++) {
         resource_slots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) resource_names[index]));

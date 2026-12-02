@@ -1,4 +1,5 @@
 #include "node_process.h"
+#include "node_async_hooks.h"
 #include "node_warning.h"
 #include "node_process_env.h"
 #include "node_child_process_ipc.h"
@@ -254,6 +255,95 @@ static MalValue mal_process_hrtime(
     return result;
 }
 
+enum { NODE_TICK_PROTO, NODE_TICK_ID, NODE_TICK_TRIGGER, NODE_TICK_CLASS_SLOTS };
+
+static MalValue node_tick_constructor(MalVm *, MalValue, const MalValue *, i32, MalValue, MalValue);
+
+static MalArrayObject *node_tick_class(MalVm *vm) {
+    if (mal_value_is_undefined(vm->async_resource_key))
+        vm->async_resource_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    MalObject *owner = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    MalValue cache;
+    if (mal_object_get_private(owner, mal_value_to_symbol(vm->async_resource_key), &cache))
+        return mal_value_to_array_object(cache);
+    MalValue slots[NODE_TICK_CLASS_SLOTS] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, slots, countof(slots));
+    slots[NODE_TICK_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    slots[NODE_TICK_ID] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "async_id_symbol")));
+    slots[NODE_TICK_TRIGGER] = mal_value_from_symbol(mal_symbol_new(&vm->heap, mal_intrinsic_ascii(vm, "trigger_async_id_symbol")));
+    mal_async_define_resource_class(vm, slots[NODE_TICK_PROTO], "TickObject", 4, node_tick_constructor);
+    cache = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), slots, countof(slots)));
+    MalRootSpan cache_root;
+    mal_gc_root(&cache_root, &cache, 1);
+    mal_object_add_private(owner, mal_key_from_value(vm->async_resource_key), cache);
+    mal_gc_unroot(&cache_root);
+    mal_gc_unroot(&root);
+    return mal_value_to_array_object(cache);
+}
+
+static MalValue node_tick_object(MalVm *vm, MalObject *proto, MalValue callback, MalValue arguments,
+                                 MalValue id, MalValue trigger) {
+    MalArrayObject *type = node_tick_class(vm);
+    if (proto == nullptr) proto = mal_value_to_object(type->elements[NODE_TICK_PROTO]);
+    MalValue tick = mal_value_from_object(mal_object_new(&vm->heap, proto));
+    MalRootSpan root;
+    mal_gc_root(&root, &tick, 1);
+    MalObject *object = mal_value_to_object(tick);
+    MalPropertyDesc desc = mal_intrinsic_data_desc(id, MAL_PROCESS_VISIBLE);
+    mal_object_define_own(object, mal_key_from_value(type->elements[NODE_TICK_ID]), &desc);
+    desc.value = trigger;
+    mal_object_define_own(object, mal_key_from_value(type->elements[NODE_TICK_TRIGGER]), &desc);
+    mal_intrinsic_define_data(vm, object, "callback", callback, MAL_PROCESS_VISIBLE);
+    mal_intrinsic_define_data(vm, object, "args", arguments, MAL_PROCESS_VISIBLE);
+    mal_gc_unroot(&root);
+    return tick;
+}
+
+static MalValue node_tick_constructor(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+                                      MalValue new_target, MalValue callee) {
+    (void) receiver; (void) callee;
+    if (mal_value_is_undefined(new_target)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Class constructor TickObject cannot be invoked without 'new'");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalObject *proto;
+    if (!mal_vm_get_prototype_from_constructor(vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &proto))
+        return MAL_VALUE_UNDEFINED;
+    return node_tick_object(vm, proto, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED,
+        argc > 1 ? args[1] : MAL_VALUE_UNDEFINED, argc > 2 ? args[2] : MAL_VALUE_UNDEFINED,
+        argc > 3 ? args[3] : MAL_VALUE_UNDEFINED);
+}
+
+static void node_tick_dispatch(MalVm *vm, MalValue tick) {
+    MalValue roots[6] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+        !mal_vm_get_property(vm, tick, mal_intrinsic_string_key(vm, "callback"), &roots[0]) ||
+        !mal_vm_get_property(vm, tick, mal_intrinsic_string_key(vm, "args"), &roots[1])) goto done;
+    if (mal_value_is_undefined(roots[1])) {
+        mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, nullptr, 0);
+    } else {
+        MalValue length;
+        if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_string_key(vm, "length"), &length)) goto done;
+        // Node indexes short argument lists directly. Longer lists use their iterator.
+        f64 count = mal_ops_is_number(length) ? mal_ops_number_as_f64(length) : 0;
+        if (count >= 1 && count <= 4 && count == (i32) count) {
+            for (i32 i = 0; i < (i32) count; i++)
+                if (!mal_vm_get_property(vm, roots[1], mal_key_index((u32) i), &roots[2 + i])) goto done;
+            mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 2, (i32) count);
+        } else {
+            mal_vm_op_call_spread_iterable(vm, roots[0], MAL_VALUE_UNDEFINED, roots[1], nullptr, 0);
+        }
+    }
+done:
+    mal_gc_unroot(&root);
+}
+
 static MalValue mal_process_next_tick_task(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
@@ -272,33 +362,87 @@ static MalValue mal_process_next_tick_task(
     return completion.value;
 }
 
+MalValue mal_node_tick_resource(MalVm *vm, MalAsyncExecution execution) {
+    MalValue callback = execution.resource;
+    MalValue arguments = MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, &arguments, 1);
+    if (mal_value_is_native_function_object(callback)) {
+        MalNativeFunctionObject *fn = mal_value_to_native_function_object(callback);
+        if (mal_native_function_object_callback(fn) == mal_process_next_tick_task) {
+            callback = fn->slots[0];
+            arguments = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+                fn->slots + 1, (u32) fn->slot_count - 1));
+        }
+    }
+    MalValue resource = node_tick_object(vm, nullptr, callback, arguments,
+        mal_value_from_f64((f64) execution.id), mal_value_from_f64((f64) execution.trigger));
+    mal_gc_unroot(&root);
+    return resource;
+}
+
+static void node_tick_run(MalVm *vm, void *data, MalValue callback, bool rejected) {
+    (void) rejected;
+    if (!MAL_NODE_ASYNC_HOOKS) {
+        u64 parent = vm->async_execution.id;
+        vm->async_execution.id = *(u64 *) data;
+        mal_vm_call_cached_checked(vm, callback, MAL_VALUE_UNDEFINED, nullptr, 0);
+        vm->async_execution.id = parent;
+        return;
+    }
+    u64 id = vm->async_execution.id;
+    if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_BEFORE)) != 0, 0))
+        mal_async_resource_emit_id(vm, HOOK_BEFORE, id);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalValue resource = vm->async_execution.resource;
+        if (mal_value_is_callable(resource))
+            mal_vm_call_cached_checked(vm, resource, MAL_VALUE_UNDEFINED, nullptr, 0);
+        else node_tick_dispatch(vm, resource);
+    }
+    if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
+        vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_async_resource_emit_id(vm, HOOK_AFTER, id);
+}
+
+static void node_enqueue_tick_init(MalVm *vm, MalValue callback, u64 id, u64 trigger) {
+    MalAsyncContext *context = vm->async_context;
+    MalValue roots[] = {callback, mal_async_internal_value((MalHeapHeader *) context)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = mal_node_tick_resource(vm, (MalAsyncExecution) {id, trigger, callback});
+    mal_async_emit_init(vm, "TickObject", (MalAsyncExecution) {id, trigger, roots[0]});
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        // An init hook may enter a new store after the tick captured its context.
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope, context);
+        mal_vm_enqueue_tick_callback(vm, node_tick_run, roots[0], id, trigger);
+        mal_async_context_scope_exit(vm, &scope);
+    }
+    mal_gc_unroot(&root);
+}
+
 static MalValue mal_process_next_tick(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee) {
     (void) self;
-    (void) nt;
-    (void) callee;
+    (void) nt; (void) callee;
     if (argc < 1 || !mal_value_is_callable(args[0])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "nextTick callback must be a function");
         return mal_value_new_undefined();
     }
-    if (argc == 1) {
-        mal_vm_enqueue_next_tick(vm, args[0]);
-        return MAL_VALUE_UNDEFINED;
-    }
-    MalValue task = mal_value_from_native_function_object(
-        mal_native_function_object_new_with_slots(
-            &vm->heap,
-            mal_value_to_object(
-                vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "nextTick"),
-            mal_process_next_tick_task, args, argc));
-    MalRootSpan root;
-    mal_gc_root(&root, &task, 1);
-    mal_vm_enqueue_next_tick(vm, task);
-    mal_gc_unroot(&root);
-    return mal_value_new_undefined();
+    MalValue task = args[0];
+    if (argc > 1)
+        task = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "nextTick"), mal_process_next_tick_task, args, argc));
+    u64 id = vm->async_next_id++;
+    u64 trigger = vm->async_execution.id;
+    if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & (1u << HOOK_INIT)) != 0, 0))
+        node_enqueue_tick_init(vm, task, id, trigger);
+    else mal_vm_enqueue_tick_callback(vm, node_tick_run, task, id, trigger);
+    return MAL_VALUE_UNDEFINED;
 }
 
 static void mal_process_emit(MalVm *vm, const char *event, MalValue argument);

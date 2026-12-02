@@ -149,6 +149,17 @@ static void mal_job_release(MalVm *vm, MalJob *job) {
     MAL_PERF_COUNT(promise_job_slab_block_frees);
 }
 
+static void mal_job_clear_context(MalJob *job) {
+    if (job->has_async_context) {
+        MalAsyncContext **context = &mal_job_block(job)->async_contexts[job->block_index];
+        if (mal_gc_marking_active) {
+            mal_gc_write_barrier(mal_value_from_heap(&(*context)->header));
+        }
+        *context = nullptr;
+        job->has_async_context = false;
+    }
+}
+
 static void mal_job_clear(MalJob *job) {
     if (job->kind == MAL_JOB_PROMISE_REACTION ||
         job->kind == MAL_JOB_PROMISE_COMBINATOR ||
@@ -179,14 +190,7 @@ static void mal_job_clear(MalJob *job) {
         job->as.thenable.resolve_fn = mal_value_new_undefined();
         job->as.thenable.reject_fn = mal_value_new_undefined();
     }
-    if (job->has_async_context) {
-        MalAsyncContext **context = &mal_job_block(job)->async_contexts[job->block_index];
-        if (mal_gc_marking_active) {
-            mal_gc_write_barrier(mal_value_from_heap(&(*context)->header));
-        }
-        *context = nullptr;
-        job->has_async_context = false;
-    }
+    mal_job_clear_context(job);
 }
 
 static void mal_job_recycle(MalVm *vm, MalJob *job) {
@@ -337,8 +341,55 @@ void mal_vm_enqueue_host_job(
     mal_job_enqueue(&vm->microtasks, mal_host_job_new(vm, fn, data, is_reject, argument));
 }
 
+static MalJob *mal_next_tick_slot(MalVm *vm) {
+    MalJobQueue *queue = &vm->next_ticks;
+    if (queue->head != nullptr || queue->tail == nullptr) {
+        MalJob *job = mal_job_new(vm, MAL_JOB_HOST_CALLBACK, false);
+        mal_job_enqueue(queue, job);
+        return job;
+    }
+    MalJob *job = queue->tail;
+    queue->head = job;
+    if (vm->async_context != nullptr) {
+        MalJobBlock *block = mal_job_block(job);
+        MalAsyncContext **contexts = block->async_contexts;
+        if (contexts == nullptr) contexts = mal_job_block_new_async_contexts(block);
+        contexts[job->block_index] = vm->async_context;
+        job->has_async_context = true;
+    }
+    g_job_reuses++;
+    MAL_PERF_COUNT(promise_job_slab_hits);
+    return job;
+}
+
+void mal_vm_enqueue_tick_callback(MalVm *vm, MalHostJobFn fn, MalValue callback, u64 id, u64 trigger) {
+    if (!MAL_NODE_ASYNC_HOOKS) {
+        MalJob *job = mal_host_job_new(vm, fn, nullptr, false, callback);
+        job->as.host.tick_id = id;
+        job->as.host.data = &job->as.host.tick_id;
+        mal_job_enqueue(&vm->next_ticks, job);
+        return;
+    }
+    MalJob *job = mal_next_tick_slot(vm);
+    job->as.host.fn = fn;
+    job->as.host.data = (void *) (uptr) trigger;
+    job->as.host.argument = callback;
+    job->as.host.tick_id = id;
+#if UINTPTR_MAX < UINT64_MAX
+    job->as.host.tick_trigger_high = (u32) (trigger >> 32);
+#endif
+}
+
 void mal_vm_enqueue_next_tick_job(MalVm *vm, MalHostJobFn fn, void *data, MalValue argument) {
-    mal_job_enqueue(&vm->next_ticks, mal_host_job_new(vm, fn, data, false, argument));
+    if (!MAL_NODE_ASYNC_HOOKS) {
+        mal_job_enqueue(&vm->next_ticks, mal_host_job_new(vm, fn, data, false, argument));
+        return;
+    }
+    MalJob *job = mal_next_tick_slot(vm);
+    job->as.host.fn = fn;
+    job->as.host.data = data;
+    job->as.host.argument = argument;
+    job->as.host.tick_id = 0;
 }
 
 static void mal_run_next_tick(MalVm *vm, void *data, MalValue callback, bool is_reject) {
@@ -620,7 +671,7 @@ static void mal_vm_enter_job_context(
 static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *vm, MalJob *job, bool reaction) {
     MalAsyncResourceScope scope;
     bool entered = false;
-    if (__builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
+    if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & MAL_ASYNC_PROMISE_CONTEXT) != 0, 0)) {
         MalValue target = mal_promise_capability_target(
             reaction ? job->as.reaction.cap_resolve : job->as.thenable.resolve_fn);
         if (mal_value_is_promise_object(target)) {
@@ -634,7 +685,7 @@ static inline __attribute__((always_inline)) bool mal_vm_run_promise_job(MalVm *
         else mal_vm_run_thenable_job(vm, job);
     }
     if (entered) mal_async_resource_leave(vm, &scope);
-    else if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
+    else if (MAL_NODE_ASYNC_HOOKS && __builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
              vm->completion.kind != MAL_COMPLETION_THROW) {
         // A hook enabled by this reaction sees its after event in the caller's scope.
         MalValue target = mal_promise_capability_target(
@@ -720,20 +771,88 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     }
 }
 
+// An empty checkpoint must not pay for the tick drain's rooted callback frame.
+static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
+    MalJobQueue *queue = &vm->next_ticks;
+    MalAsyncExecution caller = vm->async_execution;
+    MalValue roots[] = {caller.resource, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    bool tick_rooted = false;
+    MalAsyncContext *caller_context = vm->async_context;
+    MalAsyncContextScope scope;
+    bool scope_active = false;
+    while (queue->head != nullptr && !mal_gc_terminating()) {
+        MalJob *job = queue->head;
+        queue->head = job->next;
+        bool tick = job->as.host.tick_id != 0;
+        if (tick) {
+            roots[1] = job->as.host.argument;
+        } else {
+            if (queue->head == nullptr) queue->tail = nullptr;
+            vm->active_job = job;
+        }
+        bool needs_context = job->has_async_context || scope_active || vm->async_context != nullptr;
+        // Job contexts can be popped and replaced during the drain. Their roots
+        // must always sit above the root that lives for the whole tick drain.
+        if (!tick_rooted && (tick || needs_context)) {
+            mal_gc_root(&root, roots, countof(roots));
+            tick_rooted = true;
+        }
+        if (needs_context)
+            mal_vm_enter_job_context(vm, job, &scope, &scope_active, caller_context);
+        MalHostJobFn run = job->as.host.fn;
+        void *data = job->as.host.data;
+        if (tick) {
+            u64 trigger = (uptr) data;
+#if UINTPTR_MAX < UINT64_MAX
+            trigger |= (u64) job->as.host.tick_trigger_high << 32;
+#endif
+            vm->async_execution = (MalAsyncExecution) {job->as.host.tick_id, trigger, roots[1]};
+            mal_gc_write_barrier(roots[1]);
+            mal_job_clear_context(job);
+            // The rooted callback can hand its last queue slot to a successor.
+            if (queue->head != nullptr) mal_job_release(vm, job);
+            run(vm, data, roots[1], false);
+            vm->async_execution = caller;
+        } else {
+            run(vm, data, job->as.host.argument, false);
+            mal_job_recycle(vm, job);
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW &&
+            (vm->errors_forwarded || !mal_vm_report_uncaught(vm))) break;
+        vm->completion = mal_completion_normal();
+    }
+    if (queue->head == nullptr && queue->tail != nullptr) {
+        mal_job_release(vm, queue->tail);
+        queue->tail = nullptr;
+    }
+    if (scope_active) mal_async_context_scope_exit(vm, &scope);
+    else vm->async_context = caller_context;
+    if (tick_rooted) mal_gc_unroot(&root);
+}
+
 void mal_vm_finish_module_microtasks(MalVm *vm) {
     if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
 }
 
-void mal_vm_drain_microtasks(MalVm *vm) {
+static __attribute__((noinline)) void mal_vm_run_pending_jobs(MalVm *vm) {
     // Ticks queued by microtasks wait for the entire microtask checkpoint.
-    while ((mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0) &&
-        vm->completion.kind != MAL_COMPLETION_THROW && !mal_gc_terminating()) {
-        if (vm->next_ticks.head != nullptr) mal_vm_drain_queue(vm, &vm->next_ticks);
+    do {
+        if (vm->completion.kind == MAL_COMPLETION_THROW || mal_gc_terminating()) break;
+        if (vm->next_ticks.head != nullptr) {
+            if (MAL_NODE_ASYNC_HOOKS) mal_vm_drain_next_ticks(vm);
+            else mal_vm_drain_queue(vm, &vm->next_ticks);
+        }
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
         if (vm->unhandled_count > 0 && vm->next_ticks.head == nullptr && !mal_gc_terminating()) {
             mal_vm_report_unhandled_rejections(vm);
         }
-    }
+    } while (mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0);
+}
+
+void mal_vm_drain_microtasks(MalVm *vm) {
+    // Most reactor turns have no jobs, but still end the WeakRef keep-alive window.
+    if (mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0) mal_vm_run_pending_jobs(vm);
     mal_vm_clear_kept_objects(vm);
 }

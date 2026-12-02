@@ -56,6 +56,14 @@ static inline __attribute__((always_inline)) void mal_host_call_timer(
     MalVm *vm, MalAsyncExecution execution, MalAsyncContext *context,
     MalValue callback, const MalValue *args, i32 argc
 ) {
+    if (!MAL_NODE_ASYNC_HOOKS) {
+        // EventEmitterAsyncResource exposes the parent id even without hooks.
+        u64 parent = vm->async_execution.id;
+        if (!mal_value_is_undefined(execution.resource)) vm->async_execution.id = execution.id;
+        mal_vm_call_cached_checked(vm, callback, execution.resource, args, argc);
+        vm->async_execution.id = parent;
+        return;
+    }
     if (context != nullptr || vm->async_context != nullptr || vm->async_execution.id != 0 ||
         (vm->async_hook_flags & (1u << HOOK_BEFORE))) {
         mal_async_call_resource(vm, execution, context, callback, args, argc);
@@ -64,7 +72,7 @@ static inline __attribute__((always_inline)) void mal_host_call_timer(
     // The first observation can happen inside the callback, including enabling
     // an after hook or entering a store.
     if (!mal_value_is_undefined(execution.resource)) vm->async_execution = execution;
-    mal_vm_call_value(vm, callback, execution.resource, args, argc);
+    mal_vm_call_cached_checked(vm, callback, execution.resource, args, argc);
     if (__builtin_expect((vm->async_hook_flags & (1u << HOOK_AFTER)) != 0, 0) &&
         !mal_value_is_undefined(execution.resource) && vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_async_resource_emit_id(vm, HOOK_AFTER, execution.id);

@@ -1177,10 +1177,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Once `URL.createObjectURL` exists, buffer.resolveObjectURL must look up registered
       `blob:nodedata:` ids.
 
-- [ ] Trace nextTick, filesystem requests, TCP handles, connects and asynchronous
-      writes in async_hooks. Cover await continuations, Promise species and
-      combinators. Match the Timeout and Immediate resource constructor names.
-      Report resource destruction, including GC-driven Promise destruction.
+- [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
+      shutdowns and queued writes in async_hooks. Cover await continuations,
+      Promise species and combinators. Report resource destruction, including
+      GC-driven Promise destruction.
       perf_hooks reports no GC, http or dns entries and no loop idle time, since
       the reactor does not expose its wait time.
 

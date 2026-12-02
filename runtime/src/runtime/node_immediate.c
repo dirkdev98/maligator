@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "async_context.h"
+#include "node_async_hooks.h"
 #include "gc.h"
 #include "heap_symbol.h"
 #include "intrinsics.h"
@@ -163,6 +164,35 @@ static void immediate_runtime_cleanup(MalVm *vm) {
     immediate_shape = nullptr;
 }
 
+static MalValue immediate_schedule(MalVm *vm, MalObject *prototype, MalValue callback,
+                                   const MalValue *args, i32 arg_count);
+
+static __attribute__((cold, noinline)) MalValue immediate_construct(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+                                    MalValue new_target, MalValue callee) {
+    (void) receiver; (void) callee;
+    if (mal_value_is_undefined(new_target)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Class constructor Immediate cannot be invoked without 'new'");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalObject *prototype;
+    if (!mal_vm_get_prototype_from_constructor(vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype))
+        return MAL_VALUE_UNDEFINED;
+    MalValue callback = argc > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (argc < 2 || mal_value_is_undefined(args[1]))
+        return immediate_schedule(vm, prototype, callback, nullptr, 0);
+    MalValue small[4], *items;
+    i32 count;
+    if (!mal_vm_create_list_from_array_like(vm, args[1], small, countof(small), &items, &count))
+        return MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, items, count);
+    MalValue handle = immediate_schedule(vm, prototype, callback, items, count);
+    mal_gc_unroot(&root);
+    if (items != small) free(items);
+    return handle;
+}
+
 static void immediate_prototype_install(MalVm *vm) {
     if (immediate_vm == vm) return;
     MalValue roots[] = {
@@ -172,6 +202,7 @@ static void immediate_prototype_install(MalVm *vm) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *prototype = mal_value_to_object(roots[0]);
+    mal_async_define_resource_class(vm, roots[0], "Immediate", 2, immediate_construct);
     mal_intrinsic_define_method_n(vm, prototype, "ref", 0, immediate_ref);
     mal_intrinsic_define_method_n(vm, prototype, "unref", 0, immediate_unref);
     mal_intrinsic_define_method_n(vm, prototype, "hasRef", 0, immediate_has_ref);
@@ -185,6 +216,37 @@ static void immediate_prototype_install(MalVm *vm) {
     mal_gc_unroot(&root);
 }
 
+static MalValue immediate_schedule(MalVm *vm, MalObject *prototype, MalValue callback,
+                                   const MalValue *args, i32 arg_count) {
+    MalNodeImmediate *immediate = malloc(sizeof(*immediate) + sizeof(MalValue) * (usize) arg_count);
+    if (immediate == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    *immediate = (MalNodeImmediate) {
+        .id = (i64) vm->async_next_id++,
+        .trigger_async_id = MAL_NODE_ASYNC_HOOKS ? vm->async_execution.id : 0,
+        .vm = vm,
+        .callback = callback,
+        .handle = MAL_VALUE_UNDEFINED,
+        .arg_count = arg_count,
+        .referenced = true,
+        .async_context = vm->async_context,
+        .previous = node_immediates_tail,
+    };
+    for (i32 i = 0; i < arg_count; i++) immediate->args[i] = args[i];
+    if (node_immediates_tail == nullptr) node_immediates = immediate;
+    else node_immediates_tail->next = immediate;
+    node_immediates_tail = immediate;
+    MalValue id_value = mal_value_from_f64((f64) immediate->id);
+    immediate->handle = mal_value_from_object(mal_object_new_shaped(
+        &vm->heap, prototype, immediate_shape, &id_value, 1));
+    MalValue handle = immediate->handle;
+    if (MAL_NODE_ASYNC_HOOKS && (vm->async_hook_flags & (1u << HOOK_INIT)))
+        mal_async_emit_init(vm, "Immediate", (MalAsyncExecution) {(u64) immediate->id, immediate->trigger_async_id, handle});
+    return handle;
+}
+
 static MalValue node_set_immediate(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -196,34 +258,7 @@ static MalValue node_set_immediate(
                            "setImmediate callback must be a function");
         return mal_value_new_undefined();
     }
-    i32 arg_count = argc - 1;
-    MalNodeImmediate *immediate = malloc(sizeof(*immediate) + sizeof(MalValue) * (usize) arg_count);
-    if (immediate == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    *immediate = (MalNodeImmediate) {
-        .id = (i64) vm->async_next_id++,
-        .trigger_async_id = vm->async_execution.id,
-        .vm = vm,
-        .callback = args[0],
-        .handle = MAL_VALUE_UNDEFINED,
-        .arg_count = arg_count,
-        .referenced = true,
-        .async_context = vm->async_context,
-        .previous = node_immediates_tail,
-    };
-    for (i32 i = 0; i < arg_count; i++) immediate->args[i] = args[i + 1];
-    if (node_immediates_tail == nullptr) node_immediates = immediate;
-    else node_immediates_tail->next = immediate;
-    node_immediates_tail = immediate;
-    MalValue id_value = mal_value_from_f64((f64) immediate->id);
-    immediate->handle = mal_value_from_object(mal_object_new_shaped(
-        &vm->heap, mal_value_to_object(immediate_prototype), immediate_shape, &id_value, 1));
-    MalValue handle = immediate->handle;
-    if (vm->async_hook_flags & (1u << HOOK_INIT))
-        mal_async_emit_init(vm, "Immediate", (MalAsyncExecution) {(u64) immediate->id, immediate->trigger_async_id, handle});
-    return handle;
+    return immediate_schedule(vm, mal_value_to_object(immediate_prototype), args[0], args + 1, argc - 1);
 }
 
 static MalValue node_clear_immediate(
