@@ -726,13 +726,13 @@ static bool usp_out_push(UspOut *o, c16 unit) {
     return mal_text_buffer_push(o, unit) == MAL_TEXT_BUFFER_OK;
 }
 
-static bool usp_form_unreserved(byte c) {
+static bool usp_form_unreserved(u8 c) {
     return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
         || c == '*' || c == '-' || c == '.' || c == '_';
 }
 
 /* Append one UTF-8 byte, form-urlencoded (space -> '+', unreserved literal, else %XX). */
-static bool usp_encode_byte(UspOut *o, byte c) {
+static bool usp_encode_byte(UspOut *o, u8 c) {
     static const char hex[] = "0123456789ABCDEF";
     if (c == ' ') return usp_out_push(o, '+');
     if (usp_form_unreserved(c)) return usp_out_push(o, (c16) c);
@@ -758,7 +758,7 @@ static bool usp_encode_append(UspOut *o, MalString *s) {
     byte *bytes = mal_string_to_utf8(s, &blen);
     if (bytes == nullptr) return false;
     bool ok = true;
-    for (usize i = 0; i < blen && ok; i++) ok = usp_encode_byte(o, bytes[i]);
+    for (usize i = 0; i < blen && ok; i++) ok = usp_encode_byte(o, (u8) bytes[i]);
     free(bytes);
     return ok;
 }

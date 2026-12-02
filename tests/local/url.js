@@ -244,8 +244,8 @@ check(
 	Object.getPrototypeOf(associatedParams) === URLSearchParams.prototype,
 );
 eq("url-searchParams-get", associatedParams.get("a"), "1");
-associatedParams.append("c", "a b");
-eq("url-searchParams-to-url", associated.search, "?a=1&b=2&c=a+b");
+associatedParams.append("c", "café noir");
+eq("url-searchParams-to-url", associated.search, "?a=1&b=2&c=caf%C3%A9+noir");
 associated.search = "?x=3&x=4";
 check("url-search-to-params identity", associated.searchParams === associatedParams);
 eq("url-search-to-params", associatedParams.toString(), "x=3&x=4");
