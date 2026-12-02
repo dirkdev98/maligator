@@ -847,6 +847,18 @@ bool mal_vm_get_own_property(
             vm, mal_value_to_proxy_object(object_value), key, present_out, desc_out);
     }
 
+    if (mal_value_heap_type(object_value) == MAL_HEAP_ARGUMENTS_OBJECT) {
+        MalArgumentsObject *arguments = (MalArgumentsObject *) mal_value_to_object(object_value);
+        MalPropertyLookup own = mal_object_get_own(&arguments->object, key);
+        if (own.present) {
+            *present_out = true;
+            *desc_out = own.desc;
+            i32 slot = mal_arguments_object_mapped_slot(arguments, key);
+            if (slot >= 0) desc_out->value = arguments->env->slots[slot];
+        }
+        return true;
+    }
+
     if (mal_vm_script_function_has_prototype(vm, object_value) &&
         (mal_vm_key_is_prototype(key) || mal_vm_key_is_legacy_function_property(key)) &&
         !mal_object_get_own(mal_value_to_object(object_value), key).present) {
@@ -944,11 +956,6 @@ bool mal_vm_get_own_property(
     if (lookup.present) {
         if (mal_object_storage_is_borrowed(object)) mal_object_materialize_borrowed_storage(object);
         *desc_out = lookup.desc;
-        if (mal_object_is_mapped_arguments(object)) {
-            MalArgumentsObject *arguments = (MalArgumentsObject *) object;
-            i32 slot = mal_arguments_object_mapped_slot(arguments, key);
-            if (slot >= 0) desc_out->value = arguments->env->slots[slot];
-        }
         *present_out = true;
     }
     return true;
@@ -6522,7 +6529,7 @@ static bool mal_vm_ordinary_get(MalVm *vm, MalObject *start, MalKey key, MalValu
     for (MalObject *cursor = start; cursor != nullptr;) {
         bool present;
         MalPropertyDesc desc;
-        if (cursor->header.type == MAL_HEAP_ARGUMENTS_OBJECT) {
+        if (mal_object_is_mapped_arguments(cursor)) {
             if (!mal_vm_get_own_property(vm, mal_value_from_object(cursor), key, &present, &desc)) {
                 return false;
             }
@@ -6643,12 +6650,10 @@ bool mal_vm_get_property_with_receiver(MalVm *vm, MalValue object_value, MalKey 
         }
     }
 
-    // Fast path for an ordinary object: it has no synthetic properties (those
-    // belong to arrays / typed arrays / functions / module namespaces) and is
-    // not a string-wrapper exotic, so skip both of those probes and go straight
-    // to the prototype-chain table lookup. This is the overwhelmingly common
-    // shape (object literals, class instances) and the property-access hot path.
-    if (mal_value_heap_type(object_value) == MAL_HEAP_OBJECT) {
+    // Mapped arguments overlay their parameter cells on stored own properties.
+    // Neither receiver needs the synthetic-property probes below.
+    if (mal_value_heap_type(object_value) == MAL_HEAP_OBJECT ||
+        mal_value_heap_type(object_value) == MAL_HEAP_ARGUMENTS_OBJECT) {
         return mal_vm_ordinary_get(vm, mal_value_to_object(object_value), key, receiver, out);
     }
 
@@ -6804,6 +6809,21 @@ bool mal_vm_set_process_env(MalVm *vm, MalValue env, MalKey key, MalValue value)
     return applied;
 }
 
+// Shapes keep attributes immutable, while table entries require this check on every overwrite.
+static inline bool mal_vm_can_overwrite_data(u8 flags) {
+    return (flags & (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS)) ==
+        MAL_PROPERTY_WRITABLE;
+}
+
+static void mal_vm_update_mapped_parameter(MalArgumentsObject *arguments, MalKey key, MalValue value) {
+    i32 slot = mal_arguments_object_mapped_slot(arguments, key);
+    if (slot >= 0) {
+        mal_gc_write_barrier(arguments->env->slots[slot]);
+        arguments->env->slots[slot] = value;
+        mal_gc_card(&arguments->env->header, value);
+    }
+}
+
 /**
  * Spec [[Set]] returning the boolean success (never throwing on a plain
  * rejection) used by Reflect.set: an accessor invokes its setter with the
@@ -6823,6 +6843,18 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
             mal_primordials_throw_property_mutation(
                 vm, "Cannot assign locked primordial property '", key);
             return false;
+        }
+        if (mal_object_is_mapped_arguments(object) && !object->is_prototype &&
+            !object->watched_method_proto && !object->primordial_locked &&
+            mal_object_overflow(object) != nullptr) {
+            MalTable *table = mal_object_overflow(object);
+            MalTableLookup own = mal_table_lookup(table, key);
+            if (own.present && mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) {
+                mal_table_entry_set_value(table, own.entry, value);
+                mal_gc_card(&object->header, value);
+                mal_vm_update_mapped_parameter((MalArgumentsObject *) object, key, value);
+                return true;
+            }
         }
         if (mal_object_is_process_environment(object))
             return mal_vm_set_process_env(vm, target, key, value);
@@ -7006,14 +7038,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
             MAL_DEFINE_OWN_APPLIED;
         if (applied &&
             mal_value_heap_type(receiver) == MAL_HEAP_ARGUMENTS_OBJECT) {
-            MalArgumentsObject *arguments =
-                (MalArgumentsObject *) mal_value_to_object(receiver);
-            i32 slot = mal_arguments_object_mapped_slot(arguments, key);
-            if (slot >= 0) {
-                mal_gc_write_barrier(arguments->env->slots[slot]);
-                arguments->env->slots[slot] = value;
-                mal_gc_card(&arguments->env->header, value);
-            }
+            mal_vm_update_mapped_parameter((MalArgumentsObject *) mal_value_to_object(receiver), key, value);
         }
         return applied;
     }
@@ -9215,24 +9240,13 @@ static bool mal_vm_dictionary_try_overwrite(
             };
         }
     }
-    if ((flags & (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS)) !=
-        MAL_PROPERTY_WRITABLE) {
+    if (!mal_vm_can_overwrite_data(flags)) {
         return false;
     }
     mal_table_entry_set_value(table, entry, value);
     mal_gc_card(&object->header, value);
     MAL_PERF_COUNT(ic_store_dictionary_direct_hits);
     return true;
-}
-
-/*
- * Shapes never change a property's attributes in place, so a row filled for a
- * writable data slot stays sound for every object of that shape, whether or not
- * the slot is enumerable or configurable (RegExp `lastIndex` is neither).
- */
-static inline bool mal_ic_store_slot_admits(u8 attrs) {
-    return (attrs & (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS)) ==
-        MAL_PROPERTY_WRITABLE;
 }
 
 /*
@@ -9302,7 +9316,7 @@ static void mal_vm_op_store_object_property_ic(
             &mal_vm_property_stub_cache(vm)[
                 mal_stub_hash(object->shape, key_value)];
         if (stub->shape == object->shape && stub->key == key_value &&
-            mal_ic_store_slot_admits(stub->attrs)) {
+            mal_vm_can_overwrite_data(stub->attrs)) {
             MAL_PERF_COUNT(ic_store_mega_hits);
             if (mal_object_note_prototype_mutation(object)) {
                 MAL_PERF_COUNT(prototype_epoch_define_invalidations);
@@ -9336,7 +9350,7 @@ static void mal_vm_op_store_object_property_ic(
         }
         i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_STORE_IC);
         // A store to a writable data slot cannot run a setter or change the shape.
-        if (idx >= 0 && mal_ic_store_slot_admits(object->shape->props[idx].attrs)) {
+        if (idx >= 0 && mal_vm_can_overwrite_data(object->shape->props[idx].attrs)) {
             MAL_PERF_COUNT(ic_store_shape_hits);
             const MalShapeProp *prop = &object->shape->props[idx];
             // Canonical string atoms and shape symbols share the VM/cache lifetime.
@@ -9458,7 +9472,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
         const MalPropertyStubEntry *stub =
             &vm->property_stub[mal_stub_hash(receiver->shape, key_value)];
         if (stub->shape == receiver->shape && stub->key == key_value &&
-            mal_ic_store_slot_admits(stub->attrs)) {
+            mal_vm_can_overwrite_data(stub->attrs)) {
             MAL_PERF_COUNT(ic_store_mega_hits);
             // Adopt a key on its second consecutive stub hit, as computed-key loads do,
             // so a site whose key changes once per phase serves it inline again.
