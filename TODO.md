@@ -245,6 +245,12 @@ static generated-code size and helper counts do not establish runtime cost.
       (1,539 of 26,951 class sites reuse a check; most repeated receivers have a call
       in between that may run JavaScript).
 
+- [ ] Keep specializations when inlining resolves their call. A sort whose array
+      argument becomes a literal after inlining resolves to the builtin
+      `Array.prototype.sort`, which takes no numeric comparator kernel, and an inlined
+      copy of a function drops its `Object.values` snapshot. The self-compile has one
+      such builtin sort with a callback, so no current workload pays for either yet.
+
 - [ ] Sink a returned private record to the `await` an async generator's `return expr`
       performs. Scalar replacement only materializes at a `return`, so such a record
       is now allocated with its stores intact, and a returned field read stays boxed.

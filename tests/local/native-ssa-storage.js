@@ -2020,7 +2020,10 @@ function scalarSort(left, right) {
 function sortScalarInput(values) {
 	return values.sort(scalarSort);
 }
-console.log("scalar-sort", sortScalarInput([12, 3, 8, -5]).join(","));
+// Inlined into this module body, a literal argument would resolve the sort to the
+// builtin, which takes no numeric comparator entry.
+globalThis.scalarSortInput = [12, 3, 8, -5];
+console.log("scalar-sort", sortScalarInput(globalThis.scalarSortInput).join(","));
 globalThis.scalarLeaf = scalarLeaf;
 const leafResults = [];
 for (let index = 0; index < 3; index++) {

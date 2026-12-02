@@ -15,7 +15,8 @@ import { CoreOptimizationReportBuilder } from "../src/compiler/core/core-optimiz
 import { CORE_PROGRAM_FLOW_ANALYSIS } from "../src/compiler/core/core-program-flow-analysis.ts";
 import type { CoreFunctionStore, CoreProgram } from "../src/compiler/core/core-store.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
-import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
+import { optimizeSemanticProgramToCore } from "../src/compiler/pipeline/compile-core-common.ts";
+import { analyzeEntrypoint } from "../src/compiler/pipeline/compile-program-common.ts";
 import { coreFunctionNamed, coreOperations } from "./helpers/core-inspection.ts";
 
 /** Block frequency of each `mark(n)` call in `subject`, by `n`. */
@@ -54,21 +55,22 @@ function compileModule<Result>(
 	try {
 		const entry = join(directory, "main.mjs");
 		writeFileSync(entry, source);
-		let result: Result | undefined;
-		compileEntrypoint(entry, {
-			buildConfig: resolveBuildConfig({}),
-			afterCoreOptimization(program, context) {
-				result = inspect(
-					program,
-					new CoreAnalysisManager(
-						program,
-						context,
-						new CoreOptimizationReportBuilder(program),
-					),
-				);
-			},
-		});
-		return result!;
+		// Core optimization is all these tests inspect; emitting the image would only add time.
+		const runPhase = <T>(_phase: string, run: () => T): T => run();
+		const { semantic, facts } = analyzeEntrypoint(
+			entry,
+			{ buildConfig: resolveBuildConfig({}) },
+			runPhase,
+		);
+		const { program, context } = optimizeSemanticProgramToCore(
+			semantic,
+			facts === undefined ? {} : { facts },
+			runPhase,
+		);
+		return inspect(
+			program,
+			new CoreAnalysisManager(program, context, new CoreOptimizationReportBuilder(program)),
+		);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -134,14 +136,19 @@ describe("static call frequencies", () => {
 
 describe("cross-call ranking by estimated frequency", () => {
 	it("spends a short budget on a hot caller's straight-line call before loops in callers that run once", () => {
-		const cold = Array.from({ length: 300 }, (_, index) => `cold${index}`);
+		// A larger callee lets fewer cold callers exhaust the cross-call budget.
+		const cold = Array.from({ length: 80 }, (_, index) => `cold${index}`);
+		const mixed = Array.from(
+			{ length: 4 },
+			(_, index) => `((value * ${index + 3} + 1) ^ (value >> ${(index % 5) + 1}))`,
+		).join(" + ");
 		// `hot` stays too large to inline, so its own call to `mix` remains a candidate.
 		const filler = Array.from(
 			{ length: 30 },
 			(_, index) => `total = (total * ${index + 3}) ^ (total >> ${(index % 5) + 1});`,
 		).join(" ");
 		const callsLeft = compileModule(
-			`function mix(value) { return ((value * 3 + 1) ^ (value >> 2)) - (value & 7); }
+			`function mix(value) { return ${mixed}; }
 			function hot(value) { let total = value; ${filler} return mix(total); }
 			${cold.map((name, index) => `function ${name}(values) { let total = ${index}; for (const value of values) total += mix(value); return total; }`).join("\n")}
 			let sum = 0;

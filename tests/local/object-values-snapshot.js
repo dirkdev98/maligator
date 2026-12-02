@@ -6,7 +6,14 @@ function survivingValueCount(record, flag, observe) {
 	observe(record);
 	return values.length;
 }
+// Never passed; the closure its branch creates keeps survivingValueIndex out of the
+// inliner, so its calls select its String-specialized entry.
+const COLD = Symbol("cold");
 function survivingValueIndex(record, flag, index, observe) {
+	if (flag === COLD) {
+		const cold = flag;
+		return () => cold;
+	}
 	const values = Object.values(record);
 	if (flag !== flag) observe(values);
 	observe(record);
