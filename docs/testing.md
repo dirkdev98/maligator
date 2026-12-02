@@ -448,8 +448,9 @@ into the same complete report a full run writes, and retains it for fourteen day
 The shard jobs restore the standards lane's native cache line without saving their
 own, because that lane prepares the same eval-enabled runtime, and use every runner
 core instead of the default half. For push-triggered runs the report job maintains
-one issue named `Automated Test262 regressions`, creating or reopening it while
-regressions remain and closing it after the next regression-free run, and commits
+one open issue named `Automated Test262 regressions` that lists every current
+regression. It closes the issue after the next regression-free run and never
+reopens a closed one: a later regression opens a new issue. It also commits
 `scripts/test262.json` when the complete report has no regressions and newly passing
 tests, as long as the tested revision is still `main`. Regressions are never accepted
 into the baseline. Manually dispatched runs check the existing baseline without

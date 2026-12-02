@@ -172,10 +172,12 @@ jobs:
         shell: bash
         run: |
           title="Automated Test262 regressions"
-          issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search '"Automated Test262 regressions" in:title' --limit 10 --json number,state,title --jq '[.[] | select(.title == "Automated Test262 regressions")]')"
+          # A closed issue keeps the history of the regressions it tracked, so a
+          # later regression gets a fresh issue instead of reopening an old one.
+          issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search '"Automated Test262 regressions" in:title' --limit 10 --json number,title --jq '[.[] | select(.title == "Automated Test262 regressions") | .number]')"
           count="$(jq length <<< "$issues")"
           if [ "$count" -gt 1 ]; then
-            echo "Expected at most one exact Test262 regression issue, found $count." >&2
+            echo "Expected at most one open Test262 regression issue, found $count." >&2
             exit 1
           fi
           if [ "$count" -eq 0 ]; then
@@ -184,12 +186,9 @@ jobs:
             fi
             exit 0
           fi
-          number="$(jq -r '.[0].number' <<< "$issues")"
-          state="$(jq -r '.[0].state' <<< "$issues")"
+          number="$(jq -r '.[0]' <<< "$issues")"
           gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/test262-issue.md"
-          if [ "$REGRESSIONS" -gt 0 ] && [ "$state" = CLOSED ]; then
-            gh issue reopen "$number" --repo "$GITHUB_REPOSITORY"
-          elif [ "$REGRESSIONS" -eq 0 ] && [ "$state" = OPEN ]; then
+          if [ "$REGRESSIONS" -eq 0 ]; then
             gh issue close "$number" --repo "$GITHUB_REPOSITORY"
           fi
 
