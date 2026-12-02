@@ -228,8 +228,7 @@ enum FastNode {
         inner: core::ops::Range<usize>,
         optional: bool,
     },
-    /// Alternatives tried in order: their first units are disjoint, so at most one can start
-    /// at a position, or the match ends with the alternation.
+    /// Ordered alternatives whose first success can commit without retrying the continuation.
     Alternation {
         alternatives: Box<[(Box<[FastNode]>, core::ops::Range<usize>)]>,
     },
@@ -932,14 +931,60 @@ fn fast_infallible(nodes: &[FastNode], mut next: Option<FastClass>) -> Option<Op
     Some(next)
 }
 
+/// If the earlier branch succeeds, a match of the later branch has to end before
+/// its first mandatory unit outside the later branch's alphabet. Up through that
+/// unit the earlier branch consumes no possible first unit of the continuation.
+/// At the shorter endpoint the continuation therefore cannot consume, assert its
+/// end-or-class boundary, or reach end of input. An unconditional empty suffix
+/// can also succeed after the longer branch.
+fn longer_branch_commits(earlier: &[FastNode], later: &[FastNode], follow: &FastClass) -> bool {
+    // Each union merges the accumulated non-Latin-1 ranges again.
+    if later.len() > 8 {
+        return false;
+    }
+    let mut alphabet = FastClass::empty();
+    for node in later {
+        match node {
+            FastNode::Repeat { class, .. } => alphabet = alphabet.union(class),
+            FastNode::Literal(units) if units.len() == 1 => {
+                alphabet = alphabet.union(&FastClass::unit(units[0]));
+            }
+            _ => return false,
+        }
+    }
+    for node in earlier {
+        match node {
+            FastNode::Repeat { class, min, .. } => {
+                if class.intersects(follow) {
+                    return false;
+                }
+                if *min > 0 && !class.intersects(&alphabet) {
+                    return true;
+                }
+            }
+            FastNode::Literal(units) => {
+                for &unit in units.iter() {
+                    if follow.contains(unit) {
+                        return false;
+                    }
+                    if !alphabet.contains(unit) {
+                        return true;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Greedy matching equals ECMAScript backtracking when no quantified class shares a unit
 /// with what can follow it: a backtracking engine would only retry shorter runs, and the
 /// continuation can neither consume a unit of the run nor end the match inside it. An
 /// optional group or a loop needs the same disjointness and a body that always consumes,
 /// so skipping it or stopping earlier cannot succeed where taking it failed. Alternatives
-/// need disjoint first units and must not match empty, so no other alternative could start
-/// where the taken one did, unless the match ends with the alternation: nothing can then
-/// fail after the first alternative that matches, so trying them in order is exact.
+/// with disjoint first units cannot compete. Overlapping branches may commit when
+/// the shorter endpoint cannot start the continuation, or when the match ends here.
 ///
 /// A lazy repeat stops at the first count after which the continuation matches. Under the
 /// same disjointness the continuation cannot match inside the run when it has to consume a
@@ -1002,17 +1047,30 @@ fn fast_nodes_are_greedy_safe(
             }
             FastNode::Alternation { alternatives } => {
                 let mut seen = FastClass::empty();
-                for (body, _) in alternatives.iter() {
+                for (index, (body, _)) in alternatives.iter().enumerate() {
                     let (first, end) = fast_first(body);
-                    if (!ends_match && (end == FastFirstEnd::Nullable || first.intersects(&seen)))
-                        || !fast_nodes_are_greedy_safe(
-                            body,
-                            &follow,
-                            follow_end,
-                            ends_match,
-                            body_rest_infallible,
-                        )
-                    {
+                    if !ends_match {
+                        if end == FastFirstEnd::Nullable {
+                            return false;
+                        }
+                        // Limit the number of branch pairs examined during compilation.
+                        if first.intersects(&seen)
+                            && (alternatives.len() > 8
+                                || !alternatives[..index].iter().all(|(prior, _)| {
+                                    !first.intersects(&fast_first(prior).0)
+                                        || longer_branch_commits(prior, body, &follow)
+                                }))
+                        {
+                            return false;
+                        }
+                    }
+                    if !fast_nodes_are_greedy_safe(
+                        body,
+                        &follow,
+                        follow_end,
+                        ends_match,
+                        body_rest_infallible,
+                    ) {
                         return false;
                     }
                     seen = seen.union(&first);
@@ -1199,7 +1257,7 @@ impl FastParser<'_> {
         if self.fold_ascii_case {
             fast_fold_ascii_ranges(&mut ranges);
         }
-        (members > 0).then(|| FastClass::from_ranges(ranges, negate))
+        (negate || members > 0).then(|| FastClass::from_ranges(ranges, negate))
     }
 
     /// The bounds of a quantifier after an atom and whether it is lazy.
@@ -1517,6 +1575,23 @@ fn linear_program(nodes: &[FastNode], ops: &mut Vec<FastLinearOp>) -> Option<()>
     Some(())
 }
 
+fn consumes_through_end(node: &FastNode) -> bool {
+    match node {
+        FastNode::Repeat {
+            class,
+            max: u32::MAX,
+            lazy: false,
+            ..
+        } => class.low == [u64::MAX; 4] && class.high.as_ref() == [(256, u16::MAX)],
+        FastNode::Group {
+            body,
+            optional: false,
+            ..
+        } => body.last().is_some_and(consumes_through_end),
+        _ => false,
+    }
+}
+
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     if units.is_empty() || flags & COMPILE_FLAGS & !FLAG_IGNORE_CASE != 0 {
         return None;
@@ -1531,6 +1606,19 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         top_level_alternation: false,
     };
     let mut nodes = parser.alternation()?;
+    // A greedy run of every code unit first stops at end of input. There, an
+    // optional capture-free suffix and an end assertion always succeed without
+    // consuming or writing anything, so the engine can never shorten the run.
+    let tail = nodes.iter().rposition(|node| match node {
+        FastNode::End => false,
+        FastNode::Group { optional: true, inner, .. } if inner.is_empty() => false,
+        _ => true,
+    });
+    if let Some(last) = tail {
+        if last + 1 < nodes.len() && consumes_through_end(&nodes[last]) {
+            nodes.truncate(last + 1);
+        }
+    }
     if parser.position != units.len()
         || nodes.is_empty()
         // A leading `^` binds only to the first top-level alternative.
@@ -3633,6 +3721,12 @@ mod tests {
             (r#"x(?:y|$)"#, "xy", 0),
             (r#"(?:ab|cd)+"#, "abcdab", 0),
             (r#"(foo|bar)baz"#, "barbaz", 0),
+            (
+                r"^(\d{0,3}[a-z][a-z0-9]*|0|[1-9]\d*)(?:\.(\d+))?$",
+                "12a4.9",
+                0,
+            ),
+            (r"^/files/([^]+)(?:/$)?$", "/FiLes/\n/😀/", FLAG_IGNORE_CASE),
             (r#"(?:(a)|b)c"#, "bc", 0),
             (r#"(?:a|b)(c|d)?"#, "ad", FLAG_IGNORE_CASE),
             (
@@ -3864,6 +3958,24 @@ mod tests {
                 caps.len() as i32,
                 flags,
             )
+        }
+    }
+
+    #[test]
+    fn an_overlapping_suffix_can_require_a_shorter_capture() {
+        for (pattern, subject, expected) in [
+            (r"^(\d*x|\d+)x$", "12x", [0, 3, 0, 2]),
+            (r"^([^]{1,2})(?:bc)?$", "abc", [0, 3, 0, 1]),
+            (r"^([^]+?)(?:bc)?$", "abc", [0, 3, 0, 1]),
+        ] {
+            let compiled = unsafe { handle(&utf16(pattern), 0) };
+            let mut caps = [-1; 4];
+            let count = unsafe {
+                exec_latin1(compiled, subject.as_bytes(), 1, 0, &mut caps, &mut 0)
+            };
+            assert_eq!(count, 2, "{pattern} on {subject}");
+            assert_eq!(caps, expected, "{pattern} on {subject}");
+            unsafe { mal_regexp_release(compiled) };
         }
     }
 

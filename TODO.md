@@ -637,13 +637,13 @@ distinct when measuring text work.
 
 ## Focused performance work
 
-- [ ] Shorten the RegExp exec hit path further. A route exec hit costs about 1,373
-      instructions against Node's 799 and Bun's 635, after exec hits reuse capture
-      ranges from a per-realm buffer and canonical non-global string matches
-      dispatch directly (semver parsing -1.55%, JavaScript v1 text -2.20%). Full exec
-      is 34% of semver-style version parsing and 31% of parameter and wildcard route
-      decoding, but only 1.9% of raw Express, which makes five route calls per
-      request with 0.9 hits; measure those callers rather than Express.
+- [ ] Shorten the RegExp exec hit path further. Fast plans now cover strict semver
+      versions, prereleases, caret and tilde patterns and the wildcard route (semver
+      parsing -15.8%, route decoding -12.7%), but loose versions, full x-ranges,
+      comparators and hyphen ranges still take the general engine, and semver parsing
+      runs at 2.4x Node's instructions. An isolated one-capture route hit costs about
+      1,373 instructions against Node's 805 and Bun's 630; profile full-result
+      construction on that caller.
 
 - [ ] Reuse one-unit strings above 0xFF. `mal_intrinsic_code_unit` caches units up to
       0xFF only, so `str[i]`, `charAt`, `for...of` and the String iterator allocate a
