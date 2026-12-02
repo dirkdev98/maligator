@@ -122,20 +122,18 @@ static generated-code size and helper counts do not establish runtime cost.
       named read and with at most one element read now expand at their class-cell sites,
       and a site right after the class-cell load of its method takes that load's guard;
       the others keep one shared copy, since expanding them too grew `__text` 1.35%
-      without a larger self-compile gain. Other class-method calls still call: the
-      cross-call budget is spent within the first per-caller round, so each caller gets
-      only its best offer, and guarded offers rank after every array-iteration and exact
-      one. Static loop depth can't fix that ranking, because it orders sites within a
-      function but doesn't tell hot functions from cold ones. A global score order with
-      guarded and exact offers in one class cost 1.0% to 2.9% frozen self-compile
-      instructions and 2.5% `__text` at the same budget: it moved budget from
-      straight-line array-callback inlines (450 to 193) to loops in cold code such as
-      plan verification and profile metadata. Keeping the rounds and letting
-      single-target guarded offers compete within each caller was neutral (-0.1% to
-      +0.9%, `__text` flat). Ranking across callers needs a heat signal first, such as a
-      static entry frequency from the call graph. One class must still keep a guarded
-      constructor that merges its consumer's method guard ahead of that method's own
-      offer. In the 256-block dominance kernel the guarded calls that matter are medium
+      without a larger self-compile gain. Cross-call offers rank across callers by a
+      static estimate of how often each site runs: its caller's entries, propagated
+      through the call graph, times its block frequency. Guarded offers still rank after
+      every array-iteration and exact one; letting them compete under the estimate is
+      untried, and a guarded constructor that merges its consumer's method guard must
+      then stay ahead of that method's own offer. The estimate sees no getters, generator
+      resumptions or method names with more than four defining classes, and it rates
+      nested loops over static tables at module initialization above the loop a kernel
+      runs: both dominance kernels run 1% to 2% more instructions with it. Its top 100
+      self-compile call sites overlap 37% with the recorded ones, against 89% when the
+      recorded caller entries replace the estimated ones, so caller heat still has room.
+      In the 256-block dominance kernel the guarded calls that matter are medium
       bodies (`successorAt` 57 units, `successorCount` 47) or sit outside loops in their
       callees (`exitOf`, `CoreControlEdges.to`), where no guess is offered, and
       `checkedId` behind `coreBlockId` (cost 13, or 9 with its throw moved out of line)

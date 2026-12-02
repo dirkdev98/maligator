@@ -1,4 +1,5 @@
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
+import type { CoreCallFrequencies } from "./core-call-frequency.ts";
 import type { CoreFactoryProjection } from "./core-factory-projections.ts";
 import type { CoreGeneratorFusion } from "./core-generator-fusion.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
@@ -344,6 +345,7 @@ export class CoreTransformCandidateService {
 		}
 	>();
 	#phase: CoreTransformBudgetPhase = "cross-call";
+	#callFrequencies: CoreCallFrequencies | undefined;
 	readonly #known = new Map<
 		CoreFunctionId,
 		Map<CoreInstructionId, Array<CoreTransformCandidate>>
@@ -395,10 +397,21 @@ export class CoreTransformCandidateService {
 		return this.#fairScheduling ? roundRobinByCaller(ordered) : ordered;
 	}
 
+	/** Ranks this phase's later offers by estimated site frequency, across callers. */
+	useCallFrequencies(frequencies: CoreCallFrequencies): void {
+		if (this.#queue.length !== 0 || this.#fairCursor < this.#fairQueue.length)
+			throw new Error("Cannot change Core transform ranking with pending candidates");
+		this.#callFrequencies = frequencies;
+	}
+
 	offer(candidate: CoreTransformCandidate): boolean {
 		if (!this.consider(candidate)) return false;
 		// Inlining can leave an editor open until the queue drains.
 		this.#readCallerFeatures(candidate.caller);
+		const siteFrequency =
+			hasCallerSite(candidate) && this.#callFrequencies !== undefined
+				? this.#callFrequencies.site(candidate.caller, candidate.site)
+				: undefined;
 		const rank = coreOptimizationPolicy.transformCandidatePriority({
 			kind: candidate.kind,
 			priorityClass: candidate.priorityClass,
@@ -412,6 +425,8 @@ export class CoreTransformCandidateService {
 			cloneSpecialization: candidate.cloneSpecialization === true,
 			loopFrequency: candidate.loopFrequency ?? 0,
 			hasLoopFrequency: candidate.loopFrequency !== undefined,
+			siteFrequency: siteFrequency ?? 0,
+			hasSiteFrequency: siteFrequency !== undefined,
 		});
 		pushCandidate(this.#queue, {
 			caller: candidate.caller,
@@ -440,7 +455,14 @@ export class CoreTransformCandidateService {
 	}
 
 	next(): CoreTransformCandidate | undefined {
-		if (!this.#fairScheduling) return popCandidate(this.#queue)?.candidate;
+		if (
+			!this.#fairScheduling ||
+			coreOptimizationPolicy.transformSchedule({
+				phase: this.#phase,
+				hasCallFrequencies: this.#callFrequencies !== undefined,
+			}) === "priority"
+		)
+			return popCandidate(this.#queue)?.candidate;
 		if (this.#fairCursor < this.#fairQueue.length && this.#queue.length === 0)
 			return this.#fairQueue[this.#fairCursor++]!.candidate;
 		const candidates = this.#fairQueue.slice(this.#fairCursor);
@@ -466,6 +488,7 @@ export class CoreTransformCandidateService {
 			throw new Error("Cannot begin a Core transform phase with pending candidates");
 		}
 		this.#known.clear();
+		if (phase !== this.#phase) this.#callFrequencies = undefined;
 		this.#phase = phase;
 	}
 

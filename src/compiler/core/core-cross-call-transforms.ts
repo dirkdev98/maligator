@@ -53,6 +53,7 @@ import {
 	CORE_BUILTIN_RESULT_PROJECTIONS_ANALYSIS,
 	coreBuiltinCallInput,
 } from "./core-builtin-result-projections.ts";
+import { CoreCallFrequencies } from "./core-call-frequency.ts";
 import {
 	CORE_CALL_INPUT_FACTS_ATTRIBUTE,
 	coreCallInputFacts,
@@ -3442,11 +3443,8 @@ export function discoverCoreCrossCallCandidates(
 	readAccessors = true,
 	accessorWork?: CoreReadAccessorWork,
 	clones: ReadonlySet<CoreFunctionId> = new Set(),
+	instanceMethodHints = coreInstanceMethodHints(program, analyses.compilationContext),
 ): void {
-	const instanceMethodHints = coreInstanceMethodHints(
-		program,
-		analyses.compilationContext,
-	);
 	const fieldEntryNominees = nativeFieldEntryNominees(program, liveFunctions);
 	discoveredCapturedCellWrites.delete(program);
 	discoveredSingleActivations.delete(program);
@@ -7054,6 +7052,17 @@ export function runCoreCrossCallTransforms(
 			summaries = flow.summaries;
 			programFlowResolves++;
 		}
+		const instanceMethodHints = coreInstanceMethodHints(
+			program,
+			analyses.compilationContext,
+		);
+		// One estimate serves every wave: inlining changes which sites remain, not how
+		// often their callers run, and each site's block frequency follows its caller's
+		// current control flow.
+		if (wave === 0)
+			service.useCallFrequencies(
+				new CoreCallFrequencies(program, analyses, flow, instanceMethodHints),
+			);
 		discoverCoreCrossCallCandidates(
 			program,
 			analyses,
@@ -7064,6 +7073,7 @@ export function runCoreCrossCallTransforms(
 			readAccessors,
 			accessorWork,
 			clones,
+			instanceMethodHints,
 		);
 		const foldsByCaller =
 			focus === undefined

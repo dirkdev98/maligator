@@ -53,6 +53,20 @@ export interface CoreTransformCandidateFeatures extends CoreTransformPriority {
 	readonly cloneSpecialization: boolean;
 	readonly loopFrequency: number;
 	readonly hasLoopFrequency: boolean;
+	/** Static estimate of the site's executions per program run, across callers. */
+	readonly siteFrequency: number;
+	readonly hasSiteFrequency: boolean;
+}
+
+/**
+ * `fair` hands out every caller's best pending candidate before any caller's next
+ * one; `priority` follows the candidate ranking alone, across callers.
+ */
+export type CoreTransformSchedule = "fair" | "priority";
+
+export interface CoreTransformScheduleFeatures {
+	readonly phase: CoreTransformBudgetPhase;
+	readonly hasCallFrequencies: boolean;
 }
 
 export interface CoreTransformDiscoveryFeatures {
@@ -211,18 +225,35 @@ export const coreOptimizationPolicy = Object.freeze({
 		priorityScore,
 		generatedCodeCost,
 		loopFrequency,
+		hasLoopFrequency,
+		siteFrequency,
+		hasSiteFrequency,
 	}: CoreTransformCandidateFeatures): CoreTransformPriority {
-		if (kind === "array-iteration-inline" && priorityClass === 2 && loopFrequency > 1) {
-			// Every array callback carries the same 32-unit iteration wrapper. Dividing by total
-			// cost ranks compact callbacks by size alone, so the smallest exhaust a caller's
-			// budget first; dividing by the larger of wrapper and body ranks them by benefit.
-			return {
-				priorityClass,
-				priorityScore:
-					(priorityScore * generatedCodeCost) / Math.max(32, generatedCodeCost - 32),
-			};
-		}
-		return { priorityClass, priorityScore };
+		// Every array callback carries the same 32-unit iteration wrapper. Dividing by total
+		// cost ranks compact callbacks by size alone, so the smallest exhaust a caller's
+		// budget first; dividing by the larger of wrapper and body ranks them by benefit.
+		const score =
+			kind === "array-iteration-inline" && priorityClass === 2 && loopFrequency > 1
+				? (priorityScore * generatedCodeCost) / Math.max(32, generatedCodeCost - 32)
+				: priorityScore;
+		// Scores count savings per execution of the site's loops; the estimate replaces
+		// that loop weight with executions across the whole program, so a site in a hot
+		// caller outranks one in a loop of code that rarely runs.
+		return {
+			priorityClass,
+			priorityScore: hasSiteFrequency
+				? (score * siteFrequency) / (hasLoopFrequency ? Math.max(1, loopFrequency) : 1)
+				: score,
+		};
+	},
+
+	transformSchedule({
+		phase,
+		hasCallFrequencies,
+	}: CoreTransformScheduleFeatures): CoreTransformSchedule {
+		// Fair rounds spend a cross-call budget on one offer per caller, hot or cold, before
+		// any caller's second; with estimated frequencies the ranking already weighs callers.
+		return phase === "cross-call" && hasCallFrequencies ? "priority" : "fair";
 	},
 
 	// Lower scores nominate the first opportunities for each caller before interleaving.
@@ -283,6 +314,17 @@ export const coreOptimizationPolicy = Object.freeze({
 
 	callbackEntryCallerWeight({ callbackTarget }: CoreCallbackEntryCallerFeatures): number {
 		return callbackTarget ? 4 : 1;
+	},
+
+	// One loop level runs its body about twice per entry once its header's two-way
+	// branch takes half the flow; deeper nests rarely multiply further.
+	callFrequencyLoopMultiplier({ depth }: CoreLoopWeightFeatures): number {
+		return depth <= 3 ? 4 : 1;
+	},
+
+	// A branch from which every path throws is an error path.
+	callFrequencyThrowWeight(): number {
+		return 1 / 16;
 	},
 
 	arrayIterationCallbackExposure(_features: CoreArrayIterationExposureFeatures): number {
