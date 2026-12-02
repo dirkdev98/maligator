@@ -10987,8 +10987,7 @@ MalValue mal_vm_op_copy_data_properties(
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) {
         MalObject *source_object = mal_value_to_object(source);
         MalShape *source_shape = source_object->shape;
-        if (!mal_object_has_public_overflow(source_object) &&
-            source_shape->inline_count > 0) {
+        if (!mal_object_has_public_overflow(source_object)) {
             MalShape *result_shape = mal_shape_root(&vm->heap);
             MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
             u32 count = 0;
