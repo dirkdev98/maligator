@@ -13,7 +13,7 @@ export function buildConfig(program: Program) {
 			eval: program.engine?.eval ?? false,
 			realms: false,
 			regexp: true,
-			temporal: false,
+			temporal: program.engine?.temporal ?? false,
 			intl: { enabled: program.engine?.intl ?? false },
 		},
 	};

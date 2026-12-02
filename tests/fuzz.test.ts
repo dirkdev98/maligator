@@ -165,15 +165,16 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 }
 
 it("replays each engine policy when all reducible choices are zeroed", () => {
-	for (const [seed, primordials, dynamic, intl] of [
+	for (const [seed, primordials, dynamic, intl, temporal = false] of [
 		[42, "locked", false, false],
-		[2056866302, "mutable", false, false],
+		[403666282, "mutable", false, false],
 		[1992710764, "locked", true, false],
-		[1385439959, "mutable", true, false],
-		[1846656226, "locked", false, true],
-		[1122659225, "mutable", false, true],
-		[4127920118, "locked", true, true],
-		[1373736335, "mutable", true, true],
+		[3576987039, "mutable", true, false],
+		[47236736, "locked", false, true],
+		[2404889227, "mutable", false, true],
+		[607506656, "locked", true, true],
+		[765193899, "mutable", true, true],
+		[1592270566, "locked", false, false, true],
 	] as const) {
 		const program = generate(seed);
 		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
@@ -184,6 +185,7 @@ it("replays each engine policy when all reducible choices are zeroed", () => {
 				eval: dynamic,
 				intl: { enabled: intl },
 				realms: false,
+				temporal,
 			});
 			expect(issueBody({ ...finding(seed), result }, report())).toContain(
 				JSON.stringify(result.config),
@@ -287,7 +289,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(3949146222);
+	const program = generate(387100438);
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
@@ -383,7 +385,7 @@ it.each([
 	["before", "warm, before replace-search"],
 	["after", "after replace-search"],
 ] as const)("names the %s slowdown by its transition", (phase, label) => {
-	const entry = slowdown(2997985702);
+	const entry = slowdown(1610343892);
 	const finding = { ...entry, repro: { ...entry.repro, phase } };
 	expect(issueTitle(finding)).toBe(`Fuzz slowdown in url / params.toString() ${label}`);
 	const body = issueBody(finding, report());
@@ -394,7 +396,7 @@ it.each([
 it.each([finding, slowdown])(
 	"shows the setup, operation and transition ahead of the runnable program",
 	(makeFinding) => {
-		const entry = makeFinding(2997985702);
+		const entry = makeFinding(1610343892);
 		const [excerpt, runnable] = issueBody(entry, report()).split(
 			"<summary>Full runnable program</summary>",
 		);
@@ -407,7 +409,7 @@ it.each([finding, slowdown])(
 );
 
 it("includes the sibling module sources alongside the code under test", () => {
-	const entry = finding(3143756564);
+	const entry = finding(2290506720);
 	const [excerpt] = issueBody(entry, report()).split("## Result");
 	expect(excerpt).toContain("### Case modules");
 	for (const [file, source] of Object.entries(entry.files!)) {
@@ -573,7 +575,7 @@ it("uses the slot a recovered slowdown frees in the same reconciliation", () => 
 });
 
 it("files correctness findings before slowdowns", () => {
-	const cliffs = [42, 0, 1641803166].map((seed) => slowdown(seed));
+	const cliffs = [42, 0, 902076528].map((seed) => slowdown(seed));
 	const divergence = finding(7);
 	const candidates = { ...report(), findings: [...cliffs, divergence] };
 	expect(decisions([], candidates)).toEqual(
@@ -662,7 +664,7 @@ it("reports the four-engine agreement and configuration that closed a correctnes
 
 it("compares the filed slowdown with the replay medians and the ratios of the original pairs", () => {
 	const filed = samplePair(2, 10);
-	const entry = slowdown(2997985702, {
+	const entry = slowdown(1610343892, {
 		...series(...Array<Pair>(4).fill(filed)),
 		screen: filed,
 	});

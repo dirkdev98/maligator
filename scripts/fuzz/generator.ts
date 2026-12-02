@@ -7,6 +7,7 @@ interface Scenario {
 	transitionKind: string;
 	eval?: true;
 	intl?: true;
+	temporal?: true;
 	cleanup?: string;
 	resource?: { setup: string; cleanup: string };
 	result?: string;
@@ -2542,8 +2543,27 @@ map.set(original, 1); set.add(original);`,
 	},
 	{
 		name: "crypto-hash",
-		operations: ['hash("sha256")', 'hash("sha1")', 'hash("md5")'],
-		scenario(choose) {
+		operations: ['hash("sha256")', 'hash("sha1")', 'hash("md5")', "streamDigest()"],
+		scenario(choose, operation) {
+			if (operation === "streamDigest()") {
+				const split = choose([1, 2]);
+				return {
+					async: true,
+					imports: 'import { createHash } from "node:crypto";',
+					setup: `const data = Buffer.from("abc"); let chunks = [data];
+async function streamDigest() {
+  const hash = createHash("sha256");
+  for (const chunk of chunks) hash.write(chunk);
+  hash.end();
+  const digest = [];
+  for await (const chunk of hash) digest.push(chunk);
+  return Buffer.concat(digest).toString("hex");
+}`,
+					transitionKind: "split-hash-input",
+					transition: `chunks = [data.subarray(0, ${split}), data.subarray(${split})];`,
+					observations: [["chunks", "chunks.length"]],
+				};
+			}
 			const n = choose([55, 63, 64]);
 			return {
 				imports: 'import { createHash } from "node:crypto";',
@@ -3370,6 +3390,257 @@ async function exchange() {
 			};
 		},
 	},
+	{
+		name: "iterator-helpers",
+		primordials: "mutable",
+		operations: [
+			"mapped().filter(n => n % 2).toArray()",
+			"mapped().take(2).toArray()",
+			"mapped().drop(1).toArray()",
+			"mapped().flatMap(n => [n, -n]).toArray()",
+			"mapped().reduce((sum, n) => sum + n, 0)",
+			"mapped().some(n => n > 4)",
+			"mapped().every(n => n < 5)",
+			"mapped().find(n => n > 2)",
+		],
+		scenario(choose) {
+			const n = choose([3, 5, 7]);
+			return {
+				setup: `const values = [1, 2, 3], original = Iterator.prototype.map;
+function mapped() { return values.values().map(n => n + 1); }`,
+				...change(choose, [
+					["replace-source-values", `values.splice(0, 3, ${n}, 0, 4, 1);`],
+					[
+						"patch-map",
+						`Iterator.prototype.map = function(fn) {
+  return original.call(this, (value, index) => fn(value, index) + ${n});
+};`,
+					],
+				]),
+				cleanup: "Iterator.prototype.map = original;",
+				result: 'Array.isArray(result) ? result.join(",") : result',
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "set-methods",
+		operations: [
+			"left.union(other)",
+			"left.intersection(other)",
+			"left.difference(other)",
+			"left.symmetricDifference(other)",
+			"left.isSubsetOf(other)",
+			"left.isSupersetOf(other)",
+			"left.isDisjointFrom(other)",
+		],
+		scenario(choose) {
+			const values = choose(["[3, 1, 2, 4]", "[4]", "[2, 1]"]);
+			return {
+				setup: "const left = new Set([1, 2]); let other = new Set([2, 3]);",
+				transitionKind: "set-like-argument",
+				transition: `const keys = ${values};
+other = { size: keys.length, has(n) { return keys.includes(n); }, keys() { return keys.values(); } };`,
+				result: 'result instanceof Set ? [...result].join(",") : result',
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "promise-capability",
+		operations: ["settle()"],
+		scenario(choose) {
+			const n = choose([2, 5, 8]);
+			return {
+				async: true,
+				setup: `let rejectFirst = false;
+async function settle() {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const answer = promise.then(n => "ok:" + n, error => "err:" + error.name);
+  if (rejectFirst) reject(new RangeError());
+  resolve(${n});
+  return await answer;
+}`,
+				transitionKind: "reject-before-resolve",
+				transition: "rejectFirst = true;",
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "array-from-async",
+		operations: ["collect()"],
+		scenario(choose) {
+			const n = choose([2, 4, 7]);
+			return {
+				async: true,
+				setup: `let source = [Promise.resolve(2), 3];
+async function collect() {
+  const items = await Array.fromAsync(source, async (n, index) => n + index);
+  return items.join(",");
+}`,
+				transitionKind: "async-iterable",
+				transition: `source = { async *[Symbol.asyncIterator]() { yield ${n}; yield 4; yield 0; } };`,
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "resource-stack",
+		operations: ["disposeSync()", "disposeAsync()"],
+		scenario(choose, operation) {
+			const async = operation === "disposeAsync()";
+			const name = choose(["last", "inner"]);
+			return {
+				async,
+				setup: `let fail = false, trace;
+${async ? "async " : ""}function ${operation} {
+  trace = "";
+  {
+    ${async ? "await " : ""}using stack = new ${async ? "AsyncDisposableStack" : "DisposableStack"}();
+    stack.defer(() => { trace += "outer"; });
+    stack.defer(${async ? "async " : ""}() => {
+      ${async ? "await Promise.resolve();" : ""}
+      trace += "${name},";
+      if (fail) throw new RangeError();
+    });
+  }
+  return trace;
+}`,
+				transitionKind: "throw-from-disposer",
+				transition: "fail = true;",
+				observations: [["disposalOrder", "trace"]],
+			};
+		},
+	},
+	{
+		name: "float16",
+		operations: ["Math.f16round(value)"],
+		scenario(choose) {
+			return {
+				setup: "let value = 0.5;",
+				...change(choose, [
+					["halfway-to-even", "value = 1 + 3 / 2048;"],
+					["negative-zero", "value = -(2 ** -26);"],
+					["minimum-subnormal", "value = 2 ** -24;"],
+				]),
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "regexp-escape",
+		operations: ["RegExp.escape(text)"],
+		scenario(choose) {
+			const text = choose(["a+b[c]", "1 pear-fig", "gum/tree"]);
+			return {
+				setup: 'let text = "seed";',
+				transitionKind: "literal-punctuation",
+				transition: `text = ${JSON.stringify(text)};`,
+				observations: [
+					["literalMatch", 'new RegExp("^(?:" + result + ")$", "u").test(text)'],
+				],
+			};
+		},
+	},
+	{
+		name: "cipher-roundtrip",
+		operations: ['roundTrip("aes-256-gcm")', 'roundTrip("aes-256-cbc")'],
+		scenario(choose) {
+			const n = choose([2, 7, 255]);
+			return {
+				imports: 'import { createCipheriv, createDecipheriv } from "node:crypto";',
+				setup: `const key = Buffer.alloc(32, 1);
+let input = Buffer.from("reed"), encrypted, tag;
+function roundTrip(algorithm) {
+  const gcm = algorithm === "aes-256-gcm", iv = Buffer.alloc(gcm ? 12 : 16, 2);
+  const cipher = createCipheriv(algorithm, key, iv);
+  encrypted = Buffer.concat([cipher.update(input), cipher.final()]);
+  tag = gcm ? cipher.getAuthTag() : undefined;
+  const decipher = createDecipheriv(algorithm, key, iv);
+  if (gcm) decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("hex");
+}`,
+				transitionKind: "binary-message",
+				transition: `input = Buffer.from([0, ${n}, 128, 255]);`,
+				observations: [
+					["ciphertext", 'encrypted?.toString("hex")'],
+					["tag", 'tag?.toString("hex")'],
+				],
+			};
+		},
+	},
+	{
+		name: "ed25519",
+		operations: ["signAndVerify()"],
+		scenario(choose) {
+			const text = choose(["reed", "pear", "fig"]);
+			return {
+				imports:
+					'import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";',
+				setup: `const privateKey = createPrivateKey({ format: "jwk", key: {
+  kty: "OKP", crv: "Ed25519", d: "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+  x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+} });
+const publicKey = createPublicKey(privateKey);
+let message = Buffer.alloc(0), valid;
+function signAndVerify() {
+  const signature = sign(null, message, privateKey);
+  valid = verify(null, message, publicKey, signature);
+  return signature.toString("hex");
+}`,
+				transitionKind: "nonempty-message",
+				transition: `message = Buffer.from("${text}");`,
+				observations: [["valid", "valid"]],
+			};
+		},
+	},
+	{
+		name: "zlib-stream",
+		operations: ["roundTripChunks()"],
+		scenario(choose) {
+			const n = choose([2, 7, 255]);
+			return {
+				async: true,
+				imports: `import { createDeflate, createInflate } from "node:zlib";
+import { Readable as ZlibInput, Writable as ZlibOutput } from "node:stream";
+import { pipeline as zlibPipeline } from "node:stream/promises";`,
+				setup: `let chunks = [Buffer.from("reed")];
+async function roundTripChunks() {
+  const output = [];
+  await zlibPipeline(ZlibInput.from(chunks), createDeflate(), createInflate(), new ZlibOutput({
+    write(chunk, encoding, done) { output.push(chunk); done(); }
+  }));
+  return Buffer.concat(output).toString("hex");
+}`,
+				transitionKind: "split-binary-chunks",
+				transition: `chunks = [Buffer.from([0, ${n}]), Buffer.from([128, 255])];`,
+				observations: [],
+			};
+		},
+	},
+	{
+		name: "temporal-arithmetic",
+		operations: ["date.add(delta)", "time.add(delta)", "duration.add(delta)"],
+		scenario(choose, operation) {
+			const [value, type, start, unit, nextUnit] = operation.startsWith("date.")
+				? ["date", "PlainDate", "2024-02-29", "days", "years"]
+				: operation.startsWith("time.")
+					? ["time", "PlainTime", "23:59:30", "seconds", "minutes"]
+					: ["duration", "Duration", "PT1H", "hours", "minutes"];
+			const n = choose([1, 2, 5]);
+			return {
+				temporal: true,
+				setup: `const ${value} = Temporal.${type}.from("${start}"); let delta = { ${unit}: 1 };`,
+				transitionKind: `add-${nextUnit}`,
+				transition: `delta = { ${nextUnit}: ${n} };`,
+				result: "result?.toString()",
+				observations: [
+					["comparison", `result && Temporal.${type}.compare(result, ${value})`],
+				],
+			};
+		},
+	},
 ];
 
 export const maxPhaseIterations = 262144;
@@ -3381,7 +3652,12 @@ export interface Program {
 	caseParts?: Array<{ family: string; setup: string; operation: string }>;
 	fixedChoices?: number;
 	family: string;
-	engine?: { primordials: "locked" | "mutable"; eval: boolean; intl: boolean };
+	engine?: {
+		primordials: "locked" | "mutable";
+		eval: boolean;
+		intl: boolean;
+		temporal?: boolean;
+	};
 	// Historical generators recorded only this override.
 	primordials?: "mutable";
 	operation: string;
@@ -3552,6 +3828,7 @@ ${invocation}
 			primordials: mutable ? "mutable" : "locked",
 			eval: evalEnabled,
 			intl: intlEnabled,
+			temporal: scenarios.some((s) => s.temporal),
 		},
 		operation: !combined
 			? operations[0]!

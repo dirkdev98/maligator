@@ -937,6 +937,9 @@ distinct when measuring text work.
 
 ## Engine capabilities
 
+- [ ] Implement `Float16Array`: Node exposes it and Maligator throws a ReferenceError.
+      Then add it to the binary16 fuzz cases beside `Math.f16round`.
+
 - [ ] Work Intl from generated failure clusters covering supported values, locale
       options, NumberFormat, DateTimeFormat, and interval collapsing. Keep data
       availability distinct from algorithmic correctness.

@@ -59,8 +59,84 @@ function utf16(text: string) {
 		.join("");
 }
 
+it("observes the patched iterator helper and restores it after both workloads", () => {
+	const program = generate(565026580);
+	const sample = measure({
+		...program,
+		source: `const saved = Iterator.prototype.map;\n${program.source}\nconsole.log(Iterator.prototype.map === saved);`,
+	});
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`before.result=utf16:${utf16("3,4")}\n`);
+		expect(output).toContain(`after.result=utf16:${utf16("8,9")}\n`);
+	}
+	expect(sample.stdout.trimEnd().split("\n").at(-1)).toBe("true");
+});
+
+it.each([
+	[1401181143, "inner,outer"],
+	[2192218355, "last,outer"],
+] as const)(
+	"observes disposal order after a disposer throws for seed %i",
+	(seed, order) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`before.result=utf16:${utf16(order)}\n`);
+			expect(output).toContain("after.error=string:RangeError\n");
+			expect(output).toContain(`after.disposalOrder=utf16:${utf16(order)}\n`);
+		}
+	},
+);
+
+it.each([
+	[2458248267, "07d449b6", "557b0cf1da4c15da87a78b661568e1cc"],
+	[1422762592, "857d6f2777062304584a409bad6c9c95", undefined],
+] as const)(
+	"records the ciphertext and recovered bytes for seed %i",
+	(seed, encrypted, tag) => {
+		const sample = measure(generate(seed));
+		for (const output of [sample.stdout, sample.stderr]) {
+			expect(output).toContain(`after.result=utf16:${utf16("000280ff")}\n`);
+			expect(output).toContain(`after.ciphertext=utf16:${utf16(encrypted)}\n`);
+			expect(output).toContain(
+				`after.tag=${tag ? `utf16:${utf16(tag)}` : "undefined:undefined"}\n`,
+			);
+		}
+	},
+);
+
+it("records decompressed bytes after the last input chunk", () => {
+	const sample = measure(generate(3668339987));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`before.result=utf16:${utf16("72656564")}\n`);
+		expect(output).toContain(`after.result=utf16:${utf16("000780ff")}\n`);
+	}
+});
+
+it("keeps the SHA-256 digest when the same bytes arrive in two stream writes", () => {
+	const sample = measure(generate(465361024));
+	const digest = utf16(
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+	);
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain("before.chunks=number:1\n");
+		expect(output).toContain("after.chunks=number:2\n");
+		expect(output).toContain(`before.result=utf16:${digest}\n`);
+		expect(output).toContain(`after.result=utf16:${digest}\n`);
+	}
+});
+
+it("compares plain times across midnight after changing the duration", () => {
+	const sample = measure(generate(142828454));
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain(`before.result=utf16:${utf16("23:59:31")}\n`);
+		expect(output).toContain("before.comparison=number:1\n");
+		expect(output).toContain(`after.result=utf16:${utf16("00:04:30")}\n`);
+		expect(output).toContain("after.comparison=number:-1\n");
+	}
+});
+
 it("exports a reduced eval and Intl program with the policy needed to build it", () => {
-	const seed = 1373736335;
+	const seed = 765193899;
 	const original = generate(seed);
 	const recipe = [...original.choices].fill(0, original.fixedChoices);
 	const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-export-"));
@@ -153,7 +229,7 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 });
 
 it("retains successful RegExp tests when the final global match misses", () => {
-	const output = runNode(generate(91588799));
+	const output = runNode(generate(4155930641));
 	const hits = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.matches=number:(\\d+)$`, "m").exec(output)?.[1]);
 	expect(output).toContain("after.result=boolean:false\n");
@@ -161,7 +237,7 @@ it("retains successful RegExp tests when the final global match misses", () => {
 });
 
 it("reduces a surrogate pair disagreement while retaining its observation on replay", async () => {
-	const seed = 4062971958;
+	const seed = 1601114248;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -183,7 +259,7 @@ it("reduces a surrogate pair disagreement while retaining its observation on rep
 });
 
 it("preserves the original map observations while timing both phases on the same map", () => {
-	const program = generate(2595383427, [8, 2, 0, 0, 0]);
+	const program = generate(2654435761, [8, 2, 0, 0, 0]);
 	const measured = measure(program);
 	expect(measured.stdout).toBe(runNode(program));
 	expect(measured.stdout).toContain("after.mapped=number:9\n");
@@ -191,7 +267,7 @@ it("preserves the original map observations while timing both phases on the same
 });
 
 it("restores the original push after a timed scenario", () => {
-	const program = generate(2056866302);
+	const program = generate(403666282);
 	const measured = measure({
 		...program,
 		source: `const originalPush = Array.prototype.push;\n${program.source}\nconsole.log(Array.prototype.push === originalPush);`,
@@ -203,7 +279,7 @@ it("restores the original push after a timed scenario", () => {
 });
 
 it("reduces a JSON indentation disagreement to a replayable recipe", async () => {
-	const seed = 1508323100;
+	const seed = 354816504;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -225,7 +301,7 @@ it("reduces a JSON indentation disagreement to a replayable recipe", async () =>
 });
 
 it("waits for the losing promise and records both settlements after a race", () => {
-	const sample = measure(generate(1756503990));
+	const sample = measure(generate(3742739492));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(
 			`after.order=utf16:${utf16("get,chain,micro,delay,right,resolve,done,left")}\n`,
@@ -236,7 +312,7 @@ it("waits for the losing promise and records both settlements after a race", () 
 });
 
 it("loads both Node built-ins in a combined single-file program", () => {
-	const sample = measure(generate(2331951016, [66, 24, 23, 3, 4, 1, 4, 3, 1]));
+	const sample = measure(generate(3525750658, [77, 24, 23, 3, 4, 1, 4, 3, 1]));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`after.left.result=utf16:${utf16("'two words'")}\n`);
 		expect(output).toContain(`after.right.result=utf16:${utf16(".js")}\n`);
@@ -244,7 +320,7 @@ it("loads both Node built-ins in a combined single-file program", () => {
 });
 
 it("reduces a shared Buffer write while retaining the changed backing bytes on replay", async () => {
-	const seed = 2307249043;
+	const seed = 153448473;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -267,7 +343,7 @@ it("reduces a shared Buffer write while retaining the changed backing bytes on r
 });
 
 it("changes the module binding while the paired async generator keeps its input", () => {
-	const program = generate(3992172193, [66, 18, 17, 4, 4, 0, 1, 1, 1, 2, 2, 0, 3, 1, 0]);
+	const program = generate(1824184109, [77, 18, 17, 4, 4, 0, 1, 1, 1, 2, 2, 0, 3, 1, 0]);
 	const measured = measure(program);
 	for (const output of [measured.stdout, measured.stderr]) {
 		expect(output).toContain("before.left.result=number:7\n");
@@ -278,7 +354,7 @@ it("changes the module binding while the paired async generator keeps its input"
 });
 
 it("reduces a module graph while preserving a disagreement that depends on its JSON input", async () => {
-	const seed = 489891341;
+	const seed = 1421408319;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -300,7 +376,7 @@ it("reduces a module graph while preserving a disagreement that depends on its J
 });
 
 it("replays a reduced case in which deleting a mapped argument detaches the parameter", async () => {
-	const seed = 1515047397;
+	const seed = 2528255617;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -330,7 +406,7 @@ it("replays a reduced case in which deleting a mapped argument detaches the para
 });
 
 it("loads both CommonJS helpers while changing the left mapped argument", () => {
-	const measured = measure(generate(1874783856, [66, 36, 36, 0, 3, 0, 0, 1, 1, 1, 2, 1]));
+	const measured = measure(generate(3162618272, [77, 36, 36, 0, 3, 0, 0, 1, 1, 1, 2, 1]));
 	for (const output of [measured.stdout, measured.stderr]) {
 		expect(output).toContain("before.left.parameter=number:2\n");
 		expect(output).toContain("after.left.parameter=number:7\n");
@@ -339,7 +415,7 @@ it("loads both CommonJS helpers while changing the left mapped argument", () => 
 });
 
 it("observes every object after the in-memory pipeline finishes in both workloads", () => {
-	const measured = measure(generate(2082863000));
+	const measured = measure(generate(122436170));
 	for (const output of [measured.stdout, measured.stderr]) {
 		expect(output).toContain("after.chunks=number:3\n");
 		expect(output).toContain(`after.result=utf16:${utf16("0|x|false")}\n`);
@@ -347,7 +423,7 @@ it("observes every object after the in-memory pipeline finishes in both workload
 });
 
 it("reduces a delegated return while preserving the yield from its finally block", async () => {
-	const seed = 4046350982;
+	const seed = 2660807100;
 	const original = generate(seed);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -369,7 +445,7 @@ it("reduces a delegated return while preserving the yield from its finally block
 });
 
 it("observes descriptor conversion order before any property is installed", () => {
-	const sample = measure(generate(1684542187));
+	const sample = measure(generate(4211691105));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`after.descriptorReads=utf16:${utf16("1020b0")}\n`);
 		expect(output).toContain(`after.result=utf16:${utf16("1,2,b")}\n`);
@@ -377,9 +453,9 @@ it("observes descriptor conversion order before any property is installed", () =
 });
 
 it.each([
-	[3556606302, 5, "try,catch,finally", "undefined:undefined"],
-	[4120019840, 3, "try,catch,finally,outer", "boolean:true"],
-	[1847245035, 6, "try,catch,finally,outer", "boolean:false"],
+	[3700529908, 5, "try,catch,finally", "undefined:undefined"],
+	[1676960226, 3, "try,catch,finally,outer", "boolean:true"],
+	[2267665187, 6, "try,catch,finally,outer", "boolean:false"],
 ] as const)(
 	"preserves the completion and error identity through finally (seed %i)",
 	(seed, result, trace, sameError) => {
@@ -396,8 +472,8 @@ it.each([
 );
 
 it.each([
-	[4018482297, 2, 3, 10],
-	[2685448064, 4, 10, 17],
+	[2266299543, 2, 3, 10],
+	[3879138872, 4, 10, 17],
 	[509419501, 8, 80, 82],
 ])(
 	"reads each receiver after a field moves to the end of its key order (seed %i)",
@@ -413,7 +489,7 @@ it.each([
 );
 
 it("sums every record after a warm single-layout site starts seeing eight layouts", () => {
-	const sample = measure(generate(535203442));
+	const sample = measure(generate(3482419554));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain("before.records=number:1\n");
 		expect(output).toContain("before.result=number:2\n");
@@ -424,8 +500,8 @@ it("sums every record after a warm single-layout site starts seeing eight layout
 
 it.each([
 	[920237231, 13, "a,value,c"],
-	[3524746245, -2147483636, "a,b,value,c"],
-	[3104502572, 17, "a,b,value,c"],
+	[2565451233, -2147483636, "a,b,value,c"],
+	[1100536792, 17, "a,b,value,c"],
 ])(
 	"reads own and inherited fields after a record or its prototype turns into a dictionary (seed %i)",
 	(seed, result, keys) => {
@@ -439,7 +515,7 @@ it.each([
 );
 
 it("keeps insertion order when deleting from a record grown to 52 properties", () => {
-	const sample = measure(generate(194233041));
+	const sample = measure(generate(3672595127));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain("after.result=number:13\n");
 		expect(output).toContain(
@@ -449,7 +525,7 @@ it("keeps insertion order when deleting from a record grown to 52 properties", (
 });
 
 it("observes the far index before truncation and the dense entries after refill", () => {
-	const sample = measure(generate(647514389));
+	const sample = measure(generate(3021226381));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain("after.result=number:3098.5\n");
 		expect(output).toContain("after.length=number:3\n");
@@ -458,21 +534,21 @@ it("observes the far index before truncation and the dense entries after refill"
 });
 
 it.each([
-	[2153812117, "router", "number:30", "number:72"],
-	[2783159167, "middleware", "number:3", "number:0"],
+	[2953432429, "router", "number:30", "number:72"],
+	[516765611, "middleware", "number:3", "number:0"],
 	[
-		3266958022,
+		2110225342,
 		"template-renderer",
 		`utf16:${utf16("fir/1/fir")}`,
 		`utf16:${utf16("ash/0/ash")}`,
 	],
 	[
-		144100085,
+		3988741625,
 		"json-pipeline",
 		`utf16:${utf16('[{"id":1,"value":2}]')}`,
 		`utf16:${utf16('[{"id":2,"value":2},{"id":4,"value":0}]')}`,
 	],
-	[1818281198, "event-machine", "number:1", "number:5"],
+	[2876278542, "event-machine", "number:1", "number:5"],
 ] as const)(
 	"changes the result for seed %i when the %s input changes shape",
 	(seed, _family, before, after) => {
@@ -486,11 +562,11 @@ it.each([
 
 it.each([
 	[
-		2355180148,
+		3518882886,
 		`utf16:${utf16("AggregateError:RangeError,TypeError")}`,
 		"err:RangeError,err:TypeError",
 	],
-	[3331184479, "number:2", "ok:11,ok:2,err:TypeError"],
+	[3407561531, "number:2", "ok:11,ok:2,err:TypeError"],
 ] as const)(
 	"waits for every thenable after Promise.any settles (seed %i)",
 	(seed, result, settled) => {
@@ -504,14 +580,14 @@ it.each([
 );
 
 it("includes the final transform chunk when async iteration drains the stream", () => {
-	const sample = measure(generate(392033577));
+	const sample = measure(generate(59387331));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`after.result=utf16:${utf16("0|x|false|end")}\n`);
 	}
 });
 
 it("observes the same DataView word written in opposite byte orders", () => {
-	const sample = measure(generate(1443379180));
+	const sample = measure(generate(2969739328));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`before.bytes=utf16:${utf16("0,152,186,220,254,0,0,0")}\n`);
 		expect(output).toContain(`after.bytes=utf16:${utf16("0,254,220,186,152,0,0,0")}\n`);
@@ -519,8 +595,8 @@ it("observes the same DataView word written in opposite byte orders", () => {
 });
 
 it.each([
-	[739151013, 12, 11, 0x78563412],
-	[1972178279, 0, 7, 0x12345678],
+	[3872510225, 12, 11, 0x78563412],
+	[1446936765, 0, 7, 0x12345678],
 ])(
 	"observes the DataView word and both lengths after growth or transfer (seed %i)",
 	(seed, original, view, word) => {
@@ -534,9 +610,9 @@ it.each([
 );
 
 it.each([
-	[3410551764, "91,-1,-1,20,3,92", "91,20,3,2,2,92"],
-	[4185105598, "91,18446744073709551612,18446744073709551612,20,3,92", "91,20,3,2,2,92"],
-	[1457683801, "91,3,20,18446744073709551615,2,92", "91,18446744073709551615,2,3,20,92"],
+	[1979535936, "91,-1,-1,20,3,92", "91,20,3,2,2,92"],
+	[2581332618, "91,18446744073709551612,18446744073709551612,20,3,92", "91,20,3,2,2,92"],
+	[3879480283, "91,3,20,18446744073709551615,2,92", "91,18446744073709551615,2,3,20,92"],
 ] as const)(
 	"observes changes to a BigInt subarray through its backing array (seed %i)",
 	(seed, before, after) => {
@@ -549,7 +625,7 @@ it.each([
 );
 
 it("starts matchAll at the sticky cursor and leaves the original cursor in place", () => {
-	const sample = measure(generate(347257637));
+	const sample = measure(generate(1161995683));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`after.result=utf16:${utf16('[[2,"b","b",null]]')}\n`);
 		expect(output).toContain("after.lastIndex=number:2\n");
@@ -557,7 +633,7 @@ it("starts matchAll at the sticky cursor and leaves the original cursor in place
 });
 
 it("passes named captures and match offsets to the replacement after set subtraction", () => {
-	const sample = measure(generate(807944467));
+	const sample = measure(generate(2880423299));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`before.result=utf16:${utf16("[0:a:2][2:b:-]🚀[5:b:-]")}\n`);
 		expect(output).toContain(`after.result=utf16:${utf16("[0:a:2]b🚀b")}\n`);
@@ -565,8 +641,8 @@ it("passes named captures and match offsets to the replacement after set subtrac
 });
 
 it.each([
-	[179527637, 7, -8],
-	[1963146571, 16, -14],
+	[2150315541, 7, -8],
+	[3189121313, 16, -14],
 ])(
 	"reads an awaited module's reassigned export through its sibling (seed %i)",
 	(seed, before, after) => {
@@ -581,8 +657,8 @@ it.each([
 );
 
 it.each([
-	[987224706, "café!"],
-	[3566719978, "a\0b🚀"],
+	[1945121070, "café!"],
+	[2155766570, "a\0b🚀"],
 ] as const)(
 	"reads the renamed file and removes its temporary directory (seed %i)",
 	(seed, content) => {
@@ -605,12 +681,12 @@ it.each([
 
 it.each([
 	[
-		169507974,
+		1316126978,
 		"long key",
 		`utf16:${utf16("96dbf5e0a4c1a818f6bd7c31f2fe1b4c5c9a45d6643a12949e08c56ad608c34f")}`,
 	],
-	[3184541132, "iteration count", `utf16:${utf16("af6e59283be1f7f44f5b2d92aa5835f2")}`],
-	[965643257, "changed byte", "boolean:false"],
+	[2823886000, "iteration count", `utf16:${utf16("af6e59283be1f7f44f5b2d92aa5835f2")}`],
+	[2609059465, "changed byte", "boolean:false"],
 ] as const)(
 	"computes the expected value for seed %i with a %s",
 	(seed, _input, result) => {
@@ -621,7 +697,7 @@ it.each([
 );
 
 it("receives the complete loopback response after the handler changes status and body", () => {
-	const sample = measure(generate(2641096001));
+	const sample = measure(generate(121329471));
 	for (const output of [sample.stdout, sample.stderr]) {
 		expect(output).toContain(`before.result=utf16:${utf16("/|ok")}\n`);
 		expect(output).toContain(`after.result=utf16:${utf16("/items?q=two|créé")}\n`);
