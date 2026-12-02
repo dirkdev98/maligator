@@ -213,6 +213,10 @@ eq("usp-from-object", new URLSearchParams({ p: "1", q: "2" }).toString(), "p=1&q
 const so = new URLSearchParams("c=1&a=2&b=3&a=0");
 so.sort();
 eq("usp-sort", so.toString(), "a=2&a=0&b=3&c=1");
+const sortedLater = new URLSearchParams("b=1&a=2");
+eq("usp-before-sort", sortedLater.toString(), "b=1&a=2");
+sortedLater.sort();
+eq("usp-sort after serializing", sortedLater.toString(), "a=2&b=1");
 
 // --- URLSearchParams iteration ---
 let iterated = "";

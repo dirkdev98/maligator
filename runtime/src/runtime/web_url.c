@@ -313,6 +313,7 @@ static MalUrlSearchParamsObject *usp_new(MalHeap *heap, MalObject *prototype) {
     p->count = 0;
     p->cap = 0;
     p->url = nullptr;
+    p->serialized = nullptr;
     return p;
 }
 
@@ -333,9 +334,20 @@ static void usp_trace(MalHeapHeader *cell) {
     if (p->url != nullptr) {
         mal_gc_mark_value(mal_value_from_url_object(p->url));
     }
+    if (p->serialized != nullptr) {
+        mal_gc_mark_value(mal_value_from_string(p->serialized));
+    }
+}
+
+/* Every change to the pair list drops the serialization before anything reads it. */
+static void usp_forget_serialization(MalUrlSearchParamsObject *p) {
+    if (p->serialized == nullptr) return;
+    mal_gc_write_barrier(mal_value_from_string(p->serialized));
+    p->serialized = nullptr;
 }
 
 static void usp_clear(MalUrlSearchParamsObject *p) {
+    usp_forget_serialization(p);
     for (i32 i = 0; i < p->count; i++) {
         mal_gc_write_barrier(mal_value_from_string(p->pairs[i].name));
         mal_gc_write_barrier(mal_value_from_string(p->pairs[i].value));
@@ -344,6 +356,7 @@ static void usp_clear(MalUrlSearchParamsObject *p) {
 }
 
 static void usp_append(MalUrlSearchParamsObject *p, MalString *name, MalString *value) {
+    usp_forget_serialization(p);
     if (p->count == p->cap) {
         p->cap = p->cap == 0 ? 8 : p->cap * 2;
         p->pairs = realloc(p->pairs, sizeof(MalUspPair) * (usize) p->cap);
@@ -830,18 +843,27 @@ static MalValue usp_serialize(MalVm *vm, MalUrlSearchParamsObject *p) {
     return mal_value_from_string(mal_text_buffer_finish(&vm->heap, &o));
 }
 
-static void usp_update_url(MalVm *vm, MalUrlSearchParamsObject *p) {
+/* The serialized list, built once per list version; anything else is a thrown error. */
+static MalValue usp_serialized(MalVm *vm, MalUrlSearchParamsObject *p) {
+    if (p->serialized != nullptr) return mal_value_from_string(p->serialized);
+    MalValue query = usp_serialize(vm, p);
+    if (!mal_value_is_string(query)) return query;
+    p->serialized = mal_value_to_string(query);
+    mal_gc_card(&p->object.header, query);
+    return query;
+}
+
+/* After any change to the list: a URL's params write the new query back. */
+static void usp_list_changed(MalVm *vm, MalUrlSearchParamsObject *p) {
+    usp_forget_serialization(p);
     if (p->url == nullptr) {
         return;
     }
-    MalValue query = usp_serialize(vm, p);
+    MalValue query = usp_serialized(vm, p);
     if (!mal_value_is_string(query)) return;
-    MalRootSpan rs;
-    mal_gc_root(&rs, &query, 1);
     MalString *string = mal_value_to_string(query);
     mal_url_set_search(p->url->handle, mal_string_code_units(string),
         mal_string_length(string), p->count == 0);
-    mal_gc_unroot(&rs);
 }
 
 static MalUrlSearchParamsObject *usp_this(MalValue self) {
@@ -1006,7 +1028,7 @@ static MalValue usp_append_method(
         && usp_to_usv_string(vm, args[1], &roots[1]);
     if (converted) {
         usp_append(p, mal_value_to_string(roots[0]), mal_value_to_string(roots[1]));
-        usp_update_url(vm, p);
+        usp_list_changed(vm, p);
     }
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&rs);
@@ -1072,7 +1094,7 @@ static MalValue usp_set(
     } else {
         p->count = w;
     }
-    usp_update_url(vm, p);
+    usp_list_changed(vm, p);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&rs);
     return mal_value_new_undefined();
@@ -1120,7 +1142,7 @@ static MalValue usp_delete(
         }
     }
     p->count = w;
-    usp_update_url(vm, p);
+    usp_list_changed(vm, p);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&rs);
     return mal_value_new_undefined();
@@ -1147,7 +1169,7 @@ static MalValue usp_sort(
         }
         p->pairs[j + 1] = key;
     }
-    usp_update_url(vm, p);
+    usp_list_changed(vm, p);
     return mal_value_new_undefined();
 }
 
@@ -1161,7 +1183,7 @@ static MalValue usp_to_string(
     if (p == nullptr) {
         return mal_value_new_undefined();
     }
-    return usp_serialize(vm, p);
+    return usp_serialized(vm, p);
 }
 
 static MalValue usp_for_each(

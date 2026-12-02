@@ -34,6 +34,8 @@ struct MalUrlSearchParamsObject {
     i32 count;
     i32 cap;
     MalUrlObject *url;
+    // The list's serialization until the list next changes; null when not yet built.
+    MalString *serialized;
 };
 
 typedef struct MalUrlSearchParamsIteratorObject {
