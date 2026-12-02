@@ -162,6 +162,24 @@ check(
 	true,
 	"callback mutation visible to search",
 );
+class Values extends Array {}
+const subclass = Values.of(NaN);
+for (let index = 0; index < 32; index++)
+	check(includes(subclass, NaN), true, "subclass hit");
+Values.prototype.includes = () => "prototype override";
+check(includes(subclass, NaN), "prototype override", "subclass prototype replacement");
+subclass.includes = () => "own override";
+check(includes(subclass, NaN), "own override", "subclass own shadow");
+delete subclass.includes;
+Object.defineProperty(Values.prototype, "includes", {
+	configurable: true,
+	get() {
+		return this === subclass ? Array.prototype.includes : undefined;
+	},
+});
+check(includes(subclass, NaN), true, "subclass prototype getter receiver");
+delete Values.prototype.includes;
+check(includes(subclass, NaN), true, "subclass inherited method restored");
 const original = Array.prototype.includes;
 Array.prototype.includes = function (value) {
 	return this[0] === value ? "patched hit" : "patched miss";

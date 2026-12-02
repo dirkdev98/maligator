@@ -7898,11 +7898,12 @@ static bool mal_ic_can_apply_transition_store(const MalObject *object, MalKey ke
 	return mal_prototype_chain_allows_transition_store(mal_object_prototype(object), key);
 }
 
-/**
- * Whether `object` resolves `key` only through its shape and table. Functions
- * materialize their default `prototype` lazily, so only that key escapes both.
- */
+/** Arrays expose length and indices outside their shape, and functions lazily provide prototype. */
 static bool mal_ic_chain_object_admits(const MalObject *object, MalKey key) {
+    if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
+        return key.kind == MAL_KEY_SYMBOL || (key.kind == MAL_KEY_STRING &&
+            mal_value_to_string(key.value)->array_index_impossible && !mal_array_key_is_length(key));
+    }
     return object->header.type == MAL_HEAP_OBJECT ||
         (mal_tag_for_heap_type(object->header.type) == MAL_VALUE_CALLABLE &&
          !mal_vm_key_is_prototype(key));
@@ -8408,10 +8409,10 @@ static void mal_ic_try_record_inherited(
         return;
     }
 
-    // A Map or Set reading its builtin method keeps the watched row that compiled
-    // collection calls and loop regions recognize; only a subclass chain, which no
-    // watched row covers, takes a dependency-registered row.
-    bool builtin_storage = mal_ic_builtin_storage_receiver(object->header.type);
+    // Builtin method calls prefer the watched row their compiled loops recognize.
+    // A subclass can still register the intervening prototypes as dependencies.
+    bool builtin_storage = mal_ic_builtin_storage_receiver(object->header.type) ||
+        object->header.type == MAL_HEAP_ARRAY_OBJECT;
     if (!builtin_storage && mal_ic_try_record_inherited_slot(
             receiver, key_value, resolution, ic, true)) {
         // Shared rows are probed for ordinary receivers only.
