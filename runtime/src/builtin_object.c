@@ -909,11 +909,9 @@ static bool mal_builtin_object_plain_capacity(
     return true;
 }
 
-/** Object.keys / getOwnPropertyNames over an exact ordinary object cannot
- * invoke user code. Iterate its shape/table storage directly while the native
- * frame still suppresses collection, avoiding the generic rooted key snapshot
- * and a second descriptor lookup for every property. */
-static bool mal_builtin_object_collect_plain_keys(
+// Ordinary own keys and enumerable Array keys can be collected in one pass:
+// reading their descriptors never invokes getters or re-enters user code.
+static void mal_builtin_object_collect_plain_keys(
     MalVm *vm,
     MalValue target,
     MalPropertyIterKind iter_kind,
@@ -921,13 +919,16 @@ static bool mal_builtin_object_collect_plain_keys(
 ) {
     MalObject *object = mal_value_to_object(target);
     u32 capacity;
-    if (!mal_builtin_object_plain_capacity(object, &capacity)) return false;
-    bool reserved = mal_array_object_fresh_dense_reserve_exact(result, capacity);
+    bool array = mal_value_is_array_object(target);
+    u32 dense_count = array ? mal_value_to_array_object(target)->dense_count : 0;
+    bool reserved = mal_builtin_object_plain_capacity(object, &capacity) &&
+        dense_count <= UINT32_MAX - capacity &&
+        mal_array_object_fresh_dense_reserve_exact(result, capacity + dense_count);
 
     bool enumerable_only =
         iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER;
     u32 count = 0;
-    if (!mal_object_has_public_overflow(object)) {
+    if (!array && !mal_object_has_public_overflow(object)) {
         MalShape *shape = object->shape;
         for (u32 i = 0; i < shape->inline_count; i++) {
             const MalShapeProp *prop = &shape->props[i];
@@ -942,7 +943,7 @@ static bool mal_builtin_object_collect_plain_keys(
             }
             count++;
         }
-        return true;
+        return;
     }
 
     MalPropertyIter iter;
@@ -962,7 +963,6 @@ static bool mal_builtin_object_collect_plain_keys(
         }
         count++;
     }
-    return true;
 }
 
 static bool mal_builtin_object_enumeration_count_target(MalValue target, MalObjectEnumerationKind kind, u32 *count_out);
@@ -1173,11 +1173,11 @@ static MalValue mal_builtin_object_collect(MalVm *vm, MalValue target, MalProper
     }
     MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
     MalValue result_box = mal_value_from_array_object(result);
-    if (plain_object && collect == MAL_BUILTIN_OBJECT_COLLECT_KEYS) {
-        return mal_builtin_object_collect_plain_keys(
-                vm, target, iter_kind, result)
-            ? result_box
-            : mal_value_new_undefined();
+    bool array_keys = mal_value_is_array_object(target) &&
+        iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER;
+    if ((plain_object || array_keys) && collect == MAL_BUILTIN_OBJECT_COLLECT_KEYS) {
+        mal_builtin_object_collect_plain_keys(vm, target, iter_kind, result);
+        return result_box;
     }
     if (plain_object && collect != MAL_BUILTIN_OBJECT_COLLECT_KEYS) {
         if (mal_builtin_object_collect_plain_data(
