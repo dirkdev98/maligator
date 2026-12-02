@@ -480,28 +480,37 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       current workload has only this guard; Express needs the full object anyway. Fix
       it when a program hits it.
 
-- [ ] Cut the collector's per-cell costs, which type information doesn't reach. GC is
-      about 5.7% of self-compile's retired instructions (about 9% of cycles) and 5.3%
-      of Express's. Freeing the side buffers dead cells own costs 151 to 210
-      instructions each inside the sweeps (0.9% of self-compile, mostly Sets, Maps and
-      iterators; 2.2% of Express, objects and arrays with out-of-line storage).
-      Measure GC-managed entry storage that keeps hashed lookups on their current path
-      and preserves storage pins for live iterators. On the frozen one-file compiler,
-      75% of Maps and 83% of Sets held at most one entry. A tagged inline singleton
-      cut deferred owners from 3.88M to 1.82M, but slowed Map and Set operations by 3%
-      to 6% and raised total GC pause time.
-      Object literals with conditional spreads start with one slot though their
-      maximum size is known, and some array literals grow past their length while
-      being built. Sizing objects per allocation site is stable (p95 equals max at
-      nearly every growing site) but pays little on real code: 98% of Express's grows
-      come from the in-process benchmark harness's fake request and response objects,
-      which a real `http` server builds natively (reserve slots there instead), and
-      self-compile would gain about 0.18%; array, Map and Set sizes depend on the
-      input. 98% of card-barrier calls see a young owner (up to 0.3% and 0.8%). Arrays
-      have no element kinds, so major marking scans 110M element slots on
-      self-compile, 92% of them numbers; and the tracer marks shape keys once per
-      object rather than once per shape. Type-driven pretenuring, pointer-free layouts
-      or barrier elision were each priced under 0.3%.
+- [ ] Cut the collector's per-cell costs that type information cannot reach. Earlier
+      profiles put GC at 5.7% of native self-compile's instructions and 5.3% of raw
+      in-process Express's. With concurrent marking and deferred-owner prefetch, a
+      complete deferred sweep costs about 406 instructions per owner on the frozen
+      full compiler and 280 on Express. RAW releases inside callbacks account for
+      about 0.31% and 0.33% of process instructions respectively. Batching only those
+      frees has little headroom. Express deferred about 441k objects and 30 arrays
+      in 100k requests. The compiler deferred 16.4M Sets and 4.5M Maps.
+      GC-managed Map and Set descriptors kept hash probes and small size classes
+      intact and rooted live iterator storage. The full compiler changed -0.12% in
+      retired instructions and raw Express +0.14% across three pairs each.
+      Deferred owners fell from 45.9M to 27.1M. Set operations used 1.93% more
+      instructions across nine pairs. The compiler stats-only pair spent 50.1%
+      more time in GC pauses.
+      Measure the full cost of allocating and finalizing Express object slots before
+      changing their ownership. Distinguish array-buffer teardown from RAW release.
+      A cross-block prefetch queue also missed on Express. On the separate frozen
+      one-file workload, 75% of Maps and 83% of Sets held at most one entry. A tagged
+      inline singleton cut deferred owners from 3.88M to 1.82M, but slowed Map and Set
+      operations by 3% to 6% and raised total GC pause time.
+      Object literals with conditional spreads start with one slot even when their
+      maximum size is known. Some array literals grow beyond their initial length.
+      Nearly every growing object site has a stable final size, but 98% of Express's
+      grows come from its fake request and response objects. A real HTTP server builds
+      these natively. Measure reservation there. Self-compile would gain about 0.18%
+      from site-based object sizing. Array, Map and Set sizes depend on input.
+      About 98% of card barriers see a young owner. Arrays that have never held a heap
+      value now skip their element vectors during marking. Root scanning retains shape
+      transition keys. The ordinary object tracer also visits shape keys per object, while
+      the concurrent reader skips them. Earlier estimates put type-driven pretenuring,
+      pointer-free layouts and barrier elision individually below 0.3%.
 
 ## Compiler infrastructure
 
