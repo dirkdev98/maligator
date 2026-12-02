@@ -34,6 +34,10 @@ const computedKey = require("./commonjs-computed-key.cjs");
 check(globalThis.commonJsKeyOrder === "main key");
 check(computedKey.computed === 1);
 
+const getterExport = require("./commonjs-getter-export.cjs");
+check(typeof getterExport.read === "function");
+check(getterExport.read === getterExport.read);
+
 const cycleA = require("./commonjs-cycle-a.cjs");
 const cycleB = require("./commonjs-cycle-b.cjs");
 check(cycleA.bSawA === true);

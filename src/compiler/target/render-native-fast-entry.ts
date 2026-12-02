@@ -1402,6 +1402,9 @@ function fastInstruction(
 		case "LOAD_INTRINSIC":
 			return `__fast_r${op.dst} = vm->intrinsics[${emitIntrinsic(op.intrinsic)}];`;
 		case "LOAD_CAPTURED":
+			// A direct closure's owner stores the empty marker; the first escaping read
+			// allocates the function object, which only the full body may do.
+			if (input.instructions[ip]?.kind === "closure-materialization") return undefined;
 			return `__fast_r${op.dst} = ${input.capturedLoad(op.ownerFunctionIndex, op.index)};`;
 		case "LOAD_ARGUMENT":
 			return input.directEntry === undefined
