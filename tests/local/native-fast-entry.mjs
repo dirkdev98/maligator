@@ -17,6 +17,21 @@ function sum(a, b) {
 	return a + b;
 }
 
+function sumReader(left) {
+	let right = 1;
+	return {
+		read: () => left + right,
+		set: (value) => {
+			right = value;
+		},
+	};
+}
+const changing = sumReader(2147483647);
+for (const value of [-1, 1, 0.5, "tail"]) {
+	changing.set(value);
+	log.push(changing.read());
+}
+
 function loose(a, b) {
 	return [a == b, a != b];
 }

@@ -1187,6 +1187,22 @@ function fastBinary(
 		return `${guard} __fast_r${dst} = mal_value_from_i32(${integer(left)} >> ((u32) ${integer(right)} & 31u));`;
 	if (operator === ">>>")
 		return `${guard} ${storeNumber(values, dst, `(f64) ((u32) ${integer(left)} >> ((u32) ${integer(right)} & 31u))`)}`;
+	if (
+		operator === "+" &&
+		inputs.masks.every((kind) => kind === COMPILER_VALUE_KIND_NUMBER)
+	) {
+		const boxed = (register: number) =>
+			register >= 0 &&
+			!values.constants.has(register) &&
+			!values.cachedNumbers.has(register) &&
+			!values.isInt32(register);
+		if (boxed(left) && boxed(right)) {
+			const cache = values.cachedNumbers.has(dst)
+				? ` __fast_n${dst} = mal_ops_number_as_f64(__fast_r${dst});`
+				: "";
+			return `${guard} __fast_r${dst} = mal_ops_add_numbers(__fast_r${left}, __fast_r${right});${cache}`;
+		}
+	}
 	if (NUMBER_OPERATORS.has(operator))
 		return `${guard} ${storeNumber(values, dst, `${numeric(left)} ${operator} ${numeric(right)}`)}`;
 	if (operator === "%") {

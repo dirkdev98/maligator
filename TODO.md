@@ -423,8 +423,10 @@ Runtime eval may remove source closure without invalidating authority closure.
       converted on every element load, box the accumulator, and store the frame
       position on every iteration; the `reduce` call also loads the method through the
       out-of-line inherited-value probe and runs the iteration guard. Int32 induction
-      variables bounded by an array length would serve both. The fuzzer's
-      `array-callback` cases measure it.
+      variables bounded by an array length would serve both. Measure the fuzzer's
+      `array-callback` cases and the `closure` reader over a captured steps array.
+      The latter must see a callback replace the array or change its length before
+      the next loop test.
 
 ## Compiler throughput and analysis scalability
 

@@ -1386,7 +1386,7 @@ describe("native fast entries", () => {
 			]),
 		)!.join("\n");
 		expect(c).toContain("__fast_r2 = MAL_VALUE_UNDEFINED;");
-		expect(c).toContain("mal_ops_number_as_f64(__fast_r2)");
+		expect(c).toMatch(/__fast_r3 = [^;]*\b__fast_r2\b/);
 		expect(c).not.toContain("99");
 	});
 
@@ -1716,7 +1716,7 @@ describe("native fast entries", () => {
 			branches: [{ instructionIp: 1, targetIp: 4 }],
 			unreachableIps: [2, 3],
 		})!.join("\n");
-		expect(text).toContain("mal_ops_number_as_f64(__fast_r0)");
+		expect(text).toMatch(/__fast_r3 = [^;]*\b__fast_r0\b/);
 		expect(text).not.toContain("99");
 	});
 
@@ -1747,7 +1747,7 @@ describe("native fast entries", () => {
 				{ opcode: "RETURN", value: 3 },
 			]),
 		)!.join("\n");
-		expect(number).toContain("mal_ops_number_as_f64(__fast_r2)");
+		expect(number).toMatch(/__fast_r3 = [^;]*\b__fast_r2\b/);
 		expect(number).toContain("__fast_r2 = MAL_VALUE_UNDEFINED;");
 		const string = fastEntry(
 			body([
