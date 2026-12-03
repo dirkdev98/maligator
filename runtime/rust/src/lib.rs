@@ -72,7 +72,7 @@ pub mod crypto_cipher;
 pub mod crypto_pkey;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 16;
+pub const MAL_I18N_ABI_VERSION: u32 = 17;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -90,6 +90,10 @@ pub extern "C" fn mal_i18n_abi_version() -> u32 {
 mod intl_relative_time;
 #[cfg(feature = "intl-duration-format")]
 mod intl_duration;
+#[cfg(any(feature = "intl-number-format", feature = "intl-plural-rules"))]
+mod intl_rounding;
+#[cfg(feature = "intl-plural-rules")]
+mod intl_plural;
 #[cfg(feature = "intl-number-format")]
 mod intl_number;
 #[cfg(feature = "intl-date-time-format")]
@@ -490,54 +494,6 @@ pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) 
         return;
     }
     drop(unsafe { Box::from_raw(handle as *mut icu_collator::CollatorBorrowed<'static>) });
-}
-
-// ---------------------------------------------------------------------------
-// Intl.PluralRules
-// ---------------------------------------------------------------------------
-
-/// Build a PluralRules for `locale` (ordinal != 0 selects ordinal rules).
-#[cfg(feature = "intl-plural-rules")]
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_plural_rules_new(locale_ptr: *const u8, locale_len: usize, ordinal: i32) -> *mut core::ffi::c_void {
-    use icu_plurals::{PluralRuleType, PluralRules};
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return core::ptr::null_mut();
-    };
-    let prefs = (&locale).into();
-    let rule_type = if ordinal != 0 { PluralRuleType::Ordinal } else { PluralRuleType::Cardinal };
-    match PluralRules::try_new(prefs, rule_type.into()) {
-        Ok(rules) => Box::into_raw(Box::new(rules)) as *mut core::ffi::c_void,
-        Err(_) => core::ptr::null_mut(),
-    }
-}
-
-/// Select the plural category for `number`: 0 zero, 1 one, 2 two, 3 few, 4 many, 5 other.
-#[cfg(feature = "intl-plural-rules")]
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_plural_category(handle: *mut core::ffi::c_void, number: f64) -> i32 {
-    use icu_plurals::PluralCategory;
-    let rules = unsafe { &*(handle as *const icu_plurals::PluralRules) };
-    // TODO #12: derive operands from the formatted number (min/max fraction
-    // digits) instead of the integer value, so fractional categories are exact.
-    match rules.category_for(number as i128) {
-        PluralCategory::Zero => 0,
-        PluralCategory::One => 1,
-        PluralCategory::Two => 2,
-        PluralCategory::Few => 3,
-        PluralCategory::Many => 4,
-        PluralCategory::Other => 5,
-    }
-}
-
-/// Free a plural-rules handle from `mal_i18n_plural_rules_new`. Null-tolerant.
-#[cfg(feature = "intl-plural-rules")]
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_plural_rules_free(handle: *mut core::ffi::c_void) {
-    if handle.is_null() {
-        return;
-    }
-    drop(unsafe { Box::from_raw(handle as *mut icu_plurals::PluralRules) });
 }
 
 // ---------------------------------------------------------------------------

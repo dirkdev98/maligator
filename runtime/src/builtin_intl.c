@@ -1211,6 +1211,9 @@ static bool intl_number_option(MalVm *vm, MalValue value, i32 minimum, i32 maxim
     return true;
 }
 
+static const char *const INTL_ROUNDING_MODES[] = {"halfExpand", "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfTrunc", "halfEven"};
+static const char *const INTL_ROUNDING_PRIORITIES[] = {"auto", "morePrecision", "lessPrecision"};
+
 // Raw digit values stay rooted until the later option getters and coercions finish.
 static bool intl_number_format_digits(
     MalVm *vm, MalValue options, bool percent, i32 *minimum_integer, i32 *minimum_fraction, i32 *maximum_fraction,
@@ -1234,12 +1237,10 @@ static bool intl_number_format_digits(
     bool valid_increment = false;
     for (usize i = 0; i < countof(INCREMENTS); i++) valid_increment |= *increment == INCREMENTS[i];
     if (!valid_increment) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid roundingIncrement"); goto done; }
-    static const char *const ROUNDINGS[] = {"halfExpand", "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfTrunc", "halfEven"};
     bool ok;
-    *rounding_code = intl_option_enum_index(vm, options, "roundingMode", ROUNDINGS, countof(ROUNDINGS), 0, &ok);
+    *rounding_code = intl_option_enum_index(vm, options, "roundingMode", INTL_ROUNDING_MODES, countof(INTL_ROUNDING_MODES), 0, &ok);
     if (!ok) goto done;
-    static const char *const PRIORITIES[] = {"auto", "morePrecision", "lessPrecision"};
-    *priority_code = intl_option_enum_index(vm, options, "roundingPriority", PRIORITIES, countof(PRIORITIES), 0, &ok);
+    *priority_code = intl_option_enum_index(vm, options, "roundingPriority", INTL_ROUNDING_PRIORITIES, countof(INTL_ROUNDING_PRIORITIES), 0, &ok);
     if (!ok) goto done;
     static const char *const ZEROS[] = {"auto", "stripIfInteger"};
     i32 trailing = intl_option_enum_index(vm, options, "trailingZeroDisplay", ZEROS, countof(ZEROS), 0, &ok);
@@ -1554,6 +1555,10 @@ static const char *const PLURAL_CATEGORIES[6] = {"zero", "one", "two", "few", "m
 static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) callee;
+    if (mal_value_is_undefined(new_target)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Intl.PluralRules requires new");
+        return mal_value_new_undefined();
+    }
     MalValue locales = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalValue options = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
@@ -1571,6 +1576,8 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
         goto done;
     }
     roots[4] = mal_value_from_string(locale);
+    if (!intl_coerce_options_to_object(vm, options, &roots[1])) goto done;
+    options = roots[1];
     if (!intl_check_locale_matcher(vm, options)) {
         goto done;
     }
@@ -1583,13 +1590,20 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     roots[5] = mal_value_from_string(type);
     bool ordinal = intl_string_eq_ascii(type, "ordinal");
 
+    i32 min_integer, min_fraction = 0, max_fraction = 3, min_significant = 0, max_significant = 0;
+    i32 rounding, increment, priority;
+    bool strip_zero;
+    if (!intl_number_format_digits(vm, options, false, &min_integer, &min_fraction, &max_fraction,
+            &min_significant, &max_significant, &rounding, &increment, &priority, &strip_zero)) goto done;
+
     byte locale_buf[160];
     usize locale_len;
     if (!intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid locale");
         goto done;
     }
-    void *handle = mal_i18n_plural_rules_new(locale_buf, locale_len, ordinal ? 1 : 0);
+    void *handle = mal_i18n_plural_rules_new(locale_buf, locale_len, ordinal, min_integer,
+        min_fraction, max_fraction, min_significant, max_significant, rounding, increment, priority, strip_zero);
     if (handle == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create plural rules for locale");
         goto done;
@@ -1599,9 +1613,20 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     roots[6] = mal_value_from_object(resolved);
     intl_resolved_set(vm, resolved, "locale", mal_value_from_string(locale));
     intl_resolved_set(vm, resolved, "type", mal_value_from_string(type));
-    intl_resolved_set(vm, resolved, "minimumIntegerDigits", mal_value_from_i32(1));
-    intl_resolved_set(vm, resolved, "minimumFractionDigits", mal_value_from_i32(0));
-    intl_resolved_set(vm, resolved, "maximumFractionDigits", mal_value_from_i32(3));
+    intl_resolved_set(vm, resolved, "minimumIntegerDigits", mal_value_from_i32(min_integer));
+    if (max_significant == 0 || priority != 0) {
+        intl_resolved_set(vm, resolved, "minimumFractionDigits", mal_value_from_i32(min_fraction));
+        intl_resolved_set(vm, resolved, "maximumFractionDigits", mal_value_from_i32(max_fraction));
+    }
+    if (max_significant != 0) {
+        intl_resolved_set(vm, resolved, "minimumSignificantDigits", mal_value_from_i32(min_significant));
+        intl_resolved_set(vm, resolved, "maximumSignificantDigits", mal_value_from_i32(max_significant));
+    }
+    intl_resolved_set(vm, resolved, "pluralCategories", mal_value_from_i32((i32) mal_i18n_plural_categories(handle)));
+    intl_resolved_set(vm, resolved, "roundingIncrement", mal_value_from_i32(increment));
+    intl_resolved_set(vm, resolved, "roundingMode", mal_value_from_string(mal_intrinsic_ascii(vm, INTL_ROUNDING_MODES[rounding])));
+    intl_resolved_set(vm, resolved, "roundingPriority", mal_value_from_string(mal_intrinsic_ascii(vm, INTL_ROUNDING_PRIORITIES[priority])));
+    intl_resolved_set(vm, resolved, "trailingZeroDisplay", mal_value_from_string(mal_intrinsic_ascii(vm, strip_zero ? "stripIfInteger" : "auto")));
 
     MalIntlObject *rules = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_PLURAL_RULES, handle, mal_value_from_object(resolved));
     result = mal_value_from_intl_object(rules);
@@ -1610,22 +1635,16 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     return result;
 }
 
-static MalValue intl_plural_rules_select(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
-    (void) nt;
-    (void) cl;
-    MalIntlObject *rules;
-    if (!intl_this(vm, this_value, MAL_INTL_PLURAL_RULES, &rules, "Intl.PluralRules.prototype.select called on incompatible receiver")) {
-        return mal_value_new_undefined();
-    }
-    f64 number;
-    if (!mal_vm_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &number)) {
-        return mal_value_new_undefined();
-    }
-    i32 category = mal_i18n_plural_category(rules->handle, number);
-    if (category < 0 || category > 5) {
-        category = 5;
-    }
-    return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) PLURAL_CATEGORIES[category]));
+static MalValue intl_plural_select_value(MalVm *vm, MalValue self, const MalValue *args, i32 argc, bool range);
+
+static MalValue intl_plural_rules_select(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue cl) {
+    (void) nt; (void) cl;
+    return intl_plural_select_value(vm, self, args, argc, false);
+}
+
+static MalValue intl_plural_rules_select_range(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue cl) {
+    (void) nt; (void) cl;
+    return intl_plural_select_value(vm, self, args, argc, true);
 }
 
 static MalValue intl_plural_rules_resolved_options(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -1637,8 +1656,26 @@ static MalValue intl_plural_rules_resolved_options(MalVm *vm, MalValue this_valu
     if (!intl_this(vm, this_value, MAL_INTL_PLURAL_RULES, &rules, "Intl.PluralRules.prototype.resolvedOptions called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    static const char *const keys[] = {"locale", "type", "minimumIntegerDigits", "minimumFractionDigits", "maximumFractionDigits"};
-    return intl_resolved_copy(vm, rules->data, keys, countof(keys));
+    static const char *const keys[] = {"locale", "type", "minimumIntegerDigits", "minimumFractionDigits",
+        "maximumFractionDigits", "minimumSignificantDigits", "maximumSignificantDigits", "pluralCategories",
+        "roundingIncrement", "roundingMode", "roundingPriority", "trailingZeroDisplay"};
+    MalValue roots[] = {this_value, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = intl_resolved_copy(vm, rules->data, keys, countof(keys));
+    MalArrayObject *categories = mal_intrinsic_new_array(vm, 0);
+    roots[2] = mal_value_from_array_object(categories);
+    MalValue categories_mask;
+    (void) intl_data_get_key(rules->data, mal_intrinsic_string_key(vm, "pluralCategories"), &categories_mask);
+    u32 mask = (u32) mal_value_to_i32(categories_mask);
+    u32 count = 0;
+    for (u32 i = 0; i < countof(PLURAL_CATEGORIES); i++) {
+        if (mask & (1u << i))
+            intl_array_push(vm, categories, count++, mal_value_from_string(mal_intrinsic_ascii(vm, PLURAL_CATEGORIES[i])));
+    }
+    intl_resolved_set(vm, mal_value_to_object(roots[1]), "pluralCategories", roots[2]);
+    mal_gc_unroot(&root);
+    return roots[1];
 }
 
 static MalValue intl_plural_rules_supported_locales_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -1667,6 +1704,7 @@ void mal_intl_install_plural_rules(MalVm *vm) {
 
     mal_intrinsic_define_method_n(vm, constructor_object, "supportedLocalesOf", 1, intl_plural_rules_supported_locales_of);
     mal_intrinsic_define_method_n(vm, prototype, "select", 1, intl_plural_rules_select);
+    mal_intrinsic_define_method_n(vm, prototype, "selectRange", 2, intl_plural_rules_select_range);
     mal_intrinsic_define_method_n(vm, prototype, "resolvedOptions", 0, intl_plural_rules_resolved_options);
 
     mal_intrinsic_define_data(vm, intl_object, "PluralRules", vm->intrinsics[MAL_INTRINSIC_INTL_PLURAL_RULES_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -1754,10 +1792,7 @@ static MalValue intl_nonfinite_number(MalVm *vm, f64 number, i32 sign_display_co
 }
 
 typedef struct IntlNumericInput {
-    const byte *text;
-    usize length;
-    i32 kind;
-    u32 radix;
+    MalI18nNumericOperand operand;
     byte *allocation;
 } IntlNumericInput;
 
@@ -1777,16 +1812,16 @@ static bool intl_numeric_input(MalVm *vm, MalValue *value, byte *stack, usize ca
         while (start < end && mal_ecma_is_string_whitespace(units[start])) start++;
         while (start < end && mal_ecma_is_string_whitespace(units[end - 1])) end--;
         usize length = end - start;
-        if (length == 0) { input->text = (const byte *) "0"; input->length = 1; return true; }
-        for (usize i = start; i < end; i++) if (units[i] > 0x7f) { input->kind = 3; return true; }
+        if (length == 0) { input->operand.text = (const byte *) "0"; input->operand.length = 1; return true; }
+        for (usize i = start; i < end; i++) if (units[i] > 0x7f) { input->operand.kind = 3; return true; }
         byte *text = length <= capacity ? stack : malloc(length);
         if (text == nullptr) { mal_vm_throw_allocation_error(vm); return false; }
         if (text != stack) input->allocation = text;
         for (usize i = 0; i < length; i++) text[i] = (byte) units[start + i];
-        input->text = text;
-        input->length = length;
-        if ((length == 8 && memcmp(text, "Infinity", 8) == 0) || (length == 9 && memcmp(text, "+Infinity", 9) == 0)) { input->kind = 4; return true; }
-        if (length == 9 && memcmp(text, "-Infinity", 9) == 0) { input->kind = 5; return true; }
+        input->operand.text = text;
+        input->operand.length = length;
+        if ((length == 8 && memcmp(text, "Infinity", 8) == 0) || (length == 9 && memcmp(text, "+Infinity", 9) == 0)) { input->operand.kind = 4; return true; }
+        if (length == 9 && memcmp(text, "-Infinity", 9) == 0) { input->operand.kind = 5; return true; }
         if (length >= 2 && text[0] == '0') {
             u32 radix = text[1] == 'x' || text[1] == 'X' ? 16 : text[1] == 'o' || text[1] == 'O' ? 8 : text[1] == 'b' || text[1] == 'B' ? 2 : 0;
             if (radix != 0) {
@@ -1796,28 +1831,54 @@ static bool intl_numeric_input(MalVm *vm, MalValue *value, byte *stack, usize ca
                     u32 digit = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : 16;
                     if (digit >= radix) valid = false;
                 }
-                input->kind = valid ? 1 : 3;
-                input->radix = radix;
+                input->operand.kind = valid ? 1 : 3;
+                input->operand.radix = radix;
                 return true;
             }
         }
-        if (mal_number_decimal_prefix_length(text, length) != length) { input->kind = 3; return true; }
+        if (mal_number_decimal_prefix_length(text, length) != length) { input->operand.kind = 3; return true; }
         return true;
     }
     f64 number;
     if (mal_ops_is_number(*value)) number = mal_ops_number_as_f64(*value);
     else if (!mal_vm_to_number(vm, *value, &number)) return false;
-    if (!isfinite(number)) { input->kind = isnan(number) ? 3 : number < 0 ? 5 : 4; return true; }
-    if (number == 0 && signbit(number)) { input->kind = 2; return true; }
+    if (!isfinite(number)) { input->operand.kind = isnan(number) ? 3 : number < 0 ? 5 : 4; return true; }
+    if (number == 0 && signbit(number)) { input->operand.kind = 2; return true; }
     usize length = mal_number_format_shortest_plain(number, stack);
     if (length == 0) {
         i32 written = mal_number_format_shortest(number, stack, (i32) capacity);
         if (written < 0 || (usize) written > capacity) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not convert number"); return false; }
         length = (usize) written;
     }
-    input->text = stack;
-    input->length = length;
+    input->operand.text = stack;
+    input->operand.length = length;
     return true;
+}
+
+static MalValue intl_plural_select_value(MalVm *vm, MalValue self, const MalValue *args, i32 argc, bool range) {
+    MalIntlObject *rules;
+    if (!intl_this(vm, self, MAL_INTL_PLURAL_RULES, &rules, "incompatible PluralRules receiver"))
+        return mal_value_new_undefined();
+    if (range && (argc < 2 || mal_value_is_undefined(args[0]) || mal_value_is_undefined(args[1]))) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "selectRange requires two endpoints");
+        return mal_value_new_undefined();
+    }
+    MalValue roots[] = {self, argc > 0 ? args[0] : mal_value_new_undefined(), range ? args[1] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    byte buffers[2][128];
+    IntlNumericInput x = {0}, y = {0};
+    MalValue result = mal_value_new_undefined();
+    if (intl_numeric_input(vm, &roots[1], buffers[0], sizeof(buffers[0]), &x)
+        && (!range || intl_numeric_input(vm, &roots[2], buffers[1], sizeof(buffers[1]), &y))) {
+        i32 category = mal_i18n_plural_category(rules->handle, &x.operand, range ? &y.operand : nullptr);
+        if (category < 0) mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid plural range endpoint");
+        else result = mal_value_from_string(mal_intrinsic_ascii(vm, PLURAL_CATEGORIES[category]));
+    }
+    free(x.allocation);
+    free(y.allocation);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue input_value, bool to_parts) {
@@ -1834,7 +1895,7 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
     MalI18nFormattedPart *spans = stack_spans;
     if (!intl_numeric_input(vm, &roots[1], input_stack, sizeof(input_stack), &input)) goto done;
     usize spans_needed = 0;
-    i32 needed = mal_i18n_number_formatter_format(nf->handle, input.text, input.length, input.kind, input.radix, (uint16_t *) units, countof(stack), to_parts ? spans : nullptr, to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
+    i32 needed = mal_i18n_number_formatter_format(nf->handle, input.operand.text, input.operand.length, input.operand.kind, input.operand.radix, (uint16_t *) units, countof(stack), to_parts ? spans : nullptr, to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
     if (needed < 0) goto format_error;
     if ((usize) needed > countof(stack) || spans_needed > countof(stack_spans)) {
         usize bytes;
@@ -1849,7 +1910,7 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
             if (spans == nullptr) goto allocation_error;
         }
         usize expected_parts = spans_needed;
-        if (mal_i18n_number_formatter_format(nf->handle, input.text, input.length, input.kind, input.radix, (uint16_t *) units, units == stack ? countof(stack) : (usize) needed, to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0, to_parts ? &spans_needed : nullptr) != needed || spans_needed != expected_parts) goto format_error;
+        if (mal_i18n_number_formatter_format(nf->handle, input.operand.text, input.operand.length, input.operand.kind, input.operand.radix, (uint16_t *) units, units == stack ? countof(stack) : (usize) needed, to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0, to_parts ? &spans_needed : nullptr) != needed || spans_needed != expected_parts) goto format_error;
     }
     result = intl_formatted_result(vm, units, (usize) needed, spans, spans_needed, to_parts, false);
     goto done;
@@ -2089,8 +2150,6 @@ static MalValue intl_number_format_resolved_options(MalVm *vm, MalValue this_val
     mal_i18n_number_formatter_resolved(nf->handle, &native);
     static const char *const STYLES[] = {"decimal", "percent", "currency", "unit"};
     static const char *const GROUPINGS[] = {"", "auto", "always", "min2"};
-    static const char *const ROUNDINGS[] = {"halfExpand", "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfTrunc", "halfEven"};
-    static const char *const PRIORITIES[] = {"auto", "morePrecision", "lessPrecision"};
     static const char *const KEYS[] = {
         "locale", "numberingSystem", "style", "unit", "unitDisplay", "minimumIntegerDigits", "minimumFractionDigits", "maximumFractionDigits",
         "minimumSignificantDigits", "maximumSignificantDigits", "useGrouping", "signDisplay", "roundingIncrement",
@@ -2112,8 +2171,8 @@ static MalValue intl_number_format_resolved_options(MalVm *vm, MalValue this_val
     roots[11] = native.grouping == 0 ? mal_value_new_boolean(false) : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) GROUPINGS[native.grouping]));
     roots[12] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_SIGN_DISPLAYS[native.sign_display]));
     roots[13] = mal_value_from_i32(native.increment);
-    roots[14] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) ROUNDINGS[native.rounding_mode]));
-    roots[15] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) PRIORITIES[native.priority]));
+    roots[14] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_MODES[native.rounding_mode]));
+    roots[15] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_PRIORITIES[native.priority]));
     roots[16] = mal_value_from_string(mal_intrinsic_ascii(vm, native.strip_zero ? "stripIfInteger" : "auto"));
     MalString *keys[countof(KEYS)];
     MalValue values[countof(KEYS)];

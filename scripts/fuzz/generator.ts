@@ -1703,8 +1703,21 @@ const params = url.searchParams;${rewrite}`,
 			"n.toString(radix)",
 			"formatter.format(n)",
 			"formatter.format(evaluated())",
+			"rules.selectRange(start, end)",
 		],
 		scenario(choose, operation) {
+			if (operation === "rules.selectRange(start, end)")
+				return {
+					intl: true,
+					setup:
+						'const rules = new Intl.PluralRules("sl", { maximumFractionDigits: 1 }); let start = 1, end = 2;',
+					...change(choose, [
+						["reversed", "start = 4; end = 1;"],
+						["fractional", "end = 3.17;"],
+						["nonfinite", "end = Infinity;"],
+					]),
+					observations: [["end", "end"]],
+				};
 			if (operation.startsWith("formatter.")) {
 				const input = choose([12, 125, 1024]);
 				const evaluated = operation === "formatter.format(evaluated())";

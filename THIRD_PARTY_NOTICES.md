@@ -156,7 +156,7 @@ The runtime derives its locale time zone lists from the public-domain `zone.tab`
 
 ## Unicode CLDR
 
-The runtime derives its locale preferences, decimal digits and unit formatting tables from Unicode CLDR.
+The runtime derives its locale preferences, decimal digits, plural ranges and unit formatting tables from Unicode CLDR.
 
 ```text
 UNICODE LICENSE V3

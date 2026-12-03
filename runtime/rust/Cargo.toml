@@ -181,7 +181,12 @@ intl-date-time-format = [
 	"dep:icu_time",
 	"icu_time/compiled_data",
 ]
-intl-plural-rules = ["intl", "dep:icu_plurals", "icu_plurals/compiled_data"]
+intl-plural-rules = [
+	"intl",
+	"dep:fixed_decimal",
+	"dep:icu_plurals",
+	"icu_plurals/compiled_data",
+]
 intl-list-format = ["intl", "dep:icu_list", "icu_list/compiled_data"]
 intl-segmenter = [
 	"intl",

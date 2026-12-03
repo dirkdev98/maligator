@@ -1,4 +1,5 @@
-use alloc::{boxed::Box, string::{String, ToString}, vec};
+use alloc::{boxed::Box, string::{String, ToString}};
+use crate::intl_rounding::NumberRounding;
 use crate::intl::parse_locale;
 use crate::intl_decimal::{supports_digits, DecimalProvider};
 use crate::intl_unit::{UnitFormat, UnitLocale, UnitSpec};
@@ -41,18 +42,9 @@ struct NumberPlan {
     numbering: Box<DataMarkerAttributes>,
     style: i32,
     unit: Option<Box<NumberUnit>>,
-    min_integer: i32,
-    min_fraction: i32,
-    max_fraction: i32,
-    min_significant: i32,
-    max_significant: i32,
     grouping: i32,
     sign_display: i32,
-    rounding_mode: SignedRoundingMode,
-    rounding_increment: RoundingIncrement,
-    increment_shift: i16,
-    priority: i32,
-    strip_zero: bool,
+    rounding: NumberRounding,
 }
 
 impl NumberPlan {
@@ -70,14 +62,14 @@ impl NumberPlan {
                 .map_or(core::ptr::null(), |unit| unit.identifier.as_ptr()),
             unit_len: self.unit.as_ref().map_or(0, |unit| unit.identifier.len()),
             unit_display: self.unit.as_ref().map_or(1, |unit| unit.width),
-            min_integer: self.min_integer,
-            min_fraction: self.min_fraction,
-            max_fraction: self.max_fraction,
-            min_significant: self.min_significant,
-            max_significant: self.max_significant,
+            min_integer: self.rounding.min_integer,
+            min_fraction: self.rounding.min_fraction,
+            max_fraction: self.rounding.max_fraction,
+            min_significant: self.rounding.min_significant,
+            max_significant: self.rounding.max_significant,
             grouping: self.grouping,
             sign_display: self.sign_display,
-            rounding_mode: match self.rounding_mode {
+            rounding_mode: match self.rounding.rounding_mode {
                 SignedRoundingMode::Ceil => 1,
                 SignedRoundingMode::Floor => 2,
                 SignedRoundingMode::Unsigned(UnsignedRoundingMode::Expand) => 3,
@@ -88,15 +80,15 @@ impl NumberPlan {
                 SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven) => 8,
                 _ => 0,
             },
-            increment: match self.rounding_increment {
+            increment: match self.rounding.rounding_increment {
                 RoundingIncrement::MultiplesOf1 => 1,
                 RoundingIncrement::MultiplesOf2 => 2,
                 RoundingIncrement::MultiplesOf5 => 5,
                 RoundingIncrement::MultiplesOf25 => 25,
                 _ => unreachable!(),
-            } * 10i32.pow(self.increment_shift as u32),
-            priority: self.priority,
-            strip_zero: i32::from(self.strip_zero),
+            } * 10i32.pow(self.rounding.increment_shift as u32),
+            priority: self.rounding.priority,
+            strip_zero: i32::from(self.rounding.strip_zero),
         }
     }
 
@@ -111,159 +103,7 @@ impl NumberPlan {
             })
     }
 
-    fn decimal(&self, text: &[u8]) -> Result<Decimal, i32> {
-        let negative = text.first() == Some(&b'-');
-        let unsigned = if matches!(text.first(), Some(b'-' | b'+')) {
-            &text[1..]
-        } else {
-            text
-        };
-        let exp_at = unsigned
-            .iter()
-            .position(|&c| c == b'e' || c == b'E')
-            .unwrap_or(unsigned.len());
-        let coefficient = &unsigned[..exp_at];
-        let exponent = if exp_at == unsigned.len() {
-            0
-        } else {
-            let token = &unsigned[exp_at + 1..];
-            let minus = token.first() == Some(&b'-');
-            let digits = if matches!(token.first(), Some(b'-' | b'+')) {
-                &token[1..]
-            } else {
-                token
-            };
-            let magnitude = digits.iter().fold(0i64, |value, digit| {
-                value
-                    .saturating_mul(10)
-                    .saturating_add((digit - b'0') as i64)
-            });
-            if minus {
-                -magnitude
-            } else {
-                magnitude
-            }
-        };
-        let integer_digits = coefficient
-            .iter()
-            .position(|&c| c == b'.')
-            .unwrap_or(coefficient.len());
-        let first = coefficient.iter().position(|&c| c != b'0' && c != b'.');
-        let Some(first) = first else {
-            let mut zero = Decimal::from(0);
-            if negative {
-                zero.set_sign(Sign::Negative);
-            }
-            return Ok(zero);
-        };
-        let leading_digits = coefficient[..first].iter().filter(|&&c| c != b'.').count();
-        let magnitude = (integer_digits as i64)
-            .saturating_sub(leading_digits as i64)
-            .saturating_sub(1)
-            .saturating_add(exponent);
-        let boundary = if magnitude == 308 || magnitude == -324 {
-            core::str::from_utf8(text)
-                .ok()
-                .and_then(|value| value.parse::<f64>().ok())
-        } else {
-            None
-        };
-        if magnitude > 308 || boundary.is_some_and(|value| value.is_infinite()) {
-            return Err(if negative { 5 } else { 4 });
-        }
-        if magnitude < -324 || boundary.is_some_and(|value| value == 0.0) {
-            let mut zero = Decimal::from(0);
-            if negative {
-                zero.set_sign(Sign::Negative);
-            }
-            return Ok(zero);
-        }
-        let magnitude = magnitude + if self.style == 1 { 2 } else { 0 };
-        let significant_position = magnitude - i64::from(self.max_significant) + 1;
-        let fraction_position = -i64::from(self.max_fraction);
-        let position = if self.priority != 0 {
-            significant_position.min(fraction_position)
-        } else if self.max_significant > 0 {
-            significant_position
-        } else {
-            fraction_position
-        };
-        // Only standard-notation rounding consumes this representation. Two guard
-        // positions and a sticky tail preserve grid equality and every midpoint,
-        // even when a long significand is cancelled by its source exponent.
-        let cut = magnitude.min(position - 2);
-        let horizon = usize::try_from(magnitude - cut + 1).map_err(|_| -1)?;
-        if horizon > 414 {
-            return Err(-1);
-        }
-        let mut digits = [0u8; 415];
-        let mut length = 0;
-        let mut sticky = false;
-        for &digit in &coefficient[first..] {
-            if digit == b'.' {
-                continue;
-            }
-            if length < horizon {
-                digits[length] = digit;
-                length += 1;
-            } else {
-                sticky |= digit != b'0';
-            }
-        }
-        if sticky {
-            digits[length] = b'1';
-            length += 1;
-        }
-        let scale = i16::try_from(magnitude - length as i64 + 1).map_err(|_| -1)?;
-        let mut decimal = Decimal::try_from_utf8(&digits[..length]).map_err(|_| -1)?;
-        decimal.multiply_pow10(scale);
-        if negative {
-            decimal.set_sign(Sign::Negative);
-        }
-        Ok(decimal)
-    }
 
-    fn fraction(&self, value: &mut Decimal) {
-        value.round_with_mode_and_increment(
-            -(self.max_fraction as i16) + self.increment_shift,
-            self.rounding_mode,
-            self.rounding_increment,
-        );
-        value.absolute.pad_end(-(self.min_fraction as i16));
-    }
-
-    fn precision(&self, value: &mut Decimal) {
-        value.round_with_mode(
-            value.nonzero_magnitude_start() - self.max_significant as i16 + 1,
-            self.rounding_mode,
-        );
-        value.absolute.trim_end();
-        value
-            .absolute
-            .pad_end(value.nonzero_magnitude_start() - self.min_significant as i16 + 1);
-    }
-
-    fn round(&self, decimal: &mut Decimal) {
-        if self.priority != 0 {
-            let mut precision = decimal.clone();
-            self.precision(&mut precision);
-            self.fraction(decimal);
-            let p = precision.nonzero_magnitude_start() - self.max_significant as i16 + 1;
-            let f = -(self.max_fraction as i16);
-            if (self.priority == 1 && p <= f) || (self.priority == 2 && p > f) {
-                *decimal = precision;
-            }
-        } else if self.max_significant > 0 {
-            self.precision(decimal);
-        } else {
-            self.fraction(decimal);
-        }
-        decimal.absolute.pad_start(self.min_integer as i16);
-        if self.strip_zero && decimal.nonzero_magnitude_end() >= 0 {
-            decimal.absolute.trim_end();
-        }
-        decimal.apply_sign_display(crate::intl::sign_display_from_code(self.sign_display));
-    }
 }
 
 #[repr(C)]
@@ -322,7 +162,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
     grouping: i32,
     sign_display: i32,
     rounding_mode: i32,
-    mut increment: i32,
+    increment: i32,
     priority: i32,
     strip_zero: i32,
     resolved: *mut MalI18nNumberResolved,
@@ -378,29 +218,9 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
             );
         }
     }
-    let mode = match rounding_mode {
-        1 => SignedRoundingMode::Ceil,
-        2 => SignedRoundingMode::Floor,
-        3 => SignedRoundingMode::Unsigned(UnsignedRoundingMode::Expand),
-        4 => SignedRoundingMode::Unsigned(UnsignedRoundingMode::Trunc),
-        5 => SignedRoundingMode::HalfCeil,
-        6 => SignedRoundingMode::HalfFloor,
-        7 => SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfTrunc),
-        8 => SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven),
-        _ => SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfExpand),
-    };
-    let mut increment_shift = 0;
-    while increment > 1 && increment % 10 == 0 {
-        increment /= 10;
-        increment_shift += 1;
-    }
-    let rounding_increment = match increment {
-        1 => RoundingIncrement::MultiplesOf1,
-        2 => RoundingIncrement::MultiplesOf2,
-        5 => RoundingIncrement::MultiplesOf5,
-        25 => RoundingIncrement::MultiplesOf25,
-        _ => return core::ptr::null_mut(),
-    };
+    let Some(rounding) = NumberRounding::new(min_integer, min_fraction, max_fraction,
+        min_significant, max_significant, rounding_mode, increment, priority, strip_zero != 0)
+    else { return core::ptr::null_mut(); };
     let unit = if style == 3 {
         let bytes = unsafe { crate::ffi::nullable_slice(unit_ptr, unit_len) };
         let Ok(identifier) = core::str::from_utf8(bytes) else {
@@ -436,18 +256,9 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
         numbering,
         style,
         unit,
-        min_integer,
-        min_fraction,
-        max_fraction,
-        min_significant,
-        max_significant,
         grouping,
         sign_display,
-        rounding_mode: mode,
-        rounding_increment,
-        increment_shift,
-        priority,
-        strip_zero: strip_zero != 0,
+        rounding,
     });
     if !resolved.is_null() {
         unsafe {
@@ -458,38 +269,6 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
 }
 
 use crate::intl_parts::{MalI18nFormattedPart, Sink};
-
-fn radix_decimal(text: &[u8], radix: u32) -> Option<String> {
-    let raw = text.get(2..)?;
-    let digits = &raw[raw.iter().position(|&c| c != b'0').unwrap_or(raw.len())..];
-    if digits.is_empty() {
-        return Some("0".into());
-    }
-    let first = (digits[0] as char).to_digit(radix)?;
-    let bits = (32 - first.leading_zeros()) as usize
-        + (digits.len() - 1) * radix.trailing_zeros() as usize;
-    if bits > 1024 {
-        return None;
-    }
-    let mut limbs = vec![0u32];
-    for &byte in digits {
-        let mut carry = (byte as char).to_digit(radix)?;
-        for limb in &mut limbs {
-            let value = *limb as u64 * radix as u64 + carry as u64;
-            *limb = (value % 1_000_000_000) as u32;
-            carry = (value / 1_000_000_000) as u32;
-        }
-        if carry != 0 {
-            limbs.push(carry);
-        }
-    }
-    use fmt::Write;
-    let mut result = limbs.pop()?.to_string();
-    for limb in limbs.iter().rev() {
-        let _ = write!(result, "{limb:09}");
-    }
-    Some(result)
-}
 
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_number_formatter_format(
@@ -513,20 +292,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
     let Some(plan) = (unsafe { handle.cast::<NumberPlan>().as_ref() }) else {
         return -1;
     };
-    let mut token = unsafe { crate::ffi::nullable_slice(text, length) };
-    let converted;
-    if kind == 1 {
-        match radix_decimal(token, radix) {
-            Some(decimal) => {
-                converted = decimal;
-                token = converted.as_bytes();
-                kind = 0;
-            }
-            None => {
-                kind = 4;
-            }
-        }
-    }
+    let token = unsafe { crate::ffi::nullable_slice(text, length) };
     let mut sink = Sink {
         out: if out_cap == 0 {
             &mut []
@@ -545,21 +311,14 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
         kind: 0,
         unit: -1,
     };
-    let mut decimal = if kind < 3 {
-        match plan.decimal(if kind == 2 { b"-0" } else { token }) {
-            Ok(decimal) => Some(decimal),
-            Err(special) if special >= 3 => {
-                kind = special;
-                None
-            }
-            Err(_) => return -1,
+    let decimal = match plan.rounding.operand(token, kind, radix, plan.style == 1) {
+        Ok(mut decimal) => {
+            decimal.apply_sign_display(crate::intl::sign_display_from_code(plan.sign_display));
+            Some(decimal)
         }
-    } else {
-        None
+        Err(special @ 3..=5) => { kind = special; None }
+        Err(_) => return -1,
     };
-    if let Some(decimal) = &mut decimal {
-        plan.round(decimal);
-    }
     let numeric = |sink: &mut Sink<'_>| {
         if kind >= 3 {
             let mut value = Decimal::from(if kind == 5 { -1 } else { 1 });

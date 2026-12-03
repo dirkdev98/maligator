@@ -115,3 +115,18 @@ it("returns primary time zones for the explicit region without DateTimeFormat", 
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("selects plural ranges from rounded endpoints without NumberFormat", () => {
+	const fixture = "tests/local/intl-plural-ranges.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-plural-ranges",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["plural-rules"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});

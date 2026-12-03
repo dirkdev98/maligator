@@ -170,10 +170,10 @@ it("replays each engine policy when all reducible choices are zeroed", () => {
 		[403666282, "mutable", false, false],
 		[1992710764, "locked", true, false],
 		[3576987039, "mutable", true, false],
-		[47236736, "locked", false, true],
-		[2404889227, "mutable", false, true],
-		[607506656, "locked", true, true],
-		[765193899, "mutable", true, true],
+		[607506656, "locked", false, true],
+		[765193899, "mutable", false, true],
+		[47236736, "locked", true, true],
+		[2404889227, "mutable", true, true],
 		[1592270566, "locked", false, false, true],
 	] as const) {
 		const program = generate(seed);

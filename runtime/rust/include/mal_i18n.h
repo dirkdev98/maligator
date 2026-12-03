@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 16u
+#define MAL_I18N_ABI_VERSION 17u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -86,8 +86,17 @@ void mal_i18n_collator_free(void *handle); /* null-tolerant; ABI v2+ */
 
 /* ---- Intl.PluralRules ----
  * category: 0 zero, 1 one, 2 two, 3 few, 4 many, 5 other. */
-void *mal_i18n_plural_rules_new(const uint8_t *locale, size_t locale_len, int32_t ordinal);
-int32_t mal_i18n_plural_category(void *handle, double number);
+typedef struct MalI18nNumericOperand {
+    const uint8_t *text;
+    size_t length;
+    int32_t kind;
+    uint32_t radix;
+} MalI18nNumericOperand;
+void *mal_i18n_plural_rules_new(const uint8_t *locale, size_t locale_len, int32_t ordinal,
+    int32_t min_integer, int32_t min_fraction, int32_t max_fraction, int32_t min_significant,
+    int32_t max_significant, int32_t rounding_mode, int32_t increment, int32_t priority, int32_t strip_zero);
+int32_t mal_i18n_plural_category(void *handle, const MalI18nNumericOperand *start, const MalI18nNumericOperand *end);
+uint32_t mal_i18n_plural_categories(void *handle);
 void mal_i18n_plural_rules_free(void *handle); /* null-tolerant; ABI v2+ */
 
 /* Intl.NumberFormat: decimal input preserves its mathematical digits. kind:
