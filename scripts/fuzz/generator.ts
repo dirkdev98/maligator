@@ -3375,8 +3375,20 @@ function transformRows() {
 	},
 	{
 		name: "event-machine",
-		operations: ["runEvents()"],
-		scenario(choose) {
+		operations: ["runEvents()", "warningCode()"],
+		scenario(choose, operation) {
+			if (operation === "warningCode()")
+				return {
+					setup: `let warning = {}, type = "Warning";
+function warningCode() {
+  try { process.emitWarning(warning, type); } catch (error) { return error.code; }
+}`,
+					...change(choose, [
+						["invalid-type", 'warning = "message"; type = 1;'],
+						["invalid-code", 'warning = "message"; type = { code: 7 };'],
+					]),
+					observations: [],
+				};
 			const n = choose([2, 5, 11]);
 			return {
 				imports: 'import { EventEmitter as MachineEvents } from "node:events";',

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertResultPass,
+	buildBackendPairFromOneProgramImage,
+	runToStdout,
 	buildNativeBinary,
 	HOST_MAIN,
 	STRESS_ENV,
@@ -212,3 +214,20 @@ it("coerces and enumerates mutations of the shared environment under GC stress",
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected.stdout);
 }, 120_000);
+
+it("queues process warnings with their original error or supplied metadata", () => {
+	const fixture = "tests/local/node-process-warnings.mjs";
+	const env = { NODE_NO_WARNINGS: "0" };
+	const expected = execFileSync(process.execPath, [fixture], {
+		encoding: "utf8",
+		env: { ...process.env, ...env },
+	});
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "process-warnings",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted])
+		expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+});

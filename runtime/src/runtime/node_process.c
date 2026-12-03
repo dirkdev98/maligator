@@ -25,9 +25,11 @@
 #include <gnu/libc-version.h>
 #endif
 
+#include "ascii.h"
 #include "array_object.h"
 #include "array_buffer_object.h"
 #include "builtin_data_view.h"
+#include "builtin_error.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -908,39 +910,65 @@ static MalValue mal_process_stdio_write(
 
 static MalValue mal_process_emit_warning(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self;
-    (void) nt;
-    (void) callee;
-    if (argc < 1) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "The \"warning\" argument is required");
-        return mal_value_new_undefined();
+    (void) self; (void) nt; (void) callee;
+    enum { WARNING, TYPE, CODE, CTOR, DETAIL, OPTIONS, NAME, FLAG, ROOT_COUNT };
+    MalValue slots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) slots[i] = i < 4 && i < (usize) argc ? args[i] : MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, slots, ROOT_COUNT);
+    MalValue process = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
+    if (!mal_vm_get_property(vm, process, mal_intrinsic_string_key(vm, "noDeprecation"), &slots[FLAG])) goto done;
+    if (mal_value_is_truthy(slots[FLAG]) && mal_value_is_string(slots[TYPE]) &&
+        mal_string_equals_ascii(mal_value_to_string(slots[TYPE]), "DeprecationWarning")) goto done;
+    if (mal_value_is_callable(slots[TYPE])) {
+        slots[CTOR] = slots[TYPE];
+        slots[TYPE] = slots[CODE] = MAL_VALUE_UNDEFINED;
+    } else if (mal_value_is_object(slots[TYPE]) && !mal_value_is_array_object(slots[TYPE])) {
+        slots[OPTIONS] = slots[TYPE];
+        if (!mal_vm_get_property(vm, slots[OPTIONS], mal_intrinsic_string_key(vm, "ctor"), &slots[CTOR]) ||
+            !mal_vm_get_property(vm, slots[OPTIONS], mal_intrinsic_string_key(vm, "code"), &slots[CODE]) ||
+            !mal_vm_get_property(vm, slots[OPTIONS], mal_intrinsic_string_key(vm, "detail"), &slots[DETAIL])) goto done;
+        if (mal_value_is_string(slots[DETAIL])) {
+            if (!mal_vm_get_property(vm, slots[OPTIONS], mal_intrinsic_string_key(vm, "detail"), &slots[DETAIL])) goto done;
+        } else slots[DETAIL] = MAL_VALUE_UNDEFINED;
+        if (!mal_vm_get_property(vm, slots[OPTIONS], mal_intrinsic_string_key(vm, "type"), &slots[TYPE])) goto done;
+        if (!mal_value_is_truthy(slots[TYPE])) slots[TYPE] = MAL_VALUE_UNDEFINED;
     }
-    if (argc >= 2 && mal_value_is_string(args[0]) && mal_value_is_string(args[1])) {
-        mal_node_queue_warning(vm, args[0], args[1]);
-        return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_undefined(slots[TYPE]) && !mal_value_is_string(slots[TYPE])) {
+        mal_node_throw_invalid_arg_type(vm, "type", "of type string", slots[TYPE]);
+        goto done;
     }
-    MalString *warning;
-    if (!mal_vm_to_string(vm, args[0], &warning)) {
-        return mal_value_new_undefined();
+    if (mal_value_is_callable(slots[CODE])) {
+        slots[CTOR] = slots[CODE];
+        slots[CODE] = MAL_VALUE_UNDEFINED;
+    } else if (!mal_value_is_undefined(slots[CODE]) && !mal_value_is_string(slots[CODE])) {
+        mal_node_throw_invalid_arg_type(vm, "code", "of type string", slots[CODE]);
+        goto done;
     }
-    usize length;
-    byte *bytes = mal_string_to_utf8(warning, &length);
-    if (bytes == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
+    if (mal_value_is_string(slots[WARNING])) {
+        if (!mal_value_is_truthy(slots[TYPE])) slots[TYPE] = mal_value_from_string(mal_intrinsic_ascii(vm, "Warning"));
+        slots[WARNING] = mal_node_new_warning(vm, slots[WARNING], slots[TYPE]);
+        if (!mal_value_is_object(slots[WARNING])) goto done;
+        MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE | MAL_PROPERTY_ENUMERABLE;
+        if (!mal_value_is_undefined(slots[CODE])) mal_intrinsic_define_data(vm, mal_value_to_object(slots[WARNING]), "code", slots[CODE], flags);
+        if (!mal_value_is_undefined(slots[DETAIL])) mal_intrinsic_define_data(vm, mal_value_to_object(slots[WARNING]), "detail", slots[DETAIL], flags);
+        mal_builtin_error_skip_constructor(vm, slots[WARNING], slots[CTOR]);
+    } else if (!mal_vm_instanceof(vm, slots[WARNING], vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR])) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_node_throw_invalid_arg_type(vm, "warning", "of type string or an instance of Error", slots[WARNING]);
+        goto done;
     }
-    usize offset = 0;
-    while (offset < length) {
-        ssize_t written = write(STDERR_FILENO, bytes + offset, length - offset);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) break;
-        offset += (usize) written;
+    if (!mal_vm_get_property(vm, slots[WARNING], mal_intrinsic_string_key(vm, "name"), &slots[NAME])) goto done;
+    bool throw_warning = false;
+    if (mal_value_is_string(slots[NAME]) && mal_string_equals_ascii(mal_value_to_string(slots[NAME]), "DeprecationWarning")) {
+        if (!mal_vm_get_property(vm, process, mal_intrinsic_string_key(vm, "noDeprecation"), &slots[FLAG]) || mal_value_is_truthy(slots[FLAG])) goto done;
+        if (!mal_vm_get_property(vm, process, mal_intrinsic_string_key(vm, "throwDeprecation"), &slots[FLAG])) goto done;
+        throw_warning = mal_value_is_truthy(slots[FLAG]);
     }
-    free(bytes);
-    const byte newline = '\n';
-    while (write(STDERR_FILENO, &newline, 1) < 0 && errno == EINTR) {}
-    return mal_value_new_undefined();
+    mal_node_schedule_warning(vm, slots[WARNING], throw_warning);
+done:
+    mal_gc_unroot(&root);
+    return MAL_VALUE_UNDEFINED;
 }
 
 // Checkpoint hooks are registered per isolate, matching web_host_timer's registry.
@@ -2039,6 +2067,7 @@ void mal_host_install_process(
         vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], data_flags);
 
     vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE] = process_val;
+    mal_node_install_warning_listener(vm, process_val);
     mal_node_module_publish(vm, "node:process", slots, count, process_val);
     mal_gc_unroot(&root);
 }

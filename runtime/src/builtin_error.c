@@ -836,6 +836,15 @@ static MalStackTrace *mal_error_stored_trace(MalVm *vm, MalObject *error) {
     return lookup.present ? mal_vm_stored_stack_trace(vm, mal_value_to_i32(lookup.desc.value)) : nullptr;
 }
 
+void mal_builtin_error_skip_constructor(MalVm *vm, MalValue error, MalValue constructor) {
+    if (!mal_value_is_function_object(constructor) || !mal_value_to_object(error)->has_captured_stack) return;
+    MalStackTrace *trace = mal_error_stored_trace(vm, mal_value_to_object(error));
+    if (trace != nullptr) {
+        trace->frame_skip = mal_error_trace_constructor_skip(vm, trace,
+            mal_function_object_function_index(mal_value_to_function_object(constructor)));
+    }
+}
+
 static i32 mal_error_frame_limit(MalValue value) {
     if (!mal_ops_is_number(value)) return -2;
     f64 limit = mal_ops_number_as_f64(value);
