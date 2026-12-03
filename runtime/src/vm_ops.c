@@ -527,7 +527,8 @@ bool mal_vm_create_list_from_array_like(
     }
 
     i32 count;
-    const MalArrayObject *packed_array = nullptr;
+    const MalArrayObject *dense_array = nullptr;
+    bool packed = false;
     if (mal_value_is_array_object(list)) {
         const MalArrayObject *array = mal_value_to_array_object(list);
         if (array->length > (u32) INT32_MAX) {
@@ -537,10 +538,12 @@ bool mal_vm_create_list_from_array_like(
             return false;
         }
         count = (i32) array->length;
-        if (array->elements != nullptr &&
+        packed = array->elements != nullptr &&
             array->dense_count >= array->length &&
-            !array->dense_maybe_holey) {
-            packed_array = array;
+            !array->dense_maybe_holey;
+        MalValue absent;
+        if (packed || mal_vm_array_try_get_absent_index(array, &absent)) {
+            dense_array = array;
         }
     } else {
         MalValue length_value;
@@ -575,11 +578,21 @@ bool mal_vm_create_list_from_array_like(
         return false;
     }
 
-    // Array length is a non-overridable own data property. A packed Array also
-    // contains only own default-data elements, so this snapshot cannot skip a
-    // user-code checkpoint; holes retain the indexed Get loop below.
-    if (packed_array != nullptr) {
-        memcpy(items, packed_array->elements, sizeof(MalValue) * (usize) count);
+    // Array length is a non-overridable own data property and present dense
+    // elements are own data properties. A hole reads undefined only while the
+    // indexed-prototype protector proves the intrinsic Array prototype chain holds
+    // no index property, so this snapshot cannot skip a user-code checkpoint. Any
+    // other hole keeps the indexed Get loop below.
+    if (dense_array != nullptr) {
+        if (packed) {
+            memcpy(items, dense_array->elements, sizeof(MalValue) * (usize) count);
+        } else {
+            for (i32 index = 0; index < count; index++) {
+                if (!mal_array_object_dense_get(dense_array, (u32) index, &items[index])) {
+                    items[index] = MAL_VALUE_UNDEFINED;
+                }
+            }
+        }
         *items_out = items;
         *count_out = count;
         return true;

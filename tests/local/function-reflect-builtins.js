@@ -49,6 +49,17 @@ events.length = 0;
 assert(Reflect.apply(sum, null, holey) === 13, "Reflect.apply inherited hole");
 assert(events.join(",") === "hole", "Reflect.apply observes inherited hole");
 
+function argumentState() {
+	return `${arguments.length}:${1 in arguments}:${arguments[1]}`;
+}
+const extendedHoley = [1, , 3];
+extendedHoley.length = 4;
+assert(
+	Reflect.apply(argumentState, null, extendedHoley) === "4:true:undefined" &&
+		argumentState.apply(null, new Array(2)) === "2:true:undefined",
+	"default Array holes become undefined arguments",
+);
+
 const fixedLength = [2, 3, 99];
 fixedLength.length = 2;
 Object.defineProperty(fixedLength, "length", { writable: false });
@@ -481,6 +492,12 @@ try {
 	assert(
 		strictList[0] === 91 && inheritedReads === 1,
 		"deleted argument exposes inherited getter",
+	);
+	assert(
+		sum.apply(null, [, , 3]) === 186 &&
+			Reflect.apply(sum, null, [, , 3]) === 186 &&
+			inheritedReads === 3,
+		"default Array holes read indexed Object prototype properties",
 	);
 } finally {
 	delete Object.prototype[0];
