@@ -9326,6 +9326,25 @@ function compileForStatement(
 	compileForStatementBody(program, fn, block, statement);
 }
 
+/**
+ * Whether a for-loop initializer can retain the environment it runs in. Only a
+ * closure or a direct eval created there observes that environment, so without
+ * one the first iteration can keep it instead of copying it.
+ */
+function mayCaptureLoopHead(init: ESTree.ForStatement["init"]): boolean {
+	return (
+		traverseEstree(init, (node) =>
+			FUNCTION_UNIT_NODE_TYPES.has(node.type) ||
+			node.type === "ClassExpression" ||
+			(node.type === "CallExpression" &&
+				node.callee.type === "Identifier" &&
+				node.callee.name === "eval")
+				? ESTREE_STOP
+				: undefined,
+		) === ESTREE_STOP
+	);
+}
+
 function compileForStatementBody(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
@@ -9333,10 +9352,11 @@ function compileForStatementBody(
 	statement: ESTree.ForStatement,
 ) {
 	// Per-iteration env, if head or body bindings are captured. ENV_PUSH enters scope
-	// L0 (so the init stores into it), ENV_COPY before the first test copies L0→L1,
-	// each update copies Li→Li+1 (the increment runs in the new env), and ENV_POP
-	// restores the enclosing env on exit. Set up before the init compiles so the
-	// head bindings resolve to the scope env.
+	// L0 (so the init stores into it), ENV_COPY before the first test copies L0→L1
+	// when the init could have captured L0, each update copies Li→Li+1 (the
+	// increment runs in the new env), and ENV_POP restores the enclosing env on
+	// exit. Set up before the init compiles so the head bindings resolve to the
+	// scope env.
 	const perIter = setupPerIterationScope(program, fn, statement);
 	if (perIter) {
 		block.emitter.emit({
@@ -9356,7 +9376,7 @@ function compileForStatementBody(
 		compileExpression(program, fn, initCursor, statement.init);
 	}
 
-	if (perIter) {
+	if (perIter && mayCaptureLoopHead(statement.init)) {
 		initCursor.block.emitter.emit({
 			type: "envCopy",
 			scopeId: perIter.scopeId,
