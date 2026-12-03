@@ -211,10 +211,18 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
         Some(mut tag) => {
             let locale = &mut tag.locale;
             icu_locale::LocaleCanonicalizer::new_extended().canonicalize(locale);
-            // The canonicalizer handles the language identifier. CalendarAlgorithm also
-            // recognizes the Unicode calendar type aliases in the extension.
-            use icu_locale::{extensions::unicode::key, preferences::extensions::unicode::keywords::CalendarAlgorithm};
+            use icu_locale::{
+                extensions::unicode::{key, value, Value},
+                preferences::extensions::unicode::keywords::CalendarAlgorithm,
+            };
             let keywords = &mut locale.extensions.unicode.keywords;
+            // CLDR's collation keys have a key-specific alias from "yes" to "true".
+            for key in [key!("kb"), key!("kc"), key!("kh"), key!("kk"), key!("kn")] {
+                if let Some(value) = keywords.get_mut(&key).filter(|v| **v == value!("yes")) {
+                    *value = Value::new_empty();
+                }
+            }
+            // CLDR calendar aliases are built into ICU4X's CalendarAlgorithm.
             if let Some(calendar) = keywords.get(&key!("ca")).and_then(|v| CalendarAlgorithm::try_from(v).ok()) {
                 keywords.set(key!("ca"), calendar.into());
             }
@@ -370,7 +378,7 @@ pub const MAL_LOCALE_FIELD_ABSENT: i32 = -2;
 
 /// Extract a subtag or Unicode-extension keyword (the Intl.Locale getters).
 /// Writes the value (UTF-8, empty when absent) into `out`; returns -1 for an
-/// invalid tag or unknown field. Restriction fields distinguish an absent keyword
+/// invalid tag or unknown field. String keyword fields distinguish an absent keyword
 /// (`MAL_LOCALE_FIELD_ABSENT`) from a present empty value.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usize, field: i32, out: *mut u8, out_cap: i32) -> i32 {
@@ -382,7 +390,6 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
         return unsafe { write_utf8(&tag.base_name(), out, out_cap) };
     }
     let locale = tag.locale;
-    let keyword = |k| locale.extensions.unicode.keywords.get(&k).map(|v| v.to_string()).unwrap_or_default();
     let value = match field {
         MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE => locale_hour_cycle(locale),
         MAL_LOCALE_FIELD_PREFERRED_CALENDARS => locale_preferred_calendars(locale).into(),
@@ -391,10 +398,18 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
         MAL_LOCALE_FIELD_LANGUAGE => tag.language.unwrap_or_else(|| locale.id.language.to_string()),
         MAL_LOCALE_FIELD_SCRIPT => locale.id.script.map(|s| s.to_string()).unwrap_or_default(),
         MAL_LOCALE_FIELD_REGION => locale.id.region.map(|r| r.to_string()).unwrap_or_default(),
-        MAL_LOCALE_FIELD_CALENDAR | MAL_LOCALE_FIELD_COLLATION | MAL_LOCALE_FIELD_NUMBERING_SYSTEM => {
+        MAL_LOCALE_FIELD_CALENDAR
+        | MAL_LOCALE_FIELD_COLLATION
+        | MAL_LOCALE_FIELD_NUMBERING_SYSTEM
+        | MAL_LOCALE_FIELD_HOUR_CYCLE
+        | MAL_LOCALE_FIELD_CASE_FIRST
+        | MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK => {
             let key = match field {
                 MAL_LOCALE_FIELD_COLLATION => key!("co"),
                 MAL_LOCALE_FIELD_NUMBERING_SYSTEM => key!("nu"),
+                MAL_LOCALE_FIELD_HOUR_CYCLE => key!("hc"),
+                MAL_LOCALE_FIELD_CASE_FIRST => key!("kf"),
+                MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK => key!("fw"),
                 _ => key!("ca"),
             };
             let Some(value) = locale.extensions.unicode.keywords.get(&key) else {
@@ -402,21 +417,14 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
             };
             value.to_string()
         }
-        MAL_LOCALE_FIELD_HOUR_CYCLE => keyword(key!("hc")),
-        MAL_LOCALE_FIELD_CASE_FIRST => keyword(key!("kf")),
-        // kn canonicalizes to an empty value; present (and not "false") means true.
-        MAL_LOCALE_FIELD_NUMERIC => match locale.extensions.unicode.keywords.get(&key!("kn")) {
-            Some(value) if value.to_string() == "false" => "false".to_string(),
-            Some(_) => "true".to_string(),
-            None => String::new(),
-        },
+        MAL_LOCALE_FIELD_NUMERIC => {
+            if locale.extensions.unicode.keywords.get(&key!("kn")).is_some_and(|v| v.is_empty()) {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         MAL_LOCALE_FIELD_VARIANTS => locale.id.variants.to_string(),
-        MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK => {
-            let Some(value) = locale.extensions.unicode.keywords.get(&key!("fw")) else {
-                return MAL_LOCALE_FIELD_ABSENT;
-            };
-            value.to_string()
-        },
         _ => return -1,
     };
     unsafe { write_utf8(&value, out, out_cap) }

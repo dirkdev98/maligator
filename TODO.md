@@ -937,8 +937,8 @@ distinct when measuring text work.
 ## Engine capabilities
 
 - [ ] Work Intl from generated failure clusters covering supported values, locale
-      keyword canonicalization and getters, NumberFormat, DateTimeFormat, and interval
-      collapsing. Keep data availability distinct from algorithmic correctness.
+      canonicalization, NumberFormat, DateTimeFormat, and interval collapsing. Keep
+      data availability distinct from algorithmic correctness.
 
 - [ ] Implement NumberFormat.formatRange and formatRangeToParts. ICU4X's decimal
       formatter has no number-range formatter. Pin CLDR range and approximation

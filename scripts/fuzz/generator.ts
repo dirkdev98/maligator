@@ -2393,8 +2393,24 @@ async function ${operation} {
 			"locale.getCollations().join()",
 			"locale.getNumberingSystems().join()",
 			"JSON.stringify(locale.getWeekInfo())",
+			"locale.toString()",
 		],
 		scenario(choose, operation) {
+			if (operation === "locale.toString()") {
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("en");',
+					...change(choose, [
+						["keyword-alias", 'locale = new Intl.Locale("en-u-kb-yes-kn-yes");'],
+						["empty-case-first", 'locale = new Intl.Locale("en-u-kf-true");'],
+						["opaque-numeric", 'locale = new Intl.Locale("en-u-kn-other");'],
+					]),
+					observations: [
+						["caseFirst", "locale.caseFirst"],
+						["numeric", "locale.numeric"],
+					],
+				};
+			}
 			if (
 				operation === "locale.getCollations().join()" ||
 				operation === "locale.getNumberingSystems().join()"
