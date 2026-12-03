@@ -530,6 +530,26 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		],
 	},
 	{
+		name: "fetch_blob_constructor",
+		family: "fetch_blob",
+		members: [["fetch_blob_constructor_Blob", "Blob", true]],
+	},
+	{
+		name: "fetch_file_constructor",
+		family: "fetch_file",
+		members: [["fetch_file_constructor_File", "File", true]],
+	},
+	{
+		name: "fetch_form_data",
+		family: "fetch_form_data",
+		members: [["fetch_form_data_FormData", "FormData", true]],
+	},
+	{
+		name: "fetch_request_constructor",
+		family: "fetch_request",
+		members: [["fetch_request_constructor_Request", "Request", true]],
+	},
+	{
 		name: "fetch_members_1",
 		family: "fetch",
 		members: [
@@ -542,12 +562,12 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 	},
 	{
 		name: "fetch_members_2",
-		family: "fetch",
+		family: "fetch_form_data",
 		members: [["fetch_members_2_next", "next", false]],
 	},
 	{
 		name: "fetch_members_3",
-		family: "fetch",
+		family: "fetch_form_data",
 		members: [
 			["fetch_members_3_append", "append", false],
 			["fetch_members_3_delete", "delete", false],
@@ -559,7 +579,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 	},
 	{
 		name: "fetch_members_4",
-		family: "fetch",
+		family: "fetch_form_data",
 		members: [
 			["fetch_members_4_keys", "keys", false],
 			["fetch_members_4_values", "values", false],
@@ -834,6 +854,10 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 	},
 ];
 export const NATIVE_BUILTIN_MEMBER_NAMES: ReadonlyArray<string> = [
+	"Blob",
+	"File",
+	"FormData",
+	"Request",
 	"abort",
 	"abs",
 	"all",

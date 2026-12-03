@@ -508,7 +508,8 @@ static bool mal_form_data_append_quoted(MalVm *vm, byte **buffer, usize *length,
 }
 
 static byte *mal_form_data_serialize(
-    MalVm *vm, MalFormDataObject *form_data, usize *length_out, char *content_type) {
+    MalVm *vm, MalValue value, usize *length_out, char *content_type) {
+    MalFormDataObject *form_data = mal_fetch_to_form_data(value);
     byte random[16];
     if (mal_host_entropy(random, sizeof(random)) != 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unable to generate a multipart boundary");
@@ -1050,8 +1051,8 @@ static MalValue mal_response_constructor(
         }
         roots[3] = args[0];
     } else if (arg_count >= 1 && mal_fetch_is_form_data(args[0])) {
-        body = mal_form_data_serialize(
-            vm, mal_fetch_to_form_data(args[0]), &body_len, form_content_type);
+        body = vm->form_data_serialize(
+            vm, args[0], &body_len, form_content_type);
         if (body == nullptr) goto response_error;
         content_type = form_content_type;
     } else if (arg_count >= 1 && mal_fetch_is_blob(args[0])) {
@@ -3069,8 +3070,8 @@ static MalValue mal_request_constructor(
         }
     } else if (mal_fetch_is_form_data(slots[4])) {
         mal_request_body_release(r);
-        r->body = mal_form_data_serialize(
-            vm, mal_fetch_to_form_data(slots[4]), &r->body_len, form_content_type);
+        r->body = vm->form_data_serialize(
+            vm, slots[4], &r->body_len, form_content_type);
         if (r->body == nullptr) goto request_error;
         mal_request_body_adopted(&vm->heap, r, r->body_len);
         content_type = form_content_type;
@@ -4643,7 +4644,8 @@ static MalValue mal_file_getter(
     return value;
 }
 
-static void mal_file_install(MalVm *vm, MalObject *global_this, MalObject *blob_proto) {
+static void mal_fetch_install_file(MalVm *vm, MalObject *global_this, const byte *name, i32 arity) {
+    MalObject *blob_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE]);
     MalValue roots[] = {
         mal_value_from_symbol(mal_symbol_new_private(&vm->heap)),
         mal_value_from_symbol(mal_symbol_new_private(&vm->heap)),
@@ -4655,7 +4657,7 @@ static void mal_file_install(MalVm *vm, MalObject *global_this, MalObject *blob_
     mal_gc_root(&root, roots, countof(roots));
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
-        function_prototype, mal_intrinsic_ascii(vm, (const byte *) "File"), 2, mal_file_constructor, roots, 2);
+        function_prototype, mal_intrinsic_ascii(vm, name), arity, mal_file_constructor, roots, 2);
     mal_native_function_object_set_constructor(constructor);
     roots[3] = mal_value_from_native_function_object(constructor);
     vm->intrinsics[MAL_INTRINSIC_FILE_CONSTRUCTOR] = roots[3];
@@ -4678,7 +4680,7 @@ static void mal_file_install(MalVm *vm, MalObject *global_this, MalObject *blob_
     MalPropertyDesc tag = mal_intrinsic_data_desc(
         mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "File")), MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag);
-    mal_intrinsic_define_data(vm, global_this, (const byte *) "File", roots[3],
+    mal_intrinsic_define_data(vm, global_this, name, roots[3],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&root);
 }
@@ -4792,39 +4794,28 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_accessors_2, MAL_FETCH_ACCESSORS_2)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_accessors_3, MAL_FETCH_ACCESSORS_3)
 #undef MAL_FETCH_ACCESSORS_3
 
-void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
-    MalObject *function_prototype =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
-    MalObject *object_prototype =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-
-    // Blob constructor + immutable byte-backed prototype surface.
-    MalObject *blob_proto = mal_object_new(&vm->heap, object_prototype);
+static void mal_fetch_install_blob(MalVm *vm, MalObject *global_this, const byte *name, i32 arity) {
+    MalObject *blob_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE]);
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalNativeFunctionObject *blob_ctor = mal_native_function_object_new_arity(
-        &vm->heap, function_prototype, mal_intrinsic_ascii(vm, (const byte *) "Blob"), 0,
+        &vm->heap, function_prototype, mal_intrinsic_ascii(vm, name), arity,
         mal_blob_constructor);
     mal_native_function_object_set_constructor(blob_ctor);
     vm->intrinsics[MAL_INTRINSIC_BLOB_CONSTRUCTOR] =
         mal_value_from_native_function_object(blob_ctor);
-    vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE] = mal_value_from_object(blob_proto);
     mal_intrinsic_define_data(vm, (MalObject *) blob_ctor, (const byte *) "prototype",
         vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, blob_proto, (const byte *) "constructor",
         vm->intrinsics[MAL_INTRINSIC_BLOB_CONSTRUCTOR],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_builtin_members_define(vm, blob_proto, MAL_BUILTIN_MEMBER_fetch_accessors_1);
-    mal_builtin_members_define(vm, blob_proto, MAL_BUILTIN_MEMBER_fetch_members_1);
-    MalPropertyDesc blob_tag_desc = mal_intrinsic_data_desc(
-        mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "Blob")),
-        MAL_PROPERTY_CONFIGURABLE);
-    mal_object_define_own(blob_proto,
-        mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &blob_tag_desc);
-    mal_intrinsic_define_data(vm, global_this, (const byte *) "Blob",
+    mal_intrinsic_define_data(vm, global_this, name,
         vm->intrinsics[MAL_INTRINSIC_BLOB_CONSTRUCTOR],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_file_install(vm, global_this, blob_proto);
+}
 
-    // FormData constructor, live iterators, and ordered entry operations.
+static void mal_fetch_install_form_data(MalVm *vm, MalObject *global_this, const byte *name, i32 arity) {
+    MalObject *object_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *form_data_iterator_proto = mal_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ITERATOR_PROTOTYPE]));
     vm->intrinsics[MAL_INTRINSIC_FORM_DATA_ITERATOR_PROTOTYPE] =
@@ -4841,7 +4832,7 @@ void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
     MalObject *form_data_proto = mal_object_new(&vm->heap, object_prototype);
     MalNativeFunctionObject *form_data_ctor = mal_native_function_object_new_arity(
         &vm->heap, function_prototype,
-        mal_intrinsic_ascii(vm, (const byte *) "FormData"), 0,
+        mal_intrinsic_ascii(vm, name), arity,
         mal_form_data_constructor);
     mal_native_function_object_set_constructor(form_data_ctor);
     vm->intrinsics[MAL_INTRINSIC_FORM_DATA_CONSTRUCTOR] =
@@ -4869,9 +4860,73 @@ void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
     mal_object_define_own(form_data_proto,
         mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR),
         &form_data_iterator_desc);
-    mal_intrinsic_define_data(vm, global_this, (const byte *) "FormData",
+    mal_intrinsic_define_data(vm, global_this, name,
         vm->intrinsics[MAL_INTRINSIC_FORM_DATA_CONSTRUCTOR],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    vm->form_data_serialize = mal_form_data_serialize;
+    mal_gc_register_tracer(MAL_HEAP_FORM_DATA_OBJECT, mal_form_data_trace);
+    mal_gc_register_finalizer(MAL_HEAP_FORM_DATA_OBJECT, mal_form_data_finalize);
+    mal_gc_register_tracer(
+        MAL_HEAP_FORM_DATA_ITERATOR_OBJECT, mal_form_data_iterator_trace);
+}
+
+static void mal_fetch_install_request(MalVm *vm, MalObject *global_this, const byte *name, i32 arity) {
+    MalObject *req_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REQUEST_PROTOTYPE]);
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalNativeFunctionObject *req_ctor = mal_native_function_object_new_arity(
+        &vm->heap, function_prototype, mal_intrinsic_ascii(vm, name), arity,
+        mal_request_constructor);
+    mal_native_function_object_set_constructor(req_ctor);
+    // The constructor is rooted via globalThis.Request + req_proto.constructor (no
+    // dedicated intrinsic slot), keeping this addition free of engine changes.
+    mal_intrinsic_define_data(vm, (MalObject *) req_ctor, (const byte *) "prototype",
+        vm->intrinsics[MAL_INTRINSIC_REQUEST_PROTOTYPE], MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, req_proto, (const byte *) "constructor",
+        mal_value_from_native_function_object(req_ctor),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, global_this, name,
+        mal_value_from_native_function_object(req_ctor),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+}
+
+#define MAL_FETCH_BLOB_CONSTRUCTOR(X) \
+    X(fetch_blob_constructor_Blob, "Blob", mal_fetch_install_blob, 0)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_blob_constructor, MAL_FETCH_BLOB_CONSTRUCTOR)
+#undef MAL_FETCH_BLOB_CONSTRUCTOR
+
+#define MAL_FETCH_FILE_CONSTRUCTOR(X) \
+    X(fetch_file_constructor_File, "File", mal_fetch_install_file, 2)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_file_constructor, MAL_FETCH_FILE_CONSTRUCTOR)
+#undef MAL_FETCH_FILE_CONSTRUCTOR
+
+#define MAL_FETCH_FORM_DATA(X) \
+    X(fetch_form_data_FormData, "FormData", mal_fetch_install_form_data, 0)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_form_data, MAL_FETCH_FORM_DATA)
+#undef MAL_FETCH_FORM_DATA
+
+#define MAL_FETCH_REQUEST_CONSTRUCTOR(X) \
+    X(fetch_request_constructor_Request, "Request", mal_fetch_install_request, 1)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_request_constructor, MAL_FETCH_REQUEST_CONSTRUCTOR)
+#undef MAL_FETCH_REQUEST_CONSTRUCTOR
+
+void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
+    MalObject *function_prototype =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalObject *object_prototype =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+
+    MalObject *blob_proto = mal_object_new(&vm->heap, object_prototype);
+    vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE] = mal_value_from_object(blob_proto);
+    mal_builtin_members_define(vm, global_this, MAL_BUILTIN_MEMBER_fetch_blob_constructor);
+    mal_builtin_members_define(vm, blob_proto, MAL_BUILTIN_MEMBER_fetch_accessors_1);
+    mal_builtin_members_define(vm, blob_proto, MAL_BUILTIN_MEMBER_fetch_members_1);
+    MalPropertyDesc blob_tag_desc = mal_intrinsic_data_desc(
+        mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "Blob")),
+        MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(blob_proto,
+        mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &blob_tag_desc);
+    mal_builtin_members_define(vm, global_this, MAL_BUILTIN_MEMBER_fetch_file_constructor);
+    mal_builtin_members_define(vm, global_this, MAL_BUILTIN_MEMBER_fetch_form_data);
 
     // Response constructor + prototype.
     MalObject *resp_proto = mal_object_new(&vm->heap, object_prototype);
@@ -4896,23 +4951,9 @@ void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
     // Static Response.json / redirect / error.
     mal_builtin_members_define(vm, (MalObject *) resp_ctor, MAL_BUILTIN_MEMBER_fetch_members_6);
 
-    // Request constructor + prototype (also built by the server via make_request).
     MalObject *req_proto = mal_object_new(&vm->heap, object_prototype);
     vm->intrinsics[MAL_INTRINSIC_REQUEST_PROTOTYPE] = mal_value_from_object(req_proto);
-    MalNativeFunctionObject *req_ctor = mal_native_function_object_new_arity(
-        &vm->heap, function_prototype, mal_intrinsic_ascii(vm, (const byte *) "Request"), 1,
-        mal_request_constructor);
-    mal_native_function_object_set_constructor(req_ctor);
-    // The constructor is rooted via globalThis.Request + req_proto.constructor (no
-    // dedicated intrinsic slot), keeping this addition free of engine changes.
-    mal_intrinsic_define_data(vm, (MalObject *) req_ctor, (const byte *) "prototype",
-        vm->intrinsics[MAL_INTRINSIC_REQUEST_PROTOTYPE], MAL_PROPERTY_NONE);
-    mal_intrinsic_define_data(vm, req_proto, (const byte *) "constructor",
-        mal_value_from_native_function_object(req_ctor),
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_intrinsic_define_data(vm, global_this, (const byte *) "Request",
-        mal_value_from_native_function_object(req_ctor),
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_builtin_members_define(vm, global_this, MAL_BUILTIN_MEMBER_fetch_request_constructor);
     mal_builtin_members_define(vm, req_proto, MAL_BUILTIN_MEMBER_fetch_members_7);
     mal_builtin_members_define(vm, req_proto, MAL_BUILTIN_MEMBER_fetch_accessors_3);
 
@@ -4925,10 +4966,6 @@ void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
     mal_gc_register_tracer(MAL_HEAP_REQUEST_OBJECT, mal_request_trace);
     mal_gc_register_finalizer(MAL_HEAP_REQUEST_OBJECT, mal_request_finalize);
     mal_gc_register_finalizer(MAL_HEAP_BLOB_OBJECT, mal_blob_finalize);
-    mal_gc_register_tracer(MAL_HEAP_FORM_DATA_OBJECT, mal_form_data_trace);
-    mal_gc_register_finalizer(MAL_HEAP_FORM_DATA_OBJECT, mal_form_data_finalize);
-    mal_gc_register_tracer(
-        MAL_HEAP_FORM_DATA_ITERATOR_OBJECT, mal_form_data_iterator_trace);
 }
 
 MalValue mal_fetch_response_new(MalVm *vm, i32 status, MalValue status_text,

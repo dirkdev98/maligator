@@ -11,9 +11,10 @@ import {
 	INTRINSIC_INSTALLERS,
 	JSON_INSTALLER,
 	MAP_INSTALLER,
+	OBSERVABLE_FETCH_CONSTRUCTORS,
 	OBSERVABLE_ITERATOR_MEMBERS,
-	OBSERVABLE_RESPONSE_STATICS,
 	SET_INSTALLER,
+	STATIC_BUILTIN_MEMBER_OWNERS,
 } from "../frontend/engine-components.ts";
 import type { HostExportSelection } from "../frontend/host-export-uses.ts";
 import {
@@ -3650,9 +3651,8 @@ function builtinNamesForNativeImage(
 		for (const key of path.match(/[A-Za-z_$][A-Za-z_$0-9]*/g) ?? []) names.add(key);
 		if (path.includes("%Symbol.iterator%") || path.startsWith("%Iterator"))
 			names.add(OBSERVABLE_ITERATOR_MEMBERS);
-		const responseStatic = /^%?Response\.(\w+)%?$/.exec(path);
-		if (responseStatic !== null && responseStatic[1] !== "prototype")
-			names.add(`Response.${responseStatic[1]}`);
+		const staticMember = /^%?(\w+\.\w+)%?$/.exec(path)?.[1];
+		if (staticMember !== undefined) names.add(staticMember);
 	};
 	for (const [index, fn] of image.native.functions.entries()) {
 		if (fn.unreachable === true && compiled[index] === null) continue;
@@ -3691,10 +3691,12 @@ function builtinMemberLists(
 				]);
 	const installers = new Set(hostInstalls.map(({ installer }) => installer));
 	const keepsMember = (group: string, key: string, enumerable: boolean): boolean => {
-		if (kept === undefined || enumerable) return true;
-		if (group === "fetch_members_6")
-			return kept.has(OBSERVABLE_RESPONSE_STATICS) || kept.has(`Response.${key}`);
-		return kept.has(key);
+		if (kept === undefined) return true;
+		const owner = STATIC_BUILTIN_MEMBER_OWNERS.get(group);
+		// Closed-source analysis keeps whole constructors when their enumerable statics
+		// can escape or be observed together.
+		if (owner !== undefined) return kept.has(`${owner}.*`) || kept.has(`${owner}.${key}`);
+		return enumerable || kept.has(key);
 	};
 	if (kept !== undefined) {
 		const fetchStatics = BUILTIN_MEMBER_GROUPS.find(
@@ -3725,7 +3727,25 @@ function builtinMemberLists(
 	if (installers.has(MAP_INSTALLER)) families.add("map");
 	if (installers.has(SET_INSTALLER)) families.add("set");
 	if (installers.has("mal_host_install_intrinsic_math")) families.add("math");
-	if (fetch) families.add("fetch");
+	if (fetch) {
+		families.add("fetch");
+		const observesConstructor = (name: string) =>
+			kept === undefined ||
+			names?.includes(OBSERVABLE_FETCH_CONSTRUCTORS) === true ||
+			names?.includes(name) === true;
+		const formData = observesConstructor("FormData") || kept?.has("formData");
+		const file = formData || observesConstructor("File");
+		if (formData) families.add("fetch_form_data");
+		if (file) families.add("fetch_file");
+		if (file || observesConstructor("Blob")) families.add("fetch_blob");
+		// Native fetch constructs a Request even when the caller provides a URL.
+		if (
+			observesConstructor("Request") ||
+			installers.has("mal_host_install_web_fetch_client") ||
+			installers.has("mal_host_install_maligator_internal_fetch")
+		)
+			families.add("fetch_request");
+	}
 	if (
 		installers.has(WEB_FETCH_STREAMS_INSTALLER) ||
 		installers.has("mal_host_install_web_streams") ||

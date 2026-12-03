@@ -108,6 +108,27 @@ it("serializes JSON through a statically selected Response factory", () => {
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe('{"value":"é"}\n');
 }, 120_000);
 
+it.each([
+	["constructs a Request and a File", "fetch-selected-constructors"],
+	["round-trips multipart data created by Response.formData", "fetch-selected-form-data"],
+])(
+	"%s in a closed production build",
+	(_description, name) => {
+		const fixture = `tests/local/${name}.mjs`;
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const binary = buildNativeBinary({
+			fixture,
+			name,
+			outDir,
+			production: true,
+			toolchainBridge: false,
+			config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
+		});
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	},
+	120_000,
+);
+
 it("observes a body method replaced by a native timer callback", () => {
 	const binary = buildNativeBinary({
 		fixture: "tests/local/fetch-body-reentry.mjs",

@@ -2229,6 +2229,8 @@ typedef struct MalVm {
     MalValue error_callsite_marker;
     /** Blob URL registrations span the realms of this isolate until revoked. */
     MalValue blob_url_store;
+    /** Set when the Fetch surface can produce FormData objects in this isolate. */
+    byte *(*form_data_serialize)(MalVm *vm, MalValue value, usize *length, char *content_type);
     MalValue node_http_headers_marker;
     MalValue node_net_timeout_marker;
 #if MAL_REALMS
