@@ -246,6 +246,7 @@ describe("Test262 VM image merger", () => {
 			image({ functions: [owner, child] }),
 		]);
 		expect(merged.native.functions[3]!.storage!.captures.owners).toEqual([
+			{ ownerFunctionIndex: -2, lookupIndex: 0 },
 			{ ownerFunctionIndex: 2, lookupIndex: 1 },
 		]);
 		expect(merged.native.functions[3]!.storage!.captures.layout).toEqual([-2, 2]);

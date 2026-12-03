@@ -47,7 +47,7 @@ function rebaseNativeStorage(
 					...storage.captures,
 					owners: storage.captures.owners.map((owner) => ({
 						...owner,
-						ownerFunctionIndex: owner.ownerFunctionIndex + functionBase,
+						ownerFunctionIndex: shifted(owner.ownerFunctionIndex, functionBase),
 					})),
 					layout: storage.captures.layout.map((owner) => shifted(owner, functionBase)),
 					copiedValues: storage.captures.copiedValues.map((value) => ({
