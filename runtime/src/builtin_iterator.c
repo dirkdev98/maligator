@@ -963,12 +963,26 @@ static bool mal_vm_try_get_iterator_method(
         }
     }
     if (prototype == nullptr || !prototype->watched_method_proto) return false;
+    // Entries are overwritten but never emptied, so an empty slot ends the search.
+    // One for-of reads both @@iterator and next from the same prototype; the probe
+    // window keeps such keys from evicting each other when they share a home slot.
     u64 hash = ((u64) (uptr) prototype >> 4) ^ (key.value * UINT64_C(0x9e3779b97f4a7c15));
-    MalWatchedLookupEntry *entry = &vm->watched_lookup_cache[
-        (hash ^ (hash >> 32)) & (MAL_WATCHED_LOOKUP_CACHE_CAPACITY - 1)];
-    if (entry->prototype == prototype && entry->key == key.value) {
-        *value_out = entry->value;
-        return true;
+    u32 home = (u32) (hash ^ (hash >> 32));
+    MalWatchedLookupEntry *entry = nullptr;
+    for (u32 probe = 0; probe < MAL_WATCHED_LOOKUP_CACHE_PROBES; probe++) {
+        MalWatchedLookupEntry *candidate = &vm->watched_lookup_cache[
+            (home + probe) & (MAL_WATCHED_LOOKUP_CACHE_CAPACITY - 1)];
+        if (candidate->prototype == prototype && candidate->key == key.value) {
+            *value_out = candidate->value;
+            return true;
+        }
+        if (candidate->prototype == nullptr) {
+            entry = candidate;
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        entry = &vm->watched_lookup_cache[home & (MAL_WATCHED_LOOKUP_CACHE_CAPACITY - 1)];
     }
     MalValue value = mal_value_new_undefined();
     for (MalObject *cursor = (MalObject *) prototype; cursor != nullptr;

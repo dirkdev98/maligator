@@ -1844,7 +1844,11 @@ typedef struct MalGlobalPropertyCacheEntry {
  * ordinary accesses are sufficient. A future multi-mutator VM must make bumps
  * release operations and region snapshots acquire operations.
  */
-#define MAL_WATCHED_LOOKUP_CACHE_CAPACITY 16
+#define MAL_WATCHED_LOOKUP_CACHE_CAPACITY 32
+#define MAL_WATCHED_LOOKUP_CACHE_PROBES 4
+static_assert(
+    (MAL_WATCHED_LOOKUP_CACHE_CAPACITY & (MAL_WATCHED_LOOKUP_CACHE_CAPACITY - 1)) == 0,
+    "watched lookup cache capacity must be a power of two");
 
 typedef struct MalWatchedLookupEntry {
     const struct MalObject *prototype;
