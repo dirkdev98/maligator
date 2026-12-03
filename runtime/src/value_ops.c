@@ -466,6 +466,10 @@ bool mal_ops_add_string_int32(
 ) {
     bool number_first = mal_value_is_int32(left);
     MalString *string = mal_value_to_string(number_first ? right : left);
+    if (string->length == 0) {
+        *out = mal_value_from_string(mal_ops_to_string(heap, number_first ? left : right));
+        return true;
+    }
     i32 integer = mal_value_to_i32(number_first ? left : right);
     byte digits[11];
     byte *end = digits + sizeof(digits);
