@@ -105,3 +105,6 @@ url/urlsearchparams-set.any.js
 url/urlsearchparams-size.any.js
 url/urlsearchparams-sort.any.js
 url/urlsearchparams-stringifier.any.js
+urlpattern/urlpattern-constructor.any.js
+urlpattern/urlpattern-hasregexpgroups.any.js
+urlpattern/urlpattern.https.any.js
