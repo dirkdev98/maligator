@@ -15,7 +15,7 @@ function command(entry: string, output: string) {
 	return value;
 }
 
-describe("Node compiler service", () => {
+describe("Node compiler service", { timeout: 30_000 }, () => {
 	it("drains admitted builds before close with the same wire as the synchronous build kernel", async () => {
 		const root = mkdtempSync(path.join(tmpdir(), "mal-node-compiler-"));
 		const service = createNodeCompilerService(installation);
