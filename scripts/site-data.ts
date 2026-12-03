@@ -822,6 +822,24 @@ const WPT_DOMAINS: Array<WptDomain> = [
 		],
 	},
 	{
+		id: "urlpattern",
+		name: "URL Pattern",
+		apis: [
+			{
+				name: "URLPattern#constructor",
+				tests: ["urlpattern/urlpattern-constructor.any.js"],
+			},
+			{
+				name: "URLPattern#hasRegExpGroups",
+				tests: ["urlpattern/urlpattern-hasregexpgroups.any.js"],
+			},
+			{
+				name: "URLPattern#exec",
+				tests: ["urlpattern/urlpattern.https.any.js"],
+			},
+		],
+	},
+	{
 		id: "hr-time",
 		name: "High Resolution Time",
 		apis: [
