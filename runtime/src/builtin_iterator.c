@@ -103,6 +103,7 @@ static void mal_builtin_iterator_set_take_entry(
         *done_out = true;
         return;
     }
+    *key_out = mal_collection_member_value(*key_out);
     iterator->index = (u64) iter.index;
     mal_iterator_object_pin_collection(iterator);
     mal_perf_collection_iteration_step(set);
@@ -129,6 +130,7 @@ static inline __attribute__((always_inline)) void mal_builtin_iterator_map_take_
         return;
     }
 
+    *key_out = mal_collection_member_value(*key_out);
     iterator->index = (u64) map_iter.index;
     mal_iterator_object_pin_collection(iterator);
     mal_perf_collection_iteration_step(map);
@@ -1209,7 +1211,7 @@ bool mal_vm_iterator_drain_set_values_to_fresh_dense_array(
     mal_set_iter_init(&iter, set->entries);
     MalValue key;
     while (mal_set_iter_next(&iter, &key)) {
-        mal_array_object_fresh_dense_append_reserved(array, key);
+        mal_array_object_fresh_dense_append_reserved(array, mal_collection_member_value(key));
         cursor->index = (u64) iter.index;
     }
     cursor->done = true;

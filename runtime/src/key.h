@@ -57,6 +57,18 @@ static inline MalValue mal_collection_canonical_value(MalValue value) {
     return value;
 }
 
+/*
+ * The value a Set member or Map key hands back to JavaScript. Canonical integral Numbers
+ * are doubles only so equal members share bits; returning them as int32 keeps the int32
+ * fast paths of arithmetic, comparison and string concatenation open for iterated keys.
+ */
+static inline MalValue mal_collection_member_value(MalValue canonical) {
+    if (!mal_value_is_f64(canonical)) return canonical;
+    f64 number = mal_value_to_f64(canonical);
+    return number >= INT32_MIN && number <= INT32_MAX && (f64) (i32) number == number
+        ? mal_value_from_i32((i32) number) : canonical;
+}
+
 static inline MalKey mal_collection_key_from_value(MalValue value) {
     value = mal_collection_canonical_value(value);
     MalKeyKind kind = MAL_KEY_STATIC;

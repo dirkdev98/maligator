@@ -4327,6 +4327,7 @@ static inline bool mal_vm_iterator_try_step_in_place(
             mal_set_iter_init(&iter, set->entries);
             iter.index = (usize) iterator->index;
             if (!mal_set_iter_next(&iter, value_out)) return false;
+            *value_out = mal_collection_member_value(*value_out);
             iterator->index = (u64) iter.index;
             mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(set);
@@ -4345,7 +4346,8 @@ static inline bool mal_vm_iterator_try_step_in_place(
             iterator->index = (u64) iter.index;
             mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(map);
-            *value_out = iterator->kind == MAL_ITERATOR_MAP_KEYS ? key : mapped;
+            *value_out = iterator->kind == MAL_ITERATOR_MAP_KEYS
+                ? mal_collection_member_value(key) : mapped;
             *done_out = false;
             return true;
         }

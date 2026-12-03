@@ -958,7 +958,7 @@ static bool mal_builtin_array_copy_set_members(
     mal_set_iter_init(&members, set->entries);
     MalValue member;
     while (mal_set_iter_next(&members, &member)) {
-        if (!mal_array_object_fresh_dense_append(fresh, member)) abort();
+        if (!mal_array_object_fresh_dense_append(fresh, mal_collection_member_value(member))) abort();
     }
     return true;
 }
