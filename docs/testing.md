@@ -849,10 +849,10 @@ npm run --silent fuzz -- --seed 2290506720 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
-Programs that use `eval` or `Function` run for correctness. Discovery draws them
-less often because dynamically compiled code runs in the interpreter. Other cases
-also time the hot loop before and after the transition. A
-short pass records the original observations. Node calibrates each phase toward
+Programs that evaluate source through `eval`, `Function`, or `node:vm` run for
+correctness. Discovery draws them less often because dynamically compiled code
+runs in the interpreter. Other cases also time the hot loop before and after the
+transition. A short pass records the original observations. Node calibrates each phase toward
 3 ms, up to 262144 iterations. Both engines then start with fresh case state
 and run the same counts, checking the amplified loop's observations as well.
 Setup, the transition, output and process startup fall outside the timers.

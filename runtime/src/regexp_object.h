@@ -60,6 +60,9 @@ typedef struct MalRegExpObject {
     // The lastIndex slot's storage until another property grows the fields.
     MalValue last_index_field;
     MalRegExpGroupLayout *group_layout;
+#if MAL_REALMS
+    MalRealm *realm;
+#endif
 } MalRegExpObject;
 
 void mal_regexp_object_clear_group_layout(MalRegExpObject *regexp);

@@ -37,6 +37,9 @@ void mal_regexp_object_init(MalHeap *heap, MalRegExpObject *regexp, MalObject *p
     regexp->matcher_borrowed = false;
     regexp->last_index_field = mal_value_new_undefined();
     regexp->group_layout = nullptr;
+#if MAL_REALMS
+    regexp->realm = heap->current_realm;
+#endif
 }
 
 void mal_regexp_object_clear_group_layout(MalRegExpObject *regexp) {

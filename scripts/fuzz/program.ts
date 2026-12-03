@@ -11,7 +11,7 @@ export function buildConfig(program: Program) {
 		engine: {
 			primordials: program.engine?.primordials ?? program.primordials ?? "locked",
 			eval: program.engine?.eval ?? false,
-			realms: false,
+			realms: program.engine?.realms ?? false,
 			regexp: true,
 			temporal: program.engine?.temporal ?? false,
 			intl: { enabled: program.engine?.intl ?? false },

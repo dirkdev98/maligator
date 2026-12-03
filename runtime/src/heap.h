@@ -317,10 +317,8 @@ typedef struct MalHeap {
     bool sweeping;
 #if MAL_REALMS
     /** Cached back-pointer to the VM's current realm, kept in lockstep with
-     * vm->current_realm by mal_realm_switch. Lets function-object init stamp a new
-     * closure's owning realm from the heap alone (the init choke points already hold
-     * a MalHeap*, not a MalVm*). Not owned here — realms are freed by
-     * mal_realm_free_all. */
+     * vm->current_realm by mal_realm_switch. Objects with a realm slot can stamp
+     * the allocating realm from MalHeap alone. Realms belong to the VM. */
     MalRealm *current_realm;
 #endif
 } MalHeap;

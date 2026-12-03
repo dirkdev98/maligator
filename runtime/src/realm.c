@@ -45,7 +45,7 @@ void mal_realm_switch(MalVm *vm, MalRealm *realm) {
     // the active realm without changing their hot paths.
     vm->globals = realm->globals;
     vm->intrinsics = realm->intrinsics;
-    // Keep the heap's cache in lockstep so function-object init stamps this realm.
+    // Allocation reads the current realm from the heap.
     vm->heap.current_realm = realm;
 }
 

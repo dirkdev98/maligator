@@ -6,6 +6,7 @@ interface Scenario {
 	transition: string;
 	transitionKind: string;
 	eval?: true;
+	realms?: true;
 	intl?: true;
 	temporal?: true;
 	cleanup?: string;
@@ -1083,8 +1084,33 @@ function store() { value[slot] = input; return value[slot]; }`,
 			"text.split(pattern)",
 			"Array.from(text.matchAll(pattern), capture)",
 			"text.replace(pattern, renderGroup)",
+			"compile()",
 		],
 		scenario(choose, operation) {
+			if (operation === "compile()") {
+				return {
+					eval: true,
+					realms: true,
+					imports: 'import { runInNewContext } from "node:vm";',
+					setup: `const pattern = /a/g;
+let source = /b/i;
+function compile() {
+  pattern.lastIndex = 2;
+  return RegExp.prototype.compile.call(pattern, source) === pattern;
+}`,
+					...change(choose, [
+						["cross-realm-pattern", 'source = runInNewContext("/c/u");'],
+						["local-prototype", "Object.setPrototypeOf(pattern, null);"],
+					]),
+					observations: [
+						["lastIndex", "pattern.lastIndex"],
+						[
+							"source",
+							'Object.getOwnPropertyDescriptor(RegExp.prototype, "source").get.call(pattern)',
+						],
+					],
+				};
+			}
 			const stickyFlags = operation.includes("matchAll") ? "gy" : "y";
 			const [transitionKind, transition] = choose([
 				[
@@ -3900,6 +3926,7 @@ export interface Program {
 	engine?: {
 		primordials: "locked" | "mutable";
 		eval: boolean;
+		realms?: boolean;
 		intl: boolean;
 		temporal?: boolean;
 	};
@@ -4072,6 +4099,7 @@ ${invocation}
 		engine: {
 			primordials: mutable ? "mutable" : "locked",
 			eval: evalEnabled,
+			realms: scenarios.some((s) => s.realms),
 			intl: intlEnabled,
 			temporal: scenarios.some((s) => s.temporal),
 		},

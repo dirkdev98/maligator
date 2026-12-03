@@ -1762,6 +1762,13 @@ static MalValue regexp_proto_compile(MalVm *vm, MalValue this_value, const MalVa
     if (!regexp_this(vm, this_value, &re)) {
         return mal_value_new_undefined();
     }
+#if MAL_REALMS
+    if (re->realm != vm->current_realm) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "RegExp.prototype.compile called on a RegExp from another realm");
+        return mal_value_new_undefined();
+    }
+#endif
     if (!re->legacy_features) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "RegExp.prototype.compile called on a RegExp subclass instance");
         return mal_value_new_undefined();
