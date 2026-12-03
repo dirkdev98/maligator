@@ -928,6 +928,15 @@ static u32 mal_array_object_shrink(MalArrayObject *array, u32 new_length) {
     }
     MalTable *properties = mal_object_properties(&array->object);
 
+    // A narrow truncation can visit the deleted range directly, even when earlier
+    // deletes left many tombstones in the ordered property table.
+    if (array->length - new_length <= properties->entry_count) {
+        for (u32 end = array->length; end > new_length; end--) {
+            if (!mal_object_delete_own(&array->object, mal_key_index(end - 1))) return end;
+        }
+        return new_length;
+    }
+
     // Collect the index keys at or past new_length.
     u32 *indices = nullptr;
     usize count = 0;
