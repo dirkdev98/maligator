@@ -912,6 +912,34 @@ static MalValue intl_locale_get_time_zones(
     return roots[0];
 }
 
+static MalValue intl_locale_get_week_info(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue cl) {
+    (void) args; (void) argc; (void) nt; (void) cl;
+    MalIntlObject *locale;
+    if (!intl_this(vm, self, MAL_INTL_LOCALE, &locale,
+            "Intl.Locale.prototype.getWeekInfo called on incompatible receiver")) return mal_value_new_undefined();
+    byte tag[320];
+    usize len;
+    MalI18nWeekInfo week = {0};
+    if (intl_tag_utf8(mal_value_to_string(locale->data), tag, sizeof(tag), &len))
+        week = mal_i18n_locale_week_info(tag, len);
+    if (week.first_day == 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not resolve locale week data");
+        return mal_value_new_undefined();
+    }
+    MalArrayObject *weekend = mal_intrinsic_new_array(vm, 0);
+    MalValue roots[] = {mal_value_from_array_object(weekend), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (i32 day = 1; day <= 7; day++)
+        if (week.weekend & (1u << (day - 1))) intl_array_push(vm, weekend, mal_array_object_length(weekend), mal_value_from_i32(day));
+    MalObject *result = mal_intrinsic_new_object(vm);
+    roots[1] = mal_value_from_object(result);
+    intl_resolved_set(vm, result, "firstDay", mal_value_from_i32(week.first_day));
+    intl_resolved_set(vm, result, "weekend", roots[0]);
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
 static MalValue intl_locale_get_text_info(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
     (void) arg_count;
@@ -956,6 +984,7 @@ static void intl_install_locale(MalVm *vm, MalObject *intl_object) {
     mal_intrinsic_define_method_n(vm, prototype, "getCalendars", 0, intl_locale_get_calendars);
     mal_intrinsic_define_method_n(vm, prototype, "getHourCycles", 0, intl_locale_get_hour_cycles);
     mal_intrinsic_define_method_n(vm, prototype, "getTimeZones", 0, intl_locale_get_time_zones);
+    mal_intrinsic_define_method_n(vm, prototype, "getWeekInfo", 0, intl_locale_get_week_info);
     mal_intrinsic_define_method_n(vm, prototype, "getTextInfo", 0, intl_locale_get_text_info);
 
     intl_define_getter(vm, prototype, "baseName", intl_locale_get_base_name);

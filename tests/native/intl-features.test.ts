@@ -145,3 +145,16 @@ it("returns the locale's preferred calendars with only ListFormat enabled", () =
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("returns the locale's first day and weekend with only ListFormat enabled", () => {
+	const fixture = "tests/local/intl-week-info.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-week-info",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});

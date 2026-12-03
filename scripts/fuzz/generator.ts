@@ -2357,8 +2357,21 @@ async function ${operation} {
 			"locale.getHourCycles().join()",
 			"locale.getTimeZones()?.join()",
 			"locale.getCalendars().join()",
+			"JSON.stringify(locale.getWeekInfo())",
 		],
 		scenario(choose, operation) {
+			if (operation === "JSON.stringify(locale.getWeekInfo())") {
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("en-US");',
+					...change(choose, [
+						["short-weekend", 'locale = new Intl.Locale("en-IN");'],
+						["region-override", 'locale = new Intl.Locale("fa-u-rg-afzzzz");'],
+						["weekday-option", 'locale = new Intl.Locale("en", { firstDayOfWeek: 2 });'],
+					]),
+					observations: [["locale", "locale.toString()"]],
+				};
+			}
 			if (operation === "locale.getCalendars().join()") {
 				return {
 					intl: true,

@@ -111,6 +111,8 @@ mod intl_hour_cycles;
 mod intl_calendars;
 #[cfg(feature = "intl")]
 mod intl_subdivisions;
+#[cfg(feature = "intl")]
+mod intl_week_data;
 
 #[cfg(feature = "intl")]
 mod intl {
@@ -222,6 +224,34 @@ fn locale_preferred_calendars(mut locale: icu_locale::Locale) -> &'static str {
     let region = subdivision_region(&locale, icu_locale::extensions::unicode::key!("rg"))
         .unwrap_or_else(|| preference_region(&mut locale));
     crate::intl_calendars::preferred(region.as_str()).unwrap_or("gregory")
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_locale_week_info(tag: *const u8, len: usize) -> crate::intl_week_data::WeekInfo {
+    use crate::intl_week_data::{for_region, WeekInfo};
+    use icu_locale::extensions::unicode::key;
+    let Some(mut locale) = parse_locale(tag, len) else {
+        return WeekInfo { first_day: 0, weekend: 0 };
+    };
+    let override_region = subdivision_region(&locale, key!("rg"));
+    let region = override_region.unwrap_or_else(|| preference_region(&mut locale));
+    let mut week = for_region(region.as_str())
+        .unwrap_or_else(|| for_region("001").expect("CLDR world week data"));
+    let keyword = |key| locale.extensions.unicode.keywords.get(&key)
+        .and_then(|v| v.as_single_subtag());
+    let first = keyword(key!("fw"));
+    week.first_day = match first.as_ref().map(|s| s.as_str()) {
+        Some("mon") => 1,
+        Some("tue") => 2,
+        Some("wed") => 3,
+        Some("thu") => 4,
+        Some("fri") => 5,
+        Some("sat") => 6,
+        Some("sun") => 7,
+        _ if override_region.is_none() && keyword(key!("ca")).is_some_and(|s| s.as_str() == "iso8601") => 1,
+        _ => week.first_day,
+    };
+    week
 }
 
 /// Add likely subtags (Intl.Locale.prototype.maximize) and write the result.
