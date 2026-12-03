@@ -136,6 +136,32 @@ let intact = "";
 for (let round = 0; round < loops; round++) intact = warm();
 record("intact", intact);
 
+// Object.prototype.toString tags, read while the watched prototypes are intact and
+// then after Object.prototype gains a tag and Map.prototype's becomes a getter.
+const mapLike = Object.create(Map.prototype);
+function tags() {
+	return [{}, mapLike, 7, 1n]
+		.map((value) => Object.prototype.toString.call(value))
+		.join();
+}
+record("tags.intact", tags());
+Object.defineProperty(Object.prototype, Symbol.toStringTag, {
+	value: "Root",
+	configurable: true,
+});
+record("tags.object-prototype", tags());
+delete Object.prototype[Symbol.toStringTag];
+const mapTag = Object.getOwnPropertyDescriptor(Map.prototype, Symbol.toStringTag);
+Object.defineProperty(Map.prototype, Symbol.toStringTag, {
+	get() {
+		return typeof this;
+	},
+	configurable: true,
+});
+record("tags.map-getter", tags());
+Object.defineProperty(Map.prototype, Symbol.toStringTag, mapTag);
+record("tags.after", tags());
+
 // charCodeAt: replaced before a loop, from inside one, deleted so that the lookup
 // reaches a method on Object.prototype, and shadowed by a String subclass.
 StringPrototype.charCodeAt = function (index) {

@@ -2249,6 +2249,138 @@ static MalValue mal_builtin_object_prototype_value_of(MalVm *vm, MalValue this_v
     return mal_builtin_object_box_primitive(vm, this_value);
 }
 
+/** "[object Tag]" for a string tag; the caller keeps `tag` rooted. */
+static bool mal_builtin_object_format_tag(MalVm *vm, MalString *tag, MalString **out) {
+    MalString *parts[] = {
+        mal_intrinsic_static_ascii(vm, "[object "),
+        tag,
+        mal_intrinsic_static_ascii(vm, "]"),
+    };
+    return mal_string_new_parts_checked(&vm->heap, parts, countof(parts), out);
+}
+
+/** Steps 15-16: a string tag replaces the built-in tag, which names a static result. */
+static MalValue mal_builtin_object_to_string_result(
+    MalVm *vm, MalValue tag, const byte *builtin_result
+) {
+    if (!mal_value_is_string(tag)) {
+        return mal_value_from_string(mal_intrinsic_static_ascii(vm, builtin_result));
+    }
+    MalRootSpan span;
+    mal_gc_root(&span, &tag, 1);
+    MalString *text;
+    bool ok = mal_builtin_object_format_tag(vm, mal_value_to_string(tag), &text);
+    mal_gc_unroot(&span);
+    if (!ok) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+        return mal_value_new_undefined();
+    }
+    return mal_value_from_string(text);
+}
+
+/**
+ * The result every receiver gets once its @@toStringTag lookup reaches the watched
+ * `prototype`: the interned "[object Tag]" for a string-valued data tag, undefined
+ * when the chain has no string tag, or empty when the tag is an accessor or the
+ * chain leaves the watched objects. While watched methods are intact, no watched
+ * object is reparented or gains, loses or redefines a well-known symbol, so the
+ * answer holds for the rest of the run and the cache needs no invalidation.
+ */
+static MalValue mal_builtin_object_watched_tag_result(MalVm *vm, const MalObject *prototype) {
+    // Entries are overwritten but never emptied, so an empty slot ends the search.
+    // The short probe window keeps hot prototypes that hash to one slot from
+    // evicting each other; a full window refills its home slot.
+    u32 home = (u32) (((uptr) prototype * 0x9E3779B97F4A7C15ull) >> 32);
+    MalToStringTagEntry *entry = nullptr;
+    for (u32 probe = 0; probe < MAL_TO_STRING_TAG_CACHE_PROBES; probe++) {
+        MalToStringTagEntry *candidate = &vm->to_string_tag_cache[
+            (home + probe) & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
+        if (candidate->prototype == prototype) return candidate->result;
+        if (candidate->prototype == nullptr) {
+            entry = candidate;
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        entry = &vm->to_string_tag_cache[home & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
+    }
+
+    MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG);
+    MalValue result = mal_value_new_undefined();
+    for (const MalObject *cursor = prototype; cursor != nullptr;
+         cursor = mal_object_prototype(cursor)) {
+        if (!cursor->watched_method_proto) {
+            result = MAL_VALUE_EMPTY;
+            break;
+        }
+        MalPropertyLookup own = mal_object_get_own(cursor, key);
+        if (!own.present) continue;
+        if (own.desc.flags & MAL_PROPERTY_ACCESSOR) {
+            result = MAL_VALUE_EMPTY;
+        } else if (mal_value_is_string(own.desc.value)) {
+            // The watched holder keeps the tag alive while the result is built.
+            MalString *text;
+            result = mal_builtin_object_format_tag(vm, mal_value_to_string(own.desc.value), &text)
+                ? mal_value_from_string(mal_property_atomize_string(vm, text))
+                : MAL_VALUE_EMPTY;
+        }
+        break;
+    }
+    *entry = (MalToStringTagEntry) {.prototype = prototype, .result = result};
+    return result;
+}
+
+/**
+ * Steps 14-16 when Get(O, @@toStringTag) runs no code: O's own storage and its
+ * unwatched ordinary prototypes are searched directly, and the first watched
+ * prototype answers from the cache. Returns empty when the caller must perform
+ * the Get. ToObject of a primitive is a fresh wrapper whose only own keys are a
+ * String's indices and `length`, so its lookup starts at the intrinsic prototype.
+ */
+static MalValue mal_builtin_object_to_string_known(
+    MalVm *vm, MalValue value, const byte *builtin_result
+) {
+    if (!mal_vm_watched_methods_intact(vm)) return MAL_VALUE_EMPTY;
+    const MalObject *prototype;
+    u8 primitive_kind = mal_vm_primitive_method_kind(value);
+    if (primitive_kind != 0) {
+        prototype = mal_value_to_object(
+            vm->intrinsics[mal_vm_primitive_method_proto_slot(primitive_kind)]);
+    } else {
+        // These receivers keep every symbol-keyed own property in ordinary storage.
+        if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT) &&
+            !mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT) &&
+            !mal_value_is_heap_type(value, MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT)) {
+            return MAL_VALUE_EMPTY;
+        }
+        MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG);
+        const MalObject *cursor = mal_value_to_object(value);
+        while (!cursor->watched_method_proto) {
+            if (cursor->shape->inline_count != 0 || mal_object_overflow(cursor) != nullptr) {
+                MalPropertyLookup own = mal_object_get_own(cursor, key);
+                if (own.present) {
+                    return own.desc.flags & MAL_PROPERTY_ACCESSOR
+                        ? MAL_VALUE_EMPTY
+                        : mal_builtin_object_to_string_result(vm, own.desc.value, builtin_result);
+                }
+            }
+            cursor = mal_object_prototype(cursor);
+            if (cursor == nullptr) {
+                return mal_value_from_string(mal_intrinsic_static_ascii(vm, builtin_result));
+            }
+            // OrdinaryGet hands an exotic prototype the rest of the lookup.
+            if (cursor->header.type != MAL_HEAP_OBJECT && !cursor->watched_method_proto) {
+                return MAL_VALUE_EMPTY;
+            }
+        }
+        prototype = cursor;
+    }
+    MalValue result = mal_builtin_object_watched_tag_result(vm, prototype);
+    return mal_value_is_undefined(result)
+        ? mal_value_from_string(mal_intrinsic_static_ascii(vm, builtin_result))
+        : result;
+}
+
 MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -2262,9 +2394,9 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
     }
 
     if (mal_value_is_undefined(this_value)) {
-        tag = "[object Undefined]";
+        return mal_value_from_string(mal_intrinsic_static_ascii(vm, "[object Undefined]"));
     } else if (mal_value_is_null(this_value)) {
-        tag = "[object Null]";
+        return mal_value_from_string(mal_intrinsic_static_ascii(vm, "[object Null]"));
     } else if (is_array) {
         tag = "[object Array]";
     } else if (mal_value_is_object(this_value) && mal_value_to_object(this_value)->is_arguments) {
@@ -2281,8 +2413,10 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
         // The builtin tag tracks the [[ErrorData]] internal slot.
         tag = "[object Error]";
     } else if (mal_value_is_primitive_wrapper(this_value)) {
-        MalPrimitiveWrapperObject *wrapper = mal_value_to_primitive_wrapper(this_value);
-        switch (wrapper->kind) {
+        // Symbol and BigInt get their usual tags from their prototypes' string-valued
+        // @@toStringTag. Their spec built-in tag is Object, so a missing or non-string
+        // override falls back to Object.
+        switch (mal_value_to_primitive_wrapper(this_value)->kind) {
             case MAL_PRIMITIVE_WRAPPER_STRING:
                 tag = "[object String]";
                 break;
@@ -2292,25 +2426,8 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
             case MAL_PRIMITIVE_WRAPPER_BOOLEAN:
                 tag = "[object Boolean]";
                 break;
-            case MAL_PRIMITIVE_WRAPPER_SYMBOL:
-            case MAL_PRIMITIVE_WRAPPER_BIGINT:
-                // Symbol and BigInt get their usual tags from their prototypes'
-                // string-valued @@toStringTag. Their spec built-in tag is Object,
-                // so a missing or non-string override must fall back to Object.
-                tag = "[object Object]";
-                break;
             default:
-                tag = "[object Object]";
                 break;
-        }
-        // Deferred wrappers have no stored own properties. These intact prototype
-        // chains have no @@toStringTag, so the wrapper's internal slot decides.
-        if (wrapper->object.storage_kind == MAL_OBJECT_DEFERRED && mal_vm_watched_methods_intact(vm)) {
-            MalObject *proto = mal_object_prototype(&wrapper->object);
-            if (proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BOOLEAN_PROTOTYPE]) ||
-                proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_STRING_PROTOTYPE]) ||
-                proto == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE]))
-                return mal_value_from_string(mal_intrinsic_ascii(vm, tag));
         }
     } else if (mal_value_is_string(this_value)) {
         tag = "[object String]";
@@ -2320,30 +2437,13 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
         tag = "[object Number]";
     }
 
-    // A string-valued @@toStringTag overrides the built-in tag.
-    if (!mal_value_is_nil(this_value)) {
-        MalValue tag_value;
-        if (!mal_vm_get_property(vm, this_value, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag_value)) {
-            return mal_value_new_undefined();
-        }
-
-        if (mal_value_is_string(tag_value)) {
-            MalString *text;
-            if (!mal_string_new_cons_checked(
-                    &vm->heap, mal_intrinsic_ascii(vm, "[object "),
-                    mal_value_to_string(tag_value), &text) ||
-                !mal_string_new_cons_checked(
-                    &vm->heap, text, mal_intrinsic_ascii(vm, "]"), &text)) {
-                mal_vm_throw_error(
-                    vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                    "Invalid string length");
-                return mal_value_new_undefined();
-            }
-            return mal_value_from_string(text);
-        }
+    MalValue known = mal_builtin_object_to_string_known(vm, this_value, tag);
+    if (!mal_value_is_empty(known)) return known;
+    MalValue tag_value;
+    if (!mal_vm_get_property(vm, this_value, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag_value)) {
+        return mal_value_new_undefined();
     }
-
-    return mal_value_from_string(mal_intrinsic_ascii(vm, tag));
+    return mal_builtin_object_to_string_result(vm, tag_value, tag);
 }
 
 static MalValue mal_builtin_object_get_own_property_symbols(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

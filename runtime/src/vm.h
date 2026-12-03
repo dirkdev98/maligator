@@ -1852,6 +1852,18 @@ typedef struct MalWatchedLookupEntry {
     MalValue value;
 } MalWatchedLookupEntry;
 
+#define MAL_TO_STRING_TAG_CACHE_CAPACITY 64
+#define MAL_TO_STRING_TAG_CACHE_PROBES 4
+static_assert(
+    (MAL_TO_STRING_TAG_CACHE_CAPACITY & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)) == 0,
+    "toString tag cache capacity must be a power of two");
+
+/** Object.prototype.toString's answer once a receiver's lookup reaches `prototype`. */
+typedef struct MalToStringTagEntry {
+    const struct MalObject *prototype;
+    MalValue result;
+} MalToStringTagEntry;
+
 typedef struct MalForInSnapshot {
     const void *keys;
     const struct MalShape *shape;
@@ -2418,6 +2430,12 @@ typedef struct MalVm {
      */
     MalWatchedLookupEntry watched_lookup_cache[MAL_WATCHED_LOOKUP_CACHE_CAPACITY];
     void *iterator_symbol_entry_hint;
+    /**
+     * Object.prototype.toString results by the first watched prototype on a receiver's
+     * chain, consulted only while watched methods are intact. Results are atoms, so
+     * the atom store keeps them alive.
+     */
+    MalToStringTagEntry to_string_tag_cache[MAL_TO_STRING_TAG_CACHE_CAPACITY];
 
     /**
      * Lazily interned Latin-1 one-code-unit strings. The atom table owns and roots
