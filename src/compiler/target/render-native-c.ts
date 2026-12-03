@@ -18780,6 +18780,8 @@ class NativeInstructionEmission {
 				return [
 					`if (arg_count > ${instruction.index}) {`,
 					`  r${instruction.dst} = ${direct};`,
+					`} else if (mal_vm_static_argument_absent(r${instruction.fallback})) {`,
+					`  r${instruction.dst} = MAL_VALUE_UNDEFINED;`,
 					`} else {`,
 					`  if (mal_value_is_undefined(r${instruction.fallback})) {`,
 					`    r${instruction.fallback} = mal_create_arguments_object(vm, args, arg_count, callee, env, ${this.context.relocation.functionIndex(this.context.functionIndex)}, ${this.context.mappedArguments}, ${this.context.mappedArgumentSlots.length}, ${this.context.mappedArgumentSlots.length > 0 ? `(const i32[]){ ${this.context.mappedArgumentSlots.join(", ")} }` : "nullptr"});`,

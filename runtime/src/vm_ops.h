@@ -785,6 +785,17 @@ MalValue mal_create_arguments_object(
     const i32 *mapped_argument_slots
 );
 
+/**
+ * Whether a static read of an index at or beyond the supplied count is undefined
+ * without materializing the arguments object, given the activation's materialized
+ * object or undefined. A fresh arguments object owns no such index, and its
+ * prototype is %Object.prototype%, which has none to inherit while the
+ * indexed-prototype protector holds.
+ */
+static inline bool mal_vm_static_argument_absent(MalValue materialized) {
+    return mal_value_is_undefined(materialized) && mal_array_elements_protector;
+}
+
 void mal_op_load_this(MalCallable *callable, const MalInstruction *instruction);
 
 void mal_op_load_new_target(MalCallable *callable, const MalInstruction *instruction);

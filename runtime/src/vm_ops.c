@@ -2998,6 +2998,11 @@ void mal_op_load_static_argument(MalCallable *callable, const MalInstruction *in
     }
 
     if (mal_value_is_undefined(fallback)) {
+        if (mal_vm_static_argument_absent(callable->arguments_object)) {
+            callable->registers[instruction->as.load_static_argument.dst] =
+                mal_value_new_undefined();
+            return;
+        }
         if (mal_value_is_undefined(callable->arguments_object)) {
             callable->arguments_object = mal_create_arguments_object(
                 callable->vm, callable->arguments, callable->argument_count,
