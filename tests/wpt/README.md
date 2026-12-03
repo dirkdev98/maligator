@@ -16,9 +16,10 @@ and focused GC verification through the wire backend. See
 
 The corpus is pinned to web-platform-tests/wpt revision
 `f0b30d60daf6a64a3b087d66732c54c8e5273dbd`. A minimal fixture tree containing
-only selected, unmodified upstream files and support scripts is committed under
-`fixtures/wpt/`. `curated.json` pins the SHA-256 of every test and every
-`META: script` include. It also records the source's exact initial contiguous
+selected upstream tests, support scripts and data files lives under
+`fixtures/wpt/`. `curated.json` pins the SHA-256 of each file. Tests can fetch
+listed data resources relative to their own URL. The fixtures carry the upstream
+[BSD 3-Clause license](fixtures/LICENSE.md). The manifest also records the exact initial contiguous
 `// META:` declaration block; metadata drift fails before native builds begin.
 
 To use an external checkout, set `WPT_ROOT` to its repository root:

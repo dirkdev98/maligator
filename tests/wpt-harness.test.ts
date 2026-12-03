@@ -296,6 +296,7 @@ describe("curated WPT harness", () => {
 			manifest.tests.flatMap((entry) => [
 				entry.path,
 				...entry.includes.map((include) => include.path),
+				...(entry.resources ?? []).map((resource) => resource.path),
 			]),
 		);
 		expect(listFiles(fixtureRoot).sort()).toEqual([...registeredFiles].sort());

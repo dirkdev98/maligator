@@ -945,7 +945,7 @@ distinct when measuring text work.
       patterns and locale-specific unit-collapse data. Apply them after rounding
       both endpoints, preserving the source of each part.
 
-- [ ] Complete URLPattern, resource timing and event accessors. Browser storage and navigator services
+- [ ] Complete resource timing and event accessors. Browser storage and navigator services
       need an explicit host scope.
 
 - [ ] Rank Node-specific gaps by observable use in packages, including late-handled promise rejection events in
@@ -1095,7 +1095,7 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `fetch/api/headers/header-values-normalize.any.js`.
 
 - [ ] Complete URL and URLSearchParams Web IDL behavior and broader WPT, starting with
-      `url/url-origin.any.js` and `url/url-setters.any.js`, then implement URLPattern.
+      `url/url-origin.any.js` and `url/url-setters.any.js`.
 
 - [ ] Add remaining TextDecoder labels and Web IDL details, and curate the
       encoding/streams WPT, starting with `encoding/api-invalid-label.any.js`,

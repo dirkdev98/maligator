@@ -1537,8 +1537,20 @@ let view = Buffer.from(expected);`,
 			"new URLSearchParams(url.search).toString()",
 			"rewrite()",
 			"resolveObjectURL(id)?.size",
+			"route.exec(url.href)?.pathname.groups.id",
 		],
 		scenario(choose, operation) {
+			if (operation === "route.exec(url.href)?.pathname.groups.id")
+				return {
+					setup:
+						'const route = new URLPattern({ pathname: "/items/:id" }); const url = new URL("https://example.test/items/one");',
+					...change(choose, [
+						["new-id", 'url.pathname = "/items/two";'],
+						["encoded-id", 'url.pathname = "/items/a%2Fb";'],
+						["missing-id", 'url.pathname = "/items/";'],
+					]),
+					observations: [["match", "route.test(url.href)"]],
+				};
 			if (operation === "resolveObjectURL(id)?.size")
 				return {
 					imports: 'import { resolveObjectURL } from "node:buffer";',

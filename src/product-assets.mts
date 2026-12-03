@@ -19,6 +19,7 @@ export const runtime = embedDirectory("../runtime", {
 		"rust/cxx/**",
 		"rust/include/**",
 		"rust/vendor/regress/**",
+		"rust/vendor/ada-url/**",
 		"vendor/llhttp/include/**",
 		"vendor/llhttp/src/**",
 		"vendor/llhttp/LICENSE-MIT",

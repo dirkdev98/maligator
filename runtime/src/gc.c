@@ -1296,6 +1296,7 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_BLOB_OBJECT] = "blob",
     [MAL_HEAP_FORM_DATA_OBJECT] = "form_data",
     [MAL_HEAP_FORM_DATA_ITERATOR_OBJECT] = "form_data_iterator",
+    [MAL_HEAP_URL_PATTERN_OBJECT] = "url_pattern",
     [MAL_HEAP_URL_OBJECT] = "url",
     [MAL_HEAP_URL_SEARCH_PARAMS_OBJECT] = "url_search_params",
     [MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT] = "url_search_params_iterator",

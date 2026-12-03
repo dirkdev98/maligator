@@ -45,6 +45,8 @@ pub mod regexp;
 // `url` feature; a build with neither drops the C++ parser and its runtime link.
 #[cfg(feature = "url")]
 pub mod url;
+#[cfg(feature = "url")]
+mod url_pattern;
 
 // Portable compression primitives for node:zlib, compression streams and fetch. This module owns codec state
 // only; it never retains input/output pointers supplied by the C caller.

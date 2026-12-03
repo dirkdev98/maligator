@@ -1899,6 +1899,12 @@ static void url_install_web_constructor(
     mal_intrinsic_define_data(vm, module, key, vm->intrinsics[intrinsic], URL_VISIBLE);
 }
 
+static void url_install_pattern(MalVm *vm, MalObject *module, const byte *key) {
+    MalObject *exports = mal_web_url_pattern_ensure(vm);
+    if (exports != nullptr)
+        mal_intrinsic_define_data(vm, module, key, mal_web_group_export(vm, exports, "URLPattern"), URL_VISIBLE);
+}
+
 static void url_install_http_options(MalVm *vm, MalObject *module, const byte *key) {
     MalValue method = mal_intrinsic_define_method_n(vm, module, key, 1, url_to_http_options);
     MalNativeFunctionObject *function = mal_value_to_native_function_object(method);
@@ -1920,6 +1926,7 @@ static void url_install_http_options(MalVm *vm, MalObject *module, const byte *k
     X(url_path_to_file_url, "pathToFileURL", url_install_web_method, 1, url_path_to_file_url) \
     X(url_file_url_to_path, "fileURLToPath", url_install_web_method, 1, url_file_url_to_path) \
     X(url_constructor, "URL", url_install_web_constructor, MAL_INTRINSIC_URL_CONSTRUCTOR) \
+    X(url_pattern_constructor, "URLPattern", url_install_pattern) \
     X(url_to_http_options, "urlToHttpOptions", url_install_http_options) \
     X(url_search_params_constructor, "URLSearchParams", url_install_web_constructor, MAL_INTRINSIC_URL_SEARCH_PARAMS_CONSTRUCTOR) \
     X(url_domain_to_ascii, "domainToASCII", mal_intrinsic_define_method_n, 1, url_domain_to_ascii) \

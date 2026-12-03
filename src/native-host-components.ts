@@ -80,6 +80,7 @@ const RING_FREE_INSTALLERS = new Set([
 	HTTP_WITHOUT_WEBSOCKET_INSTALLER,
 	"mal_host_install_web_events",
 	"mal_host_install_web_url",
+	"mal_host_install_web_url_pattern",
 	"mal_host_install_maligator_assets",
 	hostInstallerSymbol("maligator:internal/http"),
 	NODE_PERSONALITY_INSTALLER,

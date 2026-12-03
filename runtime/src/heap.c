@@ -1079,6 +1079,7 @@ static MalProfileAllocationFamily mal_profile_family_for_heap_type(MalHeapType t
         case MAL_HEAP_BLOB_OBJECT:
         case MAL_HEAP_FORM_DATA_OBJECT:
         case MAL_HEAP_FORM_DATA_ITERATOR_OBJECT:
+        case MAL_HEAP_URL_PATTERN_OBJECT:
         case MAL_HEAP_URL_OBJECT:
         case MAL_HEAP_URL_SEARCH_PARAMS_OBJECT:
         case MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT:

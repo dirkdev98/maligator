@@ -1,0 +1,17 @@
+[package]
+name = "ada-url"
+version = "4.0.0"
+edition = "2024"
+links = "ada-url"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["bundled"]
+bundled = []
+libcpp = []
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+link_args = "0.6"
+regex = "1.11"

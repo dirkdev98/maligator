@@ -3512,6 +3512,7 @@ const MEMBER_SELECTION_HOSTS = new Set([
 	"mal_host_install_web_fetch_client",
 	"mal_host_install_web_streams",
 	"mal_host_install_web_url",
+	"mal_host_install_web_url_pattern",
 	"mal_host_install_maligator_assets",
 	"mal_host_install_maligator_internal_fetch",
 	"mal_host_install_maligator_internal_http",

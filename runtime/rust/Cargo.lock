@@ -5,8 +5,6 @@ version = 4
 [[package]]
 name = "ada-url"
 version = "4.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c153db7a5a9f8a92a313dff0fecbbb28198542fc98bf024b961baf9896408347"
 dependencies = [
  "cc",
  "link_args",

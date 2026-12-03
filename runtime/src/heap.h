@@ -561,6 +561,7 @@ typedef enum MalHeapType : u8 {
     MAL_HEAP_PROMISE_COMBINATOR_STATE,
     /** A node:fs Dir with a finalizable directory stream and its buffered entries. */
     MAL_HEAP_NODE_FS_DIR_OBJECT,
+    MAL_HEAP_URL_PATTERN_OBJECT,
 
     /**
      * Sentinel: number of distinct heap types. Must stay last. Sizes the baked

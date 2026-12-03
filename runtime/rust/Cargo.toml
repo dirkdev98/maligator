@@ -61,7 +61,7 @@ regress = { version = "0.12.0", path = "vendor/regress", default-features = fals
 # ada-url: the WHATWG URL parser (wraps the C++ `ada` library). Native links add
 # its C++ library and runtime only when the build selects `url` (src/rust-build.ts).
 # See src/url.rs.
-ada-url = { version = "4.0.0", default-features = false, features = [
+ada-url = { path = "vendor/ada-url", default-features = false, features = [
 	"bundled",
 ], optional = true }
 # Pure-Rust streaming codecs for the node:zlib backend. zlib-rs allocates
@@ -126,7 +126,7 @@ default = ["std", "intl-full", "url", "regexp"]
 std = ["regress?/std"]
 
 # The WHATWG URL surface: the ada-url (C++) parser.
-url = ["dep:ada-url"]
+url = ["dep:ada-url", "dep:regress"]
 
 # The RegExp engine (regress) and its Unicode tables.
 regexp = ["dep:regress"]

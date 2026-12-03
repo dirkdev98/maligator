@@ -1290,6 +1290,69 @@
 			"modes": ["normal", "gc-stress"],
 			"metadata": [],
 			"includes": []
+		},
+		{
+			"path": "urlpattern/urlpattern-constructor.any.js",
+			"sha256": "1bd1e358e89e767f647824bca98584131d65f806de3324ef2786bc1c729f90d0",
+			"target": "server-main",
+			"modes": ["normal"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				}
+			],
+			"includes": []
+		},
+		{
+			"path": "urlpattern/urlpattern-hasregexpgroups.any.js",
+			"sha256": "3ddb2100f7b62cc0ff17d1e193cb6ded16be9cab07402bb783172a8ddeed3085",
+			"target": "server-main",
+			"modes": ["normal"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "resources/urlpattern-hasregexpgroups-tests.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "urlpattern/resources/urlpattern-hasregexpgroups-tests.js",
+					"sha256": "130329152a601d2242b26eaed2b7a7837972a34c5df324ca284ab23fd986b2d4"
+				}
+			]
+		},
+		{
+			"path": "urlpattern/urlpattern.https.any.js",
+			"sha256": "8e8f63551402b0b14ffedaba165c7d103430e705a335d744bd540db83348d174",
+			"target": "server-main",
+			"modes": ["normal"],
+			"metadata": [
+				{
+					"name": "global",
+					"value": "window,worker"
+				},
+				{
+					"name": "script",
+					"value": "resources/urlpatterntests.js"
+				}
+			],
+			"includes": [
+				{
+					"path": "urlpattern/resources/urlpatterntests.js",
+					"sha256": "b7f8d058e73d85827a7e5611420edbf8fe6b54a1bb451ba09f30f7f696ae9e8b"
+				}
+			],
+			"resources": [
+				{
+					"path": "urlpattern/resources/urlpatterntestdata.json",
+					"sha256": "f52a8ba3940de7e55ad47dc58eab5bccb697d7d76335c20ed7aaef6b85b98ab9"
+				}
+			]
 		}
 	]
 }

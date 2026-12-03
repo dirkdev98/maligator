@@ -199,6 +199,11 @@ export const HOST_GLOBAL_INSTALLERS: ReadonlyArray<
 		globals: ["URL", "URLSearchParams"],
 	},
 	{
+		installer: "mal_host_install_web_url_pattern",
+		requiresUrlParser: true,
+		globals: ["URLPattern"],
+	},
+	{
 		installer: WEB_FETCH_INSTALLER,
 		requiresUrlParser: true,
 		globals: ["Headers", "Request", "Response", "Blob", "File", "FormData"],
@@ -1420,6 +1425,7 @@ const URL: HostModuleSpec = {
 	id: "node:url",
 	named: [
 		"URL",
+		"URLPattern",
 		"URLSearchParams",
 		"Url",
 		"domainToASCII",

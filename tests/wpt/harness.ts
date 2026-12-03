@@ -28,6 +28,7 @@ export interface WptManifestEntry {
 	modes: Array<WptMode>;
 	metadata: Array<WptMetadataDeclaration>;
 	includes: Array<WptPinnedInclude>;
+	resources?: Array<WptPinnedInclude>;
 }
 
 export interface WptManifest {
@@ -86,6 +87,7 @@ export interface WptPinnedTest {
 	source: string;
 	metadata: WptParsedMetadata;
 	includes: Array<{ path: string; source: string }>;
+	resources?: Array<{ path: string; source: string }>;
 }
 
 const MODES: Array<WptMode> = ["normal", "gc-stress"];
@@ -363,18 +365,21 @@ export function parseWptManifest(source: string): WptManifest {
 			entry.metadata,
 			`tests[${index}].metadata`,
 		);
-		if (!Array.isArray(entry.includes))
-			throw new Error(`includes must be an array for ${testPath}`);
-		const includes = entry.includes.map((item, includeIndex) => {
-			const include = object(item, `tests[${index}].includes[${includeIndex}]`);
-			return {
-				path: exactPath(include.path, `tests[${index}].includes[${includeIndex}].path`),
-				sha256: sha256(
-					include.sha256,
-					`tests[${index}].includes[${includeIndex}].sha256`,
-				),
-			};
-		});
+		function pins(items: unknown, key: string): Array<WptPinnedInclude> {
+			if (!Array.isArray(items))
+				throw new Error(`${key} must be an array for ${testPath}`);
+			return items.map((item, pinIndex) => {
+				const label = `tests[${index}].${key}[${pinIndex}]`;
+				const pin = object(item, label);
+				return {
+					path: exactPath(pin.path, `${label}.path`),
+					sha256: sha256(pin.sha256, `${label}.sha256`),
+				};
+			});
+		}
+		const includes = pins(entry.includes, "includes");
+		const resources =
+			entry.resources === undefined ? undefined : pins(entry.resources, "resources");
 		const declaredIncludes = metadata
 			.filter((item) => item.name === "script")
 			.map((item) => resolveWptScriptPath(testPath, item.value));
@@ -391,6 +396,7 @@ export function parseWptManifest(source: string): WptManifest {
 			modes,
 			metadata,
 			includes,
+			...(resources && { resources }),
 		};
 	});
 	return {
@@ -560,7 +566,11 @@ export function loadPinnedWptTest(root: string, entry: WptManifestEntry): WptPin
 		path: include.path,
 		source: loadPinnedFile(root, include.path, include.sha256),
 	}));
-	return { source, metadata, includes };
+	const resources = entry.resources?.map((resource) => ({
+		path: resource.path,
+		source: loadPinnedFile(root, resource.path, resource.sha256),
+	}));
+	return { source, metadata, includes, ...(resources && { resources }) };
 }
 
 const TESTHARNESS_ADAPTER = String.raw`
@@ -895,6 +905,7 @@ function assert_array_equals(actual, expected, message) {
   if (actual.length !== expected.length) __wpt_fail((message ? message + ": " : "") + "array lengths differ");
   for (var i = 0; i < expected.length; i++) assert_equals(actual[i], expected[i], message || "array item " + i);
 }
+function assert_implements(condition, message) { assert_true(!!condition, message); }
 function assert_object_equals(actual, expected, message) {
   if (typeof actual !== "object" || actual === null) {
     __wpt_fail((message ? message + ": " : "") + "expected an object");
@@ -977,11 +988,24 @@ export function createWptProgram(
 		.replace("__WPT_TITLE__", JSON.stringify(pinned.metadata.title))
 		.replace("__WPT_LOCATION__", JSON.stringify(location))
 		.replace("__WPT_TIMEOUT__", String(timeoutMs));
+	// Native WPT has no HTTP fixture server. Resolve pinned same-origin files
+	// against the test URL and expose them through the ordinary Response API.
+	const resources = pinned.resources?.length
+		? `
+const __wpt_files = new Map(${JSON.stringify(pinned.resources.map(({ path, source }) => [new URL(`/${path}`, url).href, source]))});
+const __wpt_fetch = globalThis.fetch;
+globalThis.fetch = function(input, init) {
+  const url = new URL(input, location.href).href;
+  if (__wpt_files.has(url)) return Promise.resolve(new Response(__wpt_files.get(url)));
+  return __wpt_fetch(input, init);
+};
+`
+		: "";
 	const includes = pinned.includes.map((include) => include.source).join("\n");
 	// Adapter statements must not displace the test's directive prologue. Its
 	// receiver remains the script global without making support code strict.
 	const testSource = `(function() {\n${pinned.source}\n}).call(globalThis);`;
-	return `${adapter}\n${includes}\n${testSource}\nPromise.all([__wpt_queue, Promise.all(__wpt_async)]).then(function() {\n  __wpt_cleanup_timers();\n  __wpt_check_duplicate_names();\n  console.log("WPT_HARNESS " + JSON.stringify({path: __wpt_path, status: __wpt_harness_error === null ? "OK" : "ERROR", total: __wpt_count, message: __wpt_harness_error}));\n});\n`;
+	return `${adapter}\n${resources}\n${includes}\n${testSource}\nPromise.all([__wpt_queue, Promise.all(__wpt_async)]).then(function() {\n  __wpt_cleanup_timers();\n  __wpt_check_duplicate_names();\n  console.log("WPT_HARNESS " + JSON.stringify({path: __wpt_path, status: __wpt_harness_error === null ? "OK" : "ERROR", total: __wpt_count, message: __wpt_harness_error}));\n});\n`;
 }
 
 interface WptTransportTest {

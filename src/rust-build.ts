@@ -41,7 +41,7 @@ function rustSourceHashOptions(rustRoot: string) {
 	return {
 		root: rustRoot,
 		directories: [rustRoot],
-		include: (entry: { name: string }) => /\.(?:rs|toml|lock|cpp)$/.test(entry.name),
+		include: (entry: { name: string }) => /\.(?:rs|toml|lock|cpp|h)$/.test(entry.name),
 		descend: (entry: { dirent: { name: string }; relativeSegments: Array<string> }) =>
 			entry.relativeSegments.length !== 1 ||
 			(entry.dirent.name !== ".cache" && entry.dirent.name !== "target"),
@@ -259,8 +259,8 @@ function cargoNativeToolEnvironment(
 		environment.CFLAGS = [...flags, context.environment.CFLAGS, ...zigFlags]
 			.filter((value) => value !== undefined && value !== "")
 			.join(" ");
-		// The bundled Ada parser reports errors through its C API. Its exception
-		// handlers are confined to the disabled std::regex URLPattern provider.
+		// The bundled Ada parser reports errors through its C API. The URLPattern
+		// provider uses the same exception-free ECMAScript engine as RegExp.
 		environment.CXXFLAGS = [
 			...flags,
 			"-fno-exceptions",
@@ -417,7 +417,9 @@ function resolvedRustArtifacts(
 	const linkCxx = linkEveryComponent || usesUrlParser;
 	// The packaged Ada archive uses the libc++ ABI. ELF links its bundled
 	// archives together, while macOS resolves that ABI through the link driver.
-	const groupComponents = prebuilt && linkCxx && platform === "linux";
+	// URLPattern in Ada calls back into the Rust RegExp provider. ELF archive
+	// resolution must revisit Rust after extracting the native component.
+	const groupComponents = linkCxx && platform === "linux";
 	// BFD may extract Ada for a reference from dead Rust code. Its static
 	// initializers then keep C++ symbols live even under --as-needed.
 	const cxxRuntime =
@@ -437,8 +439,8 @@ function resolvedRustArtifacts(
 		library,
 		nativeComponents,
 		linkArgs: [
-			library,
 			...(groupComponents ? ["-Wl,--start-group"] : []),
+			library,
 			...(linkCxx &&
 			adaNoExceptions !== undefined &&
 			unwindTableCcFlags(platform, context.environment).length > 0
@@ -487,7 +489,11 @@ interface NativeComponentLibrary {
 
 /** The package name in either Cargo package-id format ("name 1.0 (source)" or "source#name@1.0"). */
 function cargoPackageName(packageId: string): string | undefined {
-	return /#([^@#]+)@/.exec(packageId)?.[1] ?? /^(\S+) \S+ \(/.exec(packageId)?.[1];
+	return (
+		/#([^@#]+)@/.exec(packageId)?.[1] ??
+		/^path\+file:.*\/([^/#]+)#\d/.exec(packageId)?.[1] ??
+		/^(\S+) \S+ \(/.exec(packageId)?.[1]
+	);
 }
 
 /**

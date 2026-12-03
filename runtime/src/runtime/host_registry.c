@@ -92,6 +92,7 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_web_fetch_client);
     MATCH_INSTALLER(mal_host_install_maligator_internal_fetch);
     MATCH_INSTALLER(mal_host_install_web_url);
+    MATCH_INSTALLER(mal_host_install_web_url_pattern);
     MATCH_INSTALLER(mal_host_install_web_performance);
     MATCH_INSTALLER(mal_host_install_web_crypto);
     MATCH_INSTALLER(mal_host_install_web_personality);
