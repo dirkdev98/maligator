@@ -1,7 +1,11 @@
-// Historical replay loads this file alone from the recorded revision.
+import { builtinFamilies } from "./builtins/families.ts";
+
 type Choose = <T>(options: ReadonlyArray<T>) => T;
 type Observation = [label: string, expression: string];
 interface Scenario {
+	operation?: string;
+	beforeRead?: string;
+	harness?: string;
 	setup: string;
 	transition: string;
 	transitionKind: string;
@@ -17,7 +21,7 @@ interface Scenario {
 	imports?: string;
 	files?: Record<string, string>;
 }
-interface Family {
+export interface Family {
 	name: string;
 	primordials?: "mutable";
 	operations: Array<string>;
@@ -3912,6 +3916,7 @@ async function roundTripChunks() {
 			};
 		},
 	},
+	...builtinFamilies,
 ];
 
 export const maxPhaseIterations = 262144;
@@ -3952,7 +3957,7 @@ function component(scenario: Scenario, operation: string, side?: "left" | "right
 		.join("\n      ");
 	const setup = `let calls = 0;
   ${scenario.setup}
-  function read() { return ${operation}; }`;
+  function read() { ${scenario.beforeRead ? `${scenario.beforeRead} ` : ""}return ${operation}; }`;
 	const change = side === "left" ? `change() { ${scenario.transition} },` : "";
 	const cleanup =
 		side === "left" && scenario.cleanup ? `cleanup() { ${scenario.cleanup} },` : "";
@@ -4014,7 +4019,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const parts = scenarios.map((scenario, i) =>
 		component(
 			scenario,
-			operations[i]!,
+			scenario.operation ?? operations[i]!,
 			combined ? (i === 0 ? "left" : "right") : undefined,
 		),
 	);
@@ -4047,6 +4052,12 @@ if (process.argv[2] === "calibrate") {
 		if (resource)
 			invocation = `${resource.setup}\ntry {\n  ${invocation.replaceAll("\n", "\n  ")}\n} finally { ${resource.cleanup} }`;
 	}
+	const helpers = [...new Set(scenarios.flatMap((s) => (s.harness ? [s.harness] : [])))];
+	const warmReads = parts
+		.map((p, i) =>
+			scenarios[i]!.operation ? `try { ${p.read}; } catch {}` : `${p.read};`,
+		)
+		.join(" ");
 	const source = `"use strict";
 ${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
   let text = typeof v + ":" + String(v);
@@ -4058,7 +4069,7 @@ ${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
   if (timed) console.error(label + "=" + text);
   else console.log(label + "=" + text);
 }
-${asyncFn}function scenario(beforeCount, afterCount, calibrate) {
+${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(beforeCount, afterCount, calibrate) {
   ${parts.map((p) => p.setup).join("\n  ")}
   ${asyncFn}function sample(phase, count) {
     const timed = count > 0;
@@ -4080,7 +4091,7 @@ ${asyncFn}function scenario(beforeCount, afterCount, calibrate) {
     }
     return iterations;
   }
-  ${warmup ? `for (let i = 0; i < ${warmup}; i++) { ${parts.map((p) => `${p.read};`).join(" ")} }\n  ` : ""}const before = ${wait}sample("before", beforeCount);
+  ${warmup ? `for (let i = 0; i < ${warmup}; i++) { ${warmReads} }\n  ` : ""}const before = ${wait}sample("before", beforeCount);
   ${afterPhase.replaceAll("\n", "\n  ")}
 }
 ${invocation}
@@ -4093,7 +4104,7 @@ ${invocation}
 			setup: [scenario.imports, scenario.resource?.setup, scenario.setup]
 				.filter(Boolean)
 				.join("\n"),
-			operation: operations[i]!,
+			operation: scenario.operation ?? operations[i]!,
 		})),
 		family: combined ? "combined" : first.name,
 		engine: {

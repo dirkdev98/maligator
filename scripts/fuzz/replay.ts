@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { generate } from "./generator.ts";
 import type { Program } from "./generator.ts";
@@ -44,6 +44,22 @@ export async function regenerate(
 		throw new Error("Generator is outside trusted first-parent history");
 	const cwd = mkdtempSync(join(tmpdir(), "maligator-generator-"));
 	try {
+		const dependencies = git([
+			"ls-tree",
+			"-r",
+			"-z",
+			"--name-only",
+			generator,
+			"--",
+			"scripts/fuzz/builtins/",
+		]);
+		for (const source of dependencies
+			.split("\0")
+			.filter((path) => path.endsWith(".ts"))) {
+			const destination = join(cwd, source.slice("scripts/fuzz/".length));
+			mkdirSync(dirname(destination), { recursive: true });
+			writeFileSync(destination, git(["show", `${generator}:${source}`]));
+		}
 		const file = join(cwd, "generator.mts");
 		writeFileSync(file, git(["show", `${generator}:scripts/fuzz/generator.ts`]));
 		const historical = (await import(pathToFileURL(file).href)) as {

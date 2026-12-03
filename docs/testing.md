@@ -845,7 +845,7 @@ receiver binding when the ESM entry calls them. To run either kind under Node,
 write the files to a new directory.
 
 ```sh
-npm run --silent fuzz -- --seed 2290506720 --directory fuzz-case
+npm run --silent fuzz -- --seed 683129967 --directory fuzz-case
 node fuzz-case/case.mjs
 ```
 
@@ -862,6 +862,18 @@ from an async generator includes its awaited cleanup in the phase timing. Stream
 cases await the collecting pipeline or read the iterator to completion before
 recording its chunks. Combined cases run both families in each iteration and
 change only the left family's state between phases.
+
+The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
+with receivers and argument roles. The same seed selects a member, its inputs and the
+inputs that change after warmup. Mutating operations that need fresh inputs recreate
+them on each call. The harness records the final result, exception type, coercion or
+callback trace, and any selected argument or receiver state after the loop.
+
+The [coverage test](../tests/fuzz.test.ts) walks Node's own property descriptors from
+the standard globals and the intrinsic prototypes reached through iterators and
+functions. It checks each callable, getter and setter against the generated operations
+and the manifest's reasoned exclusions. Keep host extensions and members missing from
+the Node oracle identified in the manifest.
 
 Filesystem cases use a private temporary directory and remove it after the last scenario.
 They record file contents, byte sizes and sorted names. HTTP cases bind to a loopback

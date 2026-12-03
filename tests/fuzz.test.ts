@@ -1,5 +1,12 @@
+import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { discoveryCase, discoveryShards } from "../scripts/fuzz/batch.ts";
+import { builtinFamilies } from "../scripts/fuzz/builtins/families.ts";
+import {
+	builtinMembers,
+	intrinsicOwners,
+	oracleUnavailable,
+} from "../scripts/fuzz/builtins/manifest.ts";
 import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
@@ -16,6 +23,22 @@ import { closureComment } from "../scripts/fuzz/resolution.ts";
 import { classify, comparisonWorkload, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 
+function seedFor(matches: (p: Program) => boolean) {
+	for (let i = 1; i <= 131072; i++) {
+		const seed = Math.imul(i, 2654435761) >>> 0;
+		if (matches(generate(seed))) return seed;
+	}
+	throw new Error("No matching fuzz case");
+}
+
+const urlSeed = seedFor(
+	(p) =>
+		p.family === "url" &&
+		p.operation === "params.toString()" &&
+		p.transition === 'url.search = "?a=two+words&b=%2B";',
+);
+const evalSeed = seedFor((p) => !!p.engine?.eval);
+
 function sampleOutput(program: Program) {
 	return program.labels.map((label) => `${label}=undefined:undefined\n`).join("");
 }
@@ -29,6 +52,61 @@ function observations(program: Program, node: string, production = node): CaseRe
 		production: { ...reference, output: production },
 	});
 }
+
+it("accounts for the standard callable and accessor descriptors exposed by Node", () => {
+	const globals =
+		`eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent
+		escape unescape AggregateError Array ArrayBuffer AsyncDisposableStack BigInt BigInt64Array BigUint64Array Boolean
+		DataView Date DisposableStack Error EvalError FinalizationRegistry Float16Array Float32Array Float64Array
+		Function Int8Array Int16Array Int32Array Iterator Map Number Object Promise Proxy RangeError ReferenceError
+		RegExp Set SharedArrayBuffer String SuppressedError Symbol SyntaxError TypeError Uint8Array Uint8ClampedArray
+		Uint16Array Uint32Array URIError WeakMap WeakRef WeakSet Atomics JSON Math Reflect`.split(
+			/\s+/,
+		);
+	const expected = new Set<string>();
+	const symbols = new Map(
+		Object.getOwnPropertyNames(Symbol).flatMap((name) => {
+			const value: unknown = Reflect.get(Symbol, name);
+			return typeof value === "symbol" ? [[value, name] as const] : [];
+		}),
+	);
+	function inspect(owner: string, value: object) {
+		for (const key of Reflect.ownKeys(value)) {
+			if (typeof key === "symbol" && !symbols.has(key)) continue;
+			const name = typeof key === "symbol" ? `@${symbols.get(key)!}` : key;
+			const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+			const id = `${owner}.${name}`;
+			if (typeof descriptor.value === "function") expected.add(id);
+			if (descriptor.get) expected.add(`get ${id}`);
+			if (descriptor.set) expected.add(`set ${id}`);
+		}
+	}
+	for (const name of globals) {
+		const value = Object.getOwnPropertyDescriptor(globalThis, name)?.value as
+			| object
+			| undefined;
+		if (!value) continue;
+		if (typeof value === "function") expected.add(`globalThis.${name}`);
+		inspect(name, value);
+		const proto = Object.getOwnPropertyDescriptor(value, "prototype")?.value as
+			| object
+			| undefined;
+		if (proto) inspect(`${name}.prototype`, proto);
+	}
+	for (const [owner, expression] of Object.entries(intrinsicOwners))
+		inspect(owner, runInNewContext(expression) as object);
+	const scheduled = new Set(builtinFamilies.flatMap((f) => f.operations));
+	expect(
+		builtinMembers
+			.filter((m) => m.excluded === oracleUnavailable && expected.has(m.id))
+			.map((m) => m.id),
+	).toEqual([]);
+	const accounted = builtinMembers
+		.filter((m) => scheduled.has(m.id) || m.excluded?.trim())
+		.map((m) => m.id);
+	expect(accounted.length).toBe(new Set(accounted).size);
+	expect([...expected].filter((id) => !accounted.includes(id))).toEqual([]);
+});
 
 it("replays each family's operation as its scenario choices are reduced", () => {
 	const covered = new Set<string>();
@@ -165,17 +243,25 @@ function issue(seed: number, state: Issue["state"] = "open", run = "previous"): 
 }
 
 it("replays each engine policy when all reducible choices are zeroed", () => {
-	for (const [seed, primordials, dynamic, intl, temporal = false] of [
-		[42, "locked", false, false],
-		[403666282, "mutable", false, false],
-		[1992710764, "locked", true, false],
-		[3576987039, "mutable", true, false],
-		[607506656, "locked", false, true],
-		[765193899, "mutable", false, true],
-		[404949460, "locked", true, true],
-		[123625335, "mutable", true, true],
-		[1592270566, "locked", false, false, true],
+	for (const [primordials, dynamic, intl, temporal = false] of [
+		["locked", false, false],
+		["mutable", false, false],
+		["locked", true, false],
+		["mutable", true, false],
+		["locked", false, true],
+		["mutable", false, true],
+		["locked", true, true],
+		["mutable", true, true],
+		["locked", false, false, true],
 	] as const) {
+		const seed = seedFor(
+			(p) =>
+				p.engine?.primordials === primordials &&
+				p.engine.eval === dynamic &&
+				p.engine.intl === intl &&
+				p.engine.temporal === temporal &&
+				!p.engine.realms,
+		);
 		const program = generate(seed);
 		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
 		for (const p of [program, reduced]) {
@@ -289,7 +375,7 @@ it("closes only the recorded case after stable agreement on every configuration"
 });
 
 it("classifies disagreement in the amplified loop as a correctness finding", () => {
-	const program = generate(387100438);
+	const program = generate(seedFor((p) => p.labels.includes("after.mapped")));
 	const output = sampleOutput(program);
 	const reference = { status: "success", runs: 2, output, hotOutput: output } as const;
 	const production = {
@@ -345,7 +431,13 @@ it("rejects noisy confirmations even if every paired ratio meets the threshold",
 });
 
 it("groups literal variants of the same operation, phase and transition", () => {
-	const seed = 2160279106;
+	const seed = seedFor(
+		(p) =>
+			p.family === "array" &&
+			p.operation === "Object.hasOwn(value, slot)" &&
+			p.transitionKind === "truncate" &&
+			p.choices[3]! > 0,
+	);
 	const original = generate(seed);
 	const choices = [...original.choices];
 	choices[2] = 0;
@@ -385,7 +477,7 @@ it.each([
 	["before", "warm, before replace-search"],
 	["after", "after replace-search"],
 ] as const)("names the %s slowdown by its transition", (phase, label) => {
-	const entry = slowdown(1610343892);
+	const entry = slowdown(urlSeed);
 	const finding = { ...entry, repro: { ...entry.repro, phase } };
 	expect(issueTitle(finding)).toBe(`Fuzz slowdown in url / params.toString() ${label}`);
 	const body = issueBody(finding, report());
@@ -396,7 +488,7 @@ it.each([
 it.each([finding, slowdown])(
 	"shows the setup, operation and transition ahead of the runnable program",
 	(makeFinding) => {
-		const entry = makeFinding(1610343892);
+		const entry = makeFinding(urlSeed);
 		const [excerpt, runnable] = issueBody(entry, report()).split(
 			"<summary>Full runnable program</summary>",
 		);
@@ -409,7 +501,7 @@ it.each([finding, slowdown])(
 );
 
 it("includes the sibling module sources alongside the code under test", () => {
-	const entry = finding(2290506720);
+	const entry = finding(seedFor((p) => !!p.files));
 	const [excerpt] = issueBody(entry, report()).split("## Result");
 	expect(excerpt).toContain("### Case modules");
 	for (const [file, source] of Object.entries(entry.files!)) {
@@ -466,18 +558,18 @@ it("shares each cold eval build within a shard and balances the ordinary cases",
 });
 
 it("runs new eval cases for ordinary observations without calibrating a screen", () => {
-	expect(comparisonWorkload(generate(1992710764))).toEqual({ args: [], screen: false });
+	expect(comparisonWorkload(generate(evalSeed))).toEqual({ args: [], screen: false });
 });
 
 it("keeps recorded eval loop counts available for correctness replay", () => {
-	expect(comparisonWorkload(generate(1992710764), { before: 64, after: 128 })).toEqual({
+	expect(comparisonWorkload(generate(evalSeed), { before: 64, after: 128 })).toEqual({
 		args: ["measure", "64", "128"],
 		screen: false,
 	});
 });
 
 it("files an eval disagreement while ignoring a confirmed slowdown on the same case", () => {
-	const seed = 1992710764;
+	const seed = evalSeed;
 	const slow = slowdown(seed);
 	const difference = finding(seed);
 	difference.result.config = slow.result.config;
@@ -487,7 +579,7 @@ it("files an eval disagreement while ignoring a confirmed slowdown on the same c
 });
 
 it("closes a recorded eval slowdown only after its amplified observations agree", () => {
-	const entry = slowdown(1992710764);
+	const entry = slowdown(evalSeed);
 	const { outcomes } = entry.result;
 	const replay = {
 		number: 8,
@@ -664,7 +756,7 @@ it("reports the four-engine agreement and configuration that closed a correctnes
 
 it("compares the filed slowdown with the replay medians and the ratios of the original pairs", () => {
 	const filed = samplePair(2, 10);
-	const entry = slowdown(1610343892, {
+	const entry = slowdown(urlSeed, {
 		...series(...Array<Pair>(4).fill(filed)),
 		screen: filed,
 	});
@@ -700,7 +792,7 @@ it("compares the filed slowdown with the replay medians and the ratios of the or
 });
 
 it("reports the engines actually compared when an eval slowdown closes on agreement", () => {
-	const entry = slowdown(1992710764);
+	const entry = slowdown(evalSeed);
 	const skipped = { status: "unexecuted", runs: 0, output: "" } as const;
 	const result = {
 		...entry.result,

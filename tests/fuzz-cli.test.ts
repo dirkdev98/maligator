@@ -116,6 +116,17 @@ function utf16(text: string) {
 		.join("");
 }
 
+it("observes property-key coercion before a proxy reads the converted key", () => {
+	const sample = measure(
+		findCase("builtin-reflect", "Reflect.get", "a0-object-2+a1-key-2").program,
+	);
+	for (const output of [sample.stdout, sample.stderr]) {
+		expect(output).toContain("before.result=number:2\n");
+		expect(output).toContain("after.result=undefined:undefined\n");
+		expect(output).toContain(`after.trace=utf16:${utf16("kg")}\n`);
+	}
+});
+
 it("observes the rounded Float16Array element and its stored bits after a halfway tie", () => {
 	const sample = measure(
 		findCase("float16", "(half[0] = value, half[0])", "halfway-to-even").program,
@@ -395,6 +406,7 @@ it("reduces a JSON indentation disagreement to a replayable recipe", async () =>
 		"json",
 		"JSON.stringify(value, replacer, space)",
 		"indent",
+		(p) => p.choices.at(-1)! > 0,
 	);
 	const planted = (program: Program) => {
 		const output = runNode(program);
