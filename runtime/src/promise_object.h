@@ -12,7 +12,7 @@ typedef struct MalAsyncContext MalAsyncContext;
  * [[PromiseState]]. A promise is settled at most once: the state transitions
  * pending -> fulfilled or pending -> rejected and then never changes.
  */
-typedef enum MalPromiseState {
+typedef enum MalPromiseState : u8 {
     MAL_PROMISE_PENDING,
     MAL_PROMISE_FULFILLED,
     MAL_PROMISE_REJECTED,
@@ -30,6 +30,8 @@ typedef struct MalPromiseObject {
      * rejection tracking: a promise that rejects while unhandled is reported.
      */
     bool is_handled;
+    bool rejection_reported;
+    u32 rejection_id;
 
     /** Fulfillment value or rejection reason; undefined while pending. */
     MalValue result;
@@ -47,6 +49,16 @@ typedef struct MalPromiseObject {
 } MalPromiseObject;
 
 static_assert(sizeof(MalPromiseObject) <= 64, "Promise object outgrew its allocation class");
+
+void mal_vm_queue_late_handled(MalVm *vm, MalPromiseObject *promise);
+
+static inline void mal_promise_mark_handled(MalVm *vm, MalPromiseObject *promise) {
+    promise->is_handled = true;
+    if (promise->rejection_reported) {
+        promise->rejection_reported = false;
+        mal_vm_queue_late_handled(vm, promise);
+    }
+}
 
 typedef enum MalPromiseCombinatorKind {
     MAL_PROMISE_COMBINATOR_ALL,

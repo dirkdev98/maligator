@@ -253,7 +253,7 @@ MalValue mal_module_evaluate(MalVm *vm, MalValue init_fn, i32 status_slot,
         module_store(roots[1], MODULE_PARENTS, module_array(vm, 0));
         MalValue capability = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE])));
-        mal_value_to_promise_object(capability)->is_handled = true;
+        mal_promise_mark_handled(vm, mal_value_to_promise_object(capability));
         module_store(roots[1], MODULE_PROMISE, capability);
     }
     MalValue record = roots[1];

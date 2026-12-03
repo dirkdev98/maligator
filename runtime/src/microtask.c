@@ -833,14 +833,14 @@ static __attribute__((noinline)) void mal_vm_run_pending_jobs(MalVm *vm) {
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
-        if (vm->unhandled_count > 0 && vm->next_ticks.head == nullptr && !mal_gc_terminating()) {
+        if ((vm->unhandled_rejections.count || vm->late_handled_rejections.count) && vm->next_ticks.head == nullptr && !mal_gc_terminating()) {
             mal_vm_report_unhandled_rejections(vm);
         }
-    } while (mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0);
+    } while (mal_vm_has_pending_jobs(vm) || (vm->unhandled_rejections.count || vm->late_handled_rejections.count));
 }
 
 void mal_vm_drain_microtasks(MalVm *vm) {
     // Most reactor turns have no jobs, but still end the WeakRef keep-alive window.
-    if (mal_vm_has_pending_jobs(vm) || vm->unhandled_count > 0) mal_vm_run_pending_jobs(vm);
+    if (mal_vm_has_pending_jobs(vm) || (vm->unhandled_rejections.count || vm->late_handled_rejections.count)) mal_vm_run_pending_jobs(vm);
     mal_vm_clear_kept_objects(vm);
 }

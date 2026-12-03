@@ -1,3 +1,4 @@
+#include "node_rejection.h"
 #include "node_process_env.h"
 
 #include <signal.h>
@@ -68,6 +69,7 @@ void mal_host_install_process_env(
     (void) launch;
     // Keep Node's unhandled-rejection and web body semantics without the console hooks.
     vm->host_node = true;
+    vm->rejection_error = mal_node_rejection_error;
     struct sigaction ignored = {.sa_handler = SIG_IGN};
     sigemptyset(&ignored.sa_mask);
     sigaction(SIGPIPE, &ignored, nullptr);

@@ -2286,7 +2286,7 @@ static MalValue util_mark_promise_as_handled(
         mal_node_throw_invalid_arg_type(vm, "promise", "an instance of Promise", promise);
         return mal_value_new_undefined();
     }
-    mal_value_to_promise_object(promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(promise));
     return mal_value_new_undefined();
 }
 
@@ -2501,7 +2501,7 @@ static MalValue util_debounced_call(MalVm *vm, MalValue receiver, const MalValue
         i32 pending = util_array_length(roots[2]);
         if (pending != 0) {
             MalValue last = util_array_get(vm, roots[2], pending - 1);
-            if (mal_value_is_promise_object(last)) mal_value_to_promise_object(last)->is_handled = true;
+            if (mal_value_is_promise_object(last)) mal_promise_mark_handled(vm, mal_value_to_promise_object(last));
             if (mal_value_is_truthy(util_st(vm, roots[0], "rejectOnCancel"))) {
                 roots[3] = util_abort_error_for(vm, mal_value_new_undefined(), "The debounced call was superseded");
                 util_debounce_reject_pending(vm, roots[0], roots[3]);

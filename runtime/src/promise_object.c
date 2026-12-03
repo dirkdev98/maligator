@@ -23,6 +23,8 @@ static MalPromiseObject *mal_promise_alloc(MalHeap *heap, MalObject *prototype) 
     mal_object_init_deferred(heap, &promise->object, prototype);
     promise->state = MAL_PROMISE_PENDING;
     promise->is_handled = false;
+    promise->rejection_reported = false;
+    promise->rejection_id = 0;
     promise->result = mal_value_new_undefined();
     promise->reactions_head = nullptr;
     promise->reactions_tail = nullptr;

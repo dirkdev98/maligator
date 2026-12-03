@@ -1,3 +1,4 @@
+#include "node_rejection.h"
 #include "personality.h"
 
 #include "builtin_console.h"
@@ -44,6 +45,7 @@ static void personality_web(MalVm *vm) {
 
 static void personality_node(MalVm *vm) {
     if (!personality_begin(vm, true)) return;
+    vm->rejection_error = mal_node_rejection_error;
     mal_host_install_node_console_hooks(vm, nullptr, 0, nullptr);
     if (mal_host(vm) == nullptr) return;
     mal_host_timers_install(vm, personality_global(vm));

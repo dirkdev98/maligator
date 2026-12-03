@@ -948,8 +948,8 @@ distinct when measuring text work.
 - [ ] Complete resource timing and event accessors. Browser storage and navigator services
       need an explicit host scope.
 
-- [ ] Rank Node-specific gaps by observable use in packages, including late-handled promise rejection events in
-      long-running servers. Private symbols and V8 debug hooks have lower priority.
+- [ ] Rank Node-specific gaps by observable use in packages, prioritizing long-running servers.
+      Private symbols and V8 debug hooks have lower priority.
 
 - [ ] Reject RegExp.prototype.compile on a RegExp from another realm. The legacy
       features check needs the object's realm, which RegExp objects do not record.

@@ -515,7 +515,7 @@ static void rs_error_stream(
     if (reader == nullptr) {
         return;
     }
-    mal_value_to_promise_object(reader->as.reader.closed_promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     mal_promise_reject(vm, mal_value_to_promise_object(reader->as.reader.closed_promise), error);
     while (reader->as.reader.requests_head != nullptr) {
         MalReadableStreamReadRequest *request = reader->as.reader.requests_head;
@@ -1216,7 +1216,7 @@ static MalReadableStreamObject *rs_acquire_reader_kind(MalVm *vm,
         mal_promise_fulfill(
             vm, mal_value_to_promise_object(roots[2]), mal_value_new_undefined());
     } else if (stream->as.stream.state == MAL_READABLE_STREAM_ERRORED) {
-        mal_value_to_promise_object(roots[2])->is_handled = true;
+        mal_promise_mark_handled(vm, mal_value_to_promise_object(roots[2]));
         mal_promise_reject(vm, mal_value_to_promise_object(roots[2]),
             stream->as.stream.stored_error);
     }
@@ -2736,7 +2736,7 @@ MalValue mal_readable_stream_acquire_default_reader(MalVm *vm, MalValue value) {
     if (reader != nullptr) {
         // Fetch's internal reader never exposes `closed`; its read loop observes
         // the same stored error, so suppress a duplicate unhandled rejection.
-        mal_value_to_promise_object(reader->as.reader.closed_promise)->is_handled = true;
+        mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     }
     return reader == nullptr
         ? mal_value_new_undefined()
@@ -2824,12 +2824,12 @@ static MalValue rs_reader_release_lock(MalVm *vm, MalValue self,
     MalPromiseObject *closed;
     if (stream->as.stream.state == MAL_READABLE_STREAM_READABLE) {
         closed = mal_value_to_promise_object(reader->as.reader.closed_promise);
-        closed->is_handled = true;
+        mal_promise_mark_handled(vm, closed);
         mal_promise_reject(vm, closed, roots[1]);
     } else {
         roots[2] = rs_rejected_promise(vm, roots[1]);
         closed = mal_value_to_promise_object(roots[2]);
-        closed->is_handled = true;
+        mal_promise_mark_handled(vm, closed);
         mal_gc_write_barrier(reader->as.reader.closed_promise);
         reader->as.reader.closed_promise = roots[2];
         mal_gc_card(&reader->object.header, roots[2]);
@@ -3499,7 +3499,7 @@ static MalValue rs_pipe_through(MalVm *vm, MalValue self,
         goto fail;
     }
     roots[0] = rs_pipe_start(vm, self, roots[3], flags, signal);
-    mal_value_to_promise_object(roots[0])->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(roots[0]));
     MalValue result = roots[2];
     mal_gc_unroot(&span);
     return result;
@@ -3597,7 +3597,7 @@ MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue value) {
         return mal_value_new_undefined();
     }
     roots[1] = mal_value_from_readable_stream_object(reader);
-    mal_value_to_promise_object(reader->as.reader.closed_promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
     roots[3] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots(&vm->heap,
@@ -3765,8 +3765,8 @@ static void rs_tee_watch_reader(MalVm *vm, MalValue state, MalValue reader) {
             nullptr, rs_tee_reader_closed_rejected, slots, 2));
     MalReadableStreamObject *reader_object =
         mal_value_to_readable_stream_object(roots[1]);
-    mal_value_to_promise_object(
-        reader_object->as.reader.closed_promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(
+        reader_object->as.reader.closed_promise));
     mal_promise_perform_then(vm, reader_object->as.reader.closed_promise,
         mal_value_new_undefined(), roots[2],
         mal_value_new_undefined(), mal_value_new_undefined());
@@ -3873,7 +3873,7 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
         second_chunk = rs_reader_cancel(vm, mal_native_function_object_get_slot(state, RS_TEE_READER),
             &second_chunk, 1, mal_value_new_undefined(), mal_value_new_undefined());
         if (mal_value_is_promise_object(second_chunk)) {
-            mal_value_to_promise_object(second_chunk)->is_handled = true;
+            mal_promise_mark_handled(vm, mal_value_to_promise_object(second_chunk));
         }
         rs_tee_settle_cancellations(vm, state, false, second_chunk);
         mal_gc_unroot(&chunk_span);
@@ -4213,7 +4213,7 @@ bool mal_readable_stream_tee(
         return false;
     }
     roots[1] = mal_value_from_readable_stream_object(reader);
-    mal_value_to_promise_object(reader->as.reader.closed_promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     MalValue slots[RS_TEE_SLOT_COUNT];
     for (i32 i = 0; i < RS_TEE_SLOT_COUNT; i++) {
         slots[i] = mal_value_new_undefined();
@@ -4511,7 +4511,7 @@ static MalValue rs_values(MalVm *vm, MalValue self,
     }
     MalValue reader_value =
         mal_value_from_readable_stream_object(reader);
-    mal_value_to_promise_object(reader->as.reader.closed_promise)->is_handled = true;
+    mal_promise_mark_handled(vm, mal_value_to_promise_object(reader->as.reader.closed_promise));
     MalReadableStreamObject *iterator = rs_new(vm,
         MAL_READABLE_STREAM_ASYNC_ITERATOR,
         mal_value_to_object(roots[1]));
@@ -4569,7 +4569,7 @@ static MalValue rs_from_pull_fulfilled(MalVm *vm, MalValue self,
             roots[1] = rs_callback(vm, rs_from_cancel, roots[3]);
             MalValue cancelled = rs_from_cancel(vm, mal_value_new_undefined(), &roots[5], 1,
                 mal_value_new_undefined(), roots[1]);
-            if (mal_value_is_promise_object(cancelled)) mal_value_to_promise_object(cancelled)->is_handled = true;
+            if (mal_value_is_promise_object(cancelled)) mal_promise_mark_handled(vm, mal_value_to_promise_object(cancelled));
             vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[5]};
             goto done;
         }

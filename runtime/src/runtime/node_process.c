@@ -1,6 +1,8 @@
 #include "node_process.h"
 #include "node_async_hooks.h"
 #include "node_warning.h"
+#include "node_rejection.h"
+#include "promise_object.h"
 #include "node_process_env.h"
 #include "node_child_process_ipc.h"
 
@@ -1316,39 +1318,54 @@ static MalValue mal_process_has_capture_callback(
     return mal_value_new_boolean(mal_value_is_callable(mal_process_capture_callback(vm)));
 }
 
-static void mal_process_emit_values(MalVm *vm, const char *event, const MalValue *values, i32 count) {
+static bool mal_process_emit_values(MalVm *vm, const char *event, const MalValue *values, i32 count) {
     MalValue roots[5] = {mal_process_object(vm)};
     for (i32 i = 0; i < count && i < 3; i++) roots[2 + i] = values[i];
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) event));
+    bool handled = false;
     MalValue emit;
     if (mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_EMIT), &emit)
         && mal_value_is_callable(emit)) {
-        mal_vm_call_value(vm, emit, roots[0], roots + 1, 1 + count);
+        MalCompletion result = mal_vm_call_value(vm, emit, roots[0], roots + 1, 1 + count);
+        handled = result.kind == MAL_COMPLETION_NORMAL && mal_value_is_truthy(result.value);
     }
     mal_gc_unroot(&root);
+    return handled;
+}
+
+static bool mal_process_notify_rejection(MalVm *vm, MalValue promise_value, bool handled) {
+    MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
+    if (!handled) {
+        MalValue args[] = {promise->result, promise_value};
+        return mal_process_emit_values(vm, "unhandledRejection", args, 2);
+    }
+    if (!mal_process_emit_values(vm, "rejectionHandled", &promise_value, 1) &&
+        vm->completion.kind != MAL_COMPLETION_THROW) {
+        char message[96];
+        snprintf(message, sizeof(message), "Promise rejection was handled asynchronously (rejection id: %u)", promise->rejection_id);
+        MalValue name = mal_value_from_string(mal_intrinsic_ascii(vm, "PromiseRejectionHandledWarning"));
+        MalValue text = mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) message, strlen(message)));
+        mal_node_queue_warning(vm, text, name);
+    }
+    return true;
 }
 
 /* lib/internal/process/execution.js: an unhandled rejection reaches 'unhandledRejection'
  * listeners first; otherwise it and every uncaught throw go to the capture callback or
  * 'uncaughtException', after 'uncaughtExceptionMonitor' has seen it. */
 static bool mal_process_handle_uncaught(
-    MalVm *vm, MalValue error, bool from_rejection, MalValue promise) {
+    MalVm *vm, MalValue error, bool from_rejection) {
     MalValue process = mal_process_object(vm);
     if (!mal_value_is_object(process)) return false;
-    MalValue roots[] = {error, promise, mal_value_new_undefined()};
+    MalValue roots[] = {error, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool handled = false;
-    if (from_rejection && mal_node_events_listener_count(vm, process, "unhandledRejection") > 0) {
-        mal_process_emit_values(vm, "unhandledRejection", roots, 2);
-        handled = vm->completion.kind != MAL_COMPLETION_THROW;
-        goto done;
-    }
-    roots[2] = mal_value_from_string(mal_intrinsic_ascii(
+    roots[1] = mal_value_from_string(mal_intrinsic_ascii(
         vm, (const byte *) (from_rejection ? "unhandledRejection" : "uncaughtException")));
-    MalValue origin_args[] = {roots[0], roots[2]};
+    MalValue origin_args[] = {roots[0], roots[1]};
     if (mal_node_events_listener_count(vm, process, "uncaughtExceptionMonitor") > 0) {
         mal_process_emit_values(vm, "uncaughtExceptionMonitor", origin_args, 2);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
@@ -1786,6 +1803,9 @@ void mal_host_install_process(
     sigemptyset(&ignored.sa_mask);
     sigaction(SIGPIPE, &ignored, nullptr);
 
+    vm->handle_uncaught = mal_process_handle_uncaught;
+    vm->notify_rejection = mal_process_notify_rejection;
+    vm->rejection_error = mal_node_rejection_error;
     if (!mal_process_hooks_registered) {
         static MAL_ISOLATE_LOCAL MalNodeEventsChangeHook hook = {
             .receiver = MAL_VALUE_UNDEFINED, .intrinsic = MAL_INTRINSIC_NODE_PROCESS_MODULE,
@@ -1795,7 +1815,6 @@ void mal_host_install_process(
         mal_host_register_macrotask_drain(mal_process_drain_signals, true);
         mal_host_register_idle_notify(mal_process_emit_before_exit);
         mal_host_register_exit_notify(mal_process_finish);
-        mal_vm_set_uncaught_handler(mal_process_handle_uncaught);
         mal_process_hooks_registered = true;
     }
 

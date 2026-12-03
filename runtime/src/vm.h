@@ -936,6 +936,12 @@ typedef enum MalFunctionKind {
 } MalFunctionKind;
 
 typedef struct MalVm MalVm;
+
+typedef struct {
+    MalValue *values;
+    i32 count;
+    i32 capacity;
+} MalRejectionQueue;
 typedef void (*MalRuntimeCleanup)(MalVm *vm);
 typedef struct MalEnv MalEnv;
 
@@ -2334,15 +2340,12 @@ typedef struct MalVm {
     i32 loaded_image_count;
     i32 loaded_image_capacity;
 
-    /**
-     * Promises that rejected while unhandled (no reject handler attached at
-     * rejection time). Reported at the microtask checkpoint unless a handler was
-     * attached before then (re-checked via [[PromiseIsHandled]]). A growable
-     * array of promise values; traced as a root.
-     */
-    MalValue *unhandled_rejections;
-    i32 unhandled_count;
-    i32 unhandled_capacity;
+    MalRejectionQueue unhandled_rejections;
+    MalRejectionQueue late_handled_rejections;
+    u32 next_rejection_id;
+    bool (*notify_rejection)(MalVm *vm, MalValue promise, bool handled);
+    bool (*handle_uncaught)(MalVm *vm, MalValue error, bool from_rejection);
+    MalValue (*rejection_error)(MalVm *vm, MalValue reason);
 
     /**
      * The result promise of an async program entry (a top-level-await module),
@@ -3307,15 +3310,6 @@ void mal_vm_note_unhandled_rejection(MalVm *vm, MalValue promise);
 
 /** Report (to stderr) any still-unhandled rejected promises, then clear the list. */
 void mal_vm_report_unhandled_rejections(MalVm *vm);
-
-/**
- * A host's process-level handler for an uncaught throw (from_rejection false) or an
- * unhandled rejection of `promise`. It returns true when it consumed the error and
- * execution continues; it may leave a new throw pending instead.
- */
-typedef bool (*MalVmUncaughtHandler)(MalVm *vm, MalValue error, bool from_rejection, MalValue promise);
-
-void mal_vm_set_uncaught_handler(MalVmUncaughtHandler handler);
 
 /**
  * Offer the pending throw completion to the uncaught handler; when it is not consumed,

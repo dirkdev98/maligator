@@ -929,9 +929,12 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->async_generator_request_pool_count = 0;
     vm->finalization_registry_cell_pool = nullptr;
     vm->finalization_registry_cell_pool_count = 0;
-    vm->unhandled_rejections = nullptr;
-    vm->unhandled_count = 0;
-    vm->unhandled_capacity = 0;
+    vm->unhandled_rejections = (MalRejectionQueue) {};
+    vm->late_handled_rejections = (MalRejectionQueue) {};
+    vm->next_rejection_id = 0;
+    vm->notify_rejection = nullptr;
+    vm->handle_uncaught = nullptr;
+    vm->rejection_error = nullptr;
 	vm->entry_async_promise = mal_value_new_undefined();
     vm->errors_forwarded = false;
     vm->worker_rejections_fatal = false;
@@ -1278,10 +1281,14 @@ void mal_vm_free(MalVm *vm) {
     vm->microtasks = (MalJobQueue) {};
     vm->next_ticks = (MalJobQueue) {};
 
-    free(vm->unhandled_rejections);
-    vm->unhandled_rejections = nullptr;
-    vm->unhandled_count = 0;
-    vm->unhandled_capacity = 0;
+    free(vm->unhandled_rejections.values);
+    free(vm->late_handled_rejections.values);
+    vm->unhandled_rejections = (MalRejectionQueue) {};
+    vm->late_handled_rejections = (MalRejectionQueue) {};
+    vm->next_rejection_id = 0;
+    vm->notify_rejection = nullptr;
+    vm->handle_uncaught = nullptr;
+    vm->rejection_error = nullptr;
 
     free(vm->native_frames);
     vm->native_frames = nullptr;
@@ -4479,32 +4486,25 @@ static void mal_vm_print_thrown(MalVm *vm, MalValue value, const byte *prefix) {
     fprintf(stderr, "\n");
 }
 
-static MalVmUncaughtHandler mal_vm_uncaught_handler;
-
-void mal_vm_set_uncaught_handler(MalVmUncaughtHandler handler) {
-    mal_vm_uncaught_handler = handler;
-}
-
 /* Hands `error` to the handler with no throw pending; false leaves `error` (or the
  * handler's own throw) pending. */
-static bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection, MalValue promise) {
-    if (mal_vm_uncaught_handler == nullptr || vm->errors_forwarded) {
+static bool mal_vm_offer_uncaught(MalVm *vm, MalValue error, bool from_rejection) {
+    if (vm->handle_uncaught == nullptr || vm->errors_forwarded) {
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
         return false;
     }
-    MalValue roots[] = {error, promise};
     MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
+    mal_gc_root(&root, &error, 1);
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    bool handled = mal_vm_uncaught_handler(vm, roots[0], from_rejection, roots[1]);
+    bool handled = vm->handle_uncaught(vm, error, from_rejection);
     if (vm->completion.kind == MAL_COMPLETION_THROW) handled = false;
-    else if (!handled) vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[0]};
+    else if (!handled) vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
     mal_gc_unroot(&root);
     return handled;
 }
 
 bool mal_vm_report_uncaught(MalVm *vm) {
-    if (mal_vm_offer_uncaught(vm, vm->completion.value, false, mal_value_new_undefined())) {
+    if (mal_vm_offer_uncaught(vm, vm->completion.value, false)) {
         return true;
     }
     mal_vm_print_thrown(vm, vm->completion.value, "Uncaught ");
@@ -4512,23 +4512,42 @@ bool mal_vm_report_uncaught(MalVm *vm) {
     return false;
 }
 
-void mal_vm_note_unhandled_rejection(MalVm *vm, MalValue promise) {
-    if (vm->unhandled_count == vm->unhandled_capacity) {
-        vm->unhandled_capacity = vm->unhandled_capacity == 0 ? 8 : vm->unhandled_capacity * 2;
-        vm->unhandled_rejections = realloc(vm->unhandled_rejections, sizeof(MalValue) * (usize) vm->unhandled_capacity);
+static void mal_rejection_enqueue(MalRejectionQueue *queue, MalValue promise) {
+    if (queue->count == queue->capacity) {
+        usize capacity;
+        if (!mal_checked_size_growth((usize) queue->capacity, (usize) queue->count + 1,
+                8, INT32_MAX, &capacity) || capacity > SIZE_MAX / sizeof(*queue->values)) abort();
+        MalValue *values = realloc(queue->values, sizeof(MalValue) * capacity);
+        if (!values) abort();
+        queue->values = values;
+        queue->capacity = (i32) capacity;
     }
-    vm->unhandled_rejections[vm->unhandled_count++] = promise;
+    queue->values[queue->count++] = promise;
+}
+
+void mal_vm_note_unhandled_rejection(MalVm *vm, MalValue promise) {
+    mal_value_to_promise_object(promise)->rejection_id = ++vm->next_rejection_id;
+    mal_rejection_enqueue(&vm->unhandled_rejections, promise);
+}
+
+void mal_vm_queue_late_handled(MalVm *vm, MalPromiseObject *promise) {
+    mal_rejection_enqueue(&vm->late_handled_rejections, mal_value_from_promise_object(promise));
 }
 
 void mal_vm_report_unhandled_rejections(MalVm *vm) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        vm->unhandled_count = 0;
-        return;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+    // Node drains already-reported rejections that gained a handler before new rejections.
+    for (i32 i = 0; i < vm->late_handled_rejections.count; i++) {
+        vm->notify_rejection(vm, vm->late_handled_rejections.values[i], true);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            if (!mal_vm_report_uncaught(vm)) return;
+        }
     }
+    vm->late_handled_rejections.count = 0;
     // A listener can reject another promise and queue a handler for it in this turn.
-    i32 batch_count = vm->unhandled_count;
+    i32 batch_count = vm->unhandled_rejections.count;
     for (i32 i = 0; i < batch_count; i++) {
-        MalValue promise_value = vm->unhandled_rejections[i];
+        MalValue promise_value = vm->unhandled_rejections.values[i];
         if (!mal_value_is_promise_object(promise_value)) {
             continue;
         }
@@ -4541,23 +4560,32 @@ void mal_vm_report_unhandled_rejections(MalVm *vm) {
                     .kind = MAL_COMPLETION_THROW, .value = promise->result};
                 break;
             }
-            // A parent can register the process handler while a child uses web behavior.
-            if (!vm->host_node && (vm->errors_forwarded || mal_vm_uncaught_handler == nullptr)) {
+            if (!vm->host_node && (vm->errors_forwarded || vm->handle_uncaught == nullptr)) {
                 mal_vm_print_thrown(vm, promise->result, "Uncaught (in promise) ");
                 continue;
             }
             // Node's default --unhandled-rejections=throw: an unconsumed rejection is fatal.
-            promise->is_handled = true;
-            if (mal_vm_offer_uncaught(vm, promise->result, true, promise_value)) continue;
+            if (vm->notify_rejection != nullptr) {
+                // A listener can attach the first handler during unhandledRejection itself.
+                promise->rejection_reported = true;
+                if (vm->notify_rejection(vm, promise_value, false)) continue;
+                if (vm->completion.kind == MAL_COMPLETION_THROW) {
+                    if (mal_vm_report_uncaught(vm)) continue;
+                    break;
+                }
+            }
+            MalValue error = vm->rejection_error == nullptr ? promise->result :
+                vm->rejection_error(vm, promise->result);
+            if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_offer_uncaught(vm, error, true)) continue;
             mal_vm_print_thrown(vm, vm->completion.value, "Uncaught (in promise) ");
             vm->uncaught_reported = true;
             break;
         }
     }
-    vm->unhandled_count -= batch_count;
-    if (vm->unhandled_count > 0) {
-        memmove(vm->unhandled_rejections, vm->unhandled_rejections + batch_count,
-            sizeof(MalValue) * (usize) vm->unhandled_count);
+    vm->unhandled_rejections.count -= batch_count;
+    if (vm->unhandled_rejections.count > 0) {
+        memmove(vm->unhandled_rejections.values, vm->unhandled_rejections.values + batch_count,
+            sizeof(MalValue) * (usize) vm->unhandled_rejections.count);
     }
 }
 
@@ -4624,7 +4652,7 @@ void mal_vm_evaluate_image_entry(MalVm *vm, MalCallable *callable) {
     }
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     if (vm->errors_forwarded && mal_value_is_promise_object(vm->entry_async_promise)) {
-        mal_value_to_promise_object(vm->entry_async_promise)->is_handled = true;
+        mal_promise_mark_handled(vm, mal_value_to_promise_object(vm->entry_async_promise));
     }
 }
 

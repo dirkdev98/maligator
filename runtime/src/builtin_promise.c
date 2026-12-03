@@ -486,7 +486,7 @@ void mal_promise_perform_then(
     MalValue fulfill_handler = mal_value_is_callable(on_fulfilled) ? on_fulfilled : mal_value_new_undefined();
     MalValue reject_handler = mal_value_is_callable(on_rejected) ? on_rejected : mal_value_new_undefined();
 
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
 
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
@@ -531,7 +531,7 @@ void mal_promise_perform_await(
     MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
     MalValue state_value = mal_value_from_heap(state);
 
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
     MAL_PERF_COUNT(promise_await_typed_continuations);
 
     switch (promise->state) {
@@ -556,7 +556,7 @@ void mal_promise_perform_async_generator_return(
     MalValue generator_value = mal_value_from_object((MalObject *) generator);
     MalValue realm_anchor = vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
 
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
             mal_promise_append_async_generator_return_reaction(
@@ -583,7 +583,7 @@ void mal_promise_perform_async_from_sync(
     MalValue realm_anchor
 ) {
     MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
 
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
@@ -629,7 +629,7 @@ void mal_promise_perform_async_dispose(
 ) {
     MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
     MalValue discard_fulfillment = mal_value_new_empty();
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
 
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
@@ -670,7 +670,7 @@ void mal_promise_perform_dispose_resources(
     MalValue realm_anchor
 ) {
     MalPromiseObject *promise = mal_value_to_promise_object(promise_value);
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
 
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
@@ -1287,7 +1287,7 @@ static bool mal_promise_combinator_try_dense(
             vm, roots[1], roots[2], count, kind));
         for (u32 index = 0; index < count; index++) {
             MalPromiseObject *promise = mal_value_to_promise_object(source->elements[index]);
-            promise->is_handled = true;
+            mal_promise_mark_handled(vm, promise);
             if (promise->state == MAL_PROMISE_PENDING) {
                 mal_promise_append_combinator_reaction(vm, promise, roots[3], index, constructor);
             } else {

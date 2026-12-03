@@ -2913,7 +2913,8 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_mark_values(vm->globals, vm->runtime_image->global_count);
     mal_gc_mark_values(vm->intrinsics, MAL_INTRINSIC_COUNT);
 #endif
-    mal_gc_mark_values(vm->unhandled_rejections, vm->unhandled_count);
+    mal_gc_mark_values(vm->unhandled_rejections.values, vm->unhandled_rejections.count);
+    mal_gc_mark_values(vm->late_handled_rejections.values, vm->late_handled_rejections.count);
     mal_gc_mark_value(vm->entry_async_promise);
     for (u32 i = 0; i < vm->async_function_state_pool_count; i++) {
         mal_gc_shade_in(&g_gc_thread, &vm->async_function_state_pool[i]->header);

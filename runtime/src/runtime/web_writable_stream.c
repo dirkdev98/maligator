@@ -139,7 +139,7 @@ static void ws_ensure_writer_promise_rejected(MalVm *vm,
         mal_gc_card(&writer->object.header, *slot);
     }
     // Streams marks the writer's monitoring promises handled even without JS observers.
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
     mal_promise_reject(vm, promise, reason);
 }
 
@@ -223,7 +223,7 @@ static void ws_error_stream(
         MalPromiseObject *closed =
             mal_value_to_promise_object(writer->as.writer.closed_promise);
         if (closed->state == MAL_PROMISE_PENDING) {
-            closed->is_handled = true;
+            mal_promise_mark_handled(vm, closed);
             mal_promise_reject(vm, closed, roots[1]);
         }
     }

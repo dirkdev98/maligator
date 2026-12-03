@@ -2553,7 +2553,7 @@ static void worker_observe_startup(MalVm *vm) {
     }
     MalPromiseObject *entry = mal_value_to_promise_object(vm->entry_async_promise);
     // The worker reports a rejection to its parent; it is never an unhandled rejection.
-    entry->is_handled = true;
+    mal_promise_mark_handled(vm, entry);
     if (entry->state == MAL_PROMISE_FULFILLED) {
         worker_post_event(g_self_thread, THREAD_READY);
         return;
@@ -2612,7 +2612,7 @@ static bool application_entry_settled(MalVm *vm, void *data) {
     (void) data;
     if (!mal_value_is_promise_object(vm->entry_async_promise)) return true;
     MalPromiseObject *promise = mal_value_to_promise_object(vm->entry_async_promise);
-    promise->is_handled = true;
+    mal_promise_mark_handled(vm, promise);
     return promise->state != MAL_PROMISE_PENDING;
 }
 
@@ -2916,13 +2916,13 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
             vm->completion.kind = MAL_COMPLETION_NORMAL;
         }
         MalPromiseObject *ready = mal_value_to_promise_object(roots[6]);
-        ready->is_handled = true;
+        mal_promise_mark_handled(vm, ready);
         mal_promise_reject(vm, ready, reason);
     }
     if (thread->application != nullptr && !worker->application_ready_settled) {
         worker->application_ready_settled = true;
         MalPromiseObject *pending = mal_value_to_promise_object(roots[7]);
-        pending->is_handled = true;
+        mal_promise_mark_handled(vm, pending);
         mal_promise_reject(vm, pending, has_error ? roots[1] : str_value(vm, "application exited before signaling readiness"));
     }
     bool ok = true;
