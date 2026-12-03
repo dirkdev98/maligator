@@ -48,12 +48,12 @@ int32_t mal_i18n_local_tz_name(uint8_t *buf, int32_t cap);
  * Each writes UTF-8 into `out` (<= out_cap bytes) and returns the full length,
  * or -1 if the tag is structurally invalid. */
 int32_t mal_i18n_canonicalize_locale(const uint8_t *tag, size_t tag_len, uint8_t *out, int32_t out_cap);
-/** Script direction of a locale: 1 right to left, 0 left to right, -1 invalid tag. */
 typedef struct MalI18nWeekInfo {
     uint8_t first_day;
     uint8_t weekend; /* Monday is bit zero. */
 } MalI18nWeekInfo;
 MalI18nWeekInfo mal_i18n_locale_week_info(const uint8_t *tag, size_t tag_len);
+/* CLDR script direction: 1 right to left, 0 left to right, -1 unknown. */
 int32_t mal_i18n_locale_direction(const uint8_t *tag, size_t tag_len);
 int32_t mal_i18n_locale_maximize(const uint8_t *tag, size_t tag_len, uint8_t *out, int32_t out_cap);
 int32_t mal_i18n_locale_minimize(const uint8_t *tag, size_t tag_len, uint8_t *out, int32_t out_cap);

@@ -247,7 +247,14 @@ static bool intl_array_contains(MalVm *vm, MalArrayObject *array, u32 count, con
     return false;
 }
 
-static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales) {
+// CLDR has no data for a 5-8 letter primary language. Canonicalization still
+// accepts it, while locale negotiation proceeds to the next requested language.
+static bool intl_has_service_language(const MalString *tag) {
+    return mal_string_length(tag) <= 3 || mal_string_code_unit_at(tag, 2) == '-' ||
+        mal_string_code_unit_at(tag, 3) == '-';
+}
+
+static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales, bool supported_only) {
     if (mal_value_is_null(locales)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "locale list cannot be null");
         return nullptr;
@@ -264,7 +271,8 @@ static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales
         MalString *canonical = intl_canonicalize(vm, tag);
         if (canonical == nullptr) goto failed;
         roots[2] = mal_value_from_string(canonical);
-        intl_array_push(vm, mal_value_to_array_object(roots[1]), 0, roots[2]);
+        if (!supported_only || intl_has_service_language(canonical))
+            intl_array_push(vm, mal_value_to_array_object(roots[1]), 0, roots[2]);
         goto done;
     }
     // ToObject: a primitive list reads its length and elements through its wrapper.
@@ -295,7 +303,8 @@ static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales
         MalString *canonical = intl_canonicalize(vm, mal_value_to_string(roots[2]));
         if (canonical == nullptr) goto failed;
         roots[2] = mal_value_from_string(canonical);
-        if (!intl_array_contains(vm, mal_value_to_array_object(roots[1]), count, canonical))
+        if ((!supported_only || intl_has_service_language(canonical)) &&
+            !intl_array_contains(vm, mal_value_to_array_object(roots[1]), count, canonical))
             intl_array_push(vm, mal_value_to_array_object(roots[1]), count++, roots[2]);
     }
  done:
@@ -311,7 +320,7 @@ static MalValue intl_get_canonical_locales(MalVm *vm, MalValue this_value, const
     (void) this_value;
     (void) nt;
     (void) cl;
-    MalArrayObject *result = intl_canonicalize_locale_list(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    MalArrayObject *result = intl_canonicalize_locale_list(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), false);
     if (result == nullptr) {
         return mal_value_new_undefined();
     }
@@ -977,7 +986,8 @@ static MalValue intl_locale_get_text_info(MalVm *vm, MalValue this_value, const 
     MalValue rooted = mal_value_from_object(info);
     MalRootSpan root;
     mal_gc_root(&root, &rooted, 1);
-    intl_resolved_set(vm, info, "direction", mal_value_from_string(mal_intrinsic_ascii(vm, direction == 1 ? "rtl" : "ltr")));
+    intl_resolved_set(vm, info, "direction", direction < 0 ? mal_value_new_undefined() :
+        mal_value_from_string(mal_intrinsic_ascii(vm, direction == 1 ? "rtl" : "ltr")));
     mal_gc_unroot(&root);
     return rooted;
 }
@@ -1163,11 +1173,10 @@ static bool intl_check_locale_matcher(MalVm *vm, MalValue options) {
 /**
  * Shared `<Service>.supportedLocalesOf(locales, options)`: CanonicalizeLocaleList
  * then validate the options bag (null -> TypeError; localeMatcher validated).
- * With all-locales compiled data we "support" every requested locale, so the
- * canonical list is returned as-is.
+ * Keep canonical request order among the languages available to ICU.
  */
 static MalValue intl_supported_locales_of_impl(MalVm *vm, const MalValue *args, i32 arg_count) {
-    MalArrayObject *result = intl_canonicalize_locale_list(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    MalArrayObject *result = intl_canonicalize_locale_list(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), true);
     if (result == nullptr) {
         return mal_value_new_undefined();
     }
@@ -1188,14 +1197,16 @@ static MalString *intl_resolve_locale(MalVm *vm, MalValue locales) {
         return mal_intrinsic_ascii(vm, "en-US");
     }
     if (mal_value_is_string(locales)) {
-        return intl_canonicalize(vm, mal_value_to_string(locales));
+        MalString *tag = intl_canonicalize(vm, mal_value_to_string(locales));
+        return tag == nullptr || intl_has_service_language(tag) ? tag : mal_intrinsic_ascii(vm, "en-US");
     }
     if (mal_value_is_intl_object(locales) &&
         mal_value_to_intl_object(locales)->kind == MAL_INTL_LOCALE) {
-        return mal_value_to_string(mal_value_to_intl_object(locales)->data);
+        MalString *tag = mal_value_to_string(mal_value_to_intl_object(locales)->data);
+        return intl_has_service_language(tag) ? tag : mal_intrinsic_ascii(vm, "en-US");
     }
 
-    MalArrayObject *list = intl_canonicalize_locale_list(vm, locales);
+    MalArrayObject *list = intl_canonicalize_locale_list(vm, locales, true);
     if (list == nullptr) {
         return nullptr;
     }

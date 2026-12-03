@@ -124,10 +124,63 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use crate::ffi::{nullable_slice, nullable_u16_slice, write_utf8};
 
-/// Parse a BCP-47 tag from a UTF-8 buffer into an ICU4X Locale.
+// ICU4X stores only 2-3 letter languages. Longer UTS 35 languages have no
+// CLDR language data. Use a reserved private-use language for ICU lookups and
+// retain both original spellings (primary and transformed language) for output.
+struct LocaleTag {
+    locale: icu_locale::Locale,
+    language: Option<String>,
+    transformed_language: Option<String>,
+}
+
+impl LocaleTag {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = core::str::from_utf8(bytes).ok()?;
+        if let Ok(locale) = text.parse() {
+            return Some(Self { locale, language: None, transformed_language: None });
+        }
+        let mut language = None;
+        let mut transformed_language = None;
+        let mut tag = String::new();
+        let mut after_transform = false;
+        let mut private = false;
+        for (index, subtag) in text.split('-').enumerate() {
+            if index != 0 { tag.push('-'); }
+            if (index == 0 || after_transform) && (5..=8).contains(&subtag.len())
+                && subtag.bytes().all(|c| c.is_ascii_alphabetic()) {
+                let slot = if index == 0 { &mut language } else { &mut transformed_language };
+                *slot = Some(subtag.to_ascii_lowercase());
+                tag.push_str("qaa");
+            } else {
+                tag.push_str(subtag);
+            }
+            private |= subtag.eq_ignore_ascii_case("x");
+            after_transform = !private && subtag.eq_ignore_ascii_case("t");
+        }
+        if language.is_none() && transformed_language.is_none() { return None; }
+        Some(Self { locale: tag.parse().ok()?, language, transformed_language })
+    }
+
+    fn base_name(&self) -> String {
+        let mut id = self.locale.id.to_string();
+        if let Some(language) = &self.language { id.replace_range(..3, language); }
+        id
+    }
+
+    fn identifier(&self) -> String {
+        let mut tag = self.locale.to_string();
+        if let Some(language) = &self.language { tag.replace_range(..3, language); }
+        if let Some(language) = &self.transformed_language {
+            if let Some(start) = tag.find("-t-qaa") {
+                tag.replace_range(start + 3..start + 6, language);
+            }
+        }
+        tag
+    }
+}
+
 pub(super) fn parse_locale(tag_ptr: *const u8, tag_len: usize) -> Option<icu_locale::Locale> {
-    let bytes = unsafe { core::slice::from_raw_parts(tag_ptr, tag_len) };
-    core::str::from_utf8(bytes).ok().and_then(|text| text.parse::<icu_locale::Locale>().ok())
+    LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }).map(|tag| tag.locale)
 }
 
 // Cheap to construct over baked compiled_data (zero-copy refs to static data),
@@ -152,9 +205,10 @@ fn maximize_locale(expander: &icu_locale::LocaleExpander, id: &mut icu_locale::L
 /// or -1 if the tag is structurally invalid (RangeError on the C side).
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_len: usize, out: *mut u8, out_cap: i32) -> i32 {
-    match parse_locale(tag_ptr, tag_len) {
-        Some(mut locale) => {
-            icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut locale);
+    match LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) {
+        Some(mut tag) => {
+            let locale = &mut tag.locale;
+            icu_locale::LocaleCanonicalizer::new_extended().canonicalize(locale);
             // The canonicalizer handles the language identifier. CalendarAlgorithm also
             // recognizes the Unicode calendar type aliases in the extension.
             use icu_locale::{extensions::unicode::key, preferences::extensions::unicode::keywords::CalendarAlgorithm};
@@ -162,23 +216,26 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
             if let Some(calendar) = keywords.get(&key!("ca")).and_then(|v| CalendarAlgorithm::try_from(v).ok()) {
                 keywords.set(key!("ca"), calendar.into());
             }
-            unsafe { write_utf8(&locale.to_string(), out, out_cap) }
+            unsafe { write_utf8(&tag.identifier(), out, out_cap) }
         },
         None => -1,
     }
 }
 
 /// The script direction for Intl.Locale.prototype.getTextInfo: 1 for right to
-/// left, 0 for left to right, or -1 for a structurally invalid tag.
+/// left, 0 for left to right, or -1 when the script or its direction is unknown.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_direction(tag_ptr: *const u8, tag_len: usize) -> i32 {
-    let Some(locale) = parse_locale(tag_ptr, tag_len) else {
+    let Some(mut locale) = parse_locale(tag_ptr, tag_len) else {
         return -1;
     };
-    match icu_locale::LocaleDirectionality::new_extended().get(&locale.id) {
-        Some(icu_locale::Direction::RightToLeft) => 1,
-        _ => 0,
-    }
+    if locale.id.script.is_none() { maximize_locale(&locale_expander(), &mut locale.id); }
+    let Some(script) = locale.id.script else { return -1; };
+    let code = script.to_tinystr().to_unvalidated();
+    let data = icu_locale::provider::Baked::SINGLETON_LOCALE_SCRIPT_DIRECTION_V1;
+    if data.rtl.binary_search(&code).is_ok() { 1 }
+    else if data.ltr.binary_search(&code).is_ok() { 0 }
+    else { -1 }
 }
 
 fn subdivision_region(
@@ -259,23 +316,23 @@ pub unsafe extern "C" fn mal_i18n_locale_week_info(tag: *const u8, len: usize) -
 /// Add likely subtags (Intl.Locale.prototype.maximize) and write the result.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_maximize(tag_ptr: *const u8, tag_len: usize, out: *mut u8, out_cap: i32) -> i32 {
-    let Some(mut locale) = parse_locale(tag_ptr, tag_len) else {
+    let Some(mut tag) = LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) else {
         return -1;
     };
-    maximize_locale(&locale_expander(), &mut locale.id);
-    unsafe { write_utf8(&locale.to_string(), out, out_cap) }
+    maximize_locale(&locale_expander(), &mut tag.locale.id);
+    unsafe { write_utf8(&tag.identifier(), out, out_cap) }
 }
 
 /// Remove likely subtags (Intl.Locale.prototype.minimize) and write the result.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_minimize(tag_ptr: *const u8, tag_len: usize, out: *mut u8, out_cap: i32) -> i32 {
-    let Some(mut locale) = parse_locale(tag_ptr, tag_len) else {
+    let Some(mut tag) = LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) else {
         return -1;
     };
     let expander = locale_expander();
-    maximize_locale(&expander, &mut locale.id);
-    expander.minimize(&mut locale.id);
-    unsafe { write_utf8(&locale.to_string(), out, out_cap) }
+    maximize_locale(&expander, &mut tag.locale.id);
+    expander.minimize(&mut tag.locale.id);
+    unsafe { write_utf8(&tag.identifier(), out, out_cap) }
 }
 
 fn locale_preference(id: &icu_locale::LanguageIdentifier, lookup: fn(&str) -> Option<&'static str>, fallback: &'static str) -> &'static str {
@@ -316,17 +373,20 @@ pub const MAL_LOCALE_FIELD_ABSENT: i32 = -2;
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usize, field: i32, out: *mut u8, out_cap: i32) -> i32 {
     use icu_locale::extensions::unicode::key;
-    let Some(locale) = parse_locale(tag_ptr, tag_len) else {
+    let Some(tag) = LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) else {
         return -1;
     };
+    if field == MAL_LOCALE_FIELD_BASE_NAME {
+        return unsafe { write_utf8(&tag.base_name(), out, out_cap) };
+    }
+    let locale = tag.locale;
     let keyword = |k| locale.extensions.unicode.keywords.get(&k).map(|v| v.to_string()).unwrap_or_default();
     let value = match field {
         MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE => locale_hour_cycle(locale),
         MAL_LOCALE_FIELD_PREFERRED_CALENDARS => locale_preferred_calendars(locale).into(),
         MAL_LOCALE_FIELD_PREFERRED_COLLATIONS => locale_preference(&locale.id, crate::intl_locale_preferences::collations, "emoji eor").into(),
         MAL_LOCALE_FIELD_PREFERRED_NUMBERING => locale_preference(&locale.id, crate::intl_locale_preferences::numbering_system, "latn").into(),
-        MAL_LOCALE_FIELD_BASE_NAME => locale.id.to_string(),
-        MAL_LOCALE_FIELD_LANGUAGE => locale.id.language.to_string(),
+        MAL_LOCALE_FIELD_LANGUAGE => tag.language.unwrap_or_else(|| locale.id.language.to_string()),
         MAL_LOCALE_FIELD_SCRIPT => locale.id.script.map(|s| s.to_string()).unwrap_or_default(),
         MAL_LOCALE_FIELD_REGION => locale.id.region.map(|r| r.to_string()).unwrap_or_default(),
         MAL_LOCALE_FIELD_CALENDAR | MAL_LOCALE_FIELD_COLLATION | MAL_LOCALE_FIELD_NUMBERING_SYSTEM => {

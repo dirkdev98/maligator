@@ -173,3 +173,18 @@ it("returns the locale's preferred collations and numbering systems with only Li
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("preserves long language subtags and resolves text direction from the script", () => {
+	const fixture = "tests/local/intl-text-direction.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-text-direction",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});
