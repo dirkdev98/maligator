@@ -2253,8 +2253,25 @@ function dispatch(name) {
 	},
 	{
 		name: "stream",
-		operations: Object.keys(streamCollectors),
+		operations: [...Object.keys(streamCollectors), "readClone()"],
 		scenario(choose, operation) {
+			if (operation === "readClone()") {
+				return {
+					async: true,
+					setup: `let bytes = [65, 66], expose = false;
+async function readClone() {
+  const response = new Response(Uint8Array.from(bytes));
+  if (expose) void response.body;
+  const clone = response.clone();
+  return (await clone.text()) + "|" + (await response.text());
+}`,
+					...change(choose, [
+						["empty-body", "bytes = [];"],
+						["exposed-body", "expose = true;"],
+					]),
+					observations: [],
+				};
+			}
 			const collector = streamCollectors[operation]!;
 			return {
 				async: true,

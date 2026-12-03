@@ -10,6 +10,7 @@
 #include "typed_array_object.h"
 #include "vm_ops.h"
 #include "web_readable_stream_object.h"
+#include "web_globals.h"
 #include "web_surface.h"
 
 enum {
@@ -253,13 +254,20 @@ static MalValue mal_fetch_body_collect_stream(
     return promise;
 }
 
+static bool mal_fetch_tee_body(MalVm *vm, MalValue stream, MalValue *first, MalValue *second) {
+    MalValue clone = mal_value_from_native_function_object(mal_native_function_object_new_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        nullptr, 1, mal_web_structured_clone));
+    return mal_readable_stream_tee(vm, stream, clone, first, second);
+}
+
 static const MalFetchStreamOps fetch_stream_operations = {
     .ensure = mal_web_streams_ensure,
     .from_bytes = mal_readable_stream_from_bytes,
     .from_node_body = mal_readable_stream_from_node_body,
     .consume = mal_readable_stream_consume,
     .proxy = mal_readable_stream_create_proxy,
-    .tee = mal_readable_stream_tee,
+    .tee = mal_fetch_tee_body,
     .collect = mal_fetch_body_collect_stream,
 };
 

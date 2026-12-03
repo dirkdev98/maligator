@@ -3642,6 +3642,7 @@ enum {
     RS_TEE_CANCEL_RESOLVE_2,
     RS_TEE_CANCEL_REJECT_2,
     RS_TEE_CLOSED,
+    RS_TEE_CLONE_ALGORITHM,
     RS_TEE_SLOT_COUNT,
 };
 
@@ -3845,25 +3846,37 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
             vm, state, false, mal_value_new_undefined());
         return mal_value_new_undefined();
     }
-    MalValue byte_clone = mal_value_new_undefined();
-    MalRootSpan byte_clone_span;
-    mal_gc_root(&byte_clone_span, &byte_clone, 1);
+    MalValue second_chunk = chunk;
+    MalRootSpan chunk_span;
+    mal_gc_root(&chunk_span, &second_chunk, 1);
     bool branch1_active = !rs_tee_branch_canceled(state, 1);
     bool branch2_active = !rs_tee_branch_canceled(state, 2);
     MalValue first_controller = rs_tee_branch_controller(state, 1);
     bool byte_tee = !mal_value_is_undefined(first_controller) &&
         mal_value_to_readable_stream_object(first_controller)->kind ==
             MAL_READABLE_BYTE_STREAM_CONTROLLER;
-    if (byte_tee && branch1_active && branch2_active &&
-        !rs_clone_byte_chunk(vm, chunk, &byte_clone)) {
-        MalValue error = vm->completion.value;
+    MalValue clone_algorithm = mal_native_function_object_get_slot(state, RS_TEE_CLONE_ALGORITHM);
+    if (branch2_active) {
+        if (byte_tee && branch1_active) {
+            (void) rs_clone_byte_chunk(vm, chunk, &second_chunk);
+        } else if (!byte_tee && !mal_value_is_undefined(clone_algorithm)) {
+            MalCompletion copy = mal_vm_call_value(vm, clone_algorithm, mal_value_new_undefined(), &chunk, 1);
+            second_chunk = copy.value;
+            if (copy.kind == MAL_COMPLETION_THROW) vm->completion = copy;
+        }
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        second_chunk = vm->completion.value;
         vm->completion = rs_normal();
-        mal_native_function_object_set_slot(
-            state, RS_TEE_CLOSED, mal_value_new_boolean(true));
-        rs_tee_error_active_branches(vm, state, error);
-        rs_tee_settle_cancellations(
-            vm, state, false, mal_value_new_undefined());
-        mal_gc_unroot(&byte_clone_span);
+        mal_native_function_object_set_slot(state, RS_TEE_CLOSED, mal_value_new_boolean(true));
+        rs_tee_error_active_branches(vm, state, second_chunk);
+        second_chunk = rs_reader_cancel(vm, mal_native_function_object_get_slot(state, RS_TEE_READER),
+            &second_chunk, 1, mal_value_new_undefined(), mal_value_new_undefined());
+        if (mal_value_is_promise_object(second_chunk)) {
+            mal_value_to_promise_object(second_chunk)->is_handled = true;
+        }
+        rs_tee_settle_cancellations(vm, state, false, second_chunk);
+        mal_gc_unroot(&chunk_span);
         return mal_value_new_undefined();
     }
     for (i32 branch = 1; branch <= 2; branch++) {
@@ -3872,16 +3885,15 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
         if (mal_value_is_undefined(controller)) continue;
         MalReadableStreamObject *branch_controller =
             mal_value_to_readable_stream_object(controller);
+        MalValue branch_chunk = branch == 2 ? second_chunk : chunk;
         if (branch_controller->kind == MAL_READABLE_BYTE_STREAM_CONTROLLER) {
-            MalValue branch_chunk = branch == 2 && branch1_active
-                ? byte_clone : chunk;
             (void) rs_controller_enqueue_kind(vm, controller,
                 &branch_chunk, 1,
                 MAL_READABLE_BYTE_STREAM_CONTROLLER,
                 (const byte *) "ReadableByteStreamController.enqueue called on incompatible receiver",
                 true);
         } else {
-            (void) rs_controller_enqueue(vm, controller, &chunk, 1,
+            (void) rs_controller_enqueue(vm, controller, &branch_chunk, 1,
                 mal_value_new_undefined(), mal_value_new_undefined());
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
@@ -3895,7 +3907,7 @@ static MalValue rs_tee_read_fulfilled(MalVm *vm, MalValue self,
             break;
         }
     }
-    mal_gc_unroot(&byte_clone_span);
+    mal_gc_unroot(&chunk_span);
     return mal_value_new_undefined();
 }
 
@@ -4171,7 +4183,7 @@ static MalValue rs_tee_make_branch(
 }
 
 bool mal_readable_stream_tee(
-    MalVm *vm, MalValue value, MalValue *branch1_out, MalValue *branch2_out) {
+    MalVm *vm, MalValue value, MalValue clone_algorithm, MalValue *branch1_out, MalValue *branch2_out) {
     if (!rs_is_kind(value, MAL_READABLE_STREAM)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Body stream is not a ReadableStream");
@@ -4182,7 +4194,7 @@ bool mal_readable_stream_tee(
     MalValue roots[6] = {
         value, mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(),
+        clone_algorithm,
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, 6);
@@ -4207,6 +4219,7 @@ bool mal_readable_stream_tee(
         slots[i] = mal_value_new_undefined();
     }
     slots[RS_TEE_READER] = roots[1];
+    slots[RS_TEE_CLONE_ALGORITHM] = roots[5];
     slots[RS_TEE_READING] = mal_value_new_boolean(false);
     slots[RS_TEE_CANCELED_1] = mal_value_new_boolean(false);
     slots[RS_TEE_CANCELED_2] = mal_value_new_boolean(false);
@@ -4250,7 +4263,7 @@ static MalValue rs_tee(MalVm *vm, MalValue self, const MalValue *args,
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
-    if (!mal_readable_stream_tee(vm, roots[0], &roots[1], &roots[2])) {
+    if (!mal_readable_stream_tee(vm, roots[0], mal_value_new_undefined(), &roots[1], &roots[2])) {
         mal_gc_unroot(&span);
         return mal_value_new_undefined();
     }

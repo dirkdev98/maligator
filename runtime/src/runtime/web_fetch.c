@@ -2201,6 +2201,83 @@ static MalValue mal_response_get_headers(
     return r->headers;
 }
 
+static MalValue mal_response_clone(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalResponseObject *source = mal_response_this(self);
+    if (source == nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Response.prototype.clone called on incompatible receiver");
+        return mal_value_new_undefined();
+    }
+    if (source->body_used || mal_readable_stream_is_locked(source->body_stream) ||
+        mal_readable_stream_is_disturbed(source->body_stream)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot clone an unusable body");
+        return mal_value_new_undefined();
+    }
+
+    // A byte-only image proves no stream can escape. With observable streams,
+    // even a lazily materialized body must share the tee's cancellation promise.
+    byte *bytes = nullptr;
+    if (source->body != nullptr && mal_fetch_streams == nullptr) {
+        bytes = malloc(source->body_len == 0 ? 1 : source->body_len);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
+        }
+        memcpy(bytes, source->body, source->body_len);
+    }
+    MalResponseObject *clone = mal_response_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_RESPONSE_PROTOTYPE]),
+        source->status, bytes, bytes == nullptr ? 0 : source->body_len);
+    MalValue roots[] = {mal_value_from_response_object(clone), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    clone->status_text = source->status_text;
+    clone->url = source->url;
+    clone->redirected = source->redirected;
+    mal_gc_card(&clone->object.header, clone->status_text);
+    mal_gc_card(&clone->object.header, clone->url);
+    MalHeadersObject *headers = mal_headers_create(vm);
+    clone->headers = mal_value_from_headers_object(headers);
+    mal_gc_card(&clone->object.header, clone->headers);
+    if (mal_value_is_headers_object(source->headers)) {
+        MalHeadersObject *original = mal_value_to_headers_object(source->headers);
+        headers->guard = original->guard;
+        for (i32 i = 0; i < original->count; i++) {
+            if (!mal_headers_append_entry(headers, original->entries[i].name, original->entries[i].value)) {
+                mal_vm_throw_allocation_error(vm);
+                goto failed;
+            }
+        }
+    }
+    if (source->body != nullptr && mal_fetch_streams != nullptr && mal_value_is_undefined(source->body_stream)) {
+        MalFetchBody body;
+        mal_fetch_body_from_value(self, &body);
+        mal_fetch_body_stream(vm, self, &body);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto failed;
+    }
+    if (!mal_value_is_undefined(source->body_stream)) {
+        if (!mal_fetch_streams->tee(vm, source->body_stream, &roots[1], &roots[2])) goto failed;
+        mal_gc_write_barrier(source->body_stream);
+        source->body_stream = roots[1];
+        mal_gc_card(&source->object.header, roots[1]);
+        clone->body_stream = roots[2];
+        mal_gc_card(&clone->object.header, roots[2]);
+        // Both readers now consume the tee. The materialized source owns its bytes.
+        free(source->body);
+        source->body = nullptr;
+        source->body_len = 0;
+        mal_gc_process_release(source->body_charge);
+        source->body_charge = 0;
+    }
+    mal_gc_unroot(&span);
+    return roots[0];
+failed:
+    mal_gc_unroot(&span);
+    return mal_value_new_undefined();
+}
+
 static MalValue mal_fetch_body_get_body(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args;
@@ -4622,6 +4699,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(fetch_members_4, MAL_FETCH_MEMBERS_4)
 #undef MAL_FETCH_MEMBERS_4
 
 #define MAL_FETCH_MEMBERS_5(X) \
+    X(fetch_members_5_clone, "clone", 0, mal_response_clone) \
     X(fetch_members_5_text, "text", 0, mal_response_body_text) \
     X(fetch_members_5_json, "json", 0, mal_response_body_json) \
     X(fetch_members_5_arrayBuffer, "arrayBuffer", 0, mal_response_body_array_buffer) \

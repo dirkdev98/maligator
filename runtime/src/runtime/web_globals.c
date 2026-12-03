@@ -1004,7 +1004,7 @@ static bool mal_sc_stage_transfer_list(
     return ok;
 }
 
-static MalValue mal_web_structured_clone(
+MalValue mal_web_structured_clone(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;

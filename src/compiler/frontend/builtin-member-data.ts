@@ -568,6 +568,7 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		name: "fetch_members_5",
 		family: "fetch",
 		members: [
+			["fetch_members_5_clone", "clone", false],
 			["fetch_members_5_text", "text", false],
 			["fetch_members_5_json", "json", false],
 			["fetch_members_5_arrayBuffer", "arrayBuffer", false],

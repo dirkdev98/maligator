@@ -949,9 +949,8 @@ distinct when measuring text work.
       Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips
       likely subtags, and its week data currently comes through DateTimeFormat.
 
-- [ ] Prioritize Response cloning and object URLs in the WinterTC body and URL work.
-      A cloned response needs independently readable stream branches. Object URLs
-      need a registry shared with fetch and revocation. Check Web Crypto operations
+- [ ] Prioritize object URLs in the WinterTC body and URL work. Object URLs need a
+      registry shared with fetch and revocation. Check Web Crypto operations
       on the exposed objects as well as their prototypes. Follow with URLPattern,
       resource timing and event accessors. Browser storage and navigator services
       need an explicit host scope.

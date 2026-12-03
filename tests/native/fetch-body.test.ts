@@ -66,7 +66,7 @@ it("serves a streamed response through the retained native body methods", () => 
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("200 ok\n");
 }, 120_000);
 
-it("disturbs a byte-backed response without linking Web Streams", async () => {
+it("clones and consumes byte-backed responses without linking Web Streams", async () => {
 	const binary = buildNativeBinary({
 		fixture: "tests/local/fetch-byte-body.mjs",
 		name: "fetch-byte-body",
@@ -75,7 +75,7 @@ it("disturbs a byte-backed response without linking Web Streams", async () => {
 		production: true,
 		toolchainBridge: false,
 	});
-	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("false,AB,true,TypeError\n");
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("false,AB,true,TypeError,AB\n");
 	expect(
 		await matchingNativeSymbols(
 			binary,
@@ -128,6 +128,20 @@ it("slices File bytes into independent Blobs with Web IDL bounds", () => {
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "blob-slice",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	}
+});
+
+it("clones Response metadata and gives each body an independent reader", () => {
+	const fixture = "tests/local/fetch-response-clone.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "fetch-response-clone",
 		mainFile: HOST_MAIN,
 		outDir,
 	});

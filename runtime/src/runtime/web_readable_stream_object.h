@@ -222,6 +222,6 @@ void mal_writable_stream_default_writer_release(MalVm *vm, MalValue value);
 /** Create a distinct stream that forwards reads and cancellation to `value`. */
 MalValue mal_readable_stream_create_proxy(MalVm *vm, MalValue value);
 
-/** Tee `value` into two independently consumable default streams. */
+/** A callable clone algorithm copies default-stream chunks for the second branch. */
 bool mal_readable_stream_tee(
-    MalVm *vm, MalValue value, MalValue *branch1_out, MalValue *branch2_out);
+    MalVm *vm, MalValue value, MalValue clone_algorithm, MalValue *branch1_out, MalValue *branch2_out);
