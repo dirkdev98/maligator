@@ -248,8 +248,13 @@ static MalValue mal_builtin_map_group_by(MalVm *vm, MalValue this_value, const M
         return mal_value_new_undefined();
     }
 
+    // An Array whose iteration nothing can observe skips its %ArrayIterator%; the
+    // record's iterator slot then roots the Array the cursor reads.
+    MalDeferredValuesCursor cursor;
     MalIteratorRecord record;
-    if (arg_count < 1 || !mal_vm_get_iterator(vm, args[0], &record)) {
+    if (mal_vm_deferred_array_values_begin(vm, args[0], &cursor)) {
+        record = (MalIteratorRecord) {.iterator = args[0], .next_method = mal_value_new_undefined()};
+    } else if (!mal_vm_get_iterator(vm, args[0], &record)) {
         return mal_value_new_undefined();
     }
 
@@ -281,12 +286,15 @@ static MalValue mal_builtin_map_group_by(MalVm *vm, MalValue this_value, const M
             mal_vm_throw_error(
                 vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "Map.groupBy exceeded the maximum safe index");
-            mal_vm_iterator_close(vm, &record);
+            if (cursor.active) mal_vm_deferred_values_close(vm, record.iterator, &cursor, false);
+            else mal_vm_iterator_close(vm, &record);
             goto done;
         }
 
         bool done;
-        if (!mal_vm_iterator_step(vm, &record, &roots[2], &done)) {
+        if (!(cursor.active
+                ? mal_vm_deferred_values_step(vm, record.iterator, &cursor, &roots[2], &done)
+                : mal_vm_iterator_step(vm, &record, &roots[2], &done))) {
             goto done;
         }
 
@@ -300,7 +308,8 @@ static MalValue mal_builtin_map_group_by(MalVm *vm, MalValue this_value, const M
             vm, roots[1], mal_value_new_undefined(), callback_args, 2);
         if (completion.kind != MAL_COMPLETION_NORMAL) {
             vm->completion = completion;
-            mal_vm_iterator_close(vm, &record);
+            if (cursor.active) mal_vm_deferred_values_close(vm, record.iterator, &cursor, false);
+            else mal_vm_iterator_close(vm, &record);
             goto done;
         }
         MalMapObject *result = mal_value_to_map_object(roots[0]);
