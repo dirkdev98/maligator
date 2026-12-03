@@ -2221,6 +2221,8 @@ typedef struct MalVm {
      * before any Error exists or a realm retains it. */
     MalValue error_stack_marker;
     MalValue error_callsite_marker;
+    /** Blob URL registrations span the realms of this isolate until revoked. */
+    MalValue blob_url_store;
     MalValue node_http_headers_marker;
     MalValue node_net_timeout_marker;
 #if MAL_REALMS

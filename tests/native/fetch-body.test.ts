@@ -149,3 +149,19 @@ it("clones Response metadata and gives each body an independent reader", () => {
 		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 	}
 });
+
+it("keeps a Blob alive for existing requests when its object URL is revoked", () => {
+	const fixture = "tests/local/blob-object-url.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "blob-object-url",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+	}
+});

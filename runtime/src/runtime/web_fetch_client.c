@@ -25,6 +25,7 @@
 #include "typed_array_object.h"
 #include "utf8.h"
 #include "vm_ops.h"
+#include "web_blob_object.h"
 #include "web_events_object.h"
 #include "web_fetch.h"
 #include "web_headers_object.h"
@@ -1094,6 +1095,121 @@ static MalValue fetch_data_url(MalVm *vm, void *url, MalValue *error) {
     return response;
 }
 
+static void range_skip_space(const c16 **cursor, const c16 *end) {
+    while (*cursor < end && (**cursor == ' ' || **cursor == '\t')) (*cursor)++;
+}
+
+static usize range_digits(const c16 **cursor, const c16 *end) {
+    usize value = 0;
+    while (*cursor < end && mal_ascii_is_digit(**cursor)) {
+        usize digit = (usize) (*(*cursor)++ - '0');
+        value = value > (SIZE_MAX - digit) / 10 ? SIZE_MAX : value * 10 + digit;
+    }
+    return value;
+}
+
+// An oversized suffix gives Fetch a negative starting position. Serialize its
+// mathematical value even when the header has more digits than a machine word.
+static usize range_negative_start(char *out, const c16 *digits, usize count, usize size) {
+    out[0] = '-';
+    for (usize i = count; i > 0; i--) {
+        int digit = (int) (digits[i - 1] - '0') - (int) (size % 10);
+        size /= 10;
+        if (digit < 0) { digit += 10; size++; }
+        out[i] = (char) ('0' + digit);
+    }
+    usize first = 1;
+    while (first < count && out[first] == '0') first++;
+    memmove(out + 1, out + first, count - first + 1);
+    return count - first + 2;
+}
+
+static bool blob_range(MalVm *vm, MalString *value, usize size, usize *offset,
+    usize *limit, MalHeadersObject *headers) {
+    const c16 *units = mal_string_code_units(value);
+    const c16 *end = units + mal_string_length(value);
+    if (end - units < 5 || !mal_ascii_units_equal(units, 5, "bytes")) return false;
+    const c16 *cursor = units + 5;
+    range_skip_space(&cursor, end);
+    if (cursor == end || *cursor++ != '=') return false;
+    range_skip_space(&cursor, end);
+    bool has_start = cursor < end && mal_ascii_is_digit(*cursor);
+    usize start = range_digits(&cursor, end);
+    range_skip_space(&cursor, end);
+    if (cursor == end || *cursor++ != '-') return false;
+    range_skip_space(&cursor, end);
+    const c16 *end_digits = cursor;
+    usize last = range_digits(&cursor, end);
+    bool has_end = cursor > end_digits;
+    if (cursor != end || (!has_start && !has_end)
+        || (has_start && (start >= size || (has_end && start > last)))) return false;
+
+    bool negative = !has_start && last > size;
+    usize capacity = 96 + (negative ? (usize) (end - end_digits) : 0);
+    char *text = malloc(capacity);
+    if (text == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    memcpy(text, "bytes ", 6);
+    usize used = 6;
+    if (negative) {
+        used += range_negative_start(text + used, end_digits, (usize) (end - end_digits), size);
+        // Blob.slice resolves negative indexes relative to its end.
+        *offset = last - size < size ? size - (last - size) : 0;
+    } else {
+        *offset = has_start ? start : size - last;
+        used += (usize) snprintf(text + used, capacity - used, "%zu", *offset);
+    }
+    *limit = has_start && has_end && last < size ? last + 1 : size;
+    if (*limit == 0) used += (usize) snprintf(text + used, capacity - used, "--1/%zu", size);
+    else used += (usize) snprintf(text + used, capacity - used, "-%zu/%zu", *limit - 1, size);
+    mal_headers_append_bytes(vm, headers, "content-range", 13, text, used);
+    free(text);
+    return true;
+}
+
+static MalValue fetch_blob_url(MalVm *vm, void *url, MalRequestObject *request, MalValue *error) {
+    if (!mal_value_is_heap_type(request->url_blob, MAL_HEAP_BLOB_OBJECT)
+        || !mal_string_equals_ascii(mal_value_to_string(request->method), "GET")) {
+        *error = fetch_failure(vm, "unavailable blob URL or unsupported request method");
+        return mal_value_new_undefined();
+    }
+    MalBlobObject *blob = (MalBlobObject *) mal_value_to_heap(request->url_blob);
+    MalHeadersObject *input = mal_value_to_headers_object(request->headers);
+    MalString *range = nullptr;
+    for (i32 i = 0; i < input->count; i++) {
+        if (!mal_string_equals_ascii(input->entries[i].name, "range")) continue;
+        if (range != nullptr) {
+            *error = fetch_failure(vm, "multiple blob URL ranges");
+            return mal_value_new_undefined();
+        }
+        range = input->entries[i].value;
+    }
+    MalHeadersObject *headers = mal_headers_create(vm);
+    MalValue roots[4] = {mal_value_from_headers_object(headers), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    usize offset = 0, limit = blob->length;
+    MalValue result = mal_value_new_undefined();
+    if (range != nullptr && !blob_range(vm, range, blob->length, &offset, &limit, headers)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) *error = fetch_failure(vm, "invalid blob URL range");
+    } else {
+        char length[32];
+        int digits = snprintf(length, sizeof(length), "%zu", limit - offset);
+        mal_headers_append_bytes(vm, headers, "content-length", 14, length, (usize) digits);
+        mal_headers_append_bytes(vm, headers, "content-type", 12, blob->type == nullptr ? "" : blob->type, blob->type_length);
+        roots[1] = mal_readable_stream_from_bytes(vm, offset == 0 ? blob->bytes : blob->bytes + offset, limit - offset);
+        roots[2] = range == nullptr ? fetch_string(vm, "OK", 2) : fetch_string(vm, "Partial Content", 15);
+        roots[3] = url_response_value(vm, url);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            result = mal_fetch_response_new(vm, range == nullptr ? 200 : 206, roots[2], headers, roots[1], roots[3], false);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
+
 /* ---------------------------------------------------------------------------
  * fetch(input, init).
  * --------------------------------------------------------------------------- */
@@ -1162,10 +1278,11 @@ static MalValue fetch_function(
     }
     void *url = url_parse_value(vm, roots[2], nullptr);
     char *protocol = url == nullptr ? nullptr : url_component(url, mal_url_protocol);
-    if (protocol != nullptr && strcmp(protocol, "data:") == 0) {
+    bool blob_scheme = protocol != nullptr && strcmp(protocol, "blob:") == 0;
+    if (blob_scheme || (protocol != nullptr && strcmp(protocol, "data:") == 0)) {
         free(protocol);
         MalValue error = mal_value_new_undefined();
-        roots[3] = fetch_data_url(vm, url, &error);
+        roots[3] = blob_scheme ? fetch_blob_url(vm, url, request, &error) : fetch_data_url(vm, url, &error);
         mal_url_free(url);
         if (vm->completion.kind == MAL_COMPLETION_THROW) error = fetch_take_exception(vm);
         if (!mal_value_is_undefined(error)) {

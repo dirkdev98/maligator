@@ -949,10 +949,8 @@ distinct when measuring text work.
       Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips
       likely subtags, and its week data currently comes through DateTimeFormat.
 
-- [ ] Prioritize object URLs in the WinterTC body and URL work. Object URLs need a
-      registry shared with fetch and revocation. Check Web Crypto operations
-      on the exposed objects as well as their prototypes. Follow with URLPattern,
-      resource timing and event accessors. Browser storage and navigator services
+- [ ] Check Web Crypto operations on the exposed objects as well as their prototypes.
+      Follow with URLPattern, resource timing and event accessors. Browser storage and navigator services
       need an explicit host scope.
 
 - [ ] Rank Node-specific gaps by observable use in packages, starting with public
@@ -1103,7 +1101,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] Complete URL and URLSearchParams Web IDL behavior and broader WPT, starting with
       `url/url-origin.any.js` and `url/url-setters.any.js`, then implement URLPattern.
-      Connect object URLs after Blob lifetime and revocation are defined.
 
 - [ ] Add remaining TextDecoder labels and Web IDL details, and curate the
       encoding/streams WPT, starting with `encoding/api-invalid-label.any.js`,
@@ -1260,9 +1257,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] node:stream: give the pipeline iterator for non-iterable Readables Node's
       async-generator brand. `util.types.isGeneratorObject(source)` should return true.
-
-- [ ] Once `URL.createObjectURL` exists, buffer.resolveObjectURL must look up registered
-      `blob:nodedata:` ids.
 
 - [ ] Trace filesystem callback and Promise requests, TCP handles, connects,
       shutdowns and queued writes in async_hooks. Cover await continuations,

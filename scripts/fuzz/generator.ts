@@ -1536,8 +1536,23 @@ let view = Buffer.from(expected);`,
 			"JSON.stringify([...params])",
 			"new URLSearchParams(url.search).toString()",
 			"rewrite()",
+			"resolveObjectURL(id)?.size",
 		],
 		scenario(choose, operation) {
+			if (operation === "resolveObjectURL(id)?.size")
+				return {
+					imports: 'import { resolveObjectURL } from "node:buffer";',
+					setup: 'const id = URL.createObjectURL(new Blob(["bytes"]));',
+					...change(choose, [
+						["revoke-id", "URL.revokeObjectURL(id);"],
+						[
+							"revoke-another-id",
+							'URL.revokeObjectURL(URL.createObjectURL(new Blob(["other"])));',
+						],
+					]),
+					cleanup: "URL.revokeObjectURL(id);",
+					observations: [],
+				};
 			const value = choose(["!", "é", "x + y"]);
 			const rewrite =
 				operation === "rewrite()"

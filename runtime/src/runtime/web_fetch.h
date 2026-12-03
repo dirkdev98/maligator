@@ -8,6 +8,9 @@ typedef struct MalObject MalObject;
 /** Install the shared web/Node body types and their GC hooks in a host realm. */
 void mal_fetch_types_install(MalVm *vm, MalObject *global_this);
 
+/** Create an independent Blob wrapper from immutable Blob or File data. */
+MalValue mal_blob_copy(MalVm *vm, MalValue value);
+
 typedef struct MalHeadersObject MalHeadersObject;
 
 /**

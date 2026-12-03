@@ -6,12 +6,14 @@
 
 #include "array_object.h"
 #include "builtin_iterator.h"
+#include "entropy.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap.h"
 #include "heap_string.h"
 #include "hex.h"
 #include "intrinsics.h"
+#include "map_object.h"
 #include "mal_url.h" // Rust FFI: ada-url handle + component accessors
 #include "object.h"
 #include "object_ops.h"
@@ -174,6 +176,81 @@ static MalValue url_can_parse(
     }
     return mal_value_new_boolean(mal_url_can_parse(mal_string_code_units(input),
         mal_string_length(input), base_units, base_len, has_base));
+}
+
+#define BLOB_URL_PREFIX "blob:nodedata:"
+#define BLOB_URL_LENGTH (sizeof(BLOB_URL_PREFIX) - 1 + 36)
+
+static MalValue blob_url_lookup(MalVm *vm, MalString *input, bool pathname_only) {
+    if (mal_value_is_undefined(vm->blob_url_store)) return mal_value_new_undefined();
+    MalMapObject *store = mal_value_to_map_object(vm->blob_url_store);
+    if (mal_map_object_size(store) == 0) return mal_value_new_undefined();
+    void *url = mal_url_parse(mal_string_code_units(input), mal_string_length(input), nullptr, 0, false);
+    if (url == nullptr) return mal_value_new_undefined();
+    u8 key[BLOB_URL_LENGTH];
+    bool fits;
+    if (pathname_only) {
+        memcpy(key, "blob:", 5);
+        fits = mal_url_pathname(url, key + 5, sizeof(key) - 5) == (i32) sizeof(key) - 5;
+    } else {
+        mal_url_set_hash(url, nullptr, 0, true);
+        fits = mal_url_href(url, key, sizeof(key)) == (i32) sizeof(key);
+    }
+    mal_url_free(url);
+    if (!fits || memcmp(key, BLOB_URL_PREFIX, sizeof(BLOB_URL_PREFIX) - 1) != 0)
+        return mal_value_new_undefined();
+    MalString *id = mal_string_new_ascii(&vm->heap, (const byte *) key, sizeof(key));
+    return mal_map_object_get(store, mal_value_from_string(id));
+}
+
+MalValue mal_blob_url_resolve(MalVm *vm, MalString *input) {
+    return blob_url_lookup(vm, input, false);
+}
+
+MalValue mal_blob_url_resolve_node(MalVm *vm, MalString *input) {
+    return blob_url_lookup(vm, input, true);
+}
+
+static MalValue url_create_object_url(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt; (void) callee;
+    if (argc < 1 || !mal_value_is_heap_type(args[0], MAL_HEAP_BLOB_OBJECT)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "createObjectURL requires a Blob");
+        return mal_value_new_undefined();
+    }
+    u8 bytes[16];
+    if (mal_host_entropy_uuid(bytes, false) != 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Object URL entropy unavailable");
+        return mal_value_new_undefined();
+    }
+    if (mal_value_is_undefined(vm->blob_url_store)) {
+        vm->blob_url_store = mal_value_from_map_object(mal_map_object_new(&vm->heap, nullptr));
+    }
+    char text[BLOB_URL_LENGTH + 1] = BLOB_URL_PREFIX;
+    usize pos = sizeof(BLOB_URL_PREFIX) - 1;
+    for (usize i = 0; i < sizeof(bytes); i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) text[pos++] = '-';
+        mal_hex_encode_byte_lower((byte) bytes[i], text + pos);
+        pos += 2;
+    }
+    MalValue key = mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) text, pos));
+    MalRootSpan root;
+    mal_gc_root(&root, &key, 1);
+    mal_map_object_set(mal_value_to_map_object(vm->blob_url_store), key, args[0]);
+    mal_gc_unroot(&root);
+    return key;
+}
+
+static MalValue url_revoke_object_url(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt; (void) callee;
+    MalString *input;
+    if (argc < 1) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "revokeObjectURL requires a URL");
+    } else if (mal_vm_to_string(vm, args[0], &input) && !mal_value_is_undefined(vm->blob_url_store)) {
+        mal_map_object_delete(mal_value_to_map_object(vm->blob_url_store), mal_value_from_string(input));
+    }
+    return mal_value_new_undefined();
 }
 
 /* Getter: `get <name>()` returning a URL component. */
@@ -1369,10 +1446,21 @@ static void url_define_accessor(MalVm *vm, MalObject *proto, const byte *name,
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(url_members_1, MAL_URL_MEMBERS_1)
 #undef MAL_URL_MEMBERS_1
 
+static void url_define_static_method(MalVm *vm, MalObject *object, const byte *name,
+    i32 arity, MalNativeFunctionCallback callback) {
+    MalNativeFunctionObject *method = mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, name), arity, callback);
+    mal_intrinsic_define_data(vm, object, name, mal_value_from_native_function_object(method),
+        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+}
+
 #define MAL_URL_MEMBERS_2(X) \
-    X(url_members_2_canParse, "canParse", 1, url_can_parse) \
-    X(url_members_2_parse, "parse", 1, url_parse)
-MAL_DEFINE_BUILTIN_MEMBER_GROUP(url_members_2, MAL_URL_MEMBERS_2)
+    X(url_members_2_createObjectURL, "createObjectURL", url_define_static_method, 1, url_create_object_url) \
+    X(url_members_2_revokeObjectURL, "revokeObjectURL", url_define_static_method, 1, url_revoke_object_url) \
+    X(url_members_2_canParse, "canParse", url_define_static_method, 1, url_can_parse) \
+    X(url_members_2_parse, "parse", url_define_static_method, 1, url_parse)
+MAL_DEFINE_CUSTOM_MEMBER_GROUP(url_members_2, MAL_URL_MEMBERS_2)
 #undef MAL_URL_MEMBERS_2
 
 #define MAL_URL_MEMBERS_3(X) \

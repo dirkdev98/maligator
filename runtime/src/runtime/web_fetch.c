@@ -22,6 +22,7 @@
 #include "gc_process.h"
 #include "web_headers_object.h"
 #include "web_blob_object.h"
+#include "web_url_object.h"
 #include "web_form_data_object.h"
 #include "heap.h"
 #include "heap_string.h"
@@ -1303,6 +1304,31 @@ static bool mal_blob_slice_bound(MalVm *vm, MalValue value, usize length, usize 
     return true;
 }
 
+static MalValue mal_blob_copy_range(MalVm *vm, MalBlobObject *blob, usize start, usize length,
+    char *type, usize type_length) {
+    byte *bytes = malloc(length == 0 ? 1 : length);
+    if (bytes == nullptr) {
+        free(type);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    if (length > 0) memcpy(bytes, blob->bytes + start, length);
+    return mal_fetch_from_blob(mal_blob_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE]), bytes, length, type, type_length));
+}
+
+MalValue mal_blob_copy(MalVm *vm, MalValue value) {
+    MalBlobObject *blob = mal_fetch_to_blob(value);
+    char *type = malloc(blob->type_length + 1);
+    if (type == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    if (blob->type_length > 0) memcpy(type, blob->type, blob->type_length);
+    type[blob->type_length] = 0;
+    return mal_blob_copy_range(vm, blob, 0, blob->length, type, blob->type_length);
+}
+
 static MalValue mal_blob_slice(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) nt; (void) callee;
@@ -1317,16 +1343,7 @@ static MalValue mal_blob_slice(
     usize type_length;
     if (!mal_blob_normalize_type(vm, argc >= 3 ? args[2] : mal_value_new_undefined(),
             &type, &type_length)) return mal_value_new_undefined();
-    usize length = end > start ? end - start : 0;
-    byte *bytes = malloc(length == 0 ? 1 : length);
-    if (bytes == nullptr) {
-        free(type);
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    if (length > 0) memcpy(bytes, blob->bytes + start, length);
-    return mal_fetch_from_blob(mal_blob_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_BLOB_PROTOTYPE]), bytes, length, type, type_length));
+    return mal_blob_copy_range(vm, blob, start, end > start ? end - start : 0, type, type_length);
 }
 
 static MalValue mal_blob_text(
@@ -2148,7 +2165,7 @@ static MalValue mal_response_get_type(
             "Response getter called on incompatible receiver");
         return mal_value_new_undefined();
     }
-    const char *type = r->status == 0 ? "error" : "default";
+    const char *type = r->status == 0 ? "error" : mal_value_is_string(r->url) ? "basic" : "default";
     return mal_value_from_string(mal_string_new_ascii(&vm->heap, type, strlen(type)));
 }
 
@@ -2600,6 +2617,7 @@ MalRequestObject *mal_request_object_new(MalHeap *heap, MalObject *prototype) {
     r->body_used = false;
     r->method = mal_value_new_undefined();
     r->url = mal_value_new_undefined();
+    r->url_blob = mal_value_new_undefined();
     r->headers = mal_value_new_undefined();
     r->referrer = mal_value_new_undefined();
     r->referrer_policy = mal_value_new_undefined();
@@ -2640,6 +2658,7 @@ static void mal_request_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(request->body_stream);
     mal_gc_mark_value(request->method);
     mal_gc_mark_value(request->url);
+    mal_gc_mark_value(request->url_blob);
     mal_gc_mark_value(request->headers);
     mal_gc_mark_value(request->referrer);
     mal_gc_mark_value(request->referrer_policy);
@@ -2925,6 +2944,8 @@ static MalValue mal_request_constructor(
         source_request = src;
         slots[1] = mal_request_method(vm, src);
         slots[2] = mal_request_url(vm, src);
+        r->url_blob = src->url_blob;
+        mal_gc_card(&r->object.header, r->url_blob);
         slots[3] = mal_request_headers(vm, src);
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto request_error;
         slots[6] = src->referrer;
@@ -2959,6 +2980,8 @@ static MalValue mal_request_constructor(
             goto request_error;
         }
         slots[2] = mal_value_from_string(u);
+        r->url_blob = mal_blob_url_resolve(vm, u);
+        mal_gc_card(&r->object.header, r->url_blob);
     }
 
     if (argc >= 2 && mal_value_is_object(args[1])) {
@@ -3289,6 +3312,8 @@ static MalValue mal_request_clone(
     }
     clone->method = mal_request_method(vm, source);
     clone->url = mal_request_url(vm, source);
+    clone->url_blob = source->url_blob;
+    mal_gc_card(&clone->object.header, clone->url_blob);
     MalValue source_headers = mal_request_headers(vm, source);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_gc_unroot(&rs);

@@ -506,8 +506,10 @@ export const BUILTIN_MEMBER_GROUPS: ReadonlyArray<{
 		name: "url_members_2",
 		family: "url",
 		members: [
-			["url_members_2_canParse", "canParse", false],
-			["url_members_2_parse", "parse", false],
+			["url_members_2_createObjectURL", "createObjectURL", true],
+			["url_members_2_revokeObjectURL", "revokeObjectURL", true],
+			["url_members_2_canParse", "canParse", true],
+			["url_members_2_parse", "parse", true],
 		],
 	},
 	{

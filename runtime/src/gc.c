@@ -2889,6 +2889,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_mark_value(vm->allocation_error);
     mal_gc_mark_value(vm->error_stack_marker);
     mal_gc_mark_value(vm->error_callsite_marker);
+    mal_gc_mark_value(vm->blob_url_store);
     mal_gc_mark_value(vm->node_http_headers_marker);
     mal_gc_mark_value(vm->node_net_timeout_marker);
     mal_gc_mark_value(vm->async_resource_key);

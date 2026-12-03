@@ -33,6 +33,8 @@
 #include "value_ops.h"
 #include "vm_ops.h"
 #include "web_surface.h"
+#include "web_fetch.h"
+#include "web_url_object.h"
 
 #define MAL_BUFFER_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
@@ -1077,16 +1079,15 @@ static int mal_transcode(const u8 *bytes, usize length, MalTranscodeEncoding fro
     return 0;
 }
 
-/* lib/internal/blob.js resolveObjectURL. The runtime has no URL.createObjectURL, so no
- * "blob:nodedata:" id is ever registered and every URL resolves to undefined. */
 static MalValue mal_buffer_resolve_object_url(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee
 ) {
     (void) self; (void) new_target; (void) callee;
     MalString *url;
-    (void) mal_vm_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &url);
-    return mal_value_new_undefined();
+    if (!mal_vm_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &url)) return mal_value_new_undefined();
+    MalValue blob = mal_blob_url_resolve_node(vm, url);
+    return mal_value_is_undefined(blob) ? blob : mal_blob_copy(vm, blob);
 }
 
 /* lib/buffer.js transcode over node_i18n.cc. */

@@ -22,6 +22,7 @@ typedef struct MalRequestObject {
     MalValue body_stream; // lazily-created ReadableStream, or undefined
     MalValue method;
     MalValue url;
+    MalValue url_blob; // retained when the Request URL record is parsed
     MalValue headers;
     MalValue referrer;
     MalValue referrer_policy;

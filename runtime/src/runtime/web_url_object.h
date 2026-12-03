@@ -48,5 +48,10 @@ typedef struct MalUrlSearchParamsIteratorObject {
 
 typedef struct MalVm MalVm;
 
+/** Request URL records retain the resolved entry across subsequent revocation. */
+MalValue mal_blob_url_resolve(MalVm *vm, MalString *input);
+/** Node buffer looks up the opaque pathname, ignoring the query and fragment. */
+MalValue mal_blob_url_resolve_node(MalVm *vm, MalString *input);
+
 /* Install URL + URLSearchParams on globalThis (host entry only). */
 void mal_url_install(MalVm *vm, MalObject *global_this);

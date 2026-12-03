@@ -1514,7 +1514,7 @@ const buffer = exportsWithContracts(
 	[nativeConstructor("File"), "File"],
 	[returned(STRING), "atob", "btoa"],
 	[returned(BOOLEAN), "isAscii", "isUtf8"],
-	[returned(UNDEFINED), "resolveObjectURL"],
+	[returned(OBJECT | UNDEFINED), "resolveObjectURL"],
 );
 withInputs(
 	buffer,
