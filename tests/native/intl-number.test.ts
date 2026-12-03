@@ -37,14 +37,18 @@ describe.each(["compiled", "interpreted"] as const)("%s NumberFormat", (backend)
 				}).trim(),
 			).toBe("ok");
 	});
-	it.each(["protocol", "parts", "currency"])(
+	it.each(["protocol", "parts", "currency", "notation"])(
 		"observes %s through the public formatter",
 		(scenario) => {
 			const env = { NUMBER_SCENARIO: scenario, MAL_HOST_GC: "1" };
-			const expected = execFileSync(process.execPath, ["--expose-gc", fixture], {
-				encoding: "utf8",
-				env: { ...process.env, ...env },
-			});
+			const expected = execFileSync(
+				process.execPath,
+				["--expose-gc", fixture, "--node-oracle"],
+				{
+					encoding: "utf8",
+					env: { ...process.env, ...env },
+				},
+			);
 			for (const gcEnv of gcEnvironments)
 				expect(runToStdout(pair[backend], { env: { ...env, ...gcEnv } })).toBe(expected);
 		},

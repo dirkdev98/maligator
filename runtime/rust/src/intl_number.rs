@@ -2,6 +2,9 @@
 mod currency;
 #[path = "intl_number_symbols.rs"]
 mod special_symbols;
+#[path = "intl_notation.rs"]
+mod notation;
+use notation::Compact;
 use currency::CurrencyFormat;
 use icu_experimental::dimension::currency::CurrencyType;
 use alloc::{boxed::Box, string::String};
@@ -15,6 +18,25 @@ use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
 use icu_provider::prelude::*;
 use core::cell::RefCell;
 use writeable::Writeable;
+
+fn localized<M: DataMarker>(
+    provider: &impl DataProvider<M>,
+    prefs: icu_decimal::DecimalFormatterPreferences,
+) -> Result<DataPayload<M>, DataError> {
+    let locale = M::make_locale(prefs.locale_preferences);
+    let mut request = DataRequest::default();
+    if let Some(id) = prefs.nu_id(&locale) {
+        request.id = id;
+        request.metadata.silent = true;
+        if let Some(response) = provider.load(request).allow_identifier_not_found()? {
+            return Ok(response.payload);
+        }
+    }
+    Ok(provider.load(DataRequest {
+        id: DataIdentifierBorrowed::for_locale(&locale),
+        ..Default::default()
+    })?.payload)
+}
 
 struct NumberProvider {
     decimal: DecimalProvider,
@@ -54,6 +76,8 @@ struct NumberPlan {
     style: i32,
     notation: i32,
     compact_display: i32,
+    compact: Option<Box<Compact>>,
+    exponent_separator: &'static str,
     unit: Option<Box<NumberUnit>>,
     currency: Option<Box<CurrencyFormat>>,
     data_locale: DataLocale,
@@ -112,7 +136,7 @@ impl NumberPlan {
         }
     }
 
-    fn special_symbols(&self) -> (&'static str, &'static str) {
+    fn special_symbols(&self) -> (&'static str, &'static str, &'static str) {
         let fallbacker = icu_locale::LocaleFallbacker::new().for_config(DecimalSymbolsV1::INFO.fallback_config);
         let mut fallback = fallbacker.fallback_for(self.data_locale.clone());
         loop {
@@ -120,7 +144,7 @@ impl NumberPlan {
             if let Some(symbols) = special_symbols::special(&locale.write_to_string(), self.numbering.as_str()) {
                 return symbols;
             }
-            if locale.is_unknown() { return ("NaN", "∞"); }
+            if locale.is_unknown() { return ("NaN", "∞", "E"); }
             fallback.step();
         }
     }
@@ -128,6 +152,7 @@ impl NumberPlan {
     fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
             + self.currency.as_ref().map_or(0, |_| core::mem::size_of::<CurrencyFormat>())
+            + self.compact.as_ref().map_or(0, |_| core::mem::size_of::<Compact>())
             + self.locale.capacity()
             + self.numbering.as_str().len()
             + self.unit.as_ref().map_or(0, |unit| {
@@ -304,7 +329,15 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
         };
         Some(Box::new(currency))
     } else { None };
-    let plan = Box::new(NumberPlan {
+    let compact = if notation == 3 {
+        let Ok(patterns) = Compact::new(prefs, compact_display == 1) else {
+            return core::ptr::null_mut();
+        };
+        Some(Box::new(patterns))
+    } else { None };
+    let mut plan = Box::new(NumberPlan {
+        compact,
+        exponent_separator: "E",
         data_locale: DecimalSymbolsV1::make_locale(prefs.locale_preferences),
         currency,
         formatter,
@@ -319,6 +352,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
         sign_display,
         rounding,
     });
+    if matches!(notation, 1 | 2) { plan.exponent_separator = plan.special_symbols().2; }
     if !resolved.is_null() {
         unsafe {
             *resolved = plan.resolved();
@@ -370,17 +404,22 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
         kind: 0,
         unit: -1,
     };
-    let mut number = match plan.rounding.operand(token, kind, radix, plan.style == 1) {
+    let exponent_for = |magnitude: i16| match plan.notation {
+        1 => magnitude,
+        2 => magnitude.div_euclid(3) * 3,
+        _ => plan.compact.as_ref().map_or(0, |compact| compact.exponent(magnitude)),
+    };
+    let (mut number, magnitude, exponent) = match plan.rounding.operand(token, kind, radix, plan.style == 1, exponent_for) {
         Ok(decimal) => decimal,
         Err(special @ 3..=5) => {
             kind = special;
-            Decimal::from(match special { 3 => 0, 5 => -1, _ => 1 })
+            (Decimal::from(match special { 3 => 0, 5 => -1, _ => 1 }), 0, 0)
         }
         Err(_) => return -1,
     };
     number.apply_sign_display(crate::intl::sign_display_from_code(plan.sign_display));
     let sign = number.sign;
-    if plan.currency.is_some() {
+    if plan.currency.is_some() || plan.notation != 0 {
         number.set_sign(Sign::None);
     }
     let decimal = (kind < 3).then_some(&number);
@@ -392,12 +431,28 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
     };
     let numeric = |sink: &mut Sink<'_>| {
         use fmt::Write;
-        if let Some(decimal) = decimal {
-            return plan.formatter.format(decimal).write_to_parts(sink);
-        }
         let (prefix, suffix, sign_kind) = if plan.currency.is_some() { ("", "", 0) } else { affixes };
+        if let Some(decimal) = decimal {
+            let digits = |s: &mut Sink<'_>| plan.formatter.format(decimal).write_to_parts(s);
+            if plan.notation == 0 { return digits(sink); }
+            sink.tagged(sign_kind, |s| s.write_str(prefix))?;
+            if let Some(compact) = &plan.compact {
+                compact.write(decimal, magnitude, sink, digits)?;
+            } else {
+                digits(sink)?;
+                sink.tagged(26, |s| s.write_str(plan.exponent_separator))?;
+                if exponent < 0 {
+                    sink.tagged(27, |s| s.write_str(strings.minus_sign_prefix()))?;
+                }
+                sink.tagged(28, |s| write!(s, "{}", exponent.unsigned_abs()))?;
+                if exponent < 0 {
+                    sink.tagged(27, |s| s.write_str(strings.minus_sign_suffix()))?;
+                }
+            }
+            return sink.tagged(sign_kind, |s| s.write_str(suffix));
+        }
         sink.tagged(sign_kind, |s| s.write_str(prefix))?;
-        let (nan, infinity) = plan.special_symbols();
+        let (nan, infinity, _) = plan.special_symbols();
         let (part, text) = if kind == 3 { (7, nan) } else { (8, infinity) };
         sink.tagged(part, |s| s.write_str(text))?;
         sink.tagged(sign_kind, |s| s.write_str(suffix))

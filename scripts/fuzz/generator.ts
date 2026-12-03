@@ -1706,8 +1706,29 @@ const params = url.searchParams;${rewrite}`,
 			"rules.selectRange(start, end)",
 			"money.format(n)",
 			"JSON.stringify(money.formatToParts(n))",
+			"JSON.stringify(notation.formatToParts(n))",
 		],
 		scenario(choose, operation) {
+			if (operation.includes("notation.")) {
+				const locale = choose(["en-US", "de-DE", "ja-JP", "fr-FR", "hi-IN"]);
+				const options = {
+					notation: choose(["scientific", "engineering", "compact"]),
+					compactDisplay: choose(["short", "long"]),
+					roundingPriority: choose(["auto", "morePrecision", "lessPrecision"]),
+					maximumSignificantDigits: 3,
+					maximumFractionDigits: 1,
+				};
+				return {
+					intl: true,
+					setup: `const notation = new Intl.NumberFormat(${JSON.stringify(locale)}, ${JSON.stringify(options)}); let n = 0;`,
+					...change(choose, [
+						["rounds-up", "n = 999950;"],
+						["negative-exponent", 'n = "-1.235e-30";'],
+						["regional-magnitude", "n = 12345678;"],
+					]),
+					observations: [["formatted", "notation.format(n)"]],
+				};
+			}
 			if (operation.includes("money.")) {
 				const locale = choose(["en-US", "de-DE", "ja-JP", "fr-FR", "nl-NL"]);
 				const currency = choose(["USD", "EUR", "JPY", "GBP", "BHD", "ZZZ"]);

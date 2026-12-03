@@ -73,7 +73,8 @@ impl NumberRounding {
         kind: i32,
         radix: u32,
         percent: bool,
-    ) -> Result<Decimal, i32> {
+        exponent_for: impl Fn(i16) -> i16,
+    ) -> Result<(Decimal, i16, i16), i32> {
         let converted;
         let token = match kind {
             0 => text,
@@ -84,12 +85,31 @@ impl NumberRounding {
             2 => b"-0",
             _ => return Err(kind),
         };
-        let mut decimal = self.decimal(token, percent)?;
-        self.round(&mut decimal);
-        Ok(decimal)
+        let (mut value, mut magnitude, mut exponent) =
+            self.decimal(token, percent, &exponent_for)?;
+        // ComputeExponent probes the absolute value. Directed rounding of a negative
+        // operand can therefore choose a different coefficient from this probe.
+        if !value.is_zero() && exponent_for(magnitude + 1) != exponent {
+            let mut probe = value.clone();
+            probe.set_sign(Sign::None);
+            self.round(&mut probe);
+            if !probe.is_zero() && probe.nonzero_magnitude_start() != magnitude - exponent {
+                magnitude += 1;
+                let next = exponent_for(magnitude);
+                value.multiply_pow10(exponent - next);
+                exponent = next;
+            }
+        }
+        self.round(&mut value);
+        Ok((value, magnitude, exponent))
     }
 
-    fn decimal(&self, text: &[u8], percent: bool) -> Result<Decimal, i32> {
+    fn decimal(
+        &self,
+        text: &[u8],
+        percent: bool,
+        exponent_for: impl Fn(i16) -> i16,
+    ) -> Result<(Decimal, i16, i16), i32> {
         let negative = text.first() == Some(&b'-');
         let unsigned = if matches!(text.first(), Some(b'-' | b'+')) {
             &text[1..]
@@ -132,7 +152,7 @@ impl NumberRounding {
             if negative {
                 zero.set_sign(Sign::Negative);
             }
-            return Ok(zero);
+            return Ok((zero, 0, 0));
         };
         let leading_digits = coefficient[..first].iter().filter(|&&c| c != b'.').count();
         let magnitude = (integer_digits as i64)
@@ -154,9 +174,11 @@ impl NumberRounding {
             if negative {
                 zero.set_sign(Sign::Negative);
             }
-            return Ok(zero);
+            return Ok((zero, 0, 0));
         }
-        let magnitude = magnitude + if percent { 2 } else { 0 };
+        let original_magnitude = magnitude as i16 + if percent { 2 } else { 0 };
+        let notation_exponent = exponent_for(original_magnitude);
+        let magnitude = i64::from(original_magnitude - notation_exponent);
         let significant_position = magnitude - i64::from(self.max_significant) + 1;
         let fraction_position = -i64::from(self.max_fraction);
         let position = if self.priority != 0 {
@@ -166,7 +188,7 @@ impl NumberRounding {
         } else {
             fraction_position
         };
-        // Only standard-notation rounding consumes this representation. Two guard
+        // On the scaled coefficient, two guard
         // positions and a sticky tail preserve grid equality and every midpoint,
         // even when a long significand is cancelled by its source exponent.
         let cut = magnitude.min(position - 2);
@@ -198,7 +220,7 @@ impl NumberRounding {
         if negative {
             decimal.set_sign(Sign::Negative);
         }
-        Ok(decimal)
+        Ok((decimal, original_magnitude, notation_exponent))
     }
 
     fn fraction(&self, value: &mut Decimal) {

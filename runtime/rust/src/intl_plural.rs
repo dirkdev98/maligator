@@ -72,7 +72,7 @@ pub struct NumericOperand {
 impl PluralPlan {
     unsafe fn operand(&self, input: &NumericOperand) -> Result<Decimal, i32> {
         let bytes = unsafe { crate::ffi::nullable_slice(input.text, input.length) };
-        self.rounding.operand(bytes, input.kind, input.radix, false)
+        self.rounding.operand(bytes, input.kind, input.radix, false, |_| 0).map(|(value, _, _)| value)
     }
 
     fn category(&self, input: &Result<Decimal, i32>) -> PluralCategory {

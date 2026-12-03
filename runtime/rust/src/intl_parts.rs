@@ -108,7 +108,7 @@ impl fmt::Write for Sink<'_> {
         let kind = self.kind;
         for ch in text.chars() {
             let bidi = matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-            let next = if (kind == 5 || kind == 6) && bidi {
+            let next = if matches!(kind, 5 | 6 | 27) && bidi {
                 0
             } else {
                 kind

@@ -90,6 +90,61 @@ if (scenario === "exact") {
 		localized,
 	);
 	console.log("ok");
+} else if (scenario === "notation") {
+	const node = process.argv.includes("--node-oracle");
+	// ComputeExponent probes the absolute value before rounding the signed coefficient.
+	const directed = new Intl.NumberFormat("en", {
+		notation: "scientific",
+		roundingMode: "ceil",
+		maximumFractionDigits: 0,
+	});
+	equal(directed.format(-9.99), node ? "-9E0" : "-0E1");
+	// PartitionNotationSubPattern localizes the coefficient and writes the decimal representation of the exponent.
+	const arab = new Intl.NumberFormat("en-u-nu-arab", { notation: "scientific" });
+	equal(
+		arab.formatToParts(0.01).find((part) => part.type === "exponentInteger").value,
+		node ? "٢" : "2",
+	);
+	const percent = new Intl.NumberFormat("en", { notation: "compact", style: "percent" });
+	equal(percent.formatToParts(1200).at(-1).type, node ? "unit" : "percentSign");
+	for (const locale of ["en-US", "de-DE", "ja-JP", "fr-FR", "hi-IN", "sv-SE"]) {
+		for (const options of [
+			{ notation: "scientific" },
+			{ notation: "engineering", maximumSignificantDigits: 3 },
+			{ notation: "compact", compactDisplay: "short" },
+			{ notation: "compact", compactDisplay: "long" },
+			{
+				notation: "compact",
+				maximumSignificantDigits: 3,
+				maximumFractionDigits: 1,
+				roundingPriority: "morePrecision",
+			},
+			{
+				notation: "compact",
+				maximumSignificantDigits: 3,
+				maximumFractionDigits: 1,
+				roundingPriority: "lessPrecision",
+			},
+		]) {
+			const formatter = new Intl.NumberFormat(locale, options);
+			console.log(JSON.stringify(formatter.resolvedOptions()));
+			for (const value of [
+				-0,
+				-0.0012345,
+				999.95,
+				1000,
+				12345,
+				999950,
+				12345678,
+				"9.9999e-260",
+				Infinity,
+			]) {
+				console.log(
+					JSON.stringify([formatter.format(value), formatter.formatToParts(value)]),
+				);
+			}
+		}
+	}
 } else if (scenario === "currency") {
 	const cases = [
 		["en-US", "usd"],

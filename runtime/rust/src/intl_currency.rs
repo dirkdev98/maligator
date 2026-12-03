@@ -61,24 +61,6 @@ pub(super) fn decimal_symbols(
     Ok(optional::<CurrencyDecimalSymbolsV1>(request.id.locale, attrs)?.map(|p| p.cast()))
 }
 
-fn localized<M: DataMarker>(prefs: DecimalFormatterPreferences) -> Result<DataPayload<M>, DataError>
-where
-    Baked: DataProvider<M>,
-{
-    let locale = M::make_locale(prefs.locale_preferences);
-    if let Some(id) = prefs.nu_id(&locale) {
-        if let Some(payload) = optional(id.locale, id.marker_attributes)? {
-            return Ok(payload);
-        }
-    }
-    Ok(Baked
-        .load(DataRequest {
-            id: DataIdentifierBorrowed::for_locale(&locale),
-            ..Default::default()
-        })?
-        .payload)
-}
-
 enum CurrencyData {
     Symbol(
         DataPayload<CurrencyEssentialsV1>,
@@ -138,9 +120,9 @@ impl CurrencyFormat {
                 )?
             };
             if symbol.as_ref().is_some_and(|s| s.get().as_str().is_empty()) {
-                CurrencyData::Hidden(localized(prefs)?)
+                CurrencyData::Hidden(super::localized(&Baked, prefs)?)
             } else {
-                CurrencyData::Symbol(localized(prefs)?, symbol)
+                CurrencyData::Symbol(super::localized(&Baked, prefs)?, symbol)
             }
         };
         Ok(Self {

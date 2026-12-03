@@ -884,8 +884,7 @@ distinct when measuring text work.
       extensions and observable option coercion. Provider fallback alone does not prove
       that a locale is supported.
 
-- [ ] Finish Intl NumberFormat currency formatting, scientific/engineering/compact
-      notation, ranges and localized nonfinite/percent affixes; and DateTimeFormat
+- [ ] Finish Intl NumberFormat ranges and localized nonfinite/percent affixes; and DateTimeFormat
       exact style/component selection, calendar/time-zone options, fractional fields and
       interval parts. Keep reusable native plans and measure constructor cost,
       steady-state formatting and retained memory together.

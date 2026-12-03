@@ -2858,7 +2858,7 @@ static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length,
     MalArrayObject *parts = mal_intrinsic_new_array(vm, 0);
     roots[1] = mal_value_from_array_object(parts);
     (void) mal_array_object_fresh_dense_reserve_exact(parts, (u32) span_count);
-    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency"};
+    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency", "compact", "exponentSeparator", "exponentMinusSign", "exponentInteger"};
     static const char *const UNITS[] = {"year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
     u32 index = 0;
     for (usize i = 0; i < span_count; i++) {
