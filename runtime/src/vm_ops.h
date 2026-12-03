@@ -1617,8 +1617,13 @@ static_assert(sizeof(MalPropertyStubEntry) == 24,
 /** Direct-mapped index for (shape, key) in the stub cache. */
 static inline u32 mal_stub_hash(const struct MalShape *shape, MalValue key) {
     // Heap size classes make nearby shapes share many low address bits, so the row comes
-    // from the product's high bits, which every input bit reaches, with one multiply.
-    u64 h = ((u64) (uptr) shape + ((u64) key << 1)) * UINT64_C(0x9e3779b97f4a7c15);
+    // from the product's high bits, which every input bit reaches. Shapes and key atoms
+    // are both allocated in runs with small strides, so a plain sum of the two addresses
+    // repeats across different (shape, key) pairs, and those pairs would evict each other
+    // on every probe of a record loop. Multiplying the key first spreads its differences
+    // over the whole word, where nearby shape addresses cannot cancel them.
+    u64 h = ((u64) (uptr) shape ^ ((u64) key * UINT64_C(0xff51afd7ed558ccd))) *
+        UINT64_C(0x9e3779b97f4a7c15);
     return (u32) (h >> (64 - MAL_STUB_CACHE_BITS));
 }
 

@@ -3674,12 +3674,89 @@ mal_vm_property_try_load_static_callable(
     MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_rows_full(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+);
+
+/**
+ * The megamorphic stub probe for sites the frameless tier below declines. A site still
+ * keyed by its baked constant maps it to the VM atom the stub rows speak, and a hit
+ * records its row through the general update, which also covers rows the rotation
+ * cannot hold.
+ */
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_megamorphic_full(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    if (vm->property_stub != nullptr && mal_value_is_string(ic->key)) {
+        MalValue key = ic->key;
+        const MalString *name = mal_value_to_string(key);
+        if (!name->property_atom && name->header.storage == MAL_HEAP_STORAGE_IMMORTAL) {
+            MalString *atom = mal_vm_string_constant_atom(vm, name);
+            if (atom != nullptr) key = mal_value_from_string(atom);
+        }
+        const MalPropertyStubEntry *entry =
+            &vm->property_stub[mal_stub_hash(object->shape, key)];
+        if (entry->shape == object->shape && entry->key == key) {
+            MAL_PERF_COUNT(ic_load_mega_hits);
+            mal_vm_record_own_slot(ic, object->shape, key, entry->slot);
+            return (MalStaticPropertyProbeResult) {
+                .hit = true, .value = mal_object_field_load(object, entry->slot)};
+        }
+    }
+    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+}
+
+/**
+ * A megamorphic own-slot site misses its inline rows on most receivers of a record loop.
+ * Its polymorphic rows and the shared stub answer them before the mode dispatch and the
+ * general row search. Anything that needs a call leaves through a tail call, so a hit
+ * spills none of the registers preserve_most makes a calling tier save.
+ */
+static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
+mal_vm_property_try_load_static_megamorphic(
+    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
+) {
+    MalValue value;
+    if (mal_vm_object_try_load_polymorphic(object, ic->key, ic, false, &value)) {
+        return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
+    }
+    const MalPropertyStubEntry *stub = vm->property_stub;
+    MalValue key = ic->key;
+    const u8 slot = ic->slot;
+    if (stub == nullptr || !mal_value_is_string(key) ||
+        !mal_value_to_string(key)->property_atom || ic->shape == nullptr || ic->prim_kind != 0 ||
+        slot == MAL_IC_VALUE_SLOT) {
+        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_megamorphic_full(
+            vm, receiver, object, ic);
+    }
+    const MalPropertyStubEntry *entry = &stub[mal_stub_hash(object->shape, key)];
+    if (entry->shape != object->shape || entry->key != key) {
+        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+    }
+    MAL_PERF_COUNT(ic_load_mega_hits);
+    if (ic->shape != object->shape) {
+        // The polymorphic rows already missed, so the hit only rotates the two inline
+        // rows to keep an alternating pair of shapes inline.
+        ic->poly_shape[0] = ic->shape;
+        mal_ic_set_poly_slot(ic, 0, slot);
+        ic->shape = object->shape;
+        ic->slot = (u8) entry->slot;
+    }
+    return (MalStaticPropertyProbeResult) {
+        .hit = true, .value = mal_object_field_load(object, entry->slot)};
+}
+
 // Keep the same signature so unhandled modes can transfer without a caller frame.
 static inline __attribute__((always_inline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_mode(
     MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
 ) {
     const u8 mode = ic->mode;
+    if (mode == MAL_IC_MODE_SHAPE && ic->megamorphic && object != nullptr) {
+        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_megamorphic(vm, receiver, object, ic);
+    }
     if (mode == MAL_IC_MODE_PRIMITIVE_VALUE) {
         MalValue value;
         if (mal_vm_primitive_value_row_try_load(vm, receiver, ic, &value)) {
@@ -3740,11 +3817,6 @@ mal_vm_property_try_load_static_remaining(
 ) {
     return mal_vm_property_try_load_static_mode(vm, receiver, object, ic);
 }
-
-static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
-mal_vm_property_try_load_static_rows_full(
-    MalVm *vm, MalValue receiver, const MalObject *object, MalInlineCache *ic
-);
 
 // These two row hits need no calls. Leaving misses through a tail call keeps the
 // full search's preserve_most register saves off both hit paths.
@@ -3811,36 +3883,6 @@ mal_vm_property_try_load_static_rows_full(
         mal_vm_watched_row_current(vm, ic->watched_epoch)) {
         MAL_PERF_COUNT(ic_load_watched_hits);
         return (MalStaticPropertyProbeResult) { .hit = true, .value = ic->value };
-    }
-    // A megamorphic site otherwise reaches this shared stub only after the collecting
-    // slow path has rooted its operands and re-derived the key.
-    if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE && ic->megamorphic &&
-        vm->property_stub != nullptr && mal_value_is_string(ic->key)) {
-        // Stub rows speak the VM atom; a site still holding its baked constant maps to it.
-        MalValue key = ic->key;
-        const MalString *name = mal_value_to_string(key);
-        if (!name->property_atom && name->header.storage == MAL_HEAP_STORAGE_IMMORTAL) {
-            MalString *atom = mal_vm_string_constant_atom(vm, name);
-            if (atom != nullptr) key = mal_value_from_string(atom);
-        }
-        const MalPropertyStubEntry *entry =
-            &vm->property_stub[mal_stub_hash(object->shape, key)];
-        if (entry->shape == object->shape && entry->key == key) {
-            MAL_PERF_COUNT(ic_load_mega_hits);
-            if (key == ic->key && ic->shape != nullptr && ic->shape != object->shape &&
-                ic->prim_kind == 0) {
-                // The polymorphic rows already missed, so the hit only rotates the two
-                // inline rows to keep an alternating pair of shapes inline.
-                ic->poly_shape[0] = ic->shape;
-                mal_ic_set_poly_slot(ic, 0, ic->slot);
-                ic->shape = object->shape;
-                ic->slot = (u8) entry->slot;
-            } else {
-                mal_vm_record_own_slot(ic, object->shape, key, entry->slot);
-            }
-            return (MalStaticPropertyProbeResult) {
-                .hit = true, .value = mal_object_field_load(object, entry->slot)};
-        }
     }
     if (ic->mode == MAL_IC_MODE_ARRAY_LENGTH &&
         mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
