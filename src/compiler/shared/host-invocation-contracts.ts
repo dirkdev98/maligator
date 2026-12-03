@@ -28,6 +28,10 @@ export type HostInvocationContract =
 	  }
 	| { readonly unavailable: string };
 
+export const processWarningListenerInvocation = {
+	unavailable: "Reads warning properties, coerces values, and writes to stderr.",
+} satisfies HostInvocationContract;
+
 type Groups = ReadonlyArray<readonly [HostInvocationContract, ...Array<string>]>;
 
 function calls(...groups: Groups): ReadonlyMap<string, HostInvocationContract> {
@@ -1267,6 +1271,23 @@ const getterInvocations = new Map([
 			"hash",
 			"origin",
 		]),
+	],
+	[
+		"URLPattern",
+		calls(
+			[scalarGetter, "hasRegExpGroups"],
+			[
+				allocatingGetter,
+				"protocol",
+				"username",
+				"password",
+				"hostname",
+				"port",
+				"pathname",
+				"search",
+				"hash",
+			],
+		),
 	],
 	["URLSearchParams", calls([scalarGetter, "size"])],
 ]);

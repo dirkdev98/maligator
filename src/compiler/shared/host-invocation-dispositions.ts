@@ -419,6 +419,7 @@ const moduleGroups: ReadonlyArray<readonly [string, string, ...Array<string>]> =
 		"url",
 		"Converts URL and path inputs or reads an options dictionary or ordinary URL fields.",
 		"URL",
+		"URLPattern",
 		"URLSearchParams",
 		"Url",
 		"domainToASCII",
@@ -1019,6 +1020,12 @@ const memberGroups: ReadonlyArray<
 		"toJSON",
 	],
 	[
+		["URLPattern"],
+		"Reads URL dictionary properties and converts the input or base to strings.",
+		"test",
+		"exec",
+	],
+	[
 		["MIMEType", "MIMEParams"],
 		"Serializes or changes MIME state, or returns an iterator over the current parameters.",
 		"get",
@@ -1303,6 +1310,7 @@ const constructorsByInput: ReadonlyArray<readonly [string, ...Array<string>]> = 
 		"Response",
 		"TextDecoder",
 		"URL",
+		"URLPattern",
 		"URLSearchParams",
 	],
 	[
@@ -1388,6 +1396,16 @@ const staticsByBrand: ReadonlyArray<
 		"Converts input and optional base values before parsing.",
 		"canParse",
 		"parse",
+	],
+	[
+		["URL"],
+		"Retains the Blob under a generated URL in the isolate's object URL store.",
+		"createObjectURL",
+	],
+	[
+		["URL"],
+		"Coerces the supplied value and removes the entry from the object URL store.",
+		"revokeObjectURL",
 	],
 	[
 		["AbortSignal"],

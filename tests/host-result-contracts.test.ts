@@ -1980,6 +1980,15 @@ it.each([
 		'import { TextDecoder as Decoder } from "node:util";',
 	],
 	["new URL('https://example.test/?q=value').searchParams.has('q')", "boolean", ""],
+	["new URLPattern({ pathname: '/:item' }).pathname", "string", ""],
+	[
+		"new Matcher({ pathname: '/:item' }).test('https://example.test/one')",
+		"boolean",
+		'import { URLPattern as Matcher } from "node:url";',
+	],
+	["new Response('example').clone().status", "number", ""],
+	["URL.createObjectURL(new Blob(['example']))", "string", ""],
+	["URL.revokeObjectURL('blob:nodedata:missing')", "undefined", ""],
 	[
 		"Ctor.parse('https://example.test').hostname",
 		"string",

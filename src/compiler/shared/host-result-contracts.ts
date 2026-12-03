@@ -12,6 +12,7 @@ import {
 	COMPILER_VALUE_KIND_UNREGISTERED_SYMBOL as UNREGISTERED_SYMBOL,
 } from "./compiler-value-kinds.ts";
 import type { CompilerValueKindMask } from "./compiler-value-kinds.ts";
+import { processWarningListenerInvocation } from "./host-invocation-contracts.ts";
 import type { HostInvocationContract } from "./host-invocation-contracts.ts";
 import {
 	COMPILER_INT32_RANGE,
@@ -1189,6 +1190,7 @@ withInputs(
 
 const url = exportsWithContracts(
 	[nativeConstructor("URL"), "URL"],
+	[nativeConstructor("URLPattern"), "URLPattern"],
 	[nativeConstructor("URLSearchParams"), "URLSearchParams"],
 	[{ kind: "return", value: { mask: OBJECT, hostConstructor: "LegacyUrl" } }, "Url"],
 	[hostObject("LegacyUrl"), "parse"],
@@ -1662,6 +1664,10 @@ export const CAPTURED_HOST_RESULTS = exportsWithContracts(
 		"%MAL_INTRINSIC_NODE_MODULE_API_MODULE%._resolveFilename",
 	],
 	[returned(BIGINT), "globalThis.process.hrtime.bigint"],
+	[
+		{ ...returned(UNDEFINED), invocation: processWarningListenerInvocation },
+		"globalThis.process._events.warning",
+	],
 	[
 		numericResult("The host returns a byte count without a safe-integer limit."),
 		"globalThis.process.memoryUsage.rss",
@@ -2956,6 +2962,7 @@ export type HostObjectKind =
 	| "TextEncoderStream"
 	| "TransformStream"
 	| "URL"
+	| "URLPattern"
 	| "URLSearchParams"
 	| "URLSearchParamsIterator"
 	| "WritableStream"
@@ -3645,6 +3652,7 @@ export const GLOBAL_HOST_CONSTRUCTORS = [
 	"TextDecoder",
 	"TextEncoder",
 	"URL",
+	"URLPattern",
 	"URLSearchParams",
 	"ByteLengthQueuingStrategy",
 	"CompressionStream",
@@ -3781,6 +3789,8 @@ export const HOST_OBJECT_RESULTS: {
 			exportsWithContracts(
 				[returned(BOOLEAN), "canParse"],
 				[hostObject("URL", undefined, OBJECT | NULL), "parse"],
+				[returned(STRING), "createObjectURL"],
+				[returned(UNDEFINED), "revokeObjectURL"],
 			),
 			[
 				noInputFact("Converts the URL and base through Web IDL string conversion."),
@@ -4552,7 +4562,7 @@ export const HOST_OBJECT_RESULTS: {
 			[hostObject("HeadersIterator"), "entries", "keys", "values", "[Symbol.iterator]"],
 		),
 		Request: new Map([...body, ["clone", hostObject("Request")]]),
-		Response: body,
+		Response: new Map([...body, ["clone", hostObject("Response")]]),
 		ReadableStream: exportsWithContracts(
 			[fulfilled(UNDEFINED), "cancel", "pipeTo"],
 			[hostObject("ReadableStreamReader"), "getReader"],
@@ -4603,6 +4613,10 @@ export const HOST_OBJECT_RESULTS: {
 		TextEncoderStream: exportsWithContracts(),
 		TransformStream: exportsWithContracts(),
 		URL: exportsWithContracts([returned(STRING), "toString", "toJSON"]),
+		URLPattern: exportsWithContracts(
+			[returned(BOOLEAN), "test"],
+			[returned(OBJECT | NULL), "exec"],
+		),
 		URLSearchParams: exportsWithContracts(
 			[returned(STRING | NULL), "get"],
 			[strings, "getAll"],
@@ -5208,6 +5222,20 @@ export const HOST_OBJECT_RESULTS: {
 				"origin",
 			],
 			[hostObject("URLSearchParams"), "searchParams"],
+		),
+		URLPattern: exportsWithContracts(
+			[returned(BOOLEAN), "hasRegExpGroups"],
+			[
+				returned(STRING),
+				"protocol",
+				"username",
+				"password",
+				"hostname",
+				"port",
+				"pathname",
+				"search",
+				"hash",
+			],
 		),
 		URLSearchParams: exportsWithContracts([nonnegativeInt32, "size"]),
 		WritableStream: exportsWithContracts([returned(BOOLEAN), "locked"]),
