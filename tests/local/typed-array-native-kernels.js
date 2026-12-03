@@ -963,6 +963,63 @@ check(
 	ArrayBuffer.isView(view) && ArrayBuffer.isView(floats),
 );
 
+let iteratorReads = 0;
+const countedSource = [5, 6, 7];
+Object.defineProperty(countedSource, Symbol.iterator, {
+	get() {
+		iteratorReads++;
+		return Array.prototype.values;
+	},
+});
+check(
+	"TypedArray construction reads @@iterator once",
+	new Uint8Array(countedSource).join() === "5,6,7" && iteratorReads === 1,
+);
+const shrinkingSource = [
+	0,
+	{
+		valueOf() {
+			shrinkingSource.length = 0;
+			return 100;
+		},
+	},
+	2,
+];
+check(
+	"TypedArray construction converts the iterated values after iterating",
+	new Uint8Array(shrinkingSource).join() === "0,100,2",
+);
+class ArraySubclass extends Array {}
+check(
+	"TypedArray construction iterates an Array subclass",
+	new Uint8Array(ArraySubclass.from([4, 5])).join() === "4,5",
+);
+// Inherited elements and a replaced Array @@iterator outlive this fixture's other kernels.
+const sparseSource = [1, , 3];
+Object.defineProperty(Array.prototype, 1, {
+	configurable: true,
+	get() {
+		sparseSource.push(9);
+		return 2;
+	},
+});
+const fromSparse = new Uint8Array(sparseSource);
+delete Array.prototype[1];
+check(
+	"TypedArray construction reads holes through the prototype as the Array grows",
+	fromSparse.join() === "1,2,3,9",
+);
+const arrayIterator = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () {
+	yield 42;
+};
+const fromReplaced = new Uint8Array([1, 2]);
+Array.prototype[Symbol.iterator] = arrayIterator;
+check(
+	"TypedArray construction calls a replaced Array @@iterator",
+	fromReplaced.join() === "42",
+);
+
 for (const [name, passed] of results) {
 	if (!passed) console.log("FAIL: " + name);
 }

@@ -541,29 +541,37 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
 
     // new T(object): an iterable or array-like.
     if (mal_value_is_object(arg)) {
-        MalValue iterator_method;
-        if (!mal_vm_get_property(vm, arg, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &iterator_method)) {
-            return mal_value_new_undefined();
-        }
-
-        // GetMethod(@@iterator): a present-but-non-callable value is a TypeError.
-        if (!mal_value_is_nil(iterator_method) && !mal_value_is_callable(iterator_method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.iterator is not a function");
-            return mal_value_new_undefined();
-        }
-
-        if (mal_value_is_callable(iterator_method)) {
-            // Collect the iterated values, then build a view of that length.
-            MalValue *values = nullptr;
-            usize count = 0;
-            usize capacity = 0;
-            MalIteratorRecord record;
-            if (!mal_vm_get_iterator(vm, arg, &record)) {
+        // The deferred cursor admits an Array whose @@iterator and %ArrayIterator% next
+        // are the intrinsics, so GetMethod(@@iterator) runs no code and the cursor's
+        // steps are the iterator's.
+        MalDeferredValuesCursor cursor;
+        MalIteratorRecord record;
+        bool deferred = mal_vm_deferred_array_values_begin(vm, arg, &cursor);
+        MalValue iterator_method = mal_value_new_undefined();
+        if (!deferred) {
+            if (!mal_vm_get_property(vm, arg, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &iterator_method)) {
                 return mal_value_new_undefined();
             }
-            // Each step re-enters JS (iterator.next) and can collect; the items
-            // collected so far are arbitrary heap values, so root the buffer (its
-            // pointer is refreshed after each realloc) and lift GC suppression.
+            // GetMethod(@@iterator): a present-but-non-callable value is a TypeError.
+            if (!mal_value_is_nil(iterator_method) && !mal_value_is_callable(iterator_method)) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.iterator is not a function");
+                return mal_value_new_undefined();
+            }
+        }
+
+        if (deferred || mal_value_is_callable(iterator_method)) {
+            if (!deferred && !mal_vm_get_iterator_from_method(vm, arg, iterator_method, &record)) {
+                return mal_value_new_undefined();
+            }
+            // Collect the iterated values, then build a view of that length.
+            MalValue inline_values[16];
+            MalValue *values = inline_values;
+            usize count = 0;
+            usize capacity = countof(inline_values);
+            // Each step can re-enter JS (iterator.next or an element getter) and
+            // collect; the items collected so far are arbitrary heap values, so root
+            // the buffer (its pointer is refreshed when it moves to the heap) and lift
+            // GC suppression.
             MalValue result = mal_value_new_undefined();
             MalRootSpan values_span, result_span;
             mal_gc_root(&values_span, values, 0);
@@ -572,7 +580,8 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             while (true) {
                 MalValue item;
                 bool done;
-                if (!mal_vm_iterator_step(vm, &record, &item, &done)) {
+                if (!(deferred ? mal_vm_deferred_values_step(vm, arg, &cursor, &item, &done)
+                               : mal_vm_iterator_step(vm, &record, &item, &done))) {
                     result = mal_value_new_undefined();
                     goto iter_done;
                 }
@@ -580,8 +589,13 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
                     break;
                 }
                 if (count == capacity) {
-                    capacity = capacity == 0 ? 8 : capacity * 2;
-                    values = realloc(values, sizeof(MalValue) * capacity);
+                    capacity *= 2;
+                    if (values == inline_values) {
+                        values = malloc(sizeof(MalValue) * capacity);
+                        memcpy(values, inline_values, sizeof(inline_values));
+                    } else {
+                        values = realloc(values, sizeof(MalValue) * capacity);
+                    }
                     values_span.slots = values;
                 }
                 values[count++] = item;
@@ -596,7 +610,8 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             result = mal_ta_create(vm, kind, (u32) count);
             MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
             mal_object_set_prototype(&array->object, prototype);
-            for (usize i = 0; i < count; i++) {
+            for (usize i = mal_typed_array_object_store_number_prefix(vm, array, values, count);
+                 i < count; i++) {
                 mal_typed_array_object_set(vm, array, (u32) i, values[i]);
                 if (vm->completion.kind != MAL_COMPLETION_NORMAL) {
                     result = mal_value_new_undefined();
@@ -608,7 +623,9 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             mal_gc_native_rooted_end(vm);
             mal_gc_unroot(&result_span);
             mal_gc_unroot(&values_span);
-            free(values);
+            if (values != inline_values) {
+                free(values);
+            }
             return result;
         }
 
@@ -2922,11 +2939,39 @@ static MalValue mal_ta_to_hex(MalVm *vm, MalValue this_value, const MalValue *ar
 
 /** Build the { read, written } result record for setFromBase64/setFromHex. */
 static MalValue mal_b64_set_result(MalVm *vm, usize read, usize written) {
-    MalObject *object = mal_intrinsic_new_object(vm);
-    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    mal_intrinsic_define_data(vm, object, "read", mal_value_from_f64((f64) read), flags);
-    mal_intrinsic_define_data(vm, object, "written", mal_value_from_f64((f64) written), flags);
-    return mal_value_from_object(object);
+    if (vm->uint8_set_from_result_shape == nullptr) {
+        MalString *keys[] = {
+            mal_intrinsic_ascii(vm, (const byte *) "read"),
+            mal_intrinsic_ascii(vm, (const byte *) "written"),
+        };
+        vm->uint8_set_from_result_shape =
+            mal_shape_from_string_keys(&vm->heap, keys, countof(keys));
+    }
+    MalValue values[] = {mal_value_from_f64((f64) read), mal_value_from_f64((f64) written)};
+    MalObject *prototype =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    return mal_value_from_object(mal_object_new_shaped(
+        &vm->heap, prototype, vm->uint8_set_from_result_shape, values, countof(values)));
+}
+
+/**
+ * Where setFromBase64/setFromHex decode: the view itself, since both decoders store
+ * only bytes they commit and never past the view's length, or a scratch buffer of
+ * `capacity` bytes for shared memory, which takes the bytes through
+ * mal_typed_array_copy_bytes.
+ */
+static byte *mal_ta_set_from_target(MalTypedArrayObject *array, u32 length, usize capacity) {
+    if (array->buffer->shared_memory != nullptr) return malloc(capacity);
+    return length == 0 ? nullptr : array->buffer->data + array->byte_offset;
+}
+
+static void mal_ta_set_from_commit(MalTypedArrayObject *array, byte *bytes, usize written) {
+    if (array->buffer->shared_memory == nullptr) return;
+    if (written > 0) {
+        mal_typed_array_copy_bytes(
+            array->buffer->data + array->byte_offset, true, bytes, false, written);
+    }
+    free(bytes);
 }
 
 static MalValue mal_ta_set_from_base64(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2962,17 +3007,12 @@ static MalValue mal_ta_set_from_base64(MalVm *vm, MalValue this_value, const Mal
     u32 target_length = mal_typed_array_object_length(array);
     usize len = mal_string_length(string);
     MalStringSegment units = mal_string_flat_segment(string);
-    usize cap = len / 4 * 3 + 3;
-    byte *bytes = malloc(cap);
+    byte *bytes = mal_ta_set_from_target(array, target_length, len / 4 * 3 + 3);
     usize read;
     usize written;
     bool ok = mal_b64_decode(vm, &units, len, url, last_chunk, bytes, target_length, &read, &written);
-    // Commit the successfully-decoded bytes even when a later chunk errors.
-    if (written > 0) {
-        mal_typed_array_copy_bytes(array->buffer->data + array->byte_offset,
-            array->buffer->shared_memory != nullptr, bytes, false, written);
-    }
-    free(bytes);
+    // The bytes decoded before an error stay written.
+    mal_ta_set_from_commit(array, bytes, written);
     if (!ok) {
         return mal_value_new_undefined();
     }
@@ -3001,15 +3041,11 @@ static MalValue mal_ta_set_from_hex(MalVm *vm, MalValue this_value, const MalVal
     u32 target_length = mal_typed_array_object_length(array);
     usize len = mal_string_length(string);
     MalStringSegment units = mal_string_flat_segment(string);
-    byte *bytes = malloc(len / 2 + 1);
+    byte *bytes = mal_ta_set_from_target(array, target_length, len / 2 + 1);
     usize read;
     usize written;
     bool ok = mal_hex_decode(vm, &units, len, bytes, target_length, &read, &written);
-    if (written > 0) {
-        mal_typed_array_copy_bytes(array->buffer->data + array->byte_offset,
-            array->buffer->shared_memory != nullptr, bytes, false, written);
-    }
-    free(bytes);
+    mal_ta_set_from_commit(array, bytes, written);
     if (!ok) {
         return mal_value_new_undefined();
     }

@@ -2177,6 +2177,9 @@ typedef struct MalVm {
     /** Shared final shape for CreateIterResultObject's `{ value, done }` layout. */
     struct MalShape *iterator_result_shape;
 
+    /** Shared `{ read, written }` layout of Uint8Array setFromBase64/setFromHex results. */
+    struct MalShape *uint8_set_from_result_shape;
+
     /** Canonical RegExp instance layout: the sole shaped `lastIndex` property. */
     struct MalShape *regexp_instance_shape;
 
