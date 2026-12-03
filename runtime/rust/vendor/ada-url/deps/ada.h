@@ -5678,7 +5678,7 @@ class url_pattern_part {
 // @see https://urlpattern.spec.whatwg.org/#options-header
 struct url_pattern_compile_component_options {
   url_pattern_compile_component_options() = default;
-  explicit url_pattern_compile_component_options(
+  constexpr explicit url_pattern_compile_component_options(
       std::optional<char> new_delimiter = std::nullopt,
       std::optional<char> new_prefix = std::nullopt) noexcept
       : delimiter(new_delimiter), prefix(new_prefix) {}
@@ -5689,6 +5689,7 @@ struct url_pattern_compile_component_options {
   // @see https://urlpattern.spec.whatwg.org/#options-ignore-case
   bool ignore_case = false;
 
+  // Constant initialization lets URL-only links discard the pattern options.
   static url_pattern_compile_component_options DEFAULT;
   static url_pattern_compile_component_options HOSTNAME;
   static url_pattern_compile_component_options PATHNAME;
@@ -5702,17 +5703,17 @@ struct url_pattern_compile_component_options {
 
 // The default options is an options struct with delimiter code point set to
 // the empty string and prefix code point set to the empty string.
-inline url_pattern_compile_component_options
+inline constinit url_pattern_compile_component_options
     url_pattern_compile_component_options::DEFAULT(std::nullopt, std::nullopt);
 
 // The hostname options is an options struct with delimiter code point set
 // "." and prefix code point set to the empty string.
-inline url_pattern_compile_component_options
+inline constinit url_pattern_compile_component_options
     url_pattern_compile_component_options::HOSTNAME('.', std::nullopt);
 
 // The pathname options is an options struct with delimiter code point set
 // "/" and prefix code point set to "/".
-inline url_pattern_compile_component_options
+inline constinit url_pattern_compile_component_options
     url_pattern_compile_component_options::PATHNAME('/', '/');
 
 // A struct providing the URLPattern matching results for a single

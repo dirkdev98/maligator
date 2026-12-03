@@ -1046,6 +1046,24 @@ export const NODE_EXPORT_GROUPS: ReadonlyMap<
 		],
 	],
 	[
+		"node:url",
+		[
+			["Url", "mal_node_export_url_legacy_constructor"],
+			["parse", "mal_node_export_url_parse"],
+			["format", "mal_node_export_url_format"],
+			["pathToFileURL", "mal_node_export_url_path_to_file_url"],
+			["fileURLToPath", "mal_node_export_url_file_url_to_path"],
+			["URL", "mal_node_export_url_constructor"],
+			["URLPattern", "mal_node_export_url_pattern_constructor"],
+			["urlToHttpOptions", "mal_node_export_url_to_http_options"],
+			["URLSearchParams", "mal_node_export_url_search_params_constructor"],
+			["domainToASCII", "mal_node_export_url_domain_to_ascii"],
+			["resolve", "mal_node_export_url_resolve"],
+			["resolveObject", "mal_node_export_url_resolve_object"],
+			["domainToUnicode", "mal_node_export_url_domain_to_unicode"],
+		],
+	],
+	[
 		"node:util",
 		[
 			["_extend", "mal_node_export_util_extend"],

@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -29,6 +31,35 @@ it("returns the matched URL components, captures and converted inputs", () => {
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+});
+
+it("formats a legacy URL object when format is the only named import", () => {
+	const fixture = "tests/local/node-url-format.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const outDir = mkdtempSync(join(tmpdir(), "mal-node-url-format-"));
+	try {
+		const binary = buildNativeBinary({
+			fixture,
+			outDir,
+			mainFile: HOST_MAIN,
+			name: "node-url-format",
+			production: true,
+			toolchainBridge: false,
+			config: resolveBuildConfig({
+				engine: {
+					primordials: "locked",
+					eval: false,
+					realms: false,
+					regexp: false,
+					temporal: false,
+					intl: { enabled: false },
+				},
+			}),
+		});
+		expect(runToStdout(binary)).toBe(expected);
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}
