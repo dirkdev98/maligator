@@ -1211,12 +1211,16 @@ static bool intl_number_option(MalVm *vm, MalValue value, i32 minimum, i32 maxim
     return true;
 }
 
+static const char *const NOTATIONS[] = {"standard", "scientific", "engineering", "compact"};
+static const char *const COMPACT_DISPLAYS[] = {"short", "long"};
+static const char *const CURRENCY_DISPLAYS[] = {"code", "symbol", "narrowSymbol", "name"};
+static const char *const CURRENCY_SIGNS[] = {"standard", "accounting"};
 static const char *const INTL_ROUNDING_MODES[] = {"halfExpand", "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfTrunc", "halfEven"};
 static const char *const INTL_ROUNDING_PRIORITIES[] = {"auto", "morePrecision", "lessPrecision"};
 
 // Raw digit values stay rooted until the later option getters and coercions finish.
 static bool intl_number_format_digits(
-    MalVm *vm, MalValue options, bool percent, i32 *minimum_integer, i32 *minimum_fraction, i32 *maximum_fraction,
+    MalVm *vm, MalValue options, i32 minimum_default, i32 maximum_default, bool compact, i32 *minimum_integer, i32 *minimum_fraction, i32 *maximum_fraction,
     i32 *minimum_significant, i32 *maximum_significant,
     i32 *rounding_code, i32 *increment, i32 *priority_code, bool *strip_zero
 ) {
@@ -1248,23 +1252,29 @@ static bool intl_number_format_digits(
     *strip_zero = trailing == 1;
     bool significant = !mal_value_is_undefined(roots[4]) || !mal_value_is_undefined(roots[5]) || *priority_code != 0;
     bool fraction = !significant || *priority_code != 0;
-    if (significant) {
+    bool compact_default = compact && !significant && mal_value_is_undefined(roots[2]) && mal_value_is_undefined(roots[3]);
+    if (compact_default) {
+        *minimum_significant = 1;
+        *maximum_significant = 2;
+        *minimum_fraction = *maximum_fraction = 0;
+        *priority_code = 1;
+    } else if (significant) {
         bool minimum_present, maximum_present;
         if (!intl_number_option(vm, roots[4], 1, 21, minimum_significant, &minimum_present)) goto done;
         if (!minimum_present) *minimum_significant = 1;
         if (!intl_number_option(vm, roots[5], *minimum_significant, 21, maximum_significant, &maximum_present)) goto done;
         if (!maximum_present) *maximum_significant = 21;
     }
-    if (fraction) {
+    if (fraction && !compact_default) {
         bool minimum_present, maximum_present;
         if (!intl_number_option(vm, roots[2], 0, 100, minimum_fraction, &minimum_present) || !intl_number_option(vm, roots[3], 0, 100, maximum_fraction, &maximum_present)) goto done;
-        i32 maximum_default = *increment != 1 ? 0 : percent ? 0 : 3;
-        if (!minimum_present) *minimum_fraction = 0;
+        if (*increment != 1) maximum_default = minimum_default;
+        if (!minimum_present) *minimum_fraction = maximum_present && *maximum_fraction < minimum_default ? *maximum_fraction : minimum_default;
         if (!maximum_present) *maximum_fraction = *minimum_fraction > maximum_default ? *minimum_fraction : maximum_default;
         if (*minimum_fraction > *maximum_fraction) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "minimumFractionDigits exceeds maximumFractionDigits"); goto done; }
     }
     if (*increment != 1) {
-        if (significant) { mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "roundingIncrement requires fraction precision"); goto done; }
+        if (significant || compact_default) { mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "roundingIncrement requires fraction precision"); goto done; }
         if (*minimum_fraction != *maximum_fraction) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "roundingIncrement requires equal fraction digits"); goto done; }
     }
     result = true;
@@ -1593,7 +1603,7 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     i32 min_integer, min_fraction = 0, max_fraction = 3, min_significant = 0, max_significant = 0;
     i32 rounding, increment, priority;
     bool strip_zero;
-    if (!intl_number_format_digits(vm, options, false, &min_integer, &min_fraction, &max_fraction,
+    if (!intl_number_format_digits(vm, options, 0, 3, false, &min_integer, &min_fraction, &max_fraction,
             &min_significant, &max_significant, &rounding, &increment, &priority, &strip_zero)) goto done;
 
     byte locale_buf[160];
@@ -2008,7 +2018,7 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
     bool ok;
     i32 style_code = intl_option_enum_index(vm, options, "style", STYLES, countof(STYLES), 0, &ok);
     if (!ok) goto done;
-    bool percent = style_code == 1;
+    byte currency_code[3] = {0};
     MalString *currency = nullptr;
     if (!intl_option_string(vm, options, "currency", &currency, &present)) goto done;
     if (currency == nullptr && style_code == 2) {
@@ -2020,14 +2030,13 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
         for (usize i = 0; valid && i < 3; i++) {
             c16 code = mal_string_code_unit_at(currency, i);
             valid = (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z');
+            currency_code[i] = (byte) (code >= 'a' ? code - ('a' - 'A') : code);
         }
         if (!valid) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid currency"); goto done; }
     }
-    static const char *const CURRENCY_DISPLAYS[] = {"code", "symbol", "narrowSymbol", "name"};
-    (void) intl_option_enum_index(vm, options, "currencyDisplay", CURRENCY_DISPLAYS, countof(CURRENCY_DISPLAYS), 1, &ok);
+    i32 currency_display = intl_option_enum_index(vm, options, "currencyDisplay", CURRENCY_DISPLAYS, countof(CURRENCY_DISPLAYS), 1, &ok);
     if (!ok) goto done;
-    static const char *const CURRENCY_SIGNS[] = {"standard", "accounting"};
-    (void) intl_option_enum_index(vm, options, "currencySign", CURRENCY_SIGNS, countof(CURRENCY_SIGNS), 0, &ok);
+    i32 currency_sign = intl_option_enum_index(vm, options, "currencySign", CURRENCY_SIGNS, countof(CURRENCY_SIGNS), 0, &ok);
     if (!ok) goto done;
     MalString *unit = nullptr;
     if (!intl_option_string(vm, options, "unit", &unit, &present)) goto done;
@@ -2050,11 +2059,18 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
     i32 min_significant = 0, max_significant = 0;
     i32 rounding_code = 0, increment = 1, priority = 0;
     bool strip_zero = false;
-    if (!intl_number_format_digits(vm, options, percent, &min_integer, &min_fraction, &max_fraction, &min_significant, &max_significant, &rounding_code, &increment, &priority, &strip_zero)) goto done;
-    i32 grouping = 1;
+    i32 notation = intl_option_enum_index(vm, options, "notation", NOTATIONS, countof(NOTATIONS), 0, &ok);
+    if (!ok) goto done;
+    bool currency_precision = style_code == 2 && notation == 0;
+    i32 minimum_default = currency_precision ? mal_i18n_currency_digits(currency_code) : 0;
+    i32 maximum_default = currency_precision ? minimum_default : style_code == 1 ? 0 : 3;
+    if (!intl_number_format_digits(vm, options, minimum_default, maximum_default, notation == 3, &min_integer, &min_fraction, &max_fraction, &min_significant, &max_significant, &rounding_code, &increment, &priority, &strip_zero)) goto done;
+    i32 compact_display = intl_option_enum_index(vm, options, "compactDisplay", COMPACT_DISPLAYS, countof(COMPACT_DISPLAYS), 0, &ok);
+    if (!ok) goto done;
+    i32 grouping = notation == 3 ? 3 : 1;
     if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "useGrouping"), &roots[5])) goto done;
     if (mal_value_is_undefined(roots[5])) {
-        grouping = 1;
+        grouping = notation == 3 ? 3 : 1;
     } else if (mal_value_is_boolean(roots[5]) && mal_value_is_truthy(roots[5])) {
         grouping = 2;
     } else if (!mal_value_is_truthy(roots[5])) {
@@ -2065,7 +2081,8 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
         roots[5] = mal_value_from_string(text);
         if (intl_string_eq_ascii(text, "always")) { grouping = 2; }
         else if (intl_string_eq_ascii(text, "min2")) { grouping = 3; }
-        else if (!intl_string_eq_ascii(text, "auto") && !intl_string_eq_ascii(text, "true") && !intl_string_eq_ascii(text, "false")) {
+        else if (intl_string_eq_ascii(text, "auto")) { grouping = 1; }
+        else if (!intl_string_eq_ascii(text, "true") && !intl_string_eq_ascii(text, "false")) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid useGrouping");
             goto done;
         }
@@ -2086,7 +2103,7 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
     bool ascii = intl_tag_utf8(locale, bytes, locale_len + 1, &locale_len);
     if (numbering != nullptr) ascii = ascii && intl_tag_utf8(numbering, numbering_bytes, numbering_len + 1, &numbering_len);
     MalI18nNumberResolved native = {0};
-    if (ascii) nf->handle = mal_i18n_number_formatter_new(bytes, locale_len, numbering_bytes, numbering_len, style_code, unit_bytes, unit_len, unit_width, min_integer, min_fraction, max_fraction, min_significant, max_significant, grouping, sign_code, rounding_code, increment, priority, strip_zero, &native);
+    if (ascii) nf->handle = mal_i18n_number_formatter_new(bytes, locale_len, numbering_bytes, numbering_len, style_code, notation, compact_display, currency_code, currency_display, currency_sign, unit_bytes, unit_len, unit_width, min_integer, min_fraction, max_fraction, min_significant, max_significant, grouping, sign_code, rounding_code, increment, priority, strip_zero, &native);
     if (nf->handle != nullptr) mal_heap_charge_external(&vm->heap, native.heap_bytes);
     if (bytes != stack) free(bytes);
     if (nf->handle == nullptr) { mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create number formatter"); goto done; }
@@ -2141,7 +2158,7 @@ static MalValue intl_number_format_resolved_options(MalVm *vm, MalValue this_val
     if (!intl_this(vm, this_value, MAL_INTL_NUMBER_FORMAT, &nf, "Intl.NumberFormat.prototype.resolvedOptions called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    MalValue roots[17];
+    MalValue roots[22];
     roots[0] = this_value;
     for (usize i = 1; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan root;
@@ -2151,36 +2168,45 @@ static MalValue intl_number_format_resolved_options(MalVm *vm, MalValue this_val
     static const char *const STYLES[] = {"decimal", "percent", "currency", "unit"};
     static const char *const GROUPINGS[] = {"", "auto", "always", "min2"};
     static const char *const KEYS[] = {
-        "locale", "numberingSystem", "style", "unit", "unitDisplay", "minimumIntegerDigits", "minimumFractionDigits", "maximumFractionDigits",
-        "minimumSignificantDigits", "maximumSignificantDigits", "useGrouping", "signDisplay", "roundingIncrement",
+        "locale", "numberingSystem", "style", "currency", "currencyDisplay", "currencySign", "unit", "unitDisplay", "minimumIntegerDigits", "minimumFractionDigits", "maximumFractionDigits",
+        "minimumSignificantDigits", "maximumSignificantDigits", "useGrouping", "notation", "compactDisplay", "signDisplay", "roundingIncrement",
         "roundingMode", "roundingPriority", "trailingZeroDisplay",
     };
     roots[1] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.locale, native.locale_len));
     roots[2] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.numbering, native.numbering_len));
     roots[3] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) STYLES[native.style]));
-    if (native.style == 3) {
-        roots[4] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.unit, native.unit_len));
-        static const char *const UNIT_DISPLAYS[] = {"long", "short", "narrow"};
-        roots[5] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) UNIT_DISPLAYS[native.unit_display]));
+    if (native.style == 2) {
+        roots[4] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.currency, 3));
+        roots[5] = mal_value_from_string(mal_intrinsic_ascii(vm, CURRENCY_DISPLAYS[native.currency_display]));
+        roots[6] = mal_value_from_string(mal_intrinsic_ascii(vm, CURRENCY_SIGNS[native.currency_sign]));
     }
-    roots[6] = mal_value_from_i32(native.min_integer);
-    roots[7] = mal_value_from_i32(native.min_fraction);
-    roots[8] = mal_value_from_i32(native.max_fraction);
-    roots[9] = mal_value_from_i32(native.min_significant);
-    roots[10] = mal_value_from_i32(native.max_significant);
-    roots[11] = native.grouping == 0 ? mal_value_new_boolean(false) : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) GROUPINGS[native.grouping]));
-    roots[12] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_SIGN_DISPLAYS[native.sign_display]));
-    roots[13] = mal_value_from_i32(native.increment);
-    roots[14] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_MODES[native.rounding_mode]));
-    roots[15] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_PRIORITIES[native.priority]));
-    roots[16] = mal_value_from_string(mal_intrinsic_ascii(vm, native.strip_zero ? "stripIfInteger" : "auto"));
+    if (native.style == 3) {
+        roots[7] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.unit, native.unit_len));
+        static const char *const UNIT_DISPLAYS[] = {"long", "short", "narrow"};
+        roots[8] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) UNIT_DISPLAYS[native.unit_display]));
+    }
+    roots[9] = mal_value_from_i32(native.min_integer);
+    if (native.max_significant == 0 || native.priority != 0) {
+        roots[10] = mal_value_from_i32(native.min_fraction);
+        roots[11] = mal_value_from_i32(native.max_fraction);
+    }
+    if (native.max_significant > 0) {
+        roots[12] = mal_value_from_i32(native.min_significant);
+        roots[13] = mal_value_from_i32(native.max_significant);
+    }
+    roots[14] = native.grouping == 0 ? mal_value_new_boolean(false) : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) GROUPINGS[native.grouping]));
+    roots[15] = mal_value_from_string(mal_intrinsic_ascii(vm, NOTATIONS[native.notation]));
+    if (native.notation == 3) roots[16] = mal_value_from_string(mal_intrinsic_ascii(vm, COMPACT_DISPLAYS[native.compact_display]));
+    roots[17] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_SIGN_DISPLAYS[native.sign_display]));
+    roots[18] = mal_value_from_i32(native.increment);
+    roots[19] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_MODES[native.rounding_mode]));
+    roots[20] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) INTL_ROUNDING_PRIORITIES[native.priority]));
+    roots[21] = mal_value_from_string(mal_intrinsic_ascii(vm, native.strip_zero ? "stripIfInteger" : "auto"));
     MalString *keys[countof(KEYS)];
     MalValue values[countof(KEYS)];
     u32 count = 0;
     for (usize i = 0; i < countof(KEYS); i++) {
-        if ((i == 3 || i == 4) && native.style != 3) continue;
-        if ((i == 6 || i == 7) && native.max_significant > 0 && native.priority == 0) continue;
-        if ((i == 8 || i == 9) && native.max_significant == 0) continue;
+        if (mal_value_is_undefined(roots[i + 1])) continue;
         keys[count] = mal_value_to_string(mal_intrinsic_string_key(vm, KEYS[i]).value);
         values[count++] = roots[i + 1];
     }
@@ -2764,7 +2790,7 @@ static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length,
     MalArrayObject *parts = mal_intrinsic_new_array(vm, 0);
     roots[1] = mal_value_from_array_object(parts);
     (void) mal_array_object_fresh_dense_reserve_exact(parts, (u32) span_count);
-    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown"};
+    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency"};
     static const char *const UNITS[] = {"year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
     u32 index = 0;
     for (usize i = 0; i < span_count; i++) {

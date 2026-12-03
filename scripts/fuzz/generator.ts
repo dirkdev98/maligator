@@ -1704,8 +1704,27 @@ const params = url.searchParams;${rewrite}`,
 			"formatter.format(n)",
 			"formatter.format(evaluated())",
 			"rules.selectRange(start, end)",
+			"money.format(n)",
+			"JSON.stringify(money.formatToParts(n))",
 		],
 		scenario(choose, operation) {
+			if (operation.includes("money.")) {
+				const locale = choose(["en-US", "de-DE", "ja-JP", "fr-FR", "nl-NL"]);
+				const currency = choose(["USD", "EUR", "JPY", "GBP", "BHD", "ZZZ"]);
+				const currencyDisplay = choose(["code", "symbol", "narrowSymbol", "name"]);
+				const currencySign = choose(["standard", "accounting"]);
+				const options = { style: "currency", currency, currencyDisplay, currencySign };
+				return {
+					intl: true,
+					setup: `const money = new Intl.NumberFormat(${JSON.stringify(locale)}, ${JSON.stringify(options)}); let n = 1;`,
+					...change(choose, [
+						["rounded-negative", 'n = "-1234.567";'],
+						["negative-zero", "n = -0;"],
+						["nonfinite", "n = Infinity;"],
+					]),
+					observations: [["currency", "money.resolvedOptions().currency"]],
+				};
+			}
 			if (operation === "rules.selectRange(start, end)")
 				return {
 					intl: true,

@@ -5,6 +5,21 @@ function equal(actual, expected) {
 }
 const scenario = process.env.NUMBER_SCENARIO;
 if (scenario === "exact") {
+	// CLDR 49 gives the Swiss franc its own narrow symbol in Swiss German.
+	const francs = new Intl.NumberFormat("de-CH", {
+		style: "currency",
+		currency: "CHF",
+		currencyDisplay: "narrowSymbol",
+	});
+	equal(francs.formatToParts(-1).find((part) => part.type === "currency").value, "Fr.");
+	const traditional = new Intl.NumberFormat("zh-TW", {
+		style: "currency",
+		currency: "TWD",
+	});
+	equal(
+		traditional.formatToParts(NaN).find((part) => part.type === "nan").value,
+		"非數值",
+	);
 	const plain = new Intl.NumberFormat("en", {
 		useGrouping: false,
 		maximumFractionDigits: 3,
@@ -75,6 +90,66 @@ if (scenario === "exact") {
 		localized,
 	);
 	console.log("ok");
+} else if (scenario === "currency") {
+	const cases = [
+		["en-US", "usd"],
+		["de-DE", "EUR"],
+		["ja-JP", "JPY"],
+		["fr-FR", "GBP"],
+		["nl-NL", "USD"],
+		["en-US", "BHD"],
+		["en-US", "ZZZ"],
+		["en-CA", "USD"],
+		["de-CH", "CHF"],
+		["ar-EG", "USD"],
+		["ar-u-nu-latn", "EUR"],
+	];
+	for (const [locale, currency] of cases) {
+		// The separate pinned-data check covers the CLDR 49 narrow CHF symbol.
+		const displays =
+			locale === "de-CH"
+				? ["symbol", "code", "name"]
+				: ["symbol", "narrowSymbol", "code", "name"];
+		for (const currencyDisplay of displays) {
+			for (const currencySign of ["standard", "accounting"]) {
+				const options = {
+					style: "currency",
+					currency,
+					currencyDisplay,
+					currencySign,
+					signDisplay: "always",
+				};
+				const formatter = new Intl.NumberFormat(locale, options);
+				console.log(JSON.stringify([locale, options, formatter.resolvedOptions()]));
+				for (const value of [-1234.567, -0, 1, 2n, Infinity, NaN]) {
+					console.log(
+						JSON.stringify([formatter.format(value), formatter.formatToParts(value)]),
+					);
+				}
+			}
+		}
+	}
+	for (const options of [
+		{ maximumFractionDigits: 1 },
+		{ minimumFractionDigits: 4 },
+		{ minimumFractionDigits: 0, maximumFractionDigits: 0 },
+		{ maximumSignificantDigits: 3 },
+		{ roundingIncrement: 5 },
+		{ trailingZeroDisplay: "stripIfInteger" },
+		{ signDisplay: "negative" },
+	]) {
+		const formatter = new Intl.NumberFormat("en-US", {
+			style: "currency",
+			currency: "USD",
+			currencyDisplay: "name",
+			...options,
+		});
+		console.log(JSON.stringify(formatter.resolvedOptions()));
+		for (const value of ["1.003", "2.025", "9007199254740993", -0])
+			console.log(
+				JSON.stringify([formatter.format(value), formatter.formatToParts(value)]),
+			);
+	}
 } else if (scenario === "protocol") {
 	if (typeof collect !== "function") throw new Error("collecting hook unavailable");
 	const events = [];

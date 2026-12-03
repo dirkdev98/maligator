@@ -996,6 +996,7 @@ dependencies = [
  "icu_experimental",
  "icu_list",
  "icu_locale",
+ "icu_pattern",
  "icu_plurals",
  "icu_provider",
  "icu_segmenter",

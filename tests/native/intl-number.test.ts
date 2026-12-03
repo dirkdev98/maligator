@@ -37,7 +37,7 @@ describe.each(["compiled", "interpreted"] as const)("%s NumberFormat", (backend)
 				}).trim(),
 			).toBe("ok");
 	});
-	it.each(["protocol", "parts"])(
+	it.each(["protocol", "parts", "currency"])(
 		"observes %s through the public formatter",
 		(scenario) => {
 			const env = { NUMBER_SCENARIO: scenario, MAL_HOST_GC: "1" };

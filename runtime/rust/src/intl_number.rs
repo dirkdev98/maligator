@@ -1,4 +1,10 @@
-use alloc::{boxed::Box, string::{String, ToString}};
+#[path = "intl_currency.rs"]
+mod currency;
+#[path = "intl_number_symbols.rs"]
+mod special_symbols;
+use currency::CurrencyFormat;
+use icu_experimental::dimension::currency::CurrencyType;
+use alloc::{boxed::Box, string::String};
 use crate::intl_rounding::NumberRounding;
 use crate::intl::parse_locale;
 use crate::intl_decimal::{supports_digits, DecimalProvider};
@@ -12,12 +18,17 @@ use writeable::Writeable;
 
 struct NumberProvider {
     decimal: DecimalProvider,
+    currency: Option<CurrencyType>,
     symbols: RefCell<Option<DataPayload<DecimalSymbolsV1>>>,
 }
 
 impl DataProvider<DecimalSymbolsV1> for NumberProvider {
     fn load(&self, request: DataRequest) -> Result<DataResponse<DecimalSymbolsV1>, DataError> {
-        let response = self.decimal.load(request)?;
+        let currency_symbols = self.currency.map(|code| currency::decimal_symbols(request, code)).transpose()?.flatten();
+        let response = match currency_symbols {
+            Some(payload) => DataResponse { metadata: Default::default(), payload },
+            None => self.decimal.load(request)?,
+        };
         *self.symbols.borrow_mut() = Some(response.payload.clone());
         Ok(response)
     }
@@ -41,7 +52,11 @@ struct NumberPlan {
     locale: String,
     numbering: Box<DataMarkerAttributes>,
     style: i32,
+    notation: i32,
+    compact_display: i32,
     unit: Option<Box<NumberUnit>>,
+    currency: Option<Box<CurrencyFormat>>,
+    data_locale: DataLocale,
     grouping: i32,
     sign_display: i32,
     rounding: NumberRounding,
@@ -56,6 +71,11 @@ impl NumberPlan {
             numbering_len: self.numbering.as_str().len(),
             heap_bytes: self.heap_bytes(),
             style: self.style,
+            notation: self.notation,
+            compact_display: self.compact_display,
+            currency: self.currency.as_ref().map_or([0; 3], |c| c.code),
+            currency_display: self.currency.as_ref().map_or(0, |c| c.display),
+            currency_sign: i32::from(self.currency.as_ref().is_some_and(|c| c.accounting)),
             unit: self
                 .unit
                 .as_ref()
@@ -92,8 +112,22 @@ impl NumberPlan {
         }
     }
 
+    fn special_symbols(&self) -> (&'static str, &'static str) {
+        let fallbacker = icu_locale::LocaleFallbacker::new().for_config(DecimalSymbolsV1::INFO.fallback_config);
+        let mut fallback = fallbacker.fallback_for(self.data_locale.clone());
+        loop {
+            let locale = fallback.get();
+            if let Some(symbols) = special_symbols::special(&locale.write_to_string(), self.numbering.as_str()) {
+                return symbols;
+            }
+            if locale.is_unknown() { return ("NaN", "∞"); }
+            fallback.step();
+        }
+    }
+
     fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
+            + self.currency.as_ref().map_or(0, |_| core::mem::size_of::<CurrencyFormat>())
             + self.locale.capacity()
             + self.numbering.as_str().len()
             + self.unit.as_ref().map_or(0, |unit| {
@@ -114,6 +148,11 @@ pub struct MalI18nNumberResolved {
     numbering_len: usize,
     heap_bytes: usize,
     style: i32,
+    notation: i32,
+    compact_display: i32,
+    currency: [u8; 3],
+    currency_display: i32,
+    currency_sign: i32,
     unit: *const u8,
     unit_len: usize,
     unit_display: i32,
@@ -151,6 +190,11 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
     numbering_ptr: *const u8,
     numbering_len: usize,
     style: i32,
+    notation: i32,
+    compact_display: i32,
+    currency_ptr: *const u8,
+    currency_display: i32,
+    currency_sign: i32,
     unit_ptr: *const u8,
     unit_len: usize,
     unit_display: i32,
@@ -182,7 +226,12 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
             }
         }
     }
+    let currency_code = if style == 2 {
+        let Some(code) = (unsafe { currency::parse_code(currency_ptr) }) else { return core::ptr::null_mut(); };
+        Some(code)
+    } else { None };
     let provider = NumberProvider {
+        currency: currency_code,
         decimal: DecimalProvider::default(),
         symbols: RefCell::new(None),
     };
@@ -249,12 +298,22 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
     } else {
         None
     };
+    let currency = if let Some(code) = currency_code {
+        let Ok(currency) = CurrencyFormat::new(prefs, code, currency_display, currency_sign == 1) else {
+            return core::ptr::null_mut();
+        };
+        Some(Box::new(currency))
+    } else { None };
     let plan = Box::new(NumberPlan {
+        data_locale: DecimalSymbolsV1::make_locale(prefs.locale_preferences),
+        currency,
         formatter,
         symbols,
         locale: resolved_locale.to_string(),
         numbering,
         style,
+        notation,
+        compact_display,
         unit,
         grouping,
         sign_display,
@@ -311,51 +370,42 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
         kind: 0,
         unit: -1,
     };
-    let decimal = match plan.rounding.operand(token, kind, radix, plan.style == 1) {
-        Ok(mut decimal) => {
-            decimal.apply_sign_display(crate::intl::sign_display_from_code(plan.sign_display));
-            Some(decimal)
+    let mut number = match plan.rounding.operand(token, kind, radix, plan.style == 1) {
+        Ok(decimal) => decimal,
+        Err(special @ 3..=5) => {
+            kind = special;
+            Decimal::from(match special { 3 => 0, 5 => -1, _ => 1 })
         }
-        Err(special @ 3..=5) => { kind = special; None }
         Err(_) => return -1,
     };
-    let numeric = |sink: &mut Sink<'_>| {
-        if kind >= 3 {
-            let mut value = Decimal::from(if kind == 5 { -1 } else { 1 });
-            if kind == 3 {
-                value = Decimal::from(0);
-            }
-            value.apply_sign_display(crate::intl::sign_display_from_code(plan.sign_display));
-            let (prefix, suffix, sign_kind) = match value.sign {
-                Sign::Negative => (
-                    plan.symbols.get().strings.minus_sign_prefix(),
-                    plan.symbols.get().strings.minus_sign_suffix(),
-                    5,
-                ),
-                Sign::Positive => (
-                    plan.symbols.get().strings.plus_sign_prefix(),
-                    plan.symbols.get().strings.plus_sign_suffix(),
-                    6,
-                ),
-                _ => ("", "", 0),
-            };
-            use fmt::Write;
-            sink.tagged(sign_kind, |s| s.write_str(prefix))
-                .and_then(|_| {
-                    sink.tagged(if kind == 3 { 7 } else { 8 }, |s| {
-                        s.write_str(if kind == 3 { "NaN" } else { "∞" })
-                    })
-                })
-                .and_then(|_| sink.tagged(sign_kind, |s| s.write_str(suffix)))
-        } else {
-            plan.formatter
-                .format(decimal.as_ref().unwrap())
-                .write_to_parts(sink)
-        }
+    number.apply_sign_display(crate::intl::sign_display_from_code(plan.sign_display));
+    let sign = number.sign;
+    if plan.currency.is_some() {
+        number.set_sign(Sign::None);
+    }
+    let decimal = (kind < 3).then_some(&number);
+    let strings = &plan.symbols.get().strings;
+    let affixes = match sign {
+        Sign::Negative => (strings.minus_sign_prefix(), strings.minus_sign_suffix(), 5),
+        Sign::Positive => (strings.plus_sign_prefix(), strings.plus_sign_suffix(), 6),
+        _ => ("", "", 0),
     };
-    let result = if let Some(unit) = &plan.unit {
+    let numeric = |sink: &mut Sink<'_>| {
+        use fmt::Write;
+        if let Some(decimal) = decimal {
+            return plan.formatter.format(decimal).write_to_parts(sink);
+        }
+        let (prefix, suffix, sign_kind) = if plan.currency.is_some() { ("", "", 0) } else { affixes };
+        sink.tagged(sign_kind, |s| s.write_str(prefix))?;
+        let (nan, infinity) = plan.special_symbols();
+        let (part, text) = if kind == 3 { (7, nan) } else { (8, infinity) };
+        sink.tagged(part, |s| s.write_str(text))?;
+        sink.tagged(sign_kind, |s| s.write_str(suffix))
+    };
+    let result = if let Some(currency) = &plan.currency {
+        currency.write(decimal, sign, affixes, &mut sink, numeric)
+    } else if let Some(unit) = &plan.unit {
         let category = decimal
-            .as_ref()
             .map_or(icu_plurals::PluralCategory::Other, |decimal| {
                 unit.plurals.category_for(decimal)
             });

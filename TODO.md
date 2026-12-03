@@ -944,9 +944,7 @@ distinct when measuring text work.
 - [ ] Implement NumberFormat.formatRange and formatRangeToParts. ICU4X's decimal
       formatter has no number-range formatter. Pin CLDR range and approximation
       patterns and locale-specific unit-collapse data. Apply them after rounding
-      both endpoints, preserving the source of each part. Currency ranges need
-      single-value currency formatting first. With a valid currency code, the current
-      formatter emits decimal digits without the currency or its default precision.
+      both endpoints, preserving the source of each part.
 
 - [ ] Complete Intl.Locale preferences, starting with calendar and week information.
       Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips

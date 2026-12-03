@@ -114,6 +114,11 @@ typedef struct MalI18nNumberResolved {
     size_t numbering_len;
     size_t heap_bytes;
     int32_t style;
+    int32_t notation;
+    int32_t compact_display;
+    uint8_t currency[3];
+    int32_t currency_display;
+    int32_t currency_sign;
     const uint8_t *unit;
     size_t unit_len;
     int32_t unit_display;
@@ -137,7 +142,8 @@ typedef struct MalI18nFormattedPart {
     int32_t unit;
 } MalI18nFormattedPart;
 int32_t mal_i18n_unit_is_valid(const uint8_t *unit, size_t length);
-void *mal_i18n_number_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *numbering, size_t numbering_len, int32_t style, const uint8_t *unit, size_t unit_len, int32_t unit_display, int32_t min_integer, int32_t min_fraction, int32_t max_fraction, int32_t min_significant, int32_t max_significant, int32_t grouping, int32_t sign_display, int32_t rounding_mode, int32_t increment, int32_t priority, int32_t strip_zero, MalI18nNumberResolved *resolved);
+int32_t mal_i18n_currency_digits(const uint8_t currency[3]);
+void *mal_i18n_number_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *numbering, size_t numbering_len, int32_t style, int32_t notation, int32_t compact_display, const uint8_t currency[3], int32_t currency_display, int32_t currency_sign, const uint8_t *unit, size_t unit_len, int32_t unit_display, int32_t min_integer, int32_t min_fraction, int32_t max_fraction, int32_t min_significant, int32_t max_significant, int32_t grouping, int32_t sign_display, int32_t rounding_mode, int32_t increment, int32_t priority, int32_t strip_zero, MalI18nNumberResolved *resolved);
 void mal_i18n_number_formatter_resolved(void *handle, MalI18nNumberResolved *resolved);
 int32_t mal_i18n_number_formatter_format(void *handle, const uint8_t *text, size_t length, int32_t kind, uint32_t radix, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
 size_t mal_i18n_number_formatter_free(void *handle);
