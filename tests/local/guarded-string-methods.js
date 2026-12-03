@@ -14,6 +14,10 @@ const cut = (value, start, end) => value.slice(start, end);
 const cutFrom = (value, start) => value.slice(start);
 const sub = (value, start, end) => value.substring(start, end);
 const substr = (value, start, length) => value.substr(start, length);
+const codePoint = (value, position) => value.codePointAt(position);
+const firstCodePoint = (value) => value.codePointAt();
+const character = (value, position) => value.charAt(position);
+const firstCharacter = (value) => value.charAt();
 const exec = (regexp, input) => regexp.exec(input);
 const read = (store, key) => store.get(key);
 const write = (store, key, value) => store.set(key, value);
@@ -53,6 +57,8 @@ const lookalike = {
 	slice: () => "own slice",
 	substring: () => "own substring",
 	substr: () => "own substr",
+	codePointAt: () => "own codePointAt",
+	charAt: () => "own charAt",
 	exec: () => "own exec",
 };
 
@@ -118,6 +124,37 @@ for (let round = 0; round < 3; round++) {
 	show("substr null receiver", () => substr(null, 1));
 	show("slice null receiver", () => cut(null, 1));
 	show("lower undefined receiver", () => lower(undefined));
+	const astral = "a\u{1F680}b";
+	const rope = `${"ab".repeat(40)}${round}\u{1F600}`;
+	show("codePointAt pair", () => codePoint(astral, 1));
+	show("codePointAt trail half", () => codePoint(astral, 2));
+	show("codePointAt lone lead", () => codePoint("a\uD83D", 1));
+	show("codePointAt fraction", () => codePoint("abc", 1.9));
+	show("codePointAt negative", () => codePoint("abc", -1));
+	show("codePointAt negative zero", () => codePoint("abc", -0));
+	show("codePointAt NaN", () => codePoint("abc", NaN));
+	show("codePointAt past end", () => codePoint("abc", 3));
+	show("codePointAt infinite", () => codePoint("abc", Infinity));
+	show("codePointAt string position", () => codePoint("abc", "2"));
+	show("codePointAt object position", () => codePoint("abc", position));
+	show("codePointAt symbol position", () => codePoint("abc", Symbol("1")));
+	show("codePointAt absent", () => firstCodePoint("xyz"));
+	show("codePointAt rope", () => codePoint(rope, 81));
+	show("codePointAt String object", () => codePoint(new String("abc"), 1));
+	show("codePointAt lookalike", () => codePoint(lookalike, 1));
+	show("codePointAt number receiver", () => codePoint(12, 0));
+	show("codePointAt null receiver", () => codePoint(null, 0));
+	show("charAt lead half", () => character(astral, 1));
+	show("charAt non-latin1", () => character("\u20ACuro", 0));
+	show("charAt fraction", () => character("abc", 1.5));
+	show("charAt negative", () => character("abc", -1));
+	show("charAt NaN", () => character("abc", NaN));
+	show("charAt past end", () => character("abc", 3));
+	show("charAt object position", () => character("abc", position));
+	show("charAt absent", () => firstCharacter("xyz"));
+	show("charAt rope", () => character(rope, 80));
+	show("charAt lookalike", () => character(lookalike, 1));
+	show("charAt undefined receiver", () => character(undefined, 0));
 
 	const global = /a(\d)/g;
 	show("exec global 1", () => exec(global, "a1 a2"));
@@ -182,6 +219,8 @@ for (let round = 0; round < 3; round++) {
 		String.prototype.slice = () => "patched slice";
 		String.prototype.substring = () => "patched substring";
 		String.prototype.substr = () => "patched substr";
+		String.prototype.codePointAt = () => "patched codePointAt";
+		String.prototype.charAt = () => "patched charAt";
 		RegExp.prototype.exec = () => null;
 	}
 }

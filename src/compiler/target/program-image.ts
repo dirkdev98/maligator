@@ -230,6 +230,8 @@ export const VM_GUARDED_BUILTIN_OPERATIONS = [
 	"String.prototype.includes",
 	"String.prototype.startsWith",
 	"String.prototype.endsWith",
+	"String.prototype.codePointAt",
+	"String.prototype.charAt",
 ] as const;
 
 export type VmGuardedBuiltinOperation = (typeof VM_GUARDED_BUILTIN_OPERATIONS)[number];

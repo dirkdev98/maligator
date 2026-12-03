@@ -1026,6 +1026,8 @@ const STRING_GUARDED_METHODS: Readonly<Record<string, string>> = {
 	"String.prototype.slice": "SLICE",
 	"String.prototype.substring": "SUBSTRING",
 	"String.prototype.substr": "SUBSTR",
+	"String.prototype.codePointAt": "CODE_POINT_AT",
+	"String.prototype.charAt": "CHAR_AT",
 };
 
 const STRING_CHARACTER_KERNELS: Readonly<Record<string, string>> = {
@@ -12617,6 +12619,24 @@ class NativeInstructionEmission {
 					true,
 				),
 			);
+		}
+		const character = STRING_CHARACTER_KERNELS[chain.operation];
+		if (character !== undefined) {
+			// The direct read declines a rope, which the builtin flattens once for later reads.
+			const operand = args[0];
+			const number = absent(operand) ? "0.0" : this.nativeNumberOperand(operand!);
+			const boxed = number === null ? this.boxedOperand(operand!) : undefined;
+			const read = `string_method_${this.ip}_character`;
+			return [
+				`MalValue ${read};`,
+				...guarded(
+					`${boxed === undefined ? "" : `mal_ops_is_number(${boxed}) && `}mal_builtin_string_character_direct(vm, ${receiver}, ${number ?? `mal_ops_number_as_f64(${boxed})`}, MAL_STRING_CHARACTER_${character}, &${read})`,
+					[
+						`r${instruction.dst} = ${this.callValue(instruction.dst, read)};`,
+						this.callPoll(),
+					],
+				),
+			];
 		}
 		// Case conversion takes no arguments; the root locale is what the builtin uses.
 		return finish(

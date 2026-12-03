@@ -144,7 +144,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 493;
+export const COMPILER_ARTIFACT_VERSION = 494;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -369,6 +369,8 @@ const TAGGED_GUARDED_BUILTIN_OPERATIONS = [
 	"String.prototype.includes",
 	"String.prototype.startsWith",
 	"String.prototype.endsWith",
+	"String.prototype.codePointAt",
+	"String.prototype.charAt",
 ] as const;
 const ARRAY_ITERATION_CALLBACK_OPERATIONS: ReadonlySet<string> = new Set([
 	"Array.prototype.forEach",

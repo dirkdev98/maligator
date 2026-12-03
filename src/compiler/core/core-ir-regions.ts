@@ -399,6 +399,8 @@ export const CORE_STRING_METHOD_CHAIN_OPERATIONS = [
 	"String.prototype.slice",
 	"String.prototype.substring",
 	"String.prototype.substr",
+	"String.prototype.codePointAt",
+	"String.prototype.charAt",
 ] as const;
 
 export type CoreStringMethodChainOperation =

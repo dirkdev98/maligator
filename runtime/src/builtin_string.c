@@ -3195,6 +3195,25 @@ static __attribute__((noinline)) MalValue string_guarded_range_call(
     return result;
 }
 
+// A position other than a number would run ToNumber, and the builtin flattens a rope once
+// for later reads, so both take the ordinary call with no observable step taken here.
+static __attribute__((noinline)) MalValue string_guarded_character_call(
+    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 arg_count
+) {
+    MalValue position = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalValue result;
+    if ((mal_value_is_undefined(position) || mal_ops_is_number(position)) &&
+        mal_builtin_string_character_direct(
+            vm, receiver, mal_value_is_undefined(position) ? 0.0 : mal_ops_number_as_f64(position),
+            method == MAL_STRING_GUARDED_CODE_POINT_AT ? MAL_STRING_CHARACTER_CODE_POINT_AT
+                                                       : MAL_STRING_CHARACTER_CHAR_AT,
+            &result)) {
+        return result;
+    }
+    return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
+}
+
 // Every path leaves through a tail call, so this dispatch runs without a frame: a case
 // conversion that hits the atom cache never pays for the search and range paths' roots.
 MalValue mal_builtin_string_method_call(
@@ -3212,6 +3231,8 @@ MalValue mal_builtin_string_method_call(
         [MAL_STRING_GUARDED_SLICE] = mal_builtin_string_prototype_slice,
         [MAL_STRING_GUARDED_SUBSTRING] = mal_builtin_string_prototype_substring,
         [MAL_STRING_GUARDED_SUBSTR] = mal_builtin_string_prototype_substr,
+        [MAL_STRING_GUARDED_CODE_POINT_AT] = mal_builtin_string_prototype_code_point_at,
+        [MAL_STRING_GUARDED_CHAR_AT] = mal_builtin_string_prototype_char_at,
     };
     if (!mal_value_is_string(receiver) || !mal_value_is_native_function_object(callee) ||
         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
@@ -3239,6 +3260,9 @@ MalValue mal_builtin_string_method_call(
         case MAL_STRING_GUARDED_SUBSTRING:
         case MAL_STRING_GUARDED_SUBSTR:
             return string_guarded_range_call(vm, method, callee, receiver, args, arg_count);
+        case MAL_STRING_GUARDED_CODE_POINT_AT:
+        case MAL_STRING_GUARDED_CHAR_AT:
+            return string_guarded_character_call(vm, method, callee, receiver, args, arg_count);
     }
     return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
 }
