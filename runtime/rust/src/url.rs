@@ -78,17 +78,8 @@ unsafe fn utf16_to_string(ptr: *const u16, len: usize) -> String {
     String::from_utf16_lossy(unsafe { nullable_u16_slice(ptr, len) })
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn mal_url_parse(
-    input: *const u16,
-    input_len: usize,
-    base: *const u16,
-    base_len: usize,
-    has_base: bool,
-) -> *mut c_void {
-    let input = unsafe { utf16_to_string(input, input_len) };
-    let url = if has_base {
-        let base = unsafe { utf16_to_string(base, base_len) };
+fn parse_utf8(input: &[u8], base: Option<&[u8]>) -> *mut c_void {
+    let url = if let Some(base) = base {
         unsafe { ada_parse_with_base(input.as_ptr(), input.len(), base.as_ptr(), base.len()) }
     } else {
         unsafe { ada_parse(input.as_ptr(), input.len()) }
@@ -99,6 +90,29 @@ pub unsafe extern "C" fn mal_url_parse(
         unsafe { ada_free(url) };
         core::ptr::null_mut()
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mal_url_parse(
+    input: *const u16,
+    input_len: usize,
+    base: *const u16,
+    base_len: usize,
+    has_base: bool,
+) -> *mut c_void {
+    let input = unsafe { utf16_to_string(input, input_len) };
+    let base = has_base.then(|| unsafe { utf16_to_string(base, base_len) });
+    parse_utf8(input.as_bytes(), base.as_deref().map(str::as_bytes))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mal_url_parse_latin1(input: *const u8, input_len: usize) -> *mut c_void {
+    let input = unsafe { nullable_slice(input, input_len) };
+    if input.is_ascii() {
+        return parse_utf8(input, None);
+    }
+    let input: String = input.iter().copied().map(char::from).collect();
+    parse_utf8(input.as_bytes(), None)
 }
 
 #[no_mangle]

@@ -35,6 +35,11 @@ eq(
 	new URL("https://example.com:443/a").href,
 	"https://example.com/a",
 );
+eq(
+	"Latin-1 code units are encoded individually",
+	new URL("https://example.com/\xC3\xA9").pathname,
+	"/%C3%83%C2%A9",
+);
 
 // --- relative resolution via base ---
 eq(

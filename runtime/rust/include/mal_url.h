@@ -10,8 +10,7 @@
  * Because `ada-url` links a C++ library, every final link needs the C++ stdlib
  * (`-lc++`/`-lstdc++`), added by src/rust-build.ts artifact resolution.
  *
- * Inputs are UTF-16 (`const uint16_t *` + length) — MalString's native storage,
- * decoded lossily to scalar values. Outputs are UTF-8 via the probe-then-fill
+ * UTF-16 inputs decode lossily to scalar values. Outputs are UTF-8 via the probe-then-fill
  * convention (call with cap 0 to get the length, then again to fill); the C side
  * decodes to a MalString.
  */
@@ -36,6 +35,9 @@ uint32_t mal_url_abi_version(void);
  * failure (the C side throws TypeError). Free with mal_url_free. */
 void *mal_url_parse(const uint16_t *input, size_t input_len, const uint16_t *base,
                     size_t base_len, bool has_base);
+
+/* Parse compact Latin-1 text without a base. The caller retains the input buffer. */
+void *mal_url_parse_latin1(const uint8_t *input, size_t input_len);
 
 /* URL.canParse(input, base?): whether parsing would succeed (no handle allocated). */
 bool mal_url_can_parse(const uint16_t *input, size_t input_len, const uint16_t *base,

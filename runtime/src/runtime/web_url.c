@@ -98,9 +98,8 @@ static void url_finalize(MalHeapHeader *cell) {
     }
 }
 
-/* Convert (input, base?) in Web IDL order and parse into an ada handle. The FFI's
- * lossy UTF-16 decode completes USVString conversion. Null means either a pending
- * conversion throw or a parse failure; callers distinguish via vm->completion. */
+/* Convert (input, base?) in Web IDL order. The bridge completes USVString
+ * conversion for UTF-16 inputs. Null means a pending throw or a parse failure. */
 static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc) {
     MalString *input;
     if (argc < 1 || !mal_vm_to_string(vm, args[0], &input)) {
@@ -110,6 +109,10 @@ static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc) {
         return nullptr;
     }
     bool has_base = argc >= 2 && !mal_value_is_undefined(args[1]);
+    if (!has_base && input->latin1 && input->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MalStringSegment segment = mal_string_flat_segment(input);
+        return mal_url_parse_latin1(segment.latin1_units, segment.length);
+    }
     const c16 *base_units = nullptr;
     usize base_len = 0;
     if (has_base) {
