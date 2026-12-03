@@ -945,8 +945,7 @@ distinct when measuring text work.
       patterns and locale-specific unit-collapse data. Apply them after rounding
       both endpoints, preserving the source of each part.
 
-- [ ] Check Web Crypto operations on the exposed objects as well as their prototypes.
-      Follow with URLPattern, resource timing and event accessors. Browser storage and navigator services
+- [ ] Complete URLPattern, resource timing and event accessors. Browser storage and navigator services
       need an explicit host scope.
 
 - [ ] Rank Node-specific gaps by observable use in packages, starting with public

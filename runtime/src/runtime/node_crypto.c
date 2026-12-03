@@ -4253,50 +4253,6 @@ static MalValue mal_node_crypto_subtle_verify(
     return roots[0];
 }
 
-/* Both Node crypto entry points share one SubtleCrypto object. */
-static void crypto_install_webcrypto(MalVm *vm, MalObject *module) {
-    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)),
-        mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "digest", 2,
-        mal_node_crypto_subtle_digest);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "importKey", 5,
-        mal_node_crypto_subtle_import_key);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "deriveBits", 3,
-        mal_node_crypto_subtle_derive_bits);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "sign", 3,
-        mal_node_crypto_subtle_sign);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "verify", 4,
-        mal_node_crypto_subtle_verify);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "encrypt", 3,
-        mal_node_crypto_subtle_encrypt);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]), (const byte *) "decrypt", 3,
-        mal_node_crypto_subtle_decrypt);
-    crypto_crypto_key_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
-    crypto_crypto_key_prototype = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalValue tag_key = vm->intrinsics[MAL_INTRINSIC_SYMBOL_TO_STRING_TAG];
-    if (mal_value_is_symbol(tag_key)) {
-        MalPropertyDesc tag = {
-            .value = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "CryptoKey")),
-            .flags = MAL_PROPERTY_CONFIGURABLE};
-        mal_object_define_own(mal_value_to_object(crypto_crypto_key_prototype), mal_key_from_value(tag_key), &tag);
-    }
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "subtle", roots[0], flags);
-    static const char *const shared[] = {"getRandomValues", "randomUUID"};
-    for (usize i = 0; i < countof(shared); i++) {
-        if (mal_vm_get_property(vm, mal_value_from_object(module), mal_key_from_value(mal_value_from_string(
-                mal_intrinsic_ascii(vm, (const byte *) shared[i]))), &roots[2])) {
-            mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) shared[i], roots[2], flags);
-        }
-    }
-    mal_intrinsic_define_data(vm, module, (const byte *) "subtle", roots[0], flags);
-    mal_intrinsic_define_data(vm, module, (const byte *) "webcrypto", roots[1], flags);
-    mal_gc_unroot(&root);
-}
-
-
 /* ---------------------------------------------------------------------------
  * Cipheriv / Decipheriv over the streaming Rust ciphers.
  * --------------------------------------------------------------------------- */
@@ -6311,6 +6267,8 @@ static void crypto_web_interface(MalVm *vm, const char *name, MalValue prototype
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", roots[0], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "constructor", roots[1],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalPropertyDesc tag = {.value = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name)), .flags = MAL_PROPERTY_CONFIGURABLE};
+    mal_object_define_own(mal_value_to_object(roots[0]), mal_key_from_value(vm->intrinsics[MAL_INTRINSIC_SYMBOL_TO_STRING_TAG]), &tag);
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     if (mal_value_is_object(global)) {
         mal_intrinsic_define_data(vm, mal_value_to_object(global), (const byte *) name, roots[1],
@@ -6319,32 +6277,104 @@ static void crypto_web_interface(MalVm *vm, const char *name, MalValue prototype
     mal_gc_unroot(&root);
 }
 
-/* Node 26 makes globalThis.crypto the module's webcrypto, replacing the web platform's
- * randomness-only object, and adds the asymmetric subtle methods. */
-static void crypto_install_web_globals(MalVm *vm, MalObject *module) {
-    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+typedef struct {
+    const char *name;
+    i32 arity;
+    MalNativeFunctionCallback callback;
+} CryptoWebMethod;
+
+static const CryptoWebMethod SUBTLE_OPERATIONS[] = {
+    {"digest", 2, mal_node_crypto_subtle_digest},
+    {"importKey", 5, mal_node_crypto_subtle_import_key},
+    {"deriveBits", 2, mal_node_crypto_subtle_derive_bits},
+    {"sign", 3, mal_node_crypto_subtle_sign},
+    {"verify", 4, mal_node_crypto_subtle_verify},
+    {"encrypt", 3, mal_node_crypto_subtle_encrypt},
+    {"decrypt", 3, mal_node_crypto_subtle_decrypt},
+    {"exportKey", 2, mal_node_crypto_subtle_export_key},
+    {"generateKey", 3, mal_node_crypto_subtle_generate_key},
+};
+
+static bool crypto_web_slot(MalValue self, MalValue callee, MalValue *value) {
+    MalValue marker = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    return mal_value_is_object(self) && mal_object_get_private(mal_value_to_object(self), mal_value_to_symbol(marker), value);
+}
+
+static MalValue crypto_subtle_operation(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    MalValue brand;
+    if (crypto_web_slot(self, callee, &brand) && mal_value_is_boolean(brand)) {
+        i32 index = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
+        return SUBTLE_OPERATIONS[index].callback(vm, self, args, argc, nt, callee);
+    }
+    // Web IDL reports receiver conversion failures through a Promise-returning operation's rejection.
+    MalValue promise = crypto_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Expected a SubtleCrypto receiver", "ERR_INVALID_THIS");
+    crypto_settle_with_completion(vm, promise);
+    mal_gc_unroot(&root);
+    return promise;
+}
+
+static MalValue crypto_web_subtle(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    MalValue subtle;
+    if (crypto_web_slot(self, callee, &subtle) && mal_value_is_object(subtle)) return subtle;
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Expected a Crypto receiver", "ERR_INVALID_THIS");
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue crypto_web_random(MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    if (mal_value_is_undefined(crypto_web_subtle(vm, self, args, argc, nt, callee))) return MAL_VALUE_UNDEFINED;
+    bool uuid = mal_value_is_truthy(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
+    if (uuid) return mal_node_crypto_random_uuid(vm, self, nullptr, 0, nt, callee);
+    return mal_node_crypto_get_random_values(vm, self, args, argc, nt, callee);
+}
+
+static void crypto_web_method(MalVm *vm, MalObject *proto, const char *name, i32 arity,
+    MalNativeFunctionCallback callback, MalValue marker, MalValue operation) {
+    MalValue slots[] = {marker, operation};
+    MalNativeFunctionObject *fn = mal_node_crypto_function_with_slots(vm, name, arity, callback, slots, 2);
+    mal_intrinsic_define_data(vm, proto, (const byte *) name, mal_value_from_native_function_object(fn),
+        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+}
+
+static void crypto_install_webcrypto(MalVm *vm, MalObject *module) {
+    enum { CRYPTO_PROTO, SUBTLE_PROTO, CRYPTO_OBJECT, SUBTLE_OBJECT, KEY_PROTO, MARKER, GETTER, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = MAL_VALUE_UNDEFINED;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    if (!crypto_option(vm, mal_value_from_object(module), "webcrypto", &roots[0])
-        || !crypto_option(vm, roots[0], "subtle", &roots[1]) || !mal_value_is_object(roots[1])) {
-        mal_gc_unroot(&root);
-        return;
+    roots[CRYPTO_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    roots[SUBTLE_PROTO] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    roots[CRYPTO_OBJECT] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[CRYPTO_PROTO])));
+    roots[SUBTLE_OBJECT] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[SUBTLE_PROTO])));
+    roots[KEY_PROTO] = crypto_crypto_key_prototype = mal_value_from_object(mal_intrinsic_new_object(vm));
+    crypto_crypto_key_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    roots[MARKER] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    MalKey marker = mal_key_from_value(roots[MARKER]);
+    mal_object_add_private(mal_value_to_object(roots[CRYPTO_OBJECT]), marker, roots[SUBTLE_OBJECT]);
+    mal_object_add_private(mal_value_to_object(roots[SUBTLE_OBJECT]), marker, mal_value_new_boolean(true));
+
+    MalObject *crypto = mal_value_to_object(roots[CRYPTO_PROTO]);
+    roots[GETTER] = mal_value_from_native_function_object(mal_node_crypto_function_with_slots(
+        vm, "get subtle", 0, crypto_web_subtle, &roots[MARKER], 1));
+    MalPropertyDesc subtle = mal_intrinsic_accessor_desc(roots[GETTER], MAL_VALUE_UNDEFINED,
+        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(crypto, mal_intrinsic_string_key(vm, "subtle"), &subtle);
+    crypto_web_method(vm, crypto, "getRandomValues", 1, crypto_web_random, roots[MARKER], mal_value_new_boolean(false));
+    crypto_web_method(vm, crypto, "randomUUID", 0, crypto_web_random, roots[MARKER], mal_value_new_boolean(true));
+    for (usize i = 0; i < countof(SUBTLE_OPERATIONS); i++) {
+        const CryptoWebMethod *op = &SUBTLE_OPERATIONS[i];
+        crypto_web_method(vm, mal_value_to_object(roots[SUBTLE_PROTO]), op->name, op->arity, crypto_subtle_operation, roots[MARKER], mal_value_from_i32((i32) i));
     }
-    MalObject *subtle = mal_value_to_object(roots[1]);
-    mal_intrinsic_define_method_n(vm, subtle, (const byte *) "exportKey", 2, mal_node_crypto_subtle_export_key);
-    mal_intrinsic_define_method_n(vm, subtle, (const byte *) "generateKey", 3, mal_node_crypto_subtle_generate_key);
-    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    mal_object_set_prototype(subtle, mal_value_to_object(roots[2]));
-    crypto_web_interface(vm, "SubtleCrypto", roots[2]);
-    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    mal_object_set_prototype(mal_value_to_object(roots[0]), mal_value_to_object(roots[2]));
-    crypto_web_interface(vm, "Crypto", roots[2]);
-    crypto_web_interface(vm, "CryptoKey", crypto_crypto_key_prototype);
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    if (mal_value_is_object(global)) {
-        mal_intrinsic_define_data(vm, mal_value_to_object(global), (const byte *) "crypto", roots[0],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
+    crypto_web_interface(vm, "Crypto", roots[CRYPTO_PROTO]);
+    crypto_web_interface(vm, "SubtleCrypto", roots[SUBTLE_PROTO]);
+    crypto_web_interface(vm, "CryptoKey", roots[KEY_PROTO]);
+    const MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    mal_intrinsic_define_data(vm, module, "webcrypto", roots[CRYPTO_OBJECT], flags);
+    mal_intrinsic_define_data(vm, module, "subtle", roots[SUBTLE_OBJECT], flags);
+    mal_intrinsic_define_data(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]), "crypto", roots[CRYPTO_OBJECT], flags);
     mal_gc_unroot(&root);
 }
 
@@ -7434,7 +7464,6 @@ static void crypto_install_advanced_objects(MalVm *vm, MalObject *module) {
     crypto_install_x509(vm, module);
     mal_node_crypto_key_brand = crypto_crypto_key_brand;
     crypto_install_webcrypto(vm, module);
-    crypto_install_web_globals(vm, module);
     crypto_install_ciphers(vm, module);
 }
 

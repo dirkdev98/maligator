@@ -2717,8 +2717,30 @@ map.set(original, 1); set.add(original);`,
 	},
 	{
 		name: "crypto-hash",
-		operations: ['hash("sha256")', 'hash("sha1")', 'hash("md5")', "streamDigest()"],
+		operations: [
+			'hash("sha256")',
+			'hash("sha1")',
+			'hash("md5")',
+			"streamDigest()",
+			"webDigest()",
+		],
 		scenario(choose, operation) {
+			if (operation === "webDigest()")
+				return {
+					async: true,
+					setup: `let bytes = new Uint8Array([0]);
+async function webDigest() {
+  const result = await SubtleCrypto.prototype.digest.call(crypto.subtle, "SHA-256", bytes);
+  return Buffer.from(result).toString("hex");
+}`,
+					...change(choose, [
+						["empty", "bytes = new Uint8Array();"],
+						["subarray", "bytes = new Uint8Array([1, 2, 3]).subarray(1);"],
+					]),
+					observations: [
+						["same", "crypto.subtle.digest === SubtleCrypto.prototype.digest"],
+					],
+				};
 			if (operation === "streamDigest()") {
 				const split = choose([1, 2]);
 				return {

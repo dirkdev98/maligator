@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,17 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe.each(["compiled", "interpreted"] as const)(
 	"CryptoKey capabilities in %s code",
 	(backend) => {
+		it("exposes callable Web Crypto operations on the interface prototypes", () => {
+			const env = { WEBCRYPTO_SCENARIO: "interfaces" };
+			const expected = execFileSync(
+				process.execPath,
+				["tests/local/webcrypto-capabilities.mjs"],
+				{ encoding: "utf8", env: { ...process.env, ...env } },
+			);
+			expect(runToStdout(binaries[backend], { env: { ...env, ...STRESS_ENV } })).toBe(
+				expected,
+			);
+		});
 		it("keeps permissions private when public metadata changes", () => {
 			for (const env of [{}, STRESS_ENV])
 				expect(runToStdout(binaries[backend], { env })).toContain(
