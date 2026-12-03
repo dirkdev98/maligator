@@ -20,7 +20,7 @@ export interface Measurement {
 
 export const confirmationPairs = 4;
 const minimumNodeMs = 1;
-export const slowdownThreshold = 3.5;
+export const slowdownThreshold = 3;
 
 export function validIterations(counts: PhaseValues | undefined): boolean {
 	return (
