@@ -4422,9 +4422,8 @@ static inline void mal_vm_deferred_string_code_point_step(
 
 /**
  * Non-calling %ArrayIteratorPrototype%.next or %StringIteratorPrototype%.next over a
- * deferred cursor; an Array's length is read afresh each step. Misses, such as an
- * Array hole or a String unit without a cached character, leave the cursor unchanged
- * for the full step.
+ * deferred cursor. Length and the absence of inherited indexed properties must
+ * be checked afresh because the loop body can change them.
  */
 static inline bool mal_vm_deferred_values_try_step(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
@@ -4459,7 +4458,7 @@ static inline bool mal_vm_deferred_values_try_step(
         *done_out = true;
         return true;
     }
-    if (!mal_array_object_dense_get(array, (u32) index, value_out)) return false;
+    if (!mal_vm_array_try_get_proven_index(array, (u32) index, value_out)) return false;
     cursor->index = index + 1;
     *done_out = false;
     mal_perf_collection_iteration_step(array);

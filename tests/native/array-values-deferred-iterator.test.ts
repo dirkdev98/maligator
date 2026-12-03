@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -22,9 +22,13 @@ describe("array for-of without an allocated iterator", () => {
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 	let compiled: string;
 	let interpreted: string;
+	let expected: string;
 	beforeAll(() => {
+		const fixture = "tests/local/array-values-deferred-iterator.js";
+		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		assertResultPass(expected);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/array-values-deferred-iterator.js",
+			fixture,
 			name: "array-values-deferred-iterator",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
@@ -47,10 +51,10 @@ describe("array for-of without an allocated iterator", () => {
 	});
 
 	it("preserves semantics under compiled GC stress", () => {
-		assertResultPass(runToStdout(compiled, { env: STRESS_ENV }));
+		expect(runToStdout(compiled, { env: STRESS_ENV })).toBe(expected);
 	});
 
 	it("preserves interpreted semantics", () => {
-		assertResultPass(runToStdout(interpreted));
+		expect(runToStdout(interpreted)).toBe(expected);
 	});
 });

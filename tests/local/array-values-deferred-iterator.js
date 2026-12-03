@@ -1,8 +1,5 @@
 "use strict";
 
-// Every scenario before the last runs while no built-in prototype has been
-// mutated, so array for-of loops may iterate without allocating their
-// %ArrayIterator%. The last scenario breaks that protector mid-loop.
 const results = [];
 function check(name, ok) {
 	results.push([name, ok]);
@@ -92,6 +89,27 @@ function* doubled(values) {
 	for (const value of values) yield value * 2;
 }
 
+function inheritDuringIteration() {
+	const values = [1, , 3, , 5];
+	let seen = "";
+	try {
+		for (const value of values) {
+			seen += value + "|";
+			if (value === 3) {
+				Object.defineProperty(Array.prototype, "3", {
+					configurable: true,
+					get() {
+						return this === values ? "inherited" : "wrong receiver";
+					},
+				});
+			}
+		}
+	} finally {
+		delete Array.prototype[3];
+	}
+	return seen;
+}
+
 function closeObservesFreshIterator() {
 	const prototype = Object.getPrototypeOf([][Symbol.iterator]());
 	const intrinsicNext = prototype.next;
@@ -157,6 +175,10 @@ let churn = 0;
 for (let round = 0; round < 2000; round++)
 	churn += sum([round, round + 1, { length: 0 }.length]);
 check("allocation churn", churn === 4000000);
+check(
+	"holes observe indexed getters added during iteration",
+	inheritDuringIteration() === "1|undefined|3|inherited|5|",
+);
 check(
 	"close materializes the iterator state",
 	closeObservesFreshIterator() === "10,20,30;[object Array Iterator];40",
