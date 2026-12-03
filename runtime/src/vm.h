@@ -1973,6 +1973,14 @@ typedef struct MalExactScriptCall {
     u32 numeric_sort_key_count;
     MalEnv *env;
     MalNumericReduceCallback numeric_reduce_callback;
+    /**
+     * A bound `callee` without bound arguments. Sites still match the bound function,
+     * but calls enter `bound_target`, which the other facts describe, with `bound_this`
+     * as the receiver. The bound function keeps both reachable.
+     */
+    bool bound;
+    MalValue bound_target;
+    MalValue bound_this;
 } MalExactScriptCall;
 
 enum { MAL_LITERAL_CACHE_CAPACITY = 32, MAL_LITERAL_CACHE_MAX_WORDS = 16384 };
@@ -3628,6 +3636,14 @@ MalValue mal_vm_callee_this(MalVm *vm, const MalFunction *function, MalValue thi
 bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScriptCall *exact);
 
 /**
+ * Nominate a bound callback without bound arguments, as `method.bind(receiver)`, for
+ * its target. Only builtins that call through mal_vm_call_builtin_callback for the
+ * duration of the nomination may use it: a function index alone loses the receiver.
+ */
+bool mal_vm_prepare_bound_builtin_callback(
+    MalVm *vm, MalValue callback, MalExactScriptCall *exact);
+
+/**
  * Exact script call through a generated typed callback bridge. Keep this in the
  * header: the hot Array loop then folds the proved target setup into its callback
  * seam instead of adding a runtime helper frame between the loop and adapter.
@@ -3643,9 +3659,11 @@ mal_vm_call_exact_script_compiled_callback(
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return vm->completion;
     }
+    MalValue callee = exact->bound ? exact->bound_target : exact->callee;
+    if (exact->bound) this_value = exact->bound_this;
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, exact->callee));
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
 
     MalValue value = exact->compiled_callback(
@@ -3655,7 +3673,7 @@ mal_vm_call_exact_script_compiled_callback(
         arg_count,
         MAL_VALUE_UNDEFINED,
         exact->env,
-        exact->callee,
+        callee,
         nullptr);
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
@@ -3683,7 +3701,8 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_builtin_c
                 vm, exact, this_arg, args, arg_count);
         }
         return mal_vm_call_exact_script(
-            vm, exact->function_index, callback, this_arg, args, arg_count);
+            vm, exact->function_index, exact->bound ? exact->bound_target : callback,
+            exact->bound ? exact->bound_this : this_arg, args, arg_count);
     }
     return mal_vm_call_value(vm, callback, this_arg, args, arg_count);
 }

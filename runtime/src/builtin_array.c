@@ -5949,8 +5949,11 @@ static MalCompletion mal_builtin_array_iteration_direct_impl(
             callback_call.env =
                 mal_value_to_function_object(callback_call.callee)->creation_env;
         }
+        // The builtins dispatched here call a runtime nomination only through
+        // mal_vm_call_builtin_callback, which enters a bound one's target with its receiver.
         if (callback_function_index < 0 &&
-            mal_vm_prepare_builtin_callback(vm, callback_call.callee, &callback_call)) {
+            (mal_vm_prepare_builtin_callback(vm, callback_call.callee, &callback_call) ||
+             mal_vm_prepare_bound_builtin_callback(vm, callback_call.callee, &callback_call))) {
             MAL_PERF_COUNT(array_iteration_runtime_callback_nominations);
         }
         if (callback_call.function_index >= 0) {

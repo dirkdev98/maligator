@@ -3687,6 +3687,11 @@ mal_vm_property_try_load_static_mode(
             mal_object_prototype(object) == ic->proto_object[0]) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = mal_object_field_load_shaped(object, ic->slot)};
         }
+        // Only a native getter can be constant. A script getter's call belongs to the
+        // miss path, which these noncollecting probes reach sooner by declining here.
+        if (!mal_value_is_native_function_object(ic->value)) {
+            return (MalStaticPropertyProbeResult) {.hit = false};
+        }
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_getter(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_OWN_GETTER) return (MalStaticPropertyProbeResult) {.hit = false};

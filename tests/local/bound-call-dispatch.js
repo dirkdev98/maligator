@@ -97,3 +97,118 @@ for (let index = 0; index < 200; index++) {
 	total += invoke(callbacks[index & 1], [{ offset: index }]);
 }
 console.log("captured", total);
+
+const scaleReceiver = { scale: 10 };
+function scaled(value) {
+	"use strict";
+	return value * this.scale;
+}
+const boundScaled = scaled.bind(scaleReceiver);
+console.log("map", JSON.stringify([1, 2, 3].map(boundScaled, { scale: 99 })));
+console.log("nested", JSON.stringify([4, 5].map(boundScaled.bind({ scale: 1000 }))));
+console.log(
+	"reduce",
+	[1, 2, 3].reduce(
+		function (sum, value) {
+			"use strict";
+			return sum + this.scale * value;
+		}.bind(scaleReceiver),
+		0,
+	),
+);
+console.log(
+	"flatMap",
+	JSON.stringify(
+		[1, 2].flatMap(
+			function (value) {
+				"use strict";
+				return [value, this.scale];
+			}.bind(scaleReceiver),
+		),
+	),
+);
+console.log(
+	"bound argument",
+	JSON.stringify(
+		["a", "b"].map(
+			function (prefix, value) {
+				"use strict";
+				return prefix + value + this.scale;
+			}.bind(scaleReceiver, "p"),
+		),
+	),
+);
+function sloppyReceiver() {
+	return this === globalThis;
+}
+function receiverType() {
+	return typeof this;
+}
+function strictReceiverType() {
+	"use strict";
+	return typeof this;
+}
+console.log(
+	"sloppy undefined",
+	JSON.stringify([0, 1].map(sloppyReceiver.bind(undefined))),
+);
+console.log("sloppy primitive", JSON.stringify([0].map(receiverType.bind(7))));
+console.log("strict primitive", JSON.stringify([0].map(strictReceiverType.bind(7))));
+try {
+	[1].forEach(ConstructorOnly.bind(null));
+} catch (error) {
+	console.log("class callback", error instanceof TypeError);
+}
+const reentrant = function (value) {
+	"use strict";
+	return [value, value + 1].map(this.inner).join("+");
+}.bind({ inner: boundScaled });
+console.log("reentrant", JSON.stringify([1, 2].map(reentrant)));
+console.log(
+	"mutation",
+	JSON.stringify(
+		[1, 2, 3].map(
+			function (value, index, array) {
+				"use strict";
+				if (index === 0) array[2] = 7;
+				return value * this.scale;
+			}.bind(scaleReceiver),
+		),
+	),
+);
+try {
+	[1, 2].some(throwing.bind(scaleReceiver));
+} catch (error) {
+	console.log("callback throw", error === marker);
+}
+console.log("typed array", new Uint8Array([1, 2]).map(boundScaled).join());
+let setTotal = 0;
+new Set([1, 2]).forEach(
+	function (value) {
+		"use strict";
+		setTotal += value * this.scale;
+	}.bind(scaleReceiver),
+);
+console.log("set", setTotal);
+console.log(
+	"sort",
+	JSON.stringify(
+		[3, 1, 2].sort(
+			function (left, right) {
+				"use strict";
+				return (left - right) * this.scale;
+			}.bind(scaleReceiver),
+		),
+	),
+);
+console.log(
+	"replace",
+	"a-b".replace(
+		/-/,
+		function () {
+			"use strict";
+			return this.label;
+		}.bind({ label: "+" }),
+	),
+);
+console.log("from", JSON.stringify(Array.from([1, 2], boundScaled)));

@@ -15,9 +15,9 @@ const fixture = "tests/local/bound-call-dispatch.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-bound-call-dispatch-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("cached dispatch after bound function resolution", () => {
+describe("bound function calls through cached dispatch and builtin callbacks", () => {
 	it.each(["locked", "mutable"] as const)(
-		"matches Node for receivers, nested arguments, native and proxy targets under %s primordials",
+		"matches Node for receivers, nested arguments, native, proxy and builtin callback targets under %s primordials",
 		(primordials) => {
 			const expected = execFileSync(
 				process.execPath,

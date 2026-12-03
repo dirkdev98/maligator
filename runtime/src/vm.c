@@ -5586,6 +5586,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
 static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count);
 
+static MalValue mal_vm_call_bound_value(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count);
+
 // Out of line so its callee roots stay out of the compiled front's frame.
 static __attribute__((noinline)) MalCompletion mal_vm_call_value_native(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
@@ -5644,6 +5647,15 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
     // Native accessors, such as C library struct fields, need no bound resolution either.
     if (mal_value_is_native_function_object(callee))
         return mal_vm_call_value_native(vm, callee, this_value, args, arg_count);
+    // A bound callback, such as `method.bind(receiver)` handed to a builtin, takes the
+    // cached dispatch's bound tier, which merges a short prefix on the stack and enters
+    // the target without the generic resolution.
+    if (mal_value_is_bound_function_object(callee)) {
+        MalValue value = mal_vm_call_bound_value(vm, callee, this_value, args, arg_count);
+        return vm->completion.kind == MAL_COMPLETION_THROW
+            ? vm->completion
+            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+    }
 #endif
     return mal_vm_call_value_general(vm, callee, this_value, args, arg_count);
 }
@@ -5884,11 +5896,10 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
 #endif
 
 /**
- * The bound call's probe stands for its target's dispatch. Bound prefixes and call
- * arguments are a few values, so they merge with scalar copies: a library memcpy call
- * per merge costs more than the values it moves.
+ * Bound prefixes and call arguments are a few values, so they merge with scalar copies:
+ * a library memcpy call per merge costs more than the values it moves.
  */
-__attribute__((noinline)) MAL_SCALAR_COPIES static MalValue mal_vm_call_bound_value(
+__attribute__((noinline)) MAL_SCALAR_COPIES static MalValue mal_vm_call_bound_value_merged(
     MalVm *vm,
     MalValue callee,
     MalValue this_value,
@@ -5896,14 +5907,10 @@ __attribute__((noinline)) MAL_SCALAR_COPIES static MalValue mal_vm_call_bound_va
     i32 arg_count
 ) {
     MalValue inline_args[MAL_BOUND_INLINE_ARGS];
-    MAL_PERF_COUNT(bound_function_calls);
     MalBoundFunctionObject *bound = mal_value_to_bound_function_object(callee);
     i32 bound_count = bound->bound_count;
     if (!mal_value_is_bound_function_object(bound->target) &&
         bound_count <= (i32) countof(inline_args) - arg_count) {
-        if (bound_count == 0)
-            return mal_vm_dispatch_cached_value(
-                vm, bound->target, bound->bound_this, args, arg_count);
         const MalValue *bound_args = mal_bound_function_object_args(bound);
         for (i32 i = 0; i < bound_count; i++) inline_args[i] = bound_args[i];
         for (i32 i = 0; i < arg_count; i++) inline_args[bound_count + i] = args[i];
@@ -5916,6 +5923,25 @@ __attribute__((noinline)) MAL_SCALAR_COPIES static MalValue mal_vm_call_bound_va
         vm, resolution.callee, resolution.this_value, resolution.args, resolution.arg_count);
     free(resolution.owned_args);
     return value;
+}
+
+/**
+ * The bound call's probe stands for its target's dispatch. Without bound arguments, as
+ * in `method.bind(receiver)`, the call only replaces its callee and receiver, so it
+ * reaches the target without the merge tier's argument buffer and stack guard.
+ */
+__attribute__((noinline)) static MalValue mal_vm_call_bound_value(
+    MalVm *vm,
+    MalValue callee,
+    MalValue this_value,
+    const MalValue *args,
+    i32 arg_count
+) {
+    MAL_PERF_COUNT(bound_function_calls);
+    const MalBoundFunctionObject *bound = mal_value_to_bound_function_object(callee);
+    if (bound->bound_count == 0 && !mal_value_is_bound_function_object(bound->target))
+        return mal_vm_dispatch_cached_value(vm, bound->target, bound->bound_this, args, arg_count);
+    return mal_vm_call_bound_value_merged(vm, callee, this_value, args, arg_count);
 }
 
 __attribute__((noinline)) static MalValue mal_vm_call_cached_value_fallback(
@@ -6110,6 +6136,27 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
         MAL_PERF_COUNT(builtin_callback_foreign_realm_nominations);
     }
 #endif
+    return true;
+}
+
+bool mal_vm_prepare_bound_builtin_callback(
+    MalVm *vm, MalValue callback, MalExactScriptCall *exact
+) {
+    if (!mal_value_is_bound_function_object(callback)) return false;
+    // Each level calls the next with its own receiver, so the innermost one reaches the target.
+    MalValue target = callback;
+    MalValue bound_this = MAL_VALUE_UNDEFINED;
+    do {
+        const MalBoundFunctionObject *bound = mal_value_to_bound_function_object(target);
+        if (bound->bound_count != 0) return false;
+        bound_this = bound->bound_this;
+        target = bound->target;
+    } while (mal_value_is_bound_function_object(target));
+    if (!mal_vm_prepare_builtin_callback(vm, target, exact)) return false;
+    exact->callee = callback;
+    exact->bound = true;
+    exact->bound_target = target;
+    exact->bound_this = bound_this;
     return true;
 }
 
