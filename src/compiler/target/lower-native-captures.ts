@@ -27,20 +27,25 @@ export function selectNativeCaptureAccess(
 	const copies = new Set(
 		copiedValues.map((value) => `${value.ownerFunctionIndex}:${value.capturedIndex}`),
 	);
+	const layout = fn.closureCaptureOwners;
 	const owners = new Set<number>();
+	const localScopes = new Set<number>();
 	let ownsEnvironment = fn.capturedCount > 0;
 	for (const instruction of fn.instructions) {
 		if (
 			(instruction.opcode === "LOAD_CAPTURED" ||
 				instruction.opcode === "STORE_CAPTURED") &&
-			instruction.ownerFunctionIndex >= 0 &&
 			instruction.ownerFunctionIndex !== functionIndex &&
+			(instruction.ownerFunctionIndex >= 0 ||
+				layout?.includes(instruction.ownerFunctionIndex)) &&
 			!(
 				instruction.opcode === "LOAD_CAPTURED" &&
 				copies.has(`${instruction.ownerFunctionIndex}:${instruction.index}`)
 			)
 		)
 			owners.add(instruction.ownerFunctionIndex);
+		if (instruction.opcode === "ENV_PUSH" || instruction.opcode === "ENV_COPY")
+			localScopes.add(instruction.scopeId);
 		if (
 			[
 				"ENV_PUSH",
@@ -53,7 +58,9 @@ export function selectNativeCaptureAccess(
 		)
 			ownsEnvironment = false;
 	}
-	const layout = fn.closureCaptureOwners;
+	// An incoming per-iteration scope keeps its identity for the whole call. A
+	// local loop scope can be replaced and must be resolved at each access.
+	for (const scope of localScopes) owners.delete(scope);
 	const completeLayout =
 		owners.size > 0 &&
 		layout !== undefined &&

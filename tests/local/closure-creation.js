@@ -114,6 +114,22 @@ function perIteration(count) {
 	return closures;
 }
 
+function mutableIterationReaders() {
+	let offset = 0;
+	const readers = [];
+	for (let index = 0; index < 3; index++) {
+		readers.push({
+			read: () => offset + index,
+			increment: () => ++index,
+		});
+	}
+	const initial = readers.map(({ read }) => read());
+	offset = 10;
+	readers[0].increment();
+	readers[2].increment();
+	return [initial, readers.map(({ read }) => read())];
+}
+
 const rounds = 4000;
 const sum = (fns) => fns.reduce((total, fn) => total + fn(), 0);
 show("no captures", sum(noCaptures(rounds)));
@@ -126,6 +142,7 @@ const [sparse, changed] = sparseValues(rounds);
 show("sparse values", [sum(sparse), changed]);
 const iterations = perIteration(rounds);
 show("per iteration", [sum(iterations), iterations[17].name, iterations[17].length]);
+show("mutable iteration readers", mutableIterationReaders());
 show(
 	"prototype per closure",
 	new Set(iterations.slice(0, 64).map((fn) => fn.prototype)).size,

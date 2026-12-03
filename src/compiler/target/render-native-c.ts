@@ -597,7 +597,9 @@ function captureOwnerName(
 	relocation: NativeRelocationExpressions,
 	owner: number,
 ): string {
-	return `__capture_owner_${relocation.stem(owner)}`;
+	return owner < 0
+		? `__capture_scope_${-owner}`
+		: `__capture_owner_${relocation.stem(owner)}`;
 }
 
 /**
