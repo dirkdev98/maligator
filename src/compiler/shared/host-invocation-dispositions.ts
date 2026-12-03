@@ -681,6 +681,11 @@ const memberGroups: ReadonlyArray<
 		"clone",
 	],
 	[
+		["Blob", "File"],
+		"Converts the bounds and content type and copies the selected bytes into a new Blob.",
+		"slice",
+	],
+	[
 		[
 			"BroadcastChannel",
 			"MessagePort",

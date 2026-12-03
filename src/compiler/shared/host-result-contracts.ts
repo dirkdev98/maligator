@@ -3001,6 +3001,7 @@ const blob = exportsWithContracts(
 	[resolved(OBJECT), "arrayBuffer"],
 	[{ kind: "resolve", value: { mask: OBJECT, brand: "Uint8Array" } }, "bytes"],
 	[hostObject("ReadableStream"), "stream"],
+	[hostObject("Blob"), "slice"],
 );
 const blobProperties = exportsWithContracts(
 	[
