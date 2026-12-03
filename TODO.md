@@ -946,9 +946,9 @@ distinct when measuring text work.
       patterns and locale-specific unit-collapse data. Apply them after rounding
       both endpoints, preserving the source of each part.
 
-- [ ] Complete Intl.Locale preferences, starting with calendar and week information.
-      Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips
-      likely subtags, and its week data currently comes through DateTimeFormat.
+- [ ] Complete Intl.Locale preferences, starting with week information.
+      Intl.Locale is available with any Intl service. ICU4X week data currently
+      comes through DateTimeFormat.
 
 - [ ] Check Web Crypto operations on the exposed objects as well as their prototypes.
       Follow with URLPattern, resource timing and event accessors. Browser storage and navigator services

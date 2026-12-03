@@ -71,6 +71,7 @@ int32_t mal_i18n_locale_field(const uint8_t *tag, size_t tag_len, int32_t field,
 #define MAL_LOCALE_FIELD_VARIANTS 10
 #define MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK 11
 #define MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE 12
+#define MAL_LOCALE_FIELD_PREFERRED_CALENDARS 13
 
 /* ---- Intl.Collator ----
  * collator_new returns an opaque, leaked handle (or NULL on failure).

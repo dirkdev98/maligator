@@ -2356,8 +2356,21 @@ async function ${operation} {
 			"new Date(date).setUTCMilliseconds(1000)",
 			"locale.getHourCycles().join()",
 			"locale.getTimeZones()?.join()",
+			"locale.getCalendars().join()",
 		],
 		scenario(choose, operation) {
+			if (operation === "locale.getCalendars().join()") {
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("ja");',
+					...change(choose, [
+						["restricted", 'locale = new Intl.Locale("th", { calendar: "coptic" });'],
+						["region-override", 'locale = new Intl.Locale("en-US-u-rg-thzzzz");'],
+						["subdivision", 'locale = new Intl.Locale("en-u-sd-inka");'],
+					]),
+					observations: [["locale", "locale.toString()"]],
+				};
+			}
 			if (operation === "locale.getTimeZones()?.join()") {
 				return {
 					intl: true,

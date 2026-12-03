@@ -153,7 +153,7 @@ static MalString *intl_call_locale_fn(MalVm *vm, IntlLocaleFn fn, const MalStrin
     return result;
 }
 
-/** Preserve the first-day keyword's absent state separately from an empty value. */
+/** Keyword getters distinguish an absent keyword from an explicitly empty value. */
 static MalString *intl_locale_field_string(MalVm *vm, const MalString *tag, i32 field) {
     byte in[320];
     usize in_len;
@@ -771,7 +771,7 @@ LOCALE_GETTER(intl_locale_get_language, MAL_LOCALE_FIELD_LANGUAGE, false, false)
 LOCALE_GETTER(intl_locale_get_script, MAL_LOCALE_FIELD_SCRIPT, false, true)
 LOCALE_GETTER(intl_locale_get_region, MAL_LOCALE_FIELD_REGION, false, true)
 LOCALE_GETTER(intl_locale_get_variants, MAL_LOCALE_FIELD_VARIANTS, false, true)
-LOCALE_GETTER(intl_locale_get_calendar, MAL_LOCALE_FIELD_CALENDAR, false, true)
+LOCALE_GETTER(intl_locale_get_calendar, MAL_LOCALE_FIELD_CALENDAR, false, false)
 LOCALE_GETTER(intl_locale_get_collation, MAL_LOCALE_FIELD_COLLATION, false, true)
 LOCALE_GETTER(intl_locale_get_hour_cycle, MAL_LOCALE_FIELD_HOUR_CYCLE, false, true)
 LOCALE_GETTER(intl_locale_get_case_first, MAL_LOCALE_FIELD_CASE_FIRST, false, true)
@@ -821,6 +821,44 @@ static MalValue intl_locale_minimize(MalVm *vm, MalValue this_value, const MalVa
     (void) nt;
     (void) cl;
     return intl_locale_transform(vm, this_value, mal_i18n_locale_minimize);
+}
+
+static MalValue intl_locale_get_calendars(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalIntlObject *locale;
+    if (!intl_this(vm, self, MAL_INTL_LOCALE, &locale,
+            "Intl.Locale.prototype.getCalendars called on incompatible receiver")) return mal_value_new_undefined();
+    MalString *tag = mal_value_to_string(locale->data);
+    MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
+    MalValue roots[] = {self, mal_value_from_array_object(result), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalString *restricted = intl_locale_field_string(vm, tag, MAL_LOCALE_FIELD_CALENDAR);
+    if (restricted != nullptr) {
+        roots[2] = mal_value_from_string(restricted);
+        intl_array_push(vm, result, 0, roots[2]);
+    } else {
+        MalString *list = intl_locale_field_string(vm, tag, MAL_LOCALE_FIELD_PREFERRED_CALENDARS);
+        roots[2] = mal_value_from_string(list);
+        usize length = mal_string_length(list);
+        u32 count = 0;
+        for (usize start = 0, end; start < length; start = end + 1) {
+            end = start;
+            while (end < length && mal_string_code_unit_at(list, end) != ' ') end++;
+            MalString *name = mal_string_new_slice(&vm->heap, list, start, end - start);
+            roots[3] = mal_value_from_string(name);
+            for (usize i = 0; i < countof(SUPPORTED_CALENDARS); i++) {
+                if (intl_string_eq_ascii(name, SUPPORTED_CALENDARS[i])) {
+                    intl_array_push(vm, result, count++, roots[3]);
+                    break;
+                }
+            }
+        }
+        if (count == 0) intl_array_push(vm, result, 0, mal_value_from_string(mal_intrinsic_ascii(vm, "gregory")));
+    }
+    mal_gc_unroot(&root);
+    return roots[1];
 }
 
 static MalValue intl_locale_get_hour_cycles(
@@ -915,6 +953,7 @@ static void intl_install_locale(MalVm *vm, MalObject *intl_object) {
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, intl_locale_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "maximize", 0, intl_locale_maximize);
     mal_intrinsic_define_method_n(vm, prototype, "minimize", 0, intl_locale_minimize);
+    mal_intrinsic_define_method_n(vm, prototype, "getCalendars", 0, intl_locale_get_calendars);
     mal_intrinsic_define_method_n(vm, prototype, "getHourCycles", 0, intl_locale_get_hour_cycles);
     mal_intrinsic_define_method_n(vm, prototype, "getTimeZones", 0, intl_locale_get_time_zones);
     mal_intrinsic_define_method_n(vm, prototype, "getTextInfo", 0, intl_locale_get_text_info);

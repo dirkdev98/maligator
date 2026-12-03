@@ -107,6 +107,10 @@ mod intl_decimal;
 
 #[cfg(feature = "intl")]
 mod intl_hour_cycles;
+#[cfg(feature = "intl")]
+mod intl_calendars;
+#[cfg(feature = "intl")]
+mod intl_subdivisions;
 
 #[cfg(feature = "intl")]
 mod intl {
@@ -147,6 +151,13 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
     match parse_locale(tag_ptr, tag_len) {
         Some(mut locale) => {
             icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut locale);
+            // The canonicalizer handles the language identifier. CalendarAlgorithm also
+            // recognizes the Unicode calendar type aliases in the extension.
+            use icu_locale::{extensions::unicode::key, preferences::extensions::unicode::keywords::CalendarAlgorithm};
+            let keywords = &mut locale.extensions.unicode.keywords;
+            if let Some(calendar) = keywords.get(&key!("ca")).and_then(|v| CalendarAlgorithm::try_from(v).ok()) {
+                keywords.set(key!("ca"), calendar.into());
+            }
             unsafe { write_utf8(&locale.to_string(), out, out_cap) }
         },
         None => -1,
@@ -172,9 +183,14 @@ fn subdivision_region(
 ) -> Option<icu_locale::subtags::Region> {
     let value = locale.extensions.unicode.keywords.get(&key)?.as_single_subtag()?;
     let subdivision = icu_locale::extensions::unicode::SubdivisionId::try_from_str(value.as_str()).ok()?;
+    if crate::intl_subdivisions::valid(value.as_str()) {
+        return Some(subdivision.region);
+    }
     let mut region_locale = icu_locale::Locale::from(icu_locale::LanguageIdentifier::from(Some(subdivision.region)));
     icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut region_locale);
-    region_locale.id.region
+    let region = region_locale.id.region?;
+    let canonical = icu_locale::extensions::unicode::SubdivisionId::new(region, subdivision.suffix);
+    (region != subdivision.region && crate::intl_subdivisions::valid(&canonical.to_string())).then_some(region)
 }
 
 fn locale_hour_cycle(mut locale: icu_locale::Locale) -> String {
@@ -189,14 +205,23 @@ fn locale_hour_cycle(mut locale: icu_locale::Locale) -> String {
     if let Some(cycle) = subdivision_region(&locale, key!("rg")).and_then(lookup) {
         return cycle.to_string();
     }
-    let region = locale.id.region
-        .or_else(|| subdivision_region(&locale, key!("sd")))
+    lookup(preference_region(&mut locale)).unwrap_or("h23").to_string()
+}
+
+fn preference_region(locale: &mut icu_locale::Locale) -> icu_locale::subtags::Region {
+    locale.id.region
+        .or_else(|| subdivision_region(locale, icu_locale::extensions::unicode::key!("sd")))
         .or_else(|| {
             maximize_locale(&locale_expander(), &mut locale.id);
             locale.id.region
-        });
-    let region = region.unwrap_or(icu_locale::subtags::region!("001"));
-    lookup(region).unwrap_or("h23").to_string()
+        })
+        .unwrap_or(icu_locale::subtags::region!("001"))
+}
+
+fn locale_preferred_calendars(mut locale: icu_locale::Locale) -> &'static str {
+    let region = subdivision_region(&locale, icu_locale::extensions::unicode::key!("rg"))
+        .unwrap_or_else(|| preference_region(&mut locale));
+    crate::intl_calendars::preferred(region.as_str()).unwrap_or("gregory")
 }
 
 /// Add likely subtags (Intl.Locale.prototype.maximize) and write the result.
@@ -237,11 +262,12 @@ pub const MAL_LOCALE_FIELD_NUMBERING_SYSTEM: i32 = 9;
 pub const MAL_LOCALE_FIELD_VARIANTS: i32 = 10;
 pub const MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK: i32 = 11;
 pub const MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE: i32 = 12;
+pub const MAL_LOCALE_FIELD_PREFERRED_CALENDARS: i32 = 13;
 pub const MAL_LOCALE_FIELD_ABSENT: i32 = -2;
 
 /// Extract a subtag or Unicode-extension keyword (the Intl.Locale getters).
 /// Writes the value (UTF-8, empty when absent) into `out`; returns -1 for an
-/// invalid tag or unknown field. An absent first-day keyword returns
+/// invalid tag or unknown field. An absent calendar or first-day keyword returns
 /// `MAL_LOCALE_FIELD_ABSENT`, distinguishing it from a present empty value.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usize, field: i32, out: *mut u8, out_cap: i32) -> i32 {
@@ -252,11 +278,17 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
     let keyword = |k| locale.extensions.unicode.keywords.get(&k).map(|v| v.to_string()).unwrap_or_default();
     let value = match field {
         MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE => locale_hour_cycle(locale),
+        MAL_LOCALE_FIELD_PREFERRED_CALENDARS => locale_preferred_calendars(locale).into(),
         MAL_LOCALE_FIELD_BASE_NAME => locale.id.to_string(),
         MAL_LOCALE_FIELD_LANGUAGE => locale.id.language.to_string(),
         MAL_LOCALE_FIELD_SCRIPT => locale.id.script.map(|s| s.to_string()).unwrap_or_default(),
         MAL_LOCALE_FIELD_REGION => locale.id.region.map(|r| r.to_string()).unwrap_or_default(),
-        MAL_LOCALE_FIELD_CALENDAR => keyword(key!("ca")),
+        MAL_LOCALE_FIELD_CALENDAR => {
+            let Some(value) = locale.extensions.unicode.keywords.get(&key!("ca")) else {
+                return MAL_LOCALE_FIELD_ABSENT;
+            };
+            value.to_string()
+        }
         MAL_LOCALE_FIELD_COLLATION => keyword(key!("co")),
         MAL_LOCALE_FIELD_HOUR_CYCLE => keyword(key!("hc")),
         MAL_LOCALE_FIELD_CASE_FIRST => keyword(key!("kf")),

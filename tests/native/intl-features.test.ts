@@ -130,3 +130,18 @@ it("selects plural ranges from rounded endpoints without NumberFormat", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("returns the locale's preferred calendars with only ListFormat enabled", () => {
+	const fixture = "tests/local/intl-calendars.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-calendars",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});
