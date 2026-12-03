@@ -81099,6 +81099,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype\",\"getHourCycles\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getHourCycles",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getHourCycles"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype\",\"getTextInfo\"]",
 			"owner": "Intl.Locale.prototype",
 			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
@@ -81332,6 +81342,26 @@
 			"id": "[\"Intl.Locale.prototype.firstDayOfWeek<get>\",\"name\"]",
 			"owner": "Intl.Locale.prototype.firstDayOfWeek<get>",
 			"ownerPaths": ["Intl.Locale.prototype.firstDayOfWeek<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getHourCycles",
+			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getHourCycles",
+			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -125208,6 +125238,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Blob.prototype\",\"slice\"]",
+			"owner": "globalThis.Blob.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_BLOB_PROTOTYPE", "globalThis.Blob.prototype"],
+			"key": "slice",
+			"kind": "data",
+			"operations": ["globalThis.Blob.prototype.slice"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Blob.prototype\",\"text\"]",
 			"owner": "globalThis.Blob.prototype",
 			"ownerPaths": ["MAL_INTRINSIC_BLOB_PROTOTYPE", "globalThis.Blob.prototype"],
@@ -125311,6 +125351,26 @@
 			"id": "[\"globalThis.Blob.prototype.size<get>\",\"name\"]",
 			"owner": "globalThis.Blob.prototype.size<get>",
 			"ownerPaths": ["globalThis.Blob.prototype.size<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Blob.prototype.slice\",\"length\"]",
+			"owner": "globalThis.Blob.prototype.slice",
+			"ownerPaths": ["globalThis.Blob.prototype.slice"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Blob.prototype.slice\",\"name\"]",
+			"owner": "globalThis.Blob.prototype.slice",
+			"ownerPaths": ["globalThis.Blob.prototype.slice"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -192961,6 +193021,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Intl.Locale.prototype.firstDayOfWeek<get>"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getHourCycles",
+			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getHourCycles"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getHourCycles",
+			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getHourCycles"],
 			"task": "L-02",
 			"decisions": []
 		},
@@ -280088,6 +280168,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Blob.prototype.slice\",\"<call>\"]",
+			"owner": "globalThis.Blob.prototype.slice",
+			"ownerPaths": ["globalThis.Blob.prototype.slice"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Blob.prototype.slice"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Blob.prototype.slice\",\"<construct>\"]",
+			"owner": "globalThis.Blob.prototype.slice",
+			"ownerPaths": ["globalThis.Blob.prototype.slice"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Blob.prototype.slice"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Blob.prototype.stream\",\"<call>\"]",
 			"owner": "globalThis.Blob.prototype.stream",
 			"ownerPaths": ["globalThis.Blob.prototype.stream"],
@@ -315982,6 +316082,10 @@
 			"identities": ["Intl.Locale.prototype.firstDayOfWeek<get>"]
 		},
 		{
+			"id": "Intl.Locale.prototype.getHourCycles",
+			"identities": ["Intl.Locale.prototype.getHourCycles"]
+		},
+		{
 			"id": "Intl.Locale.prototype.getTextInfo",
 			"identities": ["Intl.Locale.prototype.getTextInfo"]
 		},
@@ -317520,6 +317624,10 @@
 		{
 			"id": "globalThis.Blob.prototype.size<get>",
 			"identities": ["globalThis.Blob.prototype.size<get>"]
+		},
+		{
+			"id": "globalThis.Blob.prototype.slice",
+			"identities": ["globalThis.Blob.prototype.slice"]
 		},
 		{
 			"id": "globalThis.Blob.prototype.stream",
@@ -324323,8 +324431,8 @@
 			"owner": "Intl.Locale.prototype",
 			"key": "getHourCycles",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getHourCycles\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
@@ -327046,8 +327154,8 @@
 			"owner": "Blob.prototype",
 			"key": "slice",
 			"task": "N-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Blob.prototype\",\"slice\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Blob.prototype",

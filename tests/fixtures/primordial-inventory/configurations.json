@@ -6,10 +6,10 @@
 			"platform": "darwin",
 			"arch": "arm64",
 			"source": {
-				"revision": "38dca27bd8bb414ff38edcbd418ab0a13862b4a5",
-				"digest": "c8294c1decbab90f0c018ea83a482baa4a68da73d4388df6cf6bd9febd38c370",
+				"revision": "552712acd028db7b216cd037ba0f62c48a4655d2",
+				"digest": "15ce62ba647fa9945746645cf752089e1ef7878ab751da9765dd39e6861d55f3",
 				"dirty": false,
-				"files": 5547
+				"files": 5551
 			},
 			"modes": [
 				{
@@ -32,43 +32,43 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "92414c25ecd5ba2f0d9fd1d63bdc708fc155b682139e060c49bad7636ca48acb",
+					"sha256": "cca0015fb7c5fe68d39f1b62b889c8b856967849f0af19b665a5142e5f0b533b",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1033,
-							"descriptors": 3077,
+							"nodes": 1034,
+							"descriptors": 3080,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3197,
-							"descriptors": 10524,
+							"nodes": 3199,
+							"descriptors": 10530,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "mutable",
-					"sha256": "78ffe11930c22dd380192a7c1cea51a0502b392bd8b19d2ef5402fd7fa74fcdf",
+					"sha256": "aa79a01f786517b2c68df3d63714ffcfda366f7f631fe5b500d98a7c053e93c8",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1029,
-							"descriptors": 3068,
+							"nodes": 1030,
+							"descriptors": 3071,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3193,
-							"descriptors": 10515,
+							"nodes": 3195,
+							"descriptors": 10521,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "node",
-					"sha256": "55921e62fbd192383df8dbe692b17ed4b0e0d9a9f571f3824bda0c636e19bedb",
+					"sha256": "b8defa7c809e5c5213c59acfb1fc9245d089a4523969c536dbb79c92fe1036ca",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -78,15 +78,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2823,
-							"descriptors": 9417,
+							"nodes": 2824,
+							"descriptors": 9420,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "web",
-					"sha256": "68dae481a26db2342860c7c31dfa87c92179c26d78e3b05bc9cfe75ba6a54b0a",
+					"sha256": "29bf75ff42890f867d30869ef4e4326b233fa54091eb8a8bfa071c698787632b",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -96,105 +96,105 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 1000,
-							"descriptors": 3008,
+							"nodes": 1001,
+							"descriptors": 3011,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "diagnostic",
-					"sha256": "287f580839ac06b4b4eb099b0d29a7c826365104525c0e428adb1db3ff0b408a",
+					"sha256": "f3349cef59d7c9c25eb7a2f4cdcffd13c6a8fc9cfc2c5b6b838d77f07d67d5e8",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1039,
-							"descriptors": 3095,
+							"nodes": 1040,
+							"descriptors": 3098,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3205,
-							"descriptors": 10554,
+							"nodes": 3207,
+							"descriptors": 10560,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "3a5a74fc2c63d9f686b04747869f2c1f2c6c1a08ba28850beb5ddf571608459d",
+					"sha256": "28762f2f4729dc73e2d9c52314239c5dd303a00303455ef10ffdcd710a825c7d",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1033,
-							"descriptors": 3077,
+							"nodes": 1034,
+							"descriptors": 3080,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3196,
-							"descriptors": 10522,
+							"nodes": 3198,
+							"descriptors": 10528,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "115f30a56b807a29f0535e04ae70b6736e1e0dba11c947107ae0e094ceb64cac",
+					"sha256": "832f29b7e0f91e3f9336a33b279c3d21f3f4564b13861458b63374f05b9f33d5",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1029,
-							"descriptors": 3065,
+							"nodes": 1030,
+							"descriptors": 3068,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3192,
-							"descriptors": 10510,
+							"nodes": 3194,
+							"descriptors": 10516,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "e76610e27929df8d2a3eeb384686c6599d1e54b46254125b3305465b234ec1f8",
+					"sha256": "937febc7b87c4d047b42de41515913b9e279f4566faaaa99608d19d6bd8cd11d",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 986,
-							"descriptors": 2942,
+							"nodes": 987,
+							"descriptors": 2945,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3149,
-							"descriptors": 10387,
+							"nodes": 3151,
+							"descriptors": 10393,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "6582e31020a2a85c78f17dc820c36bba1e3d1ed084d9a5c8597195bd405c5aac",
+					"sha256": "abf9a06ef0a3cbac4078dfd2bcef1ee1b0dffe82bfb4b3278867841ff60a7acf",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 789,
-							"descriptors": 2347,
+							"nodes": 790,
+							"descriptors": 2350,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2953,
-							"descriptors": 9794,
+							"nodes": 2955,
+							"descriptors": 9800,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "57d7ff7b65d70afd488dee7fdf7c665241086d0b69509bfd370fb83feed8b28c",
+					"sha256": "7299bbf0b4326ba91c0db3cff18afe8f9289e74f0445fc678851f128b3005d88",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -204,33 +204,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3119,
-							"descriptors": 10296,
+							"nodes": 3120,
+							"descriptors": 10299,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-collator",
-					"sha256": "1eb86bf3d854dd336634f6edd4d445446518c93b1203d81bf91fa78fcd2965d4",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10374,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-number-format",
-					"sha256": "9130cfb932bc4e259055e7d6b7f66580500ed0fbc3e24aa6eaad2011bd86acba",
+					"sha256": "b1878e1a210614d441ac18791b6fa08f965b9c8beeb49584fa2fab33b27e76c7",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -240,20 +222,20 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10377,
+							"nodes": 3147,
+							"descriptors": 10380,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
-					"mode": "intl-date-time-format",
-					"sha256": "9b9735d87c6b37f6da5896ba90c2d01006b4ebbc45deef8bbfaed8964d51fbac",
+					"mode": "intl-number-format",
+					"sha256": "c1a80293b1b50d203441a761bb7e87a20d604a940df8356d66e55c488ccb7147",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 984,
-							"descriptors": 2935,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
@@ -265,109 +247,127 @@
 					]
 				},
 				{
-					"mode": "intl-plural-rules",
-					"sha256": "93ea3b3b0e85d07c69d6c4ea948cd0e4fff31813711ddee0623afa072aab0ecd",
+					"mode": "intl-date-time-format",
+					"sha256": "8bb385eb5017e4def289252cd73e194202f401a805120e95d8ed07d5cb93dfc4",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
+							"nodes": 985,
+							"descriptors": 2938,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10374,
+							"nodes": 3150,
+							"descriptors": 10389,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-plural-rules",
+					"sha256": "1bf03f7526d5adbe8e6259aaf145540bbcf1248913340d94a4312f37b50f7443",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 982,
+							"descriptors": 2929,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3147,
+							"descriptors": 10380,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-list-format",
-					"sha256": "fd449838ff99c30c5457681445afedd9a2776f2f0c74e001706c39f995ecf8de",
+					"sha256": "5c41b751334079166b891e1a4a9c933b801bbff66e1288c384c2fd4d95fd0b3c",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10377,
+							"nodes": 3148,
+							"descriptors": 10383,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "c5138135f96b6ee2cebe231cbef1af5c75354462801ba107f39b912e6d6ddef5",
+					"sha256": "e1815b3de121d1c029d41c6a16510972134854c1b898eeb03ecc60f46ae7ec3c",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 986,
-							"descriptors": 2936,
+							"nodes": 987,
+							"descriptors": 2939,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3150,
-							"descriptors": 10384,
+							"nodes": 3152,
+							"descriptors": 10390,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "4e3b538d4112db4a8049f4a0c04a9f4ff0795efb0971016a780023fa8a33c30b",
+					"sha256": "12a4f99c530949eae1286ccd0a12303b752589dbfa37c00bbb679275c3a468ea",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
+							"nodes": 982,
+							"descriptors": 2929,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10374,
+							"nodes": 3147,
+							"descriptors": 10380,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "c28d042a88a0e2ea8d1569abe412e2fe7499d81048d830fbee4b993f2976a277",
+					"sha256": "58ce67419482639f3b35b6a64395cd7c4c4f071a1c4bcf8fad378992df7a8039",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10377,
+							"nodes": 3148,
+							"descriptors": 10383,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "e065b5192860ad4df57dca98a24bf976a0b16546e155786ea2578d97dacddceb",
+					"sha256": "7f91fd31f664b01162147ca19ad4e78550f22c5197f135f8f1ab566a96b52966",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10377,
+							"nodes": 3148,
+							"descriptors": 10383,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -378,10 +378,10 @@
 			"platform": "linux",
 			"arch": "x64",
 			"source": {
-				"revision": "38dca27bd8bb414ff38edcbd418ab0a13862b4a5",
-				"digest": "c8294c1decbab90f0c018ea83a482baa4a68da73d4388df6cf6bd9febd38c370",
+				"revision": "552712acd028db7b216cd037ba0f62c48a4655d2",
+				"digest": "15ce62ba647fa9945746645cf752089e1ef7878ab751da9765dd39e6861d55f3",
 				"dirty": false,
-				"files": 5547
+				"files": 5551
 			},
 			"modes": [
 				{
@@ -404,43 +404,43 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "4b26a715813b25152c17808bdc17ea215726505ce3ce339ef9cc4282132dbe48",
+					"sha256": "2b26a297820439f155e26072ab2f6285c74c366e9f03bbba3f7abb12f8cc9658",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1033,
-							"descriptors": 3077,
+							"nodes": 1034,
+							"descriptors": 3080,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3197,
-							"descriptors": 10514,
+							"nodes": 3199,
+							"descriptors": 10520,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "mutable",
-					"sha256": "1827e5fca6607be6efa11b1d0b7a368f1341fff285b6e6cd9ae80cb1f5a7f194",
+					"sha256": "257019dcad6d9a4697eab688f5e812bfa623e09262b40e334a35218bd7026d87",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1029,
-							"descriptors": 3068,
+							"nodes": 1030,
+							"descriptors": 3071,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3193,
-							"descriptors": 10505,
+							"nodes": 3195,
+							"descriptors": 10511,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "node",
-					"sha256": "3335575c4caac293bfe9b017f6f3dc06b2e5506ab744e7357c2ce91de86319c8",
+					"sha256": "2f9ee2395edb3bf68898a84eb442bb1ec5975a5511ed434c95c6a0a17d91dfb8",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -450,15 +450,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2823,
-							"descriptors": 9407,
+							"nodes": 2824,
+							"descriptors": 9410,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "web",
-					"sha256": "68dae481a26db2342860c7c31dfa87c92179c26d78e3b05bc9cfe75ba6a54b0a",
+					"sha256": "29bf75ff42890f867d30869ef4e4326b233fa54091eb8a8bfa071c698787632b",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -468,105 +468,105 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 1000,
-							"descriptors": 3008,
+							"nodes": 1001,
+							"descriptors": 3011,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "diagnostic",
-					"sha256": "bb40dafb2260433bf92784aecd760e08270b4ba6f4f93160d1b093e34f9d4183",
+					"sha256": "51300f73f0e800bee6659835f255fa29c48359ce80c5f046c1278532e0e76dcf",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1039,
-							"descriptors": 3095,
+							"nodes": 1040,
+							"descriptors": 3098,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3205,
-							"descriptors": 10544,
+							"nodes": 3207,
+							"descriptors": 10550,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "0e705e5ec05faf8d6eeb07ec69b169a66ffcd2a8905c2fb003ce77b92f6fbe54",
+					"sha256": "15f2573a01abc0ee4ff05647dbfcb2494ae974b6f168754b09e4373b0adb0438",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1033,
-							"descriptors": 3077,
+							"nodes": 1034,
+							"descriptors": 3080,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3196,
-							"descriptors": 10512,
+							"nodes": 3198,
+							"descriptors": 10518,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "0957f094000fa0a4f5aff5fbd8ed090ca63bd2f45417fc1828c620f95c8fb180",
+					"sha256": "7c6f64ec66bb6893307bb7b61b1365e12ed9e220fb3cee969436d114a109ac95",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1029,
-							"descriptors": 3065,
+							"nodes": 1030,
+							"descriptors": 3068,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3192,
-							"descriptors": 10500,
+							"nodes": 3194,
+							"descriptors": 10506,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "a2894d130eac428a91f7bbf79fdfd8198855b9210b550e14a77395fe5bd6ac0f",
+					"sha256": "e29b32915e323c676c24bde4b3108179845a3ee5abeb762676bad6186e7db42c",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 986,
-							"descriptors": 2942,
+							"nodes": 987,
+							"descriptors": 2945,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3149,
-							"descriptors": 10377,
+							"nodes": 3151,
+							"descriptors": 10383,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "af24103b416da673172bed6ebb0f85c982fd13b5fe53e951cc5a2894f0163f34",
+					"sha256": "da0629d208403db604936705d57bd0e1cf92ffe97d6e8eaf52a296300e2325cf",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 789,
-							"descriptors": 2347,
+							"nodes": 790,
+							"descriptors": 2350,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2953,
-							"descriptors": 9784,
+							"nodes": 2955,
+							"descriptors": 9790,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "6c6d379e6dd857d5024117effd3f8050f47e0a03eb57eb3c608ec227ec7747b5",
+					"sha256": "fa765d677c59a4b2aaa3bdb0897530f448b6392bda110efa017239adeae47bee",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -576,33 +576,15 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3119,
-							"descriptors": 10286,
+							"nodes": 3120,
+							"descriptors": 10289,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-collator",
-					"sha256": "27d43549951a8552d94a37e4520c14a3cac4ede2f7bcf54fbf5c40f0a6a72317",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10364,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "intl-number-format",
-					"sha256": "5a3f7e277965760707830009de8861b9ae6cd57b193abaeaefb3f563b91418a3",
+					"sha256": "bdc49c898bd0f583bcfea25c246d8bb0704ef5b3293d63647c099be3705cb101",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -612,20 +594,20 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10367,
+							"nodes": 3147,
+							"descriptors": 10370,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
-					"mode": "intl-date-time-format",
-					"sha256": "07e6b12b5ebf25de031246fa93c79442a23c992c14fc22d96f5341875b726cac",
+					"mode": "intl-number-format",
+					"sha256": "61fb898a850dd4a276840b020bc3ae26cb8e9786c80ec650159e1ea8fe767b40",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 984,
-							"descriptors": 2935,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
@@ -637,109 +619,127 @@
 					]
 				},
 				{
-					"mode": "intl-plural-rules",
-					"sha256": "551c35a3cf401796dc9904c701c26da0fb7dadf743c3ea3ab4c9307824768105",
+					"mode": "intl-date-time-format",
+					"sha256": "07290435e07e76b2a5871e7636bb3ddd5eeb5e24febacd04e055652348597511",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
+							"nodes": 985,
+							"descriptors": 2938,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10364,
+							"nodes": 3150,
+							"descriptors": 10379,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "intl-plural-rules",
+					"sha256": "a53a9abca5e3c7ebe0d13071be194da228a49f48e402a2b34c35173a6fc4367b",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 982,
+							"descriptors": 2929,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3147,
+							"descriptors": 10370,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-list-format",
-					"sha256": "8b66dfa19aa6eff1907236b132e67d8da1d805a2064aec987c5bcabb85e377aa",
+					"sha256": "cd0c38176f84eea6aa5e9b29af4c9b8a3e7ae6e5e6e03f428069b616ae528265",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10367,
+							"nodes": 3148,
+							"descriptors": 10373,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "4fb40a4bc23577379b2b0fb5317e38075241cd4f25ee775e8f016597de1f5293",
+					"sha256": "efb0747fcfe1321fddafb14526c077598de6d841f706967939b85a0864b1261a",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 986,
-							"descriptors": 2936,
+							"nodes": 987,
+							"descriptors": 2939,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3150,
-							"descriptors": 10374,
+							"nodes": 3152,
+							"descriptors": 10380,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "f41e0dadd02e97dc3692d5dc27377f56130050321eb842a715821686568c0fdf",
+					"sha256": "e0c61aef31624e8aee1189675e3761ab57e3df703049353399053527db9405dd",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 981,
-							"descriptors": 2926,
+							"nodes": 982,
+							"descriptors": 2929,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3145,
-							"descriptors": 10364,
+							"nodes": 3147,
+							"descriptors": 10370,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "32eab7db68b7185fca6da85369903e6d727898598507a97b1f425743e758030b",
+					"sha256": "05370321049671a4074593ceb765940ce2ce0106de570a5efd4cc6bf640e644f",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10367,
+							"nodes": 3148,
+							"descriptors": 10373,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "0d4fa85b56e0d4d51f59f615c46f41584a9c169c159c7babdfc0e782e8080541",
+					"sha256": "1056e413528495a2f0503e46f55d8b241bd8a03f72fe75d17e57ce872bc5cbf1",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 983,
+							"descriptors": 2932,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3146,
-							"descriptors": 10367,
+							"nodes": 3148,
+							"descriptors": 10373,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -153950,6 +153950,28 @@
 		],
 		[
 			"Intl.Locale.prototype",
+			{ "string": "getHourCycles" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
 			{ "string": "getTextInfo" },
 			[
 				"full",
@@ -154456,6 +154478,50 @@
 		],
 		[
 			"Intl.Locale.prototype.firstDayOfWeek<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getHourCycles",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getHourCycles",
 			{ "string": "name" },
 			[
 				"full",
@@ -203029,6 +203095,31 @@
 		],
 		[
 			"globalThis.Blob.prototype",
+			{ "string": "slice" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Blob.prototype",
 			{ "string": "text" },
 			[
 				"full",
@@ -203279,6 +203370,56 @@
 		],
 		[
 			"globalThis.Blob.prototype.size<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Blob.prototype.slice",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Blob.prototype.slice",
 			{ "string": "name" },
 			[
 				"full",
