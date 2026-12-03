@@ -3243,10 +3243,6 @@ static i32 mal_builtin_array_join_dense_primitives(
 
 static MalValue mal_builtin_array_join_active(
     MalVm *vm, MalValue this_value, u32 length, MalString *separator) {
-    if (length == 0) {
-        return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-    }
-
     MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
     if (dense != nullptr && dense->length == length) {
         MalValue dense_result;
@@ -3328,14 +3324,15 @@ static MalValue mal_builtin_array_join(MalVm *vm, MalValue this_value, const Mal
     }
 
     // ToString(separator) (throwing on a Symbol/abrupt toString), default ",".
-    MalString *separator;
-    if (arg_count >= 1 && !mal_value_is_undefined(args[0])) {
-        if (!mal_vm_to_string(vm, args[0], &separator)) {
-            return mal_value_new_undefined();
-        }
-    } else {
-        separator = mal_intrinsic_ascii(vm, ",");
+    MalValue separator_value = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalString *separator = nullptr;
+    if (mal_value_is_string(separator_value)) {
+        separator = mal_value_to_string(separator_value);
+    } else if (!mal_value_is_undefined(separator_value) && !mal_vm_to_string(vm, separator_value, &separator)) {
+        return MAL_VALUE_UNDEFINED;
     }
+    if (length == 0) return mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
+    if (separator == nullptr) separator = mal_intrinsic_static_ascii(vm, ",");
 
     MalObject *receiver = mal_value_to_object(this_value);
     for (MalArrayJoinFrame *active = vm->array_join_frames;

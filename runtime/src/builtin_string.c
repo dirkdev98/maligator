@@ -3951,15 +3951,20 @@ static MalValue mal_builtin_string_prototype_split(MalVm *vm, MalValue this_valu
     f64 limit_number = (f64) UINT32_MAX;
     MalStringSegment subject_units, separator_units;
     if (mal_value_is_string(this_value) && mal_value_is_string(separator_value) &&
-        mal_string_length(mal_value_to_string(separator_value)) != 0 &&
         (arg_count < 2 || mal_value_is_undefined(args[1]) ||
-            mal_ops_try_primitive_to_number(args[1], &limit_number)) &&
-        mal_string_try_get_segment(mal_value_to_string(this_value), 0,
-            mal_string_length(mal_value_to_string(this_value)), &subject_units) &&
-        mal_string_try_get_segment(mal_value_to_string(separator_value), 0,
-            mal_string_length(mal_value_to_string(separator_value)), &separator_units)) {
-        return mal_builtin_string_split_flat(vm, mal_value_to_string(this_value), &subject_units,
-            &separator_units, mal_ops_number_to_uint32(limit_number));
+            mal_ops_try_primitive_to_number(args[1], &limit_number))) {
+        u32 limit = mal_ops_number_to_uint32(limit_number);
+        if (limit == 0) {
+            return mal_value_from_array_object(mal_array_object_new_with_length(
+                &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), 0));
+        }
+        MalString *subject = mal_value_to_string(this_value);
+        MalString *separator = mal_value_to_string(separator_value);
+        if (mal_string_length(separator) != 0 &&
+            mal_string_try_get_segment(subject, 0, mal_string_length(subject), &subject_units) &&
+            mal_string_try_get_segment(separator, 0, mal_string_length(separator), &separator_units)) {
+            return mal_builtin_string_split_flat(vm, subject, &subject_units, &separator_units, limit);
+        }
     }
     MalString *string = mal_builtin_string_this_to_string(vm, this_value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
