@@ -101,11 +101,26 @@ MalValue mal_known_native_intl_locale_get_collation(MalVm *vm, MalValue receiver
 MalValue mal_known_native_intl_locale_get_first_day_of_week(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_locale_get_first_day_of_week(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_intl_locale_get_calendars(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_locale_get_calendars(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_intl_locale_get_collations(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_locale_get_collations(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_intl_locale_get_hour_cycles(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_locale_get_hour_cycles(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_intl_locale_get_numbering_systems(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_locale_get_numbering_systems(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_intl_locale_get_text_info(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_locale_get_text_info(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_intl_locale_get_time_zones(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_locale_get_time_zones(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_intl_locale_get_week_info(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_locale_get_week_info(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_intl_locale_get_hour_cycle(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_locale_get_hour_cycle(vm, receiver, args, count, target, callee);
@@ -160,6 +175,9 @@ MalValue mal_known_native_intl_plural_rules_resolved_options(MalVm *vm, MalValue
 }
 MalValue mal_known_native_intl_plural_rules_select(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_plural_rules_select(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_intl_plural_rules_select_range(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_plural_rules_select_range(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_intl_plural_rules_supported_locales_of(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_plural_rules_supported_locales_of(vm, receiver, args, count, target, callee);

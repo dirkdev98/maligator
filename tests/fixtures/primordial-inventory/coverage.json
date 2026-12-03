@@ -28609,7 +28609,7 @@
 			],
 			"key": "getRandomValues",
 			"kind": "data",
-			"operations": ["globalThis.crypto.getRandomValues"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -28774,7 +28774,7 @@
 			],
 			"key": "randomUUID",
 			"kind": "data",
-			"operations": ["globalThis.crypto.randomUUID"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -29019,21 +29019,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"subtle\"]",
-			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
-				"mal_host_install_node_crypto:default"
-			],
-			"key": "subtle",
-			"kind": "data",
-			"operations": [],
-			"task": "N-06",
-			"decisions": []
-		},
-		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"webcrypto\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -29043,6 +29028,21 @@
 				"mal_host_install_node_crypto:default"
 			],
 			"key": "webcrypto",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"subtle\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "subtle",
 			"kind": "data",
 			"operations": [],
 			"task": "N-06",
@@ -36535,6 +36535,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash",
 			"ownerPaths": [
@@ -36787,6 +36813,32 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomInt",
 				"mal_host_install_node_crypto:randomInt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+				"mal_host_install_node_crypto:randomUUID"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+				"mal_host_install_node_crypto:randomUUID"
 			],
 			"key": "name",
 			"kind": "data",
@@ -60007,6 +60059,21 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_URL_MODULE%\",\"URLPattern\"]",
+			"owner": "%MAL_INTRINSIC_NODE_URL_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:url\"]",
+				"%MAL_INTRINSIC_NODE_URL_MODULE%",
+				"MAL_INTRINSIC_NODE_URL_MODULE",
+				"mal_host_install_node_url:default"
+			],
+			"key": "URLPattern",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_URL_MODULE%\",\"urlToHttpOptions\"]",
 			"owner": "%MAL_INTRINSIC_NODE_URL_MODULE%",
 			"ownerPaths": [
@@ -67534,6 +67601,19 @@
 			"key": "URLSearchParams",
 			"kind": "data",
 			"operations": ["globalThis.URLSearchParams"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%\",\"URLPattern\"]",
+			"owner": "%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%",
+				"MAL_INTRINSIC_WEB_GROUP_URL_PATTERN"
+			],
+			"key": "URLPattern",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -81099,12 +81179,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype\",\"getCalendars\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getCalendars",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getCalendars"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype\",\"getCollations\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getCollations",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getCollations"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype\",\"getNumberingSystems\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getNumberingSystems",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getNumberingSystems"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype\",\"getHourCycles\"]",
 			"owner": "Intl.Locale.prototype",
 			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
 			"key": "getHourCycles",
 			"kind": "data",
 			"operations": ["Intl.Locale.prototype.getHourCycles"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype\",\"getTimeZones\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getTimeZones",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getTimeZones"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype\",\"getWeekInfo\"]",
+			"owner": "Intl.Locale.prototype",
+			"ownerPaths": ["Intl.Locale.prototype", "MAL_INTRINSIC_INTL_LOCALE_PROTOTYPE"],
+			"key": "getWeekInfo",
+			"kind": "data",
+			"operations": ["Intl.Locale.prototype.getWeekInfo"],
 			"task": "L-02",
 			"decisions": []
 		},
@@ -81349,6 +81479,46 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype.getCalendars\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getCalendars",
+			"ownerPaths": ["Intl.Locale.prototype.getCalendars"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCalendars\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getCalendars",
+			"ownerPaths": ["Intl.Locale.prototype.getCalendars"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCollations\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getCollations",
+			"ownerPaths": ["Intl.Locale.prototype.getCollations"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCollations\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getCollations",
+			"ownerPaths": ["Intl.Locale.prototype.getCollations"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"length\"]",
 			"owner": "Intl.Locale.prototype.getHourCycles",
 			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
@@ -81369,6 +81539,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype.getNumberingSystems\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getNumberingSystems",
+			"ownerPaths": ["Intl.Locale.prototype.getNumberingSystems"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getNumberingSystems\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getNumberingSystems",
+			"ownerPaths": ["Intl.Locale.prototype.getNumberingSystems"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype.getTextInfo\",\"length\"]",
 			"owner": "Intl.Locale.prototype.getTextInfo",
 			"ownerPaths": ["Intl.Locale.prototype.getTextInfo"],
@@ -81382,6 +81572,46 @@
 			"id": "[\"Intl.Locale.prototype.getTextInfo\",\"name\"]",
 			"owner": "Intl.Locale.prototype.getTextInfo",
 			"ownerPaths": ["Intl.Locale.prototype.getTextInfo"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getTimeZones\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getTimeZones",
+			"ownerPaths": ["Intl.Locale.prototype.getTimeZones"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getTimeZones\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getTimeZones",
+			"ownerPaths": ["Intl.Locale.prototype.getTimeZones"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getWeekInfo\",\"length\"]",
+			"owner": "Intl.Locale.prototype.getWeekInfo",
+			"ownerPaths": ["Intl.Locale.prototype.getWeekInfo"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getWeekInfo\",\"name\"]",
+			"owner": "Intl.Locale.prototype.getWeekInfo",
+			"ownerPaths": ["Intl.Locale.prototype.getWeekInfo"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -81872,6 +82102,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.PluralRules.prototype\",\"selectRange\"]",
+			"owner": "Intl.PluralRules.prototype",
+			"ownerPaths": [
+				"Intl.PluralRules.prototype",
+				"MAL_INTRINSIC_INTL_PLURAL_RULES_PROTOTYPE"
+			],
+			"key": "selectRange",
+			"kind": "data",
+			"operations": ["Intl.PluralRules.prototype.selectRange"],
+			"task": "L-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.PluralRules.prototype\",\"resolvedOptions\"]",
 			"owner": "Intl.PluralRules.prototype",
 			"ownerPaths": [
@@ -81931,6 +82174,26 @@
 			"id": "[\"Intl.PluralRules.prototype.select\",\"name\"]",
 			"owner": "Intl.PluralRules.prototype.select",
 			"ownerPaths": ["Intl.PluralRules.prototype.select"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.PluralRules.prototype.selectRange\",\"length\"]",
+			"owner": "Intl.PluralRules.prototype.selectRange",
+			"ownerPaths": ["Intl.PluralRules.prototype.selectRange"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.PluralRules.prototype.selectRange\",\"name\"]",
+			"owner": "Intl.PluralRules.prototype.selectRange",
+			"ownerPaths": ["Intl.PluralRules.prototype.selectRange"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -123829,21 +124092,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis\",\"SubtleCrypto\"]",
-			"owner": "globalThis",
-			"ownerPaths": [
-				"MAL_INTRINSIC_GLOBAL_THIS",
-				"globalThis",
-				"globalThis.global",
-				"globalThis.globalThis"
-			],
-			"key": "SubtleCrypto",
-			"kind": "data",
-			"operations": ["globalThis.Crypto"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
 			"id": "[\"globalThis\",\"Crypto\"]",
 			"owner": "globalThis",
 			"ownerPaths": [
@@ -123853,6 +124101,21 @@
 				"globalThis.globalThis"
 			],
 			"key": "Crypto",
+			"kind": "data",
+			"operations": ["globalThis.Crypto"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis\",\"SubtleCrypto\"]",
+			"owner": "globalThis",
+			"ownerPaths": [
+				"MAL_INTRINSIC_GLOBAL_THIS",
+				"globalThis",
+				"globalThis.global",
+				"globalThis.globalThis"
+			],
+			"key": "SubtleCrypto",
 			"kind": "data",
 			"operations": ["globalThis.Crypto"],
 			"task": "C-01",
@@ -124515,6 +124778,21 @@
 			"key": "URLSearchParams",
 			"kind": "data",
 			"operations": ["globalThis.URLSearchParams"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis\",\"URLPattern\"]",
+			"owner": "globalThis",
+			"ownerPaths": [
+				"MAL_INTRINSIC_GLOBAL_THIS",
+				"globalThis",
+				"globalThis.global",
+				"globalThis.globalThis"
+			],
+			"key": "URLPattern",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -129748,12 +130026,112 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Crypto.prototype\",\"subtle\"]",
+			"owner": "globalThis.Crypto.prototype",
+			"ownerPaths": ["globalThis.Crypto.prototype"],
+			"key": "subtle",
+			"kind": "accessor",
+			"operations": ["globalThis.Crypto.prototype.subtle<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype\",\"getRandomValues\"]",
+			"owner": "globalThis.Crypto.prototype",
+			"ownerPaths": ["globalThis.Crypto.prototype"],
+			"key": "getRandomValues",
+			"kind": "data",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype\",\"randomUUID\"]",
+			"owner": "globalThis.Crypto.prototype",
+			"ownerPaths": ["globalThis.Crypto.prototype"],
+			"key": "randomUUID",
+			"kind": "data",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Crypto.prototype\",\"constructor\"]",
 			"owner": "globalThis.Crypto.prototype",
 			"ownerPaths": ["globalThis.Crypto.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["globalThis.Crypto"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype\",\"symbol:%Symbol.toStringTag%\"]",
+			"owner": "globalThis.Crypto.prototype",
+			"ownerPaths": ["globalThis.Crypto.prototype"],
+			"key": "symbol:%Symbol.toStringTag%",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.getRandomValues\",\"length\"]",
+			"owner": "globalThis.Crypto.prototype.getRandomValues",
+			"ownerPaths": ["globalThis.Crypto.prototype.getRandomValues"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.getRandomValues\",\"name\"]",
+			"owner": "globalThis.Crypto.prototype.getRandomValues",
+			"ownerPaths": ["globalThis.Crypto.prototype.getRandomValues"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.randomUUID\",\"length\"]",
+			"owner": "globalThis.Crypto.prototype.randomUUID",
+			"ownerPaths": ["globalThis.Crypto.prototype.randomUUID"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.randomUUID\",\"name\"]",
+			"owner": "globalThis.Crypto.prototype.randomUUID",
+			"ownerPaths": ["globalThis.Crypto.prototype.randomUUID"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.subtle<get>\",\"length\"]",
+			"owner": "globalThis.Crypto.prototype.subtle<get>",
+			"ownerPaths": ["globalThis.Crypto.prototype.subtle<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.subtle<get>\",\"name\"]",
+			"owner": "globalThis.Crypto.prototype.subtle<get>",
+			"ownerPaths": ["globalThis.Crypto.prototype.subtle<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -137932,6 +138310,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Response.prototype\",\"clone\"]",
+			"owner": "globalThis.Response.prototype",
+			"ownerPaths": ["MAL_INTRINSIC_RESPONSE_PROTOTYPE", "globalThis.Response.prototype"],
+			"key": "clone",
+			"kind": "data",
+			"operations": ["globalThis.Response.prototype.clone"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Response.prototype\",\"text\"]",
 			"owner": "globalThis.Response.prototype",
 			"ownerPaths": ["MAL_INTRINSIC_RESPONSE_PROTOTYPE", "globalThis.Response.prototype"],
@@ -138175,6 +138563,26 @@
 			"id": "[\"globalThis.Response.prototype.bytes\",\"name\"]",
 			"owner": "globalThis.Response.prototype.bytes",
 			"ownerPaths": ["globalThis.Response.prototype.bytes"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.clone\",\"length\"]",
+			"owner": "globalThis.Response.prototype.clone",
+			"ownerPaths": ["globalThis.Response.prototype.clone"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.clone\",\"name\"]",
+			"owner": "globalThis.Response.prototype.clone",
+			"ownerPaths": ["globalThis.Response.prototype.clone"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -138441,12 +138849,292 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"digest\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "digest",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"importKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "importKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"deriveBits\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "deriveBits",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"sign\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "sign",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"verify\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "verify",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"encrypt\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "encrypt",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"decrypt\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "decrypt",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"exportKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "exportKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"generateKey\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "generateKey",
+			"kind": "data",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.SubtleCrypto.prototype\",\"constructor\"]",
 			"owner": "globalThis.SubtleCrypto.prototype",
 			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
 			"key": "constructor",
 			"kind": "data",
 			"operations": ["globalThis.Crypto"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype\",\"symbol:%Symbol.toStringTag%\"]",
+			"owner": "globalThis.SubtleCrypto.prototype",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype"],
+			"key": "symbol:%Symbol.toStringTag%",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.decrypt\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.decrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.decrypt\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.decrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveBits\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveBits",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveBits"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveBits\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveBits",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveBits"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.digest\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.digest",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.digest"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.digest\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.digest",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.digest"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.encrypt\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.encrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.encrypt"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.encrypt\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.encrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.encrypt"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.exportKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.exportKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.exportKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.exportKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.exportKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.exportKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.generateKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.generateKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.generateKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.generateKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.generateKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.generateKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.importKey\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.importKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.importKey"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.importKey\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.importKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.importKey"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.sign\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.sign",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.sign"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.sign\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.sign",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.sign"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"length\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.verify",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"name\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.verify",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
 			"task": "H-10",
 			"decisions": []
 		},
@@ -139512,6 +140200,40 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.URL\",\"createObjectURL\"]",
+			"owner": "globalThis.URL",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URL",
+				"%MAL_INTRINSIC_WEB_GROUP_URL%.URL",
+				"MAL_INTRINSIC_URL_CONSTRUCTOR",
+				"globalThis.URL",
+				"globalThis.URL.prototype.constructor",
+				"mal_host_install_node_url:URL"
+			],
+			"key": "createObjectURL",
+			"kind": "data",
+			"operations": ["globalThis.URL.createObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL\",\"revokeObjectURL\"]",
+			"owner": "globalThis.URL",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URL",
+				"%MAL_INTRINSIC_WEB_GROUP_URL%.URL",
+				"MAL_INTRINSIC_URL_CONSTRUCTOR",
+				"globalThis.URL",
+				"globalThis.URL.prototype.constructor",
+				"mal_host_install_node_url:URL"
+			],
+			"key": "revokeObjectURL",
+			"kind": "data",
+			"operations": ["globalThis.URL.revokeObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.URL\",\"canParse\"]",
 			"owner": "globalThis.URL",
 			"ownerPaths": [
@@ -139559,6 +140281,26 @@
 			"id": "[\"globalThis.URL.canParse\",\"name\"]",
 			"owner": "globalThis.URL.canParse",
 			"ownerPaths": ["globalThis.URL.canParse"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.createObjectURL\",\"length\"]",
+			"owner": "globalThis.URL.createObjectURL",
+			"ownerPaths": ["globalThis.URL.createObjectURL"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.createObjectURL\",\"name\"]",
+			"owner": "globalThis.URL.createObjectURL",
+			"ownerPaths": ["globalThis.URL.createObjectURL"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -140239,6 +140981,463 @@
 			"id": "[\"globalThis.URL.prototype.username<set>\",\"name\"]",
 			"owner": "globalThis.URL.prototype.username<set>",
 			"ownerPaths": ["globalThis.URL.prototype.username<set>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.revokeObjectURL\",\"length\"]",
+			"owner": "globalThis.URL.revokeObjectURL",
+			"ownerPaths": ["globalThis.URL.revokeObjectURL"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.revokeObjectURL\",\"name\"]",
+			"owner": "globalThis.URL.revokeObjectURL",
+			"ownerPaths": ["globalThis.URL.revokeObjectURL"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern\",\"length\"]",
+			"owner": "globalThis.URLPattern",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URLPattern",
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%.URLPattern",
+				"globalThis.URLPattern",
+				"globalThis.URLPattern.prototype.constructor",
+				"mal_host_install_node_url:URLPattern"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern\",\"name\"]",
+			"owner": "globalThis.URLPattern",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URLPattern",
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%.URLPattern",
+				"globalThis.URLPattern",
+				"globalThis.URLPattern.prototype.constructor",
+				"mal_host_install_node_url:URLPattern"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern\",\"prototype\"]",
+			"owner": "globalThis.URLPattern",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URLPattern",
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%.URLPattern",
+				"globalThis.URLPattern",
+				"globalThis.URLPattern.prototype.constructor",
+				"mal_host_install_node_url:URLPattern"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"constructor\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"hash\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "hash",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"hostname\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "hostname",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"password\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "password",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"pathname\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "pathname",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"port\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "port",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"protocol\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "protocol",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"search\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "search",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"username\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "username",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"hasRegExpGroups\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "hasRegExpGroups",
+			"kind": "accessor",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"test\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "test",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"exec\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "exec",
+			"kind": "data",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype\",\"symbol:%Symbol.toStringTag%\"]",
+			"owner": "globalThis.URLPattern.prototype",
+			"ownerPaths": [
+				"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+				"globalThis.URLPattern.prototype"
+			],
+			"key": "symbol:%Symbol.toStringTag%",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.exec\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.exec",
+			"ownerPaths": ["globalThis.URLPattern.prototype.exec"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.exec\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.exec",
+			"ownerPaths": ["globalThis.URLPattern.prototype.exec"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hasRegExpGroups<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hasRegExpGroups<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hash<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.hash<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hash<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hash<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.hash<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hash<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hostname<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.hostname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hostname<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hostname<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.hostname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hostname<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.password<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.password<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.password<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.password<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.password<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.password<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.pathname<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.pathname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.pathname<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.pathname<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.pathname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.pathname<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.port<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.port<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.port<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.port<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.port<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.port<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.protocol<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.protocol<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.protocol<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.protocol<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.protocol<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.protocol<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.search<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.search<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.search<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.search<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.search<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.search<get>"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.test\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.test",
+			"ownerPaths": ["globalThis.URLPattern.prototype.test"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.test\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.test",
+			"ownerPaths": ["globalThis.URLPattern.prototype.test"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.username<get>\",\"length\"]",
+			"owner": "globalThis.URLPattern.prototype.username<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.username<get>"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.username<get>\",\"name\"]",
+			"owner": "globalThis.URLPattern.prototype.username<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.username<get>"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -143870,410 +145069,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.crypto\",\"subtle\"]",
-			"owner": "globalThis.crypto",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto",
-				"globalThis.crypto",
-				"mal_host_install_node_crypto:webcrypto"
-			],
-			"key": "subtle",
-			"kind": "data",
-			"operations": [],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto\",\"getRandomValues\"]",
-			"owner": "globalThis.crypto",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto",
-				"globalThis.crypto",
-				"mal_host_install_node_crypto:webcrypto"
-			],
-			"key": "getRandomValues",
-			"kind": "data",
-			"operations": ["globalThis.crypto.getRandomValues"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto\",\"randomUUID\"]",
-			"owner": "globalThis.crypto",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.webcrypto",
-				"globalThis.crypto",
-				"mal_host_install_node_crypto:webcrypto"
-			],
-			"key": "randomUUID",
-			"kind": "data",
-			"operations": ["globalThis.crypto.randomUUID"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.getRandomValues\",\"length\"]",
-			"owner": "globalThis.crypto.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"globalThis.crypto.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.getRandomValues\",\"name\"]",
-			"owner": "globalThis.crypto.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"globalThis.crypto.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.randomUUID\",\"length\"]",
-			"owner": "globalThis.crypto.randomUUID",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
-				"globalThis.crypto.randomUUID",
-				"mal_host_install_node_crypto:randomUUID"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.randomUUID\",\"name\"]",
-			"owner": "globalThis.crypto.randomUUID",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
-				"globalThis.crypto.randomUUID",
-				"mal_host_install_node_crypto:randomUUID"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"digest\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "digest",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.digest"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"importKey\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "importKey",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.importKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"deriveBits\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "deriveBits",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.deriveBits"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"sign\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "sign",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.sign"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"verify\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "verify",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.verify"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"encrypt\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "encrypt",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.encrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"decrypt\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "decrypt",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.decrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"exportKey\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "exportKey",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.exportKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle\",\"generateKey\"]",
-			"owner": "globalThis.crypto.subtle",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.subtle",
-				"globalThis.crypto.subtle",
-				"mal_host_install_node_crypto:subtle"
-			],
-			"key": "generateKey",
-			"kind": "data",
-			"operations": ["globalThis.crypto.subtle.generateKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.decrypt\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.decrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.decrypt"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.decrypt\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.decrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.decrypt"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.deriveBits\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.deriveBits",
-			"ownerPaths": ["globalThis.crypto.subtle.deriveBits"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.deriveBits\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.deriveBits",
-			"ownerPaths": ["globalThis.crypto.subtle.deriveBits"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.digest\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.digest",
-			"ownerPaths": ["globalThis.crypto.subtle.digest"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.digest\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.digest",
-			"ownerPaths": ["globalThis.crypto.subtle.digest"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.encrypt\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.encrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.encrypt"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.encrypt\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.encrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.encrypt"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.exportKey\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.exportKey",
-			"ownerPaths": ["globalThis.crypto.subtle.exportKey"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.exportKey\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.exportKey",
-			"ownerPaths": ["globalThis.crypto.subtle.exportKey"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.generateKey\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.generateKey",
-			"ownerPaths": ["globalThis.crypto.subtle.generateKey"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.generateKey\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.generateKey",
-			"ownerPaths": ["globalThis.crypto.subtle.generateKey"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.importKey\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.importKey",
-			"ownerPaths": ["globalThis.crypto.subtle.importKey"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.importKey\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.importKey",
-			"ownerPaths": ["globalThis.crypto.subtle.importKey"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.sign\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.sign",
-			"ownerPaths": ["globalThis.crypto.subtle.sign"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.sign\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.sign",
-			"ownerPaths": ["globalThis.crypto.subtle.sign"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.verify\",\"length\"]",
-			"owner": "globalThis.crypto.subtle.verify",
-			"ownerPaths": ["globalThis.crypto.subtle.verify"],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.verify\",\"name\"]",
-			"owner": "globalThis.crypto.subtle.verify",
-			"ownerPaths": ["globalThis.crypto.subtle.verify"],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
 			"id": "[\"globalThis.escape\",\"length\"]",
 			"owner": "globalThis.escape",
 			"ownerPaths": ["globalThis.escape"],
@@ -145415,6 +146210,51 @@
 				"mal_host_install_process:default"
 			],
 			"key": "arch",
+			"kind": "data",
+			"operations": [],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process\",\"_events\"]",
+			"owner": "globalThis.process",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:process\"]",
+				"MAL_INTRINSIC_NODE_PROCESS_MODULE",
+				"globalThis.process",
+				"mal_host_install_process:default"
+			],
+			"key": "_events",
+			"kind": "data",
+			"operations": [],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process\",\"_eventsCount\"]",
+			"owner": "globalThis.process",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:process\"]",
+				"MAL_INTRINSIC_NODE_PROCESS_MODULE",
+				"globalThis.process",
+				"mal_host_install_process:default"
+			],
+			"key": "_eventsCount",
+			"kind": "data",
+			"operations": [],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process\",\"_maxListeners\"]",
+			"owner": "globalThis.process",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:process\"]",
+				"MAL_INTRINSIC_NODE_PROCESS_MODULE",
+				"globalThis.process",
+				"mal_host_install_process:default"
+			],
+			"key": "_maxListeners",
 			"kind": "data",
 			"operations": [],
 			"task": "C-01",
@@ -146877,6 +147717,36 @@
 				"globalThis.process.[[Prototype]].setMaxListeners",
 				"mal_host_install_process:setMaxListeners"
 			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process._events\",\"warning\"]",
+			"owner": "globalThis.process._events",
+			"ownerPaths": ["globalThis.process._events"],
+			"key": "warning",
+			"kind": "data",
+			"operations": ["globalThis.process._events.warning"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process._events.warning\",\"length\"]",
+			"owner": "globalThis.process._events.warning",
+			"ownerPaths": ["globalThis.process._events.warning"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process._events.warning\",\"name\"]",
+			"owner": "globalThis.process._events.warning",
+			"ownerPaths": ["globalThis.process._events.warning"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -165704,6 +166574,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+				"mal_host_install_node_crypto:getRandomValues"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash",
 			"ownerPaths": [
@@ -165960,6 +166856,32 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomInt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+				"mal_host_install_node_crypto:randomUUID"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+				"mal_host_install_node_crypto:randomUUID"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -193025,6 +193947,46 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype.getCalendars\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getCalendars",
+			"ownerPaths": ["Intl.Locale.prototype.getCalendars"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getCalendars"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCalendars\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getCalendars",
+			"ownerPaths": ["Intl.Locale.prototype.getCalendars"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getCalendars"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCollations\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getCollations",
+			"ownerPaths": ["Intl.Locale.prototype.getCollations"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getCollations"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getCollations\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getCollations",
+			"ownerPaths": ["Intl.Locale.prototype.getCollations"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getCollations"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype.getHourCycles\",\"<call>\"]",
 			"owner": "Intl.Locale.prototype.getHourCycles",
 			"ownerPaths": ["Intl.Locale.prototype.getHourCycles"],
@@ -193045,6 +194007,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Intl.Locale.prototype.getNumberingSystems\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getNumberingSystems",
+			"ownerPaths": ["Intl.Locale.prototype.getNumberingSystems"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getNumberingSystems"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getNumberingSystems\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getNumberingSystems",
+			"ownerPaths": ["Intl.Locale.prototype.getNumberingSystems"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getNumberingSystems"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"Intl.Locale.prototype.getTextInfo\",\"<call>\"]",
 			"owner": "Intl.Locale.prototype.getTextInfo",
 			"ownerPaths": ["Intl.Locale.prototype.getTextInfo"],
@@ -193061,6 +194043,46 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Intl.Locale.prototype.getTextInfo"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getTimeZones\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getTimeZones",
+			"ownerPaths": ["Intl.Locale.prototype.getTimeZones"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getTimeZones"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getTimeZones\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getTimeZones",
+			"ownerPaths": ["Intl.Locale.prototype.getTimeZones"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getTimeZones"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getWeekInfo\",\"<call>\"]",
+			"owner": "Intl.Locale.prototype.getWeekInfo",
+			"ownerPaths": ["Intl.Locale.prototype.getWeekInfo"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.Locale.prototype.getWeekInfo"],
+			"task": "L-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.Locale.prototype.getWeekInfo\",\"<construct>\"]",
+			"owner": "Intl.Locale.prototype.getWeekInfo",
+			"ownerPaths": ["Intl.Locale.prototype.getWeekInfo"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.Locale.prototype.getWeekInfo"],
 			"task": "L-02",
 			"decisions": []
 		},
@@ -193437,6 +194459,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Intl.PluralRules.prototype.select"],
+			"task": "L-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.PluralRules.prototype.selectRange\",\"<call>\"]",
+			"owner": "Intl.PluralRules.prototype.selectRange",
+			"ownerPaths": ["Intl.PluralRules.prototype.selectRange"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Intl.PluralRules.prototype.selectRange"],
+			"task": "L-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"Intl.PluralRules.prototype.selectRange\",\"<construct>\"]",
+			"owner": "Intl.PluralRules.prototype.selectRange",
+			"ownerPaths": ["Intl.PluralRules.prototype.selectRange"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Intl.PluralRules.prototype.selectRange"],
 			"task": "L-06",
 			"decisions": []
 		},
@@ -282686,6 +283728,66 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Crypto.prototype.getRandomValues\",\"<call>\"]",
+			"owner": "globalThis.Crypto.prototype.getRandomValues",
+			"ownerPaths": ["globalThis.Crypto.prototype.getRandomValues"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.getRandomValues\",\"<construct>\"]",
+			"owner": "globalThis.Crypto.prototype.getRandomValues",
+			"ownerPaths": ["globalThis.Crypto.prototype.getRandomValues"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.randomUUID\",\"<call>\"]",
+			"owner": "globalThis.Crypto.prototype.randomUUID",
+			"ownerPaths": ["globalThis.Crypto.prototype.randomUUID"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.randomUUID\",\"<construct>\"]",
+			"owner": "globalThis.Crypto.prototype.randomUUID",
+			"ownerPaths": ["globalThis.Crypto.prototype.randomUUID"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Crypto.prototype.getRandomValues"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.subtle<get>\",\"<call>\"]",
+			"owner": "globalThis.Crypto.prototype.subtle<get>",
+			"ownerPaths": ["globalThis.Crypto.prototype.subtle<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Crypto.prototype.subtle<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Crypto.prototype.subtle<get>\",\"<construct>\"]",
+			"owner": "globalThis.Crypto.prototype.subtle<get>",
+			"ownerPaths": ["globalThis.Crypto.prototype.subtle<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Crypto.prototype.subtle<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.CryptoKey\",\"<call>\"]",
 			"owner": "globalThis.CryptoKey",
 			"ownerPaths": [
@@ -287260,6 +288362,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.Response.prototype.clone\",\"<call>\"]",
+			"owner": "globalThis.Response.prototype.clone",
+			"ownerPaths": ["globalThis.Response.prototype.clone"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.Response.prototype.clone"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.Response.prototype.clone\",\"<construct>\"]",
+			"owner": "globalThis.Response.prototype.clone",
+			"ownerPaths": ["globalThis.Response.prototype.clone"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.Response.prototype.clone"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.Response.prototype.formData\",\"<call>\"]",
 			"owner": "globalThis.Response.prototype.formData",
 			"ownerPaths": ["globalThis.Response.prototype.formData"],
@@ -287502,6 +288624,186 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.Crypto"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.decrypt\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.decrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.decrypt\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.decrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveBits\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveBits",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveBits"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.deriveBits\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.deriveBits",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.deriveBits"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.digest\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.digest",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.digest"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.digest\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.digest",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.digest"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.encrypt\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.encrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.encrypt"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.encrypt\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.encrypt",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.encrypt"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.exportKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.exportKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.exportKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.exportKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.exportKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.exportKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.generateKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.generateKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.generateKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.generateKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.generateKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.generateKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.importKey\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.importKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.importKey"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.importKey\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.importKey",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.importKey"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.sign\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.sign",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.sign"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.sign\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.sign",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.sign"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"<call>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.verify",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.SubtleCrypto.prototype.verify\",\"<construct>\"]",
+			"owner": "globalThis.SubtleCrypto.prototype.verify",
+			"ownerPaths": ["globalThis.SubtleCrypto.prototype.verify"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.SubtleCrypto.prototype.decrypt"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -288164,6 +289466,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"globalThis.URL.createObjectURL\",\"<call>\"]",
+			"owner": "globalThis.URL.createObjectURL",
+			"ownerPaths": ["globalThis.URL.createObjectURL"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URL.createObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.createObjectURL\",\"<construct>\"]",
+			"owner": "globalThis.URL.createObjectURL",
+			"ownerPaths": ["globalThis.URL.createObjectURL"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URL.createObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
 			"id": "[\"globalThis.URL.parse\",\"<call>\"]",
 			"owner": "globalThis.URL.parse",
 			"ownerPaths": ["globalThis.URL.parse"],
@@ -288661,6 +289983,278 @@
 			"kind": "construct",
 			"operations": ["globalThis.URL.prototype.username<set>"],
 			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.revokeObjectURL\",\"<call>\"]",
+			"owner": "globalThis.URL.revokeObjectURL",
+			"ownerPaths": ["globalThis.URL.revokeObjectURL"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URL.revokeObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URL.revokeObjectURL\",\"<construct>\"]",
+			"owner": "globalThis.URL.revokeObjectURL",
+			"ownerPaths": ["globalThis.URL.revokeObjectURL"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URL.revokeObjectURL"],
+			"task": "N-02",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern\",\"<call>\"]",
+			"owner": "globalThis.URLPattern",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URLPattern",
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%.URLPattern",
+				"globalThis.URLPattern",
+				"globalThis.URLPattern.prototype.constructor",
+				"mal_host_install_node_url:URLPattern"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_URL_MODULE%.URLPattern",
+				"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%.URLPattern",
+				"globalThis.URLPattern",
+				"globalThis.URLPattern.prototype.constructor",
+				"mal_host_install_node_url:URLPattern"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.exec\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.exec",
+			"ownerPaths": ["globalThis.URLPattern.prototype.exec"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.exec\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.exec",
+			"ownerPaths": ["globalThis.URLPattern.prototype.exec"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hasRegExpGroups<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hasRegExpGroups<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hash<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.hash<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hash<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hash<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.hash<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hash<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hostname<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.hostname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hostname<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.hostname<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.hostname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.hostname<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.password<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.password<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.password<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.password<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.password<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.password<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.pathname<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.pathname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.pathname<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.pathname<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.pathname<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.pathname<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.port<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.port<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.port<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.port<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.port<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.port<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.protocol<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.protocol<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.protocol<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.protocol<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.protocol<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.protocol<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.search<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.search<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.search<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.search<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.search<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.search<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.test\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.test",
+			"ownerPaths": ["globalThis.URLPattern.prototype.test"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.test\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.test",
+			"ownerPaths": ["globalThis.URLPattern.prototype.test"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.exec"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.username<get>\",\"<call>\"]",
+			"owner": "globalThis.URLPattern.prototype.username<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.username<get>"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.URLPattern.prototype.username<get>\",\"<construct>\"]",
+			"owner": "globalThis.URLPattern.prototype.username<get>",
+			"ownerPaths": ["globalThis.URLPattern.prototype.username<get>"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.URLPattern.prototype.hasRegExpGroups<get>"],
+			"task": "C-01",
 			"decisions": []
 		},
 		{
@@ -290916,242 +292510,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"globalThis.crypto.getRandomValues\",\"<call>\"]",
-			"owner": "globalThis.crypto.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"globalThis.crypto.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.getRandomValues"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.getRandomValues\",\"<construct>\"]",
-			"owner": "globalThis.crypto.getRandomValues",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
-				"globalThis.crypto.getRandomValues",
-				"mal_host_install_node_crypto:getRandomValues"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.getRandomValues"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.randomUUID\",\"<call>\"]",
-			"owner": "globalThis.crypto.randomUUID",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
-				"globalThis.crypto.randomUUID",
-				"mal_host_install_node_crypto:randomUUID"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.randomUUID"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.randomUUID\",\"<construct>\"]",
-			"owner": "globalThis.crypto.randomUUID",
-			"ownerPaths": [
-				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
-				"globalThis.crypto.randomUUID",
-				"mal_host_install_node_crypto:randomUUID"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.randomUUID"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.decrypt\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.decrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.decrypt"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.decrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.decrypt\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.decrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.decrypt"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.decrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.deriveBits\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.deriveBits",
-			"ownerPaths": ["globalThis.crypto.subtle.deriveBits"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.deriveBits"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.deriveBits\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.deriveBits",
-			"ownerPaths": ["globalThis.crypto.subtle.deriveBits"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.deriveBits"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.digest\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.digest",
-			"ownerPaths": ["globalThis.crypto.subtle.digest"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.digest"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.digest\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.digest",
-			"ownerPaths": ["globalThis.crypto.subtle.digest"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.digest"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.encrypt\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.encrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.encrypt"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.encrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.encrypt\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.encrypt",
-			"ownerPaths": ["globalThis.crypto.subtle.encrypt"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.encrypt"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.exportKey\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.exportKey",
-			"ownerPaths": ["globalThis.crypto.subtle.exportKey"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.exportKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.exportKey\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.exportKey",
-			"ownerPaths": ["globalThis.crypto.subtle.exportKey"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.exportKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.generateKey\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.generateKey",
-			"ownerPaths": ["globalThis.crypto.subtle.generateKey"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.generateKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.generateKey\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.generateKey",
-			"ownerPaths": ["globalThis.crypto.subtle.generateKey"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.generateKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.importKey\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.importKey",
-			"ownerPaths": ["globalThis.crypto.subtle.importKey"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.importKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.importKey\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.importKey",
-			"ownerPaths": ["globalThis.crypto.subtle.importKey"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.importKey"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.sign\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.sign",
-			"ownerPaths": ["globalThis.crypto.subtle.sign"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.sign"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.sign\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.sign",
-			"ownerPaths": ["globalThis.crypto.subtle.sign"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.sign"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.verify\",\"<call>\"]",
-			"owner": "globalThis.crypto.subtle.verify",
-			"ownerPaths": ["globalThis.crypto.subtle.verify"],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["globalThis.crypto.subtle.verify"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
-			"id": "[\"globalThis.crypto.subtle.verify\",\"<construct>\"]",
-			"owner": "globalThis.crypto.subtle.verify",
-			"ownerPaths": ["globalThis.crypto.subtle.verify"],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["globalThis.crypto.subtle.verify"],
-			"task": "C-01",
-			"decisions": []
-		},
-		{
 			"id": "[\"globalThis.escape\",\"<call>\"]",
 			"owner": "globalThis.escape",
 			"ownerPaths": ["globalThis.escape"],
@@ -292632,6 +293990,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["globalThis.process.[[Prototype]].setMaxListeners"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process._events.warning\",\"<call>\"]",
+			"owner": "globalThis.process._events.warning",
+			"ownerPaths": ["globalThis.process._events.warning"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["globalThis.process._events.warning"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis.process._events.warning\",\"<construct>\"]",
+			"owner": "globalThis.process._events.warning",
+			"ownerPaths": ["globalThis.process._events.warning"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["globalThis.process._events.warning"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -299987,6 +301365,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_URL_PATTERN_PROTOTYPE\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_URL_PATTERN_PROTOTYPE",
+			"kind": "binding",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_URL_PROTOTYPE\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -300241,6 +301629,16 @@
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
 			"key": "MAL_INTRINSIC_WEB_GROUP_URL",
+			"kind": "binding",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_WEB_GROUP_URL_PATTERN\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_WEB_GROUP_URL_PATTERN",
 			"kind": "binding",
 			"operations": [],
 			"task": "N-06",
@@ -302178,7 +303576,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_crypto:getRandomValues",
 			"kind": "binding",
-			"operations": ["globalThis.crypto.getRandomValues"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -302288,7 +303686,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_crypto:randomUUID",
 			"kind": "binding",
-			"operations": ["globalThis.crypto.randomUUID"],
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -308313,6 +309711,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_url:URLPattern\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_url:URLPattern",
+			"kind": "binding",
+			"operations": ["globalThis.URLPattern"],
+			"task": "N-04",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_url:URLSearchParams\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -313194,6 +314602,10 @@
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getHashes"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash"]
 		},
@@ -313232,6 +314644,10 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomInt",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomInt"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUIDv7",
@@ -316082,12 +317498,32 @@
 			"identities": ["Intl.Locale.prototype.firstDayOfWeek<get>"]
 		},
 		{
+			"id": "Intl.Locale.prototype.getCalendars",
+			"identities": ["Intl.Locale.prototype.getCalendars"]
+		},
+		{
+			"id": "Intl.Locale.prototype.getCollations",
+			"identities": ["Intl.Locale.prototype.getCollations"]
+		},
+		{
 			"id": "Intl.Locale.prototype.getHourCycles",
 			"identities": ["Intl.Locale.prototype.getHourCycles"]
 		},
 		{
+			"id": "Intl.Locale.prototype.getNumberingSystems",
+			"identities": ["Intl.Locale.prototype.getNumberingSystems"]
+		},
+		{
 			"id": "Intl.Locale.prototype.getTextInfo",
 			"identities": ["Intl.Locale.prototype.getTextInfo"]
+		},
+		{
+			"id": "Intl.Locale.prototype.getTimeZones",
+			"identities": ["Intl.Locale.prototype.getTimeZones"]
+		},
+		{
+			"id": "Intl.Locale.prototype.getWeekInfo",
+			"identities": ["Intl.Locale.prototype.getWeekInfo"]
 		},
 		{
 			"id": "Intl.Locale.prototype.hourCycle<get>",
@@ -316154,6 +317590,10 @@
 		{
 			"id": "Intl.PluralRules.prototype.select",
 			"identities": ["Intl.PluralRules.prototype.select"]
+		},
+		{
+			"id": "Intl.PluralRules.prototype.selectRange",
+			"identities": ["Intl.PluralRules.prototype.selectRange"]
 		},
 		{
 			"id": "Intl.PluralRules.supportedLocalesOf",
@@ -317930,6 +319370,17 @@
 				"globalThis.SubtleCrypto"
 			]
 		},
+		{
+			"id": "globalThis.Crypto.prototype.getRandomValues",
+			"identities": [
+				"globalThis.Crypto.prototype.getRandomValues",
+				"globalThis.Crypto.prototype.randomUUID"
+			]
+		},
+		{
+			"id": "globalThis.Crypto.prototype.subtle<get>",
+			"identities": ["globalThis.Crypto.prototype.subtle<get>"]
+		},
 		{ "id": "globalThis.CustomEvent", "identities": ["globalThis.CustomEvent"] },
 		{ "id": "globalThis.DOMException", "identities": ["globalThis.DOMException"] },
 		{
@@ -318464,6 +319915,10 @@
 			"identities": ["globalThis.Response.prototype.bytes"]
 		},
 		{
+			"id": "globalThis.Response.prototype.clone",
+			"identities": ["globalThis.Response.prototype.clone"]
+		},
+		{
 			"id": "globalThis.Response.prototype.formData",
 			"identities": ["globalThis.Response.prototype.formData"]
 		},
@@ -318506,6 +319961,20 @@
 		{
 			"id": "globalThis.Response.redirect",
 			"identities": ["globalThis.Response.redirect"]
+		},
+		{
+			"id": "globalThis.SubtleCrypto.prototype.decrypt",
+			"identities": [
+				"globalThis.SubtleCrypto.prototype.decrypt",
+				"globalThis.SubtleCrypto.prototype.deriveBits",
+				"globalThis.SubtleCrypto.prototype.digest",
+				"globalThis.SubtleCrypto.prototype.encrypt",
+				"globalThis.SubtleCrypto.prototype.exportKey",
+				"globalThis.SubtleCrypto.prototype.generateKey",
+				"globalThis.SubtleCrypto.prototype.importKey",
+				"globalThis.SubtleCrypto.prototype.sign",
+				"globalThis.SubtleCrypto.prototype.verify"
+			]
 		},
 		{ "id": "globalThis.TextDecoder", "identities": ["globalThis.TextDecoder"] },
 		{
@@ -318590,6 +320059,10 @@
 		},
 		{ "id": "globalThis.URL", "identities": ["globalThis.URL"] },
 		{ "id": "globalThis.URL.canParse", "identities": ["globalThis.URL.canParse"] },
+		{
+			"id": "globalThis.URL.createObjectURL",
+			"identities": ["globalThis.URL.createObjectURL"]
+		},
 		{ "id": "globalThis.URL.parse", "identities": ["globalThis.URL.parse"] },
 		{
 			"id": "globalThis.URL.prototype.hash<get>",
@@ -318685,6 +320158,32 @@
 		{
 			"id": "globalThis.URL.prototype.username<set>",
 			"identities": ["globalThis.URL.prototype.username<set>"]
+		},
+		{
+			"id": "globalThis.URL.revokeObjectURL",
+			"identities": ["globalThis.URL.revokeObjectURL"]
+		},
+		{ "id": "globalThis.URLPattern", "identities": ["globalThis.URLPattern"] },
+		{
+			"id": "globalThis.URLPattern.prototype.exec",
+			"identities": [
+				"globalThis.URLPattern.prototype.exec",
+				"globalThis.URLPattern.prototype.test"
+			]
+		},
+		{
+			"id": "globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			"identities": [
+				"globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+				"globalThis.URLPattern.prototype.hash<get>",
+				"globalThis.URLPattern.prototype.hostname<get>",
+				"globalThis.URLPattern.prototype.password<get>",
+				"globalThis.URLPattern.prototype.pathname<get>",
+				"globalThis.URLPattern.prototype.port<get>",
+				"globalThis.URLPattern.prototype.protocol<get>",
+				"globalThis.URLPattern.prototype.search<get>",
+				"globalThis.URLPattern.prototype.username<get>"
+			]
 		},
 		{ "id": "globalThis.URLSearchParams", "identities": ["globalThis.URLSearchParams"] },
 		{
@@ -318983,50 +320482,6 @@
 		{ "id": "globalThis.console.timeEnd", "identities": ["globalThis.console.timeEnd"] },
 		{ "id": "globalThis.console.timeLog", "identities": ["globalThis.console.timeLog"] },
 		{ "id": "globalThis.console.trace", "identities": ["globalThis.console.trace"] },
-		{
-			"id": "globalThis.crypto.getRandomValues",
-			"identities": ["globalThis.crypto.getRandomValues"]
-		},
-		{
-			"id": "globalThis.crypto.randomUUID",
-			"identities": ["globalThis.crypto.randomUUID"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.decrypt",
-			"identities": ["globalThis.crypto.subtle.decrypt"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.deriveBits",
-			"identities": ["globalThis.crypto.subtle.deriveBits"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.digest",
-			"identities": ["globalThis.crypto.subtle.digest"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.encrypt",
-			"identities": ["globalThis.crypto.subtle.encrypt"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.exportKey",
-			"identities": ["globalThis.crypto.subtle.exportKey"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.generateKey",
-			"identities": ["globalThis.crypto.subtle.generateKey"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.importKey",
-			"identities": ["globalThis.crypto.subtle.importKey"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.sign",
-			"identities": ["globalThis.crypto.subtle.sign"]
-		},
-		{
-			"id": "globalThis.crypto.subtle.verify",
-			"identities": ["globalThis.crypto.subtle.verify"]
-		},
 		{ "id": "globalThis.escape", "identities": ["globalThis.escape"] },
 		{ "id": "globalThis.fetch", "identities": ["globalThis.fetch"] },
 		{
@@ -319175,6 +320630,10 @@
 		{
 			"id": "globalThis.process.[[Prototype]].setMaxListeners",
 			"identities": ["globalThis.process.[[Prototype]].setMaxListeners"]
+		},
+		{
+			"id": "globalThis.process._events.warning",
+			"identities": ["globalThis.process._events.warning"]
 		},
 		{ "id": "globalThis.process.abort", "identities": ["globalThis.process.abort"] },
 		{
@@ -324417,15 +325876,15 @@
 			"owner": "Intl.Locale.prototype",
 			"key": "getCalendars",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getCalendars\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
 			"key": "getCollations",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getCollations\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
@@ -324438,8 +325897,8 @@
 			"owner": "Intl.Locale.prototype",
 			"key": "getNumberingSystems",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getNumberingSystems\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
@@ -324452,15 +325911,15 @@
 			"owner": "Intl.Locale.prototype",
 			"key": "getTimeZones",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getTimeZones\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
 			"key": "getWeekInfo",
 			"task": "L-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.Locale.prototype\",\"getWeekInfo\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.Locale.prototype",
@@ -324662,8 +326121,8 @@
 			"owner": "Intl.PluralRules.prototype",
 			"key": "selectRange",
 			"task": "L-06",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Intl.PluralRules.prototype\",\"selectRange\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Intl.PluralRules.prototype",
@@ -326508,15 +327967,15 @@
 			"owner": "URL",
 			"key": "createObjectURL",
 			"task": "N-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.URL\",\"createObjectURL\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "URL",
 			"key": "revokeObjectURL",
 			"task": "N-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.URL\",\"revokeObjectURL\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "URL.prototype",
@@ -326958,8 +328417,8 @@
 			"owner": "Response.prototype",
 			"key": "clone",
 			"task": "N-02",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"globalThis.Response.prototype\",\"clone\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Request.prototype",

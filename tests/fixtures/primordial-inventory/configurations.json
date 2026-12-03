@@ -6,15 +6,15 @@
 			"platform": "darwin",
 			"arch": "arm64",
 			"source": {
-				"revision": "552712acd028db7b216cd037ba0f62c48a4655d2",
-				"digest": "15ce62ba647fa9945746645cf752089e1ef7878ab751da9765dd39e6861d55f3",
+				"revision": "e2bee8fcb50b0838970c0187f50b5843f64f62eb",
+				"digest": "d435acd81e3a96b11ef24ba8baea1f90a5ef002cb716df157e7390c36408f57a",
 				"dirty": false,
-				"files": 5551
+				"files": 5605
 			},
 			"modes": [
 				{
 					"mode": "minimal",
-					"sha256": "1d73b7a620c86dc4f58038304e2b7858f8cc957d6efefe351e2f1d26523ddc6f",
+					"sha256": "64a7c94f4ef1d81f772818dd463c8df68b357a0b0d0cfeaf48270d9abb1e1c76",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -32,79 +32,7 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "cca0015fb7c5fe68d39f1b62b889c8b856967849f0af19b665a5142e5f0b533b",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 1034,
-							"descriptors": 3080,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3199,
-							"descriptors": 10530,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "mutable",
-					"sha256": "aa79a01f786517b2c68df3d63714ffcfda366f7f631fe5b500d98a7c053e93c8",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 1030,
-							"descriptors": 3071,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3195,
-							"descriptors": 10521,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "node",
-					"sha256": "b8defa7c809e5c5213c59acfb1fc9245d089a4523969c536dbb79c92fe1036ca",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 660,
-							"descriptors": 1972,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 2824,
-							"descriptors": 9420,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "web",
-					"sha256": "29bf75ff42890f867d30869ef4e4326b233fa54091eb8a8bfa071c698787632b",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 656,
-							"descriptors": 1963,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 1001,
-							"descriptors": 3011,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "diagnostic",
-					"sha256": "f3349cef59d7c9c25eb7a2f4cdcffd13c6a8fc9cfc2c5b6b838d77f07d67d5e8",
+					"sha256": "29db246158b415a9252717d4de6d4625adc538cd5b7f04dfb565ff800efa07b0",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -114,87 +42,159 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3207,
-							"descriptors": 10560,
+							"nodes": 3227,
+							"descriptors": 10612,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "mutable",
+					"sha256": "e44ef7a5fc6dbe0ad09edc687f03e6af3082afe00918315e064493c9dda7fe15",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 1036,
+							"descriptors": 3089,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3223,
+							"descriptors": 10603,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "node",
+					"sha256": "c8c93b0aaea0541ec499c140c288ce09e4a8dd1843696075bf2e87be220a7415",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 660,
+							"descriptors": 1972,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 2846,
+							"descriptors": 9484,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "web",
+					"sha256": "e94795cc97251eeccc1c67a360db93508e4bc63810520baff270e60037edb06d",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 656,
+							"descriptors": 1963,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 1018,
+							"descriptors": 3060,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "diagnostic",
+					"sha256": "81178ecf31644d6e4d5447557a742525725f9ade40f3c1098bc5ccea6c78a19d",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 1046,
+							"descriptors": 3116,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3235,
+							"descriptors": 10642,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "28762f2f4729dc73e2d9c52314239c5dd303a00303455ef10ffdcd710a825c7d",
+					"sha256": "1c192e984a6be41ca78ba21d1ad749ecf91d0589fd872d0a82a4a58a20a7cd12",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1034,
-							"descriptors": 3080,
+							"nodes": 1040,
+							"descriptors": 3098,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3198,
-							"descriptors": 10528,
+							"nodes": 3226,
+							"descriptors": 10610,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "832f29b7e0f91e3f9336a33b279c3d21f3f4564b13861458b63374f05b9f33d5",
+					"sha256": "11f9b780bcf05ff041bf184e76bb41b52d9a736f360c8c56b2cad412e9b452de",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1030,
-							"descriptors": 3068,
+							"nodes": 1036,
+							"descriptors": 3086,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3194,
-							"descriptors": 10516,
+							"nodes": 3222,
+							"descriptors": 10598,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "937febc7b87c4d047b42de41515913b9e279f4566faaaa99608d19d6bd8cd11d",
+					"sha256": "85607be6100722fdd8a735c1526a57d48e93dac37d0ac7f4bdc307b9a1b592a3",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 987,
-							"descriptors": 2945,
+							"nodes": 993,
+							"descriptors": 2963,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3151,
-							"descriptors": 10393,
+							"nodes": 3179,
+							"descriptors": 10475,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "abf9a06ef0a3cbac4078dfd2bcef1ee1b0dffe82bfb4b3278867841ff60a7acf",
+					"sha256": "acf74b4a4bcb06c173435bd6122c18d61e33fbdad2a2b166878fb2c4e715add3",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 790,
-							"descriptors": 2350,
+							"nodes": 796,
+							"descriptors": 2368,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2955,
-							"descriptors": 9800,
+							"nodes": 2983,
+							"descriptors": 9882,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "7299bbf0b4326ba91c0db3cff18afe8f9289e74f0445fc678851f128b3005d88",
+					"sha256": "476a350cde5f66050247e6bc82f30688361ad95fc14088f690546763189ea652",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -204,170 +204,170 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3120,
-							"descriptors": 10299,
+							"nodes": 3142,
+							"descriptors": 10363,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-collator",
-					"sha256": "b1878e1a210614d441ac18791b6fa08f965b9c8beeb49584fa2fab33b27e76c7",
+					"sha256": "6bef739c9812b77d8bd8f7589d4618feb49235668d2cb5ad91e0f284b592fb8a",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 987,
+							"descriptors": 2944,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10380,
+							"nodes": 3174,
+							"descriptors": 10459,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-number-format",
-					"sha256": "c1a80293b1b50d203441a761bb7e87a20d604a940df8356d66e55c488ccb7147",
+					"sha256": "7544bd2409acbe899815a0a9783b921d953a4b0743dc17edd4b6e5f7e28e0b3a",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10383,
+							"nodes": 3175,
+							"descriptors": 10462,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-date-time-format",
-					"sha256": "8bb385eb5017e4def289252cd73e194202f401a805120e95d8ed07d5cb93dfc4",
+					"sha256": "ced064a4db76a5c477cd5e27d786ceae0a429df079fdf746b1931cd08e566429",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 985,
-							"descriptors": 2938,
+							"nodes": 990,
+							"descriptors": 2953,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3150,
-							"descriptors": 10389,
+							"nodes": 3177,
+							"descriptors": 10468,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-plural-rules",
-					"sha256": "1bf03f7526d5adbe8e6259aaf145540bbcf1248913340d94a4312f37b50f7443",
+					"sha256": "b2bd2d4feb70da7d8745793d073c5849b162a3e8f9e7d34fd83e5e5f1946252e",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10380,
+							"nodes": 3175,
+							"descriptors": 10462,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-list-format",
-					"sha256": "5c41b751334079166b891e1a4a9c933b801bbff66e1288c384c2fd4d95fd0b3c",
+					"sha256": "aff8fae238d3e873b177bdd8e9c59738a6ce58a5b684022b1b8dead6fcbb3efa",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10383,
+							"nodes": 3175,
+							"descriptors": 10462,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "e1815b3de121d1c029d41c6a16510972134854c1b898eeb03ecc60f46ae7ec3c",
+					"sha256": "ca610daf609875e4d71fed3cfcd507b0e827939c7539f58977cdb59752b90a9a",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 987,
-							"descriptors": 2939,
+							"nodes": 992,
+							"descriptors": 2954,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3152,
-							"descriptors": 10390,
+							"nodes": 3179,
+							"descriptors": 10469,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "12a4f99c530949eae1286ccd0a12303b752589dbfa37c00bbb679275c3a468ea",
+					"sha256": "59b92cac6e9525407da3c791957259cb3b723b0a030b323c89a7fd5279e034bc",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 987,
+							"descriptors": 2944,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10380,
+							"nodes": 3174,
+							"descriptors": 10459,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "58ce67419482639f3b35b6a64395cd7c4c4f071a1c4bcf8fad378992df7a8039",
+					"sha256": "e36f4e4fbba9365a5ddadfb32f7eb6bfaa74cd42bbe826ec763b5963fb659023",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10383,
+							"nodes": 3175,
+							"descriptors": 10462,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "7f91fd31f664b01162147ca19ad4e78550f22c5197f135f8f1ab566a96b52966",
+					"sha256": "2079038f38bb694543426d646fe016bfb4bcf1371c9503cb5750a9112db49d7b",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10383,
+							"nodes": 3175,
+							"descriptors": 10462,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -378,15 +378,15 @@
 			"platform": "linux",
 			"arch": "x64",
 			"source": {
-				"revision": "552712acd028db7b216cd037ba0f62c48a4655d2",
-				"digest": "15ce62ba647fa9945746645cf752089e1ef7878ab751da9765dd39e6861d55f3",
+				"revision": "e2bee8fcb50b0838970c0187f50b5843f64f62eb",
+				"digest": "d435acd81e3a96b11ef24ba8baea1f90a5ef002cb716df157e7390c36408f57a",
 				"dirty": false,
-				"files": 5551
+				"files": 5605
 			},
 			"modes": [
 				{
 					"mode": "minimal",
-					"sha256": "1d73b7a620c86dc4f58038304e2b7858f8cc957d6efefe351e2f1d26523ddc6f",
+					"sha256": "64a7c94f4ef1d81f772818dd463c8df68b357a0b0d0cfeaf48270d9abb1e1c76",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -404,79 +404,7 @@
 				},
 				{
 					"mode": "full",
-					"sha256": "2b26a297820439f155e26072ab2f6285c74c366e9f03bbba3f7abb12f8cc9658",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 1034,
-							"descriptors": 3080,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3199,
-							"descriptors": 10520,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "mutable",
-					"sha256": "257019dcad6d9a4697eab688f5e812bfa623e09262b40e334a35218bd7026d87",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 1030,
-							"descriptors": 3071,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 3195,
-							"descriptors": 10511,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "node",
-					"sha256": "2f9ee2395edb3bf68898a84eb442bb1ec5975a5511ed434c95c6a0a17d91dfb8",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 660,
-							"descriptors": 1972,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 2824,
-							"descriptors": 9410,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "web",
-					"sha256": "29bf75ff42890f867d30869ef4e4326b233fa54091eb8a8bfa071c698787632b",
-					"phases": [
-						{
-							"phase": "language-initialized",
-							"nodes": 656,
-							"descriptors": 1963,
-							"repeatedOwnKeys": []
-						},
-						{
-							"phase": "host-installed",
-							"nodes": 1001,
-							"descriptors": 3011,
-							"repeatedOwnKeys": []
-						}
-					]
-				},
-				{
-					"mode": "diagnostic",
-					"sha256": "51300f73f0e800bee6659835f255fa29c48359ce80c5f046c1278532e0e76dcf",
+					"sha256": "7b5d68d7cf4bc36d3489edb8f3676e3feacbbfeb1d0cbce999dec30679fcb870",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -486,87 +414,159 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3207,
-							"descriptors": 10550,
+							"nodes": 3227,
+							"descriptors": 10602,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "mutable",
+					"sha256": "5a6a364841754ddee64d4d22cf11cd846006ba31bf13b59bd6ba2669d6bf4ac2",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 1036,
+							"descriptors": 3089,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3223,
+							"descriptors": 10593,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "node",
+					"sha256": "0259b12853a405144bfd6b20d289025157390768225a9af90ca90f9240417f4f",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 660,
+							"descriptors": 1972,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 2846,
+							"descriptors": 9474,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "web",
+					"sha256": "e94795cc97251eeccc1c67a360db93508e4bc63810520baff270e60037edb06d",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 656,
+							"descriptors": 1963,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 1018,
+							"descriptors": 3060,
+							"repeatedOwnKeys": []
+						}
+					]
+				},
+				{
+					"mode": "diagnostic",
+					"sha256": "b7914f7760dbcdbb75e308ea9ca3d0c9b77555ed1535dab7ff653199cb021cf5",
+					"phases": [
+						{
+							"phase": "language-initialized",
+							"nodes": 1046,
+							"descriptors": 3116,
+							"repeatedOwnKeys": []
+						},
+						{
+							"phase": "host-installed",
+							"nodes": 3235,
+							"descriptors": 10632,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-eval",
-					"sha256": "15f2573a01abc0ee4ff05647dbfcb2494ae974b6f168754b09e4373b0adb0438",
+					"sha256": "9826a719ca53c2ba4dda6c55955d1f93b903be55ae43ec638c9b9c74ea3d1ec1",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1034,
-							"descriptors": 3080,
+							"nodes": 1040,
+							"descriptors": 3098,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3198,
-							"descriptors": 10518,
+							"nodes": 3226,
+							"descriptors": 10600,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-realms",
-					"sha256": "7c6f64ec66bb6893307bb7b61b1365e12ed9e220fb3cee969436d114a109ac95",
+					"sha256": "ac6310ce9bb2c1c0af356589929e167b5b5339c5b4a0fc0e6beaa8e6b8b5fb9e",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 1030,
-							"descriptors": 3068,
+							"nodes": 1036,
+							"descriptors": 3086,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3194,
-							"descriptors": 10506,
+							"nodes": 3222,
+							"descriptors": 10588,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-regexp",
-					"sha256": "e29b32915e323c676c24bde4b3108179845a3ee5abeb762676bad6186e7db42c",
+					"sha256": "1cbb1f40f3223a494cd9a637472c65cdbe9b3b58efa4c2ae360e05b18ac8526c",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 987,
-							"descriptors": 2945,
+							"nodes": 993,
+							"descriptors": 2963,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3151,
-							"descriptors": 10383,
+							"nodes": 3179,
+							"descriptors": 10465,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-temporal",
-					"sha256": "da0629d208403db604936705d57bd0e1cf92ffe97d6e8eaf52a296300e2325cf",
+					"sha256": "06161f6d54938027f97f52190e3d96594b78b853a5e94b18fdd530f1a3bcb74a",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 790,
-							"descriptors": 2350,
+							"nodes": 796,
+							"descriptors": 2368,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 2955,
-							"descriptors": 9790,
+							"nodes": 2983,
+							"descriptors": 9872,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "no-intl",
-					"sha256": "fa765d677c59a4b2aaa3bdb0897530f448b6392bda110efa017239adeae47bee",
+					"sha256": "a593103586542e5bbc3999e481540edd1e0ce395b19b5968336bf0b9ba2a0c6f",
 					"phases": [
 						{
 							"phase": "language-initialized",
@@ -576,170 +576,170 @@
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3120,
-							"descriptors": 10289,
+							"nodes": 3142,
+							"descriptors": 10353,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-collator",
-					"sha256": "bdc49c898bd0f583bcfea25c246d8bb0704ef5b3293d63647c099be3705cb101",
+					"sha256": "61a05552567b73cb4a524441b3e12fe488dde02164ad79f361eedc78808e0b24",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 987,
+							"descriptors": 2944,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10370,
+							"nodes": 3174,
+							"descriptors": 10449,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-number-format",
-					"sha256": "61fb898a850dd4a276840b020bc3ae26cb8e9786c80ec650159e1ea8fe767b40",
+					"sha256": "03fb3944ae20d0975f29d1f7a1cc64b6bc2c2f7df4cd347caa707339d9ae4942",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10373,
+							"nodes": 3175,
+							"descriptors": 10452,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-date-time-format",
-					"sha256": "07290435e07e76b2a5871e7636bb3ddd5eeb5e24febacd04e055652348597511",
+					"sha256": "4368f8ccf72da675e29a2a5b6a800217b4f72696684d299f9d143d8e29fee413",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 985,
-							"descriptors": 2938,
+							"nodes": 990,
+							"descriptors": 2953,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3150,
-							"descriptors": 10379,
+							"nodes": 3177,
+							"descriptors": 10458,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-plural-rules",
-					"sha256": "a53a9abca5e3c7ebe0d13071be194da228a49f48e402a2b34c35173a6fc4367b",
+					"sha256": "68b85bb67e1dacd276a2be0453fa81472e167c5789778e068d055f70ee52bbb4",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10370,
+							"nodes": 3175,
+							"descriptors": 10452,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-list-format",
-					"sha256": "cd0c38176f84eea6aa5e9b29af4c9b8a3e7ae6e5e6e03f428069b616ae528265",
+					"sha256": "8c9824fd400e8fdd0b1b2930bc45f0e621c6973e17ac6730f8ee386679b5cade",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10373,
+							"nodes": 3175,
+							"descriptors": 10452,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-segmenter",
-					"sha256": "efb0747fcfe1321fddafb14526c077598de6d841f706967939b85a0864b1261a",
+					"sha256": "0ae72226581aff2a8d851b87e6bf7f578424aea1ddc9124cc2ec5f305d95762e",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 987,
-							"descriptors": 2939,
+							"nodes": 992,
+							"descriptors": 2954,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3152,
-							"descriptors": 10380,
+							"nodes": 3179,
+							"descriptors": 10459,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-display-names",
-					"sha256": "e0c61aef31624e8aee1189675e3761ab57e3df703049353399053527db9405dd",
+					"sha256": "a8277c53aee711c7d14a3545ebf1229d51b764e52dbe6474e43e1fb358775056",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 982,
-							"descriptors": 2929,
+							"nodes": 987,
+							"descriptors": 2944,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3147,
-							"descriptors": 10370,
+							"nodes": 3174,
+							"descriptors": 10449,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-relative-time-format",
-					"sha256": "05370321049671a4074593ceb765940ce2ce0106de570a5efd4cc6bf640e644f",
+					"sha256": "6ba3f71e5e3d538cc489b82f810c28281172afc55dabb99d1ff32c6bd5d53826",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10373,
+							"nodes": 3175,
+							"descriptors": 10452,
 							"repeatedOwnKeys": []
 						}
 					]
 				},
 				{
 					"mode": "intl-duration-format",
-					"sha256": "1056e413528495a2f0503e46f55d8b241bd8a03f72fe75d17e57ce872bc5cbf1",
+					"sha256": "4e1139198b080a28bd2eaf5a3c34d62e3d9bda135c2450c6eef52408b1e4cf47",
 					"phases": [
 						{
 							"phase": "language-initialized",
-							"nodes": 983,
-							"descriptors": 2932,
+							"nodes": 988,
+							"descriptors": 2947,
 							"repeatedOwnKeys": []
 						},
 						{
 							"phase": "host-installed",
-							"nodes": 3148,
-							"descriptors": 10373,
+							"nodes": 3175,
+							"descriptors": 10452,
 							"repeatedOwnKeys": []
 						}
 					]
@@ -53238,7 +53238,7 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-			{ "string": "subtle" },
+			{ "string": "webcrypto" },
 			[
 				"full",
 				"mutable",
@@ -53262,7 +53262,7 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
-			{ "string": "webcrypto" },
+			{ "string": "subtle" },
 			[
 				"full",
 				"mutable",
@@ -69245,6 +69245,54 @@
 			]
 		],
 		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.getRandomValues",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.hash",
 			{ "string": "length" },
 			[
@@ -69702,6 +69750,54 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomInt",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.randomUUID",
 			{ "string": "name" },
 			[
 				"full",
@@ -112638,6 +112734,30 @@
 		],
 		[
 			"%MAL_INTRINSIC_NODE_URL_MODULE%",
+			{ "string": "URLPattern" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_NODE_URL_MODULE%",
 			{ "string": "urlToHttpOptions" },
 			[
 				"full",
@@ -126577,6 +126697,31 @@
 		[
 			"%MAL_INTRINSIC_WEB_GROUP_URL%",
 			{ "string": "URLSearchParams" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"%MAL_INTRINSIC_WEB_GROUP_URL_PATTERN%",
+			{ "string": "URLPattern" },
 			[
 				"full",
 				"mutable",
@@ -153950,7 +154095,117 @@
 		],
 		[
 			"Intl.Locale.prototype",
+			{ "string": "getCalendars" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
+			{ "string": "getCollations" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
+			{ "string": "getNumberingSystems" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
 			{ "string": "getHourCycles" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
+			{ "string": "getTimeZones" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype",
+			{ "string": "getWeekInfo" },
 			[
 				"full",
 				"mutable",
@@ -154499,6 +154754,94 @@
 			]
 		],
 		[
+			"Intl.Locale.prototype.getCalendars",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getCalendars",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getCollations",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getCollations",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"Intl.Locale.prototype.getHourCycles",
 			{ "string": "length" },
 			[
@@ -154543,6 +154886,50 @@
 			]
 		],
 		[
+			"Intl.Locale.prototype.getNumberingSystems",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getNumberingSystems",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
 			"Intl.Locale.prototype.getTextInfo",
 			{ "string": "length" },
 			[
@@ -154566,6 +154953,94 @@
 		],
 		[
 			"Intl.Locale.prototype.getTextInfo",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getTimeZones",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getTimeZones",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getWeekInfo",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"Intl.Locale.prototype.getWeekInfo",
 			{ "string": "name" },
 			[
 				"full",
@@ -155350,6 +155825,20 @@
 		],
 		[
 			"Intl.PluralRules.prototype",
+			{ "string": "selectRange" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-plural-rules"
+			]
+		],
+		[
+			"Intl.PluralRules.prototype",
 			{ "string": "resolvedOptions" },
 			[
 				"full",
@@ -155420,6 +155909,34 @@
 		],
 		[
 			"Intl.PluralRules.prototype.select",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-plural-rules"
+			]
+		],
+		[
+			"Intl.PluralRules.prototype.selectRange",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"intl-plural-rules"
+			]
+		],
+		[
+			"Intl.PluralRules.prototype.selectRange",
 			{ "string": "name" },
 			[
 				"full",
@@ -200754,7 +201271,7 @@
 		],
 		[
 			"globalThis",
-			{ "string": "SubtleCrypto" },
+			{ "string": "Crypto" },
 			[
 				"full",
 				"mutable",
@@ -200778,7 +201295,7 @@
 		],
 		[
 			"globalThis",
-			{ "string": "Crypto" },
+			{ "string": "SubtleCrypto" },
 			[
 				"full",
 				"mutable",
@@ -201864,6 +202381,31 @@
 		[
 			"globalThis",
 			{ "string": "URLSearchParams" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis",
+			{ "string": "URLPattern" },
 			[
 				"full",
 				"mutable",
@@ -212475,7 +213017,247 @@
 		],
 		[
 			"globalThis.Crypto.prototype",
+			{ "string": "subtle" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype",
+			{ "string": "getRandomValues" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype",
+			{ "string": "randomUUID" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype",
 			{ "string": "constructor" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype",
+			{ "symbol": "%Symbol.toStringTag%" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.getRandomValues",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.getRandomValues",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.randomUUID",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.randomUUID",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.subtle<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Crypto.prototype.subtle<get>",
+			{ "string": "name" },
 			[
 				"full",
 				"mutable",
@@ -230198,6 +230980,31 @@
 		],
 		[
 			"globalThis.Response.prototype",
+			{ "string": "clone" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Response.prototype",
 			{ "string": "text" },
 			[
 				"full",
@@ -230798,6 +231605,56 @@
 		],
 		[
 			"globalThis.Response.prototype.bytes",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Response.prototype.clone",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.Response.prototype.clone",
 			{ "string": "name" },
 			[
 				"full",
@@ -231445,7 +232302,679 @@
 		],
 		[
 			"globalThis.SubtleCrypto.prototype",
+			{ "string": "digest" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "importKey" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "deriveBits" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "sign" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "verify" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "encrypt" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "decrypt" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "exportKey" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "string": "generateKey" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
 			{ "string": "constructor" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype",
+			{ "symbol": "%Symbol.toStringTag%" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.decrypt",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.decrypt",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.deriveBits",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.deriveBits",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.digest",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.digest",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.encrypt",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.encrypt",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.exportKey",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.exportKey",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.generateKey",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.generateKey",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.importKey",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.importKey",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.sign",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.sign",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.verify",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.SubtleCrypto.prototype.verify",
+			{ "string": "name" },
 			[
 				"full",
 				"mutable",
@@ -233769,6 +235298,56 @@
 		],
 		[
 			"globalThis.URL",
+			{ "string": "createObjectURL" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL",
+			{ "string": "revokeObjectURL" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL",
 			{ "string": "canParse" },
 			[
 				"full",
@@ -233844,6 +235423,56 @@
 		],
 		[
 			"globalThis.URL.canParse",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL.createObjectURL",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL.createObjectURL",
 			{ "string": "name" },
 			[
 				"full",
@@ -235469,6 +237098,1006 @@
 		],
 		[
 			"globalThis.URL.prototype.username<set>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL.revokeObjectURL",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URL.revokeObjectURL",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern",
+			{ "string": "prototype" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "constructor" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "hash" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "hostname" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "password" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "pathname" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "port" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "protocol" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "search" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "username" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "hasRegExpGroups" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "test" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "string": "exec" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype",
+			{ "symbol": "%Symbol.toStringTag%" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.exec",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.exec",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hasRegExpGroups<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hash<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hash<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hostname<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.hostname<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.password<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.password<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.pathname<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.pathname<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.port<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.port<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.protocol<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.protocol<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.search<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.search<get>",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.test",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.test",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.username<get>",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"web",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.URLPattern.prototype.username<get>",
 			{ "string": "name" },
 			[
 				"full",
@@ -243044,822 +245673,6 @@
 			]
 		],
 		[
-			"globalThis.crypto",
-			{ "string": "subtle" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto",
-			{ "string": "getRandomValues" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto",
-			{ "string": "randomUUID" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.getRandomValues",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.getRandomValues",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.randomUUID",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.randomUUID",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "digest" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "importKey" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "deriveBits" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "sign" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "verify" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "encrypt" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "decrypt" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "exportKey" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle",
-			{ "string": "generateKey" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.decrypt",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.decrypt",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.deriveBits",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.deriveBits",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.digest",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.digest",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.encrypt",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.encrypt",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.exportKey",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.exportKey",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.generateKey",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.generateKey",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.importKey",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.importKey",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.sign",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.sign",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.verify",
-			{ "string": "length" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
-			"globalThis.crypto.subtle.verify",
-			{ "string": "name" },
-			[
-				"full",
-				"mutable",
-				"node",
-				"diagnostic",
-				"no-eval",
-				"no-realms",
-				"no-regexp",
-				"no-temporal",
-				"no-intl",
-				"intl-collator",
-				"intl-number-format",
-				"intl-date-time-format",
-				"intl-plural-rules",
-				"intl-list-format",
-				"intl-segmenter",
-				"intl-display-names",
-				"intl-relative-time-format",
-				"intl-duration-format"
-			]
-		],
-		[
 			"globalThis.escape",
 			{ "string": "length" },
 			[
@@ -245627,6 +247440,78 @@
 		[
 			"globalThis.process",
 			{ "string": "arch" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process",
+			{ "string": "_events" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process",
+			{ "string": "_eventsCount" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process",
+			{ "string": "_maxListeners" },
 			[
 				"full",
 				"mutable",
@@ -248146,6 +250031,78 @@
 		],
 		[
 			"globalThis.process.[[Prototype]].setMaxListeners",
+			{ "string": "name" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process._events",
+			{ "string": "warning" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process._events.warning",
+			{ "string": "length" },
+			[
+				"full",
+				"mutable",
+				"node",
+				"diagnostic",
+				"no-eval",
+				"no-realms",
+				"no-regexp",
+				"no-temporal",
+				"no-intl",
+				"intl-collator",
+				"intl-number-format",
+				"intl-date-time-format",
+				"intl-plural-rules",
+				"intl-list-format",
+				"intl-segmenter",
+				"intl-display-names",
+				"intl-relative-time-format",
+				"intl-duration-format"
+			]
+		],
+		[
+			"globalThis.process._events.warning",
 			{ "string": "name" },
 			[
 				"full",
