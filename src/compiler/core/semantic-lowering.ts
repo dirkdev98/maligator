@@ -8248,7 +8248,7 @@ function compileStatementsToBlock(
 				break;
 			}
 			case "VariableDeclaration": {
-				compileVariableDeclaration(program, fn, block, statement);
+				compileVariableDeclaration(program, fn, { block }, statement);
 				break;
 			}
 			case "ClassDeclaration": {
@@ -8279,7 +8279,7 @@ function compileStatementsToBlock(
 				// `export { ... } from "m"` emit no value-level code.
 				const declaration = statement.declaration;
 				if (declaration?.type === "VariableDeclaration") {
-					compileVariableDeclaration(program, fn, block, declaration);
+					compileVariableDeclaration(program, fn, { block }, declaration);
 				} else if (declaration?.type === "FunctionDeclaration") {
 					if (!hoistedDeclarations.has(declaration)) {
 						compileFunctionDeclaration(program, fn, block, declaration);
@@ -9369,9 +9369,7 @@ function compileForStatementBody(
 	const initCursor: CoreFrontendCursor = { block };
 	if (statement.init) emitSourcePos(program, block, statement.init);
 	if (statement.init?.type === "VariableDeclaration") {
-		compileVariableDeclaration(program, fn, block, statement.init);
-		// The declaration manages its own cursor; re-resolve the tail block.
-		initCursor.block = fn.blocks.at(-1) === block ? block : fn.blocks.at(-1)!;
+		compileVariableDeclaration(program, fn, initCursor, statement.init);
 	} else if (statement.init) {
 		compileExpression(program, fn, initCursor, statement.init);
 	}
@@ -9568,10 +9566,7 @@ function compileForInStatement(
 		statement.left.kind === "var" &&
 		statement.left.declarations[0]?.init
 	) {
-		const head = entryCursor.block;
-		compileVariableDeclaration(program, fn, head, statement.left);
-		// The declaration manages its own cursor; re-resolve the tail block.
-		entryCursor.block = fn.blocks.at(-1) === head ? head : fn.blocks.at(-1)!;
+		compileVariableDeclaration(program, fn, entryCursor, statement.left);
 	}
 	const source = compileExpression(program, fn, entryCursor, statement.right);
 	if (source === -1) {
@@ -11527,10 +11522,9 @@ function compileAddResourceSlot(
 function compileVariableDeclaration(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
-	block: CoreFrontendBlock,
+	cursor: CoreFrontendCursor,
 	statement: ESTree.VariableDeclaration,
 ) {
-	const cursor: CoreFrontendCursor = { block };
 	for (const decl of statement.declarations) {
 		// Link `const f = <function>` so a self-recursive tail call reached through
 		// f is recognizable. Recorded before the initializer compiles, since that

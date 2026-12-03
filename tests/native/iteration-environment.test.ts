@@ -23,7 +23,7 @@ describe("per-iteration callback environments", () => {
 	});
 
 	it.each(["compiled", "interpreted"] as const)(
-		"preserves closure snapshots, identity and abrupt completion in the %s backend",
+		"preserves closure snapshots, identity, abrupt completion and suspended loop heads in the %s backend",
 		(backend) => {
 			expect(runToStdout(pair[backend], { env: STRESS_ENV })).toBe(expected);
 		},

@@ -106,3 +106,62 @@ function* yieldMatches(data, values) {
 	}
 }
 console.log("generator", JSON.stringify([...yieldMatches([1, 2], [3, 4])]));
+
+function* suspendedHeads() {
+	const fns = [];
+	for (let i = yield "init"; i < 2; i++) fns.push(() => i);
+	for (let i = yield "closure init", read = () => i; i < 2; i++) {
+		fns.push(() => i * 100 + read());
+	}
+	for (var v = yield "var init"; v < 2; v++) fns.push(() => v * 10);
+	for (let i = 0; (yield "test") < 2; i++) fns.push(() => i + 20);
+	for (let i = 0; i < 2; i = yield "update") fns.push(() => i + 30);
+	for (let [a, b] = yield "pattern"; a < b; a++) fns.push(() => a * b);
+	for (let i = yield "outer"; i < 2; i++) {
+		for (let j = yield "inner"; j < 2; j++) fns.push(() => [i, j]);
+	}
+	return fns.map((f) => f());
+}
+const heads = suspendedHeads();
+const sent = [undefined, 0, 0, 0, 0, 1, 5, 1, 2, [1, 3], 0, 1, 1];
+console.log(
+	"suspended heads",
+	JSON.stringify(sent.map((value) => heads.next(value).value)),
+);
+
+function* abruptHead() {
+	const fns = [];
+	try {
+		for (let i = yield "head"; i < 2; i++) fns.push(() => i);
+	} catch (error) {
+		return `caught ${error} after ${fns.length}`;
+	}
+	return fns.map((f) => f());
+}
+const returned = abruptHead();
+returned.next();
+const thrown = abruptHead();
+thrown.next();
+console.log(
+	"abrupt head",
+	JSON.stringify([returned.return("early"), thrown.throw("boom")]),
+);
+
+async function awaitedHeads() {
+	const fns = [];
+	for (let i = await 0; i < 2; i++) fns.push(() => i);
+	for (let i = 0; i < (await 2); i = await (i + 1)) fns.push(() => i * 10);
+	for (let [a, b] = await [1, 3]; a < b; a++) fns.push(() => a + b);
+	return fns.map((f) => f());
+}
+async function* asyncSuspendedHead() {
+	const fns = [];
+	for (let i = yield "head"; i < (await 2); i++) fns.push(() => i);
+	return fns.map((f) => f());
+}
+(async () => {
+	console.log("awaited heads", JSON.stringify(await awaitedHeads()));
+	const generator = asyncSuspendedHead();
+	await generator.next();
+	console.log("async generator head", JSON.stringify(await generator.next(0)));
+})();
