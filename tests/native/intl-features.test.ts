@@ -100,3 +100,18 @@ it("resolves locale hour cycles without the DateTimeFormat service", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("returns primary time zones for the explicit region without DateTimeFormat", () => {
+	const fixture = "tests/local/intl-time-zones.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-time-zones",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});

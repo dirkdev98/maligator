@@ -948,7 +948,6 @@ distinct when measuring text work.
 - [ ] Complete Intl.Locale preferences, starting with calendar and week information.
       Intl.Locale is available with any Intl service. ICU4X's calendar resolution skips
       likely subtags, and its week data currently comes through DateTimeFormat.
-      Time-zone lists need primary identifiers for the locale's explicit region.
 
 - [ ] Prioritize Response cloning and object URLs in the WinterTC body and URL work.
       A cloned response needs independently readable stream branches. Object URLs

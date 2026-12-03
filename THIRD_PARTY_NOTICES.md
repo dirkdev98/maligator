@@ -150,6 +150,10 @@ Vendored under `runtime/vendor/sqlite` and compiled into the host runtime.
 has dedicated both files to the public domain:
 https://sqlite.org/copyright.html
 
+## IANA Time Zone Database
+
+The runtime derives its locale time zone lists from the public-domain `zone.tab` in the [IANA Time Zone Database](https://www.iana.org/time-zones).
+
 ## Unicode CLDR
 
 The runtime derives its locale preferences, decimal digits and unit formatting tables from Unicode CLDR.

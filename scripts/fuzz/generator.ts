@@ -2291,8 +2291,21 @@ async function ${operation} {
 			"new Date(date).setUTCSeconds(60)",
 			"new Date(date).setUTCMilliseconds(1000)",
 			"locale.getHourCycles().join()",
+			"locale.getTimeZones()?.join()",
 		],
 		scenario(choose, operation) {
+			if (operation === "locale.getTimeZones()?.join()") {
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("en-GB");',
+					...change(choose, [
+						["no-region", 'locale = new Intl.Locale("en-u-rg-gbzzzz");'],
+						["unknown-region", 'locale = new Intl.Locale("en-ZZ");'],
+						["multi-zone", 'locale = new Intl.Locale("en-NZ");'],
+					]),
+					observations: [["locale", "locale.toString()"]],
+				};
+			}
 			if (operation === "locale.getHourCycles().join()") {
 				return {
 					intl: true,

@@ -841,6 +841,39 @@ static MalValue intl_locale_get_hour_cycles(
     return mal_value_from_array_object(result);
 }
 
+#include "generated/intl_region_time_zones.h"
+
+static MalValue intl_locale_get_time_zones(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalIntlObject *locale;
+    if (!intl_this(vm, self, MAL_INTL_LOCALE, &locale,
+            "Intl.Locale.prototype.getTimeZones called on incompatible receiver")) {
+        return mal_value_new_undefined();
+    }
+    MalString *region = intl_locale_field_string(vm, mal_value_to_string(locale->data), MAL_LOCALE_FIELD_REGION);
+    if (mal_string_length(region) == 0) return mal_value_new_undefined();
+
+    // ICU returns a canonical region: two uppercase ASCII letters or three digits.
+    const char *zones = nullptr;
+    if (mal_string_length(region) == 2) {
+        const c16 *units = mal_string_code_units(region);
+        zones = intl_region_time_zones[units[0] - 'A'][units[1] - 'A'];
+    }
+    MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
+    MalValue roots[] = {mal_value_from_array_object(result), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (u32 i = 0; zones != nullptr && *zones != '\0'; i++) {
+        usize len = strlen(zones);
+        roots[1] = mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) zones, len));
+        intl_array_push(vm, result, i, roots[1]);
+        zones += len + 1;
+    }
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
 static MalValue intl_locale_get_text_info(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
     (void) arg_count;
@@ -883,6 +916,7 @@ static void intl_install_locale(MalVm *vm, MalObject *intl_object) {
     mal_intrinsic_define_method_n(vm, prototype, "maximize", 0, intl_locale_maximize);
     mal_intrinsic_define_method_n(vm, prototype, "minimize", 0, intl_locale_minimize);
     mal_intrinsic_define_method_n(vm, prototype, "getHourCycles", 0, intl_locale_get_hour_cycles);
+    mal_intrinsic_define_method_n(vm, prototype, "getTimeZones", 0, intl_locale_get_time_zones);
     mal_intrinsic_define_method_n(vm, prototype, "getTextInfo", 0, intl_locale_get_text_info);
 
     intl_define_getter(vm, prototype, "baseName", intl_locale_get_base_name);
