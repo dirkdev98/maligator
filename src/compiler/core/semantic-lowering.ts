@@ -9,6 +9,7 @@ import {
 	staticMemberKey,
 } from "../frontend/builtin-module-loads.ts";
 import { isPureDataCjsModule } from "../frontend/cjs-exports.ts";
+import { commonJsRequireCalls } from "../frontend/commonjs-require.ts";
 import { moduleCreateRequireDeclarators } from "../frontend/create-require.ts";
 import {
 	DIRECT_EVAL_PRIVATE_FIELD,
@@ -3911,9 +3912,8 @@ function emitCjsRequire(
 }
 
 /**
- * If this call is a static `require("specifier")` against the injected CommonJS
- * `require`, lower it to `__cjs_require(id)` of the resolved module and return
- * its result register; otherwise emit an ordinary call through the binding.
+ * The static module edge applies only if the current callee is the wrapper's
+ * loader. A writable binding may still hold it, including before its first write.
  */
 function tryCompileCjsRequireCall(
 	program: CoreFrontendContext,
@@ -3923,12 +3923,6 @@ function tryCompileCjsRequireCall(
 ): number | undefined {
 	const callee = callExpression.callee as unknown as ESTree.Node;
 	if (callee.type !== "Identifier" || callee.name !== "require") {
-		return undefined;
-	}
-	// Only the injected wrapper `require` (declarationNode is the Program) — not a
-	// user binding that shadows the name.
-	const binding = fn.semanticFile.nodeToBinding.get(callee);
-	if (!binding || binding.declarationNode !== fn.semanticFile.ast) {
 		return undefined;
 	}
 	const args = callExpression.arguments;
@@ -3941,19 +3935,47 @@ function tryCompileCjsRequireCall(
 	) {
 		return undefined;
 	}
-	const cjsPath = resolveCjsModulePath(program, fn.semanticFile, specifier.value);
-	if (cjsPath === null) {
-		return emitMissingCjsModuleThrow(
-			program,
-			fn,
-			cursor,
-			specifier.value,
-			fn.semanticFile.path,
-		);
-	}
-	return cjsPath === undefined
-		? undefined
-		: emitResolvedRequire(program, fn, cursor, cjsPath);
+	const mode = commonJsRequireCalls(fn.semanticFile).get(callExpression);
+	if (mode === undefined) return undefined;
+	const request = specifier.value;
+	const cjsPath = resolveCjsModulePath(program, fn.semanticFile, request);
+	if (cjsPath === undefined) return undefined;
+	const load = () =>
+		cjsPath === null
+			? emitMissingCjsModuleThrow(program, fn, cursor, request, fn.semanticFile.path)
+			: emitResolvedRequire(program, fn, cursor, cjsPath);
+	if (mode === "static") return load();
+
+	const current = compileExpression(program, fn, cursor, callee);
+	const intrinsic = nextCoreVariable(fn);
+	cursor.block.emitter.emit({
+		type: "loadIntrinsic",
+		registers: [intrinsic],
+		intrinsic: "__cjs_require",
+	});
+	const original = nextCoreVariable(fn);
+	cursor.block.emitter.emit({
+		type: "binary",
+		registers: [original, current, intrinsic],
+		operator: "===",
+	});
+	const callCurrent = () => {
+		const result = nextCoreVariable(fn);
+		const receiver = compileUndefined(fn, cursor);
+		const argument = compileStaticString(program, fn, cursor, request);
+		emitSourceCall(program, fn, cursor, callExpression, {
+			type: "call",
+			registers: [result, current, receiver, argument],
+		});
+		return result;
+	};
+	return emitConditionalValue(
+		fn,
+		cursor,
+		emitBranch(fn, cursor, original),
+		() => load() ?? callCurrent(),
+		callCurrent,
+	);
 }
 
 function emitMissingCjsModuleThrow(
@@ -13286,12 +13308,27 @@ function compileConditionalExpression(
 	cursor: CoreFrontendCursor,
 	expression: ESTree.ConditionalExpression,
 ): number {
-	const result = nextCoreVariable(fn);
 	const branch = compileBranch(program, fn, cursor, expression.test);
+	return emitConditionalValue(
+		fn,
+		cursor,
+		branch,
+		() => compileExpression(program, fn, cursor, expression.consequent),
+		() => compileExpression(program, fn, cursor, expression.alternate),
+	);
+}
 
+function emitConditionalValue(
+	fn: CoreFrontendFunction,
+	cursor: CoreFrontendCursor,
+	branch: BranchJumps,
+	whenTrue: () => number,
+	whenFalse: () => number,
+): number {
+	const result = nextCoreVariable(fn);
 	const consequentIdx = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
 	cursor.block = fn.blocks[consequentIdx]!;
-	const consequent = compileExpression(program, fn, cursor, expression.consequent);
+	const consequent = whenTrue();
 	cursor.block.emitter.emit({
 		type: "move",
 		registers: [result, consequent],
@@ -13304,7 +13341,7 @@ function compileConditionalExpression(
 
 	const alternateIdx = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
 	cursor.block = fn.blocks[alternateIdx]!;
-	const alternate = compileExpression(program, fn, cursor, expression.alternate);
+	const alternate = whenFalse();
 	cursor.block.emitter.emit({
 		type: "move",
 		registers: [result, alternate],
@@ -16873,7 +16910,6 @@ function compileCallValue(
 	}
 
 	if (fn.semanticFile.commonjs) {
-		// `require("specifier")` resolves at build time to `__cjs_require(id)`.
 		const required = tryCompileCjsRequireCall(program, fn, cursor, callExpression);
 		if (required !== undefined) {
 			return required;

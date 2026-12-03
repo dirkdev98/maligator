@@ -12,6 +12,7 @@ import type { Execution } from "../../platform/execution.ts";
 import { executionData } from "../../platform/execution.ts";
 import { EMBED_INSTALLER } from "../shared/embedded-asset.ts";
 import { literalBuiltinModuleCall } from "./builtin-module-loads.ts";
+import { commonJsRequireCalls } from "./commonjs-require.ts";
 import { stripCompactTypes } from "./compact-type-strip.ts";
 import { moduleCreateRequireDeclarators } from "./create-require.ts";
 import {
@@ -849,7 +850,7 @@ export function buildModuleGraph(
 							const parse = () => {
 								try {
 									const parsed = parseWithGoal(parseSource, goal, strict);
-									return { parsed, dependencies: extractDependencies(parsed.ast, goal) };
+									return { parsed, dependencies: extractDependencies(parsed, goal) };
 								} catch (error) {
 									if (error instanceof SyntaxError) {
 										const parseError = isParseError(error) ? error : undefined;
@@ -1664,11 +1665,13 @@ function requireErrorIsCatchable(
  * like a computed `import(expr)`.
  */
 function extractDependencies(
-	ast: ESTree.Program,
+	parsed: ModuleRecord["parsed"],
 	goal: ModuleGoal,
 ): Array<ExtractedDependency> {
 	const dependencies: Array<ExtractedDependency> = [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
+	const { ast } = parsed;
+	const commonJsCalls = goal === "cjs" ? commonJsRequireCalls(parsed) : undefined;
 	const requireCallees = goal === "cjs" ? undefined : createRequireCallees(ast);
 
 	let observesResolver = false;
@@ -1728,20 +1731,14 @@ function extractDependencies(
 					}
 					break;
 				}
-				// `require("x")` in a CommonJS module. A naive callee-name match: a
-				// shadowed/reassigned `require` is a rare edge case refined later.
 				// meriyah types CallExpression.callee as `any`, so narrow explicitly.
 				const callee = node.callee as ESTree.Node;
-				if (
-					goal === "cjs" &&
-					callee.type === "Identifier" &&
-					callee.name === "require" &&
-					node.arguments.length === 1
-				) {
+				const commonJsMode = commonJsCalls?.get(node);
+				if (commonJsMode !== undefined && node.arguments.length === 1) {
 					dependencies.push({
 						...dependencySpecifier(node.arguments[0]),
 						kind: "require",
-						...(requireErrorIsCatchable(node, parents)
+						...(commonJsMode === "guarded" || requireErrorIsCatchable(node, parents)
 							? { catchableMissing: true as const }
 							: {}),
 					});
@@ -1774,8 +1771,7 @@ function extractDependencies(
 /**
  * Names that call a module-relative `require`: the createRequire bindings plus
  * forwarders whose initializer or body reads one as a value, such as esbuild's
- * `__require` wrapper. Like the CommonJS match this is name-based; shadowing is
- * not modeled.
+ * `__require` wrapper. Forwarders are matched by name.
  */
 function createRequireCallees(ast: ESTree.Program): Map<string, "direct" | "forwarder"> {
 	const callees = new Map<string, "direct" | "forwarder">();

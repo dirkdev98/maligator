@@ -956,11 +956,6 @@ distinct when measuring text work.
 
 # Eval, Function, and Realms
 
-## Eval correctness
-
-- [ ] A static `require("x")` ignores a reassigned `require` binding and loads the real
-      module, where Node calls the replacement.
-
 ## Realm correctness and runtime capabilities
 
 - [ ] Decouple the baked eval compiler from the application's RegExp capability, so

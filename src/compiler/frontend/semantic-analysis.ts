@@ -281,11 +281,36 @@ export function analyzeSourceAndRunSemanticAnalysis(
 		parseResult = parseScript(contents, { strict: true });
 	}
 
-	const file: SemanticFile = {
+	const file = createSemanticFile({
 		path: virtualPath,
 		contents,
 		...parseResult,
+		evalDirect: options.eval?.direct,
+	});
 
+	program.files.push(file);
+	analyzeFile(file);
+	if (debugEnabled) debugSemanticProgram(program);
+
+	return program;
+}
+
+export function createSemanticFile(
+	parsed: Pick<
+		SemanticFile,
+		| "type"
+		| "path"
+		| "contents"
+		| "strict"
+		| "ast"
+		| "toolchain"
+		| "canonicalPlatformSource"
+		| "commonjs"
+		| "evalDirect"
+	>,
+): SemanticFile {
+	return {
+		...parsed,
 		scopes: [],
 		nodeToScope: new Map(),
 		nodeToBinding: new Map(),
@@ -304,14 +329,7 @@ export function analyzeSourceAndRunSemanticAnalysis(
 		directEvalVariableEnvironments: new Set(),
 		directEvalThisBindings: new Map(),
 		directEvalNewTargetBindings: new Map(),
-		evalDirect: options.eval?.direct,
 	};
-
-	program.files.push(file);
-	analyzeFile(file);
-	if (debugEnabled) debugSemanticProgram(program);
-
-	return program;
 }
 
 /** The wrapper parameters injected into every CommonJS module's program scope. */

@@ -1,6 +1,10 @@
 import { debugEnabled } from "../../utils.ts";
 import type { ModuleGraph, ModuleRecord } from "./module-graph.ts";
-import { analyzeFile, debugSemanticProgram } from "./semantic-analysis.ts";
+import {
+	analyzeFile,
+	createSemanticFile,
+	debugSemanticProgram,
+} from "./semantic-analysis.ts";
 import type { SemanticFile, SemanticProgram } from "./semantic-analysis.ts";
 
 /** Analyze an already-built graph so cache-aware tooling does not parse twice. */
@@ -45,7 +49,7 @@ export function runSemanticAnalysisForGraph(graph: ModuleGraph): SemanticProgram
  * record's goal-correct parse.
  */
 function analyzeModuleRecord(record: ModuleRecord): SemanticFile {
-	const file: SemanticFile = {
+	const file = createSemanticFile({
 		path: record.path,
 		contents: record.source,
 		type: record.parsed.type,
@@ -56,26 +60,7 @@ function analyzeModuleRecord(record: ModuleRecord): SemanticFile {
 		...(record.canonicalPlatformSource === undefined
 			? {}
 			: { canonicalPlatformSource: record.canonicalPlatformSource }),
-
-		scopes: [],
-		nodeToScope: new Map(),
-		nodeToBinding: new Map(),
-		withDynamicNodes: new Set(),
-		staticArgumentsAccesses: new Map(),
-		argumentsCopyBindings: new Set(),
-		scalarArguments: new Map(),
-		argumentsCopyAccesses: new Map(),
-		argumentsCopyCalls: new Map(),
-		argumentsAliasDeclarators: new Set(),
-		guardedArgumentsAccesses: new Set(),
-		lazyArgumentsBindings: new Set(),
-		hasDirectEval: new Set(),
-		directEvalCalls: new Set(),
-		directEvalVisibleBindings: new Set(),
-		directEvalVariableEnvironments: new Set(),
-		directEvalThisBindings: new Map(),
-		directEvalNewTargetBindings: new Map(),
-	};
+	});
 
 	analyzeFile(file);
 
