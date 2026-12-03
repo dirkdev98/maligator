@@ -79,7 +79,10 @@ describe("runtime nomination of forwarded callbacks", () => {
 				const counter = (name: string) =>
 					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0);
 				if (kind === "fallbacks")
-					expect(counter("iteration_runtime_callback_nominations")).toBe(0);
+					expect(
+						counter("iteration_runtime_callback_nominations"),
+						"only the bound callback is nominated, through its target",
+					).toBe(1);
 				else {
 					expect(counter("iteration_runtime_callback_nominations"), kind).toBeGreaterThan(
 						0,
