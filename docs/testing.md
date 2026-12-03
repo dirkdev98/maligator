@@ -871,13 +871,13 @@ compare the decompressed bytes because valid encoders can produce different stre
 String results record UTF-16 code units so a lone surrogate stays distinguishable from a
 replacement character.
 
-A production/Node ratio of at least 4x screens a phase for four fresh pairs
+A production/Node ratio of at least 3.5x screens a phase for four fresh pairs
 with alternating execution order. Each Node sample must reach 1 ms. All four
-ratios must reach 4x, and each engine's longest sample must be within 1.5x of
+ratios must reach 3.5x, and each engine's longest sample must be within 1.5x of
 its shortest. A confirmed phase with matching observations can file a
 `fuzz-perf` issue. The title names the transition, and the timing table identifies
 the warm phase before it and the phase after it. Replay closes it when all four
-ratios fall below 4x under the same measurement rules. For an eval-enabled case,
+ratios fall below 3.5x under the same measurement rules. For an eval-enabled case,
 replay checks the original and amplified observations at the recorded counts. Agreement
 can close an existing slowdown issue without a timing comparison. A disagreement during
 performance replay goes through the correctness issue workflow. Reconciliation files
