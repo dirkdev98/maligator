@@ -27,7 +27,7 @@ interface Run {
 	shapeCreates: number;
 	compiledEntries: number;
 	arrayCallbackCalls: number;
-	tableLookupMisses: number;
+	arrayMutations: number;
 	/** Host installers the compiled image links. */
 	installers: Array<string>;
 }
@@ -72,10 +72,10 @@ function run(file: string): Run {
 			"[perf-array-stats]",
 			"iteration_exact_compiled_callback_calls",
 		),
-		tableLookupMisses: counter(
+		arrayMutations: counter(
 			result.stderr,
-			"[perf-table-stats] role=object",
-			"lookup_misses",
+			"[perf-collection-profile] kind=array ",
+			"mutation_events",
 		),
 		installers: built.programImage.runtime.hostInstalls.map(({ installer }) => installer),
 	};
@@ -101,8 +101,14 @@ function shapeGrowth(bad: Run, good: Run): void {
 	expect(good.shapeCreates).toBeLessThan(ROUNDS / 100);
 }
 
+function extraArrayMutations(bad: Run, good: Run): void {
+	behavesLikeNode(bad);
+	expect(bad.nodeStdout).toBe(good.nodeStdout);
+	expect(bad.arrayMutations - good.arrayMutations).toBeGreaterThanOrEqual(ROUNDS / 4);
+}
+
 function perRoundCost(
-	field: "compiledEntries" | "arrayCallbackCalls" | "tableLookupMisses",
+	field: "compiledEntries" | "arrayCallbackCalls",
 ): (bad: Run, good: Run) => void {
 	return (bad, good) => {
 		behavesLikeNode(bad);
@@ -142,7 +148,7 @@ const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"no-func-assign": perRoundCost("arrayCallbackCalls"),
 	"no-function-source": differsFromNode,
 	"no-primordial-mutation": rejectedAtRuntime,
-	"no-sparse-arrays": perRoundCost("tableLookupMisses"),
+	"no-sparse-arrays": extraArrayMutations,
 	"prefer-map": shapeGrowth,
 	"strict-commonjs": extraInstallers,
 };
