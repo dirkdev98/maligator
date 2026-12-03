@@ -112,6 +112,8 @@ mod intl_hour_cycles;
 #[cfg(feature = "intl")]
 mod intl_calendars;
 #[cfg(feature = "intl")]
+mod intl_locale_aliases;
+#[cfg(feature = "intl")]
 mod intl_locale_preferences;
 #[cfg(feature = "intl")]
 mod intl_subdivisions;
@@ -203,6 +205,30 @@ fn maximize_locale(expander: &icu_locale::LocaleExpander, id: &mut icu_locale::L
     }
 }
 
+fn canonicalize_locale_extension_types(locale: &mut icu_locale::Locale) {
+    use crate::intl_locale_aliases::{TRANSFORM_TYPES, UNICODE_TYPES};
+    let keywords = &mut locale.extensions.unicode.keywords;
+    if !keywords.is_empty() {
+        for &(key, aliases) in UNICODE_TYPES {
+            let Some(value) = keywords.get_mut(&key) else { continue };
+            if let Some((_, canonical)) = aliases.iter().find(|(alias, _)| *value == *alias) {
+                *value = canonical.parse().expect("CLDR Unicode type");
+            }
+        }
+    }
+
+    let fields = &mut locale.extensions.transform.fields;
+    if !fields.is_empty() {
+        for &(key, aliases) in TRANSFORM_TYPES {
+            let Some(value) = fields.get(&key) else { continue };
+            let value = value.to_string();
+            if let Some((_, canonical)) = aliases.iter().find(|(alias, _)| value == *alias) {
+                fields.set(key, canonical.parse().expect("CLDR transform type"));
+            }
+        }
+    }
+}
+
 /// Parse + canonicalize a BCP-47 locale tag into `out`; returns the full length,
 /// or -1 if the tag is structurally invalid (RangeError on the C side).
 #[no_mangle]
@@ -211,21 +237,7 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
         Some(mut tag) => {
             let locale = &mut tag.locale;
             icu_locale::LocaleCanonicalizer::new_extended().canonicalize(locale);
-            use icu_locale::{
-                extensions::unicode::{key, value, Value},
-                preferences::extensions::unicode::keywords::CalendarAlgorithm,
-            };
-            let keywords = &mut locale.extensions.unicode.keywords;
-            // CLDR's collation keys have a key-specific alias from "yes" to "true".
-            for key in [key!("kb"), key!("kc"), key!("kh"), key!("kk"), key!("kn")] {
-                if let Some(value) = keywords.get_mut(&key).filter(|v| **v == value!("yes")) {
-                    *value = Value::new_empty();
-                }
-            }
-            // CLDR calendar aliases are built into ICU4X's CalendarAlgorithm.
-            if let Some(calendar) = keywords.get(&key!("ca")).and_then(|v| CalendarAlgorithm::try_from(v).ok()) {
-                keywords.set(key!("ca"), calendar.into());
-            }
+            canonicalize_locale_extension_types(locale);
             unsafe { write_utf8(&tag.identifier(), out, out_cap) }
         },
         None => -1,

@@ -10,8 +10,17 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-it("canonicalizes Locale keywords and preserves explicitly empty values", () => {
-	const fixture = "tests/local/intl-locale-keywords.mjs";
+it.each([
+	[
+		"canonicalizes Locale keywords and preserves explicitly empty values",
+		"intl-locale-keywords",
+	],
+	[
+		"canonicalizes and deduplicates locale IDs with CLDR extension aliases",
+		"intl-locale-aliases",
+	],
+])("%s", (_description, name) => {
+	const fixture = `tests/local/${name}.mjs`;
 	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
 		encoding: "utf8",
 	});
@@ -21,7 +30,7 @@ it("canonicalizes Locale keywords and preserves explicitly empty values", () => 
 			fixture,
 			outDir,
 			mainFile: HOST_MAIN,
-			name: "intl-locale-keywords",
+			name,
 			intlFeatures: ["list-format"],
 		});
 		for (const binary of [pair.compiled, pair.interpreted]) {

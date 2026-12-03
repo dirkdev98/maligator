@@ -2402,6 +2402,12 @@ async function ${operation} {
 					setup: 'let locale = new Intl.Locale("en");',
 					...change(choose, [
 						["keyword-alias", 'locale = new Intl.Locale("en-u-kb-yes-kn-yes");'],
+						[
+							"measurement-alias",
+							'locale = new Intl.Locale("en-u-ms-imperial-ks-primary");',
+						],
+						["time-zone-alias", 'locale = new Intl.Locale("en-u-tz-eire");'],
+						["transform-alias", 'locale = new Intl.Locale("en-t-iw-m0-names");'],
 						["empty-case-first", 'locale = new Intl.Locale("en-u-kf-true");'],
 						["opaque-numeric", 'locale = new Intl.Locale("en-u-kn-other");'],
 					]),
