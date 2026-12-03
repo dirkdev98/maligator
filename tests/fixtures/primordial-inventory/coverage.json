@@ -77719,6 +77719,92 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"Float16Array\",\"length\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array\",\"name\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array\",\"prototype\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array\",\"BYTES_PER_ELEMENT\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "BYTES_PER_ELEMENT",
+			"kind": "data",
+			"operations": [],
+			"task": "J-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array.prototype\",\"constructor\"]",
+			"owner": "Float16Array.prototype",
+			"ownerPaths": [
+				"Float16Array.prototype",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_PROTOTYPE"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["Float16Array"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array.prototype\",\"BYTES_PER_ELEMENT\"]",
+			"owner": "Float16Array.prototype",
+			"ownerPaths": [
+				"Float16Array.prototype",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_PROTOTYPE"
+			],
+			"key": "BYTES_PER_ELEMENT",
+			"kind": "data",
+			"operations": [],
+			"task": "J-03",
+			"decisions": []
+		},
+		{
 			"id": "[\"Float32Array\",\"length\"]",
 			"owner": "Float32Array",
 			"ownerPaths": [
@@ -121699,6 +121785,21 @@
 			"key": "Float32Array",
 			"kind": "data",
 			"operations": ["Float32Array"],
+			"task": "C-01",
+			"decisions": []
+		},
+		{
+			"id": "[\"globalThis\",\"Float16Array\"]",
+			"owner": "globalThis",
+			"ownerPaths": [
+				"MAL_INTRINSIC_GLOBAL_THIS",
+				"globalThis",
+				"globalThis.global",
+				"globalThis.globalThis"
+			],
+			"key": "Float16Array",
+			"kind": "data",
+			"operations": ["Float16Array"],
 			"task": "C-01",
 			"decisions": []
 		},
@@ -191029,6 +191130,36 @@
 			"kind": "construct",
 			"operations": ["FinalizationRegistry.prototype.unregister"],
 			"task": "M-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array\",\"<call>\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["Float16Array"],
+			"task": "J-03",
+			"decisions": []
+		},
+		{
+			"id": "[\"Float16Array\",\"<construct>\"]",
+			"owner": "Float16Array",
+			"ownerPaths": [
+				"Float16Array",
+				"Float16Array.prototype.constructor",
+				"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+				"globalThis.Float16Array"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["Float16Array"],
+			"task": "J-03",
 			"decisions": []
 		},
 		{
@@ -299476,6 +299607,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_CONSTRUCTOR",
+			"kind": "binding",
+			"operations": ["Float16Array"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_PROTOTYPE\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TYPED_ARRAY_FLOAT16_PROTOTYPE",
+			"kind": "binding",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_FLOAT32_CONSTRUCTOR\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -315555,6 +315706,7 @@
 			"id": "FinalizationRegistry.prototype.unregister",
 			"identities": ["FinalizationRegistry.prototype.unregister"]
 		},
+		{ "id": "Float16Array", "identities": ["Float16Array"] },
 		{ "id": "Float32Array", "identities": ["Float32Array"] },
 		{ "id": "Float64Array", "identities": ["Float64Array"] },
 		{ "id": "Function", "identities": ["Function"] },
@@ -321855,22 +322007,22 @@
 			"owner": "Float16Array",
 			"key": "<construct>",
 			"task": "J-03",
-			"exposures": [],
-			"state": "expansion-obligation"
+			"exposures": ["[\"Float16Array\",\"<construct>\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Float16Array",
 			"key": "BYTES_PER_ELEMENT",
 			"task": "J-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Float16Array\",\"BYTES_PER_ELEMENT\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "Float16Array.prototype",
 			"key": "BYTES_PER_ELEMENT",
 			"task": "J-03",
-			"exposures": [],
-			"state": "not-installed-in-full-inventory"
+			"exposures": ["[\"Float16Array.prototype\",\"BYTES_PER_ELEMENT\"]"],
+			"state": "reconciled"
 		},
 		{
 			"owner": "%TypedArray%.prototype",

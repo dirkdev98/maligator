@@ -5,6 +5,9 @@ MalValue mal_known_native_mal_ta_ctor_bigint64(MalVm *vm, MalValue receiver, con
 MalValue mal_known_native_mal_ta_ctor_biguint64(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_ta_ctor_biguint64(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_ta_ctor_float16(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_ta_ctor_float16(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_mal_ta_ctor_float32(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_ta_ctor_float32(vm, receiver, args, count, target, callee);
 }
