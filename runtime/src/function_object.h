@@ -31,7 +31,9 @@ typedef enum MalClosureCapturePlan : u8 {
     MAL_CLOSURE_CAPTURES_OWNER,
     // Consecutive owners whose chain certificate can prove the creation scope exact.
     MAL_CLOSURE_CAPTURES_CONSECUTIVE,
-    // Value snapshots and owner vectors.
+    // Several owners linked through an exact creation chain or an inline owner vector.
+    MAL_CLOSURE_CAPTURES_OWNERS,
+    // Value snapshots and longer owner layouts.
     MAL_CLOSURE_CAPTURES_GENERAL,
 } MalClosureCapturePlan;
 
@@ -42,12 +44,15 @@ typedef struct MalClosureMetadata {
     // The creation plan precomputes what each closure of the definition would
     // otherwise rederive from its capture layout.
     const MalClosureCaptureValue *capture_values;
+    const i32 *capture_owners;
     i32 capture_owner;
     u8 capture_owner_count;
     MalClosureCapturePlan capture_plan;
     // A frame copy fills the definition's whole value display, from this size class.
     u8 capture_value_count;
     u8 frame_copy_size_class;
+    // An owner vector closure comes from this size class.
+    u8 owner_vector_size_class;
 } MalClosureMetadata;
 
 typedef struct MalFunctionObject {

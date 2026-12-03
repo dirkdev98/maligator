@@ -130,6 +130,43 @@ function mutableIterationReaders() {
 	return [initial, readers.map(({ read }) => read())];
 }
 
+function nestedLoopOwners() {
+	const readers = [];
+	outer: for (let i = 0; i < 3; i++) {
+		for (let j = 0; j < 3; j++) {
+			readers.push(() => i * 10 + j);
+			if (i === 1 && j === 1) break outer;
+		}
+	}
+	return readers.map((read) => read());
+}
+
+function unorderedOwners(a) {
+	return function inner(b) {
+		const readers = [];
+		for (let i = 0; i < 2; i++) {
+			for (let j = 0; j < 2; j++) readers.push(() => a + b * 10 + i * 100);
+			a++;
+		}
+		return readers.map((read) => read());
+	};
+}
+
+function separatedOwners(count) {
+	let calls = 0;
+	const make = () => {
+		let i = 0;
+		return () => (calls++, ++i);
+	};
+	const counters = [];
+	for (let n = 0; n < count; n++) counters.push(make());
+	counters[0]();
+	return [sum(counters), calls, hoisted()];
+	function hoisted() {
+		return calls;
+	}
+}
+
 const rounds = 4000;
 const sum = (fns) => fns.reduce((total, fn) => total + fn(), 0);
 show("no captures", sum(noCaptures(rounds)));
@@ -143,6 +180,9 @@ show("sparse values", [sum(sparse), changed]);
 const iterations = perIteration(rounds);
 show("per iteration", [sum(iterations), iterations[17].name, iterations[17].length]);
 show("mutable iteration readers", mutableIterationReaders());
+show("nested loop owners", nestedLoopOwners());
+show("unordered owners", unorderedOwners(1)(2));
+show("separated owners", separatedOwners(rounds));
 show(
 	"prototype per closure",
 	new Set(iterations.slice(0, 64).map((fn) => fn.prototype)).size,

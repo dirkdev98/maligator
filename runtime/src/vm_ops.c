@@ -2182,6 +2182,19 @@ bool mal_vm_capture_owners(MalEnv *source_env, const i32 *owners, i32 count, Mal
         if (terminal) break;
         ordered = scope->parent;
     }
+    // Nested block scopes take decreasing ids, so the innermost scopes of a chain
+    // appear in sorted order. Owners are unique, so each one matched here is also
+    // its nearest activation, which the general merge would select.
+    ordered = source_env;
+    for (i32 i = 0; i < count && ordered != nullptr; i++) {
+        bool terminal = mal_env_is_single_owner(ordered);
+        MalEnv *scope = terminal ? mal_env_untag_single_owner(ordered) : ordered;
+        if (scope->function_index != owners[i]) break;
+        scopes[i] = scope;
+        if (i == count - 1) return true;
+        if (terminal) break;
+        ordered = scope->parent;
+    }
     for (i32 i = 0; i < count; i++) scopes[i] = nullptr;
     i32 remaining = count;
     i32 next = count - 1;
@@ -2315,6 +2328,10 @@ static i32 mal_vm_closure_snapshot_count(const MalVm *vm, const MalClosureCaptur
     return value_count;
 }
 
+// Owner vectors up to this length come from a fixed size class; longer layouts
+// keep the general path.
+#define MAL_CLOSURE_OWNER_VECTOR_MAX 16
+
 // Each plan reproduces exactly what mal_vm_create_function derives for a layout
 // without a value snapshot; everything else keeps the general path.
 static void mal_vm_plan_closure_captures(
@@ -2323,8 +2340,10 @@ static void mal_vm_plan_closure_captures(
     const MalClosureCaptureLayout *layout = definition->closure_captures;
     i32 count = definition->closure_capture_owner_count;
     metadata->capture_plan = MAL_CLOSURE_CAPTURES_GENERAL;
+    metadata->capture_owners = nullptr;
     metadata->capture_owner = -1;
     metadata->capture_owner_count = 0;
+    metadata->owner_vector_size_class = 0;
     if (layout == nullptr) {
         metadata->capture_plan = MAL_CLOSURE_CAPTURES_CHAIN;
     } else if (mal_vm_closure_snapshot_count(vm, layout) == 0) {
@@ -2338,6 +2357,14 @@ static void mal_vm_plan_closure_captures(
             metadata->capture_plan = MAL_CLOSURE_CAPTURES_CONSECUTIVE;
             metadata->capture_owner = layout->owners[count - 1];
             metadata->capture_owner_count = (u8) count;
+        } else if (count > 1 && count <= MAL_CLOSURE_OWNER_VECTOR_MAX) {
+            metadata->capture_plan = MAL_CLOSURE_CAPTURES_OWNERS;
+            metadata->capture_owner_count = (u8) count;
+        }
+        if (count > 1 && count <= MAL_CLOSURE_OWNER_VECTOR_MAX) {
+            metadata->capture_owners = layout->owners;
+            metadata->owner_vector_size_class = (u8) mal_heap_size_class(
+                sizeof(MalFunctionObject) + sizeof(MalEnv) + ((usize) count + 1) * sizeof(void *));
         }
     }
     // A frame copy fills every value of the layout.
@@ -2469,6 +2496,23 @@ static inline __attribute__((always_inline)) MalFunctionObject *mal_vm_try_take_
         &vm->heap, (MalFunctionObject *) cell, vm->closure_metadata_shape, function_index, metadata);
 }
 
+// Links the closure to an inline vector of its owners' nearest scopes. The
+// closure keeps the creation chain when an owner is missing from it.
+static inline __attribute__((always_inline)) void mal_vm_link_owner_vector(
+    MalFunctionObject *function, const i32 *owners, i32 count, MalEnv *creation_env
+) {
+    MalEnv *captures = (MalEnv *) (function + 1);
+    captures->parent = (MalEnv *) function;
+    captures->function_index = MAL_ENV_CAPTURE_VECTOR;
+    captures->slot_count = count;
+    captures->compact_parent = false;
+    captures->compact_chain_length = 0;
+    ((const i32 **)(void *) captures->slots)[0] = owners;
+    if (mal_vm_capture_owners(creation_env, owners, count, mal_env_capture_scopes(captures))) {
+        function->creation_env = captures;
+    }
+}
+
 static __attribute__((noinline)) MalValue mal_vm_create_function(
     MalVm *vm, i32 function_index, MalEnv *creation_env
 ) {
@@ -2521,19 +2565,28 @@ static __attribute__((noinline)) MalValue mal_vm_create_function(
         MalEnv *owner = mal_vm_capture_owner_at(creation_env, layout->owners[0], 0);
         if (owner != nullptr) function->creation_env = mal_env_tag_single_owner(owner);
     } else if (capture_count > 1 && !complete_capture_chain) {
-        MalEnv *captures = (MalEnv *) (function + 1);
-        captures->parent = (MalEnv *) function;
-        captures->function_index = MAL_ENV_CAPTURE_VECTOR;
-        captures->slot_count = capture_count;
-        captures->compact_parent = false;
-        captures->compact_chain_length = 0;
-        ((const i32 **)(void *) captures->slots)[0] = layout->owners;
-        MalEnv **scopes = mal_env_capture_scopes(captures);
-        if (mal_vm_capture_owners(creation_env, layout->owners, capture_count, scopes)) {
-            function->creation_env = captures;
-        }
+        mal_vm_link_owner_vector(function, layout->owners, capture_count, creation_env);
     }
 
+    return mal_value_from_function_object(function);
+}
+
+// mal_vm_create_function for several owners and no value snapshot, from the
+// definition's fixed size classes.
+static inline __attribute__((always_inline)) MalValue mal_vm_create_owner_closure(
+    MalVm *vm, i32 function_index, MalClosureMetadata *metadata, MalEnv *creation_env
+) {
+    const i32 *owners = metadata->capture_owners;
+    i32 count = metadata->capture_owner_count;
+    bool complete = mal_vm_capture_chain_is_complete(creation_env, owners, count);
+    MalFunctionObject *function = mal_vm_try_take_closure(
+        vm, function_index, metadata,
+        complete ? mal_heap_size_class(sizeof(MalFunctionObject)) : metadata->owner_vector_size_class);
+    if (__builtin_expect(function == nullptr, 0)) {
+        return mal_vm_create_function(vm, function_index, creation_env);
+    }
+    function->creation_env = creation_env;
+    if (!complete) mal_vm_link_owner_vector(function, owners, count, creation_env);
     return mal_value_from_function_object(function);
 }
 
@@ -2560,14 +2613,18 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
         }
         case MAL_CLOSURE_CAPTURES_CONSECUTIVE:
             // The chain certificate of mal_vm_capture_chain_is_complete; a chain
-            // without one may still be complete, which the general path decides.
+            // without one may still be complete, which the owner walk decides.
             if (creation_env == nullptr || mal_env_is_single_owner(creation_env) ||
                     creation_env->compact_chain_length != metadata->capture_owner_count ||
                     creation_env->function_index != metadata->capture_owner) {
-                return mal_vm_create_function(vm, function_index, creation_env);
+                return metadata->capture_owners != nullptr
+                    ? mal_vm_create_owner_closure(vm, function_index, metadata, creation_env)
+                    : mal_vm_create_function(vm, function_index, creation_env);
             }
             env = creation_env;
             break;
+        case MAL_CLOSURE_CAPTURES_OWNERS:
+            return mal_vm_create_owner_closure(vm, function_index, metadata, creation_env);
         default:
             return mal_vm_create_function(vm, function_index, creation_env);
     }
