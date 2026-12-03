@@ -911,7 +911,12 @@ fixture, answer an exploratory question, or analyze an existing cache:
 node scripts/diff-compiled.ts tests/local/constant_fold.js --stress
 node scripts/diff-script.ts tests/local/constant_fold.js --strict --stress
 node scripts/test262-code-stats.ts --variant both --limit 30
+node scripts/test262-failure-clusters.ts --report <variant-report.json>
 ```
+
+`test262-failure-clusters` ranks the committed baseline's failures by directory,
+feature and, given detailed variant reports, shared failure message. Use it to pick
+correctness work instead of hand-maintained counts.
 
 ## Inventory captures
 

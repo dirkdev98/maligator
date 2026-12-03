@@ -951,9 +951,6 @@ distinct when measuring text work.
 - [ ] Rank Node-specific gaps by observable use in packages, prioritizing long-running servers.
       Private symbols and V8 debug hooks have lower priority.
 
-- [ ] Generate a ranked failure-cluster report from scripts/test262.json. Use it rather
-      than mutable hand-maintained counts to select correctness work.
-
 # Eval, Function, and Realms
 
 ## Realm correctness and runtime capabilities
