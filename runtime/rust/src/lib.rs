@@ -768,6 +768,7 @@ enum MalDateTimeFormatter {
 struct DatePlan {
     formatter: MalDateTimeFormatter,
     related: Option<Box<icu_decimal::DecimalFormatter>>,
+    zone: Option<Box<crate::intl_datetime::DateZone>>,
 }
 #[cfg(feature = "intl-date-time-format")]
 impl DatePlan {
@@ -860,6 +861,7 @@ impl DatePlan {
         let mut plan = DatePlan {
             formatter,
             related: None,
+            zone: None,
         };
         let Some(algorithm) = plan.calendar().calendar_algorithm() else {
             return None;
@@ -916,6 +918,7 @@ impl DatePlan {
     }
     fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
+            + self.zone.as_deref().map_or(0, crate::intl_datetime::DateZone::heap_bytes)
             + if self.related.is_some() {
                 core::mem::size_of::<icu_decimal::DecimalFormatter>()
             } else {
@@ -936,13 +939,16 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     numbering_len: usize,
     date_style: i32,
     time_style: i32,
+    zone: *mut core::ffi::c_void,
     resolved: *mut crate::intl_datetime::MalI18nDateTimeResolved,
 ) -> *mut core::ffi::c_void {
     use icu_calendar::Calendar;
+    let zone = (!zone.is_null())
+        .then(|| unsafe { Box::from_raw(zone.cast::<crate::intl_datetime::DateZone>()) });
     let Some(locale) = parse_locale(locale_ptr, locale_len) else {
         return core::ptr::null_mut();
     };
-    let Some((plan, numbering)) = DatePlan::new(
+    let Some((mut plan, numbering)) = DatePlan::new(
         &locale,
         unsafe { nullable_slice(calendar_ptr, calendar_len) },
         unsafe { nullable_slice(numbering_ptr, numbering_len) },
@@ -951,6 +957,7 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     ) else {
         return core::ptr::null_mut();
     };
+    plan.zone = zone;
     let Some(algorithm) = plan.calendar().calendar_algorithm() else {
         return core::ptr::null_mut();
     };
@@ -973,6 +980,15 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
         }
     }
     Box::into_raw(Box::new(plan)) as *mut core::ffi::c_void
+}
+
+#[cfg(feature = "intl-date-time-format")]
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_datetime_formatter_offset_ms(
+    handle: *const core::ffi::c_void, epoch: f64,
+) -> i64 {
+    let plan = unsafe { &*handle.cast::<DatePlan>() };
+    crate::intl_datetime::DateZone::offset_ms(plan.zone.as_deref(), epoch)
 }
 
 // Field construction covers the full JavaScript date range; convenience constructors cap years.

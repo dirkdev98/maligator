@@ -1699,12 +1699,12 @@ f64 mal_date_now_ms(void) {
     return date_now_ms();
 }
 
-bool mal_date_to_local_components(f64 time_value, i32 *year, i32 *month, i32 *day, i32 *hour, i32 *minute, i32 *second) {
+bool mal_date_to_offset_components(f64 time_value, i64 offset_ms, i32 *year, i32 *month, i32 *day, i32 *hour, i32 *minute, i32 *second) {
     time_value = date_time_clip(time_value);
     if (!isfinite(time_value)) {
         return false;
     }
-    f64 local = date_local_time(time_value);
+    f64 local = time_value + (f64) offset_ms;
     DateComponents components;
     date_project_components(
         local,

@@ -45,6 +45,13 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 				}).trim(),
 			).toBe('["ok"]');
 	});
+	it("requires an ASCII sign for time zone offsets", () => {
+		expect(
+			runToStdout(pair[backend], {
+				env: { DATETIME_SCENARIO: "time_zone_ascii_offset" },
+			}).trim(),
+		).toBe('["RangeError"]');
+	});
 	it.each([
 		{
 			scenario: "styles",
@@ -57,6 +64,10 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 		{
 			scenario: "locale_methods",
 			behavior: "keeps Date locale methods consistent with formatter preferences",
+		},
+		{
+			scenario: "time_zones",
+			behavior: "uses named and fixed-offset zones for formatting",
 		},
 		{
 			scenario: "locale_protocol",

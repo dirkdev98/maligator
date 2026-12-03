@@ -2441,9 +2441,35 @@ static i32 intl_date_style_code(const MalString *style) {
     return -2;
 }
 
-static MalValue intl_datetime_format_epoch(MalVm *vm, MalString *locale, f64 epoch, i32 date_code, i32 time_code, const IntlDateOptionBytes *options) {
+static bool intl_datetime_read_zone(MalVm *vm, MalValue options, MalI18nDateZone **zone, MalValue *identifier) {
+    bool present;
+    MalString *value = nullptr;
+    if (!intl_option_string(vm, options, "timeZone", &value, &present)) return false;
+    byte name[128];
+    usize name_length;
+    if (present) {
+        byte input[128];
+        usize length;
+        if (intl_tag_utf8(value, input, sizeof(input), &length)) {
+            *zone = mal_i18n_datetime_zone_new(input, length, name, sizeof(name), &name_length);
+        }
+        if (*zone == nullptr) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time zone");
+            return false;
+        }
+    } else if (identifier != nullptr) {
+        i32 length = mal_i18n_local_tz_name(name, (i32) sizeof(name));
+        name_length = (usize) (length <= (i32) sizeof(name) ? length : (i32) sizeof(name));
+    }
+    if (identifier != nullptr) *identifier = mal_value_from_string(mal_string_new_ascii(&vm->heap, name, name_length));
+    return true;
+}
+
+static MalValue intl_datetime_format_epoch(MalVm *vm, MalString *locale, f64 epoch, i32 date_code, i32 time_code,
+        const IntlDateOptionBytes *options, const MalI18nDateZone *zone) {
     i32 year, month, day, hour, minute, second;
-    if (!mal_date_to_local_components(epoch, &year, &month, &day, &hour, &minute, &second)) {
+    i64 offset = mal_i18n_datetime_zone_offset_ms(zone, epoch);
+    if (!mal_date_to_offset_components(epoch, offset, &year, &month, &day, &hour, &minute, &second)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time value");
         return mal_value_new_undefined();
     }
@@ -2487,7 +2513,8 @@ static MalValue intl_datetime_format_epoch(MalVm *vm, MalString *locale, f64 epo
 
 static MalValue intl_datetime_format_epoch_handle(MalVm *vm, void *handle, f64 epoch, bool to_parts) {
     i32 year, month, day, hour, minute, second;
-    if (!mal_date_to_local_components(epoch, &year, &month, &day, &hour, &minute, &second)) {
+    i64 offset = mal_i18n_datetime_formatter_offset_ms(handle, epoch);
+    if (!mal_date_to_offset_components(epoch, offset, &year, &month, &day, &hour, &minute, &second)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time value");
         return mal_value_new_undefined();
     }
@@ -2557,6 +2584,7 @@ static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     IntlDateOptionBytes option_bytes = {0};
+    MalI18nDateZone *zone = nullptr;
     MalObject *prototype = intl_resolve_prototype(vm, new_target, MAL_INTRINSIC_INTL_DATE_TIME_FORMAT_PROTOTYPE);
     if (prototype == nullptr) {
         goto done;
@@ -2569,6 +2597,7 @@ static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value
     roots[4] = mal_value_from_string(locale);
     if (!intl_datetime_locale_options(vm, &roots[1], &roots[9], &roots[10])) goto done;
     options = roots[1];
+    if (!intl_datetime_read_zone(vm, options, &zone, &roots[7])) goto done;
     bool present;
     MalString *date_style = nullptr;
     if (!intl_option_string(vm, options, "dateStyle", &date_style, &present)) {
@@ -2590,11 +2619,6 @@ static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value
         date_code = 2; // empty options default to a medium date
     }
 
-    byte tz[64];
-    i32 tz_len = mal_i18n_local_tz_name(tz, (i32) sizeof(tz));
-    MalString *time_zone = mal_string_new_ascii(&vm->heap, tz, (usize) (tz_len <= (i32) sizeof(tz) ? tz_len : (i32) sizeof(tz)));
-
-    roots[7] = mal_value_from_string(time_zone);
     byte locale_buf[160];
     usize locale_len;
     if (!intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len)) {
@@ -2605,7 +2629,8 @@ static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value
     MalIntlObject *dtf = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_DATE_TIME_FORMAT, nullptr, roots[8]);
     roots[8] = mal_value_from_intl_object(dtf);
     MalI18nDateTimeResolved native = {0};
-    dtf->handle = mal_i18n_datetime_formatter_new(locale_buf, locale_len, option_bytes.calendar, option_bytes.calendar_len, option_bytes.numbering, option_bytes.numbering_len, date_code, time_code, &native);
+    dtf->handle = mal_i18n_datetime_formatter_new(locale_buf, locale_len, option_bytes.calendar, option_bytes.calendar_len, option_bytes.numbering, option_bytes.numbering_len, date_code, time_code, zone, &native);
+    zone = nullptr;
     if (dtf->handle == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not build date formatter");
         goto done;
@@ -2628,6 +2653,7 @@ static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value
     mal_gc_card(&dtf->object.header, dtf->data);
     result = roots[8];
  done:
+    mal_i18n_datetime_zone_free(zone);
     if (option_bytes.allocation != nullptr) free(option_bytes.allocation);
     mal_gc_unroot(&root);
     return result;
@@ -2786,17 +2812,19 @@ static MalValue intl_date_time_format_to_locale_string(MalVm *vm, f64 time_value
         i32 date_code = which == 2 ? -1 : 2;
         i32 time_code = which == 1 ? -1 : 2;
         return intl_datetime_format_epoch(
-            vm, mal_intrinsic_ascii(vm, "en-US"), time_value, date_code, time_code, nullptr);
+            vm, mal_intrinsic_ascii(vm, "en-US"), time_value, date_code, time_code, nullptr, nullptr);
     }
     MalValue roots[] = {locales, options, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     IntlDateOptionBytes option_bytes = {0};
+    MalI18nDateZone *zone = nullptr;
     MalString *locale = intl_resolve_locale(vm, roots[0]);
     if (locale == nullptr) goto done;
     roots[2] = mal_value_from_string(locale);
     if (!intl_datetime_locale_options(vm, &roots[1], &roots[3], &roots[4])) goto done;
+    if (!intl_datetime_read_zone(vm, roots[1], &zone, nullptr)) goto done;
     bool present;
     MalString *date_style = nullptr;
     if (!intl_option_string(vm, roots[1], "dateStyle", &date_style, &present)) goto done;
@@ -2819,8 +2847,9 @@ static MalValue intl_date_time_format_to_locale_string(MalVm *vm, f64 time_value
         time_code = which == 1 ? -1 : 2;
     }
     if (!intl_datetime_option_bytes(vm, roots[3], roots[4], &option_bytes)) goto done;
-    result = intl_datetime_format_epoch(vm, locale, time_value, date_code, time_code, &option_bytes);
+    result = intl_datetime_format_epoch(vm, locale, time_value, date_code, time_code, &option_bytes, zone);
  done:
+    mal_i18n_datetime_zone_free(zone);
     if (option_bytes.allocation != nullptr) free(option_bytes.allocation);
     mal_gc_unroot(&root);
     return result;

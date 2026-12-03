@@ -97,6 +97,29 @@ if (scenario === "styles") {
 		const expected = new Intl.DateTimeFormat(locale, options).format(epoch);
 		rows.push([method, actual === expected]);
 	}
+} else if (scenario === "time_zones") {
+	for (const timeZone of ["+0545", "-00", "eUrOpE/AmStErDaM", "America/New_York"]) {
+		const options = { timeZone, timeStyle: "short" };
+		const formatter = new Intl.DateTimeFormat("en-US", options);
+		rows.push(formatter.resolvedOptions().timeZone);
+		for (const timestamp of [Date.UTC(2025, 0, 1, 21), Date.UTC(2025, 6, 1, 21)]) {
+			rows.push(parts(formatter, timestamp).filter((part) => part.type !== "literal"));
+			rows.push(
+				new Date(timestamp).toLocaleTimeString("en-US", options) ===
+					formatter.format(timestamp),
+			);
+		}
+	}
+} else if (scenario === "time_zone_ascii_offset") {
+	// Node 26.13 accepts U+2212 and reports "-05:00". UTCOffset uses an ASCII sign.
+	try {
+		rows.push(
+			new Intl.DateTimeFormat("en-US", { timeZone: "\u221205" }).resolvedOptions()
+				.timeZone,
+		);
+	} catch (error) {
+		rows.push(error.name);
+	}
 } else if (scenario === "locale_protocol") {
 	const events = [];
 	const result = new Date(epoch).toLocaleDateString("en-US-u-ca-buddhist-nu-arab", {

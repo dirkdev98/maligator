@@ -1013,6 +1013,7 @@ dependencies = [
  "rustls",
  "temporal_capi",
  "temporal_rs",
+ "timezone_provider",
  "writeable",
  "zeroize",
  "zlib-rs",

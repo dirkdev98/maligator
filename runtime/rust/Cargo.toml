@@ -23,6 +23,7 @@ jiff-core = { version = "=0.1.4", default-features = false, features = [
 	"tz-fat",
 ] }
 jiff-tzdb = "0.1.9"
+timezone_provider = { version = "0.2.6", optional = true }
 libc = { version = "0.2", default-features = false }
 once_cell = { version = "1", default-features = false, features = ["alloc", "race"] }
 # Separate optional ICU4X components let Wasm builds compile only the selected
@@ -183,6 +184,7 @@ intl-date-time-format = [
 	"icu_calendar/compiled_data",
 	"dep:icu_time",
 	"icu_time/compiled_data",
+	"dep:timezone_provider",
 ]
 intl-plural-rules = [
 	"intl",

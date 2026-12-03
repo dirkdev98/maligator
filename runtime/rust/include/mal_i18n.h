@@ -168,7 +168,13 @@ typedef struct MalI18nDateTimeResolved {
     size_t numbering_len;
     size_t heap_bytes;
 } MalI18nDateTimeResolved;
-void *mal_i18n_datetime_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *calendar, size_t calendar_len, const uint8_t *numbering, size_t numbering_len, int32_t date_style, int32_t time_style, MalI18nDateTimeResolved *resolved);
+typedef struct MalI18nDateZone MalI18nDateZone;
+MalI18nDateZone *mal_i18n_datetime_zone_new(const uint8_t *zone, size_t zone_len, uint8_t *identifier, size_t identifier_cap, size_t *identifier_len);
+int64_t mal_i18n_datetime_zone_offset_ms(const MalI18nDateZone *zone, double epoch);
+void mal_i18n_datetime_zone_free(MalI18nDateZone *zone);
+/* Takes ownership of zone even when formatter construction fails. */
+void *mal_i18n_datetime_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *calendar, size_t calendar_len, const uint8_t *numbering, size_t numbering_len, int32_t date_style, int32_t time_style, MalI18nDateZone *zone, MalI18nDateTimeResolved *resolved);
+int64_t mal_i18n_datetime_formatter_offset_ms(const void *handle, double epoch);
 int32_t mal_i18n_datetime_formatter_format(void *handle, int32_t year, int32_t month, int32_t day, int32_t hour, int32_t minute, int32_t second, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
 size_t mal_i18n_datetime_formatter_free(void *handle);
 
