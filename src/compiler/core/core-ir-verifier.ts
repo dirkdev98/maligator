@@ -2,6 +2,7 @@ import { verifyBuiltinWorldAssumptions } from "../shared/builtin-assumptions.ts"
 import { exactBuiltinCallDescriptor } from "../shared/builtin-registry.ts";
 import type { WorldFacts } from "../shared/compiler-facts.ts";
 import {
+	COMPILER_UNARY_OPERATORS,
 	MAX_STRING_CODE_UNITS,
 	PROBE_READ_KINDS,
 	probeReadKindIsNamed,
@@ -577,6 +578,14 @@ function verifyInstructionRows(
 					) !== "length")
 			)
 				fail("Invalid primitive String length hint");
+			if (
+				descriptor.id === Op.unary &&
+				(typeof attributes.operator !== "string" ||
+					!(COMPILER_UNARY_OPERATORS as ReadonlyArray<string>).includes(
+						attributes.operator,
+					))
+			)
+				fail(`Invalid unary operator on @${instruction}`);
 			if (descriptor.id === Op.move && operandCount === 1 && resultCount === 1) {
 				const source = fn.valueRepresentation(fn.kernel.operandAt(operandStart));
 				const destination = fn.valueRepresentation(fn.kernel.resultAt(resultStart));

@@ -1581,23 +1581,24 @@ const reduceBoundedRemainders: CoreFunctionPass = {
 					continue;
 				const from = fn.valueRepresentation(dividendValue);
 				const to = fn.valueRepresentation(output);
-				let conversion: "+" | "toint32" | undefined;
-				if (!coreRepresentationCanWiden(from, to)) {
-					if (to === "f64" && from === "boxed") conversion = "+";
-					else if (
+				const move = coreRepresentationCanWiden(from, to);
+				if (
+					!move &&
+					!(to === "f64" && from === "boxed") &&
+					!(
 						to === "i32" &&
 						(from === "boxed" || from === "f64") &&
 						compilerIntegerRangeIsInt32(dividend)
 					)
-						conversion = "toint32";
-					else continue;
-				}
+				)
+					continue;
+				// Unary plus preserves the proven Number while lowering selects its scalar storage.
 				editor ??= CoreEditor.open(program, item.function);
 				editor.replaceInstruction(
 					instruction,
-					conversion === undefined ? "move" : "unary",
+					move ? "move" : "unary",
 					[dividendValue],
-					conversion === undefined ? {} : { attributes: { operator: conversion } },
+					move ? {} : { attributes: { operator: "+" } },
 				);
 			}
 		}

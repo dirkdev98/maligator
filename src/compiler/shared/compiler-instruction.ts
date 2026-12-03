@@ -12,6 +12,19 @@ export const MAX_STRING_CONCAT_INPUTS = 64;
 // Keep in sync with runtime/src/heap_string.h.
 export const MAX_STRING_CODE_UNITS = 2 ** 31 - 1;
 
+// Wire order must match wire_unops in runtime/src/vm_load.c.
+export const COMPILER_UNARY_OPERATORS = [
+	"!",
+	"-",
+	"+",
+	"~",
+	"typeof",
+	"tonumeric",
+	"increment",
+	"decrement",
+	"tostring",
+] as const;
+
 /**
  * Protector families a compiled speculation can check at runtime. A speculation
  * names the narrowest one that covers what it skips. `watched-methods` covers the
@@ -1512,16 +1525,7 @@ type CompilerOperation =
 			// [destination, operand]
 			registers: [number, number];
 
-			operator:
-				| "!"
-				| "-"
-				| "+"
-				| "~"
-				| "typeof"
-				| "tonumeric"
-				| "tostring"
-				| "increment"
-				| "decrement";
+			operator: (typeof COMPILER_UNARY_OPERATORS)[number];
 	  }
 	| {
 			// Non-allocating comparison against one of the canonical typeof results.

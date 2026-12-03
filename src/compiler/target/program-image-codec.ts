@@ -2,6 +2,7 @@ import type { PlatformData } from "../../platform/catalog.ts";
 import { CORE_MAX_SHAPED_OBJECT_SLOTS } from "../core/core-constructor-layout.ts";
 import { BIGINT_MAX_BITS, bigintDigits } from "../shared/bigint-digits.ts";
 import {
+	COMPILER_UNARY_OPERATORS,
 	GUARDED_SEMANTIC_EPOCH_MASKS,
 	MAX_PRECISE_NUMBER_SUM_INPUTS,
 	MAX_STRING_CODE_UNITS,
@@ -203,19 +204,9 @@ export const WIRE_BINOPS = [
 ] as const;
 const BINOP_TAG = new Map<string, number>(WIRE_BINOPS.map((op, i) => [op, i]));
 
-/** Unary-operator wire order; mirrored by the C `wire_unops[]` table. */
-export const WIRE_UNOPS = [
-	"!",
-	"-",
-	"+",
-	"~",
-	"typeof",
-	"tonumeric",
-	"increment",
-	"decrement",
-	"tostring",
-] as const;
-const UNOP_TAG = new Map<string, number>(WIRE_UNOPS.map((op, i) => [op, i]));
+const UNOP_TAG = new Map<string, number>(
+	COMPILER_UNARY_OPERATORS.map((op, i) => [op, i]),
+);
 
 /** Canonical typeof-result order; mirrored by `wire_typeof_results` in vm_load.c. */
 export const WIRE_TYPEOF_RESULTS = [
@@ -2707,7 +2698,7 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 				opcode,
 				dst: r.i32(),
 				src: r.i32(),
-				operator: WIRE_UNOPS[r.u8()] as Extract<
+				operator: COMPILER_UNARY_OPERATORS[r.u8()] as Extract<
 					BytecodeInstruction,
 					{ opcode: "UNARY" }
 				>["operator"],
