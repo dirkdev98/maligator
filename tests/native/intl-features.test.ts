@@ -158,3 +158,18 @@ it("returns the locale's first day and weekend with only ListFormat enabled", ()
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 });
+
+it("returns the locale's preferred collations and numbering systems with only ListFormat enabled", () => {
+	const fixture = "tests/local/intl-locale-preferences.mjs";
+	const expected = execFileSync(process.execPath, [fixture, "--node-oracle"], {
+		encoding: "utf8",
+	});
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-locale-preferences",
+		mainFile: HOST_MAIN,
+		outDir,
+		intlFeatures: ["list-format"],
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+});

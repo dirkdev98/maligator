@@ -72,7 +72,7 @@ pub mod crypto_cipher;
 pub mod crypto_pkey;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 17;
+pub const MAL_I18N_ABI_VERSION: u32 = 18;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -109,6 +109,8 @@ mod intl_decimal;
 mod intl_hour_cycles;
 #[cfg(feature = "intl")]
 mod intl_calendars;
+#[cfg(feature = "intl")]
+mod intl_locale_preferences;
 #[cfg(feature = "intl")]
 mod intl_subdivisions;
 #[cfg(feature = "intl")]
@@ -276,6 +278,16 @@ pub unsafe extern "C" fn mal_i18n_locale_minimize(tag_ptr: *const u8, tag_len: u
     unsafe { write_utf8(&locale.to_string(), out, out_cap) }
 }
 
+fn locale_preference(id: &icu_locale::LanguageIdentifier, lookup: fn(&str) -> Option<&'static str>, fallback: &'static str) -> &'static str {
+    let name = id.to_string();
+    let mut tag = name.as_str();
+    loop {
+        if let Some(value) = lookup(tag) { return value; }
+        let Some((parent, _)) = tag.rsplit_once('-') else { return fallback; };
+        tag = parent;
+    }
+}
+
 /// Locale subtag selector for mal_i18n_locale_field.
 pub const MAL_LOCALE_FIELD_BASE_NAME: i32 = 0;
 pub const MAL_LOCALE_FIELD_LANGUAGE: i32 = 1;
@@ -293,12 +305,14 @@ pub const MAL_LOCALE_FIELD_VARIANTS: i32 = 10;
 pub const MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK: i32 = 11;
 pub const MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE: i32 = 12;
 pub const MAL_LOCALE_FIELD_PREFERRED_CALENDARS: i32 = 13;
+pub const MAL_LOCALE_FIELD_PREFERRED_COLLATIONS: i32 = 14;
+pub const MAL_LOCALE_FIELD_PREFERRED_NUMBERING: i32 = 15;
 pub const MAL_LOCALE_FIELD_ABSENT: i32 = -2;
 
 /// Extract a subtag or Unicode-extension keyword (the Intl.Locale getters).
 /// Writes the value (UTF-8, empty when absent) into `out`; returns -1 for an
-/// invalid tag or unknown field. An absent calendar or first-day keyword returns
-/// `MAL_LOCALE_FIELD_ABSENT`, distinguishing it from a present empty value.
+/// invalid tag or unknown field. Restriction fields distinguish an absent keyword
+/// (`MAL_LOCALE_FIELD_ABSENT`) from a present empty value.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usize, field: i32, out: *mut u8, out_cap: i32) -> i32 {
     use icu_locale::extensions::unicode::key;
@@ -309,17 +323,23 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
     let value = match field {
         MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE => locale_hour_cycle(locale),
         MAL_LOCALE_FIELD_PREFERRED_CALENDARS => locale_preferred_calendars(locale).into(),
+        MAL_LOCALE_FIELD_PREFERRED_COLLATIONS => locale_preference(&locale.id, crate::intl_locale_preferences::collations, "emoji eor").into(),
+        MAL_LOCALE_FIELD_PREFERRED_NUMBERING => locale_preference(&locale.id, crate::intl_locale_preferences::numbering_system, "latn").into(),
         MAL_LOCALE_FIELD_BASE_NAME => locale.id.to_string(),
         MAL_LOCALE_FIELD_LANGUAGE => locale.id.language.to_string(),
         MAL_LOCALE_FIELD_SCRIPT => locale.id.script.map(|s| s.to_string()).unwrap_or_default(),
         MAL_LOCALE_FIELD_REGION => locale.id.region.map(|r| r.to_string()).unwrap_or_default(),
-        MAL_LOCALE_FIELD_CALENDAR => {
-            let Some(value) = locale.extensions.unicode.keywords.get(&key!("ca")) else {
+        MAL_LOCALE_FIELD_CALENDAR | MAL_LOCALE_FIELD_COLLATION | MAL_LOCALE_FIELD_NUMBERING_SYSTEM => {
+            let key = match field {
+                MAL_LOCALE_FIELD_COLLATION => key!("co"),
+                MAL_LOCALE_FIELD_NUMBERING_SYSTEM => key!("nu"),
+                _ => key!("ca"),
+            };
+            let Some(value) = locale.extensions.unicode.keywords.get(&key) else {
                 return MAL_LOCALE_FIELD_ABSENT;
             };
             value.to_string()
         }
-        MAL_LOCALE_FIELD_COLLATION => keyword(key!("co")),
         MAL_LOCALE_FIELD_HOUR_CYCLE => keyword(key!("hc")),
         MAL_LOCALE_FIELD_CASE_FIRST => keyword(key!("kf")),
         // kn canonicalizes to an empty value; present (and not "false") means true.
@@ -328,7 +348,6 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
             Some(_) => "true".to_string(),
             None => String::new(),
         },
-        MAL_LOCALE_FIELD_NUMBERING_SYSTEM => keyword(key!("nu")),
         MAL_LOCALE_FIELD_VARIANTS => locale.id.variants.to_string(),
         MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK => {
             let Some(value) = locale.extensions.unicode.keywords.get(&key!("fw")) else {

@@ -2378,9 +2378,25 @@ async function ${operation} {
 			"locale.getHourCycles().join()",
 			"locale.getTimeZones()?.join()",
 			"locale.getCalendars().join()",
+			"locale.getCollations().join()",
+			"locale.getNumberingSystems().join()",
 			"JSON.stringify(locale.getWeekInfo())",
 		],
 		scenario(choose, operation) {
+			if (
+				operation === "locale.getCollations().join()" ||
+				operation === "locale.getNumberingSystems().join()"
+			)
+				return {
+					intl: true,
+					setup: 'let locale = new Intl.Locale("de");',
+					...change(choose, [
+						["region", 'locale = new Intl.Locale("ar-EG");'],
+						["restricted", 'locale = new Intl.Locale("zh-u-co-pinyin-nu-hanidec");'],
+						["unavailable", 'locale = new Intl.Locale("qfz");'],
+					]),
+					observations: [["tag", "locale.toString()"]],
+				};
 			if (operation === "JSON.stringify(locale.getWeekInfo())") {
 				return {
 					intl: true,

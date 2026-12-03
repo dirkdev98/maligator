@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 17u
+#define MAL_I18N_ABI_VERSION 18u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -77,6 +77,8 @@ int32_t mal_i18n_locale_field(const uint8_t *tag, size_t tag_len, int32_t field,
 #define MAL_LOCALE_FIELD_FIRST_DAY_OF_WEEK 11
 #define MAL_LOCALE_FIELD_PREFERRED_HOUR_CYCLE 12
 #define MAL_LOCALE_FIELD_PREFERRED_CALENDARS 13
+#define MAL_LOCALE_FIELD_PREFERRED_COLLATIONS 14
+#define MAL_LOCALE_FIELD_PREFERRED_NUMBERING 15
 
 /* ---- Intl.Collator ----
  * collator_new returns an opaque, leaked handle (or NULL on failure).
