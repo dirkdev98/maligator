@@ -496,17 +496,14 @@ interface SemanticClassContext {
 	superBinding?: Binding;
 
 	/**
-	 * The class constructor itself, for heritage-less classes: super
-	 * references resolve dynamically through the home object's prototype
-	 * chain so setPrototypeOf mutations are observed.
+	 * The class constructor supplies the live parent for super() and owns the
+	 * home object for static properties.
 	 */
 	classBinding?: Binding;
 
 	/**
-	 * Object-literal methods/accessors: the [[HomeObject]] is the object literal
-	 * itself, held in a captured binding. `super.x` resolves to
-	 * GetPrototypeOf(homeObject).x (ECMA-262 GetSuperBase). Distinct from a
-	 * class home (there is no `prototype` indirection and never static).
+	 * The [[HomeObject]] captured directly for a super-property access. Its
+	 * prototype is read at the access so changes to the chain stay observable.
 	 */
 	homeObjectBinding?: Binding;
 
@@ -4636,13 +4633,17 @@ export function referencesArguments(node: unknown): boolean {
  * Whether `node` contains a `super` reference that binds to the nearest
  * enclosing method — i.e. descends through arrow functions (which inherit
  * super lexically) but stops at nested non-arrow functions, methods, and
- * classes, which establish their own [[HomeObject]]. Used to decide whether an
- * object literal's methods need a home-object binding threaded to them.
+ * classes, which establish their own [[HomeObject]]. This selects methods
+ * that need a captured home object.
  */
-function referencesSuper(node: unknown): boolean {
+function referencesSuper(node: unknown, propertyOnly = false): boolean {
 	return (
-		traverseEstree(node, (current) => {
-			if (current.type === "Super") return ESTREE_STOP;
+		traverseEstree(node, (current, { parent }) => {
+			if (
+				current.type === "Super" &&
+				(!propertyOnly || parent?.type === "MemberExpression")
+			)
+				return ESTREE_STOP;
 			if (
 				current.type === "FunctionExpression" ||
 				current.type === "FunctionDeclaration" ||
@@ -5425,9 +5426,20 @@ function compileClassBody(
 			parent,
 		);
 	}
-	// Every class method has the constructor/prototype as its home object. Keep
-	// that live object available so setPrototypeOf mutations affect super reads.
 	const classBinding = machineryBinding(`__class_${classId}`);
+	const needsInstanceHome = classNode.body.body.some((member) => {
+		if (member.type === "PropertyDefinition")
+			return !member.static && referencesSuper(member.value, true);
+		if (member.type !== "MethodDefinition" || member.static) return false;
+		return (
+			fn.semanticFile.hasDirectEval.has(member.value) ||
+			referencesSuper(member.value.body, true) ||
+			referencesSuper(member.value.params, true)
+		);
+	});
+	const instanceHomeBinding = needsInstanceHome
+		? machineryBinding(`__instance_home_${classId}`)
+		: undefined;
 
 	// Scan the body once to build the private environment and field plans. The
 	// symbols are minted at class definition (below); here we only allocate the
@@ -5600,6 +5612,7 @@ function compileClassBody(
 	const className = classNode.id?.name ?? nameHint ?? "";
 	const constructorContext: SemanticClassContext = {
 		...sharedContext,
+		homeObjectBinding: instanceHomeBinding,
 		isStatic: false,
 		isConstructor: true,
 		isDerivedConstructor: parent !== -1,
@@ -5806,6 +5819,13 @@ function compileClassBody(
 			registers: [prototype, ctor, prototypeKey],
 		});
 	}
+	if (instanceHomeBinding) {
+		storeRegisterAtLocation(
+			cursor.block,
+			getOrCreateBindingLocation(program, fn, instanceHomeBinding),
+			prototype,
+		);
+	}
 
 	for (const member of classNode.body.body) {
 		if (member.type === "PropertyDefinition") {
@@ -5858,7 +5878,11 @@ function compileClassBody(
 			program,
 			fn,
 			member.value,
-			{ ...sharedContext, isStatic: member.static },
+			{
+				...sharedContext,
+				isStatic: member.static,
+				homeObjectBinding: member.static ? undefined : instanceHomeBinding,
+			},
 			methodName,
 			true,
 		);
@@ -15190,8 +15214,6 @@ function compileSuperObject(
 		return -1;
 	}
 
-	// Object-literal method: the [[HomeObject]] is the object literal itself, and
-	// the super base is its (live) prototype — GetPrototypeOf(homeObject).
 	if (classContext.homeObjectBinding) {
 		const location = getOrCreateBindingLocation(
 			program,
@@ -15199,12 +15221,7 @@ function compileSuperObject(
 			classContext.homeObjectBinding,
 		);
 		const home = loadRegisterFromLocation(fn, cursor.block, location);
-		const object = nextCoreVariable(fn);
-		cursor.block.emitter.emit({
-			type: "loadPrototype",
-			registers: [object, home],
-		});
-		return object;
+		return loadPrototypeOf(fn, cursor, home);
 	}
 
 	if (classContext.classBinding) {

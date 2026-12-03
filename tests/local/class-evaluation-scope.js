@@ -195,6 +195,47 @@ function heritageAndHomes() {
 	);
 }
 
+function inheritedPrivateGetter() {
+	class Base {
+		#value;
+		constructor(value) {
+			this.#value = value;
+		}
+		get value() {
+			return this.#value;
+		}
+	}
+	class Derived extends Base {
+		#read() {
+			return super.value * 2;
+		}
+		get value() {
+			return this.#read();
+		}
+	}
+	const getter = Object.getOwnPropertyDescriptor(Derived.prototype, "value").get;
+	const read = (receiver) => Reflect.apply(getter, receiver, []);
+	check(
+		read(new Derived(7)) === 14 && read(new Derived(11)) === 22,
+		"super getter receiver",
+	);
+	const alternateBase = {
+		get value() {
+			return super.value + 1;
+		},
+	};
+	Object.setPrototypeOf(alternateBase, Base.prototype);
+	Object.setPrototypeOf(Derived.prototype, alternateBase);
+	check(read(new Derived(7)) === 16, "super getter follows home prototype changes");
+	let unbranded;
+	try {
+		read(new Base(7));
+	} catch (error) {
+		unbranded = error;
+	}
+	check(unbranded instanceof TypeError, "borrowed getter checks the private brand");
+}
+
 function computedFields() {
 	const classes = [];
 	for (var index = 0; index < 2; index++)
@@ -385,6 +426,7 @@ async function awaitedDefinition() {
 privateBrands();
 namedPrivateMembers();
 heritageAndHomes();
+inheritedPrivateGetter();
 computedFields();
 throwingDefinitions();
 suspendedDefinition();
