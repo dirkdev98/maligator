@@ -103,4 +103,36 @@ try {
 	rows.push(error.message);
 }
 rows.push(effects.join(","));
+const callbacks = [
+	fail,
+	() => {
+		if (typeof gc === "function") gc();
+		return object;
+	},
+];
+if (process.env.MAL_ARRAY_MUTABLE === "mutable") {
+	let inherited = 0;
+	Object.defineProperty(Array.prototype, "1", {
+		configurable: true,
+		get() {
+			inherited++;
+		},
+		set() {
+			inherited++;
+		},
+	});
+	let result, caught;
+	try {
+		for (const callback of callbacks) {
+			try {
+				result = protectedValues(object, callback);
+			} catch (error) {
+				caught = error.message;
+			}
+		}
+	} finally {
+		delete Array.prototype[1];
+	}
+	rows.push(caught, inherited, Object.hasOwn(result, 1), result[1] === object);
+}
 console.log(JSON.stringify(rows));

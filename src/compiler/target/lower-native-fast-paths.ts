@@ -31,6 +31,8 @@ import {
 	analyzeNativeBodyFacts,
 	bytecodeDominates,
 	bytecodePredecessors,
+	functionEntryChain,
+	registerLiveAt,
 	singleWriters,
 } from "./native-body-facts.ts";
 import type { NativeBodyFacts } from "./native-body-facts.ts";
@@ -1540,48 +1542,15 @@ export function numberRecordDataflow(
 	};
 }
 
-// Handler state copies open each protected block, so treating them as throwing would
-// keep the state of every enclosing handler live across a loop region's exits.
-const NON_THROWING_OPCODES: ReadonlySet<BytecodeInstruction["opcode"]> = new Set([
-	"MOVE",
-	"CREATE_NUMBER",
-	"CREATE_F64",
-	"CREATE_BOOLEAN",
-]);
-
 function registersLiveAt(
 	fn: BytecodeFunction,
 	body: NativeBodyFacts,
 	entryIp: number,
 	registers: ReadonlySet<number>,
 ): ReadonlyArray<number> {
-	const live: Array<number> = [];
-	for (const register of registers) {
-		const visited = new Uint8Array(fn.instructions.length);
-		const pending = [entryIp];
-		while (pending.length > 0) {
-			const ip = pending.pop()!;
-			if (ip >= fn.instructions.length || visited[ip] === 1) continue;
-			visited[ip] = 1;
-			if (body.reads[ip]!.includes(register)) {
-				live.push(register);
-				break;
-			}
-			// A throwing instruction may not have written its outputs before the handler runs.
-			const instruction = fn.instructions[ip]!;
-			const handler = body.handlerTargets[ip];
-			if (handler !== undefined && !NON_THROWING_OPCODES.has(instruction.opcode))
-				pending.push(handler);
-			if (body.writes[ip]!.includes(register)) continue;
-			if (instruction.opcode === "JUMP") pending.push(instruction.targetIp);
-			else {
-				if (instruction.opcode === "JUMP_IF") pending.push(instruction.targetIp);
-				if (instruction.opcode !== "RETURN" && instruction.opcode !== "THROW")
-					pending.push(ip + 1);
-			}
-		}
-	}
-	return live.sort((a, b) => a - b);
+	return [...registers]
+		.filter((register) => registerLiveAt(fn, body, entryIp, register))
+		.sort((a, b) => a - b);
 }
 
 function numberRecordFields(
@@ -2154,37 +2123,6 @@ function numericLoopEntryConstants(
 				constants.set(register, writer.value);
 		}
 	return constants;
-}
-
-const entryChainCache = new WeakMap<NativeBodyFacts, ReadonlySet<number>>();
-
-/**
- * The instructions every execution runs first, in order: from the only entry, each has
- * a single predecessor, no handler, and no branch until the chain ends.
- */
-function functionEntryChain(
-	fn: BytecodeFunction,
-	body: NativeBodyFacts,
-): ReadonlySet<number> {
-	const cached = entryChainCache.get(body);
-	if (cached !== undefined) return cached;
-	const chain = new Set<number>();
-	if ([...body.externalEntries].every((ip) => ip === 0))
-		for (let ip = 0; ip < fn.instructions.length && !chain.has(ip);) {
-			if (
-				body.handlerTargets[ip] !== undefined ||
-				bytecodePredecessors(fn, body, ip).length !== (ip === 0 ? 0 : 1)
-			)
-				break;
-			chain.add(ip);
-			const op = fn.instructions[ip]!;
-			if (op.opcode === "JUMP") ip = op.targetIp;
-			else if (op.opcode === "JUMP_IF" || op.opcode === "RETURN" || op.opcode === "THROW")
-				break;
-			else ip++;
-		}
-	entryChainCache.set(body, chain);
-	return chain;
 }
 
 /** A write of `src` plus a constant, as `+`, `-`, increment or decrement. */

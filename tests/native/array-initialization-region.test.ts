@@ -50,6 +50,7 @@ describe("fresh Array initialization", () => {
 					? ([
 							["afterHandler", 9],
 							["catchValues", 9],
+							["protectedValues", 3],
 						] as const)
 					: ([
 							["numeric", 5],

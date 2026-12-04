@@ -1,7 +1,9 @@
 import { ARRAY_INITIALIZATION_LIMITS } from "../shared/array-initialization.ts";
 import {
 	bytecodeDominates,
+	functionEntryChain,
 	nativeBodyLinearFlow,
+	registerLiveAt,
 	singleWriters,
 } from "./native-body-facts.ts";
 import type { NativeBodyFacts } from "./native-body-facts.ts";
@@ -129,16 +131,23 @@ export function selectNativeArrayInitializations(
 		const dominatingKey = (register: number): string | undefined => {
 			if (dominatingKeys.has(register)) return dominatingKeys.get(register);
 			const writerIp =
-				register >= fn.parameterCount ? singleWriters(body).get(register) : undefined;
-			const writer = writerIp === undefined ? undefined : fn.instructions[writerIp];
-			const key =
-				writer === undefined || !bytecodeDominates(fn, body, writerIp!, allocationIp)
-					? undefined
-					: writer.opcode === "CREATE_STRING"
-						? initializationStringKey(strings, writer.stringIndex)
-						: writer.opcode === "CREATE_NUMBER" || writer.opcode === "CREATE_F64"
-							? String(writer.value)
-							: undefined;
+				register >= fn.parameterCount + fn.argumentSnapshotCount
+					? singleWriters(body).get(register)
+					: undefined;
+			let key: string | undefined;
+			if (writerIp !== undefined) {
+				const entry = functionEntryChain(fn, body);
+				if (
+					(entry.has(writerIp) && !entry.has(allocationIp)) ||
+					bytecodeDominates(fn, body, writerIp, allocationIp)
+				) {
+					const writer = fn.instructions[writerIp]!;
+					if (writer.opcode === "CREATE_STRING")
+						key = initializationStringKey(strings, writer.stringIndex);
+					else if (writer.opcode === "CREATE_NUMBER" || writer.opcode === "CREATE_F64")
+						key = String(writer.value);
+				}
+			}
 			dominatingKeys.set(register, key);
 			return key;
 		};
@@ -172,6 +181,7 @@ export function selectNativeArrayInitializations(
 				break;
 			const op = fn.instructions[ip]!;
 			if (transparentControl(ip)) continue;
+			if (body.writes[ip]!.includes(allocation.dst)) break;
 			if (
 				op.opcode === "CREATE_STRING" ||
 				op.opcode === "CREATE_NUMBER" ||
@@ -211,8 +221,12 @@ export function selectNativeArrayInitializations(
 			}
 		}
 		if (plans.at(-1)?.allocationIp === allocationIp) continue;
-		// An exceptional successor could observe a partially initialized length.
-		if (handlerTarget !== undefined) continue;
+		const handlers = new Set<number>();
+		// Exception tables split straight-line initializers at protected block boundaries.
+		const incrementalNext =
+			fn.handlers.length === 0
+				? next
+				: (ip: number) => (flow ??= nativeBodyLinearFlow(fn, body)).next(ip);
 		keys.clear();
 		writes.clear();
 		writes.add(allocation.dst);
@@ -221,18 +235,20 @@ export function selectNativeArrayInitializations(
 		visited.clear();
 		visited.add(allocationIp);
 		for (
-			let ip = next(allocationIp), steps = 0;
+			let ip = incrementalNext(allocationIp), steps = 0;
 			ip !== undefined &&
 			steps < ARRAY_INITIALIZATION_LIMITS.maximumIncrementalInstructions &&
 			!visited.has(ip);
-			ip = next(ip), steps++
+			ip = incrementalNext(ip), steps++
 		) {
 			visited.add(ip);
 			const op = fn.instructions[ip]!;
-			const control = transparentControl(ip);
+			const control =
+				transparentControl(ip) || (fn.handlers.length > 0 && op.opcode === "JUMP");
+			const handler = body.handlerTargets[ip];
+			if (handler !== undefined) handlers.add(handler);
 			if (
-				body.handlerTargets[ip] !== handlerTarget ||
-				(!projected && body.jumpTargets.has(ip)) ||
+				(!projected && fn.handlers.length === 0 && body.jumpTargets.has(ip)) ||
 				body.writes[ip]!.includes(allocation.dst) ||
 				(!control &&
 					["JUMP", "JUMP_IF", "RETURN", "THROW", "YIELD", "AWAIT"].includes(op.opcode))
@@ -255,6 +271,15 @@ export function selectNativeArrayInitializations(
 				stores.push(ip);
 				values.push(op.value);
 				if (values.length === allocation.length) {
+					// These own default-data definitions bypass inherited setters. A throwing
+					// expression may abandon the private Array only if no handler can read its
+					// temporary length. Projected continuations can have extra incoming state.
+					if (
+						[...handlers].some(
+							(target) => projected || registerLiveAt(fn, body, target, allocation.dst),
+						)
+					)
+						break;
 					plans.push({
 						allocationIp,
 						mode: "incremental",

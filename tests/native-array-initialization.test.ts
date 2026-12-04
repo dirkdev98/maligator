@@ -94,14 +94,15 @@ describe("fresh Array initialization regions", () => {
 			}
 		},
 	);
-	it("keeps incremental values outside protected ranges and preserves hole fallback", () => {
+	it("prepares an inlined literal whose first index was hoisted out of the try loop", () => {
+		const image = compile(`function build(){return [1,3,2,4];}
+			let result; for(let i=0;i<source;i++){try{result=build();}catch(e){observe(e);}} return result;`);
+		expect(classify(image).storage!.arrayInitializations[0]?.mode).toBe("prepared");
+	});
+	it("fills private arrays across protected element expressions", () => {
 		for (const body of [
 			'try{return [source,123n,"tag"]; }catch(error){return error;}',
 			'try{return [source,123n,"tag"]; }finally{observe();}',
-			'try{observe();}catch(error){escape(error);}return [source,123n,,"tag"];',
-		])
-			expect(classify(compile(body)).storage!.arrayInitializations, body).toEqual([]);
-		for (const body of [
 			"try{observe();}catch(error){escape(error);}return [source,observe(),123n];",
 			'try{observe();}catch(error){escape(error);}return [source,source+123n,"tag"];',
 		])
@@ -339,6 +340,7 @@ describe("fresh Array initialization regions", () => {
 	it("rejects holes and oversized initialization", () => {
 		for (const body of [
 			'return [source,"tag",,undefined,true];',
+			'try{observe();}catch(error){escape(error);}return [source,123n,,"tag"];',
 			`return [${Array.from({ length: 129 }, () => "source").join(",")}];`,
 		])
 			expect(classify(compile(body)).storage!.arrayInitializations).toEqual([]);
