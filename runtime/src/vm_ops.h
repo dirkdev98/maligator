@@ -819,7 +819,34 @@ MAL_PRESERVE_MOST bool mal_op_call_data_view(
     MalCallable *callable, const MalInstruction *instruction, const i32 *data, MalValue receiver
 );
 #include "generated/known_native_entries.inc"
-MalValue mal_vm_call_known_native(MalVm *vm, MalNativeFunctionCallback callback, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags);
+MalValue mal_vm_call_known_dispatch(MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver, const MalValue *args, i32 count, i32 flags);
+
+/**
+ * A compiled plain call names the exact callback and its locked primordial. The
+ * primordial graph retains the callee, so one span over the receiver and arguments
+ * covers every operand across user code or an explicit collection inside the builtin.
+ */
+static inline MalValue mal_vm_call_known_native(
+    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue *operands, i32 count, i32 flags
+) {
+    const MalValue *args = count == 0 ? nullptr : operands + 1;
+#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
+    if (flags == 0 && !mal_perf_stats_enabled) {
+        MalValue callee = vm->known_primordial_values[node];
+        if (callee != 0 && vm->completion.kind != MAL_COMPLETION_THROW) {
+            MalIsolateLocals *isolate = vm->isolate;
+            MalRootSpan roots = {.slots = operands, .count = count + 1, .prev = isolate->root_span_head};
+            isolate->root_span_head = &roots;
+            vm->gc_native_frames++;
+            MalValue result = callback(vm, operands[0], args, count, MAL_VALUE_UNDEFINED, callee);
+            vm->gc_native_frames--;
+            isolate->root_span_head = roots.prev;
+            return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion.value : result;
+        }
+    }
+#endif
+    return mal_vm_call_known_dispatch(vm, callback, node, operands[0], args, count, flags);
+}
 MalValue mal_vm_call_known(MalVm *vm, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags);
 void mal_op_call_known(MalCallable *callable, const MalInstruction *instruction);
 #if !MAL_REALMS

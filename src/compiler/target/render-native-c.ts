@@ -12580,9 +12580,12 @@ class NativeInstructionEmission {
 				),
 				true,
 			);
-		const index = knownOperationIndex(chain.operation)!;
 		const builtin = finish(
-			`mal_vm_call_known_native(vm, ${knownNativeEntries()[index]}, ${index}, ${receiver}, ${argsExpr}, ${args.length}, 0)`,
+			this.knownNativeCall(
+				chain.operation,
+				receiver,
+				args.map(this.boxedOperand.bind(this)),
+			),
 			true,
 		);
 		const guarded = (
@@ -14584,6 +14587,17 @@ class NativeInstructionEmission {
 		];
 	}
 
+	knownNativeCall(
+		operation: string,
+		receiver: string,
+		args: ReadonlyArray<string>,
+		flags = 0,
+	): string {
+		const index = knownOperationIndex(operation)!;
+		const operands = [receiver, ...args];
+		return `mal_vm_call_known_native(vm, ${knownNativeEntries()[index]}, ${knownOperations()[index]!.node}, ((MalValue[]){ ${operands.join(", ")} }), ${args.length}, ${flags})`;
+	}
+
 	emitKnownCall(
 		instruction: Extract<BytecodeInstruction, { opcode: "CALL_KNOWN" }>,
 	): Array<string> | null {
@@ -14648,15 +14662,16 @@ class NativeInstructionEmission {
 				const reverse = instruction.operation === "Array.prototype.lastIndexOf";
 				const method = reverse ? "last_index_of" : "index_of";
 				const intrinsic = reverse ? "LAST_INDEX_OF" : "INDEX_OF";
+				const receiver = this.boxedOperand(instruction.thisValue);
 				const args = instruction.arguments.map(this.boxedOperand.bind(this));
 				const value = `${method}_result_${this.ip}`;
 				const result = `known_result_${this.ip}`;
 				return [
 					`MalValue ${value};`,
-					`if (mal_builtin_array_${method}_try(vm, vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_${intrinsic}], ${this.boxedOperand(instruction.thisValue)}, ${args[0] ?? "MAL_VALUE_UNDEFINED"}, ${args[1] ?? "MAL_VALUE_UNDEFINED"}${reverse ? `, ${args.length >= 2}` : ""}, &${value})) {`,
+					`if (mal_builtin_array_${method}_try(vm, vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_${intrinsic}], ${receiver}, ${args[0] ?? "MAL_VALUE_UNDEFINED"}, ${args[1] ?? "MAL_VALUE_UNDEFINED"}${reverse ? `, ${args.length >= 2}` : ""}, &${value})) {`,
 					`r${instruction.dst} = ${this.callValue(instruction.dst, value)};`,
 					`} else {`,
-					`MalValue ${result} = mal_vm_call_known_native(vm, ${knownNativeEntries()[knownOperationIndex(instruction.operation)!]}, ${knownOperationIndex(instruction.operation)}, ${this.boxedOperand(instruction.thisValue)}, ${args.length === 0 ? "nullptr" : `((MalValue[]){ ${args.join(", ")} })`}, ${args.length}, 0);`,
+					`MalValue ${result} = ${this.knownNativeCall(instruction.operation, receiver, args)};`,
 					this.throwCheck(),
 					`r${instruction.dst} = ${this.callValue(instruction.dst, result)};`,
 					`}`,
@@ -14665,14 +14680,15 @@ class NativeInstructionEmission {
 			}
 			if (instruction.operation === "Array.prototype.includes") {
 				const args = instruction.arguments.map(this.boxedOperand.bind(this));
+				const receiver = this.boxedOperand(instruction.thisValue);
 				const value = `includes_result_${this.ip}`;
 				const result = `known_result_${this.ip}`;
 				return [
 					`bool ${value};`,
-					`if (mal_builtin_array_includes_try(vm, vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES], ${this.boxedOperand(instruction.thisValue)}, ${args[0] ?? "MAL_VALUE_UNDEFINED"}, ${args[1] ?? "MAL_VALUE_UNDEFINED"}, &${value})) {`,
+					`if (mal_builtin_array_includes_try(vm, vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES], ${receiver}, ${args[0] ?? "MAL_VALUE_UNDEFINED"}, ${args[1] ?? "MAL_VALUE_UNDEFINED"}, &${value})) {`,
 					this.storeBoolean(instruction.dst, value),
 					`} else {`,
-					`MalValue ${result} = mal_vm_call_known_native(vm, ${knownNativeEntries()[knownOperationIndex(instruction.operation)!]}, ${knownOperationIndex(instruction.operation)}, ${this.boxedOperand(instruction.thisValue)}, ${args.length === 0 ? "nullptr" : `((MalValue[]){ ${args.join(", ")} })`}, ${args.length}, 0);`,
+					`MalValue ${result} = ${this.knownNativeCall(instruction.operation, receiver, args)};`,
 					this.throwCheck(),
 					`r${instruction.dst} = ${this.callValue(instruction.dst, result)};`,
 					`}`,
@@ -14921,7 +14937,12 @@ class NativeInstructionEmission {
 				args.length === 0 ? "nullptr" : `((MalValue[]){ ${args.join(", ")} })`;
 			const value = `known_result_${this.ip}`;
 			const receiver = this.boxedOperand(instruction.thisValue);
-			let call = `mal_vm_call_known_native(vm, ${knownNativeEntries()[knownOperationIndex(instruction.operation)!]}, ${knownOperationIndex(instruction.operation)}, ${receiver}, ${arguments_}, ${args.length}, ${knownOperationFlags(instruction)})`;
+			let call = this.knownNativeCall(
+				instruction.operation,
+				receiver,
+				args,
+				knownOperationFlags(instruction),
+			);
 			if (
 				instruction.operation === "RegExp" &&
 				instruction.construct &&

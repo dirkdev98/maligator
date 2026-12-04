@@ -5049,20 +5049,19 @@ bool mal_op_call_known_math(MalCallable *callable, const MalInstruction *instruc
 #endif
 
 static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
-    MalVm *vm, MalNativeFunctionCallback callback, i32 operation, MalValue receiver,
+    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver,
     const MalValue *args, i32 count, i32 flags
 );
 
 // The calls of a loaded primordial return before the general path's rooted frame,
 // which is out of line so that they do not save its registers or guard its buffers.
-MalValue mal_vm_call_known_native(MalVm *vm, MalNativeFunctionCallback callback, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags) {
+MalValue mal_vm_call_known_dispatch(MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver, const MalValue *args, i32 count, i32 flags) {
 #if !MAL_REALMS
-    const i32 *nodes = mal_known_operation_nodes;
     // A plain call to a loaded primordial cannot collect before the exact call roots
     // its own operands, so it needs neither this frame's roots nor its value stack.
     // Interpreted calls pass no callback; a native primordial supplies its own.
-    if (flags == 0 && (u32) operation < MAL_KNOWN_OPERATION_COUNT) {
-        MalValue loaded = vm->known_primordial_values[nodes[operation]];
+    if (flags == 0 && (u32) node < MAL_KNOWN_PRIMORDIAL_COUNT) {
+        MalValue loaded = vm->known_primordial_values[node];
         MalNativeFunctionCallback exact = callback;
         if (exact == nullptr && loaded != 0 && mal_value_is_native_function_object(loaded)) {
             exact = mal_native_function_object_callback(mal_value_to_native_function_object(loaded));
@@ -5075,8 +5074,8 @@ MalValue mal_vm_call_known_native(MalVm *vm, MalNativeFunctionCallback callback,
         }
     }
     // `new P(...)` of a loaded primordial with P as new.target, such as a regex literal.
-    if (flags == 1 && callback != nullptr && (u32) operation < MAL_KNOWN_OPERATION_COUNT) {
-        MalValue loaded = vm->known_primordial_values[nodes[operation]];
+    if (flags == 1 && callback != nullptr && (u32) node < MAL_KNOWN_PRIMORDIAL_COUNT) {
+        MalValue loaded = vm->known_primordial_values[node];
         if (loaded != 0 && receiver == loaded) {
             MalCompletion completion =
                 mal_vm_construct_exact_native(vm, callback, loaded, args, count, receiver);
@@ -5085,17 +5084,16 @@ MalValue mal_vm_call_known_native(MalVm *vm, MalNativeFunctionCallback callback,
         }
     }
 #endif
-    return mal_vm_call_known_native_general(vm, callback, operation, receiver, args, count, flags);
+    return mal_vm_call_known_native_general(vm, callback, node, receiver, args, count, flags);
 }
 
 static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
-    MalVm *vm, MalNativeFunctionCallback callback, i32 operation, MalValue receiver,
+    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver,
     const MalValue *args, i32 count, i32 flags
 ) {
-    const i32 *nodes = mal_known_operation_nodes;
     i32 mode = flags >> 1;
     bool construct = (flags & 1) != 0;
-    if (operation < 0 || operation >= MAL_KNOWN_OPERATION_COUNT || flags < 0 || flags > 9 || (mode != 0 && count < 1)) {
+    if ((u32) node >= MAL_KNOWN_PRIMORDIAL_COUNT || flags < 0 || flags > 9 || (mode != 0 && count < 1)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid known operation");
         return MAL_VALUE_UNDEFINED;
     }
@@ -5103,7 +5101,7 @@ static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
     mal_gc_callee_roots_begin(&roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
     i32 base = vm->value_stack_size;
     MalValue result = MAL_VALUE_UNDEFINED;
-    MalValue callee = mal_vm_load_primordial(vm, nodes[operation]);
+    MalValue callee = mal_vm_load_primordial(vm, node);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     roots.receiver_slots[2] = callee;
     // Reflect checks constructors before reading its array-like argument list.
@@ -5156,7 +5154,8 @@ done:
 }
 
 MalValue mal_vm_call_known(MalVm *vm, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags) {
-    return mal_vm_call_known_native(vm, nullptr, operation, receiver, args, count, flags);
+    i32 node = (u32) operation < MAL_KNOWN_OPERATION_COUNT ? mal_known_operation_nodes[operation] : -1;
+    return mal_vm_call_known_dispatch(vm, nullptr, node, receiver, args, count, flags);
 }
 
 void mal_op_call_known(MalCallable *callable, const MalInstruction *instruction) {
