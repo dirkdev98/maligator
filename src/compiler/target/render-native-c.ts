@@ -7777,7 +7777,7 @@ interface NativeBuiltinCollectionCallChainAction {
 }
 
 /**
- * A `super.<method>(...)` call naming a Map or Set method. The home object's prototype
+ * A `super.<method>(...)` call naming a collection method. The home object's prototype
  * decides the callee, so the load resolves the intrinsic method when that prototype is an
  * intrinsic collection prototype whose methods are intact, and the call then runs the
  * builtin as a collection chain's call does.
@@ -7789,7 +7789,7 @@ interface NativeSuperCollectionCallAction {
 	readonly keyStringIndex: number;
 	/** The method on the first brand that has it; it names the dispatcher's operation. */
 	readonly operation: NativeBuiltinCollectionCallChain["operation"];
-	readonly brands: ReadonlyArray<"Map" | "Set">;
+	readonly brands: ReadonlyArray<CompilerExactCollectionBrand>;
 	/** The load records which brand it resolved for a receiver of that brand. */
 	readonly carried?: true;
 }
@@ -7927,6 +7927,15 @@ const EXACT_COLLECTION_PROTOTYPES: Readonly<
 	WeakSet: { stem: "WEAK_SET", methods: ["add", "has", "delete"] },
 };
 
+const EXACT_COLLECTION_BRANDS = Object.keys(
+	EXACT_COLLECTION_PROTOTYPES,
+) as ReadonlyArray<CompilerExactCollectionBrand>;
+
+/** The runtime's lower-case name for a brand: `mal_value_is_<stem>_object`, its hit counters. */
+function collectionBrandStem(brand: CompilerExactCollectionBrand): string {
+	return EXACT_COLLECTION_PROTOTYPES[brand].stem.toLowerCase();
+}
+
 /**
  * The intrinsic prototype and method a receiver of `brand` resolves for `operation`'s
  * method name, or undefined when that brand has no such method.
@@ -7944,21 +7953,17 @@ function exactCollectionMethodIntrinsics(
 
 /**
  * The brands a chain over a receiver of unproven brand tests before its ordinary load.
- * An ordinary Map or Set whose prototype and method are unmodified captures the method
+ * The operation is only a method-name guess, so every brand with that method is tested:
+ * an ordinary collection whose prototype and method are unmodified captures the method
  * the proven chain captures, and its call runs the brand's builtin. A proven receiver
- * already gets that form, and a WeakMap or WeakSet guess keeps the generic capture.
+ * already gets that form.
  */
 function directCollectionBrands(
 	chain: NativeBuiltinCollectionCallChain,
 	exactReceiver: CompilerExactCollectionBrand | undefined,
-): ReadonlyArray<"Map" | "Set"> {
-	if (
-		exactReceiver !== undefined ||
-		chain.calleeGuard === "elided" ||
-		chain.operation.startsWith("Weak")
-	)
-		return [];
-	return (["Map", "Set"] as const).filter(
+): ReadonlyArray<CompilerExactCollectionBrand> {
+	if (exactReceiver !== undefined || chain.calleeGuard === "elided") return [];
+	return EXACT_COLLECTION_BRANDS.filter(
 		(brand) => exactCollectionMethodIntrinsics(brand, chain.operation) !== undefined,
 	);
 }
@@ -7990,7 +7995,7 @@ function stringConstantRegisters(fn: BytecodeFunction): ReadonlyMap<number, numb
 }
 
 /**
- * Pairs each `super` load of a Map or Set method name with the call that immediately
+ * Pairs each `super` load of a collection method name with the call that immediately
  * uses it as callee, on the same receiver. Calls with a native plan of their own keep it.
  */
 function superCollectionCallActions(
@@ -8008,7 +8013,7 @@ function superCollectionCallActions(
 		const key = constants.get(load.key);
 		if (key === undefined) continue;
 		const method = String.fromCharCode(...(stringConstants[key] ?? []));
-		const brands = (["Map", "Set"] as const).filter((brand) =>
+		const brands = EXACT_COLLECTION_BRANDS.filter((brand) =>
 			EXACT_COLLECTION_PROTOTYPES[brand].methods.includes(method),
 		);
 		if (brands.length === 0) continue;
@@ -12320,7 +12325,7 @@ class NativeInstructionEmission {
 	unprovenCollectionCall(
 		instruction: Extract<BytecodeInstruction, { opcode: "CALL" }>,
 		operation: NativeBuiltinCollectionCallChain["operation"],
-		brands: ReadonlyArray<"Map" | "Set">,
+		brands: ReadonlyArray<CompilerExactCollectionBrand>,
 		flag: string | undefined,
 		argsExpr: string,
 	): Array<string> {
@@ -12338,13 +12343,14 @@ class NativeInstructionEmission {
 					args,
 				)!;
 				const intrinsics = exactCollectionMethodIntrinsics(brand, operation)!;
+				const stem = collectionBrandStem(brand);
 				const captured =
 					flag === undefined
-						? `${callee} == vm->intrinsics[${intrinsics.method}] && mal_value_is_${brand.toLowerCase()}_object(${receiver})`
+						? `${callee} == vm->intrinsics[${intrinsics.method}] && mal_value_is_${stem}_object(${receiver})`
 						: `${flag} == ${index + 1}`;
 				return [
 					`${index === 0 ? "if" : "} else if"} (${captured}) {`,
-					`  MAL_PERF_COUNT(collection_direct_${brand.toLowerCase()}_${method}_hits);`,
+					`  MAL_PERF_COUNT(collection_direct_${stem}_${method}_hits);`,
 					`  r${instruction.dst} = ${callResult(builtin.boolean ? `mal_value_new_boolean(${builtin.call})` : builtin.call)};`,
 					...(builtin.mayThrow === true ? [`  ${this.throwCheck()}`] : []),
 				];
@@ -12388,7 +12394,7 @@ class NativeInstructionEmission {
 					...(flag === undefined
 						? []
 						: [
-								`  ${flag} = mal_value_is_${brand.toLowerCase()}_object(${receiver}) ? ${index + 1} : 0;`,
+								`  ${flag} = mal_value_is_${collectionBrandStem(brand)}_object(${receiver}) ? ${index + 1} : 0;`,
 							]),
 				];
 			}),
@@ -13006,7 +13012,7 @@ class NativeInstructionEmission {
 				// ordinary load.
 				const captures = brands.map((brand) => {
 					const intrinsics = exactCollectionMethodIntrinsics(brand, chain.operation)!;
-					return `(mal_value_is_${brand.toLowerCase()}_object(${receiver}) && mal_vm_try_capture_exact_collection_method(vm, ${receiver}, ${intrinsics.prototype}, ${intrinsics.method}, &r${instruction.dst}))`;
+					return `(mal_value_is_${collectionBrandStem(brand)}_object(${receiver}) && mal_vm_try_capture_exact_collection_method(vm, ${receiver}, ${intrinsics.prototype}, ${intrinsics.method}, &r${instruction.dst}))`;
 				});
 				if (carried === true) {
 					const flag = collectionCaptureFlag(chain.callIp);
@@ -17196,7 +17202,7 @@ class NativeInstructionEmission {
 			const method = guardedBuiltinOperation.slice(
 				guardedBuiltinOperation.lastIndexOf(".") + 1,
 			);
-			const arms = (["Map", "Set", "WeakMap", "WeakSet"] as const).flatMap((brand) => {
+			const arms = EXACT_COLLECTION_BRANDS.flatMap((brand) => {
 				const builtin = this.collectionBuiltinCall(
 					`${brand}.prototype.${method}`,
 					receiver,
@@ -17210,12 +17216,7 @@ class NativeInstructionEmission {
 				const body = builtin.boolean
 					? `mal_value_new_boolean(${builtin.call})`
 					: builtin.call;
-				const stem =
-					brand === "WeakMap"
-						? "weak_map"
-						: brand === "WeakSet"
-							? "weak_set"
-							: brand.toLowerCase();
+				const stem = collectionBrandStem(brand);
 				const intrinsic = `MAL_INTRINSIC_${stem.toUpperCase()}_PROTOTYPE_${method.toUpperCase()}`;
 				const brandCheck =
 					exactReceiver === brand ? "" : ` && mal_value_is_${stem}_object(${receiver})`;
