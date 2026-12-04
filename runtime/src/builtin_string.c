@@ -3426,6 +3426,9 @@ bool mal_builtin_string_ascii_case_chain_length_span_locked(
 }
 
 static usize mal_builtin_string_find_invalid_utf16(const MalString *string, usize start, usize length) {
+    // One byte per unit cannot encode a surrogate. The flag may be clear on compact
+    // ropes and slices, which the scan still answers.
+    if (string->latin1) return length;
     MalStringIterator iterator;
     mal_string_iterator_init(&iterator, string, start, length);
     MalStringSegment segment;
@@ -3468,9 +3471,12 @@ MalValue mal_builtin_string_is_well_formed_known(MalString *string) {
 }
 
 static MalValue mal_builtin_string_to_well_formed_range(MalVm *vm, MalString *string, usize start, usize length) {
+    // The scan neither allocates nor collects; only building a result needs the root.
+    usize first_invalid = mal_builtin_string_find_invalid_utf16(string, start, length);
+    if (first_invalid == length && start == 0 && length == mal_string_length(string))
+        return mal_value_from_string(string);
     MalBuiltinRootedString root;
     mal_builtin_string_root_init(&root, string);
-    usize first_invalid = mal_builtin_string_find_invalid_utf16(string, start, length);
     if (first_invalid == length) {
         MalValue result = mal_builtin_string_slice(vm, string, start, length);
         mal_builtin_string_root_dispose(&root);
