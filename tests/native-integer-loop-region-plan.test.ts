@@ -285,6 +285,59 @@ describe("native safe-integer loop regions", () => {
 			).toThrow(/invalid or stale storage plan/);
 	});
 
+	it("enters a loop that a try/catch protects, keeping what serialization keeps", () => {
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`
+					function scenario() {
+						const base = { inherited: 5 };
+						const item = Object.assign(Object.create(base), { a: 1, value: 3 });
+						function read() { return item.value + item.inherited + item.a; }
+						return function step(count) {
+							let result, error;
+							for (let i = 0; i < count; i++) {
+								try { result = read(); } catch (e) { error = e.name; }
+							}
+							return [result, error];
+						};
+					}
+					globalThis.step = scenario();
+				`,
+				"/protected-loop-plan.js",
+			),
+			{ facts: compilerProgramFactsFromConfig(resolveBuildConfig({})) },
+		);
+		const index = image.native.functions.findIndex(
+			(fn) =>
+				fn.body.handlers.length > 0 && (fn.storage?.numericLoopRegions.length ?? 0) > 0,
+		);
+		const native = image.native.functions[index]!;
+		const plan = native.storage!.numericLoopRegions[0]!;
+		expect(plan.invariantLoads).toHaveLength(3);
+		expect(plan.kept).toHaveLength(1);
+		expect(plan.elided?.length).toBeGreaterThan(0);
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
+		expect(restored.native.functions[index]!.storage!.numericLoopRegions).toEqual(
+			native.storage!.numericLoopRegions,
+		);
+		for (const forged of [
+			{ ...plan, kept: [] },
+			{ ...plan, elided: plan.elided!.slice(1) },
+		])
+			expect(() =>
+				serializeCompilerArtifact({
+					...image,
+					native: {
+						...image.native,
+						functions: image.native.functions.with(index, {
+							...native,
+							storage: { ...native.storage!, numericLoopRegions: [forged] },
+						}),
+					},
+				}),
+			).toThrow(/invalid or stale storage plan/);
+	});
+
 	it("enters an inlined method's loop through its loads and callee check, which serialization keeps", () => {
 		const image = compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(
