@@ -7873,10 +7873,13 @@ const FLAG_SAFE_NUMBER_OPERATORS: ReadonlySet<string> = new Set([
 
 /**
  * Whether a chain's capture outcome can reach its call in a flag at no cost. Only
- * register moves, constants and inline Number arithmetic may separate them: across a
- * call, allocation or poll the flag needs a callee-saved register or a spill, which a
- * loop around the site pays on every iteration. Any other chain's call tests the loaded
- * method and the brand again.
+ * register moves, constants, captured-binding reads and inline Number arithmetic may
+ * separate them: across a call, allocation or poll the flag needs a callee-saved
+ * register or a spill, which a loop around the site pays on every iteration. A captured
+ * read runs no script, so the receiver keeps the prototype and own properties the
+ * capture saw, and it mostly stays an inline slot load: only a distant owner's scope
+ * walk or the cold first read that materializes a closure leaves the line. Any other
+ * chain's call tests the loaded method and the brand again.
  */
 function operandsReachCall(
 	fn: BytecodeFunction,
@@ -7898,6 +7901,7 @@ function operandsReachCall(
 			case "CREATE_UNDEFINED":
 			case "CREATE_NULL":
 			case "LOAD_THIS":
+			case "LOAD_CAPTURED":
 				continue;
 			case "BINARY":
 				if (
