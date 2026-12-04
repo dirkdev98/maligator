@@ -89,6 +89,9 @@ export const COMPILER_NUMERIC_BINARY_OPERATORS: ReadonlySet<string> = new Set([
 ]);
 
 // Equality must compare kinds before conversion; addition must retain concatenating Strings.
+// An operand that may also be an Object keeps Strings for arithmetic and bitwise operators:
+// StringToNumber runs no user code and cannot throw, so a guard that admits a String takes
+// no observable step before an Object operand reaches the generic operator.
 export function compilerNumberFastPathInputKind(
 	operator: string,
 	kind: CompilerValueKindMask,
@@ -96,11 +99,14 @@ export function compilerNumberFastPathInputKind(
 	if (kind === COMPILER_VALUE_KIND_NUMBER) return kind;
 	if (operator === "===" || operator === "!==" || operator === "==" || operator === "!=")
 		return kind & COMPILER_VALUE_KIND_NUMBER;
-	return compilerValueKindMaskIsSubset(kind, COMPILER_VALUE_KIND_TO_NUMBER_PRIMITIVE)
-		? operator === "+"
-			? kind & ~COMPILER_VALUE_KIND_STRING
-			: kind
-		: kind & COMPILER_VALUE_KIND_NUMBER;
+	if (compilerValueKindMaskIsSubset(kind, COMPILER_VALUE_KIND_TO_NUMBER_PRIMITIVE))
+		return operator === "+" ? kind & ~COMPILER_VALUE_KIND_STRING : kind;
+	return (
+		kind &
+		(operator !== "+" && COMPILER_NUMERIC_BINARY_OPERATORS.has(operator)
+			? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_STRING
+			: COMPILER_VALUE_KIND_NUMBER)
+	);
 }
 
 // Primitive kinds ToPrimitive can produce from each kind; objects can produce any of them.

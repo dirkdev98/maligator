@@ -186,3 +186,62 @@ console.log("hot-digits", hot(["1", "22", "-3", "007", "123456789"], 5000));
 const built = [];
 for (let i = 0; i < 40; i++) built.push(String(i * 37 - 500));
 console.log("hot-built", hot(built, 4000));
+
+// Arithmetic on operands that may be Strings, Numbers or Objects: the typed path takes
+// Strings and Numbers, while Objects, Symbols and BigInts keep the generic operator with
+// its coercion order and errors.
+function unknownArithmetic(values) {
+	const rows = [];
+	for (let i = 0; i < values.length; i++) {
+		const left = values[i];
+		const right = values[(i + 1) % values.length];
+		try {
+			rows.push(
+				[
+					left - right,
+					left * 2,
+					left / 4,
+					left % 3,
+					left ** 2,
+					left & 6,
+					left | 0,
+					left ^ 1,
+					left << 1,
+					left >> 1,
+					left >>> 0,
+					10 - left,
+				]
+					.map(show)
+					.join(","),
+			);
+		} catch (error) {
+			rows.push(error.constructor.name);
+		}
+	}
+	return rows.join(" ");
+}
+log.length = 0;
+console.log(
+	"unknown",
+	unknownArithmetic([
+		"12",
+		counted("c", 7),
+		" 3 ",
+		"-0",
+		"x",
+		2.5,
+		"0x1f",
+		counted("d", "9"),
+		"",
+		"1e2",
+		"-2147483649",
+		Symbol("e"),
+		"4",
+		5n,
+	]),
+	log.join(","),
+);
+let digest = 0;
+for (const unit of unknownArithmetic([...built, 3, "-0", "x"]))
+	digest = (Math.imul(digest, 31) + unit.charCodeAt(0)) | 0;
+console.log("hot-unknown", digest);

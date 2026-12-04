@@ -288,11 +288,16 @@ function nativeNumberInputGuard(
 	mask: CompilerValueKindMask,
 	value: string,
 ): string {
-	return kind === mask
-		? ""
-		: compilerValueKindMaskIsSubset(kind, COMPILER_VALUE_KIND_TO_NUMBER_PRIMITIVE)
-			? `!mal_value_is_string(${value})`
-			: `mal_ops_is_number(${value})`;
+	if (kind === mask) return "";
+	if (compilerValueKindMaskIsSubset(kind, COMPILER_VALUE_KIND_TO_NUMBER_PRIMITIVE))
+		return `!mal_value_is_string(${value})`;
+	const tests = [
+		...((mask & COMPILER_VALUE_KIND_NUMBER) === 0 ? [] : [`mal_ops_is_number(${value})`]),
+		...((mask & COMPILER_VALUE_KIND_STRING) === 0
+			? []
+			: [`mal_value_is_string(${value})`]),
+	];
+	return tests.length === 1 ? tests[0]! : `(${tests.join(" || ")})`;
 }
 
 // Callers exclude Object, Symbol and BigInt; the final arm deliberately has no tag test.
