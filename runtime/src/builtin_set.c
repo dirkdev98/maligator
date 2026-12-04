@@ -86,8 +86,9 @@ static MalValue mal_builtin_set_construct(
     bool nominated = false;
 
     // Adder and iterator getters can explicitly collect before population starts.
-    if ((weak || !mal_vm_try_capture_exact_collection_method(vm, roots[0],
-            MAL_INTRINSIC_SET_PROTOTYPE, MAL_INTRINSIC_SET_PROTOTYPE_ADD, &roots[1])) &&
+    if (!mal_vm_try_capture_exact_collection_method(vm, roots[0], prototype_slot,
+            weak ? MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD : MAL_INTRINSIC_SET_PROTOTYPE_ADD,
+            &roots[1]) &&
         !mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_ADD), &roots[1])) {
         goto done;
     }

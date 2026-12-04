@@ -427,6 +427,58 @@ ok(
 	adderKeys.join() === "first,second" && loggingMap.get("second") === 2,
 );
 
+const weakA = {};
+const weakB = {};
+const weakSymbol = Symbol("weak entry");
+const weakEntries = new WeakMap([
+	[weakA, 1],
+	[weakB, 2],
+	[weakA, 3],
+	[weakSymbol, 4],
+]);
+ok(
+	"weak entries keep the last duplicate",
+	weakEntries.get(weakA) === 3 &&
+		weakEntries.get(weakB) === 2 &&
+		weakEntries.get(weakSymbol) === 4,
+);
+ok("weak entry with one element stores undefined", new WeakMap([[weakA]]).has(weakA));
+for (const invalid of [
+	[
+		[weakA, 1],
+		["primitive", 2],
+	],
+	[[Symbol.for("registered"), 1]],
+]) {
+	let error;
+	try {
+		new WeakMap(invalid);
+	} catch (caught) {
+		error = caught;
+	}
+	ok("invalid weak entry key throws", error instanceof TypeError);
+}
+const weakSet = new WeakSet([weakA, weakSymbol, weakA]);
+ok(
+	"weak set entries",
+	weakSet.has(weakA) && weakSet.has(weakSymbol) && !weakSet.has(weakB),
+);
+const weakSubclassKeys = [];
+class LoggingWeakMap extends WeakMap {
+	set(key, value) {
+		weakSubclassKeys.push(value);
+		return super.set(key, value);
+	}
+}
+const loggingWeakMap = new LoggingWeakMap([
+	[weakA, "a"],
+	[weakB, "b"],
+]);
+ok(
+	"weak subclass adder sees every entry",
+	weakSubclassKeys.join() === "a,b" && loggingWeakMap.get(weakB) === "b",
+);
+
 const gc = globalThis.__mal_collect_garbage;
 if (typeof gc === "function") {
 	const retainedMap = new Map();
@@ -443,5 +495,34 @@ if (typeof gc === "function") {
 	}
 	ok("direct stores survive collection", retained === 128);
 }
+
+// Replacing the intrinsic adders changes every later constructor, so these run last.
+const intrinsicWeakSet = WeakMap.prototype.set;
+const replacedWeakKeys = [];
+WeakMap.prototype.set = function (key, value) {
+	replacedWeakKeys.push(value);
+	return intrinsicWeakSet.call(this, key, value);
+};
+const replacedWeakMap = new WeakMap([
+	[weakA, "first"],
+	[weakB, "second"],
+]);
+WeakMap.prototype.set = intrinsicWeakSet;
+ok(
+	"replaced weak adder sees every entry",
+	replacedWeakKeys.join() === "first,second" && replacedWeakMap.get(weakA) === "first",
+);
+const intrinsicWeakAdd = WeakSet.prototype.add;
+let replacedWeakAdds = 0;
+WeakSet.prototype.add = function (key) {
+	replacedWeakAdds++;
+	return intrinsicWeakAdd.call(this, key);
+};
+const replacedWeakSet = new WeakSet([weakA, weakB]);
+WeakSet.prototype.add = intrinsicWeakAdd;
+ok(
+	"replaced weak set adder sees every entry",
+	replacedWeakAdds === 2 && replacedWeakSet.has(weakB),
+);
 
 console.log("collection-direct PASS " + checks + "/" + checks);

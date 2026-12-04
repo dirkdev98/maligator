@@ -36,12 +36,15 @@ static MalValue mal_builtin_weak_map_prototype_set(
     MalValue new_target, MalValue callee);
 
 /**
- * Populates a fresh Map from an Array of two-element entry Arrays whose iteration
- * nothing can observe, as the constructor's loop would with the intrinsic adder. Every
- * entry must hold its key and value as own elements; any other entry declines before
- * the first insertion, leaving the Map empty for the ordinary path.
+ * Populates a fresh Map, or a WeakMap when `weak_map` is non-null, from an Array of
+ * two-element entry Arrays whose iteration nothing can observe, as the constructor's
+ * loop would with the intrinsic adder. Every entry must hold its key and value as own
+ * elements, and a WeakMap key must be holdable; any other entry declines before the
+ * first insertion, leaving the collection empty for the ordinary path to report it.
  */
-static bool mal_builtin_map_add_dense_pairs(MalVm *vm, MalMapObject *map, MalValue source) {
+static bool mal_builtin_map_add_dense_pairs(
+    MalVm *vm, MalMapObject *map, MalWeakMapObject *weak_map, MalValue source
+) {
     if (!mal_value_is_array_object(source)) return false;
     const MalArrayObject *entries = mal_value_to_array_object(source);
     if (entries->dense_deopted || entries->length > entries->dense_count) return false;
@@ -51,15 +54,18 @@ static bool mal_builtin_map_add_dense_pairs(MalVm *vm, MalMapObject *map, MalVal
     for (u32 index = 0; index < entries->length; index++) {
         MalValue entry = entries->elements[index];
         if (!mal_value_is_array_object(entry) ||
-            !mal_array_object_dense_pair(mal_value_to_array_object(entry), &key, &value)) {
+            !mal_array_object_dense_pair(mal_value_to_array_object(entry), &key, &value) ||
+            (weak_map != nullptr && !mal_weak_key_can_be_held(key))) {
             return false;
         }
     }
-    (void) mal_map_object_reserve(map, entries->length);
+    if (weak_map != nullptr) (void) mal_weak_map_object_reserve(weak_map, entries->length);
+    else (void) mal_map_object_reserve(map, entries->length);
     for (u32 index = 0; index < entries->length; index++) {
         mal_array_object_dense_pair(
             mal_value_to_array_object(entries->elements[index]), &key, &value);
-        mal_map_object_set_canonical(map, mal_collection_canonical_value(key), value);
+        if (weak_map != nullptr) mal_weak_map_object_set(weak_map, key, value);
+        else mal_map_object_set_canonical(map, mal_collection_canonical_value(key), value);
     }
     return true;
 }
@@ -118,7 +124,10 @@ static MalValue mal_builtin_map_construct(
     bool nominated = false;
 
     // Adder and iterator getters can explicitly collect before population starts.
-    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_PROXY_SET), &roots[1])) {
+    if (!mal_vm_try_capture_exact_collection_method(vm, roots[0], prototype_slot,
+            weak ? MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET : MAL_INTRINSIC_MAP_PROTOTYPE_SET,
+            &roots[1]) &&
+        !mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_PROXY_SET), &roots[1])) {
         goto done;
     }
     if (!mal_value_is_callable(roots[1])) {
@@ -138,7 +147,7 @@ static MalValue mal_builtin_map_construct(
         mal_vm_callee_realm(vm, roots[1]) == vm->current_realm;
 #endif
     bool direct_adder = direct_map_adder || direct_weak_adder;
-    if (direct_map_adder && mal_builtin_map_add_dense_pairs(vm, map, args[0])) {
+    if (direct_adder && mal_builtin_map_add_dense_pairs(vm, map, weak_map, args[0])) {
         ret = roots[0];
         goto done;
     }
