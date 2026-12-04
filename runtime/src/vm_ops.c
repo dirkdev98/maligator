@@ -11864,6 +11864,12 @@ MalValue mal_vm_op_has_private(MalVm *vm, MalValue object_value, MalValue key_va
         return mal_value_new_undefined();
     }
 
+    // The hint that PrivateGet uses proves presence; only an absent brand or an
+    // unhinted name pays for the full own-key search.
+    MalValue ignored;
+    if (mal_vm_private_try_load(object_value, key_value, &ignored)) {
+        return mal_value_new_boolean(true);
+    }
     MalKey key = {.kind = MAL_KEY_SYMBOL, .value = key_value};
     bool present = mal_object_get_own(mal_value_to_object(object_value), key).present;
     return mal_value_new_boolean(present);
