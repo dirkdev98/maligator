@@ -150,7 +150,7 @@ static MalValue mal_builtin_string_from_units(MalVm *vm, const c16 *code_units, 
 }
 
 static MalValue mal_builtin_string_empty(MalVm *vm) {
-    return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+    return mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
 }
 
 typedef struct MalBuiltinRootedString {
@@ -1717,11 +1717,22 @@ static void mal_builtin_string_range_bounds(
     *end_out = end;
 }
 
+// An omitted or undefined end runs to the end of the string for all three range methods.
+static bool mal_builtin_string_primitive_range_bounds(
+    MalValue first, MalValue second, f64 *start, f64 *end
+) {
+    if (!mal_ops_try_primitive_to_number(first, start)) return false;
+    *end = INFINITY;
+    return mal_value_is_undefined(second) || mal_ops_try_primitive_to_number(second, end);
+}
+
 MalValue mal_builtin_string_range_numeric(
     MalVm *vm, MalString *string, f64 raw_start, f64 raw_end, MalStringRangeOp operation
 ) {
     usize start, end;
     mal_builtin_string_range_bounds(mal_string_length(string), raw_start, raw_end, operation, &start, &end);
+    if (start == end) return mal_builtin_string_empty(vm);
+    if (start == 0 && end == mal_string_length(string)) return mal_value_from_string(string);
     MalBuiltinRootedString root;
     mal_builtin_string_root_init(&root, string);
     MalValue result = mal_builtin_string_slice(vm, mal_builtin_string_root_get(&root), start, end - start);
@@ -1729,7 +1740,7 @@ MalValue mal_builtin_string_range_numeric(
     return result;
 }
 
-static MalValue mal_builtin_string_range(
+static __attribute__((noinline)) MalValue mal_builtin_string_range_coerced(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringRangeOp operation
 ) {
     MalString *string = mal_builtin_string_this_to_string(vm, receiver);
@@ -1746,6 +1757,19 @@ static MalValue mal_builtin_string_range(
 done:
     mal_builtin_string_root_dispose(&root);
     return result;
+}
+
+static MalValue mal_builtin_string_range(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringRangeOp operation
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    f64 start, end;
+    if (mal_value_is_string(receiver) && mal_builtin_string_primitive_range_bounds(
+            count > 0 ? args[0] : MAL_VALUE_UNDEFINED, count > 1 ? args[1] : MAL_VALUE_UNDEFINED,
+            &start, &end)) {
+        return mal_builtin_string_range_numeric(vm, mal_value_to_string(receiver), start, end, operation);
+    }
+    return mal_builtin_string_range_coerced(vm, receiver, args, count, operation);
 }
 
 static MalValue mal_builtin_string_prototype_slice(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2700,9 +2724,7 @@ bool mal_builtin_string_range_span_init(
     } else {
         usize length = source_end - source_start;
         f64 start_number, end_number;
-        if (!mal_ops_try_primitive_to_number(start_value, &start_number) ||
-            !mal_ops_try_primitive_to_number(end_value, &end_number)) return false;
-        if (mal_value_is_undefined(end_value)) end_number = (f64) length;
+        if (!mal_builtin_string_primitive_range_bounds(start_value, end_value, &start_number, &end_number)) return false;
         mal_builtin_string_range_bounds(length, start_number, end_number, operation, start_out, end_out);
         *start_out += source_start;
         *end_out += source_start;
@@ -3186,29 +3208,20 @@ static __attribute__((noinline)) MalValue string_guarded_search_call(
     return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
 }
 
-// Positions other than numbers would run ToNumber, which only the ordinary call does, so
-// they take the ordinary call with no observable step taken here.
 static __attribute__((noinline)) MalValue string_guarded_range_call(
     MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
     const MalValue *args, i32 arg_count
 ) {
     MalValue first = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
     MalValue second = arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
-    if ((!mal_value_is_undefined(first) && !mal_ops_is_number(first)) ||
-        (!mal_value_is_undefined(second) && !mal_ops_is_number(second))) {
+    f64 start, end;
+    if (!mal_builtin_string_primitive_range_bounds(first, second, &start, &end)) {
         return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
     }
-    f64 start = mal_value_is_undefined(first) ? 0.0 : mal_ops_number_as_f64(first);
-    f64 end = mal_value_is_undefined(second) ? INFINITY : mal_ops_number_as_f64(second);
-    MalString *string = mal_value_to_string(receiver);
-    MalBuiltinRootedString root;
-    mal_builtin_string_root_init(&root, string);
-    MalValue result = mal_builtin_string_range_numeric(vm, string, start, end,
+    return mal_builtin_string_range_numeric(vm, mal_value_to_string(receiver), start, end,
         method == MAL_STRING_GUARDED_SLICE ? MAL_STRING_RANGE_SLICE
         : method == MAL_STRING_GUARDED_SUBSTRING ? MAL_STRING_RANGE_SUBSTRING
         : MAL_STRING_RANGE_SUBSTR);
-    mal_builtin_string_root_dispose(&root);
-    return result;
 }
 
 // A position other than a number would run ToNumber, and the builtin flattens a rope once
