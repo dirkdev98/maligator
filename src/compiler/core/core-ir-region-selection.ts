@@ -10,6 +10,7 @@ import {
 	factDependencyEquals,
 	factObligationEquals,
 } from "../shared/fact-implication.ts";
+import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { CoreCallFrequencies } from "./core-call-frequency.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
@@ -1616,6 +1617,14 @@ function directEntryOpportunities(
 			if (value === undefined || fn.kernel.valueDefinitionKind(value) !== 1)
 				return undefined;
 			const load = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+			if (fn.instructionOpcode(load) === Op.loadPrimordial) {
+				// Known-operation resolution replaces a method load by the primordial it reads.
+				const id =
+					getPrimordialCatalog().nodes[
+						fn.instructionAttributes(load).nodeIndex as number
+					]?.[0];
+				return id?.slice(id.lastIndexOf(".") + 1);
+			}
 			if (fn.instructionOpcode(load) !== Op.loadPropertyStatic) return undefined;
 			const key = fn.instructionAttributes(load).stringIndex;
 			const units = typeof key === "number" ? program.stringConstants[key] : undefined;

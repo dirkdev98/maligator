@@ -31,6 +31,16 @@ const invocationAdapters = new Set([
 	"Reflect.construct",
 ]);
 
+// A comparator call keeps its loaded callee: region selection nominates comparators for
+// the native sort kernels by the `sort`/`toSorted` property call, and a known call would
+// save only one dispatch next to the sort itself.
+const comparatorSorts = new Set([
+	"Array.prototype.sort",
+	"Array.prototype.toSorted",
+	"Int8Array.prototype.[[Prototype]].sort",
+	"Int8Array.prototype.[[Prototype]].toSorted",
+]);
+
 type Argument = CoreValueId | CoreStaticMemberOperation;
 const undefinedArgument: CoreStaticMemberOperation = {
 	opcode: "createUndefined",
@@ -309,6 +319,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 						? invocationTarget(analysis, fn, args[0]!)
 						: { operation: knownAdapter, leading: [] };
 				if (target === undefined) continue;
+				const loadedOperation = target.operation;
 				let construct =
 					opcode === "construct" ||
 					opcode === "constructSpread" ||
@@ -392,6 +403,15 @@ export const resolveKnownOperations: CoreFunctionPass = {
 					}
 				}
 				if (target.operation === knownAdapter) continue;
+				if (
+					opcode === "call" &&
+					(loadedOperation === target.operation ||
+						loadedOperation === "Function.prototype.call") &&
+					argumentMode === undefined &&
+					arguments_.length === 1 &&
+					comparatorSorts.has(target.operation)
+				)
+					continue;
 				if (target.receiver !== undefined) {
 					if (!construct) receiver = target.receiver;
 					else if (receiver === args[0]) receiver = primordialArgument(target.operation);
