@@ -2276,33 +2276,11 @@ static MalValue mal_builtin_object_to_string_result(
     return mal_value_from_string(text);
 }
 
-/**
- * The result every receiver gets once its @@toStringTag lookup reaches the watched
- * `prototype`: the interned "[object Tag]" for a string-valued data tag, undefined
- * when the chain has no string tag, or empty when the tag is an accessor or the
- * chain leaves the watched objects. While watched methods are intact, no watched
- * object is reparented or gains, loses or redefines a well-known symbol, so the
- * answer holds for the rest of the run and the cache needs no invalidation.
- */
-static MalValue mal_builtin_object_watched_tag_result(MalVm *vm, const MalObject *prototype) {
-    // Entries are overwritten but never emptied, so an empty slot ends the search.
-    // The short probe window keeps hot prototypes that hash to one slot from
-    // evicting each other; a full window refills its home slot.
-    u32 home = (u32) (((uptr) prototype * 0x9E3779B97F4A7C15ull) >> 32);
-    MalToStringTagEntry *entry = nullptr;
-    for (u32 probe = 0; probe < MAL_TO_STRING_TAG_CACHE_PROBES; probe++) {
-        MalToStringTagEntry *candidate = &vm->to_string_tag_cache[
-            (home + probe) & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
-        if (candidate->prototype == prototype) return candidate->result;
-        if (candidate->prototype == nullptr) {
-            entry = candidate;
-            break;
-        }
-    }
-    if (entry == nullptr) {
-        entry = &vm->to_string_tag_cache[home & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
-    }
-
+// Out of line: a miss builds the tag from a local array of parts, whose frame and stack
+// guard would otherwise land on every cached lookup.
+static __attribute__((noinline)) MalValue mal_builtin_object_watched_tag_fill(
+    MalVm *vm, const MalObject *prototype, MalToStringTagEntry *entry
+) {
     MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG);
     MalValue result = mal_value_new_undefined();
     for (const MalObject *cursor = prototype; cursor != nullptr;
@@ -2326,6 +2304,35 @@ static MalValue mal_builtin_object_watched_tag_result(MalVm *vm, const MalObject
     }
     *entry = (MalToStringTagEntry) {.prototype = prototype, .result = result};
     return result;
+}
+
+/**
+ * The result every receiver gets once its @@toStringTag lookup reaches the watched
+ * `prototype`: the interned "[object Tag]" for a string-valued data tag, undefined
+ * when the chain has no string tag, or empty when the tag is an accessor or the
+ * chain leaves the watched objects. While watched methods are intact, no watched
+ * object is reparented or gains, loses or redefines a well-known symbol, so the
+ * answer holds for the rest of the run and the cache needs no invalidation.
+ */
+static inline MalValue mal_builtin_object_watched_tag_result(MalVm *vm, const MalObject *prototype) {
+    // Entries are overwritten but never emptied, so an empty slot ends the search.
+    // The short probe window keeps hot prototypes that hash to one slot from
+    // evicting each other; a full window refills its home slot.
+    u32 home = (u32) (((uptr) prototype * 0x9E3779B97F4A7C15ull) >> 32);
+    MalToStringTagEntry *entry = nullptr;
+    for (u32 probe = 0; probe < MAL_TO_STRING_TAG_CACHE_PROBES; probe++) {
+        MalToStringTagEntry *candidate = &vm->to_string_tag_cache[
+            (home + probe) & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
+        if (candidate->prototype == prototype) return candidate->result;
+        if (candidate->prototype == nullptr) {
+            entry = candidate;
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        entry = &vm->to_string_tag_cache[home & (MAL_TO_STRING_TAG_CACHE_CAPACITY - 1)];
+    }
+    return mal_builtin_object_watched_tag_fill(vm, prototype, entry);
 }
 
 /**
@@ -2379,10 +2386,57 @@ static MalValue mal_builtin_object_to_string_known(
         : result;
 }
 
-MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) arg_count;
+/**
+ * The result for the receivers type checks pass most: a String, Number or Boolean,
+ * or an ordinary object or Array without its own @@toStringTag whose prototype is
+ * watched. None of them can be a Proxy, carry another builtin tag or run code during
+ * the lookup, so the answer is the cached tag of that prototype. Returns empty for
+ * every other receiver. Kept apart from the full algorithm so these calls skip its
+ * frame and stack guard.
+ */
+static inline MalValue mal_builtin_object_to_string_common(MalVm *vm, MalValue value) {
+    if (!mal_vm_watched_methods_intact(vm)) return MAL_VALUE_EMPTY;
+    const byte *tag;
+    const MalObject *prototype;
+    if (mal_value_is_heap_type(value, MAL_HEAP_OBJECT) ||
+        mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT)) {
+        const MalObject *object = mal_value_to_object(value);
+        if (object->is_arguments || object->has_error_data || object->watched_method_proto) {
+            return MAL_VALUE_EMPTY;
+        }
+        if ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
+            mal_object_get_own(
+                object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG)).present) {
+            return MAL_VALUE_EMPTY;
+        }
+        prototype = mal_object_prototype(object);
+        if (prototype == nullptr || !prototype->watched_method_proto) return MAL_VALUE_EMPTY;
+        tag = mal_value_is_array_object(value) ? "[object Array]" : "[object Object]";
+    } else {
+        u8 primitive_kind = mal_vm_primitive_method_kind(value);
+        if (primitive_kind == MAL_PRIM_KIND_STRING) {
+            tag = "[object String]";
+        } else if (primitive_kind == MAL_PRIM_KIND_NUMBER) {
+            tag = "[object Number]";
+        } else if (primitive_kind == MAL_PRIM_KIND_BOOLEAN) {
+            tag = "[object Boolean]";
+        } else {
+            return MAL_VALUE_EMPTY;
+        }
+        prototype = mal_value_to_object(
+            vm->intrinsics[mal_vm_primitive_method_proto_slot(primitive_kind)]);
+    }
+    MalValue result = mal_builtin_object_watched_tag_result(vm, prototype);
+    if (mal_value_is_empty(result)) return MAL_VALUE_EMPTY;
+    MAL_PERF_COUNT(object_to_string_common_receivers);
+    return mal_value_is_undefined(result)
+        ? mal_value_from_string(mal_intrinsic_static_ascii(vm, tag))
+        : result;
+}
 
+static __attribute__((noinline)) MalValue mal_builtin_object_to_string_full(
+    MalVm *vm, MalValue this_value
+) {
     const byte *tag = "[object Object]";
     // IsArray (step 4) is proxy-aware and runs before the @@toStringTag Get; a
     // revoked Proxy throws a TypeError here.
@@ -2442,6 +2496,15 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
         return mal_value_new_undefined();
     }
     return mal_builtin_object_to_string_result(vm, tag_value, tag);
+}
+
+MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) args;
+    (void) arg_count;
+    (void) new_target;
+    (void) callee;
+    MalValue common = mal_builtin_object_to_string_common(vm, this_value);
+    return mal_value_is_empty(common) ? mal_builtin_object_to_string_full(vm, this_value) : common;
 }
 
 static MalValue mal_builtin_object_get_own_property_symbols(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
