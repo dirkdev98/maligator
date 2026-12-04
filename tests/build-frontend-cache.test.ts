@@ -156,7 +156,6 @@ describe("normal build frontend cache", () => {
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
-		30_000,
 	);
 
 	it("restores an AOT-equivalent definition without rebuilding the graph", () => {
@@ -992,7 +991,7 @@ console.log(message, blob.length);
 		expect(changedAlpha.wires![0]).not.toEqual(combined.wires![0]);
 		expect(changedAlpha.wires![1]).toEqual(combined.wires![1]);
 		expect(changedAlpha.wires![2]).toEqual(combined.wires![2]);
-	}, 30_000);
+	});
 
 	it("recompiles a dependency importer when its exported names change", () => {
 		const root = temporaryDirectory();
@@ -1208,7 +1207,7 @@ console.log(message, blob.length);
 
 		expect(compiled.fragmentFallback).toBeUndefined();
 		expect(compiled.wires).toHaveLength(2);
-	}, 30_000);
+	});
 
 	it("does not reuse policy-unchecked portable output for a checked native build", () => {
 		const root = temporaryDirectory();

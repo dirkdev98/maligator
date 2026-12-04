@@ -66,4 +66,4 @@ it("prepares container-only search and highlighting without changing sources or 
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
-}, 30000);
+});

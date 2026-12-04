@@ -20,8 +20,8 @@ test("keeps closed-world planning outside the eval compiler import graph", () =>
 		"src/compiler/core/core-rest-iteration.ts",
 	])
 		expect(evalCompilerImports(file)).toBe(false);
-}, 30_000);
+});
 
 test("keeps the native C renderer outside the eval compiler import graph", () => {
 	expect(evalCompilerImports("src/compiler/target/render-native-c.ts")).toBe(false);
-}, 30_000);
+});

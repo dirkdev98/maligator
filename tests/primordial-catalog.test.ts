@@ -304,7 +304,7 @@ describe("shared primordial catalog and coverage obligations", () => {
 				coverageEvidence,
 			),
 		).toThrow("Duplicate coverage seed");
-	}, 30_000);
+	});
 	it("requires source evidence for implemented grouped cells", () => {
 		const first = coverage.rows[0]!;
 		const witness = {

@@ -165,7 +165,7 @@ test("a budget stops the benchmark process group and leaves a resumable checkpoi
 	});
 	expect(resumed.exitCode).toBe(0);
 	expect(existsSync(path.join(directory, "warm-base.json"))).toBe(true);
-}, 30_000);
+});
 
 test("resuming uses captured source after the original checkout changes", async () => {
 	const fixture = comparisonFixture();

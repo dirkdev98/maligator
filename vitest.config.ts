@@ -92,6 +92,10 @@ export default defineConfig({
 					],
 					pool: "threads",
 					maxWorkers: testWorkers,
+					// Many unit tests compile programs or spawn the CLI, and a loaded CI
+					// runner stretches them past the 5 s default without any hang. The
+					// slow-test split, not this deadline, keeps the lane fast.
+					testTimeout: 30_000,
 					setupFiles: ["tests/setup-workers.ts"],
 					isolate: false,
 					sequence: {

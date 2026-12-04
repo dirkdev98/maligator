@@ -389,7 +389,7 @@ describe("compiler wire provisioning", () => {
 		} finally {
 			rmSync(path.dirname(manifest), { recursive: true, force: true });
 		}
-	}, 30_000);
+	});
 
 	it("deduplicates equivalent bytes and prebuilt content", () => {
 		const root = mkdtempSync(path.join(os.tmpdir(), "mal-compiler-content-"));

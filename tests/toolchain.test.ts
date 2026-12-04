@@ -1392,7 +1392,7 @@ printf '!<arch>\\n' > "$2"
 		expect(invocation).toContain("-O2 -g0");
 		expect(invocation).not.toContain("-flto");
 		expect(invocation).not.toContain("strip ");
-	}, 10_000);
+	});
 
 	it("caches ThinLTO through the linker plugin when the linker is not lld", () => {
 		const fake = createFakeToolchain({ lldThinLtoCache: false });

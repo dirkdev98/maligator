@@ -202,7 +202,6 @@ describe("ordinary HTTP comparison process", () => {
 			).rejects.toThrow(/not acknowledged/);
 			await expectStopped(directory, "express-mal");
 		},
-		25_000,
 	);
 
 	it.skipIf(!ohaAvailable)(
@@ -222,7 +221,6 @@ describe("ordinary HTTP comparison process", () => {
 			).rejects.toThrow(/exited before a stats snapshot/);
 			await expectStopped(directory, "express-node");
 		},
-		25_000,
 	);
 
 	it.skipIf(!ohaAvailable)(

@@ -145,7 +145,7 @@ describe("linked test images", () => {
 		for (const [, options] of lowering.mock.calls) {
 			expect(options).toMatchObject({ reuseRegisters: false });
 		}
-	}, 15_000);
+	});
 
 	test("reuses dependency images produced by a normal run build", () => {
 		const root = temporaryDirectory();

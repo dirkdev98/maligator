@@ -385,8 +385,7 @@ describe("parseCliArgs", () => {
 	});
 });
 
-// These tests spawn the whole CLI, which a loaded CI runner can take seconds to start.
-describe("command shell", { timeout: 30_000 }, () => {
+describe("command shell", () => {
 	it("normalizes materialized product compiler resources to absolute paths", () => {
 		const installation = productCompilerInstallation(
 			"relative-runtime",

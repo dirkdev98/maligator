@@ -257,7 +257,6 @@ describe("Object.entries snapshot transport", () => {
 				image,
 			);
 		},
-		30_000,
 	);
 
 	it("publishes unrelated live values before a numeric pair allocation and roots its result before polling", () => {

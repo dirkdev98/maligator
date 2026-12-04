@@ -828,7 +828,7 @@ const biased = (limit: number): boolean =>
 
 		expect(failures).toEqual([]);
 		expect(files.length).toBeGreaterThan(50);
-	}, 30_000);
+	});
 
 	test("stops assertions before runtime operators", () => {
 		const source = `const logical = input as boolean && fallback;

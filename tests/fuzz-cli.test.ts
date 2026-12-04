@@ -1062,4 +1062,4 @@ it("distinguishes a truncated execution budget from the engine's own timeout", a
 	expect(result.verdict).toBe("inconclusive");
 	expect(result.outcomes.node.status).toBe("infrastructure");
 	expect(result.outcomes.node.output).toContain("process timed out");
-}, 10_000);
+});
