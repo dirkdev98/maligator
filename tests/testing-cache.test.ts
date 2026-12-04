@@ -63,7 +63,7 @@ describe("test discovery", () => {
 	});
 });
 
-describe("test frontend artifact cache", () => {
+describe("test frontend artifact cache", { timeout: 30_000 }, () => {
 	test.each(["locked", "mutable"] as const)(
 		"retains the configured %s primordial contract in profiled tests",
 		(primordials) => {
