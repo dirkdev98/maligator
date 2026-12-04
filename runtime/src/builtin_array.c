@@ -1727,28 +1727,27 @@ static MalValue mal_builtin_array_reduce_impl(
     bool numeric = exact != nullptr && mal_ops_is_number(roots[0]);
     f64 accumulator = numeric ? mal_ops_number_as_f64(roots[0]) : 0;
 
-    for (f64 cursor = 0; cursor < length; cursor++) {
-        f64 index = right ? length - cursor - 1 : cursor;
-        MalValue element;
-        if (!mal_builtin_array_try_get_wide(vm, this_value, index, &element)) {
-            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-            continue;
-        }
-        roots[1] = element;
-        if (!has_accumulator) {
-            roots[0] = element;
-            has_accumulator = true;
-        } else if (numeric && mal_ops_is_number(element)) {
-            if (!mal_vm_call_numeric_reduce_callback(
-                    vm, exact, accumulator, mal_ops_number_as_f64(element), index,
-                    this_value, &accumulator)) goto done;
-            continue;
-        } else {
-            // Resume with the current accumulator and element; neither the getter nor callback is replayed.
-            MalValue callback_args[] = {
-                numeric ? mal_ops_number_value(accumulator) : roots[0],
-                element, mal_ops_number_value(index), this_value,
-            };
+    if (exact == nullptr && mal_value_is_array_object(this_value)) {
+        // An Array's length fits u32. Each step rereads the element: a present dense
+        // element answers HasProperty and Get, and a hole, an index past a shrunken dense
+        // region or table storage takes the general probe.
+        const MalArrayObject *array = mal_value_to_array_object(this_value);
+        u32 count = (u32) length;
+        for (u32 step = 0; step < count; step++) {
+            u32 index = right ? count - step - 1 : step;
+            MalValue element;
+            if (!mal_array_object_dense_get(array, index, &element) &&
+                !mal_builtin_array_try_get_wide(vm, this_value, index, &element)) {
+                if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+                continue;
+            }
+            if (!has_accumulator) {
+                roots[0] = element;
+                has_accumulator = true;
+                continue;
+            }
+            roots[1] = element;
+            MalValue callback_args[] = {roots[0], element, mal_value_from_u32(index), this_value};
             MalCompletion completion = mal_vm_call_builtin_callback(
                 vm, args[0], MAL_VALUE_UNDEFINED, callback_args, 4);
             if (completion.kind != MAL_COMPLETION_NORMAL) {
@@ -1757,10 +1756,42 @@ static MalValue mal_builtin_array_reduce_impl(
             }
             roots[0] = completion.value;
         }
-        numeric = exact != nullptr && mal_ops_is_number(roots[0]);
-        if (numeric) {
-            accumulator = mal_ops_number_as_f64(roots[0]);
-            roots[0] = MAL_VALUE_UNDEFINED;
+    } else {
+        for (f64 cursor = 0; cursor < length; cursor++) {
+            f64 index = right ? length - cursor - 1 : cursor;
+            MalValue element;
+            if (!mal_builtin_array_try_get_wide(vm, this_value, index, &element)) {
+                if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+                continue;
+            }
+            roots[1] = element;
+            if (!has_accumulator) {
+                roots[0] = element;
+                has_accumulator = true;
+            } else if (numeric && mal_ops_is_number(element)) {
+                if (!mal_vm_call_numeric_reduce_callback(
+                        vm, exact, accumulator, mal_ops_number_as_f64(element), index,
+                        this_value, &accumulator)) goto done;
+                continue;
+            } else {
+                // Resume with the current accumulator and element; neither the getter nor callback is replayed.
+                MalValue callback_args[] = {
+                    numeric ? mal_ops_number_value(accumulator) : roots[0],
+                    element, mal_ops_number_value(index), this_value,
+                };
+                MalCompletion completion = mal_vm_call_builtin_callback(
+                    vm, args[0], MAL_VALUE_UNDEFINED, callback_args, 4);
+                if (completion.kind != MAL_COMPLETION_NORMAL) {
+                    vm->completion = completion;
+                    goto done;
+                }
+                roots[0] = completion.value;
+            }
+            numeric = exact != nullptr && mal_ops_is_number(roots[0]);
+            if (numeric) {
+                accumulator = mal_ops_number_as_f64(roots[0]);
+                roots[0] = MAL_VALUE_UNDEFINED;
+            }
         }
     }
     if (!has_accumulator) {
