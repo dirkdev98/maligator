@@ -3260,8 +3260,14 @@ static void mal_gc_finalize_cell(MalHeapHeader *cell) {
             break;
         }
         case MAL_HEAP_OBJECT:
+        case MAL_HEAP_ARGUMENTS_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
+        case MAL_HEAP_BOUND_FUNCTION_OBJECT:
         case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
+        case MAL_HEAP_TYPED_ARRAY_OBJECT:
+        case MAL_HEAP_DATA_VIEW_OBJECT:
+        case MAL_HEAP_PROXY_OBJECT:
+        case MAL_HEAP_DATE_OBJECT:
             if (mal_gc_object_owns_nothing((const MalObject *) cell)) return;
             break;
         case MAL_HEAP_REGEXP_OBJECT: {

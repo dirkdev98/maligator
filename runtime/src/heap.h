@@ -971,9 +971,15 @@ static inline bool mal_heap_type_finalizes_at_birth(MalHeapType type) {
         case MAL_HEAP_ASYNC_RESOURCE_STATE:
         case MAL_HEAP_ASYNC_RUN_SCOPE_STATE:
         case MAL_HEAP_OBJECT:
+        case MAL_HEAP_ARGUMENTS_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
         case MAL_HEAP_NATIVE_FUNCTION_OBJECT:
+        case MAL_HEAP_BOUND_FUNCTION_OBJECT:
         case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
+        case MAL_HEAP_TYPED_ARRAY_OBJECT:
+        case MAL_HEAP_DATA_VIEW_OBJECT:
+        case MAL_HEAP_PROXY_OBJECT:
+        case MAL_HEAP_DATE_OBJECT:
         case MAL_HEAP_ARRAY_BUFFER_OBJECT:
         case MAL_HEAP_PROMISE_OBJECT:
         case MAL_HEAP_GENERATOR_OBJECT:

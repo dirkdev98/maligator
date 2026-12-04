@@ -159,6 +159,45 @@ function dyingPrimitiveWrappers() {
 	);
 }
 
+// Proxies, dates, bound functions, arguments objects and views also start owning
+// nothing; properties, an overflow table or a prototype role give them storage.
+function dyingExoticObjects() {
+	let sum = 0;
+	let expected = 0;
+	let kept;
+	for (let round = 0; round < ROUNDS; round++) {
+		const proxy = new Proxy({ value: round, extra: 1 }, {});
+		sum += readThroughPrototype(Object.create(proxy));
+		const pair = Proxy.revocable({ value: round }, {});
+		sum += pair.proxy.value;
+		pair.revoke();
+		const date = new Date(round);
+		date.extra = round;
+		const bound = readThroughPrototype.bind(null);
+		for (let i = 0; i < 40; i++) bound["p" + i] = i;
+		const args = (function () {
+			arguments.extra = round;
+			return arguments;
+		})(round);
+		const bytes = new Uint8Array(4);
+		bytes.extra = round;
+		const view = new DataView(bytes.buffer);
+		view.extra = 1;
+		sum += readThroughPrototype(Object.create(view, { value: { value: round } }));
+		sum += date.extra + bound.p39 + args[0] + args.extra + bytes.extra;
+		expected += 7 * round + 41;
+		if (round === ROUNDS / 2) kept = { proxy, date, bound, args, view };
+	}
+	return (
+		sum === expected &&
+		kept.proxy.value === ROUNDS / 2 &&
+		kept.date.extra === ROUNDS / 2 &&
+		kept.bound.p0 === 0 &&
+		kept.args.extra === ROUNDS / 2 &&
+		kept.view.byteLength === 4
+	);
+}
+
 ok("pinned collection storage", pinnedCollectionStorage());
 ok("cons string iteration", consStringIteration());
 ok("abandoned generators", abandonedGenerators());
@@ -166,4 +205,5 @@ ok("buffers and views", buffersAndViews());
 ok("captured stacks", capturedStacks());
 ok("dying prototypes", dyingPrototypes());
 ok("dying primitive wrappers", dyingPrimitiveWrappers());
+ok("dying exotic objects", dyingExoticObjects());
 console.log("gc-deferred-finalizers PASS " + passed + "/" + passed);

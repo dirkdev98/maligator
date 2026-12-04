@@ -409,8 +409,14 @@ static bool mal_heap_dead_cell_finalizes(const MalHeap *heap, const MalHeapHeade
     }
     switch (cell->type) {
         case MAL_HEAP_OBJECT:
+        case MAL_HEAP_ARGUMENTS_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
+        case MAL_HEAP_BOUND_FUNCTION_OBJECT:
         case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
+        case MAL_HEAP_TYPED_ARRAY_OBJECT:
+        case MAL_HEAP_DATA_VIEW_OBJECT:
+        case MAL_HEAP_PROXY_OBJECT:
+        case MAL_HEAP_DATE_OBJECT:
             return mal_object_finalizes((const MalObject *) cell);
         case MAL_HEAP_ARRAY_OBJECT:
             return mal_array_object_finalizes((const MalArrayObject *) cell);
