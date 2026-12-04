@@ -701,7 +701,7 @@ export const builtinOperations: ReadonlyArray<BuiltinOperationDescriptor> = [
 			lowerings: ["generic", "exact-builtin-call", "guarded-number-predicate"],
 		}),
 	),
-	...(["toFixed", "toExponential", "toPrecision"] as const).map(
+	...(["toString", "toFixed", "toExponential", "toPrecision"] as const).map(
 		(key): BuiltinOperationDescriptor => ({
 			id: `Number.prototype.${key}`,
 			owner: "Number.prototype",

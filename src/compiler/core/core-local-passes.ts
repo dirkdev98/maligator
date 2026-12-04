@@ -1211,6 +1211,8 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 				) === "boolean";
 			const ownerMatches = candidates.filter((candidate) => {
 				if (candidate.receiver === "boolean") return booleanReceiver();
+				if (candidate.receiver === "number" && candidate.key === "toString")
+					return receiverKinds() === COMPILER_VALUE_KIND_NUMBER;
 				const exact = exactBuiltinCallDescriptor(candidate.id);
 				return (
 					(exact !== undefined &&

@@ -78,6 +78,7 @@ MalValue mal_builtin_number_to_exponential_numeric(MalVm *vm, f64 number, i32 di
 MalValue mal_builtin_number_to_precision_numeric(MalVm *vm, f64 number, i32 precision);
 
 typedef enum MalNumberFormatMethod {
+    MAL_NUMBER_FORMAT_RADIX,
     MAL_NUMBER_FORMAT_FIXED,
     MAL_NUMBER_FORMAT_EXPONENTIAL,
     MAL_NUMBER_FORMAT_PRECISION,

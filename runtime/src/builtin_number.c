@@ -804,6 +804,7 @@ bool mal_builtin_number_format_callee_matches(
     if (!mal_value_is_native_function_object(callee)) return false;
     MalNativeFunctionCallback expected;
     switch (method) {
+        case MAL_NUMBER_FORMAT_RADIX: expected = mal_builtin_number_prototype_to_string; break;
         case MAL_NUMBER_FORMAT_FIXED: expected = mal_builtin_number_prototype_to_fixed; break;
         case MAL_NUMBER_FORMAT_EXPONENTIAL: expected = mal_builtin_number_prototype_to_exponential; break;
         case MAL_NUMBER_FORMAT_PRECISION: expected = mal_builtin_number_prototype_to_precision; break;
@@ -825,15 +826,18 @@ bool mal_builtin_number_format_try_direct(
     if (!mal_ops_is_number(receiver) || !mal_builtin_number_format_callee_matches(vm, method, callee)) return false;
     i32 digits;
     if (mal_value_is_undefined(option)) {
-        digits = method == MAL_NUMBER_FORMAT_FIXED ? 0 : -1;
+        digits = method == MAL_NUMBER_FORMAT_RADIX ? 10 : method == MAL_NUMBER_FORMAT_FIXED ? 0 : -1;
     } else {
         if (!mal_ops_is_number(option)) return false;
         f64 raw = mal_ops_number_as_f64(option);
-        if (!isfinite(raw) || raw != trunc(raw) || raw < (method == MAL_NUMBER_FORMAT_PRECISION ? 1 : 0) || raw > 100) return false;
+        i32 min = method == MAL_NUMBER_FORMAT_RADIX ? 2 : method == MAL_NUMBER_FORMAT_PRECISION ? 1 : 0;
+        i32 max = method == MAL_NUMBER_FORMAT_RADIX ? 36 : 100;
+        if (!(raw >= min && raw <= max) || raw != trunc(raw)) return false;
         digits = (i32) raw;
     }
     f64 number = mal_ops_number_as_f64(receiver);
     switch (method) {
+        case MAL_NUMBER_FORMAT_RADIX: *result = mal_builtin_number_to_string_numeric(vm, number, digits); break;
         case MAL_NUMBER_FORMAT_FIXED: *result = mal_builtin_number_to_fixed_numeric(vm, number, digits); break;
         case MAL_NUMBER_FORMAT_EXPONENTIAL: *result = mal_builtin_number_to_exponential_numeric(vm, number, digits); break;
         case MAL_NUMBER_FORMAT_PRECISION: *result = mal_builtin_number_to_precision_numeric(vm, number, digits); break;

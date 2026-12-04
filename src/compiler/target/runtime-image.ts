@@ -315,6 +315,7 @@ export const VM_GUARDED_BUILTIN_CALL_OPERATIONS = [
 	"Set.prototype.delete",
 	"Array.prototype.push",
 	"Array.prototype.at",
+	"Number.prototype.toString",
 	"Number.prototype.toFixed",
 	"Number.prototype.toExponential",
 	"Number.prototype.toPrecision",

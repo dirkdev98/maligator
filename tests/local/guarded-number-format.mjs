@@ -2,6 +2,12 @@ function check(condition, label) {
 	if (!condition) throw new Error(label);
 }
 
+function radix(value, option, extra = () => {}) {
+	return value.toString(option, extra());
+}
+function binary(value) {
+	return value.toString(2);
+}
 function fixed(value, option, extra = () => {}) {
 	return value.toFixed(option, extra());
 }
@@ -65,6 +71,7 @@ const options = [
 ];
 
 for (const [key, format, prepared] of [
+	["toString", radix, binary],
 	["toFixed", fixed, fixedTwo],
 	["toExponential", exponential, exponentialTwo],
 	["toPrecision", precision, precisionTwo],
@@ -231,4 +238,25 @@ for (const [key, format, prepared] of [
 		Object.defineProperty(Number.prototype, key, descriptor);
 	}
 }
+let digit = 7;
+function renderDigit(base, effect) {
+	return digit.toString(base, effect());
+}
+const original = Number.prototype.toString;
+try {
+	check(
+		renderDigit(36, () => {
+			Number.prototype.toString = () => "replaced";
+		}) === "7",
+		"captured number keeps its loaded method",
+	);
+	digit = -0;
+	check(
+		renderDigit(2, () => {}) === "replaced",
+		"captured number observes its new method",
+	);
+} finally {
+	Number.prototype.toString = original;
+}
+check(renderDigit(2, () => {}) === "0", "signed zero in the selected radix");
 console.log("number formatting guards passed");

@@ -9382,15 +9382,15 @@ function emitBody(
 	);
 	const { iterationEligibilityRegisters } = analysis;
 	const arrayMethodRegisters = new Set(analysis.arrayMethodRegisters);
+	const numberFormatMethodRegisters = new Set<number>();
 	for (let ip = 0; ip < nativeInstructions.length; ip++) {
 		const plan = nativeInstructions[ip];
 		const call = fn.instructions[ip];
-		if (
-			plan?.kind === "call" &&
-			call?.opcode === "CALL" &&
-			vmCallProvesBuiltin(plan, "Array.prototype.at")
-		)
-			arrayMethodRegisters.add(call.callee);
+		if (plan?.kind !== "call" || call?.opcode !== "CALL") continue;
+		const operation = plan.guardedBuiltinCall?.operation;
+		if (operation === "Array.prototype.at") arrayMethodRegisters.add(call.callee);
+		else if (operation !== undefined && NUMBER_FORMAT_KERNELS[operation] !== undefined)
+			numberFormatMethodRegisters.add(call.callee);
 	}
 	const nativeStringSplitProjectionActionByIp = new Map<
 		number,
@@ -10950,6 +10950,9 @@ function emitBody(
 			instructionContext.arrayMethodLoad =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				arrayMethodRegisters.has(instruction.dst);
+			instructionContext.numberFormatMethodLoad =
+				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
+				numberFormatMethodRegisters.has(instruction.dst);
 			instructionContext.watchedMathCallee =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				mathCalleeRegisters.has(instruction.dst);
@@ -11551,6 +11554,7 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	/** The load reads a callee that a guarded Math call checks, so its row is a watched intrinsic. */
 	readonly watchedMathCallee?: boolean;
 	readonly arrayMethodLoad?: boolean;
+	readonly numberFormatMethodLoad?: boolean;
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
 	readonly mappedArguments: boolean;
 	readonly mappedArgumentSlots: ReadonlyArray<number>;
@@ -13343,6 +13347,11 @@ class NativeInstructionEmission {
 			if (this.context.arrayMethodLoad === true) {
 				probes.push(
 					`(${row}.mode == MAL_IC_MODE_INHERITED_VALUE && mal_vm_inherited_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
+				);
+			}
+			if (this.context.numberFormatMethodLoad === true) {
+				probes.push(
+					`(${row}.mode == MAL_IC_MODE_PRIMITIVE_VALUE && ${row}.prim_kind == MAL_PRIM_KIND_NUMBER && mal_vm_primitive_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
 				);
 			}
 			if (this.context.watchedMathCallee === true) {
@@ -16775,11 +16784,13 @@ class NativeInstructionEmission {
 			];
 		}
 		if (
+			guardedBuiltinOperation === "Number.prototype.toString" ||
 			guardedBuiltinOperation === "Number.prototype.toFixed" ||
 			guardedBuiltinOperation === "Number.prototype.toExponential" ||
 			guardedBuiltinOperation === "Number.prototype.toPrecision"
 		) {
 			const method = {
+				"Number.prototype.toString": "MAL_NUMBER_FORMAT_RADIX",
 				"Number.prototype.toFixed": "MAL_NUMBER_FORMAT_FIXED",
 				"Number.prototype.toExponential": "MAL_NUMBER_FORMAT_EXPONENTIAL",
 				"Number.prototype.toPrecision": "MAL_NUMBER_FORMAT_PRECISION",

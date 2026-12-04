@@ -192,6 +192,7 @@ export const VM_GUARDED_BUILTIN_OPERATIONS = [
 	"Array.prototype.findLast",
 	"Array.prototype.findLastIndex",
 	"Array.prototype.flatMap",
+	"Number.prototype.toString",
 	"Number.prototype.toFixed",
 	"Number.prototype.toExponential",
 	"Number.prototype.toPrecision",

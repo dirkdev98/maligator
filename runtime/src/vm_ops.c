@@ -4756,12 +4756,10 @@ bool mal_op_call_guarded_builtin(
         callable->registers[instruction->as.call.dst] = result;
         return true;
     }
-    if (operation >= MAL_GUARDED_BUILTIN_NUMBER_TO_FIXED &&
+    if (operation >= MAL_GUARDED_BUILTIN_NUMBER_TO_STRING &&
         operation <= MAL_GUARDED_BUILTIN_NUMBER_TO_PRECISION) {
         if (!mal_ops_is_number(receiver)) return false;
-        MalNumberFormatMethod method = operation == MAL_GUARDED_BUILTIN_NUMBER_TO_FIXED
-            ? MAL_NUMBER_FORMAT_FIXED : operation == MAL_GUARDED_BUILTIN_NUMBER_TO_EXPONENTIAL
-            ? MAL_NUMBER_FORMAT_EXPONENTIAL : MAL_NUMBER_FORMAT_PRECISION;
+        MalNumberFormatMethod method = (MalNumberFormatMethod) (operation - MAL_GUARDED_BUILTIN_NUMBER_TO_STRING);
         MalValue option = argument_count == 0 ? MAL_VALUE_UNDEFINED
             : mal_op_value_operand(callable, argument_operands[0]);
         MalValue result;
