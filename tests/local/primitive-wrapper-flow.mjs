@@ -439,4 +439,37 @@ const beforeMethodRead = events.length;
 assert(globalThis.readNumberMethod(coercible, 3) === Number.prototype.toFixed);
 assert(events.length === beforeMethodRead + 4);
 
+function lastConvertedString(inputs) {
+	let value;
+	for (const input of inputs) {
+		try {
+			value = new String(input);
+		} catch (error) {
+			events.push(error === sentinel ? "sentinel" : error.name);
+		}
+	}
+	return value.valueOf();
+}
+globalThis.lastConvertedString = lastConvertedString;
+for (const inputs of [
+	[],
+	[throwing],
+	[Symbol.iterator],
+	["", throwing],
+	[throwing, coercible],
+]) {
+	try {
+		results.push(globalThis.lastConvertedString(inputs));
+	} catch (error) {
+		results.push(error.name);
+	}
+}
+
+function wrapperPresent(flag) {
+	const value = flag ? new Boolean(false) : null;
+	return value ? "present" : "missing";
+}
+globalThis.wrapperPresent = wrapperPresent;
+results.push(globalThis.wrapperPresent(false), globalThis.wrapperPresent(true));
+
 console.log(JSON.stringify({ results, events }));

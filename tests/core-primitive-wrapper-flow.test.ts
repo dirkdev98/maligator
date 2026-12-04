@@ -20,6 +20,7 @@ function inspect(body: string, locked = true) {
 function constructors(result: ReturnType<typeof inspect>) {
 	return result.core.filter(
 		(operation) =>
+			operation.opcode === "construct" ||
 			operation.attributes.construct === true ||
 			operation.attributes.operation === "Object",
 	);
@@ -34,6 +35,18 @@ describe("primitive wrapper control flow", () => {
 			);
 			expect(constructors(result)).toEqual([]);
 			expect(result.structure.genericCalls).toBe(0);
+		},
+	);
+
+	it.each(["null", "undefined"])(
+		"carries a converted payload across a caught exception from a %s initial value",
+		(initial) => {
+			const result = inspect(`let value = ${initial};
+				for (let i = 0; i < condition; i++) {
+					try { value = new String(x[i]); } catch {}
+				}
+				return value.valueOf();`);
+			expect(constructors(result)).toEqual([]);
 		},
 	);
 

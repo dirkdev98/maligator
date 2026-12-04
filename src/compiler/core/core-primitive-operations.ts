@@ -1739,7 +1739,15 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 		CORE_CONTROL_FLOW_BUNDLE_ANALYSIS,
 		CORE_LOCAL_VALUE_KIND_ANALYSIS,
 	],
-	wakesOn: ["body", "cfg", "memoryEffects", "facts", "normalResults", "representations"],
+	wakesOn: [
+		"body",
+		"cfg",
+		"exceptionFlow",
+		"memoryEffects",
+		"facts",
+		"normalResults",
+		"representations",
+	],
 	changes: { cfg: true, calls: true, facts: true, representations: false },
 	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
 	run(context) {
@@ -1815,11 +1823,12 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 				return { kind: "value", nodeIndex, target };
 			};
 			let safe = true;
+			let nullable = false;
 			while (pending.length && safe) {
 				const value = pending.pop()!;
 				if (visited.has(value)) continue;
 				visited.add(value);
-				if (visited.size > 64 || fn.kernel.valueHandlerUseCount(value) !== 0) {
+				if (visited.size > 64) {
 					safe = false;
 					break;
 				}
@@ -1830,19 +1839,22 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 						.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS)
 						.exceptional();
 					const incoming = control.predecessors[block] ?? [];
-					if (
-						block === fn.entry ||
-						incoming.length === 0 ||
-						incoming.some(
-							(edge) =>
-								control.edges.kind(edge) !== "ordinary" ||
-								control.edges.argument(edge, index) === undefined,
-						)
-					) {
+					if (block === fn.entry || incoming.length === 0) {
 						safe = false;
 						break;
 					}
-					for (const edge of incoming) pending.push(control.edges.argument(edge, index)!);
+					for (const edge of incoming) {
+						// Catch parameters start with the thrown value, then the saved locals.
+						const source = control.edges.argument(
+							edge,
+							control.edges.kind(edge) === "exceptional" ? index - 1 : index,
+						);
+						if (source === undefined) {
+							safe = false;
+							break;
+						}
+						pending.push(source);
+					}
 				} else {
 					const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 					if (fn.instructionOpcode(definition) === Op.move)
@@ -1850,6 +1862,11 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 							fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)),
 						);
 					else {
+						const code = fn.instructionCode(definition);
+						if (code === Op.createUndefined || code === Op.createNull) {
+							nullable = true;
+							continue;
+						}
 						const source = primitiveWrapperAllocation(fn, analysis, definition);
 						if (source === undefined || source.wrapper !== wrapper) {
 							safe = false;
@@ -1857,6 +1874,18 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 						}
 						allocations.set(definition, source);
 					}
+				}
+				for (
+					let use = fn.kernel.valueFirstHandlerUse(value);
+					use >= 0;
+					use = fn.kernel.handlerArgumentNextUse(use)
+				) {
+					const from = fn.kernel.handlerArgumentBlock(use);
+					const handler = fn.kernel.blockHandlerBlock(from)!;
+					const index = use - fn.kernel.blockHandlerArgumentStart(from) + 1;
+					pending.push(
+						fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(handler) + index),
+					);
 				}
 				for (
 					let use = fn.kernel.valueFirstUse(value);
@@ -2211,6 +2240,22 @@ export const eliminatePrimitiveWrappers: CoreFunctionPass = {
 						}
 					}
 				}
+			}
+			if (safe && nullable) {
+				// A zero-trip loop or a caught conversion can leave the receiver nullish.
+				// Keep its original lookup and call so it still throws at the observation.
+				if (
+					!lockedCoercions ||
+					constantConsumers.size ||
+					truthyBranches.size ||
+					stringCoercions.size ||
+					objectObservations.size ||
+					[...propertyReads.values()].some(
+						(read) => read.kind !== "value" || !wrapperPayloadMethods.has(read.target),
+					)
+				)
+					continue;
+				propertyReads.clear();
 			}
 			if (
 				!safe ||
