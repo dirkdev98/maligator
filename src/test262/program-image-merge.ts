@@ -59,6 +59,11 @@ function rebaseNativeStorage(
 					...plan,
 					stringIndex: plan.stringIndex + stringBase,
 				})),
+				propertyReadPairs: storage.propertyReadPairs.map((plan) =>
+					plan.prototypeMember === undefined
+						? plan
+						: { ...plan, prototypeMember: plan.prototypeMember + stringBase },
+				),
 				numberRecordRegions: storage.numberRecordRegions.map((plan) => ({
 					...plan,
 					fields: plan.fields.map((field) => ({

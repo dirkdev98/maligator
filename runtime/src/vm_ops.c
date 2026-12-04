@@ -7554,6 +7554,7 @@ static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
 		ic->mode == MAL_IC_MODE_INHERITED_TABLE ||
 		(ic->mode == MAL_IC_MODE_TRANSITION && ic->obj != nullptr) ||
 		ic->mode == MAL_IC_MODE_CONSTRUCTOR_LAYOUT ||
+		ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH ||
         ic->mode == MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH ||
@@ -8030,6 +8031,32 @@ static bool mal_prototype_chain_allows_transition_store(
     return true;
 }
 
+__attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_learn_prototype_member(
+    MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
+    MalValue *prototype, MalValue *member
+) {
+    if (!mal_value_is_function_object(receiver)) return false;
+    MalObject *constructor = &mal_value_to_function_object(receiver)->object;
+    if (!mal_vm_constructor_prototype_data(vm, constructor, prototype) ||
+        !mal_value_is_heap_type(*prototype, MAL_HEAP_OBJECT)) return false;
+    MalObject *object = mal_value_to_object(*prototype);
+    MalString *name = vm->string_constant_atoms[member_index];
+    if (object->is_arguments || object->has_captured_stack ||
+        mal_object_is_process_environment(object) || !name->array_index_impossible) return false;
+    MalPropertyLookup property = mal_object_get_own(object, mal_key_from_value(mal_value_from_string(name)));
+    if (!property.present || (property.desc.flags & MAL_PROPERTY_ACCESSOR)) return false;
+
+    // Mutation or finalization of either owner clears the two untraced values.
+    u8 fills = ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER ? ic->poly_count + 1 : 1;
+    mal_object_register_constructor_cache(constructor, object, object, ic);
+    *ic = (MalInlineCache) {
+        .mode = MAL_IC_MODE_PROTOTYPE_MEMBER, .key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE]),
+        .obj = constructor, .proto_object = {object}, .value = property.desc.value, .poly_count = fills,
+    };
+    *member = property.desc.value;
+    return true;
+}
+
 bool mal_vm_guard_base_constructor_layout(
     MalVm *vm, MalValue callee, i32 function_index, i32 key_count,
     const i32 *key_string_indices, i32 method_string_index,
@@ -8085,7 +8112,7 @@ bool mal_vm_guard_base_constructor_layout(
         };
         if (!mal_prototype_chain_allows_transition_store(prototype, key)) return false;
     }
-    mal_object_register_constructor_layout_cache(&function->object, prototype, ic);
+    mal_object_register_constructor_cache(&function->object, prototype, nullptr, ic);
     *ic = (MalInlineCache) {
         .obj = &function->object,
         .proto_object = {prototype},

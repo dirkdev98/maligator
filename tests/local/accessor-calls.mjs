@@ -169,4 +169,40 @@ Object.defineProperty(
 );
 show("getter from another evaluation", sample());
 
+function borrowed(ctor) {
+	return ctor.prototype.read.call(meter);
+}
+function Reader() {}
+Reader.prototype.read = function () {
+	return this === meter ? "original" : "wrong receiver";
+};
+show("original prototype method", borrowed(Reader));
+Reader.prototype.read = function () {
+	return "replacement";
+};
+show("replaced prototype method", borrowed(Reader));
+const method = Reader.prototype.read;
+Object.setPrototypeOf(method, {
+	call(receiver) {
+		return this === method && receiver === meter ? "inherited call" : "wrong receiver";
+	},
+});
+show("reparented method call", borrowed(Reader));
+method.call = () => "own call";
+show("shadowed method call", borrowed(Reader));
+const replaced = Reader.prototype;
+Reader.prototype = Object.create({
+	read() {
+		return "inherited";
+	},
+});
+show("replaced prototype", borrowed(Reader));
+Object.defineProperty(replaced, "read", {
+	get() {
+		return () => (this === replaced ? "getter" : "wrong receiver");
+	},
+});
+Reader.prototype = replaced;
+show("restored prototype with getter", borrowed(Reader));
+
 console.log(lines.join("\n"));

@@ -73,6 +73,7 @@ import {
 	nativeStringSwitchHash,
 } from "../shared/native-string-switch.ts";
 import { staticDataQueryTag } from "../shared/static-data-query.ts";
+import { stringConstantEquals } from "../shared/string-constant.ts";
 import { bytecodeLoopInstructions } from "./bytecode-loops.ts";
 import {
 	emitBinaryOperator,
@@ -12839,8 +12840,15 @@ class NativeInstructionEmission {
 					`}`,
 				];
 			}
+			const cache = nativeBodyReference(this.context.resources, "propertyCache");
+			const first = `&${cache}[${plan.loads[0]!.icIndex}]`;
+			const receiver = this.boxed(instruction.object);
+			const probe =
+				plan.prototypeMember === undefined
+					? `mal_vm_property_try_load_static_pair(${receiver}, ${first}, &${cache}[${plan.loads[1]!.icIndex}]`
+					: `mal_vm_try_load_prototype_member(vm, ${receiver}, ${this.context.relocation.stringIndex(plan.prototypeMember)}, ${first}`;
 			return [
-				`__property_projection_${id}_fast = mal_vm_property_try_load_static_pair(${this.boxed(instruction.object)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${plan.loads[0]!.icIndex}], &${nativeBodyReference(this.context.resources, "propertyCache")}[${plan.loads[1]!.icIndex}], &__property_projection_${id}_first, &__property_projection_${id}_second);`,
+				`__property_projection_${id}_fast = ${probe}, &__property_projection_${id}_first, &__property_projection_${id}_second);`,
 				`if (__property_projection_${id}_fast) {`,
 				`  r${instruction.dst} = ${this.callValue(instruction.dst, value)};`,
 				`} else {`,
@@ -13317,6 +13325,9 @@ class NativeInstructionEmission {
 				probes.push(
 					`mal_vm_function_metadata_try_load(${receiver}, ${cache}, ${result})`,
 				);
+			}
+			if (stringConstantEquals(name, "call")) {
+				probes.push(`mal_vm_locked_function_call_try_load(vm, ${receiver}, ${result})`);
 			}
 			if (this.context.arrayIterationMethodLoad === true) {
 				probes.push(
@@ -17179,6 +17190,37 @@ class NativeInstructionEmission {
 			const target = callPlan.directCallTargetFunctionIndex;
 			const compiled =
 				target !== undefined && this.context.directCompiledTargets.has(target);
+			const method = this.boxedOperand(instruction.callee);
+			const callee = this.boxedOperand(instruction.thisValue);
+			if (compiled && this.context.strictCompiledTargets.has(target)) {
+				const receiver =
+					args[0] === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(args[0]);
+				const body = this.bodyEntryCall(
+					target,
+					receiver,
+					args.slice(1),
+					`mal_value_to_function_object(${callee})->creation_env`,
+					callee,
+				);
+				if (body !== undefined) {
+					const index = this.context.relocation.functionIndex(target);
+					return [
+						`if (${method} == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] && MAL_FUNCTION_INDEX_OF(${callee}) == ${index}) {`,
+						`  MAL_CALLEE_REALM_ENTER(${callee});`,
+						"  MAL_PERF_COUNT(body_entry_calls);",
+						`  MalValue ${tmp} = ${body};`,
+						"  MAL_CALLEE_REALM_LEAVE();",
+						`  ${this.throwCheck()}`,
+						`  r${instruction.dst} = ${callResult(tmp)};`,
+						"} else {",
+						`  MalCompletion ${tmp} = mal_vm_call_function_call_direct(vm, ${index}, ${method}, ${callee}, ${argsExpr}, ${args.length});`,
+						`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
+						`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+						"}",
+						this.callPoll(),
+					];
+				}
+			}
 			return [
 				`MalCompletion ${tmp} = mal_vm_call_function_call_direct${compiled ? "_compiled" : ""}(vm, ${target === undefined ? -1 : this.context.relocation.functionIndex(target)}, ${compiled ? `${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}, ` : ""}${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length});`,
 				`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,

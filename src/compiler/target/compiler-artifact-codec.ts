@@ -144,7 +144,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 497;
+export const COMPILER_ARTIFACT_VERSION = 498;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1020,6 +1020,7 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 	for (const plan of storage.propertyReadPairs) {
 		w.i32(plan.id);
 		w.i32(plan.object);
+		w.i32(plan.prototypeMember ?? -1);
 		w.u32(plan.loads.length);
 		for (const load of plan.loads) {
 			w.i32(load.ip);
@@ -1625,7 +1626,9 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 	const propertyReadPairs: Array<NativePropertyReadPairPlan> = [];
 	for (let i = 0, count = r.count(6); i < count; i++) {
 		const id = r.i32(),
-			object = r.i32();
+			object = r.i32(),
+			prototypeMember = r.i32();
+		if (prototypeMember < -1) throw new RangeError("Invalid prototype member name");
 		const loads = Array.from({ length: r.count(2) }, () => ({
 			ip: r.i32(),
 			icIndex: r.i32(),
@@ -1636,6 +1639,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 		propertyReadPairs.push({
 			id,
 			object,
+			...(prototypeMember < 0 ? {} : { prototypeMember }),
 			loads,
 			claimedIps,
 			borrowedRegisters,

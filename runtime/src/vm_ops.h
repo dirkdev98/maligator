@@ -1595,6 +1595,7 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH 19u
 #define MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH 20u
 #define MAL_IC_MODE_FUNCTION_METADATA 21u
+#define MAL_IC_MODE_PROTOTYPE_MEMBER 22u
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
@@ -2718,6 +2719,48 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     mal_perf_ic_load_mono_hit();
     mal_perf_ic_load_mono_hit();
     return true;
+}
+
+/**
+ * A closure still borrowing its definition has only own length and name, and its
+ * original function-kind prototype chain. All those chains inherit the realm's call.
+ */
+static inline bool mal_vm_locked_function_call_try_load(MalVm *vm, MalValue receiver, MalValue *out) {
+#if MAL_PRIMORDIALS_LOCKED && !MAL_REALMS
+    if (mal_value_is_function_object(receiver) &&
+        mal_object_storage_is_borrowed(&mal_value_to_function_object(receiver)->object)) {
+        *out = vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL];
+        return true;
+    }
+#else
+    (void) vm;
+    (void) receiver;
+    (void) out;
+#endif
+    return false;
+}
+
+__attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_learn_prototype_member(
+    MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
+    MalValue *prototype, MalValue *member
+);
+
+static inline __attribute__((always_inline)) bool mal_vm_try_load_prototype_member(
+    MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
+    MalValue *prototype, MalValue *member
+) {
+    if (ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER) {
+        if (receiver == mal_value_from_function_object((MalFunctionObject *) ic->obj)) {
+            *prototype = mal_value_from_object((MalObject *) ic->proto_object[0]);
+            *member = ic->value;
+            return true;
+        }
+        // Polymorphic sites fall back to the independent property caches.
+        if (ic->poly_count >= MAL_IC_POLY_EXTRA + 1) return false;
+    } else if (ic->mode != MAL_IC_MODE_SHAPE || ic->shape != nullptr) {
+        return false;
+    }
+    return mal_vm_learn_prototype_member(vm, receiver, member_index, ic, prototype, member);
 }
 
 /** Integer records are the common case, so all-int32 fields decode behind one branch. */

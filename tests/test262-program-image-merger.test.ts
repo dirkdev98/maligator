@@ -139,6 +139,27 @@ describe("Test262 VM image merger", () => {
 			);
 		}
 	});
+	it("preserves each input's prototype member name in the merged compiler artifact", () => {
+		const names = ["readLeft", "readRight"];
+		const inputs = names.map(
+			(name) =>
+				inspectStaticValueFunction(
+					`function borrow(ctor) { return ctor.prototype.${name}; } globalThis.borrow = borrow;`,
+					"borrow",
+				).image,
+		);
+		const { image: merged } = mergeProgramImages(inputs);
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(merged));
+		const members = restored.native.functions.flatMap((fn) =>
+			fn.storage!.propertyReadPairs.flatMap(({ prototypeMember }) =>
+				prototypeMember === undefined
+					? []
+					: [String.fromCharCode(...restored.runtime.stringConstants[prototypeMember]!)],
+			),
+		);
+		expect(members).toEqual(names);
+	});
+
 	it("relocates named probe constants while preserving local cache rows in both layouts", () => {
 		const instructions: Array<BytecodeInstruction> = [
 			{

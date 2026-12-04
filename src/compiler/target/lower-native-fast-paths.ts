@@ -21,6 +21,7 @@ import {
 	instructionInputKind,
 } from "../shared/instruction-facts.ts";
 import type { InstructionFacts } from "../shared/instruction-facts.ts";
+import { stringConstantEquals } from "../shared/string-constant.ts";
 import { bytecodeLoopInstructions } from "./bytecode-loops.ts";
 import { selectNativeStringTransform } from "./lower-native-string-transforms.ts";
 import type { NativeStringTransformPlan } from "./lower-native-string-transforms.ts";
@@ -351,6 +352,8 @@ export function nativeDataViewAccessor(
 }
 
 export interface NativePropertyReadPairPlan {
+	/** The second name when the first read supplies a constructor prototype. */
+	readonly prototypeMember?: number;
 	readonly id: number;
 	readonly object: number;
 	readonly loads: ReadonlyArray<{ readonly ip: number; readonly icIndex: number }>;
@@ -4612,7 +4615,10 @@ export function lowerNativeFastPaths(
 	jumpTargets: ReadonlySet<number>,
 	conflicts: (ip: number) => boolean,
 	selection:
-		| { readonly kind: "select" }
+		| {
+				readonly kind: "select";
+				readonly stringConstants?: ReadonlyArray<ReadonlyArray<number>>;
+		  }
 		| {
 				readonly kind: "render";
 				readonly plans: NativeFastPathPlans;
@@ -4830,8 +4836,16 @@ export function lowerNativeFastPaths(
 				second = fn.instructions[ip + 1]!;
 			if (
 				first.opcode !== "LOAD_PROPERTY_STATIC" ||
-				second.opcode !== "LOAD_PROPERTY_STATIC" ||
-				first.object !== second.object ||
+				second.opcode !== "LOAD_PROPERTY_STATIC"
+			)
+				continue;
+			const prototypeMember =
+				first.dst === second.object &&
+				stringConstantEquals(selection.stringConstants?.[first.stringIndex], "prototype")
+					? second.stringIndex
+					: undefined;
+			if (
+				(prototypeMember === undefined && first.object !== second.object) ||
 				first.dst === first.object ||
 				representations[first.dst] !== "boxed" ||
 				representations[second.dst] !== "boxed" ||
@@ -4839,7 +4853,7 @@ export function lowerNativeFastPaths(
 				[ip, ip + 1].some(
 					(candidate) =>
 						conflicts(candidate) ||
-						!receiverObjectPossible(candidate) ||
+						(prototypeMember === undefined && !receiverObjectPossible(candidate)) ||
 						pairedArrayLoopActions.has(candidate) ||
 						propertyNumericUpdateActions.has(candidate) ||
 						propertyProjectionActions.has(candidate) ||
@@ -4850,6 +4864,7 @@ export function lowerNativeFastPaths(
 			propertyReadPairs.push(
 				Object.freeze({
 					id: ip,
+					...(prototypeMember === undefined ? {} : { prototypeMember }),
 					object: first.object,
 					loads: [
 						{ ip, icIndex: first.icIndex },
@@ -5712,7 +5727,7 @@ export function analyzeNativeFastPaths(
 		native.registerRepresentations,
 		jumpTargets,
 		(ip) => unavailable(ip) || !nativePlanKeepsOrdinaryLowering(native.instructions[ip]),
-		{ kind: "select" },
+		{ kind: "select", stringConstants },
 		indexedLoops,
 		(ip) => fusions.get(ip),
 		transparent,

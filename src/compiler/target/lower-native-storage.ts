@@ -2316,6 +2316,7 @@ export function validateNativeStorage(
 				return (
 					plan.id === expected.id &&
 					plan.object === expected.object &&
+					plan.prototypeMember === expected.prototypeMember &&
 					plan.fallback === expected.fallback &&
 					sameNumbers(plan.claimedIps, expected.claimedIps) &&
 					sameNumbers(plan.borrowedRegisters, expected.borrowedRegisters) &&

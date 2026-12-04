@@ -1841,9 +1841,10 @@ describe("emit-program-image instruction packing", () => {
 		const emit = (budget: number) =>
 			emitProgramTranslationUnitSources(image, {}, budget).join("\n");
 		expect(emit(60_000)).toMatch(
-			/mal_vm_call_function_call_direct_compiled\(vm, 1, mal_compiled_1,/,
+			/MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL\] && MAL_FUNCTION_INDEX_OF\([^)]+\) == 1\) \{[^}]*= mal_body_1\(vm,/,
 		);
 		const rejected = emit(15_000);
+		expect(rejected).not.toContain("mal_body_1(");
 		expect(rejected).not.toContain("mal_compiled_1");
 		expect(rejected).not.toContain("mal_vm_call_function_call_direct_compiled(");
 		expect(rejected).toMatch(/mal_vm_call_function_call_direct\(vm, 1,/);

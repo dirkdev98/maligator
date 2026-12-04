@@ -222,23 +222,14 @@ bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, v
     return false;
 }
 
-bool mal_object_register_constructor_layout_cache(
-    MalObject *constructor, MalObject *prototype, void *cache
+void mal_object_register_constructor_cache(
+    MalObject *constructor, MalObject *prototype, MalObject *holder, void *cache
 ) {
     mal_object_unregister_prototype_cache(cache);
     mal_object_mark_as_prototype(constructor);
     mal_object_mark_as_prototype(prototype);
-
-    MalPrototypeCacheDependency *constructor_dependency =
-        mal_prototype_dependency_alloc();
-    MAL_PERF_COUNT(prototype_dependency_register_nodes);
-    mal_prototype_dependency_link(constructor_dependency, constructor, cache);
-    for (MalObject *cursor = prototype; cursor != nullptr; cursor = mal_object_prototype(cursor)) {
-        MalPrototypeCacheDependency *dependency = mal_prototype_dependency_alloc();
-        MAL_PERF_COUNT(prototype_dependency_register_nodes);
-        mal_prototype_dependency_link(dependency, cursor, cache);
-    }
-    return true;
+    mal_prototype_dependency_link_chain(constructor, constructor, cache);
+    mal_prototype_dependency_link_chain(prototype, holder, cache);
 }
 
 void mal_object_release_idle_prototype_dependencies(void) {
