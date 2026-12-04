@@ -1406,8 +1406,8 @@ typedef struct MalInlineCache {
         // Exact current-realm primitive prototype for a primitive-value entry.
         const struct MalObject *prototype;
     };
-    // Exact VM-lifetime string atom cached. A computed-key site (o[k]) may vary;
-    // its slow probe canonicalizes collectable strings before comparing here.
+    // Computed sites can change keys. Only stable names, such as a program literal,
+    // a property atom or a retained symbol, can serve as untraced identities.
     MalValue key;
     // `value` caches a resolved property value for protector-gated modes and
     // dependency-registered inherited rows:
@@ -1427,6 +1427,8 @@ typedef struct MalInlineCache {
         const struct MalShape *alternate_missing_shape;
         // MAL_IC_MODE_INHERITED_TABLE: generation of the holder's entry handle.
         u64 table_handle_epoch;
+        // A super data row validates the identity stored in the holder's table.
+        u64 table_key_identity;
     };
     // For a watched-value entry, the exact watched
     // object the value belongs to. Shape is NOT a unique discriminator — the
@@ -1596,6 +1598,9 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH 20u
 #define MAL_IC_MODE_FUNCTION_METADATA 21u
 #define MAL_IC_MODE_PROTOTYPE_MEMBER 22u
+#define MAL_IC_MODE_SUPER_GETTER 23u
+#define MAL_IC_MODE_SUPER_SLOT 24u
+#define MAL_IC_MODE_SUPER_TABLE 25u
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
@@ -4944,7 +4949,13 @@ void mal_vm_op_init_global_vars(
 );
 
 /** Read `object`'s internal [[Prototype]] slot (null if none); never throws. */
-MalValue mal_vm_op_load_prototype(MalVm *vm, MalValue object_value);
+static inline MalValue mal_vm_op_load_prototype(MalValue object_value) {
+    if (mal_value_is_object(object_value)) {
+        MalObject *prototype = mal_object_prototype(mal_value_to_object(object_value));
+        if (prototype != nullptr) return mal_value_from_object(prototype);
+    }
+    return mal_value_new_null();
+}
 
 /** SetFunctionName: install the "name" data property (prefix 0=none, 1=get, 2=set). */
 void mal_vm_op_set_function_name(MalVm *vm, MalValue func, MalValue key, u8 prefix);
@@ -5356,14 +5367,39 @@ void mal_vm_op_store_super_property(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalValue receiver, bool strict
 );
 
-/**
- * `super.p` / `super[k]`: read from the super base but call any getter with the
- * caller's `this` (GetThisValue), not the base — ECMA-262 SuperProperty
- * evaluation (the thisValue component of the Super Reference is used).
- */
-MalValue mal_vm_op_load_super_property(
-    MalVm *vm, MalValue base, MalValue key_value, MalValue receiver
+MalValue mal_vm_load_super_property_miss(
+    MalVm *vm, MalValue base, MalValue key, MalValue receiver, MalInlineCache *ic
 );
+
+/** A Super Reference starts lookup at the home object's current prototype and calls with its own receiver. */
+static inline MalValue mal_vm_op_load_super_property(
+    MalVm *vm, MalValue base, MalValue key, MalValue receiver, MalInlineCache *ic
+) {
+    if (ic != nullptr && mal_value_is_object(base) && key == ic->key) {
+        const MalObject *object = mal_value_to_object(base);
+        if (object == ic->proto_object[0] && object->shape == ic->shape) {
+            switch (ic->mode) {
+                case MAL_IC_MODE_SUPER_GETTER: {
+                    if (mal_value_is_undefined(ic->value)) return MAL_VALUE_UNDEFINED;
+                    MalCompletion result = mal_vm_call_cached_checked(vm, ic->value, receiver, nullptr, 0);
+                    return result.kind == MAL_COMPLETION_NORMAL ? result.value : MAL_VALUE_UNDEFINED;
+                }
+                case MAL_IC_MODE_SUPER_SLOT:
+                    return mal_object_field_load(ic->proto_object[1], ic->slot);
+                case MAL_IC_MODE_SUPER_TABLE: {
+                    const MalTable *table = mal_object_overflow(ic->proto_object[1]);
+                    MalValue value;
+                    u8 flags;
+                    if (table != nullptr &&
+                        mal_table_identity_hint_read(table, ic->entry, ic->table_key_identity, &value, &flags))
+                        return value;
+                    break;
+                }
+            }
+        }
+    }
+    return mal_vm_load_super_property_miss(vm, base, key, receiver, ic);
+}
 
 /**
  * `super(a, b)`: construct `parent` with the derived new.target and BindThisValue

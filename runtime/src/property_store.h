@@ -81,9 +81,6 @@ MalPropertyLookup mal_property_lookup(const MalTable *table, MalKey key);
 /** Read only the payload needed by ordinary [[Get]]. */
 MalPropertyRead mal_property_read(const MalTable *table, MalKey key);
 
-/** Reuse an ordered entry index only while the current table row has the exact string key. */
-MalPropertyRead mal_property_read_string_hinted(const MalTable *table, MalValue key, void **hint);
-
 /** Ensure a property exists, initializing its descriptor only when inserted. */
 MalPropertyEnsure mal_property_ensure(
     MalTable *table, MalKey key, const MalPropertyDesc *initial

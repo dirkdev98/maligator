@@ -19264,13 +19264,12 @@ class NativeInstructionEmission {
 				];
 			}
 			case "LOAD_PROTOTYPE":
-				// Reads the internal [[Prototype]] slot directly (no proxy trap) — never throws.
 				return [
-					`r${instruction.dst} = mal_vm_op_load_prototype(vm, ${this.boxed(instruction.object)});`,
+					`r${instruction.dst} = mal_vm_op_load_prototype(${this.boxed(instruction.object)});`,
 				];
 			case "LOAD_SUPER_PROPERTY": {
 				const load = [
-					`r${instruction.dst} = mal_vm_op_load_super_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.receiver)});`,
+					`r${instruction.dst} = mal_vm_op_load_super_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.receiver)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]);`,
 					this.throwCheck(),
 				];
 				const collectionCall = this.context.superCollectionCallAction;

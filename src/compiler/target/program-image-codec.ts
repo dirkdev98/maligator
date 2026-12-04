@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 113;
+export const WIRE_VERSION = 114;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -2442,7 +2442,14 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 		case "STORE_SUPER_PROPERTY":
 			return { opcode, object: r.i32(), key: r.i32(), value: r.i32(), receiver: r.i32() };
 		case "LOAD_SUPER_PROPERTY":
-			return { opcode, dst: r.i32(), object: r.i32(), key: r.i32(), receiver: r.i32() };
+			return {
+				opcode,
+				dst: r.i32(),
+				object: r.i32(),
+				key: r.i32(),
+				receiver: r.i32(),
+				icIndex: -1,
+			};
 		case "LOAD_PROTOTYPE":
 			return { opcode, dst: r.i32(), object: r.i32() };
 		case "GET_ITERATOR":

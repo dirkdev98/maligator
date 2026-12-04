@@ -107,16 +107,6 @@ MalPropertyRead mal_property_read(const MalTable *table, MalKey key) {
     return mal_property_read_row(mal_table_handle_row(table, lookup.entry));
 }
 
-MalPropertyRead mal_property_read_string_hinted(const MalTable *table, MalValue key, void **hint) {
-    const MalTableEntry *row = mal_table_handle_row(table, *hint);
-    if (row == nullptr || (row->key & MAL_TABLE_IDENTITY_MASK) != (MAL_TABLE_STRING | (key & MAKS_PTR))) {
-        MalTableLookup lookup = mal_table_lookup(table, (MalKey) {.kind = MAL_KEY_STRING, .value = key});
-        *hint = lookup.entry;
-        row = mal_table_handle_row(table, lookup.entry);
-    }
-    return mal_property_read_row(row);
-}
-
 MalPropertyEnsure mal_property_ensure(
     MalTable *table, MalKey key, const MalPropertyDesc *initial
 ) {

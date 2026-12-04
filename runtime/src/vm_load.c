@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 113u
+#define WIRE_VERSION 114u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -1185,8 +1185,7 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->opcode = MAL_OP_LOAD_SUPER_PROPERTY;
             o->as.load_super_property.dst = rd_i32(r);
             o->as.load_super_property.object = rd_i32(r);
-            o->as.load_super_property.key = rd_i32(r);
-            o->as.load_super_property.receiver = rd_i32(r);
+            o->as.load_super_property.data_offset = rd_side_fixed(r, side_data, 2);
             return;
         case WIRE_LOAD_PROTOTYPE:
             o->opcode = MAL_OP_LOAD_PROTOTYPE;
@@ -1625,6 +1624,8 @@ static i32 *rd_property_cache_index(Rd *r, MalInstruction *instruction, I32Build
             return mal_vm_probe_read_kind_named((u8) side_data->data[offset + 1])
                 ? &side_data->data[offset + 3] : nullptr;
         }
+        case MAL_OP_LOAD_SUPER_PROPERTY:
+            return &instruction->as.load_super_property.ic_index;
         case MAL_OP_LOAD_PROPERTY:
             return &instruction->as.load_property.ic_index;
         case MAL_OP_LOAD_PROPERTY_STATIC:

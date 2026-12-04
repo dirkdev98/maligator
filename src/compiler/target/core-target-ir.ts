@@ -32,6 +32,7 @@ export function targetInstructionUsesPropertyCache(
 	instruction: CompilerInstruction,
 ): boolean {
 	return (
+		instruction.type === "loadSuperProperty" ||
 		instruction.type === "loadProperty" ||
 		instruction.type === "loadPropertyStatic" ||
 		instruction.type === "loadPropertyStaticShapeCase" ||

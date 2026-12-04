@@ -9940,26 +9940,44 @@ void mal_vm_op_store_super_property(
     }
 }
 
-MalValue mal_vm_op_load_super_property(
-    MalVm *vm, MalValue base, MalValue key_value, MalValue receiver
+static bool mal_vm_record_super_property(
+    MalObject *base, MalKey key, MalValue site_key, MalInlineCache *ic, MalPropertyDesc *resolved
 ) {
-    // A named own property on an ordinary super base needs no prototype walk.
-    // The getter still receives the original this, including when a method is borrowed.
-    if (mal_value_is_heap_type(base, MAL_HEAP_OBJECT) && mal_value_is_string(key_value) &&
-        mal_value_to_string(key_value)->array_index_impossible) {
-        MalObject *object = mal_value_to_object(base);
-        MalTable *table = mal_object_overflow(object);
-        if (table != nullptr && object->shape->inline_count == 0) {
-            MalPropertyRead read = mal_property_read_string_hinted(table, key_value, &vm->super_property_entry_hint);
-            if (read.kind == MAL_PROPERTY_READ_DATA) return read.value;
-            if (read.kind == MAL_PROPERTY_READ_ACCESSOR) {
-                if (!mal_value_is_callable(read.value)) return MAL_VALUE_UNDEFINED;
-                MalCompletion completion = mal_vm_call_cached_checked(vm, read.value, receiver, nullptr, 0);
-                return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
-            }
+    for (MalObject *holder = base; holder != nullptr; holder = mal_object_prototype(holder)) {
+        if (holder->header.type != MAL_HEAP_OBJECT &&
+            (holder->header.type != MAL_HEAP_FUNCTION_OBJECT ||
+             mal_vm_key_is_prototype(key) || mal_vm_key_is_legacy_function_property(key))) {
+            return false;
         }
+        MalPropertyLookup own = mal_object_get_own(holder, key);
+        if (!own.present) continue;
+        MalInlineCache row = {.shape = base->shape, .key = site_key, .proto_object = {base, holder}};
+        if (own.desc.flags & MAL_PROPERTY_ACCESSOR) {
+            row.mode = MAL_IC_MODE_SUPER_GETTER;
+            row.value = own.desc.getter;
+        } else if (own.entry != nullptr) {
+            row.mode = MAL_IC_MODE_SUPER_TABLE;
+            row.entry = own.entry;
+            const MalTableEntry *entry = mal_table_handle_row(mal_object_overflow(holder), own.entry);
+            row.table_key_identity = entry->key & MAL_TABLE_IDENTITY_MASK;
+        } else {
+            i32 index = mal_shape_find(holder->shape, key, MAL_SHAPE_FIND_LOAD_IC);
+            if (index < 0) return false;
+            row.mode = MAL_IC_MODE_SUPER_SLOT;
+            row.slot = holder->shape->props[index].slot;
+        }
+        // Shadowing anywhere from the base to the holder changes this resolution.
+        if (!mal_object_register_prototype_cache(base, holder, ic, true)) return false;
+        *ic = row;
+        *resolved = own.desc;
+        return true;
     }
+    return false;
+}
 
+MalValue mal_vm_load_super_property_miss(
+    MalVm *vm, MalValue base, MalValue key_value, MalValue receiver, MalInlineCache *ic
+) {
     if (mal_value_is_nil(base)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Cannot read properties of null or undefined");
@@ -9973,19 +9991,28 @@ MalValue mal_vm_op_load_super_property(
     MalValue out = MAL_VALUE_UNDEFINED;
     if (mal_vm_to_property_query(vm, key_value, &key)) {
         roots[1] = key.value;
-        mal_vm_get_property_with_receiver(vm, base, key, receiver, &out);
+        MalPropertyDesc resolved;
+        if (ic != nullptr && mal_value_is_object(base) &&
+            (key.kind == MAL_KEY_STRING || key.kind == MAL_KEY_SYMBOL) &&
+            mal_ic_key_is_stable(key_value) &&
+            mal_vm_record_super_property(mal_value_to_object(base), key, key_value, ic, &resolved)) {
+            mal_vm_desc_read(vm, resolved, receiver, &out);
+        } else {
+            mal_vm_get_property_with_receiver(vm, base, key, receiver, &out);
+        }
     }
     mal_gc_unroot(&span);
     return out;
 }
 
 void mal_op_load_super_property(MalCallable *callable, const MalInstruction *instruction) {
+    const i32 *data = mal_op_instruction_data(callable, instruction->as.load_super_property.data_offset);
     callable->registers[instruction->as.load_super_property.dst] =
         mal_vm_op_load_super_property(
             callable->vm,
             callable->registers[instruction->as.load_super_property.object],
-            callable->registers[instruction->as.load_super_property.key],
-            callable->registers[instruction->as.load_super_property.receiver]);
+            callable->registers[data[0]], callable->registers[data[1]],
+            mal_vm_property_ic_at(callable, instruction->as.load_super_property.ic_index));
 }
 
 void mal_op_store_super_property(MalCallable *callable, const MalInstruction *instruction) {
@@ -10408,23 +10435,9 @@ void mal_op_for_in_keys(MalCallable *callable, const MalInstruction *instruction
         mal_for_in_keys(callable->vm, callable->registers[instruction->as.for_in_keys.source]);
 }
 
-// Shared by the interpreter op and the native backend: read `object`'s internal
-// [[Prototype]] slot (super-property base resolution). Reads the slot directly —
-// no proxy [[GetPrototypeOf]] trap — so it never runs user code or throws.
-MalValue mal_vm_op_load_prototype(MalVm *vm, MalValue object_value) {
-    (void) vm;
-    if (mal_value_is_object(object_value)) {
-        MalObject *prototype = mal_object_get_prototype(mal_value_to_object(object_value));
-        if (prototype != nullptr) {
-            return mal_value_from_object(prototype);
-        }
-    }
-    return mal_value_new_null();
-}
-
 void mal_op_load_prototype(MalCallable *callable, const MalInstruction *instruction) {
     callable->registers[instruction->as.load_prototype.dst] =
-        mal_vm_op_load_prototype(callable->vm, callable->registers[instruction->as.load_prototype.object]);
+        mal_vm_op_load_prototype(callable->registers[instruction->as.load_prototype.object]);
 }
 
 /**

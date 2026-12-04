@@ -71,7 +71,7 @@ const instructions: Array<BytecodeInstruction> = [
 	{ opcode: "LOAD_INTRINSIC", dst: 6, intrinsic: "__arrayFlatMapAppend" },
 	{ opcode: "MOVE", dst: 7, src: 0 },
 	{ opcode: "BASE_CONSTRUCT_RESULT", dst: 7, receiver: 10, value: 3 },
-	{ opcode: "LOAD_SUPER_PROPERTY", dst: 7, object: 10, key: 3, receiver: 10 },
+	{ opcode: "LOAD_SUPER_PROPERTY", dst: 7, object: 10, key: 3, receiver: 10, icIndex: 3 },
 	{
 		opcode: "LOAD_PROPERTY_STATIC",
 		dst: 7,
@@ -2482,7 +2482,7 @@ describe("program-image-codec", () => {
 	});
 
 	it("rejects duplicate explicit property cache identities", () => {
-		expect(countPropertyIcSites(instructions)).toBe(3);
+		expect(countPropertyIcSites(instructions)).toBe(mainFn.propertyIcCount);
 		const invalidInstructions = instructions.map((instruction) =>
 			instruction.opcode === "LOAD_PROPERTY_STATIC"
 				? { ...instruction, icIndex: 1 }

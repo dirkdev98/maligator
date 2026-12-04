@@ -302,3 +302,30 @@ Object.defineProperty(replacement, "value", {
 	},
 });
 console.log("setter only", gauge.value);
+
+const readings = { value: 13 };
+const middle = Object.create(readings);
+Object.setPrototypeOf(Gauge.prototype, middle);
+console.log("inherited", gauge.value);
+readings.value = 17;
+console.log("updated holder", gauge.value);
+Object.defineProperty(middle, "value", {
+	configurable: true,
+	get() {
+		delete middle.value;
+		return this.reading;
+	},
+});
+console.log("self-deleting getter", readGauge.call({ reading: 19 }), gauge.value);
+Object.setPrototypeOf(
+	middle,
+	new Proxy(
+		{},
+		{
+			get(target, key, receiver) {
+				return receiver.reading + String(key).length;
+			},
+		},
+	),
+);
+console.log("inherited trap", readGauge.call({ reading: 23 }));

@@ -45,7 +45,6 @@ import {
 	MAX_STRING_CODE_UNITS,
 	MAX_STRING_CONCAT_INPUTS,
 	PROBE_READ_KINDS,
-	probeReadIsNamed,
 	probeReadKindIsNamed,
 } from "../shared/compiler-instruction.ts";
 import type {
@@ -1255,6 +1254,7 @@ export type BytecodeInstruction =
 	  }
 	| {
 			opcode: "LOAD_SUPER_PROPERTY";
+			icIndex: number;
 			dst: number;
 			object: number;
 			key: number;
@@ -1878,19 +1878,7 @@ export function countPropertyIcSites(
 ): number {
 	let count = 0;
 	for (const instruction of instructions) {
-		switch (instruction.opcode) {
-			case "LOAD_PROPERTY":
-			case "LOAD_PROPERTY_STATIC":
-			case "LOAD_PROPERTY_STATIC_ARRAY_LENGTH":
-			case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT":
-			case "LOAD_PROPERTY_STATIC_SHAPE_CASE":
-			case "STORE_PROPERTY":
-			case "STORE_PROPERTY_STATIC":
-			case "STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT":
-			case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
-				count++;
-				break;
-		}
+		if (vmInstructionUsesPropertyCache(instruction)) count++;
 	}
 	return count;
 }
@@ -4320,33 +4308,16 @@ function lowerExecutionFunctionToBytecode(
 								candidates,
 							};
 			}
-			switch (vmInstruction.opcode) {
-				case "PROBE_READ":
-					if (probeReadIsNamed(vmInstruction))
-						vmInstruction.icIndex = propertyCacheIndices.get(instruction)!;
-					break;
-				case "LOAD_PROPERTY":
-				case "LOAD_PROPERTY_STATIC":
-				case "LOAD_PROPERTY_STATIC_ARRAY_LENGTH":
-				case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT":
-				case "LOAD_PROPERTY_STATIC_SHAPE_CASE":
-				case "STORE_PROPERTY":
-				case "STORE_PROPERTY_STATIC":
-				case "STORE_PROPERTY_STATIC_KNOWN_OWN_SLOT":
-				case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
-					vmInstruction.icIndex = propertyCacheIndices.get(instruction)!;
-					break;
-				case "CREATE_OBJECT_SHAPED":
-					{
-						const index = shapeCacheIndices.get(instruction);
-						if (index === undefined)
-							throw new Error(
-								`Missing shaped-literal origin in function ${fn.functionIndex}`,
-							);
-						vmInstruction.shapeCacheIndex = index;
-						physicalLiteralShapeCount++;
-					}
-					break;
+			if (vmInstructionUsesPropertyCache(vmInstruction)) {
+				vmInstruction.icIndex = propertyCacheIndices.get(instruction)!;
+			} else if (vmInstruction.opcode === "CREATE_OBJECT_SHAPED") {
+				const index = shapeCacheIndices.get(instruction);
+				if (index === undefined)
+					throw new Error(
+						`Missing shaped-literal origin in function ${fn.functionIndex}`,
+					);
+				vmInstruction.shapeCacheIndex = index;
+				physicalLiteralShapeCount++;
 			}
 			instructions.push(vmInstruction);
 			positions.push(currentPos);
@@ -5017,6 +4988,7 @@ function lowerInstructionToBytecodeInstruction(
 		case "loadSuperProperty":
 			return {
 				opcode: "LOAD_SUPER_PROPERTY",
+				icIndex: -1,
 				dst: instruction.registers[0],
 				object: instruction.registers[1],
 				key: instruction.registers[2],

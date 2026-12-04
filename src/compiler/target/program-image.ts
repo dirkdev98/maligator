@@ -1530,6 +1530,7 @@ function propertyCacheMeaning(
 	instruction: Extract<BytecodeInstruction, { icIndex: number }>,
 ): string {
 	switch (instruction.opcode) {
+		case "LOAD_SUPER_PROPERTY":
 		case "LOAD_PROPERTY":
 		case "STORE_PROPERTY":
 			return instruction.opcode;
