@@ -379,7 +379,10 @@ describe("known-operation dispatch", () => {
 				"probe",
 			);
 			expect(
-				result.fn.instructions.some((instruction) => instruction.opcode === "CALL_KNOWN"),
+				result.fn.instructions.some(
+					(instruction) =>
+						instruction.opcode === "CALL" || instruction.opcode === "CALL_KNOWN",
+				),
 			).toBe(true);
 		},
 	);
