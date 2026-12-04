@@ -72,6 +72,27 @@ MalBigInt *mal_bigint_new(MalHeap *heap, i128 value) {
         value < 0 ? (u128) 0 - (u128) value : (u128) value);
 }
 
+// A wide value with `count` uninitialized trailing limbs. The caller writes them,
+// with a nonzero top limb, before it allocates again.
+static MalBigInt *bigint_alloc_wide(MalHeap *heap, i32 sign, u32 count, u64 **limbs) {
+    assert(count > 2);
+    if (count > MAL_BIGINT_MAX_DIGITS) {
+        bigint_size_error(heap);
+        return nullptr;
+    }
+    MalBigInt *result = mal_heap_try_alloc(
+        heap, sizeof(*result) + (usize) count * sizeof(u64), MAL_HEAP_BIGINT);
+    if (result == nullptr) {
+        bigint_oom(heap);
+        return nullptr;
+    }
+    result->sign = sign;
+    result->digit_count = count;
+    *limbs = (u64 *) (result + 1);
+    result->data.digits = *limbs;
+    return result;
+}
+
 MalBigInt *mal_bigint_from_digits(MalHeap *heap, i32 sign, const u64 *digits, u32 count) {
     count = normalized_count(digits, count);
     if (count <= 2) {
@@ -79,21 +100,9 @@ MalBigInt *mal_bigint_from_digits(MalHeap *heap, i32 sign, const u64 *digits, u3
         if (count == 2) magnitude |= (u128) digits[1] << 64;
         return bigint_from_inline(heap, sign, magnitude);
     }
-    if (count > MAL_BIGINT_MAX_DIGITS) {
-        bigint_size_error(heap);
-        return nullptr;
-    }
-    usize trailing = (usize) count * sizeof(u64);
-    MalBigInt *result = mal_heap_try_alloc(heap, sizeof(*result) + trailing, MAL_HEAP_BIGINT);
-    if (result == nullptr) {
-        bigint_oom(heap);
-        return nullptr;
-    }
-    result->sign = sign;
-    result->digit_count = count;
-    u64 *owned = (u64 *) (result + 1);
-    memcpy(owned, digits, trailing);
-    result->data.digits = owned;
+    u64 *owned;
+    MalBigInt *result = bigint_alloc_wide(heap, sign, count, &owned);
+    if (result != nullptr) memcpy(owned, digits, (usize) count * sizeof(u64));
     return result;
 }
 
@@ -810,34 +819,47 @@ MalBigInt *mal_bigint_shift(MalHeap *heap, const MalBigInt *value, const MalBigI
         bigint_size_error(heap);
         return nullptr;
     }
+    // Two-limb operands and results shift as one u128. A right shift has already
+    // returned unless its amount is below the bit length.
+    if (value->digit_count <= 2 && (right || length + amount <= 128)) {
+        u128 magnitude = mal_bigint_inline_magnitude(value);
+        if (!right) return bigint_from_inline(heap, value->sign, magnitude << amount);
+        // A negative value rounds toward negative infinity, so a discarded bit
+        // rounds its magnitude up.
+        bool inexact = value->sign < 0 && (magnitude & (((u128) 1 << amount) - 1)) != 0;
+        return bigint_from_inline(heap, value->sign, (magnitude >> amount) + inexact);
+    }
     u32 words = (u32) (amount / 64), bits = (u32) (amount % 64);
+    if (!right) {
+        // The exact bit length sizes the result, so its top limb is nonzero.
+        u32 count_out = (length + (u32) amount + 63) / 64;
+        u64 *limbs;
+        MalBigInt *result = bigint_alloc_wide(heap, value->sign, count_out, &limbs);
+        if (result == nullptr) return nullptr;
+        const u64 *digits = mal_bigint_digits(value);
+        for (u32 i = 0; i < words; i++) limbs[i] = 0;
+        u64 carry = 0;
+        for (u32 i = 0; i < value->digit_count; i++) {
+            limbs[words + i] = digits[i] << bits | carry;
+            carry = bits == 0 ? 0 : digits[i] >> (64 - bits);
+        }
+        if (words + value->digit_count < count_out) limbs[count_out - 1] = carry;
+        return result;
+    }
     BigBuffer buffer;
     buffer_init(&buffer);
     const u64 *digits = mal_bigint_digits(value);
-    if (!right) {
-        u32 count_out = (length + (u32) amount + 63) / 64;
-        if (!buffer_reserve(heap, &buffer, count_out)) return nullptr;
-        buffer.count = count_out;
-        memset(buffer.digits, 0, buffer.count * sizeof(u64));
-        u64 carry = 0;
-        for (u32 i = 0; i < value->digit_count; i++) {
-            buffer.digits[words + i] = digits[i] << bits | carry;
-            carry = bits == 0 ? 0 : digits[i] >> (64 - bits);
-        }
-        if (carry != 0) buffer.digits[words + value->digit_count] = carry;
-    } else {
-        u32 count_out = value->digit_count - words;
-        if (!buffer_reserve(heap, &buffer, count_out + 1)) return nullptr;
-        for (u32 i = 0; i < count_out; i++) {
-            u64 part = digits[i + words] >> bits;
-            if (bits != 0 && i + words + 1 < value->digit_count) part |= digits[i + words + 1] << (64 - bits);
-            buffer.digits[i] = part;
-        }
-        buffer.count = normalized_count(buffer.digits, count_out);
-        if (value->sign < 0 && magnitude_low_bits(value, (u32) amount)) {
-            u64 carry = increment_limbs(buffer.digits, buffer.count, 1);
-            if (carry != 0) buffer.digits[buffer.count++] = carry;
-        }
+    u32 count_out = value->digit_count - words;
+    if (!buffer_reserve(heap, &buffer, count_out + 1)) return nullptr;
+    for (u32 i = 0; i < count_out; i++) {
+        u64 part = digits[i + words] >> bits;
+        if (bits != 0 && i + words + 1 < value->digit_count) part |= digits[i + words + 1] << (64 - bits);
+        buffer.digits[i] = part;
+    }
+    buffer.count = normalized_count(buffer.digits, count_out);
+    if (value->sign < 0 && magnitude_low_bits(value, (u32) amount)) {
+        u64 carry = increment_limbs(buffer.digits, buffer.count, 1);
+        if (carry != 0) buffer.digits[buffer.count++] = carry;
     }
     return buffer_publish(heap, &buffer, value->sign);
 }

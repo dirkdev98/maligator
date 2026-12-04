@@ -6085,6 +6085,10 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
     if (mal_ops_is_number(left) && mal_ops_is_number(right)) {
         return mal_vm_binary_dispatch(vm, op, left, right);
     }
+    // ToNumeric returns a BigInt unchanged, so BigInt arithmetic skips the rooted path.
+    if (mal_value_is_bigint(left) && mal_value_is_bigint(right) && mal_vm_op_is_bigint_arith(op)) {
+        return mal_vm_bigint_arith(vm, op, left, right);
+    }
     // Neither operand needs coercion, so string concatenation skips the rooted path.
     if (op == MAL_BIN_ADD && vm->completion.kind != MAL_COMPLETION_THROW) {
         if (mal_value_is_string(left) && mal_value_is_string(right)) {
