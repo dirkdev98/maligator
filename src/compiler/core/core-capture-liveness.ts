@@ -206,6 +206,72 @@ function forwardOwnCapturedLoads(
 }
 
 /**
+ * Read an outer cell once per activation when only its owner's own body writes it.
+ * While a closure runs, that owner's activation is either finished or suspended
+ * beneath it, so no store can land between the closure's reads. Neither side may
+ * be a generator or async function: resuming the owner from inside the closure, or
+ * the closure from the owner, would interleave the two. One entry read leaves a
+ * loop over the cell a loop-invariant receiver.
+ */
+function hoistOuterCapturedLoads(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	foreignWrites: ReadonlySet<string>,
+	sites: ReadonlyArray<CoreInstructionId>,
+	edit: () => CoreEditor,
+): void {
+	const cells = new Map<string, Array<CoreInstructionId>>();
+	for (const instruction of sites) {
+		if (
+			!fn.isInstructionLive(instruction) ||
+			fn.instructionCode(instruction) !== Op.loadCaptured
+		)
+			continue;
+		const { functionIndex: owner, index } = fn.instructionAttributes(instruction);
+		if (
+			typeof owner !== "number" ||
+			typeof index !== "number" ||
+			owner < 0 ||
+			owner === fn.id ||
+			foreignWrites.has(key(owner, index)) ||
+			!program.hasFunction(coreFunctionId(owner))
+		)
+			continue;
+		const ownerFunction = program.function(coreFunctionId(owner));
+		if (ownerFunction.isAsync || ownerFunction.isGenerator) continue;
+		const address = key(owner, index);
+		const loads = cells.get(address);
+		if (loads === undefined) cells.set(address, [instruction]);
+		else loads.push(instruction);
+	}
+	for (const loads of cells.values()) {
+		if (loads.length < 2) continue;
+		const { functionIndex, index } = fn.instructionAttributes(loads[0]!);
+		const editor = edit();
+		const first = fn.blockFirstInstruction(fn.entry);
+		const {
+			outputs: [value],
+		} = editor.insertInstruction(
+			fn.entry,
+			first < 0 ? undefined : coreInstructionId(first),
+			"loadCaptured",
+			[],
+			{
+				attributes: { functionIndex, index },
+				sourcePosition: fn.instructionSourcePosition(loads[0]!),
+			},
+		);
+		for (const load of loads) {
+			editor.replaceValueUses(
+				fn.kernel.resultAt(fn.kernel.instructionResultStart(load)),
+				value!,
+			);
+			removeInstructionAndOwnedProof(editor, fn, load);
+		}
+	}
+}
+
+/**
  * Read a module evaluator's private lexical cells as SSA values. Only the evaluator
  * assigns them, and instantiation's dead-zone resets finish before it starts, so a
  * call cannot change them between the evaluator's own stores and loads.
@@ -672,6 +738,18 @@ export function forwardCoreCapturedLoads(
 		privateSlots,
 		edit,
 	);
+	// Pruning rounds index reads by their original sites, so only this pass adds one.
+	for (const id of functions) {
+		const fn = program.function(id);
+		if (fn.isAsync || fn.isGenerator) continue;
+		hoistOuterCapturedLoads(
+			program,
+			fn,
+			uses.foreignWrites,
+			sites.get(id)?.captures ?? [],
+			() => edit(id),
+		);
+	}
 	for (const editor of editors.values()) editor.commit();
 	return editors.size;
 }
