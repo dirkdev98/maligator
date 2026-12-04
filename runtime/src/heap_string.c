@@ -851,10 +851,16 @@ static bool mal_string_range_is_latin1(MalString *string, usize offset, usize le
 static void mal_string_copy_flat_part_latin1(const MalString *string, u8 *destination) {
     if (string->length == 0) return;
     MalStringSegment segment = mal_string_leaf_segment(string, 0, string->length);
-    if (segment.length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
+    if (segment.length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
         mal_string_copy_inline_latin1(destination, segment.latin1_units, segment.length);
-    else
+    } else if (segment.length <= 2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+        // The two fixed-size copies may overlap in the fresh result, and neither reads past the source.
+        usize tail = segment.length - MAL_STRING_INLINE_LATIN1_CODE_UNITS;
+        memcpy(destination, segment.latin1_units, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
+        memcpy(destination + tail, segment.latin1_units + tail, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
+    } else {
         memcpy(destination, segment.latin1_units, segment.length);
+    }
 }
 
 bool mal_string_new_parts_checked(
@@ -1353,18 +1359,18 @@ bool mal_string_new_cons_checked(MalHeap *heap, MalString *left, MalString *righ
 }
 
 bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right, MalString **out) {
+    if (left->length == 0 || right->length == 0) abort();
     usize length;
     if (!mal_checked_size_add(left->length, right->length, MAL_STRING_MAX_CODE_UNITS, &length)) {
         return false;
     }
-    if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS && left->length != 0 && right->length != 0) {
-        if (length <= 2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS && left->latin1 && right->latin1 &&
-            left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
-            MAL_STRING_CONCAT_TAIL mal_string_new_inline_latin1_concat(heap, left, right, out);
-        }
-        if (mal_string_appends(left, right)) {
-            MAL_STRING_CONCAT_TAIL mal_string_append(heap, left, right, out);
-        }
+    if (length > 4 && length <= 2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+        left->latin1 && right->latin1 &&
+        left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MAL_STRING_CONCAT_TAIL mal_string_new_inline_latin1_concat(heap, left, right, out);
+    }
+    if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS && mal_string_appends(left, right)) {
+        MAL_STRING_CONCAT_TAIL mal_string_append(heap, left, right, out);
     }
     return mal_string_new_cons_checked(heap, left, right, out);
 }

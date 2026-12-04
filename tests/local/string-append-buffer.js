@@ -6,6 +6,11 @@ function grow(seed, count, piece) {
 }
 
 const lines = [];
+for (const length of [16, 17, 31, 32, 33]) {
+	const bytes = Array.from({ length }, (_, i) => 0xc0 + i);
+	const part = String.fromCharCode(...bytes);
+	lines.push(part + "!", "?" + part, "(".concat(part, ")"));
+}
 const base = grow("start:", 80, (index) => `${index},`);
 const left = base + "LEFT";
 const right = base + "RIGHT";
