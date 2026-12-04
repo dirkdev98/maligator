@@ -858,6 +858,7 @@ function exactBuiltinReceiver(
 	receiverProof: NonNullable<
 		ReturnType<typeof exactBuiltinCallDescriptor>
 	>["receiverProof"],
+	kindMask: () => number,
 ): boolean {
 	const instruction = definingInstruction(fn, value);
 	if (instruction === undefined) return false;
@@ -877,7 +878,12 @@ function exactBuiltinReceiver(
 				fn.valueRepresentation(value) === "i32"
 			);
 		case "primitive-string":
-			return constant?.kind === "string";
+			// A primitive String has no own methods, so its method is the prototype's.
+			return (
+				constant?.kind === "string" ||
+				fn.valueRepresentation(value) === "string" ||
+				kindMask() === COMPILER_VALUE_KIND_STRING
+			);
 		case "fresh-array":
 		case "fresh-map":
 		case "fresh-set":
@@ -1197,6 +1203,7 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 							receiverRoot,
 							candidate.owner,
 							exact.receiverProof,
+							receiverKinds,
 						)) ||
 					constructedCollectionReceiver(fn, root, receiverRoot, candidate.receiver)
 				);
@@ -1263,7 +1270,13 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 					: undefined;
 			const exactRewrite =
 				exact !== undefined &&
-				exactBuiltinReceiver(fn, receiverRoot, descriptor.owner, exact.receiverProof) &&
+				exactBuiltinReceiver(
+					fn,
+					receiverRoot,
+					descriptor.owner,
+					exact.receiverProof,
+					receiverKinds,
+				) &&
 				compilerFactIsWorldInvariant(sharedIdentity) &&
 				sharedIdentity.value === descriptor.id &&
 				fn.kernel.instructionResultCount(property) === 1 &&
