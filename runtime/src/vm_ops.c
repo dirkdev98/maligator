@@ -6089,7 +6089,8 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
     if (mal_value_is_bigint(left) && mal_value_is_bigint(right) && mal_vm_op_is_bigint_arith(op)) {
         return mal_vm_bigint_arith(vm, op, left, right);
     }
-    // Neither operand needs coercion, so string concatenation skips the rooted path.
+    // ToPrimitive of a primitive is the identity. Addition still checks Symbols
+    // and performs ToString after deciding whether to concatenate.
     if (op == MAL_BIN_ADD && vm->completion.kind != MAL_COMPLETION_THROW) {
         if (mal_value_is_string(left) && mal_value_is_string(right)) {
             return mal_vm_concat_strings_known(
@@ -6098,6 +6099,10 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
         MalValue concatenated;
         if (mal_ops_try_add_string_int32(&vm->heap, left, right, &concatenated)) {
             return concatenated;
+        }
+        if ((mal_value_is_string(left) && !mal_value_is_object(right)) ||
+            (mal_value_is_string(right) && !mal_value_is_object(left))) {
+            return mal_vm_add(vm, left, right);
         }
     }
     // ToNumeric of a String runs no user code and cannot throw or collect, so numeric
@@ -6656,9 +6661,7 @@ bool mal_vm_to_string(MalVm *vm, MalValue value, MalString **out) {
         return false;
     }
 
-    *out = mal_value_is_boolean(primitive)
-        ? mal_intrinsic_hot_ascii(vm, mal_value_to_boolean(primitive) ? MAL_HOT_KEY_TRUE : MAL_HOT_KEY_FALSE)
-        : mal_ops_to_string(&vm->heap, primitive);
+    *out = mal_ops_to_string(&vm->heap, primitive);
     return *out != nullptr;
 }
 

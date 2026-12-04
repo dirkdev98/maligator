@@ -346,10 +346,6 @@ static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
         return mal_ops_string_from_ascii(heap, "null");
     }
 
-    if (mal_value_is_boolean(value)) {
-        return mal_ops_string_from_ascii(heap, mal_value_to_boolean(value) ? "true" : "false");
-    }
-
     if (mal_value_is_nan(value)) {
         return mal_ops_string_from_ascii(heap, "NaN");
     }
@@ -396,6 +392,10 @@ static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
 __attribute__((noinline)) MalString *mal_ops_to_string(MalHeap *heap, MalValue value) {
     if (mal_value_is_string(value)) {
         return mal_value_to_string(value);
+    }
+    if (mal_value_is_boolean(value)) {
+        return mal_intrinsic_hot_ascii(mal_vm_from_heap(heap),
+            mal_value_to_boolean(value) ? MAL_HOT_KEY_TRUE : MAL_HOT_KEY_FALSE);
     }
     // Collection keys expose integral Numbers as doubles. Both representations
     // have the same decimal spelling and can share the VM's small integer strings.
