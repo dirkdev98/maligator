@@ -1290,13 +1290,10 @@ static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
 // RegExpBuiltinExec's match decision from a lastIndex its caller has already applied,
 // for a result nobody reads: 1 on a match, which records the legacy statics, 0
 // without one, -1 with a pending throw.
-static int regexp_match_only(
-    MalVm *vm, void *matcher, u32 flag_bits, MalString *s, usize start
-) {
+static int regexp_match_only(MalVm *vm, void *matcher, MalString *s, usize start) {
     int32_t *match_caps = regexp_match_scratch(regexp_legacy_state(vm));
     int32_t ngroups = regexp_matcher_exec(vm, matcher, s, start, match_caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups <= 0) return ngroups < 0 ? -1 : 0;
-    if ((flag_bits & MAL_REGEXP_JS_STICKY) != 0 && (usize) match_caps[0] != start) return 0;
     if (ngroups <= 32) {
         regexp_legacy_record(vm, s, match_caps, ngroups);
         return 1;
@@ -1566,8 +1563,9 @@ static __attribute__((noinline)) MalValue regexp_builtin_exec_at(
     int32_t ngroups = regexp_matcher_exec(
         vm, re->matcher, s, (usize) last_index, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups < 0) return mal_value_new_undefined();
-    // Sticky requires the match to begin exactly at lastIndex.
-    if (ngroups == 0 || (sticky && caps[0] != (i32) last_index)) {
+    // The engine anchors a sticky search itself: at lastIndex, or in u or v mode at
+    // the lead of the surrogate pair whose trail lastIndex names.
+    if (ngroups == 0) {
         if (global || sticky) {
             if (!regexp_set_last_index(vm, r_value, 0)) {
                 return mal_value_new_undefined();
@@ -1869,7 +1867,7 @@ static inline bool regexp_canonical_last_index_is_number(const MalRegExpObject *
 static __attribute__((noinline)) MalValue regexp_canonical_test_from_start(
     MalVm *vm, MalRegExpObject *re, MalString *s
 ) {
-    int matched = regexp_match_only(vm, re->matcher, re->flag_bits, s, 0);
+    int matched = regexp_match_only(vm, re->matcher, s, 0);
     return matched < 0 ? mal_value_new_undefined() : mal_value_new_boolean(matched > 0);
 }
 
@@ -2029,7 +2027,6 @@ bool mal_regexp_literal_bind(
         site->first_units = template->first_units;
         site->pattern = pattern_string;
         site->flags = flags_string;
-        site->flag_bits = template->bits;
     }
     site->matcher = site->template_matcher;
     MAL_PERF_COUNT(regexp_literal_bindings);
@@ -2072,7 +2069,7 @@ MalValue mal_regexp_literal_test(MalVm *vm, const MalRegExpLiteralSite *site, Ma
     if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
         return mal_value_new_boolean(false);
     }
-    int matched = regexp_match_only(vm, site->matcher, site->flag_bits, s, 0);
+    int matched = regexp_match_only(vm, site->matcher, s, 0);
     return matched < 0 ? mal_value_new_undefined() : mal_value_new_boolean(matched > 0);
 }
 
@@ -2083,7 +2080,7 @@ MalValue mal_regexp_literal_exec(MalVm *vm, const MalRegExpLiteralSite *site, Ma
     if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
         return mal_value_new_null();
     }
-    int matched = regexp_match_only(vm, site->matcher, site->flag_bits, s, 0);
+    int matched = regexp_match_only(vm, site->matcher, s, 0);
     return matched < 0 ? mal_value_new_undefined()
         : matched > 0 ? mal_value_new_boolean(true) : mal_value_new_null();
 }

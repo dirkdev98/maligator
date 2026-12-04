@@ -97,4 +97,84 @@ for (const [name, [subject, pattern]] of Object.entries(splits)) {
 		units(subject.split(pattern, 2)),
 	];
 }
+const codeUnits = (text) =>
+	text === undefined || text === null
+		? null
+		: Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
+const trailSubjects = ["😀b", "\ud83d\ud83d\ude00", "x\ude00b", "😀"];
+const trailPatterns = {
+	notA: ["[^a]", ["gu", "yu", "gv", "g", "y"]],
+	empty: ["(?:)", ["gu", "yu", "gv", "g", "y"]],
+	optional: ["b?", ["gu", "yu", "g"]],
+	dot: [".", ["gu", "yu", "g"]],
+	astral: ["\\u{1F600}", ["gu", "yu"]],
+	caret: ["^", ["gu", "yu", "g"]],
+	dollar: ["$", ["gu", "g"]],
+	boundary: ["\\b", ["gu", "g"]],
+	lookbehind: ["(?<=\\ud83d)", ["gu", "g"]],
+	captured: ["(?<tag>[^a])", ["dgu", "dyu"]],
+};
+for (const [name, [source, flagsList]] of Object.entries(trailPatterns)) {
+	for (const flags of flagsList) {
+		const rows = [];
+		for (const subject of trailSubjects) {
+			for (let start = 0; start <= subject.length + 1; start++) {
+				const pattern = new RegExp(source, flags);
+				pattern.lastIndex = start;
+				const match = pattern.exec(subject);
+				const tester = new RegExp(source, flags);
+				tester.lastIndex = start;
+				rows.push([
+					match && match.index,
+					match && codeUnits(match[0]),
+					match?.indices?.groups?.tag ?? null,
+					pattern.lastIndex,
+					tester.test(subject),
+					tester.lastIndex,
+				]);
+			}
+		}
+		output[`trail.${name}.${flags}`] = rows;
+	}
+}
+const withLastIndex = (pattern, start) => {
+	pattern.lastIndex = start;
+	return pattern;
+};
+const trailStrings = {
+	matchSticky: () => {
+		const match = "😀b".match(withLastIndex(/[^a]/uy, 1));
+		return [match.index, codeUnits(match[0])];
+	},
+	matchGlobal: () => "😀b😀".match(withLastIndex(/(?:)/gu, 1)),
+	matchAllEmpty: () =>
+		[..."😀b😀".matchAll(withLastIndex(/(?:)/gu, 1))].map((match) => match.index),
+	matchAllClass: () =>
+		[..."😀b😀".matchAll(withLastIndex(/[^a]/gu, 1))].map((match) => [
+			match.index,
+			match[0].length,
+		]),
+	replaceStickyEmpty: () => "😀b".replace(withLastIndex(/(?:)/uy, 1), "-"),
+	replaceStickyClass: () =>
+		"😀b".replace(
+			withLastIndex(/[^a]/uy, 1),
+			(match, offset) => `<${match.length}@${offset}>`,
+		),
+	replaceGlobal: () => "😀b😀".replace(withLastIndex(/(?:)/gu, 3), "-"),
+	replaceAll: () => "😀b😀".replaceAll(withLastIndex(/[^a]/gu, 1), "-"),
+	search: () => {
+		const pattern = withLastIndex(/[^a]/gu, 1);
+		return ["😀b".search(pattern), pattern.lastIndex];
+	},
+	splitSticky: () => "😀b😀".split(withLastIndex(/b/uy, 1)),
+};
+for (const [name, run] of Object.entries(trailStrings)) {
+	const value = run();
+	output[`trailString.${name}`] =
+		typeof value === "string"
+			? codeUnits(value)
+			: Array.isArray(value) && value.every((part) => typeof part === "string")
+				? value.map(codeUnits)
+				: value;
+}
 console.log(JSON.stringify(output));

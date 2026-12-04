@@ -23,13 +23,16 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 15u
+#define MAL_REGEXP_ABI_VERSION 16u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
 
 /* Flag bitmask for mal_regexp_compile. The C side drives lastIndex and indices;
- * sticky mode restricts each execution to its supplied start position. */
+ * sticky mode restricts each execution to its start position. In u or v mode a
+ * start at the trail half of a surrogate pair begins at the pair's lead, as
+ * RegExpBuiltinExec starts the matcher at the code point holding lastIndex, so
+ * a match, sticky or not, may begin one unit before the supplied start. */
 #define MAL_REGEXP_FLAG_IGNORE_CASE  (1u << 0) /* i */
 #define MAL_REGEXP_FLAG_MULTILINE    (1u << 1) /* m */
 #define MAL_REGEXP_FLAG_DOT_ALL      (1u << 2) /* s */

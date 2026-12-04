@@ -28,7 +28,7 @@ use regress::{AsciiMatches, AsciiScratch, Flags, Match, Regex, WideScratch};
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 15;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 16;
 
 const EXEC_ASCII: u32 = 1 << 0;
 const EXEC_CACHE_HIT: u32 = 1 << 1;
@@ -2343,6 +2343,20 @@ fn starts_surrogate_pair<U: SubjectUnit>(subject: &[U], index: usize) -> bool {
             .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit.code_unit()))
 }
 
+/// The index a search from code unit `start` begins at. A Unicode-mode matcher reads
+/// code points, and RegExpBuiltinExec starts it at the code point holding lastIndex,
+/// so a start at the trail half of a surrogate pair moves back to the pair's lead,
+/// sticky searches included. A match can then begin one unit before the caller's
+/// start, as `mal_regexp.h` states. Latin-1 subjects hold no surrogates.
+#[inline(always)]
+fn code_point_start<U: SubjectUnit>(unicode_mode: bool, subject: &[U], start: usize) -> usize {
+    if unicode_mode && start != 0 && starts_surrogate_pair(subject, start - 1) {
+        start - 1
+    } else {
+        start
+    }
+}
+
 fn collect_fast<U: SubjectUnit>(
     cp: &mut CompiledPattern,
     subject: &[U],
@@ -2351,6 +2365,7 @@ fn collect_fast<U: SubjectUnit>(
 ) -> (usize, usize, usize) {
     let fast = cp.fast.as_ref().expect("fast plan exists");
     let unicode_mode = cp.unicode_mode;
+    start = code_point_start(unicode_mode, subject, start);
     let groups = fast.capture_count + 1;
     let stride = 2 * groups;
     let mut slots = 0;
@@ -2658,6 +2673,7 @@ pub unsafe extern "C" fn mal_regexp_exec_fast(
     };
     debug_assert!(start <= subject_len);
     let subj = unsafe { nullable_u16_slice(subject, subject_len) };
+    let start = code_point_start(cp.unicode_mode, subj, start);
     if cp.fast.is_none() {
         return if cp.preferred.is_some() {
             preferred_exec(cp, subj, start, caps_out)
@@ -2705,7 +2721,7 @@ pub unsafe extern "C" fn mal_regexp_exec(
     handle: *mut core::ffi::c_void,
     subject: *const u16,
     subject_len: usize,
-    start: usize,
+    mut start: usize,
     subject_identity: *const core::ffi::c_void,
     heap_identity: u64,
     heap_epoch: u32,
@@ -2716,11 +2732,12 @@ pub unsafe extern "C" fn mal_regexp_exec(
     // Allocation-free plans answer before the general path's frame and caches.
     if !handle.is_null() {
         let cp = unsafe { &mut *(handle as *mut CompiledPattern) };
+        let subj = unsafe { nullable_u16_slice(subject, subject_len) };
+        start = code_point_start(cp.unicode_mode, subj, start);
         if cp.fast.is_some() && start <= subject_len {
             if !execution_flags_out.is_null() {
                 unsafe { *execution_flags_out = EXEC_FAST };
             }
-            let subj = unsafe { nullable_u16_slice(subject, subject_len) };
             if fast_rejects_one_position(cp, subj, start) {
                 return 0;
             }
@@ -3840,6 +3857,93 @@ mod tests {
             assert_eq!(&captures[..slots], expected);
             unsafe { mal_regexp_release(compiled) };
         }
+    }
+
+    #[test]
+    fn unicode_searches_from_a_trail_surrogate_begin_at_its_pair() {
+        let (b, x) = (u16::from(b'b'), u16::from(b'x'));
+        let smile = [0xd83d, 0xde00];
+        let smile_b = [0xd83d, 0xde00, b];
+        let lone_trail = [x, 0xde00, b];
+        let lead_then_pair = [0xd83d, 0xd83d, 0xde00];
+        for (pattern, flags, subject, start, expected) in [
+            ("a?", FLAG_UNICODE, &smile_b[..], 1, Some((0, 0))),
+            ("a?", FLAG_UNICODE_SETS, &smile_b, 1, Some((0, 0))),
+            ("a?", 0, &smile_b, 1, Some((1, 1))),
+            ("a?", FLAG_UNICODE, &smile_b, 2, Some((2, 2))),
+            ("[^a]", FLAG_UNICODE, &smile_b, 1, Some((0, 2))),
+            (
+                "[^a]",
+                FLAG_UNICODE | FLAG_STICKY,
+                &smile_b,
+                1,
+                Some((0, 2)),
+            ),
+            ("[^a]", FLAG_STICKY, &smile_b, 1, Some((1, 2))),
+            ("\\u{1F600}", FLAG_UNICODE, &smile, 1, Some((0, 2))),
+            ("^", FLAG_UNICODE, &smile, 1, Some((0, 0))),
+            ("[^a]", FLAG_UNICODE, &lone_trail, 1, Some((1, 2))),
+            ("[^a]", FLAG_UNICODE, &lead_then_pair, 2, Some((1, 3))),
+            ("b", FLAG_UNICODE | FLAG_STICKY, &smile_b, 1, None),
+        ] {
+            let compiled = unsafe { handle(&utf16(pattern), flags) };
+            assert!(!compiled.is_null());
+            let range = |count: i32, caps: &[i32]| (count > 0).then(|| (caps[0], caps[1]));
+            let mut caps = [-1; FAST_CAPTURE_SLOTS];
+            let fast = unsafe {
+                mal_regexp_exec_fast(
+                    compiled,
+                    subject.as_ptr(),
+                    subject.len(),
+                    start,
+                    caps.as_mut_ptr(),
+                )
+            };
+            if fast != EXEC_NO_FAST_PLAN {
+                assert_eq!(
+                    range(fast, &caps),
+                    expected,
+                    "fast /{pattern}/ from {start}"
+                );
+            }
+            let mut caps = [-1; FAST_CAPTURE_SLOTS];
+            let count = unsafe {
+                mal_regexp_exec(
+                    compiled,
+                    subject.as_ptr(),
+                    subject.len(),
+                    start,
+                    core::ptr::null(),
+                    0,
+                    0,
+                    caps.as_mut_ptr(),
+                    caps.len() as i32,
+                    core::ptr::null_mut(),
+                )
+            };
+            assert_eq!(range(count, &caps), expected, "/{pattern}/ from {start}");
+            unsafe { mal_regexp_release(compiled) };
+        }
+        let compiled = unsafe { handle(&utf16("a?"), FLAG_UNICODE) };
+        let subject = [0xd83d, 0xde00, u16::from(b'a')];
+        let mut captures = [-1; 16];
+        let (mut slots, mut next, mut attempts) = (0, 0, 0);
+        unsafe {
+            mal_regexp_collect_fast(
+                compiled,
+                subject.as_ptr().cast(),
+                subject.len(),
+                0,
+                1,
+                captures.as_mut_ptr(),
+                captures.len(),
+                &mut slots,
+                &mut next,
+                &mut attempts,
+            )
+        };
+        assert_eq!(&captures[..slots], &[0, 0, 2, 3, 3, 3]);
+        unsafe { mal_regexp_release(compiled) };
     }
 
     #[test]

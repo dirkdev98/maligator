@@ -112,7 +112,6 @@ typedef struct MalRegExpLiteralSite {
     const struct MalRegExpFirstUnits *first_units;
     MalString *pattern;
     MalString *flags;
-    u32 flag_bits;
 } MalRegExpLiteralSite;
 
 /**
