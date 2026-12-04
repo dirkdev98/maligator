@@ -128,4 +128,51 @@ check(
 	"nested prototype invariants",
 );
 
+const pairs = [];
+for (let i = 0; i < 3; i++) {
+	const target = new Proxy({ index: i }, {});
+	pairs.push(
+		Proxy.revocable(target, {
+			get: (t, key) => (key === "index" ? t.index * 10 : t[key]),
+		}),
+	);
+}
+gc();
+for (const [index, pair] of pairs.entries()) {
+	const proxy = Object.getOwnPropertyDescriptor(pair, "proxy");
+	const revoke = Object.getOwnPropertyDescriptor(pair, "revoke");
+	check(
+		Object.keys(pair).join() === "proxy,revoke" &&
+			Object.getPrototypeOf(pair) === Object.prototype &&
+			proxy.writable &&
+			proxy.enumerable &&
+			proxy.configurable &&
+			revoke.writable &&
+			revoke.enumerable &&
+			revoke.configurable,
+		"revocable result layout",
+	);
+	check(
+		pair.revoke.name === "" && pair.revoke.length === 0 && !("prototype" in pair.revoke),
+		"revoke function metadata",
+	);
+	check(pair.proxy.index === index * 10, "revocable proxy of a proxy target");
+	check(
+		pair.revoke !== pairs[(index + 1) % pairs.length].revoke,
+		"distinct revoke functions",
+	);
+}
+pairs[0].revoke();
+pairs[0].revoke();
+let revokedError;
+try {
+	pairs[0].proxy.index;
+} catch (error) {
+	revokedError = error;
+}
+check(
+	revokedError instanceof TypeError && pairs[1].proxy.index === 10,
+	"revoking one pair leaves the others",
+);
+
 console.log("proxy-revocation PASS");

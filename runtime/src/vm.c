@@ -811,6 +811,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->launch = (MalHostLaunchContext) {0};
     vm->iterator_result_shape = nullptr;
     vm->uint8_set_from_result_shape = nullptr;
+    vm->proxy_revocable_result_shape = nullptr;
     vm->data_descriptor_shape = nullptr;
     vm->accessor_descriptor_shape = nullptr;
     vm->regexp_instance_shape = nullptr;

@@ -70,31 +70,30 @@ static MalValue mal_builtin_proxy_revocable(MalVm *vm, MalValue this_value, cons
     MalNativeFunctionObject *revoke = mal_native_function_object_new_with_slots(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, ""),
+        mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY),
         mal_builtin_proxy_revoke,
         revoke_slots,
         1
     );
 
+    if (vm->proxy_revocable_result_shape == nullptr) {
+        MalString *keys[2] = {
+            mal_intrinsic_ascii(vm, "proxy"),
+            mal_intrinsic_ascii(vm, "revoke"),
+        };
+        vm->proxy_revocable_result_shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
+    }
     MalValue values[2] = {
         proxy_value,
         mal_value_from_native_function_object(revoke),
     };
-    MalRootSpan values_span;
-    mal_gc_root(&values_span, values, 2);
-    MalString *keys[2] = {
-        mal_intrinsic_ascii(vm, "proxy"),
-        mal_intrinsic_ascii(vm, "revoke"),
-    };
-    MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, 2);
-    MalObject *result = mal_object_new_shaped(
+    // Allocation cannot collect before the local value pair is copied into the cell.
+    return mal_value_from_object(mal_object_new_shaped(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        shape,
+        vm->proxy_revocable_result_shape,
         values,
-        2);
-    mal_gc_unroot(&values_span);
-    return mal_value_from_object(result);
+        2));
 }
 
 void mal_builtin_proxy_install(MalVm *vm) {
