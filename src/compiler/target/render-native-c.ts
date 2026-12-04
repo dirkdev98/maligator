@@ -14938,7 +14938,7 @@ class NativeInstructionEmission {
 							this.callPoll(),
 						];
 					} else if (kind === COMPILER_VALUE_KIND_STRING) {
-						const parsed = `mal_ops_string_range_to_number(mal_value_to_string(${input}), 0, mal_value_to_string(${input})->length)`;
+						const parsed = `mal_ops_string_value_to_number(mal_value_to_string(${input}))`;
 						guard = "true";
 						direct = [
 							`r${instruction.dst} = ${this.callValue(instruction.dst, parsed)};`,
@@ -14950,12 +14950,23 @@ class NativeInstructionEmission {
 						this.context.nativeRegExpExecProjectionAction?.role !== "number" &&
 						this.context.nativeRegExpIteratorProjectionAction?.role !== "number"
 					) {
+						// StringToNumber runs no user code and cannot throw, so a String
+						// argument also stays off the native call.
+						const string = (kind & COMPILER_VALUE_KIND_STRING) !== 0;
+						const covered =
+							COMPILER_VALUE_KIND_NUMBER | (string ? COMPILER_VALUE_KIND_STRING : 0);
+						const isNumber = `mal_ops_is_number(${input})`;
 						guard =
-							kind === COMPILER_VALUE_KIND_NUMBER
+							(kind & ~covered) === 0
 								? "true"
-								: `mal_ops_is_number(${input})`;
+								: string
+									? `(${isNumber} || mal_value_is_string(${input}))`
+									: isNumber;
+						const value = string
+							? `(${isNumber} ? ${input} : mal_ops_string_value_to_number(mal_value_to_string(${input})))`
+							: input;
 						direct = [
-							`r${instruction.dst} = ${this.callValue(instruction.dst, input)};`,
+							`r${instruction.dst} = ${this.callValue(instruction.dst, value)};`,
 							this.callPoll(),
 						];
 					}
