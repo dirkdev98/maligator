@@ -62,14 +62,27 @@ export function confirmation(
 	)
 		return "inconclusive";
 	const { pairs } = measurement;
-	for (const engine of ["node", "production"] as const) {
-		const samples = pairs.map((pair) => pair[engine][phase]);
-		if (Math.max(...samples) > 1.5 * Math.min(...samples)) return "inconclusive";
-	}
-	const ratios = pairs.map((pair) => phaseRatio(pair, phase));
-	if (ratios.every((ratio) => ratio !== undefined && ratio >= slowdownThreshold))
+	const ratios = pairs
+		.map((pair) => phaseRatio(pair, phase))
+		.filter((ratio) => ratio !== undefined);
+	if (ratios.length !== pairs.length) return "inconclusive";
+	const node = pairs.map((pair) => pair.node[phase]);
+	const production = pairs.map((pair) => pair.production[phase]);
+	// Stable samples let the paired ratios decide. Noisy samples still decide when even
+	// the least favorable pairing of one engine's sample with the other's stays on the
+	// same side of the threshold, so a noisy Node runner cannot keep a fixed case open.
+	const stable = [node, production].every(
+		(samples) => Math.max(...samples) <= 1.5 * Math.min(...samples),
+	);
+	if (
+		ratios.every((ratio) => ratio >= slowdownThreshold) &&
+		(stable || Math.min(...production) >= slowdownThreshold * Math.max(...node))
+	)
 		return "cliff";
-	if (ratios.every((ratio) => ratio !== undefined && ratio < slowdownThreshold))
+	if (
+		ratios.every((ratio) => ratio < slowdownThreshold) &&
+		(stable || Math.max(...production) < slowdownThreshold * Math.min(...node))
+	)
 		return "under";
 	return "inconclusive";
 }

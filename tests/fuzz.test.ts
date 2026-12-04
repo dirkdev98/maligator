@@ -430,6 +430,17 @@ it("rejects noisy confirmations even if every paired ratio meets the threshold",
 	expect(confirmation(series(slow, slow, longer, slow), "after")).toBe("inconclusive");
 });
 
+it("decides noisy samples when every cross pairing stays on one side of the threshold", () => {
+	const recovered = samplePair(1, 1.2);
+	const slowNode = samplePair(1.6, 1.2);
+	expect(confirmation(series(recovered, recovered, slowNode, recovered), "after")).toBe(
+		"under",
+	);
+	const cliff = samplePair(1, 5);
+	const slowNodeCliff = samplePair(1.6, 5);
+	expect(confirmation(series(cliff, cliff, slowNodeCliff, cliff), "after")).toBe("cliff");
+});
+
 it("groups literal variants of the same operation, phase and transition", () => {
 	const seed = seedFor(
 		(p) =>
