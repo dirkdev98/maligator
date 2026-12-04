@@ -155,6 +155,12 @@ impl FastClass {
         self.low == [0; 4] && self.high.is_empty()
     }
 
+    fn intersects_surrogates(&self) -> bool {
+        self.high
+            .iter()
+            .any(|&(first, last)| first <= 0xdfff && last >= 0xd800)
+    }
+
     fn intersects(&self, other: &Self) -> bool {
         if self.low.iter().zip(&other.low).any(|(a, b)| a & b != 0) {
             return true;
@@ -489,23 +495,40 @@ impl FastPattern {
                 } => {
                     position = Self::repeat_end(class, *min, *max, subject, position)?;
                 }
-                // A capture around one repeat, such as `([a-z]+)`, needs no nested sequence.
+                // A capture around one literal or repeat, such as `([a-z]+)` or `(a)?`,
+                // needs no nested sequence; skipping it clears only its own slots.
                 FastNode::Group {
                     body,
                     capture: Some(index),
-                    optional: false,
+                    optional,
                     ..
-                } if matches!(body.as_ref(), [FastNode::Repeat { .. }]) => {
-                    let [FastNode::Repeat {
-                        class, min, max, ..
-                    }] = body.as_ref()
-                    else {
-                        unreachable!()
+                } if matches!(
+                    body.as_ref(),
+                    [FastNode::Repeat { .. } | FastNode::Literal(_)]
+                ) =>
+                {
+                    let end = match body.as_ref() {
+                        [FastNode::Repeat {
+                            class, min, max, ..
+                        }] => Self::repeat_end(class, *min, *max, subject, position),
+                        [FastNode::Literal(literal)] => {
+                            Self::literal_matches_at(literal, subject, position)
+                                .then(|| position + literal.len())
+                        }
+                        _ => unreachable!(),
                     };
-                    let end = Self::repeat_end(class, *min, *max, subject, position)?;
-                    captures[index * 2] = position as i32;
-                    captures[index * 2 + 1] = end as i32;
-                    position = end;
+                    match end {
+                        Some(end) => {
+                            captures[index * 2] = position as i32;
+                            captures[index * 2 + 1] = end as i32;
+                            position = end;
+                        }
+                        None if *optional => {
+                            captures[index * 2] = -1;
+                            captures[index * 2 + 1] = -1;
+                        }
+                        None => return None,
+                    }
                 }
                 FastNode::Group {
                     body,
@@ -1730,8 +1753,34 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
     Some(())
 }
 
+/// Under `u` the general engine reads code points while a plan reads code units.
+/// They agree when no plan unit is a surrogate: a pair or lone surrogate then fails
+/// every atom either way, and an empty match between a pair's halves is reached
+/// only after the same empty match at the pair's start.
+fn fast_nodes_avoid_surrogates(nodes: &[FastNode]) -> bool {
+    nodes.iter().all(|node| match node {
+        FastNode::Literal(units) => units.iter().all(|unit| !(0xd800..=0xdfff).contains(unit)),
+        FastNode::Repeat { class, .. } | FastNode::EndOrClass(class) => {
+            !class.intersects_surrogates()
+        }
+        FastNode::Group { body, .. } | FastNode::Loop { body, .. } => {
+            fast_nodes_avoid_surrogates(body)
+        }
+        FastNode::Alternation { alternatives } => alternatives
+            .iter()
+            .all(|(body, _)| fast_nodes_avoid_surrogates(body)),
+        FastNode::End => true,
+    })
+}
+
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
-    if units.is_empty() || flags & COMPILE_FLAGS & !FLAG_IGNORE_CASE != 0 {
+    let unicode = flags & FLAG_UNICODE != 0;
+    // Unicode ignore-case canonicalizes through simple case folding, which maps
+    // non-ASCII code points such as U+017F onto ASCII letters.
+    if units.is_empty()
+        || flags & COMPILE_FLAGS & !(FLAG_IGNORE_CASE | FLAG_UNICODE) != 0
+        || (unicode && flags & FLAG_IGNORE_CASE != 0)
+    {
         return None;
     }
     let anchored_start = units[0] == u16::from(b'^');
@@ -1756,7 +1805,10 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
             nodes.truncate(last + 1);
         }
     }
-    if parser.position != units.len() || nodes.is_empty() {
+    if parser.position != units.len()
+        || nodes.is_empty()
+        || (unicode && !fast_nodes_avoid_surrogates(&nodes))
+    {
         return None;
     }
     let preferred = !fast_nodes_are_greedy_safe(
@@ -2282,6 +2334,15 @@ fn fast_exec<U: SubjectUnit>(
     unsafe { copy_cached_captures(&cp.fast_last_captures, groups, caps_out, caps_cap) }
 }
 
+fn starts_surrogate_pair<U: SubjectUnit>(subject: &[U], index: usize) -> bool {
+    subject
+        .get(index)
+        .is_some_and(|unit| (0xd800..=0xdbff).contains(&unit.code_unit()))
+        && subject
+            .get(index + 1)
+            .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit.code_unit()))
+}
+
 fn collect_fast<U: SubjectUnit>(
     cp: &mut CompiledPattern,
     subject: &[U],
@@ -2289,6 +2350,7 @@ fn collect_fast<U: SubjectUnit>(
     output: &mut [i32],
 ) -> (usize, usize, usize) {
     let fast = cp.fast.as_ref().expect("fast plan exists");
+    let unicode_mode = cp.unicode_mode;
     let groups = fast.capture_count + 1;
     let stride = 2 * groups;
     let mut slots = 0;
@@ -2305,7 +2367,13 @@ fn collect_fast<U: SubjectUnit>(
         slots += stride;
         let begin = cp.fast_last_captures[0] as usize;
         let end = cp.fast_last_captures[1] as usize;
-        start = if end == begin { end + 1 } else { end };
+        start = if end != begin {
+            end
+        } else if unicode_mode && starts_surrogate_pair(subject, end) {
+            end + 2
+        } else {
+            end + 1
+        };
     }
     (slots, start, attempts)
 }
@@ -2326,8 +2394,8 @@ pub unsafe extern "C" fn mal_regexp_lacks_prefix_byte(
         && u8::find_unit(unsafe { nullable_slice(subject, len) }, 0, prefix.unit).is_none()
 }
 
-/// Collects only plans whose matching and empty-match advancement use code units.
-/// The caller owns protocol effects and consumes each batch before any reentry.
+/// Advances past an empty match as AdvanceStringIndex does. The caller owns
+/// protocol effects and consumes each batch before any reentry.
 #[no_mangle]
 pub unsafe extern "C" fn mal_regexp_collect_fast(
     handle: *mut core::ffi::c_void,
@@ -3151,8 +3219,8 @@ mod tests {
     }
 
     #[test]
-    fn batch_declines_general_and_unicode_plans_without_replacing_the_last_match() {
-        for (pattern, flags) in [(r"a+?a", 0), (r"a", FLAG_UNICODE)] {
+    fn batch_declines_patterns_without_a_plan_without_replacing_the_last_match() {
+        for (pattern, flags) in [(r"a+?a", 0), (r"[^b]", FLAG_UNICODE)] {
             let pattern = utf16(pattern);
             let compiled = unsafe { handle(&pattern, flags) };
             let subject = utf16("aaa");
@@ -3727,8 +3795,51 @@ mod tests {
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b*)"), 0).is_none());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|(b))"), 0).is_none());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_MULTILINE).is_none());
-        assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE).is_some());
+        assert!(compile_fast_pattern(&utf16(r"a(?=$|[^b])"), FLAG_UNICODE).is_none());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE_SETS).is_none());
+    }
+
+    #[test]
+    fn unicode_plans_exclude_units_that_can_be_surrogates() {
+        assert!(compile_fast_pattern(&utf16("(a)?b"), FLAG_UNICODE).is_some());
+        assert!(compile_fast_pattern(&utf16(r"[\u0100-\ud7ff]+"), FLAG_UNICODE).is_some());
+        assert!(compile_fast_pattern(&utf16("a\u{1F600}"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16(r"a\ud83d\ude00"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16(r"\ud800"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[\u0100-\ud800]"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16(r"(?:a|\S)"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16("a"), FLAG_UNICODE | FLAG_IGNORE_CASE).is_none());
+    }
+
+    #[test]
+    fn unicode_batches_step_over_a_surrogate_pair_after_an_empty_match() {
+        let pattern = utf16("a?");
+        for (flags, expected) in [
+            (FLAG_UNICODE, &[0, 0, 2, 3, 3, 3][..]),
+            (0, &[0, 0, 1, 1, 2, 3, 3, 3][..]),
+        ] {
+            let compiled = unsafe { handle(&pattern, flags) };
+            let subject = [0xd83d, 0xde00, u16::from(b'a')];
+            let mut captures = [-1; 16];
+            let (mut slots, mut next, mut attempts) = (0, 0, 0);
+            unsafe {
+                mal_regexp_collect_fast(
+                    compiled,
+                    subject.as_ptr().cast(),
+                    subject.len(),
+                    0,
+                    0,
+                    captures.as_mut_ptr(),
+                    captures.len(),
+                    &mut slots,
+                    &mut next,
+                    &mut attempts,
+                )
+            };
+            assert_eq!(&captures[..slots], expected);
+            unsafe { mal_regexp_release(compiled) };
+        }
     }
 
     #[test]
