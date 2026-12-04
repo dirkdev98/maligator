@@ -4982,22 +4982,15 @@ static MalValue mal_builtin_string_pad_impl(MalVm *vm, MalValue this_value, cons
     return result;
 }
 
-static MalValue mal_builtin_string_pad_range_numeric(
-    MalVm *vm, MalString *string, usize start, usize end,
-    f64 raw_target, MalValue filler, bool pad_start
+MalValue mal_builtin_string_pad_range_to_length(
+    MalVm *vm, MalString *string, usize start, usize length,
+    f64 target_length, MalValue filler, bool pad_start
 ) {
-    usize length = end - start;
-    raw_target = mal_ops_number_to_length(raw_target);
-    // Text that already reaches the target is the result itself, before the filler is
-    // converted, and returning it needs neither roots nor an allocation.
-    if (raw_target <= (f64) length && start == 0 && length == mal_string_length(string)) {
-        return mal_value_from_string(string);
-    }
     MalValue roots[2] = {mal_value_from_string(string), filler};
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 2);
     MalValue result = mal_value_new_undefined();
-    if (raw_target <= (f64) length) {
+    if (target_length <= (f64) length) {
         result = mal_builtin_string_slice(vm, mal_value_to_string(roots[0]), start, length);
         goto done;
     }
@@ -5015,12 +5008,12 @@ static MalValue mal_builtin_string_pad_range_numeric(
         goto done;
     }
 
-    if (raw_target > (f64) MAL_STRING_MAX_CODE_UNITS) {
+    if (target_length > (f64) MAL_STRING_MAX_CODE_UNITS) {
         mal_builtin_string_throw_length(vm);
         goto done;
     }
 
-    usize target = (usize) raw_target;
+    usize target = (usize) target_length;
     if (length == 0 && target == pad_length) {
         result = roots[1];
         goto done;
@@ -5040,10 +5033,6 @@ static MalValue mal_builtin_string_pad_range_numeric(
 done:
     mal_gc_unroot(&root_span);
     return result;
-}
-
-MalValue mal_builtin_string_pad_numeric(MalVm *vm, MalString *string, f64 target, MalValue filler, bool pad_start) {
-    return mal_builtin_string_pad_range_numeric(vm, string, 0, mal_string_length(string), target, filler, pad_start);
 }
 
 static MalValue mal_builtin_string_prototype_pad_start(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -5071,7 +5060,11 @@ bool mal_builtin_string_span_pad(
         !mal_ops_try_primitive_to_number(target_value, &target)) return false;
     if (pad_start) MAL_PERF_COUNT(string_span_pad_start_calls);
     else MAL_PERF_COUNT(string_span_pad_end_calls);
-    *out = mal_builtin_string_pad_range_numeric(vm, mal_value_to_string(subject), start, end, target, filler, pad_start);
+    MalString *string = mal_value_to_string(subject);
+    *out = start == 0 && end == mal_string_length(string)
+        ? mal_builtin_string_pad_numeric(vm, string, target, filler, pad_start)
+        : mal_builtin_string_pad_range_to_length(vm, string, start, end - start,
+            mal_ops_number_to_length(target), filler, pad_start);
     return true;
 }
 

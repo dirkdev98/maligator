@@ -454,7 +454,21 @@ bool mal_builtin_string_span_repeat(
 
 MalValue mal_builtin_string_from_codes_numbers(MalVm *vm, const f64 *numbers, i32 count, bool code_points);
 
-MalValue mal_builtin_string_pad_numeric(MalVm *vm, MalString *string, f64 target, MalValue fill, bool pad_start);
+MalValue mal_builtin_string_pad_range_to_length(
+    MalVm *vm, MalString *string, usize start, usize length, f64 target_length, MalValue filler, bool pad_start
+);
+
+/** A whole string that meets the requested width is returned before filler coercion.
+ * Keep that decision at the caller so constant widths fold into a code-unit length test. */
+static inline MalValue mal_builtin_string_pad_numeric(
+    MalVm *vm, MalString *string, f64 target, MalValue filler, bool pad_start
+) {
+    usize length = mal_string_length(string);
+    f64 target_length = mal_ops_number_to_length(target);
+    if (target_length <= (f64) length) return mal_value_from_string(string);
+    return mal_builtin_string_pad_range_to_length(vm, string, 0, length, target_length, filler, pad_start);
+}
+
 // Guard misses have no effects; admitted calls may coerce the rooted filler, allocate or throw.
 bool mal_builtin_string_span_pad(
     MalVm *vm, MalValue callee, bool locked, MalValue subject, usize start, usize end,
