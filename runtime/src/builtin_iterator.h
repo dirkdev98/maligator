@@ -39,17 +39,29 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
     const MalIteratorRecord *record, MalIteratorCursorProtocol protocol);
 
 /**
- * A for-of over an exact Array or a primitive String whose %ArrayIterator% or
- * %StringIterator% has not been allocated. The compiled iterator register holds the
- * source, which keeps it reachable.
+ * A for-of over an exact Array, a primitive String, or (for compiled for-of only) an
+ * exact Set or Map whose built-in iterator has not been allocated. The compiled
+ * iterator register holds the source, which keeps it reachable.
  */
 typedef struct MalDeferredValuesCursor {
-    /** The next element index, or the next UTF-16 unit index of a String source. */
+    /**
+     * The next element index, the next UTF-16 unit index of a String source, or the
+     * storage-order index of a Set or Map source.
+     */
     u64 index;
     /** Whether begin admitted the source; generated String scans read it. */
     bool active;
     bool done;
     bool string;
+    /** A Set (values) or Map (entries) source. */
+    bool collection;
+    /**
+     * Holds a pin on the collection's storage from the first yield until done or a
+     * close releases it, with the contract of MalIteratorObject.collection_pinned. A
+     * loop that can suspend while the cursor is active must not admit a collection,
+     * since an abandoned suspension would never release the pin.
+     */
+    bool pinned;
 } MalDeferredValuesCursor;
 
 /**
@@ -69,8 +81,28 @@ bool mal_vm_deferred_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor);
 
 /**
+ * mal_vm_deferred_values_begin, extended to an exact Set or Map while the collection
+ * iteration protector holds and the source has its prototype's default @@iterator:
+ * the skipped %SetIterator% or %MapIterator% then has the intrinsic next and no
+ * inherited `return`. Only a caller that closes the cursor on every exit that does
+ * not reach done may admit a collection; mal_vm_deferred_values_close releases the
+ * storage pin.
+ */
+bool mal_vm_deferred_iterable_values_begin(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor);
+
+/**
+ * The Set or Map step of a deferred cursor, allocating the fresh `[key, value]` entry
+ * a Map yields. Done drops the storage pin and lets the collection compact.
+ */
+bool mal_vm_deferred_collection_values_step(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
+    MalValue *value_out, bool *done_out);
+
+/**
  * The `[first, second]` destructuring of a deferred step whose element is a dense
- * Array pair. False leaves the cursor for the caller's ordinary deferred step.
+ * Array pair, or whose Map entry the pattern takes apart without allocating it.
+ * False leaves the cursor for the caller's ordinary deferred step.
  */
 bool mal_vm_deferred_values_entry_pair_step(
     MalVm *vm,
@@ -93,12 +125,12 @@ bool mal_vm_deferred_string_values_step(
  * IteratorClose for a deferred cursor, with the contract of
  * mal_vm_iterator_close_normal when `normal` and of mal_vm_iterator_close
  * otherwise. The iterator is materialized only when an inherited `return` could
- * observe it.
+ * observe it. A collection cursor's storage pin is released either way.
  */
 bool mal_vm_deferred_values_close(
     MalVm *vm,
     MalValue source,
-    const MalDeferredValuesCursor *cursor,
+    MalDeferredValuesCursor *cursor,
     bool normal);
 
 bool mal_vm_iterator_step_protocol_cursor(

@@ -572,6 +572,8 @@ bool mal_vm_deferred_array_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = false;
+    cursor->collection = false;
+    cursor->pinned = false;
     cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_array_begins);
     mal_perf_collection_iteration_start(mal_value_to_array_object(source));
@@ -591,8 +593,97 @@ bool mal_vm_deferred_values_begin(
     cursor->index = 0;
     cursor->done = false;
     cursor->string = true;
+    cursor->collection = false;
+    cursor->pinned = false;
     cursor->active = true;
     MAL_PERF_COUNT(iterator_deferred_string_begins);
+    return true;
+}
+
+static bool mal_vm_default_iterator_kind(MalVm *vm, MalValue value, MalIteratorKind *kind_out);
+
+bool mal_vm_deferred_iterable_values_begin(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
+) {
+    MalIteratorKind kind;
+    if ((!mal_value_is_set_object(source) && !mal_value_is_map_object(source)) ||
+        !mal_vm_default_iterator_kind(vm, source, &kind)) {
+        return mal_vm_deferred_values_begin(vm, source, cursor);
+    }
+    cursor->index = 0;
+    cursor->done = false;
+    cursor->string = false;
+    cursor->collection = true;
+    cursor->pinned = false;
+    cursor->active = true;
+    MAL_PERF_COUNT(iterator_deferred_collection_begins);
+    mal_perf_collection_iteration_start(mal_value_to_object(source));
+    return true;
+}
+
+// Done and close release the pin as an exhausted iterator does, compacting the
+// storage once no other cursor holds it.
+static void mal_vm_deferred_collection_release(
+    MalValue source, MalDeferredValuesCursor *cursor
+) {
+    if (!cursor->pinned) return;
+    cursor->pinned = false;
+    if (mal_value_is_set_object(source)) {
+        MalSetObject *set = mal_value_to_set_object(source);
+        mal_set_storage_unpin(set->entries);
+        mal_set_object_compact(set);
+    } else {
+        MalMapObject *map = mal_value_to_map_object(source);
+        mal_map_storage_unpin(map->entries);
+        mal_map_object_compact(map);
+    }
+}
+
+static inline bool mal_vm_deferred_map_take_entry(
+    MalValue source, MalDeferredValuesCursor *cursor, MalValue *key_out, MalValue *value_out
+) {
+    MalMapObject *map = mal_value_to_map_object(source);
+    MalMapIter iter;
+    mal_map_iter_init(&iter, map->entries);
+    iter.index = (usize) cursor->index;
+    if (!mal_map_iter_next(&iter, key_out, value_out)) return false;
+    *key_out = mal_collection_member_value(*key_out);
+    cursor->index = (u64) iter.index;
+    if (!cursor->pinned) {
+        mal_map_storage_pin(map->entries);
+        cursor->pinned = true;
+    }
+    mal_perf_collection_iteration_step(map);
+    return true;
+}
+
+bool mal_vm_deferred_collection_values_step(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
+    MalValue *value_out, bool *done_out
+) {
+    if (!cursor->done) {
+        if (mal_value_is_set_object(source)) {
+            if (mal_vm_deferred_values_try_step(vm, source, cursor, value_out, done_out)) {
+                return true;
+            }
+        } else {
+            MalValue key;
+            MalValue mapped;
+            if (mal_vm_deferred_map_take_entry(source, cursor, &key, &mapped)) {
+                // As in the iterator's advance, the unrooted key and value need the
+                // native next's collection suppression across the pair allocation.
+                vm->gc_native_frames++;
+                *value_out = mal_builtin_iterator_pair(vm, key, mapped);
+                vm->gc_native_frames--;
+                *done_out = false;
+                return true;
+            }
+        }
+        cursor->done = true;
+        mal_vm_deferred_collection_release(source, cursor);
+    }
+    *value_out = mal_value_new_undefined();
+    *done_out = true;
     return true;
 }
 
@@ -641,9 +732,37 @@ bool mal_vm_deferred_array_values_get(
 bool mal_vm_deferred_values_close(
     MalVm *vm,
     MalValue source,
-    const MalDeferredValuesCursor *cursor,
+    MalDeferredValuesCursor *cursor,
     bool normal
 ) {
+    if (cursor->collection) {
+        // A materialized iterator takes its own pin before the cursor drops its pin.
+        if (mal_vm_collection_iteration_intact(vm)) {
+            mal_vm_deferred_collection_release(source, cursor);
+            return true;
+        }
+        MAL_PERF_COUNT(iterator_deferred_collection_materializations);
+        MalValue roots[1] = {mal_vm_new_builtin_iterator(
+            vm,
+            mal_value_is_set_object(source) ? MAL_ITERATOR_SET_VALUES : MAL_ITERATOR_MAP_ENTRIES,
+            source)};
+        MalRootSpan roots_span;
+        mal_gc_root(&roots_span, roots, 1);
+        MalIteratorObject *iterator = mal_value_to_iterator_object(roots[0]);
+        iterator->index = cursor->index;
+        iterator->done = cursor->done;
+        if (cursor->done) mal_iterator_object_release_collection_pin(iterator);
+        mal_vm_deferred_collection_release(source, cursor);
+        MalIteratorRecord record = {.iterator = roots[0], .next_method = mal_value_new_undefined()};
+        bool ok = true;
+        if (normal) {
+            ok = mal_vm_iterator_close_normal(vm, &record);
+        } else {
+            mal_vm_iterator_close(vm, &record);
+        }
+        mal_gc_unroot(&roots_span);
+        return ok;
+    }
     // Only the close looks `return` up again; an intact protector proves it absent.
     if ((cursor->string ? mal_vm_string_iteration_intact(vm)
                         : mal_vm_array_iteration_intact(vm)) ||
@@ -854,6 +973,14 @@ bool mal_vm_deferred_values_entry_pair_step(
     MalValue *second_out,
     bool *done_out
 ) {
+    if (cursor->collection) {
+        if (cursor->done || !mal_value_is_map_object(source) ||
+            !mal_vm_deferred_map_take_entry(source, cursor, first_out, second_out)) {
+            return false;
+        }
+        *done_out = false;
+        return true;
+    }
     return !cursor->done && !cursor->string &&
         mal_vm_array_take_element_pair(
             vm, mal_value_to_array_object(source), &cursor->index,

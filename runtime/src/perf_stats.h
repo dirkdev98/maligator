@@ -409,6 +409,10 @@ typedef struct MalPerfStats {
     u64 iterator_deferred_array_begins;
     u64 iterator_deferred_string_begins;
     u64 iterator_deferred_array_materializations;
+    u64 iterator_deferred_collection_begins;
+    u64 iterator_deferred_collection_materializations;
+    /** Built-in Map, Set, Array and String iterator objects allocated. */
+    u64 iterator_objects;
     u64 iterator_retained_map_cursors;
     u64 iterator_retained_set_cursors;
     u64 object_empty_creations;

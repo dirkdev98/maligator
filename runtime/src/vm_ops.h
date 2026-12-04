@@ -4439,15 +4439,35 @@ static inline void mal_vm_deferred_string_code_point_step(
 }
 
 /**
- * Non-calling %ArrayIteratorPrototype%.next or %StringIteratorPrototype%.next over a
- * deferred cursor. Length and the absence of inherited indexed properties must
- * be checked afresh because the loop body can change them.
+ * Non-calling %ArrayIteratorPrototype%.next, %StringIteratorPrototype%.next or
+ * %SetIteratorPrototype%.next over a deferred cursor. Length and the absence of
+ * inherited indexed properties must be checked afresh because the loop body can
+ * change them. A Map entry and the last step of a Set allocate or compact, so they
+ * take the full step.
  */
 static inline bool mal_vm_deferred_values_try_step(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor,
     MalValue *value_out, bool *done_out
 ) {
     u64 index = cursor->index;
+    if (cursor->collection) {
+        if (cursor->done || !mal_value_is_set_object(source)) return false;
+        MalSetObject *set = mal_value_to_set_object(source);
+        MalSetIter iter;
+        mal_set_iter_init(&iter, set->entries);
+        iter.index = (usize) index;
+        if (!mal_set_iter_next(&iter, value_out)) return false;
+        *value_out = mal_collection_member_value(*value_out);
+        cursor->index = (u64) iter.index;
+        // The body may delete members or clear the Set; renumbering must wait for done.
+        if (!cursor->pinned) {
+            mal_set_storage_pin(set->entries);
+            cursor->pinned = true;
+        }
+        mal_perf_collection_iteration_step(set);
+        *done_out = false;
+        return true;
+    }
     if (cursor->string) {
         const MalString *string = mal_value_to_string(source);
         if (cursor->done || index >= string->length) {
@@ -4489,6 +4509,9 @@ static inline bool mal_vm_deferred_values_step(
 ) {
     if (mal_vm_deferred_values_try_step(vm, source, cursor, value_out, done_out)) {
         return true;
+    }
+    if (cursor->collection) {
+        return mal_vm_deferred_collection_values_step(vm, source, cursor, value_out, done_out);
     }
     if (cursor->string) {
         return mal_vm_deferred_string_values_step(vm, source, cursor, value_out, done_out);
