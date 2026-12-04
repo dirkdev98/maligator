@@ -179,13 +179,13 @@ describe("native lexical owner lookup contract", () => {
 			expect(source).toContain("__capture_owner_2 = __capture_owner_scopes[0]");
 			expect(source).toContain("__capture_owner_3 = __capture_owner_scopes[1]");
 			expect(source).not.toContain("mal_vm_capture_owner(");
-			expect(source).toContain("__capture_owner_2->slots[0]");
-			expect(source).toContain("__capture_owner_2->slots[1]");
-			expect(source).toContain("__capture_owner_3->slots[0]");
+			expect(source).toContain("mal_env_slot_load(__capture_owner_2, 0)");
+			expect(source).toContain("mal_env_slot_load(__capture_owner_2, 1)");
+			expect(source).toContain("mal_env_slot_load(__capture_owner_3, 0)");
 			expect(source).not.toContain("mal_vm_load_captured(");
 			expect(source).not.toContain("mal_vm_store_captured(");
 			expect(source).toMatch(
-				/mal_gc_write_barrier\(__capture_owner_2->slots\[0\]\);[\s\S]*__capture_owner_2->slots\[0\] = [^;]+;[\s\S]*mal_gc_card\(&__capture_owner_2->header,/,
+				/mal_gc_write_barrier\(mal_env_slot_load\(__capture_owner_2, 0\)\);[\s\S]*mal_env_slot_store\(__capture_owner_2, 0, [^;]+\);[\s\S]*mal_gc_card\(&__capture_owner_2->header,/,
 			);
 			expect(source).toContain("mal_gc_card(&__capture_owner_2->header, r1);");
 		}
@@ -318,10 +318,12 @@ describe("native lexical owner lookup contract", () => {
 				{ closureCaptureOwners: [2], isGenerator },
 			);
 			for (const { source } of [emitted, ...emitted.directEntries]) {
-				expect(source).toContain("r0 = __capture_owner_2->slots[0];");
-				expect(source).toContain("__capture_owner_2->slots[0] = r0;");
+				expect(source).toContain("r0 = mal_env_slot_load(__capture_owner_2, 0);");
+				expect(source).toContain("mal_env_slot_store(__capture_owner_2, 0, r0);");
 				expect(source).not.toContain("__capture_owner_2 != nullptr");
-				expect(source).toContain("mal_gc_write_barrier(__capture_owner_2->slots[0]);");
+				expect(source).toContain(
+					"mal_gc_write_barrier(mal_env_slot_load(__capture_owner_2, 0));",
+				);
 				expect(source).toContain("mal_gc_card(&__capture_owner_2->header, r0);");
 			}
 		},
@@ -340,7 +342,7 @@ describe("native lexical owner lookup contract", () => {
 			);
 			for (const { source } of [emitted, ...emitted.directEntries]) {
 				expect(source).toContain(
-					"r0 = __capture_owner_2 != nullptr ? __capture_owner_2->slots[0] : MAL_VALUE_UNDEFINED;",
+					"r0 = __capture_owner_2 != nullptr ? mal_env_slot_load(__capture_owner_2, 0) : MAL_VALUE_UNDEFINED;",
 				);
 				expect(source).toContain("if (__capture_owner_2 != nullptr) {");
 			}
@@ -378,7 +380,7 @@ describe("native lexical owner lookup contract", () => {
 			],
 			{ capturedCount: 1 },
 		);
-		expect(source).toContain("env->slots[0]");
+		expect(source).toContain("mal_env_slot_store(env, 0, ");
 		expect(source).toContain("mal_gc_card(&env->header, r0);");
 		expect(source).not.toContain("mal_vm_capture_owner(env, 0)");
 		expect(source.indexOf("mal_vm_capture_owner(env, 2)")).toBeGreaterThan(
@@ -447,7 +449,7 @@ describe("native lexical owner lookup contract", () => {
 			);
 			expect(creation).toBeGreaterThan(-1);
 			expect(source.indexOf("mal_vm_op_create_function(")).toBeGreaterThan(creation);
-			expect(source.indexOf("env->slots[0]")).toBeGreaterThan(creation);
+			expect(source.indexOf("mal_env_slot_load(env, 0)")).toBeGreaterThan(creation);
 			expect(source).not.toContain("__capture_env_ready");
 		}
 	});

@@ -101,8 +101,8 @@ describe.each(["owned", "fixed", "dynamic"] as const)(
 					);
 				} else {
 					const scope = owner === "owned" ? "env" : "__capture_owner_2";
-					const deletion = `mal_gc_write_barrier(${scope}->slots[0]);`;
-					const store = `${scope}->slots[0] = r0;`;
+					const deletion = `mal_gc_write_barrier(mal_env_slot_load(${scope}, 0));`;
+					const store = `mal_env_slot_store(${scope}, 0, r0);`;
 					expect(source).toContain(deletion);
 					expect(source.indexOf(deletion)).toBeLessThan(source.indexOf(store));
 					expect(source.includes(`mal_gc_card(&${scope}->header, r0);`)).toBe(needsCard);

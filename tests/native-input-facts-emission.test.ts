@@ -366,7 +366,7 @@ describe("local native input admission", () => {
 		expect(owned).not.toContain("mal_vm_load_captured(");
 		expect(owned).not.toContain("mal_vm_store_captured(");
 		expect(owned).toMatch(
-			/mal_gc_write_barrier\(env->slots\[0\]\);[\s\S]*env->slots\[0\] = [^;]+;[\s\S]*mal_gc_card\(&env->header,/,
+			/mal_gc_write_barrier\(mal_env_slot_load\(env, 0\)\);[\s\S]*mal_env_slot_store\(env, 0, [^;]+\);[\s\S]*mal_gc_card\(&env->header,/,
 		);
 		for (const rebinding of [
 			{ opcode: "ENV_PUSH", scopeId: -2, slotCount: 1 },
@@ -409,8 +409,8 @@ describe("local native input admission", () => {
 			const owned = emitInputContract(instructions, [representation, "boxed"], {
 				capturedCount: 1,
 			});
-			expect(owned).toContain("mal_gc_write_barrier(env->slots[0]);");
-			expect(owned).toContain("env->slots[0] = ");
+			expect(owned).toContain("mal_gc_write_barrier(mal_env_slot_load(env, 0));");
+			expect(owned).toContain("mal_env_slot_store(env, 0, ");
 			expect(owned).not.toContain("mal_gc_card(&env->header,");
 			const rebound = emitInputContract(
 				[{ opcode: "ENV_PUSH", scopeId: -2, slotCount: 1 }, ...instructions],

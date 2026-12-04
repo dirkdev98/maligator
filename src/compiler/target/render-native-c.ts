@@ -775,15 +775,15 @@ function renderCapturedLoad(
 	if (context.fixedCaptureOwners?.has(instruction.ownerFunctionIndex)) {
 		const owner = captureOwnerName(relocation, instruction.ownerFunctionIndex);
 		if (context.requiredCaptureOwners?.has(instruction.ownerFunctionIndex))
-			return [`r${instruction.dst} = ${owner}->slots[${instruction.index}];`];
+			return [`r${instruction.dst} = mal_env_slot_load(${owner}, ${instruction.index});`];
 		return [
-			`r${instruction.dst} = ${owner} != nullptr ? ${owner}->slots[${instruction.index}] : MAL_VALUE_UNDEFINED;`,
+			`r${instruction.dst} = ${owner} != nullptr ? mal_env_slot_load(${owner}, ${instruction.index}) : MAL_VALUE_UNDEFINED;`,
 		];
 	}
 	if (instruction.ownerFunctionIndex === context.ownedCaptureFunctionIndex) {
 		const shadow = context.captureShadow;
 		const state = shadow?.plan.states[ip] ?? ENVIRONMENT_PRESENT;
-		const environment = `env->slots[${instruction.index}]`;
+		const environment = `mal_env_slot_load(env, ${instruction.index})`;
 		if (shadow === undefined || (state & ENVIRONMENT_ABSENT) === 0)
 			return [`r${instruction.dst} = ${environment};`];
 		const frame = `__gc_slots[${shadow.base + instruction.index}]`;
@@ -5553,8 +5553,8 @@ function emitCompiledVariant(
 							return `mal_vm_load_captured(env, ${relocation.ownerFunctionIndex(owner)}, ${slot})`;
 						const name = captureOwnerName(relocation, owner);
 						return analysis.requiredCaptureOwners.has(owner)
-							? `${name}->slots[${slot}]`
-							: `(${name} != nullptr ? ${name}->slots[${slot}] : MAL_VALUE_UNDEFINED)`;
+							? `mal_env_slot_load(${name}, ${slot})`
+							: `(${name} != nullptr ? mal_env_slot_load(${name}, ${slot}) : MAL_VALUE_UNDEFINED)`;
 					},
 					f64Literal: cF64Literal,
 				})
@@ -18471,11 +18471,11 @@ class NativeInstructionEmission {
 						: []),
 					`  MalEnv *${scope} = ${scopeExpression};`,
 					// A copied capture keeps the marker after an earlier read created the object.
-					`  r${instruction.dst} = ${scope}->slots[${instruction.index}];`,
+					`  r${instruction.dst} = mal_env_slot_load(${scope}, ${instruction.index});`,
 					`  if (mal_value_is_empty(r${instruction.dst})) {`,
 					`    r${instruction.dst} = mal_vm_op_create_function(vm, ${this.context.relocation.functionIndex(materialize.functionIndex)}, ${scope});`,
-					`    mal_gc_write_barrier(${scope}->slots[${instruction.index}]);`,
-					`    ${scope}->slots[${instruction.index}] = r${instruction.dst};`,
+					`    mal_gc_write_barrier(mal_env_slot_load(${scope}, ${instruction.index}));`,
+					`    mal_env_slot_store(${scope}, ${instruction.index}, r${instruction.dst});`,
 					`    mal_gc_card(&${scope}->header, r${instruction.dst});`,
 					"  }",
 					"}",
@@ -18499,8 +18499,8 @@ class NativeInstructionEmission {
 						`${needsCard ? "mal_vm_store_captured" : "mal_vm_store_captured_non_heap"}(env, ${this.context.relocation.ownerFunctionIndex(instruction.ownerFunctionIndex)}, ${instruction.index}, ${this.boxed(instruction.src)});`,
 					];
 				const store = [
-					`mal_gc_write_barrier(${owner}->slots[${instruction.index}]);`,
-					`${owner}->slots[${instruction.index}] = ${this.boxed(instruction.src)};`,
+					`mal_gc_write_barrier(mal_env_slot_load(${owner}, ${instruction.index}));`,
+					`mal_env_slot_store(${owner}, ${instruction.index}, ${this.boxed(instruction.src)});`,
 					...(needsCard
 						? [`mal_gc_card(&${owner}->header, ${this.boxed(instruction.src)});`]
 						: []),
@@ -18542,7 +18542,7 @@ class NativeInstructionEmission {
 				// ENV_COPY: fresh sibling env (same parent), bindings copied forward. The
 				// old env stays rooted via __gc_frame.env until the reassignment below.
 				return [
-					`{ MalEnv *__old_env = env; env = mal_env_new(vm, __old_env->parent, ${instruction.scopeId}, ${instruction.slotCount}); for (i32 __i = 0; __i < ${instruction.slotCount}; __i++) env->slots[__i] = __old_env->slots[__i]; }${frameUpdate}`,
+					`{ MalEnv *__old_env = env; env = mal_env_new(vm, __old_env->parent, ${instruction.scopeId}, ${instruction.slotCount}); for (i32 __i = 0; __i < ${instruction.slotCount}; __i++) mal_env_slot_store(env, __i, mal_env_slot_load(__old_env, __i)); }${frameUpdate}`,
 				];
 			}
 			case "ENV_SAVE":
