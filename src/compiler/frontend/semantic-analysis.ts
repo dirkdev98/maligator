@@ -1027,7 +1027,8 @@ function scalarArgumentsUses(
 		}
 		const call = parents.get(usage);
 		if (
-			!canLazilyMaterializeArgumentsUse(file, usage, binding) ||
+			usage.type !== "Identifier" ||
+			file.withDynamicNodes.has(usage) ||
 			call?.type !== "CallExpression" ||
 			call.optional ||
 			call.arguments.length !== 2 ||
@@ -1094,11 +1095,7 @@ function classifyStaticArgumentsUsage(file: SemanticFile): void {
 		if (node.type === "MemberExpression" && node.object.type === "Identifier") {
 			const identifier = node.object;
 			const binding = file.nodeToBinding.get(identifier);
-			if (
-				binding?.implicit === "arguments" &&
-				!file.withDynamicNodes.has(identifier) &&
-				accessIsInOwningFunction(file, identifier, binding)
-			) {
+			if (binding?.implicit === "arguments" && !file.withDynamicNodes.has(identifier)) {
 				let access: StaticArgumentsAccess | undefined;
 				if (
 					!node.computed &&
@@ -1132,6 +1129,7 @@ function classifyStaticArgumentsUsage(file: SemanticFile): void {
 			return (
 				access !== undefined &&
 				access.kind !== "element" &&
+				accessIsInOwningFunction(file, usage, binding) &&
 				isDirectArgumentsRead(access.member, parents)
 			);
 		};
@@ -1177,10 +1175,9 @@ function classifyStaticArgumentsUsage(file: SemanticFile): void {
 			usageIsInFunctionParameters(usage, owner, parents),
 		);
 		if (
-			!parameterUsages.every((usage) => {
-				const access = byNode.get(usage);
-				return access?.kind === "length" && isDirectArgumentsRead(access.member, parents);
-			})
+			!parameterUsages.every(
+				(usage) => byNode.get(usage)?.kind === "length" && isStaticRead(usage),
+			)
 		) {
 			continue;
 		}

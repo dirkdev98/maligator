@@ -27,6 +27,42 @@ function changeMappedLength(value) {
 	];
 }
 
+function retainedArguments(value) {
+	const read = () => () => [
+		arguments.length,
+		Object.hasOwn(arguments, 0),
+		arguments[0],
+		value,
+	];
+	const write = (next) => {
+		arguments.length += 2;
+		arguments[0] = next;
+	};
+	return [read(), write];
+}
+
+function siblingArrows() {
+	const [readMissing, writeMissing] = retainedArguments();
+	const [readMapped, writeMapped] = retainedArguments(undefined);
+	const before = [readMissing(), readMapped()];
+	writeMissing("pine");
+	writeMapped("oak");
+	return [before, readMissing(), readMapped()];
+}
+
+function writeFromArrow(value) {
+	const write = () => {
+		arguments[0] = 15;
+	};
+	write();
+	return value;
+}
+
+function readFromDefaultArrow(read = () => arguments.length) {
+	arguments.length = 7;
+	return read();
+}
+
 function deleted(value) {
 	delete arguments[0];
 	value = 20;
@@ -153,6 +189,9 @@ const cases = {
 		changeMappedLength(undefined),
 		changeMappedLength(5, 6),
 	],
+	siblingArrows,
+	writeFromArrow: () => [writeFromArrow(), writeFromArrow(undefined)],
+	readFromDefaultArrow: () => readFromDefaultArrow(),
 	deleteUnmaps: () => deleted(1),
 	shortened: () => shortened(1),
 	extended: () => extended(1, 2),
