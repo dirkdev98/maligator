@@ -2386,20 +2386,28 @@ static MalValue mal_builtin_object_to_string_known(
         : result;
 }
 
+static const byte *mal_builtin_object_wrapper_tag(MalPrimitiveWrapperKind kind) {
+    // Symbol and BigInt wrappers get their customary names from @@toStringTag.
+    switch (kind) {
+        case MAL_PRIMITIVE_WRAPPER_STRING: return "[object String]";
+        case MAL_PRIMITIVE_WRAPPER_NUMBER: return "[object Number]";
+        case MAL_PRIMITIVE_WRAPPER_BOOLEAN: return "[object Boolean]";
+        default: return "[object Object]";
+    }
+}
+
 /**
- * The result for the receivers type checks pass most: a String, Number or Boolean,
- * or an ordinary object or Array without its own @@toStringTag whose prototype is
- * watched. None of them can be a Proxy, carry another builtin tag or run code during
- * the lookup, so the answer is the cached tag of that prototype. Returns empty for
- * every other receiver. Kept apart from the full algorithm so these calls skip its
- * frame and stack guard.
+ * When own symbol keys use ordinary storage and the lookup reaches a watched
+ * prototype, its cached tag decides the result. Other receivers and observable
+ * lookups take the full algorithm out of line.
  */
 static inline MalValue mal_builtin_object_to_string_common(MalVm *vm, MalValue value) {
     if (!mal_vm_watched_methods_intact(vm)) return MAL_VALUE_EMPTY;
     const byte *tag;
     const MalObject *prototype;
     if (mal_value_is_heap_type(value, MAL_HEAP_OBJECT) ||
-        mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT)) {
+        mal_value_is_heap_type(value, MAL_HEAP_ARRAY_OBJECT) ||
+        mal_value_is_heap_type(value, MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT)) {
         const MalObject *object = mal_value_to_object(value);
         if (object->is_arguments || object->has_error_data || object->watched_method_proto) {
             return MAL_VALUE_EMPTY;
@@ -2411,7 +2419,11 @@ static inline MalValue mal_builtin_object_to_string_common(MalVm *vm, MalValue v
         }
         prototype = mal_object_prototype(object);
         if (prototype == nullptr || !prototype->watched_method_proto) return MAL_VALUE_EMPTY;
-        tag = mal_value_is_array_object(value) ? "[object Array]" : "[object Object]";
+        if (object->header.type == MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) {
+            tag = mal_builtin_object_wrapper_tag(((const MalPrimitiveWrapperObject *) object)->kind);
+        } else {
+            tag = object->header.type == MAL_HEAP_ARRAY_OBJECT ? "[object Array]" : "[object Object]";
+        }
     } else {
         u8 primitive_kind = mal_vm_primitive_method_kind(value);
         if (primitive_kind == MAL_PRIM_KIND_STRING) {
@@ -2465,22 +2477,7 @@ static __attribute__((noinline)) MalValue mal_builtin_object_to_string_full(
         // The builtin tag tracks the [[ErrorData]] internal slot.
         tag = "[object Error]";
     } else if (mal_value_is_primitive_wrapper(this_value)) {
-        // Symbol and BigInt get their usual tags from their prototypes' string-valued
-        // @@toStringTag. Their spec built-in tag is Object, so a missing or non-string
-        // override falls back to Object.
-        switch (mal_value_to_primitive_wrapper(this_value)->kind) {
-            case MAL_PRIMITIVE_WRAPPER_STRING:
-                tag = "[object String]";
-                break;
-            case MAL_PRIMITIVE_WRAPPER_NUMBER:
-                tag = "[object Number]";
-                break;
-            case MAL_PRIMITIVE_WRAPPER_BOOLEAN:
-                tag = "[object Boolean]";
-                break;
-            default:
-                break;
-        }
+        tag = mal_builtin_object_wrapper_tag(mal_value_to_primitive_wrapper(this_value)->kind);
     } else if (mal_value_is_string(this_value)) {
         tag = "[object String]";
     } else if (mal_value_is_boolean(this_value)) {

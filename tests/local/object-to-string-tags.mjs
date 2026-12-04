@@ -1,7 +1,3 @@
-// Plain objects, arrays and String, Number and Boolean receivers answer
-// Object.prototype.toString from their prototype's cached tag; every receiver with
-// its own or an inherited tag, another builtin tag, or a Proxy keeps the full
-// algorithm, including after a watched prototype gains a tag.
 const toString = Object.prototype.toString;
 const getterCalls = [];
 
@@ -17,6 +13,12 @@ function receivers() {
 	Object.defineProperty(arrayWithTag, Symbol.toStringTag, { value: "OwnArray" });
 	const reparentedArray = Object.setPrototypeOf([1], Object.prototype);
 	const objectOnArrayPrototype = Object.setPrototypeOf({ a: 1 }, Array.prototype);
+	const taggedBoolean = Object.defineProperty(Object(false), Symbol.toStringTag, {
+		get() {
+			getterCalls.push("boxed boolean");
+			return "OwnBoolean";
+		},
+	});
 	const dictionary = { a: 1, b: 2 };
 	delete dictionary.a;
 	const wide = {};
@@ -74,6 +76,16 @@ function receivers() {
 		["String wrapper", new String("s")],
 		["Number wrapper", new Number(1)],
 		["Boolean wrapper", new Boolean(true)],
+		["Boolean wrapper own getter", taggedBoolean],
+		[
+			"Boolean wrapper on Number.prototype",
+			Object.setPrototypeOf(Object(false), Number.prototype),
+		],
+		[
+			"BigInt wrapper on Object.prototype",
+			Object.setPrototypeOf(Object(1n), Object.prototype),
+		],
+		["Symbol wrapper", Object(Symbol("s"))],
 		["symbol", Symbol("s")],
 		["bigint", 1n],
 		["array proxy", new Proxy([], {})],
