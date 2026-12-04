@@ -32,17 +32,6 @@ i32 mal_ops_number_to_i32_cold(f64 number) {
     return mal_ops_number_to_i32(number);
 }
 
-f64 mal_ops_number_clamp_relative(f64 number, f64 length) {
-    f64 relative = mal_ops_number_to_integer_or_infinity(number);
-    if (relative < 0.0) {
-        relative += length;
-    }
-    if (relative <= 0.0) {
-        return 0.0;
-    }
-    return relative > length ? length : relative;
-}
-
 u64 mal_ops_number_to_uint_width(f64 number, u32 width) {
     if (!isfinite(number) || number == 0.0) {
         return 0;

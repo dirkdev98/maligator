@@ -62,10 +62,11 @@ MalValue mal_ops_string_value_to_number(MalString *string);
 
 /** Pure-number tails; callers perform observable ToNumber coercion separately. */
 static inline f64 mal_ops_number_to_integer_or_infinity(f64 number) {
-    if (isnan(number) || number == 0.0) {
-        return 0.0;
-    }
-    return trunc(number);
+    // Every double of magnitude 2^52 or more is an integer or infinite. Below that a
+    // signed conversion truncates exactly and yields +0 for (-1, 0), as the spec's
+    // mathematical 0 requires, while trunc() is a library call on baseline x86-64.
+    if (!(fabs(number) < 0x1p52)) return isnan(number) ? 0.0 : number;
+    return (f64) (i64) number;
 }
 
 static inline f64 mal_ops_number_to_length(f64 number) {
@@ -75,8 +76,32 @@ static inline f64 mal_ops_number_to_length(f64 number) {
     }
     return integer > MAL_NUMBER_MAX_SAFE_INTEGER ? MAL_NUMBER_MAX_SAFE_INTEGER : integer;
 }
+/**
+ * ToIntegerOrInfinity clamped to [-limit, limit], for 0 <= limit < 2^53.
+ *
+ * Index arguments take this path on every call, so it uses only comparisons and
+ * one signed conversion: baseline x86-64 has no rounding instruction, which makes
+ * trunc() a library call there, and its unsigned conversions take several steps.
+ */
+static inline i64 mal_ops_number_to_clamped_integer(f64 number, i64 limit) {
+    f64 bound = (f64) limit;
+    // Selects rather than branches; NaN passes both and converts to 0 below.
+    f64 clamped = bound < number ? bound : number;
+    clamped = clamped < -bound ? -bound : clamped;
+    return clamped == clamped ? (i64) clamped : 0;
+}
+
+/** ToIntegerOrInfinity clamped to [0, length], for 0 <= length < 2^53. */
+static inline i64 mal_ops_number_clamp_index(f64 number, i64 length) {
+    i64 index = mal_ops_number_to_clamped_integer(number, length);
+    return index < 0 ? 0 : index;
+}
+
 /** ToIntegerOrInfinity followed by relative indexing and a [0, length] clamp. */
-f64 mal_ops_number_clamp_relative(f64 number, f64 length);
+static inline i64 mal_ops_number_clamp_relative(f64 number, i64 length) {
+    i64 relative = mal_ops_number_to_clamped_integer(number, length);
+    return relative < 0 ? relative + length : relative;
+}
 /** Unsigned modulo 2^width conversion; width must be in [1, 32]. */
 u64 mal_ops_number_to_uint_width(f64 number, u32 width);
 u32 mal_ops_number_to_uint32(f64 number);

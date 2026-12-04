@@ -247,7 +247,7 @@ static bool mal_ta_relative(MalVm *vm, MalValue value, u32 length, u32 fallback,
     } else if (!mal_vm_to_number(vm, value, &number)) {
         return false;
     }
-    *out = (u32) mal_ops_number_clamp_relative(number, (f64) length);
+    *out = (u32) mal_ops_number_clamp_relative(number, length);
     return true;
 }
 

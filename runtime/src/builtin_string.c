@@ -1690,40 +1690,47 @@ static void mal_builtin_string_range_bounds(
     usize *start_out, usize *end_out
 ) {
     assert(operation == MAL_STRING_RANGE_SLICE || operation == MAL_STRING_RANGE_SUBSTRING || operation == MAL_STRING_RANGE_SUBSTR);
-    usize start;
-    usize end;
+    i64 limit = (i64) length;
+    i64 start;
+    i64 end;
     if (operation == MAL_STRING_RANGE_SUBSTRING) {
-        raw_start = mal_ops_number_to_length(raw_start);
-        raw_end = mal_ops_number_to_length(raw_end);
-        start = raw_start > (f64) length ? length : (usize) raw_start;
-        end = raw_end > (f64) length ? length : (usize) raw_end;
+        start = mal_ops_number_clamp_index(raw_start, limit);
+        end = mal_ops_number_clamp_index(raw_end, limit);
         if (start > end) {
-            usize swap = start;
+            i64 swap = start;
             start = end;
             end = swap;
         }
     } else {
-        start = (usize) mal_ops_number_clamp_relative(raw_start, (f64) length);
+        start = mal_ops_number_clamp_relative(raw_start, limit);
         if (operation == MAL_STRING_RANGE_SUBSTR) {
-            f64 count = mal_ops_number_to_length(raw_end);
-            usize remaining = length - start;
-            end = start + (count > (f64) remaining ? remaining : (usize) count);
+            end = start + mal_ops_number_clamp_index(raw_end, limit - start);
         } else {
-            end = (usize) mal_ops_number_clamp_relative(raw_end, (f64) length);
+            end = mal_ops_number_clamp_relative(raw_end, limit);
             if (end < start) end = start;
         }
     }
-    *start_out = start;
-    *end_out = end;
+    *start_out = (usize) start;
+    *end_out = (usize) end;
+}
+
+// Index arguments are almost always Numbers already, which the inline test reads
+// without a call to the general primitive conversion.
+static inline bool mal_builtin_string_primitive_range_operand(MalValue value, f64 *number) {
+    if (mal_ops_is_number(value)) {
+        *number = mal_ops_number_as_f64(value);
+        return true;
+    }
+    return mal_ops_try_primitive_to_number(value, number);
 }
 
 // An omitted or undefined end runs to the end of the string for all three range methods.
 static bool mal_builtin_string_primitive_range_bounds(
     MalValue first, MalValue second, f64 *start, f64 *end
 ) {
-    if (!mal_ops_try_primitive_to_number(first, start)) return false;
+    if (!mal_builtin_string_primitive_range_operand(first, start)) return false;
     *end = INFINITY;
-    return mal_value_is_undefined(second) || mal_ops_try_primitive_to_number(second, end);
+    return mal_value_is_undefined(second) || mal_builtin_string_primitive_range_operand(second, end);
 }
 
 MalValue mal_builtin_string_range_numeric(
