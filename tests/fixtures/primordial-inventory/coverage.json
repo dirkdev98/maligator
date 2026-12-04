@@ -254387,7 +254387,7 @@
 					},
 					"negative": {
 						"file": "tests/core-primitive-operations.test.ts",
-						"test": "retains separate fresh split results"
+						"test": "never equates separate fresh split results"
 					},
 					"lowering": "materialized"
 				},
