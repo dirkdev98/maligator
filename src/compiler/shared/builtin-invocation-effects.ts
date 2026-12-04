@@ -17,9 +17,11 @@ const ARRAY_BRAND_EFFECTS: EffectSummary = Object.freeze({
 export function knownBuiltinInvocationEffects(
 	operation: string,
 ): EffectSummary | undefined {
-	return operation === "Array.isArray"
-		? ARRAY_BRAND_EFFECTS
-		: scalarBuiltinInvocationEffects(operation);
+	if (operation === "Array.isArray") return ARRAY_BRAND_EFFECTS;
+	// %IteratorPrototype%[@@iterator] only returns its this value: no brand check, no
+	// argument coercion, no allocation. Iterator prototypes and generators inherit it.
+	if (operation === "Iterator.prototype[%Symbol.iterator%]") return NO_EFFECT_SUMMARY;
+	return scalarBuiltinInvocationEffects(operation);
 }
 
 // The exact scalar kernels bypass call-bridge polling; receiver brand checks require separate proofs.

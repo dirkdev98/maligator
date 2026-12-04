@@ -1766,6 +1766,8 @@ const normalResultProjections: ReadonlyMap<string, BuiltinNormalResultProjection
 			"Int8Array.prototype.[[Prototype]].fill",
 			"Int8Array.prototype.[[Prototype]].reverse",
 			"Int8Array.prototype.[[Prototype]].sort",
+			// Returns the this value itself, unboxed: built-in functions do not coerce it.
+			"Iterator.prototype[%Symbol.iterator%]",
 		].map((operation) => [operation, receiverResult] as const),
 		...[
 			"Object.prototype.valueOf",
