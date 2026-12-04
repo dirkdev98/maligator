@@ -165,6 +165,11 @@ export interface CoreInstanceMethodHints {
 	readonly application: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Application functions some object literal holds, by key. */
 	readonly literalFunctions: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
+	/** Own functions stored on an instance held by a single-assignment cell. */
+	readonly instanceCells: ReadonlyMap<
+		string,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>;
 	/** Methods of the one object literal a module or closure cell is ever assigned, by cell. */
 	readonly literalCells: ReadonlyMap<string, ReadonlyMap<number, CoreFunctionId>>;
 	/**
@@ -558,9 +563,17 @@ export function coreInstanceMethodHints(
 			? undefined
 			: moduleExports(id)?.methods?.get(stringIndex);
 	};
+	const instanceCells = new Map<
+		string,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>();
 	const literalCells = new Map<string, ReadonlyMap<number, CoreFunctionId>>();
 	const functionCells = new Map<string, CoreFunctionId>();
 	for (const [key, value] of stored) {
+		if (value !== null && value.fn.instructionOpcode(value.definition) === Op.construct) {
+			const own = objectMethods.get(`${value.fn.id}:${value.definition}`);
+			if (own !== undefined) instanceCells.set(key, own);
+		}
 		const methods = cellMethods(key, 1);
 		if (methods !== undefined) literalCells.set(key, methods);
 		const target =
@@ -580,6 +593,7 @@ export function coreInstanceMethodHints(
 		application,
 		literalFunctions,
 		literalCells,
+		instanceCells,
 		functionCells,
 		siblingMethods,
 		classMethods,
@@ -894,10 +908,9 @@ export function coreInstanceMethodTargets(
 		fn.instructionOpcode(self) === Op.loadThis;
 	// A receiver read from a cell that only ever holds one literal names that literal's method.
 	const cell = movedDefinition(fn, load.receiver);
+	const key = cell === undefined ? undefined : cellKey(fn, cell);
 	const cellMethod =
-		cell === undefined
-			? undefined
-			: hints.literalCells.get(cellKey(fn, cell) ?? "")?.get(load.stringIndex);
+		key === undefined ? undefined : hints.literalCells.get(key)?.get(load.stringIndex);
 	if (cellMethod !== undefined) return [cellMethod];
 	const methods = (
 		fn.metadata.toolchain === true ? hints.toolchain : hints.application
@@ -906,7 +919,9 @@ export function coreInstanceMethodTargets(
 		(literalFunctions || lackingMethod) && fn.metadata.toolchain !== true
 			? (hints.literalFunctions.get(load.stringIndex) ?? [])
 			: [];
-	const guesses = [...new Set([...(methods ?? []), ...held])];
+	const assigned =
+		key === undefined ? undefined : hints.instanceCells.get(key)?.get(load.stringIndex);
+	const guesses = [...new Set([...(methods ?? []), ...(assigned ?? []), ...held])];
 	// A name more prototypes or literals share guesses nothing; the prototype methods alone may.
 	const targets = guesses.length > 0 && guesses.length <= 4 ? guesses : methods;
 	return targets !== undefined && targets.length > 0 && targets.length <= 4

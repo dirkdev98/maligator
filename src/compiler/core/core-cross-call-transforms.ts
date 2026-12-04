@@ -2410,16 +2410,43 @@ function offerFunctionCandidates(
 				: undefined;
 		const finiteTargets = closedFiniteTargets ?? openHintTargets;
 		if (finiteTargets !== undefined) {
-			const targetSetKind = closedFiniteTargets === undefined ? "open-hints" : "closed";
-			const inlines = finiteTargets.map((target) =>
-				inliningDropsProjection(program, analyses, fn, site.instruction, target)
+			const candidates = finiteTargets.map((target) => {
+				const inline = inliningDropsProjection(
+					program,
+					analyses,
+					fn,
+					site.instruction,
+					target,
+				)
 					? undefined
 					: plainInline(
 							target,
 							invocation,
 							positionalArgumentCount(fn, site.instruction),
+						);
+				const bridgesResult =
+					result !== undefined &&
+					inline !== undefined &&
+					inline.returnValues.every((value) =>
+						canBridgeInlineResult(
+							inline.function.valueRepresentation(value),
+							fn.valueRepresentation(result),
 						),
+					);
+				return { target, inline, bridgesResult };
+			});
+			const eligible = candidates.filter(
+				({ target, bridgesResult }) => target !== functionId && bridgesResult,
 			);
+			// A partial dispatch retains the original call for every unmatched callee. A fully
+			// ineligible site still records why the optimizer declined it.
+			const arms = eligible.length === 0 ? candidates : eligible;
+			const targets = arms.map((arm) => arm.target);
+			const inlines = arms.map((arm) => arm.inline);
+			const targetSetKind =
+				closedFiniteTargets !== undefined && arms.length === finiteTargets.length
+					? "closed"
+					: "open-hints";
 			const generatedCodeCost = inlines.reduce(
 				(cost, inline) =>
 					cost +
@@ -2430,24 +2457,12 @@ function offerFunctionCandidates(
 					1,
 				0,
 			);
-			const bridgesResult =
-				result !== undefined &&
-				inlines.every(
-					(inline) =>
-						inline !== undefined &&
-						inline.returnValues.every((value) =>
-							canBridgeInlineResult(
-								inline.function.valueRepresentation(value),
-								fn.valueRepresentation(result),
-							),
-						),
-				);
 			service.offer(
 				Object.freeze({
-					kind: "finite-dispatch",
+					kind: targets.length === 1 ? "guarded-inline" : "finite-dispatch",
 					caller: functionId,
 					site: site.instruction,
-					revision: finiteTargets.reduce(
+					revision: targets.reduce(
 						(revision, target) => revision * 31 + summaries.version(target),
 						0,
 					),
@@ -2455,10 +2470,10 @@ function offerFunctionCandidates(
 					priorityScore: inlinePriorityScore(
 						loopFrequency,
 						generatedCodeCost,
-						(finiteTargets.length - (targetSetKind === "closed" ? 1 : 0)) *
+						(targets.length - (targetSetKind === "closed" ? 1 : 0)) *
 							CORE_GENERATED_CODE_COST_WEIGHTS.runtime.guard,
 					),
-					targets: Object.freeze([...finiteTargets]),
+					targets: Object.freeze(targets),
 					targetSetKind,
 					loopFrequency,
 					generatedCodeCost,
@@ -2473,11 +2488,11 @@ function offerFunctionCandidates(
 						0,
 					),
 					expansive: true,
-					...(finiteTargets.includes(functionId)
+					...(targets.includes(functionId)
 						? { unsupportedReason: "recursive" as const }
 						: inlines.some((inline) => inline === undefined)
 							? { unsupportedReason: "unsupported-graph" as const }
-							: !bridgesResult
+							: eligible.length === 0
 								? { unsupportedReason: "representation" as const }
 								: {}),
 				}),

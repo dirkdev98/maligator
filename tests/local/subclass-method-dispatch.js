@@ -73,3 +73,20 @@ class Derived extends Base {
 let kinds = "";
 for (const value of [new Base(), new Derived(), new Base()]) kinds += value.kind + ",";
 console.log(kinds);
+
+function readAreas(side) {
+	const tile = new Square(side);
+	function sumAreas() {
+		let area = 0;
+		for (let i = 0; i < 3; i++) area += tile.area();
+		return area;
+	}
+	const inherited = sumAreas();
+	tile.area = function () {
+		return this.side + 1;
+	};
+	const own = sumAreas();
+	tile.area = Strip.prototype.area.bind({ length: 11 });
+	return [inherited, own, sumAreas()];
+}
+console.log(readAreas(4));
