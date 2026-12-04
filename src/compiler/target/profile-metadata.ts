@@ -167,6 +167,7 @@ export function profileOperationForInstruction(instruction: BytecodeInstruction)
 		opcode.startsWith("CALL") ||
 		opcode === "GUARD_FUNCTION_INDEX" ||
 		opcode === "GUARD_BOUND_FUNCTION" ||
+		opcode === "GUARD_CLOSURE_ENVIRONMENT" ||
 		opcode === "GUARD_BASE_CONSTRUCTOR_LAYOUT"
 	)
 		return "call";
@@ -223,6 +224,7 @@ function remarkForInstruction(
 			};
 		case "GUARD_FUNCTION_INDEX":
 		case "GUARD_BOUND_FUNCTION":
+		case "GUARD_CLOSURE_ENVIRONMENT":
 		case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
 			return {
 				phase: "lowering",

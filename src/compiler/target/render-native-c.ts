@@ -18547,6 +18547,27 @@ class NativeInstructionEmission {
 							: "false",
 					),
 				];
+			case "GUARD_CLOSURE_ENVIRONMENT": {
+				const owner = instruction.ownerFunctionIndex;
+				const relocation = this.context.relocation;
+				// The frame's own scope can still be absent here; failing sends the call down
+				// its generic path.
+				const scope =
+					this.reps[instruction.callee] !== "boxed" ||
+					owner === this.context.ownedCaptureFunctionIndex
+						? undefined
+						: this.context.fixedCaptureOwners?.has(owner) === true
+							? captureOwnerName(relocation, owner)
+							: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+				return [
+					this.storeBoolean(
+						instruction.dst,
+						scope === undefined
+							? "false"
+							: `mal_vm_guard_closure_environment(vm, ${this.boxed(instruction.callee)}, ${relocation.functionIndex(instruction.functionIndex)}, ${relocation.ownerFunctionIndex(owner)}, ${scope})`,
+					),
+				];
+			}
 			case "LOAD_BOUND_FUNCTION_SLOT": {
 				const value =
 					this.reps[instruction.callee] === "boxed"

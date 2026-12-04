@@ -1447,6 +1447,13 @@ static void mal_vm_rebase_instruction(
         case MAL_OP_GUARD_FUNCTION_INDEX:
             in->as.guard_function_index.function_index += fn_base;
             break;
+        case MAL_OP_GUARD_CLOSURE_ENVIRONMENT:
+            in->as.guard_closure_environment.function_index += fn_base;
+            // Negative owners are per-iteration scope ids, as for LOAD_CAPTURED below.
+            if (in->as.guard_closure_environment.owner_function_index >= 0) {
+                in->as.guard_closure_environment.owner_function_index += fn_base;
+            }
+            break;
         case MAL_OP_GUARD_BASE_CONSTRUCTOR_LAYOUT: {
             in->as.guard_base_constructor_layout.function_index += fn_base;
             i32 *data = &instruction_data[
@@ -3851,6 +3858,18 @@ void mal_vm_interpret(
                 continue;
             MAL_VM_CASE(READ_SERVICE_EPOCH)
                 registers[instruction->as.read_service_epoch.dst] = mal_ops_number_value(mal_vm_read_service_epoch(vm));
+                MAL_VM_INTERPRETER_DIRECT_LEAF();
+                continue;
+            MAL_VM_CASE(GUARD_CLOSURE_ENVIRONMENT)
+                registers[instruction->as.guard_closure_environment.dst] = mal_value_new_boolean(
+                    mal_vm_guard_closure_environment(
+                        vm,
+                        registers[instruction->as.guard_closure_environment.callee],
+                        instruction->as.guard_closure_environment.function_index,
+                        instruction->as.guard_closure_environment.owner_function_index,
+                        mal_vm_capture_owner(
+                            frame->env,
+                            instruction->as.guard_closure_environment.owner_function_index)));
                 MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(GUARD_BOUND_FUNCTION)

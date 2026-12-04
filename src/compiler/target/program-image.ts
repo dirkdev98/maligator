@@ -3163,6 +3163,7 @@ export function vmNativeInstructionMayCaptureStack(
 		case "LOAD_CALLEE":
 		case "GUARD_FUNCTION_INDEX":
 		case "GUARD_BOUND_FUNCTION":
+		case "GUARD_CLOSURE_ENVIRONMENT":
 		case "LOAD_BOUND_FUNCTION_SLOT":
 		case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
 		case "SELECT_SHAPE_CASE":

@@ -405,6 +405,12 @@ function cloneInstruction(
 			};
 		case "GUARD_FUNCTION_INDEX":
 			return { ...instruction, functionIndex: instruction.functionIndex + base.function };
+		case "GUARD_CLOSURE_ENVIRONMENT":
+			return {
+				...instruction,
+				functionIndex: instruction.functionIndex + base.function,
+				ownerFunctionIndex: shifted(instruction.ownerFunctionIndex, base.function),
+			};
 		case "READ_SERVICE_EPOCH":
 		case "GUARD_SERVICE_EPOCH":
 		case "GUARD_SEMANTIC_EPOCH":

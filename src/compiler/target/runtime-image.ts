@@ -1162,6 +1162,13 @@ export type BytecodeInstruction =
 			functionIndex: number;
 	  }
 	| {
+			opcode: "GUARD_CLOSURE_ENVIRONMENT";
+			dst: number;
+			callee: number;
+			functionIndex: number;
+			ownerFunctionIndex: number;
+	  }
+	| {
 			opcode: "GUARD_BOUND_FUNCTION";
 			dst: number;
 			callee: number;
@@ -4647,6 +4654,14 @@ function lowerInstructionToBytecodeInstruction(
 				dst: instruction.registers[0],
 				callee: instruction.registers[1],
 				functionIndex: instruction.functionIndex,
+			};
+		case "guardClosureEnvironment":
+			return {
+				opcode: "GUARD_CLOSURE_ENVIRONMENT",
+				dst: instruction.registers[0],
+				callee: instruction.registers[1],
+				functionIndex: instruction.functionIndex,
+				ownerFunctionIndex: instruction.ownerFunctionIndex,
 			};
 		case "guardBoundFunction":
 			return {

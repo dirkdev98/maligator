@@ -396,6 +396,7 @@ function staticOpcodeKind(opcode: number): CompilerValueKindMask | undefined {
 		case Op.forInHas:
 		case Op.guardBaseConstructorLayout:
 		case Op.guardBoundFunction:
+		case Op.guardClosureEnvironment:
 		case Op.guardFunctionIndex:
 		case Op.isEmpty:
 		case Op.typeofCompare:

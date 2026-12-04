@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 114;
+export const WIRE_VERSION = 115;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -1112,6 +1112,12 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 			w.i32(i.dst);
 			w.i32(i.callee);
 			w.i32(i.functionIndex);
+			return;
+		case "GUARD_CLOSURE_ENVIRONMENT":
+			w.i32(i.dst);
+			w.i32(i.callee);
+			w.i32(i.functionIndex);
+			w.i32(i.ownerFunctionIndex);
 			return;
 		case "GUARD_BOUND_FUNCTION":
 			if (!Number.isInteger(i.boundArgumentCount) || i.boundArgumentCount < 0)
@@ -2242,6 +2248,14 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 			return { opcode, dst: r.i32(), ownerFunctionIndex: r.i32(), index: r.i32() };
 		case "GUARD_FUNCTION_INDEX":
 			return { opcode, dst: r.i32(), callee: r.i32(), functionIndex: r.i32() };
+		case "GUARD_CLOSURE_ENVIRONMENT":
+			return {
+				opcode,
+				dst: r.i32(),
+				callee: r.i32(),
+				functionIndex: r.i32(),
+				ownerFunctionIndex: r.i32(),
+			};
 		case "GUARD_BOUND_FUNCTION": {
 			const instruction = {
 				opcode,

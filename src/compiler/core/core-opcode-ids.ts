@@ -132,3 +132,4 @@ export const withResolveBase = 128;
 export const withSet = 129;
 const yieldOpcode = 130;
 export { yieldOpcode as yield };
+export const guardClosureEnvironment = 131;

@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 114u
+#define WIRE_VERSION 115u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -985,6 +985,13 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->as.guard_function_index.callee = rd_i32(r);
             o->as.guard_function_index.function_index = rd_i32(r);
             return;
+        case WIRE_GUARD_CLOSURE_ENVIRONMENT:
+            o->opcode = MAL_OP_GUARD_CLOSURE_ENVIRONMENT;
+            o->as.guard_closure_environment.dst = rd_i32(r);
+            o->as.guard_closure_environment.callee = rd_i32(r);
+            o->as.guard_closure_environment.function_index = rd_i32(r);
+            o->as.guard_closure_environment.owner_function_index = rd_i32(r);
+            return;
         case WIRE_GUARD_BOUND_FUNCTION:
             o->opcode = MAL_OP_GUARD_BOUND_FUNCTION;
             o->as.guard_bound_function.dst = rd_i32(r);
@@ -1758,6 +1765,7 @@ static bool mal_loaded_instruction_writes_register(
         MAL_WRITES_DST(MAL_OP_LOAD_CAPTURED, load_captured);
         MAL_WRITES_DST(MAL_OP_GUARD_FUNCTION_INDEX, guard_function_index);
         MAL_WRITES_DST(MAL_OP_GUARD_BOUND_FUNCTION, guard_bound_function);
+        MAL_WRITES_DST(MAL_OP_GUARD_CLOSURE_ENVIRONMENT, guard_closure_environment);
         MAL_WRITES_DST(MAL_OP_LOAD_BOUND_FUNCTION_SLOT, load_bound_function_slot);
         MAL_WRITES_DST(
             MAL_OP_GUARD_BASE_CONSTRUCTOR_LAYOUT,
@@ -3190,6 +3198,8 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
                     r.ok = false;
             } else if (instruction->opcode == MAL_OP_GUARD_SERVICE_EPOCH) {
                 if (instruction->as.guard_service_epoch.dst < 0 || instruction->as.guard_service_epoch.dst >= fn->register_count || instruction->as.guard_service_epoch.epoch < 0 || instruction->as.guard_service_epoch.epoch >= fn->register_count) r.ok = false;
+            } else if (instruction->opcode == MAL_OP_GUARD_CLOSURE_ENVIRONMENT) {
+                if (instruction->as.guard_closure_environment.dst < 0 || instruction->as.guard_closure_environment.dst >= fn->register_count || instruction->as.guard_closure_environment.callee < 0 || instruction->as.guard_closure_environment.callee >= fn->register_count || instruction->as.guard_closure_environment.function_index < 0 || instruction->as.guard_closure_environment.function_index >= (i32) function_count) r.ok = false;
             } else if (instruction->opcode == MAL_OP_GUARD_BOUND_FUNCTION) {
                 if (instruction->as.guard_bound_function.dst < 0 || instruction->as.guard_bound_function.dst >= fn->register_count || instruction->as.guard_bound_function.callee < 0 || instruction->as.guard_bound_function.callee >= fn->register_count || instruction->as.guard_bound_function.bound_argument_count < 0) r.ok = false;
             } else if (instruction->opcode == MAL_OP_LOAD_BOUND_FUNCTION_SLOT) {

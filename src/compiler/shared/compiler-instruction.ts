@@ -592,6 +592,16 @@ type CompilerOperation =
 			functionIndex: number;
 	  }
 	| {
+			// dst := callee is a function object with `functionIndex` whose creation
+			// environment resolves `ownerFunctionIndex` to the same scope as the executing
+			// frame. A copy of its body then reads and writes the bindings the call would.
+			type: "guardClosureEnvironment";
+			// [destination (boolean), callee]
+			registers: [number, number];
+			functionIndex: number;
+			ownerFunctionIndex: number;
+	  }
+	| {
 			// dst := callee is a bound function exotic object with exactly
 			// `boundArgumentCount` bound arguments. Its internal slots never change, so
 			// a call through it may call its target directly with them.

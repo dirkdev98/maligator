@@ -226,6 +226,7 @@ export function coreSupportsDirectEntries(fn: CoreFunctionStore): boolean {
 
 const FUNCTION_INDEX_ATTRIBUTES: ReadonlySet<string> = new Set([
 	"functionIndex",
+	"ownerFunctionIndex",
 	"methodFunctionIndex",
 	"directFunctionIndex",
 	"directCallTargetFunctionIndex",

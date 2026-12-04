@@ -4291,6 +4291,8 @@ function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) 
 			return `{ .opcode = MAL_OP_LOAD_CAPTURED, .as.load_captured = { .dst = ${instruction.dst}, .owner_function_index = ${instruction.ownerFunctionIndex}, .index = ${instruction.index} } }`;
 		case "GUARD_FUNCTION_INDEX":
 			return `{ .opcode = MAL_OP_GUARD_FUNCTION_INDEX, .as.guard_function_index = { .dst = ${instruction.dst}, .callee = ${instruction.callee}, .function_index = ${instruction.functionIndex} } }`;
+		case "GUARD_CLOSURE_ENVIRONMENT":
+			return `{ .opcode = MAL_OP_GUARD_CLOSURE_ENVIRONMENT, .as.guard_closure_environment = { .dst = ${instruction.dst}, .callee = ${instruction.callee}, .function_index = ${instruction.functionIndex}, .owner_function_index = ${instruction.ownerFunctionIndex} } }`;
 		case "GUARD_BOUND_FUNCTION":
 			return `{ .opcode = MAL_OP_GUARD_BOUND_FUNCTION, .as.guard_bound_function = { .dst = ${instruction.dst}, .callee = ${instruction.callee}, .bound_argument_count = ${instruction.boundArgumentCount} } }`;
 		case "LOAD_BOUND_FUNCTION_SLOT":

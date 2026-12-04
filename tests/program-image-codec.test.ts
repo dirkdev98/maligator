@@ -1205,6 +1205,27 @@ describe("program-image-codec", () => {
 			).toThrow(/invalid precise sum operands/);
 	});
 
+	it("round-trips closure environment guards for function and per-iteration owners", () => {
+		for (const ownerFunctionIndex of [0, -3]) {
+			const operation = {
+				opcode: "GUARD_CLOSURE_ENVIRONMENT",
+				dst: 0,
+				callee: 1,
+				functionIndex: 0,
+				ownerFunctionIndex,
+			} satisfies BytecodeInstruction;
+			const restored = deserializeCompilerArtifact(
+				serializeCompilerArtifact(
+					withBytecodeFunctions(definition, [
+						{ ...mainFn, registerCount: 2, positions: [], instructions: [operation] },
+					]),
+					{ debugInfo: false },
+				),
+			);
+			expect(restored.runtime.functions[0]!.instructions).toEqual([operation]);
+		}
+	});
+
 	it("round-trips bound function guards and slot reads and rejects negative indices", () => {
 		const withOperation = (replacement: BytecodeInstruction): ProgramImage =>
 			withBytecodeFunctions(definition, [

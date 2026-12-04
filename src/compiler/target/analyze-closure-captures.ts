@@ -46,6 +46,7 @@ export function analyzeClosureCaptures(
 			} else if (
 				instruction.opcode === "LOAD_CAPTURED" ||
 				instruction.opcode === "STORE_CAPTURED" ||
+				instruction.opcode === "GUARD_CLOSURE_ENVIRONMENT" ||
 				(instruction.opcode === "CREATE_PRIVATE_NAMES" &&
 					instruction.capturedIndices.length > 0)
 			) {

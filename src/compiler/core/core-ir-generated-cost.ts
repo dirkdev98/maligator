@@ -116,6 +116,7 @@ function generatedCodeCost(
 		if (
 			opcode === "guardFunctionIndex" ||
 			opcode === "guardBoundFunction" ||
+			opcode === "guardClosureEnvironment" ||
 			opcode === "guardBaseConstructorLayout"
 		)
 			guards++;

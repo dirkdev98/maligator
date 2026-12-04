@@ -149,6 +149,7 @@ export const BYTECODE_OPERATIONS = [
 	"UNREACHABLE_METHOD",
 	"ENV_SAVE",
 	"ENV_RESTORE",
+	"GUARD_CLOSURE_ENVIRONMENT",
 ] as const;
 
 export function generateBytecodeOperationInclude(): string {

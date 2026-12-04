@@ -407,6 +407,21 @@ static inline bool mal_vm_callee_has_index(MalVm *vm, MalValue callee, i32 funct
 }
 
 /**
+ * Whether `callee` is a closure of `function_index` whose creation environment
+ * resolves `owner_function_index` to `scope`, the executing frame's scope for that
+ * owner. Scope chains never relink, so a copy of the closure's body that resolves
+ * the owner from the frame then reaches the bindings the call would. A closure
+ * holding copied capture values names no scope and never matches.
+ */
+static inline bool mal_vm_guard_closure_environment(
+    MalVm *vm, MalValue callee, i32 function_index, i32 owner_function_index, MalEnv *scope
+) {
+    if (scope == nullptr || !mal_vm_callee_has_index(vm, callee, function_index)) return false;
+    return mal_vm_capture_owner(
+        mal_value_to_function_object(callee)->creation_env, owner_function_index) == scope;
+}
+
+/**
  * Whether `callee` is a bound function exotic object with exactly `bound_count` bound
  * arguments. Only %Function.prototype.bind% creates one and its internal slots never
  * change, so calling it is calling its target with its bound this and arguments,

@@ -34,7 +34,8 @@ export function selectNativeCaptureAccess(
 	for (const instruction of fn.instructions) {
 		if (
 			(instruction.opcode === "LOAD_CAPTURED" ||
-				instruction.opcode === "STORE_CAPTURED") &&
+				instruction.opcode === "STORE_CAPTURED" ||
+				instruction.opcode === "GUARD_CLOSURE_ENVIRONMENT") &&
 			instruction.ownerFunctionIndex !== functionIndex &&
 			(instruction.ownerFunctionIndex >= 0 ||
 				layout?.includes(instruction.ownerFunctionIndex)) &&

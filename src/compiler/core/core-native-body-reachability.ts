@@ -159,6 +159,7 @@ function findSpecializedOnlyFunctions(
 				opcode === "move" ||
 				opcode === "rootUse" ||
 				opcode === "guardFunctionIndex" ||
+				opcode === "guardClosureEnvironment" ||
 				opcode === "guardBaseConstructorLayout" ||
 				opcode === "typeofCompare"
 			)
