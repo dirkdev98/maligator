@@ -24,12 +24,7 @@ runs:
       id: export
       if: ${{ !cancelled() && env.MALIGATOR_NATIVE_CACHE_PREFIX != '' && github.ref == 'refs/heads/main' }}
       shell: bash
-      run: |
-        if [ "$MALIGATOR_NATIVE_SHARED_OWNER" = true ]; then
-          node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-native-cache" --without-shared
-        else
-          node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-native-cache" --without "$RUNNER_TEMP/maligator-native-shared-export"
-        fi
+      run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-native-cache" --without "$RUNNER_TEMP/maligator-native-shared-export"
 
     - name: Save the native library cache
       id: save

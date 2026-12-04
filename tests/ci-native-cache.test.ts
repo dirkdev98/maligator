@@ -360,17 +360,19 @@ describe("CI native cache snapshots", () => {
 		);
 	});
 
-	it("leaves every shared stage out of the line of the job that saves the shared snapshot", () => {
+	it("retains a library in its owner's job line when the shared snapshot is full", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		publishAction(root, "rust-library", "rust", 10, now);
-		publishBake(root, "a", now);
+		const overflow = publishAction(root, "eval-component", "eval", 10, now);
 		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
 
+		const shared = path.join(directory, "shared");
+		exportSnapshot(shared, root, { part: "shared", maxBytes: 10 });
 		const line = path.join(directory, "line");
-		exportSnapshot(line, root, { withoutShared: "all" });
+		exportSnapshot(line, root, { withoutShared: snapshotContents(shared) });
 
-		expect(snapshotContents(line)).toEqual(new Set([fixture]));
+		expect(snapshotContents(line)).toEqual(new Set([fixture, overflow]));
 	});
 
 	it("reports a restored shared snapshot apart from the job line", () => {

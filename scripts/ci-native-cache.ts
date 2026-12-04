@@ -20,7 +20,7 @@ import { maligatorCacheDirectory } from "../src/cache-root.ts";
 
 const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared]
        node scripts/ci-native-cache.ts export DIRECTORY --shared
-       node scripts/ci-native-cache.ts export DIRECTORY [--without-shared | --without SHARED]
+       node scripts/ci-native-cache.ts export DIRECTORY [--without SHARED]
 
 Moves completed Rust library, compiler overlay, eval components, runtime C objects and archives,
 generated C and Wasm actions, eval-compiler bakes, then ThinLTO cache entries,
@@ -28,17 +28,16 @@ between the Maligator cache and a GitHub Actions cache directory. All of them ar
 content-addressed: a restored entry whose inputs no longer match is never read, so a
 stale snapshot only costs its download. import verifies every blob, bake file and
 ThinLTO entry before publishing it and keeps each one's last-use time. export keeps
-first the bakes and actions this job read, then the objects in those archives,
-then ThinLTO entries in a job line or other bakes in a shared snapshot, then older actions, each in stage order and
-newest first: a job line only the older actions the job that saved its restored
-snapshot read, the shared snapshot what was read within 14 days of the most recent
-use. It reports a digest so unchanged snapshots are not saved again.
+first the bakes and actions this job read, then the objects in those archives.
+ThinLTO entries in a job line or other recent bakes in a shared snapshot come next.
+Older actions follow in stage order, newest first. A job line keeps older actions
+used by its previous job. The shared snapshot keeps actions within 14 days of its
+most recent use. The digest lets CI skip publishing an unchanged snapshot.
 
 The lane owner publishes Rust libraries, runtime objects and archives, eval
 components, compiler overlay objects and bakes in one shared snapshot.
---shared exports only those stages and bakes;
-a job line leaves out everything the restored shared snapshot holds (--without), or
-every shared stage when its job owns the shared snapshot (--without-shared).`;
+--shared exports those stages and bakes. A job line leaves out entries in the
+shared snapshot its job restored or exported (--without).`;
 
 // Earlier stages are costlier to rebuild and are read first in a job, so a full
 // snapshot keeps them before the many cheap fixture objects that follow.
@@ -450,19 +449,15 @@ export interface ExportOptions {
 	previousUsedSinceMs?: number;
 	/** `shared` holds only the shared stages and bakes. */
 	part?: "shared" | "line";
-	/**
-	 * What a job line leaves to the shared snapshot: everything restored from there, or
-	 * every shared stage and bake when this job saves the shared snapshot itself.
-	 */
-	withoutShared?: ReadonlySet<string> | "all";
+	/** Entries in the shared snapshot this job restored or exported. */
+	withoutShared?: ReadonlySet<string>;
 }
 
 /**
  * Snapshot what this job used first: its bakes, then actions it read since
  * `usedSinceMs`, then the objects in those archives. Other recent bakes in a shared
- * snapshot or ThinLTO in a line precede older actions, so a snapshot at the cap drops what the job did not
- * need. A bake replaces about a minute of compilation per job, more than any equal
- * share of fixture objects.
+ * snapshot or ThinLTO in a line precede older actions. A bake replaces about a
+ * minute of compilation per job, more than any equal share of fixture objects.
  */
 export function exportSnapshot(
 	directory: string,
@@ -474,9 +469,8 @@ export function exportSnapshot(
 		options.maxBytes ?? (part === "shared" ? SHARED_MAX_BYTES : LINE_MAX_BYTES);
 	const { usedSinceMs, previousUsedSinceMs, withoutShared } = options;
 	rmSync(directory, { recursive: true, force: true });
-	const leftToShared = (key: string, shared: boolean) =>
-		part === "line" &&
-		(withoutShared === "all" ? shared : withoutShared?.has(key) === true);
+	const leftToShared = (key: string) =>
+		part === "line" && withoutShared?.has(key) === true;
 	const used = (mtimeMs: number) => usedSinceMs === undefined || mtimeMs >= usedSinceMs;
 	const allEntries = readEntries(root);
 	// An archive hit bypasses its object lookups. A later source edit needs those
@@ -490,9 +484,8 @@ export function exportSnapshot(
 	let leftBytes = 0;
 	const entries = allEntries
 		.filter((entry) => {
-			const shared = SHARED_STAGES.has(entry.stageName);
-			if (part === "shared") return shared;
-			if (!leftToShared(entry.manifest, shared)) return true;
+			if (part === "shared") return SHARED_STAGES.has(entry.stageName);
+			if (!leftToShared(entry.manifest)) return true;
 			leftBytes += entry.bytes;
 			return false;
 		})
@@ -545,7 +538,7 @@ export function exportSnapshot(
 			(name) => statSync(path.join(root, BAKES, bake.directory, name)).size,
 		);
 		const size = sizes.reduce((total, fileSize) => total + fileSize, 0);
-		if (!leftToShared(path.join(BAKES, bake.directory), true))
+		if (!leftToShared(path.join(BAKES, bake.directory)))
 			return [{ ...bake, sizes, size }];
 		leftBytes += size;
 		return [];
@@ -654,12 +647,6 @@ function main(): void {
 		const previousUsedSinceMs = time("MALIGATOR_NATIVE_CACHE_PREVIOUS_USED_SINCE");
 		if (flags.join(" ") === "--shared")
 			exportSnapshot(snapshot, root, { part: "shared", usedSinceMs });
-		else if (flags.join(" ") === "--without-shared")
-			exportSnapshot(snapshot, root, {
-				usedSinceMs,
-				previousUsedSinceMs,
-				withoutShared: "all",
-			});
 		else if (flags.length === 2 && flags[0] === "--without")
 			exportSnapshot(snapshot, root, {
 				usedSinceMs,
