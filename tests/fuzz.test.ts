@@ -432,6 +432,14 @@ it("requires a measurable Node phase on the screen and every confirmation pair",
 	expect(confirmation(series(slow, slow, slow, slow), "after")).toBe("cliff");
 });
 
+it("closes a fixed phase whose Node sample dips below the timing floor", () => {
+	const recovered = samplePair(1.05, 0.5);
+	const shortNode = samplePair(0.98, 0.56);
+	expect(confirmation(series(recovered, recovered, shortNode, recovered), "after")).toBe(
+		"under",
+	);
+});
+
 it("requires every fresh pair on the same side of the threshold", () => {
 	expect(confirmation(series(slow, slow, slow), "after")).toBe("inconclusive");
 	expect(confirmation(series(slow, fast, slow, slow), "after")).toBe("inconclusive");

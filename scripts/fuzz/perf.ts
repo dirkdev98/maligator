@@ -64,12 +64,10 @@ export function confirmation(
 	)
 		return "inconclusive";
 	const { pairs } = measurement;
-	const ratios = pairs
-		.map((pair) => phaseRatio(pair, phase))
-		.filter((ratio) => ratio !== undefined);
-	if (ratios.length !== pairs.length) return "inconclusive";
 	const node = pairs.map((pair) => pair.node[phase]);
 	const production = pairs.map((pair) => pair.production[phase]);
+	if (![...node, ...production].every((ms) => Number.isFinite(ms) && ms > 0))
+		return "inconclusive";
 	// Stable samples let the paired ratios decide. Noisy samples still decide when even
 	// the least favorable pairing of one engine's sample with the other's stays on the
 	// same side of the threshold, so a noisy Node runner cannot keep a fixed case open.
@@ -78,12 +76,15 @@ export function confirmation(
 		(samples) => Math.max(...samples) <= 1.5 * Math.min(...samples),
 	);
 	if (
-		ratios.every((ratio) => ratio >= threshold) &&
+		pairs.every((pair) => (phaseRatio(pair, phase) ?? 0) >= threshold) &&
 		(stable || Math.min(...production) >= threshold * Math.max(...node))
 	)
 		return "cliff";
+	// The Node timing floor only guards cliff claims against samples too short to time.
+	// Replays keep the counts calibrated for the slow build, so a fixed case whose Node
+	// sample sits at the floor must still be able to close.
 	if (
-		ratios.every((ratio) => ratio < threshold) &&
+		pairs.every((pair) => pair.production[phase] < threshold * pair.node[phase]) &&
 		(stable || Math.max(...production) < threshold * Math.min(...node))
 	)
 		return "under";
