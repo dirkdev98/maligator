@@ -889,15 +889,17 @@ compare the decompressed bytes because valid encoders can produce different stre
 String results record UTF-16 code units so a lone surrogate stays distinguishable from a
 replacement character.
 
-A production/Node ratio of at least 3x screens a phase for four fresh pairs
-with alternating execution order. Each Node sample must reach 1 ms. All four
-ratios must reach 3x, and each engine's longest sample must be within 1.5x of
-its shortest, unless the fastest production sample is still 3x the slowest Node
-sample. Below the bar, the slowest production sample must likewise stay under 3x
-the fastest Node sample when the samples spread wider. A confirmed phase with matching observations can file a
-`fuzz-perf` issue. The title names the transition, and the timing table identifies
-the warm phase before it and the phase after it. Replay closes it when all four
-ratios fall below 3x under the same measurement rules. For an eval-enabled case,
+Each phase has a production/Node bar: 2x for the warm phase before the transition,
+the steady state of an unchanged program, and 3x for the phase after it. A ratio at
+the bar screens the phase for four fresh pairs with alternating execution order.
+Each Node sample must reach 1 ms. All four ratios must reach the bar, and each
+engine's longest sample must be within 1.5x of its shortest, unless the fastest
+production sample still reaches the bar against the slowest Node sample. Below the
+bar, the slowest production sample must likewise stay under it against the fastest
+Node sample when the samples spread wider. A confirmed phase with matching
+observations can file a `fuzz-perf` issue. The title names the transition, and the
+timing table identifies the warm phase before it and the phase after it. Replay
+closes it when all four ratios fall below the bar under the same measurement rules. For an eval-enabled case,
 replay checks the original and amplified observations at the recorded counts. Agreement
 can close an existing slowdown issue without a timing comparison. A disagreement during
 performance replay goes through the correctness issue workflow. Reconciliation files

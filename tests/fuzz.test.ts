@@ -15,7 +15,7 @@ import {
 	confirmation,
 	perfSignature,
 	screens,
-	slowdownThreshold,
+	slowdownThresholds,
 } from "../scripts/fuzz/perf.ts";
 import type { Measurement, Pair } from "../scripts/fuzz/perf.ts";
 import { buildConfig, programText } from "../scripts/fuzz/program.ts";
@@ -399,8 +399,8 @@ function samplePair(node: number, production: number): Pair {
 	};
 }
 
-const slow = samplePair(1, slowdownThreshold);
-const fast = samplePair(1, slowdownThreshold - 0.01);
+const slow = samplePair(1, slowdownThresholds.after);
+const fast = samplePair(1, slowdownThresholds.after - 0.01);
 
 function series(...pairs: Array<Pair>): Measurement {
 	return { iterations: { before: 1024, after: 4096 }, screen: slow, pairs };
@@ -412,8 +412,21 @@ it("screens each phase at the inclusive slowdown threshold", () => {
 	expect(screens(fast, "after")).toBe(false);
 });
 
+it("holds the warm phase to its own stricter threshold", () => {
+	const warm = (production: number): Pair => ({
+		node: { before: 1, after: 1 },
+		production: { before: production, after: 1 },
+	});
+	expect(screens(warm(slowdownThresholds.before), "before")).toBe(true);
+	expect(screens(warm(slowdownThresholds.before - 0.01), "before")).toBe(false);
+	const confirmed = warm(slowdownThresholds.before);
+	expect(confirmation(series(confirmed, confirmed, confirmed, confirmed), "before")).toBe(
+		"cliff",
+	);
+});
+
 it("requires a measurable Node phase on the screen and every confirmation pair", () => {
-	const tiny = samplePair(0.99, slowdownThreshold);
+	const tiny = samplePair(0.99, slowdownThresholds.after);
 	expect(screens(tiny, "after")).toBe(false);
 	expect(confirmation(series(slow, slow, tiny, slow), "after")).toBe("inconclusive");
 	expect(confirmation(series(slow, slow, slow, slow), "after")).toBe("cliff");
@@ -426,7 +439,7 @@ it("requires every fresh pair on the same side of the threshold", () => {
 });
 
 it("rejects noisy confirmations even if every paired ratio meets the threshold", () => {
-	const longer = samplePair(2, 2 * slowdownThreshold);
+	const longer = samplePair(2, 2 * slowdownThresholds.after);
 	expect(confirmation(series(slow, slow, longer, slow), "after")).toBe("inconclusive");
 });
 

@@ -20,7 +20,9 @@ export interface Measurement {
 
 export const confirmationPairs = 4;
 const minimumNodeMs = 1;
-export const slowdownThreshold = 3;
+// The warm phase is the steady state of an unchanged program and holds the stricter
+// bar; the phase after a transition may legitimately leave a specialized path.
+export const slowdownThresholds: PhaseValues = { before: 2, after: 3 };
 
 export function validIterations(counts: PhaseValues | undefined): boolean {
 	return (
@@ -48,7 +50,7 @@ export function phaseRatio(pair: Pair, phase: Phase): number | undefined {
 }
 
 export function screens(pair: Pair, phase: Phase): boolean {
-	return (phaseRatio(pair, phase) ?? 0) >= slowdownThreshold;
+	return (phaseRatio(pair, phase) ?? 0) >= slowdownThresholds[phase];
 }
 
 export function confirmation(
@@ -71,17 +73,18 @@ export function confirmation(
 	// Stable samples let the paired ratios decide. Noisy samples still decide when even
 	// the least favorable pairing of one engine's sample with the other's stays on the
 	// same side of the threshold, so a noisy Node runner cannot keep a fixed case open.
+	const threshold = slowdownThresholds[phase];
 	const stable = [node, production].every(
 		(samples) => Math.max(...samples) <= 1.5 * Math.min(...samples),
 	);
 	if (
-		ratios.every((ratio) => ratio >= slowdownThreshold) &&
-		(stable || Math.min(...production) >= slowdownThreshold * Math.max(...node))
+		ratios.every((ratio) => ratio >= threshold) &&
+		(stable || Math.min(...production) >= threshold * Math.max(...node))
 	)
 		return "cliff";
 	if (
-		ratios.every((ratio) => ratio < slowdownThreshold) &&
-		(stable || Math.max(...production) < slowdownThreshold * Math.min(...node))
+		ratios.every((ratio) => ratio < threshold) &&
+		(stable || Math.max(...production) < threshold * Math.min(...node))
 	)
 		return "under";
 	return "inconclusive";
