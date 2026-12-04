@@ -590,7 +590,8 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
         object->slot_capacity = (u8) inline_capacity;
         return;
     }
-    u32 capacity = object->slot_capacity < 4 ? 4 : object->slot_capacity;
+    u32 capacity = object->slot_capacity < MAL_OBJECT_FIRST_GROWTH_SLOTS
+        ? MAL_OBJECT_FIRST_GROWTH_SLOTS : object->slot_capacity;
     while (capacity < new_count) {
         capacity = capacity < MAL_SHAPE_MAX_INLINE_SLOTS / 2
             ? capacity * 2
