@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
 import { developmentCompilerInstallation } from "../../../src/cli-commands.ts";
 import { parseCliArgs } from "../../../src/cli.ts";
+import type { CompilationPhase } from "../../../src/compiler-service.ts";
 import { createNodeCompilerService } from "../../../src/node-compiler-service.ts";
 
 const root = process.argv[2]!;
@@ -18,6 +19,15 @@ const controller = new AbortController();
 let observedLock: string | undefined;
 let polling: ReturnType<typeof setInterval> | undefined;
 let output: string | undefined;
+const started = performance.now();
+
+// The test kills this process at its deadline, so the phase trace is the only record of
+// whether a timed-out run was draining, rebuilding the runtime or stuck.
+function trace(phase: CompilationPhase): void {
+	process.stderr.write(
+		`${Math.round(performance.now() - started)}ms ${phase.label} ${phase.state}\n`,
+	);
+}
 
 function ownedLock(directory: string): string | undefined {
 	let entries;
@@ -50,6 +60,7 @@ try {
 			signal: controller.signal,
 			compact: true,
 			onPhase(phase) {
+				trace(phase);
 				if (phase.label !== "Build native binary" || phase.state !== "started") return;
 				polling = setInterval(() => {
 					observedLock = ownedLock(path.join(maligatorCacheDirectory(), "locks"));
@@ -72,7 +83,7 @@ try {
 		ownedLock(path.join(maligatorCacheDirectory(), "locks"))
 	)
 		throw new Error("cancelled compilation retained an action lock after drain");
-	const next = await service.prepare(command, { compact: true });
+	const next = await service.prepare(command, { compact: true, onPhase: trace });
 	output = next.binaryPath!;
 	const executed = spawnSync(next.binaryPath!, [], {
 		encoding: "utf8",
