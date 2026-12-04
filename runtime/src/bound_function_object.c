@@ -3,7 +3,6 @@
 #include <assert.h>
 #include <stdlib.h>
 
-#include "gc.h"
 #include "perf_stats.h"
 #include "value.h"
 
@@ -11,65 +10,6 @@ static_assert(sizeof(MalBoundFunctionObject) % alignof(MalValue) == 0,
               "bound function trailing arguments are misaligned");
 static_assert(offsetof(MalBoundFunctionObject, metadata) == sizeof(MalObject) + sizeof(void *),
               "compact bound function fields must follow the prototype word");
-
-MalBoundFunctionObject *mal_bound_function_object_new(
-    MalHeap *heap,
-    MalObject *prototype,
-    MalValue target,
-    MalValue bound_this,
-    const MalValue *bound_args,
-    i32 bound_count
-) {
-    MalBoundFunctionObject *bound = mal_heap_alloc(
-        heap,
-        sizeof(MalBoundFunctionObject) + (usize) bound_count * sizeof(MalValue),
-        MAL_HEAP_BOUND_FUNCTION_OBJECT);
-    MalHeapHeader header = bound->object.header;
-    bound->object = (MalObject) {
-        .header = header,
-        .extensible = true,
-        .storage_kind = MAL_OBJECT_COMPACT,
-        // The metadata fields follow; bound state after them must never be grown into.
-        .inline_payload_eights = 2,
-        .shape = mal_shape_root(heap),
-    };
-    bound->prototype = prototype;
-    mal_object_mark_as_prototype(prototype);
-
-    bound->target = target;
-    bound->bound_this = bound_this;
-    bound->bound_count = bound_count;
-    MalValue *args = mal_bound_function_object_args(bound);
-    for (i32 i = 0; i < bound_count; i++) {
-        args[i] = bound_args[i];
-    }
-
-    return bound;
-}
-
-void mal_bound_function_object_init_metadata(
-    MalBoundFunctionObject *bound,
-    MalKey length_key,
-    MalValue length,
-    MalKey name_key,
-    MalValue name
-) {
-    MalObject *object = &bound->object;
-    assert(object->shape->inline_count == 0);
-    assert(mal_object_fields(object) == nullptr);
-    assert(mal_object_overflow(object) == nullptr);
-    MalShape *shape =
-        mal_shape_add_property(object->shape, length_key, MAL_PROPERTY_CONFIGURABLE);
-    shape = mal_shape_add_property(shape, name_key, MAL_PROPERTY_CONFIGURABLE);
-    object->slot_capacity = 2;
-    object->shape = shape;
-    mal_object_field_initialize(object, shape, 0, length);
-    mal_object_field_initialize(object, shape, 1, name);
-    // Target metadata lookup can run user code and collect after the bound cell
-    // was allocated, so it may already be old when these slots are installed.
-    mal_gc_card(&object->header, length);
-    mal_gc_card(&object->header, name);
-}
 
 MalValue mal_bound_function_object_new_target(MalValue callee, MalValue new_target) {
     while (mal_value_is_bound_function_object(callee)) {

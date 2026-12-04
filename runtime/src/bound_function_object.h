@@ -47,26 +47,68 @@ typedef struct MalBoundResolution {
 } MalBoundResolution;
 
 /**
- * Allocate a bound function, its metadata slots, and bound arguments in one
- * managed cell.
+ * Allocate a bound function and its bound arguments in one managed cell. It has no own
+ * properties until mal_bound_function_object_init_metadata installs them.
  */
-MalBoundFunctionObject *mal_bound_function_object_new(
+static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_function_object_new(
     MalHeap *heap,
     MalObject *prototype,
     MalValue target,
     MalValue bound_this,
     const MalValue *bound_args,
     i32 bound_count
-);
+) {
+    MalBoundFunctionObject *bound = mal_heap_alloc_uninitialized(
+        heap,
+        sizeof(MalBoundFunctionObject) + (usize) bound_count * sizeof(MalValue),
+        MAL_HEAP_BOUND_FUNCTION_OBJECT);
+    MalHeapHeader header = bound->object.header;
+    bound->object = (MalObject) {
+        .header = header,
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        // The metadata fields follow; bound state after them must never be grown into.
+        .inline_payload_eights = 2,
+        .shape = mal_shape_root(heap),
+    };
+    bound->prototype = prototype;
+    mal_object_mark_as_prototype(prototype);
+    // Concurrent helpers may read spare slots, which must not hold stale heap bytes.
+    bound->metadata[0] = MAL_VALUE_UNDEFINED;
+    bound->metadata[1] = MAL_VALUE_UNDEFINED;
+    bound->target = target;
+    bound->bound_this = bound_this;
+    bound->bound_count = bound_count;
+    MalValue *args = mal_bound_function_object_args(bound);
+    for (i32 i = 0; i < bound_count; i++) {
+        args[i] = bound_args[i];
+    }
+    return bound;
+}
 
-/** Install the bound function's `length`, then `name`, in its inline fields. */
-void mal_bound_function_object_init_metadata(
+/**
+ * Install the bound function's `length`, then `name`, in its inline fields. `shape` is
+ * the heap's shared function metadata shape: both configurable, neither writable nor
+ * enumerable.
+ */
+static inline __attribute__((always_inline)) void mal_bound_function_object_init_metadata(
     MalBoundFunctionObject *bound,
-    MalKey length_key,
+    MalShape *shape,
     MalValue length,
-    MalKey name_key,
     MalValue name
-);
+) {
+    MalObject *object = &bound->object;
+    assert(object->shape->inline_count == 0 && object->slot_capacity == 0);
+    assert(shape->inline_count == 2);
+    object->slot_capacity = 2;
+    object->shape = shape;
+    bound->metadata[0] = length;
+    bound->metadata[1] = name;
+    // Reading the target's metadata can run user code and collect after the bound
+    // cell was allocated, so it may already be old when these slots are installed.
+    mal_gc_card(&object->header, length);
+    mal_gc_card(&object->header, name);
+}
 
 /**
  * Unwrap a bound function chain, prepending each level's bound arguments.

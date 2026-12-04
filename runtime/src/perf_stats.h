@@ -269,6 +269,7 @@ typedef struct MalPerfStats {
     u64 bound_function_calls;
     u64 bound_function_guard_hits;
     u64 bound_function_guard_misses;
+    u64 bound_function_pristine_binds;
     u64 record_iteration_region_admissions;
     u64 record_columns_admissions;
     u64 record_columns_flushes;

@@ -41,6 +41,9 @@ typedef struct MalClosureMetadata {
     MalObjectStorage storage;
     MalValue values[2];
     struct MalClosureMetadata *named;
+    // `bind` derives the same "bound " name from this row each time; interning it
+    // keeps it as alive as the row, which outlives every closure borrowing it.
+    MalString *bound_name;
     // The creation plan precomputes what each closure of the definition would
     // otherwise rederive from its capture layout.
     const MalClosureCaptureValue *capture_values;

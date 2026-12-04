@@ -112,6 +112,48 @@ MalValue mal_builtin_function_prototype_apply(MalVm *vm, MalValue this_value, co
     return ret;
 }
 
+// SetFunctionLength's L for a target whose own `length` is the Number `target_length`:
+// max(0, ToIntegerOrInfinity(target_length) - bound_count), keeping Infinity and
+// values beyond int32.
+static MalValue mal_builtin_function_bound_length(MalValue target_length, i32 bound_count) {
+    if (mal_value_is_int32(target_length)) {
+        i64 length = (i64) mal_value_to_i32(target_length) - bound_count;
+        return mal_value_from_i32(length > 0 ? (i32) length : 0);
+    }
+    // ToIntegerOrInfinity: NaN/±0 -> +0, ±Infinity preserved, else trunc.
+    f64 length = mal_ops_number_to_integer_or_infinity(mal_ops_to_number(target_length)) -
+        (f64) bound_count;
+    // max(0, ·); also normalizes a -0 (e.g. trunc(-0.5)) to +0.
+    return mal_ops_number_value(length > 0 ? length : 0.0);
+}
+
+// The definition row of a closure whose own properties are still exactly the row's
+// `length` and `name` data properties, so reading them runs no user code.
+static MalClosureMetadata *mal_builtin_function_pristine_row(MalVm *vm, MalValue target) {
+    if (!mal_value_is_heap_type(target, MAL_HEAP_FUNCTION_OBJECT)) return nullptr;
+    const MalObject *object = mal_value_to_object(target);
+    if (!mal_object_storage_is_borrowed(object) || object->shape != vm->closure_metadata_shape) {
+        return nullptr;
+    }
+    MalClosureMetadata *row =
+        (MalClosureMetadata *) ((const MalFunctionObject *) object)->property_storage;
+    return mal_value_is_string(row->values[MAL_FUNCTION_NAME_SLOT]) ? row : nullptr;
+}
+
+// Null after throwing when the name is too long to prefix.
+static MalString *mal_builtin_function_row_bound_name(MalVm *vm, MalClosureMetadata *row) {
+    if (row->bound_name != nullptr) return row->bound_name;
+    MalString *combined = mal_intrinsic_static_ascii(vm, (const byte *) "bound ");
+    MalString *name = mal_value_to_string(row->values[MAL_FUNCTION_NAME_SLOT]);
+    if (mal_string_length(name) != 0 &&
+        !mal_string_new_cons_checked(&vm->heap, combined, name, &combined)) {
+        mal_builtin_function_throw_string_length(vm);
+        return nullptr;
+    }
+    row->bound_name = mal_property_atomize_string(vm, combined);
+    return row->bound_name;
+}
+
 static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     if (!mal_value_is_callable(this_value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Function.prototype.bind called on a non-callable");
@@ -134,25 +176,34 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
     } else {
         bound_prototype = mal_object_get_prototype(mal_value_to_object(this_value));
     }
+    MalKey length_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH);
+    MalKey name_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME);
+    MalShape *metadata_shape =
+        mal_function_object_metadata_shape(&vm->heap, length_key, name_key, true);
+    MalValue bound_this = arg_count >= 1 ? args[0] : mal_value_new_undefined();
+    const MalValue *bound_args = arg_count > 1 ? args + 1 : nullptr;
+    MalClosureMetadata *row = mal_builtin_function_pristine_row(vm, this_value);
+    if (row != nullptr) {
+        MAL_PERF_COUNT(bound_function_pristine_binds);
+        MalString *name = mal_builtin_function_row_bound_name(vm, row);
+        if (name == nullptr) return mal_value_new_undefined();
+        MalBoundFunctionObject *bound = mal_bound_function_object_new(
+            &vm->heap, bound_prototype, this_value, bound_this, bound_args, bound_count);
+        mal_bound_function_object_init_metadata(
+            bound, metadata_shape, mal_builtin_function_bound_length(row->values[0], bound_count),
+            mal_value_from_string(name));
+        return mal_value_from_bound_function_object(bound);
+    }
+
     MalBoundFunctionObject *bound = mal_bound_function_object_new(
-        &vm->heap,
-        bound_prototype,
-        this_value,
-        arg_count >= 1 ? args[0] : mal_value_new_undefined(),
-        arg_count > 1 ? args + 1 : nullptr,
-        bound_count
-    );
+        &vm->heap, bound_prototype, this_value, bound_this, bound_args, bound_count);
     MalValue bound_value = mal_value_from_bound_function_object(bound);
     MalValue bound_roots[2] = {bound_value, mal_value_new_undefined()};
     MalRootSpan bound_root;
     mal_gc_root(&bound_root, bound_roots, countof(bound_roots));
 
-    // SetFunctionLength: L = max(0, ToIntegerOrInfinity(target.length) - bound
-    // args), but ONLY when target HAS AN OWN "length" property that is a Number
-    // (spec step: targetHasLength = HasOwnProperty(Target, "length")); otherwise
-    // L is 0. Infinity and values beyond int32 are preserved. Materialized as a
-    // real { writable: false, enumerable: false, configurable: true } own property.
-    MalKey length_key = mal_intrinsic_static_string_key(vm, (const byte *) "length");
+    // SetFunctionLength: L is 0 unless the target HAS AN OWN "length" property
+    // (targetHasLength = HasOwnProperty(Target, "length")) whose value is a Number.
     bool has_own_length;
     MalPropertyLookup own_length = {0};
     if (mal_value_is_proxy_object(this_value)) {
@@ -168,7 +219,7 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
         has_own_length = own_length.present;
     }
 
-    f64 length_num = 0;
+    MalValue length_value = mal_value_from_i32(0);
     if (has_own_length) {
         MalValue target_length;
         bool read = mal_value_is_proxy_object(this_value)
@@ -180,18 +231,10 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
         }
         // mal_ops_is_number covers int32, f64, NaN, ±0 and the ±Infinity statics.
         if (mal_ops_is_number(target_length)) {
-            f64 numeric = mal_ops_to_number(target_length);
-            // ToIntegerOrInfinity: NaN/±0 -> +0, ±Infinity preserved, else trunc.
-            f64 integer = mal_ops_number_to_integer_or_infinity(numeric);
-            length_num = integer - (f64) bound_count;
-            // max(0, ·); also normalizes a -0 (e.g. trunc(-0.5)) to +0.
-            if (!(length_num > 0)) {
-                length_num = 0.0;
-            }
+            length_value = mal_builtin_function_bound_length(target_length, bound_count);
         }
     }
     // SetFunctionName: "bound " ++ (target.name if a string, else "").
-    MalKey name_key = mal_intrinsic_static_string_key(vm, (const byte *) "name");
     bool read_name = false;
     if (!mal_value_is_proxy_object(this_value)) {
         MalPropertyLookup own_name =
@@ -222,8 +265,7 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
         }
         name_value = mal_value_from_string(combined);
     }
-    mal_bound_function_object_init_metadata(
-        bound, length_key, mal_ops_number_value(length_num), name_key, name_value);
+    mal_bound_function_object_init_metadata(bound, metadata_shape, length_value, name_value);
 
     mal_gc_unroot(&bound_root);
     return bound_value;

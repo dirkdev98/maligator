@@ -2725,6 +2725,7 @@ static bool mal_vm_share_computed_function_name(MalFunctionObject *function, Mal
         *named = *base;
         named->values[MAL_FUNCTION_NAME_SLOT] = name;
         named->storage.fields = named->values;
+        named->bound_name = nullptr;
         // SetFunctionName runs before publication. An already named row cannot grow variants.
         named->named = named;
         base->named = named;
