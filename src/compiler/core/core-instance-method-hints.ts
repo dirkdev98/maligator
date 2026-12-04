@@ -3,13 +3,19 @@ import {
 	coreCommonJsRequiredModule,
 	coreDirectCreatedFunction,
 } from "./core-ir-call-targets.ts";
+import type { CoreControlFlow } from "./core-ir-control-flow.ts";
 import type {
 	CoreFunctionId,
 	CoreInstructionId,
 	CoreOpcodeId,
 	CoreValueId,
 } from "./core-ir.ts";
-import { coreFunctionId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
+import {
+	coreBlockId,
+	coreFunctionId,
+	coreInstructionId,
+	coreOpcodeId,
+} from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
@@ -165,9 +171,18 @@ export interface CoreInstanceMethodHints {
 	readonly application: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Application functions some object literal holds, by key. */
 	readonly literalFunctions: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
-	/** Own functions stored on an instance held by a single-assignment cell. */
+	/** Methods of a single-assignment receiver, from its constructor, prototype or own stores. */
 	readonly instanceCells: ReadonlyMap<
 		string,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>;
+	readonly constructorCells: ReadonlyMap<string, CoreFunctionId>;
+	readonly objectMethods: ReadonlyMap<
+		string,
+		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
+	>;
+	readonly prototypeMethods: ReadonlyMap<
+		CoreFunctionId,
 		ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>
 	>;
 	/** Methods of the one object literal a module or closure cell is ever assigned, by cell. */
@@ -246,6 +261,7 @@ interface FunctionPropertyStore {
 	/** The constant key, absent for a computed one. */
 	readonly stringIndex: number | undefined;
 	readonly value: CoreValueId;
+	readonly prototypeOwner?: CoreFunctionId;
 }
 
 /**
@@ -309,6 +325,7 @@ export function coreInstanceMethodHints(
 ): CoreInstanceMethodHints {
 	const hints = new Map<number, Array<CoreFunctionId>>();
 	const classMethods = new Set<CoreFunctionId>();
+	const prototypeMethods = new Map<CoreFunctionId, Map<number, Array<CoreFunctionId>>>();
 	// A second assignment leaves the cell without one value to guess from.
 	const stored = new Map<
 		string,
@@ -356,14 +373,21 @@ export function coreInstanceMethodHints(
 			}
 			const [receiver, key, value] = materializeInstructionOperands(fn, instruction);
 			if (receiver === undefined || key === undefined || value === undefined) continue;
-			const owner = directFunctionPrototypeOwner(program, fn, receiver);
-			if (owner === undefined || !program.function(owner).metadata.isClassConstructor) {
-				continue;
-			}
 			const stringIndex = directStringIndex(fn, key);
 			const target = coreDirectCreatedFunction(fn, value);
 			if (stringIndex === undefined || target === undefined) continue;
-			addHint(hints, stringIndex, target);
+			const constructor = coreDirectCreatedFunction(fn, receiver);
+			if (
+				constructor !== undefined &&
+				program.function(constructor).metadata.isClassConstructor
+			) {
+				propertyStores.push({ fn, receiver, stringIndex, value });
+				continue;
+			}
+			const owner = directFunctionPrototypeOwner(program, fn, receiver);
+			if (owner === undefined || !program.function(owner).metadata.isClassConstructor)
+				continue;
+			propertyStores.push({ fn, receiver, stringIndex, value, prototypeOwner: owner });
 			classMethods.add(target);
 		}
 	}
@@ -414,25 +438,29 @@ export function coreInstanceMethodHints(
 		addHint(methods, stringIndex, target);
 		objectMethods.set(object, methods);
 	};
-	for (const { fn, receiver, stringIndex, value } of propertyStores) {
+	for (const { fn, receiver, stringIndex, value, prototypeOwner } of propertyStores) {
 		const target = functionValue(fn, value);
 		if (target === undefined) continue;
-		const load = staticPropertyLoad(fn, receiver);
-		if (
-			load === undefined ||
-			!stringConstantEquals(program, load.stringIndex, "prototype")
-		) {
-			const object = objectKey(fn, receiver);
-			if (object !== undefined) addObjectMethod(object, stringIndex, target);
-			continue;
+		// A constructor captured by its own methods resolves through its binding once all
+		// stores are known. Its prototype and its statics have separate sibling methods.
+		let owner = prototypeOwner;
+		if (owner === undefined) {
+			const load = staticPropertyLoad(fn, receiver);
+			if (
+				load === undefined ||
+				!stringConstantEquals(program, load.stringIndex, "prototype")
+			) {
+				const object = objectKey(fn, receiver);
+				if (object !== undefined) addObjectMethod(object, stringIndex, target);
+				continue;
+			}
+			owner = functionValue(fn, load.receiver);
 		}
-		// A constructor declared as `function F() {}` and captured by its own methods is
-		// read back from its binding, so the owner resolves only once every binding is known.
-		if (
-			stringIndex !== undefined &&
-			coreDirectCreatedFunction(fn, value) !== undefined &&
-			functionValue(fn, load.receiver) !== undefined
-		)
+		if (owner === undefined || stringIndex === undefined) continue;
+		const object = `prototype:${owner}`;
+		addObjectMethod(object, stringIndex, target);
+		prototypeMethods.set(owner, objectMethods.get(object)!);
+		if (coreDirectCreatedFunction(fn, value) !== undefined)
 			addHint(hints, stringIndex, target);
 	}
 	for (const { fn, instruction } of literals)
@@ -569,15 +597,29 @@ export function coreInstanceMethodHints(
 	>();
 	const literalCells = new Map<string, ReadonlyMap<number, CoreFunctionId>>();
 	const functionCells = new Map<string, CoreFunctionId>();
+	const constructorCells = new Map<string, CoreFunctionId>();
 	for (const [key, value] of stored) {
-		if (value !== null && value.fn.instructionOpcode(value.definition) === Op.construct) {
-			const own = objectMethods.get(`${value.fn.id}:${value.definition}`);
-			if (own !== undefined) instanceCells.set(key, own);
-		}
+		if (value === null) continue;
+		const { fn, definition } = value;
+		const opcode = fn.instructionOpcode(definition);
+		const own = objectMethods.get(`${fn.id}:${definition}`);
+		if (opcode === Op.construct || opcode === Op.createBaseConstructReceiver) {
+			const constructor = fn.kernel.operandAt(
+				fn.kernel.instructionOperandStart(definition),
+			);
+			const owner = functionValue(fn, constructor);
+			const inherited = owner === undefined ? undefined : prototypeMethods.get(owner);
+			if (inherited !== undefined || own !== undefined)
+				instanceCells.set(key, new Map([...(inherited ?? []), ...(own ?? [])]));
+		} else if (own !== undefined) instanceCells.set(key, own);
 		const methods = cellMethods(key, 1);
 		if (methods !== undefined) literalCells.set(key, methods);
-		const target =
-			value === null ? undefined : requiredFunction(value.fn, value.definition);
+		if (opcode === Op.createFunction) {
+			const constructor = fn.instructionAttributes(definition).functionIndex;
+			if (typeof constructor === "number")
+				constructorCells.set(key, coreFunctionId(constructor));
+		}
+		const target = requiredFunction(fn, definition);
 		if (target !== undefined) functionCells.set(key, target);
 	}
 	const literalFunctions = new Map<number, Array<CoreFunctionId>>();
@@ -594,6 +636,9 @@ export function coreInstanceMethodHints(
 		literalFunctions,
 		literalCells,
 		instanceCells,
+		constructorCells,
+		objectMethods,
+		prototypeMethods,
 		functionCells,
 		siblingMethods,
 		classMethods,
@@ -863,6 +908,94 @@ function accessorProbe(
 		: undefined;
 }
 
+function receiverMethodTargets(
+	fn: CoreFunctionStore,
+	definition: CoreInstructionId,
+	key: string | undefined,
+	name: number,
+	hints: CoreInstanceMethodHints,
+): ReadonlyArray<CoreFunctionId> | undefined {
+	if (key !== undefined) {
+		const literal = hints.literalCells.get(key)?.get(name);
+		return literal === undefined ? hints.instanceCells.get(key)?.get(name) : [literal];
+	}
+	const opcode = fn.instructionOpcode(definition);
+	if (opcode === Op.loadThis) return hints.siblingMethods.get(fn.id)?.get(name);
+	const own = hints.objectMethods.get(`${fn.id}:${definition}`)?.get(name);
+	if (
+		own !== undefined ||
+		(opcode !== Op.construct && opcode !== Op.createBaseConstructReceiver)
+	)
+		return own;
+	const constructor = fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
+	const source = movedDefinition(fn, constructor);
+	const owner =
+		coreDirectCreatedFunction(fn, constructor) ??
+		(source === undefined
+			? undefined
+			: hints.constructorCells.get(cellKey(fn, source) ?? ""));
+	return owner === undefined ? undefined : hints.prototypeMethods.get(owner)?.get(name);
+}
+
+// These are preferences for guarded dispatch. Keeping the first snapshot avoids a
+// whole-program scan after every local rewrite; a stale hint only costs a guard miss.
+const builtinReceiverHints = new WeakMap<CoreProgram, CoreInstanceMethodHints>();
+
+export function corePrefersScriptMethod(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+	fn: CoreFunctionStore,
+	receiver: CoreValueId,
+	name: number,
+	controlFlow?: () => CoreControlFlow,
+): boolean {
+	const definition = movedDefinition(fn, receiver);
+	if (definition === undefined) {
+		// Inlining a constructor joins its new receiver with the ordinary construct result.
+		// Inspect one join so loop-carried receivers never trigger a recursive CFG walk.
+		if (!controlFlow || fn.kernel.valueDefinitionKind(receiver) !== 0) return false;
+		const block = coreBlockId(fn.kernel.valueDefinitionOwner(receiver));
+		if (block === fn.entry) return false;
+		const cfg = controlFlow();
+		const incoming = cfg.predecessors[block]!;
+		if (incoming.length === 0 || incoming.length > 4) return false;
+		const index = fn.kernel.valueDefinitionIndex(receiver);
+		return incoming.every((edge) => {
+			if (cfg.edges.kind(edge) !== "ordinary") return false;
+			const value = cfg.edges.argument(edge, index);
+			return (
+				value !== undefined && corePrefersScriptMethod(program, context, fn, value, name)
+			);
+		});
+	}
+	const opcode = fn.instructionOpcode(definition);
+	if (
+		opcode === Op.createObject ||
+		opcode === Op.createObjectShaped ||
+		opcode === Op.createArray ||
+		opcode === Op.createFunction ||
+		opcode === Op.createArgumentsObject
+	)
+		return true;
+	const key = cellKey(fn, definition);
+	if (
+		key === undefined &&
+		opcode !== Op.loadThis &&
+		opcode !== Op.construct &&
+		opcode !== Op.createBaseConstructReceiver
+	)
+		return false;
+	let hints = builtinReceiverHints.get(program);
+	if (hints === undefined) {
+		hints = coreInstanceMethodHints(program, context);
+		builtinReceiverHints.set(program, hints);
+	}
+	return (
+		(key !== undefined && hints.constructorCells.has(key)) ||
+		receiverMethodTargets(fn, definition, key, name, hints) !== undefined
+	);
+}
+
 /**
  * The functions a call guesses: the function its callee's cell holds, or the functions
  * a method call's name points to. `literalFunctions` adds those object literals hold
@@ -896,22 +1029,22 @@ export function coreInstanceMethodTargets(
 	) {
 		return undefined;
 	}
-	const siblings = coreSiblingMethodTargets(fn, callee, receiver, hints);
-	if (siblings !== undefined) return siblings;
-	// `this` in a method of an object that lacks the name got the callee elsewhere, as
-	// its own property or by inheritance: an object literal's function is as good a guess
-	// as a prototype method.
 	const self = movedDefinition(fn, receiver);
+	if (self !== undefined) {
+		const targets = receiverMethodTargets(
+			fn,
+			self,
+			cellKey(fn, self),
+			load.stringIndex,
+			hints,
+		);
+		if (targets !== undefined && targets.length <= 4) return targets;
+	}
+	// A method that its receiver lacks may come from another object by inheritance.
 	const lackingMethod =
 		hints.siblingMethods.has(fn.id) &&
 		self !== undefined &&
 		fn.instructionOpcode(self) === Op.loadThis;
-	// A receiver read from a cell that only ever holds one literal names that literal's method.
-	const cell = movedDefinition(fn, load.receiver);
-	const key = cell === undefined ? undefined : cellKey(fn, cell);
-	const cellMethod =
-		key === undefined ? undefined : hints.literalCells.get(key)?.get(load.stringIndex);
-	if (cellMethod !== undefined) return [cellMethod];
 	const methods = (
 		fn.metadata.toolchain === true ? hints.toolchain : hints.application
 	).get(load.stringIndex);
@@ -919,9 +1052,7 @@ export function coreInstanceMethodTargets(
 		(literalFunctions || lackingMethod) && fn.metadata.toolchain !== true
 			? (hints.literalFunctions.get(load.stringIndex) ?? [])
 			: [];
-	const assigned =
-		key === undefined ? undefined : hints.instanceCells.get(key)?.get(load.stringIndex);
-	const guesses = [...new Set([...(methods ?? []), ...(assigned ?? []), ...held])];
+	const guesses = [...new Set([...(methods ?? []), ...held])];
 	// A name more prototypes or literals share guesses nothing; the prototype methods alone may.
 	const targets = guesses.length > 0 && guesses.length <= 4 ? guesses : methods;
 	return targets !== undefined && targets.length > 0 && targets.length <= 4

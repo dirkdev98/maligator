@@ -170,6 +170,57 @@ console.log(scan.has(3));${MAP_LOOP}`,
 		);
 	});
 
+	it("guards the static method of a captured class at a collection-named call", () => {
+		const { named, checked, guardedTargets } = compile(
+			"static-method",
+			`function make() {
+				class Brand {
+					static #key;
+					static has(target) { return #key in target; }
+				}
+				return function probe(target, count) {
+					let hits = 0;
+					for (let i = 0; i < count; i++) if (Brand.has(target)) hits++;
+					return hits;
+				};
+			}
+			console.log(make()({}, 32));`,
+		);
+		expect(new Set([...checked("probe"), ...guardedTargets("probe")])).toContain(
+			named("has"),
+		);
+	});
+
+	it("keeps script method dispatch when constructor inlining joins two receiver paths", () => {
+		const { core, named, checked, guardedTargets } = compile(
+			"constructor-join",
+			`class Bag {
+				has(value) { return value === 1; }
+				get(value) { return this.has(value); }
+			}
+			function probe(value, count) {
+				let hits = 0;
+				for (let i = 0; i < count; i++) if (new Bag().get(value)) hits++;
+				return hits;
+			}
+			console.log(probe(1, 32));`,
+		);
+		const fn = core.program.function(named("probe"));
+		expect(new Set([...checked("probe"), ...guardedTargets("probe")])).toContain(
+			named("get"),
+		);
+		for (const site of fn.instructionIds()) {
+			if (
+				fn.instructionKind(site) !== "operation" ||
+				fn.instructionOpcodeName(site) !== "call"
+			)
+				continue;
+			const hint = fn.instructionAttributes(site).knownBuiltinCall;
+			if (typeof hint === "object" && hint !== null && "operation" in hint)
+				expect(hint.operation).not.toMatch(/^(?:Weak)?(?:Map|Set)\.prototype\./);
+		}
+	});
+
 	it.each([
 		["a module binding", "", ""],
 		["a closure binding", "function make() {", "return run; }\nconst run = make();"],

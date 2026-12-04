@@ -45,6 +45,7 @@ import { coreFunctionIsCloneable } from "./core-function-clone.ts";
 import { CORE_FUNCTION_HAS_EDGE_ARGUMENTS } from "./core-function-features.ts";
 import { splitGuardedCall } from "./core-function-prototype-call.ts";
 import { continueGuardedCallArithmetic } from "./core-guarded-continuations.ts";
+import { corePrefersScriptMethod } from "./core-instance-method-hints.ts";
 import { removeCoreInstructions } from "./core-instruction-removal.ts";
 import {
 	CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE,
@@ -899,7 +900,11 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 	stage: "canonicalize",
 	requiredFunctionOpcodesAny: ["call", "callKnown"],
 	candidates: { dependencies: ["body"], opcodes: ["call", "callKnown"] },
-	requiredAnalyses: [CORE_CANONICAL_VALUE_ROOTS_ANALYSIS, CORE_LOCAL_VALUE_KIND_ANALYSIS],
+	requiredAnalyses: [
+		CORE_CANONICAL_VALUE_ROOTS_ANALYSIS,
+		CORE_LOCAL_VALUE_KIND_ANALYSIS,
+		CORE_CONTROL_FLOW_BUNDLE_ANALYSIS,
+	],
 	wakesOn: ["body", "cfg", "facts", "normalResults", "representations"],
 	changes: { ...LOCAL_CHANGES, representations: true },
 	budget: LOCAL_BUDGET,
@@ -1143,6 +1148,7 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 			// native call site tests for; the call still checks the loaded method. Local
 			// kinds suffice: branch-refined kinds changed almost no guesses on the compiler's
 			// own source, for close to 1% more self-compile work.
+			let scriptMethod: boolean | undefined;
 			const receiverCompatible = (candidate: (typeof builtinOperations)[number]) => {
 				switch (candidate.receiver) {
 					case "string":
@@ -1153,7 +1159,14 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 					case "weak-set":
 						return (
 							(receiverKinds() & COMPILER_VALUE_KIND_OBJECT) !== 0 &&
-							!scriptObjectReceiver(fn, receiverRoot)
+							!(scriptMethod ??= corePrefersScriptMethod(
+								program,
+								compilationContext,
+								fn,
+								receiverRoot,
+								stringIndex,
+								() => context.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS).exceptional(),
+							))
 						);
 					default:
 						return (
@@ -1176,7 +1189,10 @@ const rewriteExactBuiltinCalls: CoreFunctionPass = {
 					: undefined;
 			if (
 				previousDescriptor !== undefined &&
-				(!namespaceCompatible(previousDescriptor) || previousDescriptor.key !== key)
+				(!namespaceCompatible(previousDescriptor) ||
+					previousDescriptor.key !== key ||
+					(previousDescriptor.lowerings.includes("guarded-native-collection") &&
+						scriptMethod === true))
 			) {
 				const attributes = { ...fn.instructionAttributes(instruction) };
 				delete attributes.knownBuiltinCall;
@@ -1668,20 +1684,6 @@ function flippedComparison(operator: CoreAttributeValue): string | undefined {
 		default:
 			return undefined;
 	}
-}
-
-// Literals and functions are ordinary objects, never collections; their `get` is script code.
-function scriptObjectReceiver(fn: CoreFunctionStore, value: CoreValueId): boolean {
-	const definition = definingInstruction(fn, value);
-	if (definition === undefined) return false;
-	const opcode = fn.instructionOpcode(definition) | 0;
-	return (
-		opcode === Op.createObject ||
-		opcode === Op.createObjectShaped ||
-		opcode === Op.createArray ||
-		opcode === Op.createFunction ||
-		opcode === Op.createArgumentsObject
-	);
 }
 
 function constructedCollectionReceiver(

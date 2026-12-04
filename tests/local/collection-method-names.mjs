@@ -1,0 +1,52 @@
+class Index {
+	static #value = 0;
+	static set(value) {
+		this.#value = value;
+	}
+	static get() {
+		return this.#value;
+	}
+	static has(value) {
+		return this.#value === value;
+	}
+}
+
+const cursor = {
+	set(value) {
+		this.value = value + 1;
+	},
+	get() {
+		return this.value;
+	},
+	has(value) {
+		return this.value === value;
+	},
+};
+
+function Bucket() {}
+Bucket.prototype.get = function () {
+	return this.value;
+};
+Bucket.prototype.has = function (value) {
+	return this.get() === value;
+};
+const bucket = new Bucket();
+const map = new Map();
+const seen = new Set();
+function sample() {
+	let score = 0;
+	for (let i = 0; i < 32; i++) {
+		Index.set(i);
+		cursor.set(i);
+		bucket.value = i;
+		map.set(i, i + 2);
+		seen.add(i);
+		if (Index.has(i) && cursor.has(i + 1) && bucket.has(i) && seen.has(i) && map.has(i))
+			score += Index.get() + cursor.get() + map.get(i);
+	}
+	return score;
+}
+console.log(sample());
+Index.has = (value) => value % 2 === 0;
+cursor.get = () => -1;
+console.log(sample());
