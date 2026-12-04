@@ -38,9 +38,12 @@ import {
 	expandGuardedCoreArrayFlatSingleton,
 	expandCoreArrayFlatSingleton,
 } from "./core-array-flat-singleton.ts";
+import type { CoreArrayIterationSite } from "./core-array-iteration.ts";
 import {
 	coreArrayIterationCall,
 	coreArrayIterationNeedsGuard,
+	coreKnownArrayForEachCall,
+	materializeCoreArrayForEachMethod,
 	expandCoreArrayIterationCall,
 } from "./core-array-iteration.ts";
 import {
@@ -2230,6 +2233,150 @@ function offerFunctionCandidates(
 		inlineTargets.set(key, inline);
 		return inline;
 	};
+	const offerArrayIteration = (
+		instruction: CoreInstructionId,
+		iteration: CoreArrayIterationSite,
+	): boolean => {
+		const { frequency: exposure } = loopAt(instruction);
+		const createdCallback = coreDirectCreatedFunction(fn, iteration.callback);
+		// A callback read from a binding's cell, module slot or parameter, such as a function
+		// declaration, has no local creation. A closed single target proves it always holds
+		// that function. Other writers leave the targets open; a cell whose created closures
+		// share one template still runs that body inline behind a guard on the closure.
+		const closedCallback =
+			createdCallback ??
+			coreCalleeTargetsSingleFunction(
+				summaries.targets.targets(functionId, iteration.callback),
+			);
+		const guardedCallback =
+			closedCallback !== undefined
+				? undefined
+				: guardedClosureCallee(program, capturedCells(), fn, iteration.callback);
+		const callback = closedCallback ?? guardedCallback?.target;
+		if (callback !== undefined && callback !== functionId) {
+			const captureContext =
+				guardedCallback !== undefined
+					? { caller: fn, callee: iteration.callback, site: instruction }
+					: createdCallback === undefined
+						? (ancestorCaptureContext(
+								program,
+								capturedCells(),
+								fn,
+								iteration.callback,
+								instruction,
+								callback,
+							) ??
+							singleActivationCaptureContext(
+								program,
+								singleActivations(),
+								fn,
+								iteration.callback,
+								instruction,
+								callback,
+							) ??
+							movedModuleFunction(fn, iteration.callback, instruction, callback))
+						: directCaptureContext(
+								fn,
+								iteration.callback,
+								instruction,
+								callback,
+								captureStable,
+							);
+			const inline = inlineTarget(
+				program,
+				fn,
+				callback,
+				"call",
+				captureContext,
+				undefined,
+				iteration.name === "reduce" || iteration.name === "reduceRight" ? 4 : 3,
+				"array-iteration",
+			);
+			// A callback with its own loop would nest it in every expanded call site.
+			if (inline !== undefined && !inline.loops) {
+				// Flat-singleton receivers version the call on their own, with no room for the
+				// callback's guard.
+				const singleton =
+					iteration.callee !== undefined &&
+					guardedCallback === undefined &&
+					!coreArrayIterationNeedsGuard(
+						fn,
+						instruction,
+						iteration,
+						analyses.compilationContext,
+					) &&
+					coreArrayFlatSingleton(fn, iteration, inline.function) !== undefined;
+				const guardedSingleton =
+					iteration.callee !== undefined &&
+					guardedCallback === undefined &&
+					coreGuardedArrayFlatSingleton(
+						program,
+						fn,
+						instruction,
+						iteration,
+						inline.function,
+					) !== undefined;
+				const flatSingleton = singleton || guardedSingleton;
+				const callbackExposure = clampCoreOptimizationLimit(
+					coreOptimizationPolicy.arrayIterationCallbackExposure({
+						callFrequency: exposure,
+						callbackInstructions: inline.instructions.length,
+						locallyCreated: createdCallback !== undefined,
+						flatSingleton,
+					}),
+					255,
+				);
+				const generatedCodeCost =
+					32 +
+					inline.instructions.length +
+					(inline.linear ? 0 : inline.blocks.length) +
+					(singleton ? 8 : guardedSingleton ? 16 : 0) +
+					(guardedCallback === undefined
+						? 0
+						: 4 * Math.max(1, guardedCallback.owners.length));
+				service.offer({
+					kind: "array-iteration-inline",
+					caller: functionId,
+					site: instruction,
+					revision: summaries.version(callback),
+					// Eliminating a wrapper and builtin dispatch precedes callback-only expansion.
+					priorityClass: flatSingleton ? 1 : 2,
+					// The eligibility helper replaces builtin dispatch; credit one callback only.
+					// The method is itself a loop over the callback, wherever it is called from.
+					priorityScore:
+						inlinePriorityScore(
+							exposure * callbackExposure,
+							generatedCodeCost,
+							CORE_GENERATED_CODE_COST_WEIGHTS.runtime.admissionCheck,
+						) -
+						(flatSingleton
+							? (exposure *
+									(CORE_GENERATED_CODE_COST_WEIGHTS.runtime.materializationPath +
+										CORE_GENERATED_CODE_COST_WEIGHTS.runtime.helperCall)) /
+								generatedCodeCost
+							: 0),
+					targets: [callback],
+					loopFrequency: exposure,
+					generatedCodeCost,
+					compilerWorkCost: generatedCodeCost + inline.function.valueCapacity,
+					expansive: true,
+				});
+				return true;
+			}
+		}
+		return false;
+	};
+	const knownCall = fn.registry.get("callKnown")?.id;
+	if (
+		knownCall !== undefined &&
+		analyses.compilationContext.facts.world.primordialPolicy === "locked" &&
+		!analyses.compilationContext.facts.world.realms
+	) {
+		for (const instruction of fn.opcodeSites().instructions([knownCall])) {
+			const iteration = coreKnownArrayForEachCall(fn, instruction);
+			if (iteration !== undefined) offerArrayIteration(instruction, iteration);
+		}
+	}
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
 	const getIterator = fn.registry.get("getIterator")?.id;
 	if (getIterator !== undefined)
@@ -2351,137 +2498,9 @@ function offerFunctionCandidates(
 		const current = fn.instructionAttributes(site.instruction);
 		if (current[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true) continue;
 		const { frequency: loopFrequency, inLoop } = loopAt(site.instruction);
-		const exposure = loopFrequency;
 		const iteration = coreArrayIterationCall(program, fn, site.instruction);
-		const createdCallback =
-			iteration === undefined
-				? undefined
-				: coreDirectCreatedFunction(fn, iteration.callback);
-		// A callback read from a binding's cell, module slot or parameter, such as a function
-		// declaration, has no local creation. A closed single target proves it always holds
-		// that function. Other writers leave the targets open; a cell whose created closures
-		// share one template still runs that body inline behind a guard on the closure.
-		const closedCallback =
-			iteration === undefined
-				? undefined
-				: (createdCallback ??
-					coreCalleeTargetsSingleFunction(
-						summaries.targets.targets(functionId, iteration.callback),
-					));
-		const guardedCallback =
-			iteration === undefined || closedCallback !== undefined
-				? undefined
-				: guardedClosureCallee(program, capturedCells(), fn, iteration.callback);
-		const callback = closedCallback ?? guardedCallback?.target;
-		if (iteration !== undefined && callback !== undefined && callback !== functionId) {
-			const captureContext =
-				guardedCallback !== undefined
-					? { caller: fn, callee: iteration.callback, site: site.instruction }
-					: createdCallback === undefined
-						? (ancestorCaptureContext(
-								program,
-								capturedCells(),
-								fn,
-								iteration.callback,
-								site.instruction,
-								callback,
-							) ??
-							singleActivationCaptureContext(
-								program,
-								singleActivations(),
-								fn,
-								iteration.callback,
-								site.instruction,
-								callback,
-							) ??
-							movedModuleFunction(fn, iteration.callback, site.instruction, callback))
-						: directCaptureContext(
-								fn,
-								iteration.callback,
-								site.instruction,
-								callback,
-								captureStable,
-							);
-			const inline = inlineTarget(
-				program,
-				fn,
-				callback,
-				"call",
-				captureContext,
-				undefined,
-				iteration.name === "reduce" || iteration.name === "reduceRight" ? 4 : 3,
-				"array-iteration",
-			);
-			// A callback with its own loop would nest it in every expanded call site.
-			if (inline !== undefined && !inline.loops) {
-				// Flat-singleton receivers version the call on their own, with no room for the
-				// callback's guard.
-				const singleton =
-					guardedCallback === undefined &&
-					!coreArrayIterationNeedsGuard(
-						fn,
-						site.instruction,
-						iteration,
-						analyses.compilationContext,
-					) &&
-					coreArrayFlatSingleton(fn, iteration, inline.function) !== undefined;
-				const guardedSingleton =
-					guardedCallback === undefined &&
-					coreGuardedArrayFlatSingleton(
-						program,
-						fn,
-						site.instruction,
-						iteration,
-						inline.function,
-					) !== undefined;
-				const flatSingleton = singleton || guardedSingleton;
-				const callbackExposure = clampCoreOptimizationLimit(
-					coreOptimizationPolicy.arrayIterationCallbackExposure({
-						callFrequency: exposure,
-						callbackInstructions: inline.instructions.length,
-						locallyCreated: createdCallback !== undefined,
-						flatSingleton,
-					}),
-					255,
-				);
-				const generatedCodeCost =
-					32 +
-					inline.instructions.length +
-					(inline.linear ? 0 : inline.blocks.length) +
-					(singleton ? 8 : guardedSingleton ? 16 : 0) +
-					(guardedCallback === undefined
-						? 0
-						: 4 * Math.max(1, guardedCallback.owners.length));
-				service.offer({
-					kind: "array-iteration-inline",
-					caller: functionId,
-					site: site.instruction,
-					revision: summaries.version(callback),
-					// Eliminating a wrapper and builtin dispatch precedes callback-only expansion.
-					priorityClass: flatSingleton ? 1 : 2,
-					// The eligibility helper replaces builtin dispatch; credit one callback only.
-					// The method is itself a loop over the callback, wherever it is called from.
-					priorityScore:
-						inlinePriorityScore(
-							exposure * callbackExposure,
-							generatedCodeCost,
-							CORE_GENERATED_CODE_COST_WEIGHTS.runtime.admissionCheck,
-						) -
-						(flatSingleton
-							? (exposure *
-									(CORE_GENERATED_CODE_COST_WEIGHTS.runtime.materializationPath +
-										CORE_GENERATED_CODE_COST_WEIGHTS.runtime.helperCall)) /
-								generatedCodeCost
-							: 0),
-					targets: [callback],
-					loopFrequency,
-					generatedCodeCost,
-					compilerWorkCost: generatedCodeCost + inline.function.valueCapacity,
-					expansive: true,
-				});
-				continue;
-			}
-		}
+		if (iteration !== undefined && offerArrayIteration(site.instruction, iteration))
+			continue;
 		const resultCount = fn.kernel.instructionResultCount(site.instruction);
 		const result =
 			resultCount === 1
@@ -5188,30 +5207,32 @@ function applyCandidate(
 		case "array-iteration-inline": {
 			const fn = program.function(candidate.caller);
 			if (!fn.isInstructionLive(candidate.site)) return undefined;
-			const iteration = coreArrayIterationCall(program, fn, candidate.site);
+			const original =
+				coreArrayIterationCall(program, fn, candidate.site) ??
+				coreKnownArrayForEachCall(fn, candidate.site);
 			const target = candidate.targets[0];
-			if (iteration === undefined || target === undefined) return undefined;
-			const created = coreDirectCreatedFunction(fn, iteration.callback) === target;
+			if (original === undefined || target === undefined) return undefined;
+			const created = coreDirectCreatedFunction(fn, original.callback) === target;
 			const closed =
 				created ||
 				coreCalleeTargetsSingleFunction(
-					summaries.targets.targets(candidate.caller, iteration.callback),
+					summaries.targets.targets(candidate.caller, original.callback),
 				) === target;
 			const cells = discoveredCapturedCellWrites.get(program);
 			const guardedCallback =
 				closed || cells === undefined
 					? undefined
-					: guardedClosureCallee(program, cells, fn, iteration.callback);
+					: guardedClosureCallee(program, cells, fn, original.callback);
 			if (!closed && guardedCallback?.target !== target) return undefined;
 			const captureContext =
 				guardedCallback !== undefined
-					? { caller: fn, callee: iteration.callback, site: candidate.site }
+					? { caller: fn, callee: original.callback, site: candidate.site }
 					: created
-						? directCaptureContext(fn, iteration.callback, candidate.site, target)
+						? directCaptureContext(fn, original.callback, candidate.site, target)
 						: applicationCaptureContext(
 								program,
 								fn,
-								iteration.callback,
+								original.callback,
 								candidate.site,
 								target,
 							);
@@ -5222,12 +5243,17 @@ function applyCandidate(
 				"call",
 				captureContext,
 				undefined,
-				iteration.name === "reduce" || iteration.name === "reduceRight" ? 4 : 3,
+				original.name === "reduce" || original.name === "reduceRight" ? 4 : 3,
 				"array-iteration",
 			);
 			if (inline === undefined || inline.loops) return undefined;
+			// A known builtin can still be borrowed by an array-like receiver.
+			const iteration =
+				original.callee === undefined
+					? materializeCoreArrayForEachMethod(fn, editor, candidate.site, original)
+					: original;
 			const guardedPlan =
-				guardedCallback === undefined
+				original.callee !== undefined && guardedCallback === undefined
 					? coreGuardedArrayFlatSingleton(
 							program,
 							fn,
@@ -5250,7 +5276,8 @@ function applyCandidate(
 			const fastSite = versioned?.site ?? candidate.site;
 			const guarded =
 				versioned === undefined &&
-				(guardedCallback !== undefined ||
+				(original.callee === undefined ||
+					guardedCallback !== undefined ||
 					coreArrayIterationNeedsGuard(fn, candidate.site, iteration, context));
 			const singletonPlan = guarded
 				? undefined
@@ -5300,6 +5327,7 @@ function applyCandidate(
 				instructionsIntroduced:
 					expanded.instructionsIntroduced +
 					applied.instructionsIntroduced +
+					(original.callee === undefined ? 1 : 0) +
 					(singleton === undefined ? 0 : versioned === undefined ? 2 : 15),
 				blocksIntroduced:
 					expanded.blocksIntroduced +

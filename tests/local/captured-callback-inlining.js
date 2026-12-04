@@ -84,4 +84,23 @@ check(
 	"per-iteration environments remain distinct",
 );
 
+function sumEntries(values) {
+	let sum = 0;
+	Array.prototype.forEach.call(
+		values,
+		function (value, index, array) {
+			sum += value * this.factor + index;
+			if (index === 0) delete array[1];
+		},
+		{ factor: 2 },
+	);
+	return sum;
+}
+
+check(sumEntries([3, 5, 7]) === 22, "Array forEach sees callback deletion");
+check(
+	sumEntries(Object.assign(Object.create({ 2: 7 }), { 0: 3, 1: 5, length: 3 })) === 22,
+	"borrowed forEach visits inherited array-like elements",
+);
+
 console.log(`captured-callback-inlining:${passed}`);

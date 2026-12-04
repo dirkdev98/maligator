@@ -1,3 +1,4 @@
+import { knownOperationIndex, knownOperations } from "../shared/known-operations.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import type { CoreEditor } from "./core-editor.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
@@ -122,6 +123,62 @@ export function coreArrayIterationNeedsGuard(
 		}
 	}
 	return false;
+}
+
+type KnownArrayForEachCall = Omit<CoreArrayIterationCall, "name" | "callee"> & {
+	readonly name: "forEach";
+	readonly callee?: never;
+};
+export type CoreArrayIterationSite = CoreArrayIterationCall | KnownArrayForEachCall;
+
+export function coreKnownArrayForEachCall(
+	fn: CoreFunctionStore,
+	site: CoreInstructionId,
+): KnownArrayForEachCall | undefined {
+	const attributes = fn.instructionAttributes(site);
+	const count = fn.kernel.instructionOperandCount(site);
+	if (
+		fn.instructionOpcodeName(site) !== "callKnown" ||
+		attributes.operation !== "Array.prototype.forEach" ||
+		attributes.construct ||
+		attributes.argumentMode !== undefined ||
+		attributes.worldAssumptions === undefined ||
+		attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true ||
+		fn.kernel.instructionResultCount(site) !== 1 ||
+		(count !== 2 && count !== 3) ||
+		fn.instructionKind(fn.blockTerminator(fn.instructionBlock(site))) === "guard"
+	)
+		return undefined;
+	const start = fn.kernel.instructionOperandStart(site);
+	return {
+		name: "forEach",
+		receiver: fn.kernel.operandAt(start),
+		callback: fn.kernel.operandAt(start + 1),
+		...(count === 3 ? { secondArgument: fn.kernel.operandAt(start + 2) } : {}),
+	};
+}
+
+export function materializeCoreArrayForEachMethod(
+	fn: CoreFunctionStore,
+	editor: CoreEditor,
+	site: CoreInstructionId,
+	call: KnownArrayForEachCall,
+): CoreArrayIterationCall {
+	const operation = knownOperations()[knownOperationIndex("Array.prototype.forEach")!]!;
+	const callee = editor.insertInstruction(
+		fn.instructionBlock(site),
+		site,
+		"loadPrimordial",
+		[],
+		{
+			attributes: {
+				nodeIndex: operation.node,
+				worldAssumptions: fn.instructionAttributes(site).worldAssumptions!,
+			},
+			sourcePosition: fn.instructionSourcePosition(site),
+		},
+	).outputs[0]!;
+	return { ...call, callee };
 }
 
 export function coreArrayIterationCall(
@@ -265,13 +322,14 @@ export function expandCoreArrayIterationCall(
 	editor.removeInstruction(originalTerminator);
 	if (fallback !== undefined) {
 		editor.moveInstruction(site, fallback);
+		const known = fn.instructionOpcodeName(site) === "callKnown";
 		const operands = [
-			call.callee,
+			...(known ? [] : [call.callee]),
 			call.receiver,
 			call.callback,
 			...(call.secondArgument === undefined ? [] : [call.secondArgument]),
 		];
-		editor.replaceInstruction(site, "call", operands, {
+		editor.replaceInstruction(site, known ? "callKnown" : "call", operands, {
 			attributes: {
 				...fn.instructionAttributes(site),
 				[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE]: true,

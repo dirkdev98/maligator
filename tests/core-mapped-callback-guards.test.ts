@@ -87,3 +87,22 @@ describe("mutable Array iteration admission", () => {
 		},
 	);
 });
+
+it("inlines a resolved Array forEach while retaining the builtin for borrowed receivers", () => {
+	const { core } = inspectStaticValueFunction(
+		`function visit(values){let sum=0;Array.prototype.forEach.call(values,n=>sum+=n);return sum;}globalThis.visit=visit;`,
+		"visit",
+		{ locked: true, realms: false },
+	);
+	expect(core.some((op) => op.attributes.intrinsic === "__arrayIterationEligible")).toBe(
+		true,
+	);
+	expect(
+		core.some(
+			(op) =>
+				op.opcode === "callKnown" &&
+				op.attributes.operation === "Array.prototype.forEach" &&
+				op.attributes.guardedInlineFallback === true,
+		),
+	).toBe(true);
+});
