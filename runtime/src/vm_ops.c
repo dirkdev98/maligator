@@ -6505,8 +6505,33 @@ static bool mal_vm_get_from_prototype_slot(MalVm *vm, MalIntrinsic prototype_slo
     return mal_vm_desc_read(vm, resolution.desc, receiver, out);
 }
 
+// A null name selects @@toPrimitive. Well-known symbols live outside shapes,
+// so a table that has never held a public symbol proves the hook is absent.
+static bool mal_vm_get_primitive_method(
+    MalVm *vm, MalValue receiver, const byte *ordinary_name, MalValue *out
+) {
+    for (MalObject *object = mal_value_to_object(receiver); object != nullptr;
+         object = mal_object_prototype(object)) {
+        if (object->header.type != MAL_HEAP_OBJECT) {
+            MalKey key = ordinary_name != nullptr ? mal_intrinsic_static_string_key(vm, ordinary_name)
+                : mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE);
+            return mal_vm_get_property_with_receiver(vm, mal_value_from_object(object), key, receiver, out);
+        }
+        MalPropertyLookup own;
+        if (ordinary_name != nullptr) {
+            own = mal_object_get_own_static(vm, object, ordinary_name);
+        } else {
+            const MalTable *table = mal_object_overflow(object);
+            if (table == nullptr || !table->public_symbol_keys) continue;
+            own = mal_property_lookup(table, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE));
+        }
+        if (own.present) return mal_vm_desc_read(vm, own.desc, receiver, out);
+    }
+    *out = MAL_VALUE_UNDEFINED;
+    return true;
+}
+
 bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, MalValue *out) {
-    // A non-object is already primitive.
     if (!mal_value_is_object(value)) {
         *out = value;
         return true;
@@ -6515,9 +6540,7 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
     // A @@toPrimitive method, if present, takes precedence and is given the
     // hint string ("default"/"number"/"string").
     MalValue exotic;
-    if (!mal_vm_get_property(vm, value, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE), &exotic)) {
-        return false;
-    }
+    if (!mal_vm_get_primitive_method(vm, value, nullptr, &exotic)) return false;
     if (!mal_value_is_nil(exotic)) {
         if (!mal_value_is_callable(exotic)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.toPrimitive is not a function");
@@ -6526,7 +6549,7 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
         const byte *hint_name = hint == MAL_TO_PRIMITIVE_STRING
             ? "string"
             : (hint == MAL_TO_PRIMITIVE_NUMBER ? "number" : "default");
-        MalValue hint_value = mal_value_from_string(mal_intrinsic_ascii(vm, hint_name));
+        MalValue hint_value = mal_value_from_string(mal_intrinsic_static_ascii(vm, hint_name));
         MalCompletion result = mal_vm_call_value(vm, exotic, value, &hint_value, 1);
         if (result.kind != MAL_COMPLETION_NORMAL) {
             return false;
@@ -6551,7 +6574,7 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
     }
     for (i32 i = 0; i < 2; i++) {
         MalValue method;
-        if (!mal_vm_get_property(vm, value, mal_intrinsic_string_key(vm, methods[i]), &method)) {
+        if (!mal_vm_get_primitive_method(vm, value, methods[i], &method)) {
             return false;
         }
         if (mal_value_is_callable(method)) {

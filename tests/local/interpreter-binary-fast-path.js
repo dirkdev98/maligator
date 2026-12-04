@@ -122,6 +122,46 @@ fallback.push(
 	repr(add(objectValue("string", "object"), "-value")),
 );
 
+const amount = { units: 7 };
+const methods = {
+	valueOf() {
+		return this.units;
+	},
+};
+Object.setPrototypeOf(amount, methods);
+fallback.push(repr(add(amount, "")));
+methods.valueOf = function () {
+	this.toString = () => "updated";
+	return this;
+};
+fallback.push(repr(add(amount, "")));
+
+Object.defineProperty(Object.prototype, Symbol.toPrimitive, {
+	configurable: true,
+	get() {
+		coercions.push("get:" + (this === amount));
+		return function (hint) {
+			return hint + this.units;
+		};
+	},
+});
+try {
+	fallback.push(repr(add(amount, "")));
+} finally {
+	delete Object.prototype[Symbol.toPrimitive];
+}
+
+Object.setPrototypeOf(
+	amount,
+	new Proxy(methods, {
+		get(target, key, receiver) {
+			coercions.push(String(key) + ":" + (receiver === amount));
+			return Reflect.get(target, key, receiver);
+		},
+	}),
+);
+fallback.push(repr(add(amount, "")));
+
 const marker = {};
 const throwingLeft = {
 	valueOf() {
