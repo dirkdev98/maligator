@@ -382,7 +382,8 @@ Wasm jobs install WASI SDK 34. Compiler logs, CLI acceptance records, parity out
 standards reports remain tied to the tested revision. The full Test262 corpus runs in
 its own workflow after CI; these jobs do not update either baseline.
 
-The **Primordial catalog** workflow runs on pushes to `main` and manual dispatch. Four
+The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
+that change more than tests, prose or benchmark data. Four
 Linux shards capture every descriptor inventory mode of the newest `main` and compare the
 digests with the recorded Linux audit. A changed graph, or a dispatch with `force`, adds
 four macOS shards and a job that regenerates the catalog and its generated files from

@@ -5,6 +5,15 @@ name: Primordial catalog
 on:
   push:
     branches: [main]
+    # The captures read the compiler, runtime and scripts plus the inventory driver in
+    # tests/helpers; a push of only tests, prose or benchmark data cannot change them.
+    paths:
+      - "**"
+      - "!tests/**"
+      - "tests/helpers/**"
+      - "!**/*.md"
+      - "!website/**"
+      - "!bench/**"
   workflow_dispatch:
     inputs:
       force:
