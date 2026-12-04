@@ -473,8 +473,40 @@ export function coreInstanceMethodHints(
 		}
 		return exports.get(id);
 	};
-	// A cell holds one literal, or a CommonJS module's exports either directly or
-	// through the slot the program entry stores an eager `require` in.
+	// `const api = makeApi()` holds whichever literal the factory returns. Each call
+	// creates fresh closures, but they share their function, which is all a guard tests.
+	const factoryMethods = (
+		fn: CoreFunctionStore,
+		call: CoreInstructionId,
+	): ReadonlyMap<number, CoreFunctionId> | undefined => {
+		const callee = materializeInstructionOperands(fn, call)[0];
+		const target = callee === undefined ? undefined : functionValue(fn, callee);
+		if (target === undefined) return undefined;
+		const factory = program.function(target);
+		if (factory.isGenerator || factory.isAsync || factory.metadata.isClassConstructor)
+			return undefined;
+		let methods: Map<number, CoreFunctionId> | undefined;
+		for (const block of factory.blockIds()) {
+			const terminator = factory.blockTerminator(block);
+			if (factory.instructionKind(terminator) !== "return") continue;
+			const result = materializeInstructionOperands(factory, terminator)[0];
+			const literal = result === undefined ? undefined : movedDefinition(factory, result);
+			if (
+				literal === undefined ||
+				factory.instructionOpcode(literal) !== Op.createObjectShaped
+			)
+				return undefined;
+			const returned = literalMethods(factory, literal, functionValue);
+			if (methods === undefined) methods = new Map(returned);
+			else
+				for (const [key, method] of methods)
+					if (returned?.get(key) !== method) methods.delete(key);
+		}
+		return methods !== undefined && methods.size > 0 ? methods : undefined;
+	};
+	// A cell holds one literal, directly or as a factory's result, or a CommonJS
+	// module's exports either directly or through the slot the program entry stores an
+	// eager `require` in.
 	const cellMethods = (
 		key: string,
 		hops: number,
@@ -487,14 +519,30 @@ export function coreInstanceMethodHints(
 			return literalMethods(fn, definition, functionValue);
 		const required = coreCommonJsRequiredModule(fn, definition);
 		if (required !== undefined) return moduleExports(required)?.methods;
+		if (opcode === Op.call) return factoryMethods(fn, definition);
 		const source =
 			opcode === Op.loadGlobal || opcode === Op.loadCaptured
 				? cellKey(fn, definition)
 				: undefined;
 		return source === undefined || hops === 0 ? undefined : cellMethods(source, hops - 1);
 	};
-	// `const parse = require("m")`, `const { parse } = require("m")` and
-	// `const parse = require("m").parse` all leave a cell one exported function.
+	// The module a `require` call returns, or the slot the program entry stores it in.
+	const requiredModule = (
+		fn: CoreFunctionStore,
+		definition: CoreInstructionId,
+	): number | undefined => {
+		const required = coreCommonJsRequiredModule(fn, definition);
+		if (required !== undefined) return required;
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode !== Op.loadGlobal && opcode !== Op.loadCaptured) return undefined;
+		const source = stored.get(cellKey(fn, definition) ?? "");
+		return source === undefined || source === null
+			? undefined
+			: coreCommonJsRequiredModule(source.fn, source.definition);
+	};
+	// `const parse = require("m")`, `const { parse } = require("m")`,
+	// `const parse = require("m").parse` and `import { parse } from "./m.cjs"` all
+	// leave a cell one exported function.
 	const requiredFunction = (
 		fn: CoreFunctionStore,
 		definition: CoreInstructionId,
@@ -505,7 +553,7 @@ export function coreInstanceMethodHints(
 		const stringIndex = fn.instructionAttributes(definition).stringIndex;
 		const receiver = materializeInstructionOperands(fn, definition)[0];
 		const module = receiver === undefined ? undefined : movedDefinition(fn, receiver);
-		const id = module === undefined ? undefined : coreCommonJsRequiredModule(fn, module);
+		const id = module === undefined ? undefined : requiredModule(fn, module);
 		return id === undefined || typeof stringIndex !== "number"
 			? undefined
 			: moduleExports(id)?.methods?.get(stringIndex);
