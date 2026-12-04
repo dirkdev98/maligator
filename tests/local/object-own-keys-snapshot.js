@@ -107,30 +107,31 @@ if (mode === "names" || mode === "symbols") {
 				return this;
 			},
 		});
-	try {
-		let conversions = 0;
-		const key = {
-			toString() {
-				conversions++;
-				collectGarbage?.();
-				return mutable ? "inspectSnapshot" : "0";
-			},
-		};
-		for (const record of inputs()) {
-			const first = globalThis.inspectOwnNames(record, key, mutate);
-			if (!checkMaterialization(first)) throw new Error("names materialization identity");
-			rows.push(first);
-		}
-		for (const record of inputs()) {
-			const second = globalThis.inspectOwnSymbols(record, key, mutate);
-			if (!checkMaterialization(second))
-				throw new Error("symbols materialization identity");
-			rows.push(second);
-		}
-		if (conversions !== 14) throw new Error("key conversions replayed");
-	} finally {
-		if (mutable) delete Array.prototype.inspectSnapshot;
+	let conversions = 0;
+	const key = {
+		toString() {
+			conversions++;
+			collectGarbage?.();
+			return mutable ? "inspectSnapshot" : "0";
+		},
+	};
+	// Indexed loops outside any handler keep inlined readers where snapshots apply. A
+	// failure exits the fixture, so the getter needs no finally.
+	const namedRecords = inputs();
+	for (let position = 0; position < namedRecords.length; position++) {
+		const first = globalThis.inspectOwnNames(namedRecords[position], key, mutate);
+		if (!checkMaterialization(first)) throw new Error("names materialization identity");
+		rows.push(first);
 	}
+	const symbolRecords = inputs();
+	for (let position = 0; position < symbolRecords.length; position++) {
+		const second = globalThis.inspectOwnSymbols(symbolRecords[position], key, mutate);
+		if (!checkMaterialization(second))
+			throw new Error("symbols materialization identity");
+		rows.push(second);
+	}
+	if (conversions !== 14) throw new Error("key conversions replayed");
+	if (mutable) delete Array.prototype.inspectSnapshot;
 } else if (mode === "fallback") {
 	const events = [];
 	const symbol = Symbol("proxy");

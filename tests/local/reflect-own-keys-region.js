@@ -105,7 +105,21 @@ if (mode === "snapshot") {
 	output.push(count);
 } else if (mode === "ignored") {
 	const events = [];
-	for (const unused of [
+	const marker = {};
+	let thrown;
+	try {
+		globalThis.readOwnIgnored(
+			{},
+			() => {
+				throw marker;
+			},
+			left,
+		);
+	} catch (error) {
+		thrown = error;
+	}
+	if (thrown !== marker || events.length !== 0) throw new Error("ignored observer throw");
+	const ignoredArguments = [
 		left,
 		1n,
 		{
@@ -116,7 +130,11 @@ if (mode === "snapshot") {
 				throw new Error("ignored toString");
 			},
 		},
-	]) {
+	];
+	// The throwing call runs first and the loop is indexed, so no handler follows an
+	// inlined reader's snapshot, which would keep it from applying.
+	for (let position = 0; position < ignoredArguments.length; position++) {
+		const unused = ignoredArguments[position];
 		const value = { before: 1 };
 		assertKeys(
 			globalThis.readOwnIgnored(
@@ -132,21 +150,7 @@ if (mode === "snapshot") {
 			[1, "after"],
 		);
 	}
-	const marker = {};
-	let thrown;
-	try {
-		globalThis.readOwnIgnored(
-			{},
-			() => {
-				throw marker;
-			},
-			left,
-		);
-	} catch (error) {
-		thrown = error;
-	}
-	if (thrown !== marker || events.join() !== "arg,arg,arg")
-		throw new Error("ignored argument order");
+	if (events.join() !== "arg,arg,arg") throw new Error("ignored argument order");
 } else if (mode === "materialize") {
 	let cached;
 	if (!locked)
@@ -158,35 +162,34 @@ if (mode === "snapshot") {
 				return this[0];
 			},
 		});
-	try {
-		let conversions = 0;
-		const key = {
-			[Symbol.toPrimitive]() {
-				conversions++;
-				collectGarbage();
-				return locked ? "0" : "captureOwnKeys";
-			},
-		};
-		for (const array of [false, true]) {
-			const value = record(array, 2),
-				expected = Reflect.ownKeys(value);
-			const actual = globalThis.readOwnMaterialize(value, key, () => {
-				if (!locked) {
-					cached[0] = right;
-					cached.length = 2;
-				}
-				collectGarbage();
-			});
-			assertKeys(actual, [
-				expected[0],
-				locked ? expected[0] : right,
-				locked ? expected.length : 2,
-			]);
-		}
-		if (conversions !== 2) throw new Error("key conversion replayed");
-	} finally {
-		if (!locked) delete Array.prototype.captureOwnKeys;
+	let conversions = 0;
+	const key = {
+		[Symbol.toPrimitive]() {
+			conversions++;
+			collectGarbage();
+			return locked ? "0" : "captureOwnKeys";
+		},
+	};
+	// Indexed loops outside any handler keep inlined readers where snapshots apply. A
+	// failure exits the fixture, so the getter needs no finally.
+	for (let array = 0; array < 2; array++) {
+		const value = record(array === 1, 2),
+			expected = Reflect.ownKeys(value);
+		const actual = globalThis.readOwnMaterialize(value, key, () => {
+			if (!locked) {
+				cached[0] = right;
+				cached.length = 2;
+			}
+			collectGarbage();
+		});
+		assertKeys(actual, [
+			expected[0],
+			locked ? expected[0] : right,
+			locked ? expected.length : 2,
+		]);
 	}
+	if (conversions !== 2) throw new Error("key conversion replayed");
+	if (!locked) delete Array.prototype.captureOwnKeys;
 } else {
 	for (const value of [undefined, null, 1, 1n, true, "hi", left]) {
 		let thrown;
