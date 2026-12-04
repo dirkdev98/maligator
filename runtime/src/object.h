@@ -185,6 +185,18 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
     return mal_object_field_load_shaped(object, ordinal);
 }
 
+/** The unmapped arguments poison accessor uses one field for its identical getter and setter. */
+static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *object, const MalShapeProp *prop) {
+    MalValue field = mal_object_field_load_shaped(object, prop->slot);
+    bool accessor = (prop->attrs & MAL_PROPERTY_ACCESSOR) != 0;
+    return (MalPropertyDesc) {
+        .flags = prop->attrs,
+        .value = accessor ? MAL_VALUE_UNDEFINED : field,
+        .getter = accessor ? field : MAL_VALUE_UNDEFINED,
+        .setter = accessor ? field : MAL_VALUE_UNDEFINED,
+    };
+}
+
 static inline MalTable *mal_object_overflow(const MalObject *object) {
     return object->storage_kind == MAL_OBJECT_COMPACT || object->storage_kind == MAL_OBJECT_DEFERRED
         ? nullptr : mal_object_storage_const(object)->overflow;

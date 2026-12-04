@@ -131,11 +131,11 @@ static int check_retention(const MalRuntimeImage *image) {
         mal_vm_load_captured(multiple, 1, 0) != roots[3]) return 4;
     const i32 parameter_map[] = { 0 };
     MalArgumentsObject *arguments = mal_arguments_object_new(
-        &vm.heap, nullptr, shared, parameter_map, 1, 1);
+        &vm, shared, parameter_map, 1, roots + 3, 1, true, MAL_VALUE_UNDEFINED);
     roots[2] = mal_value_from_object(&arguments->object);
     // A zero-parameter mapped arguments object can carry its caller's display.
     MalArgumentsObject *empty_arguments = mal_arguments_object_new(
-        &vm.heap, nullptr, left, nullptr, 0, 0);
+        &vm, left, nullptr, 0, nullptr, 0, true, MAL_VALUE_UNDEFINED);
     roots[5] = mal_value_from_object(&empty_arguments->object);
     roots[0] = roots[1] = roots[3] = roots[4] = mal_value_new_undefined();
     mal_gc_collect(&vm);
@@ -508,7 +508,7 @@ static int check_value_captures(const MalRuntimeImage *image) {
     roots[2] = mal_vm_op_create_function(&vm, 6, values);
     roots[3] = mal_vm_op_create_function(&vm, 9, values);
     MalArgumentsObject *empty_arguments = mal_arguments_object_new(
-        &vm.heap, nullptr, values, nullptr, 0, 0);
+        &vm, values, nullptr, 0, nullptr, 0, true, MAL_VALUE_UNDEFINED);
     roots[1] = mal_value_from_object(&empty_arguments->object);
     borrowed_vector_owner = &function->object.header;
     borrowed_vector_finalizations = 0;

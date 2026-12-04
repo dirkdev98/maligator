@@ -2300,7 +2300,9 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
 
     switch (cell->type) {
         case MAL_HEAP_ARGUMENTS_OBJECT: {
-            MalEnv *env = ((MalArgumentsObject *) cell)->env;
+            MalArgumentsObject *arguments = (MalArgumentsObject *) cell;
+            mal_gc_mark_values_in(ctx, arguments->elements, (i32) arguments->dense_count);
+            MalEnv *env = arguments->env;
             // Mapped arguments own parameter slots, not their expired activation's links.
             if (env != nullptr) {
                 if (mal_env_is_single_owner(env)) env = mal_env_untag_single_owner(env);

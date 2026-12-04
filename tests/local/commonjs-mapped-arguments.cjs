@@ -176,7 +176,76 @@ function argumentEntries(first) {
 	];
 }
 
+function replaceNamedArguments() {
+	const args = arguments;
+	const ownCallee = args.callee === replaceNamedArguments;
+	const before = ["length", "callee", Symbol.iterator].map((key) => {
+		const { writable, enumerable, configurable } = Object.getOwnPropertyDescriptor(
+			args,
+			key,
+		);
+		return [writable, enumerable, configurable];
+	});
+	args.callee = 12;
+	const overwritten = args.callee;
+	delete args.length;
+	delete args.callee;
+	args.extra = 3;
+	args.callee = 7;
+	args.length = 1;
+	args[Symbol.iterator] = function* () {
+		yield this.callee;
+	};
+	return [ownCallee, before, overwritten, Reflect.ownKeys(args).map(String), [...args]];
+}
+
+function readCallee(args) {
+	try {
+		return typeof args.callee;
+	} catch (error) {
+		return error.name;
+	}
+}
+
+function unmappedCallee(args) {
+	const desc = Object.getOwnPropertyDescriptor(args, "callee");
+	const initial = [
+		readCallee(args),
+		desc.get === desc.set,
+		desc.enumerable,
+		desc.configurable,
+	];
+	Object.defineProperty(args, "length", { writable: false });
+	return [
+		initial,
+		readCallee(args),
+		Reflect.deleteProperty(args, "callee"),
+		Reflect.defineProperty(args, "callee", { value: 1 }),
+	];
+}
+
+function frozenSlots(first) {
+	first = 9;
+	Object.freeze(arguments);
+	first = 12;
+	return [arguments[0], first, [...arguments], Object.isFrozen(arguments)];
+}
+
 const cases = {
+	replaceNamedArguments: () => replaceNamedArguments(1, 2),
+	calleeAcrossModes: () => [
+		(function () {
+			return readCallee(arguments);
+		})(),
+		(function () {
+			"use strict";
+			return unmappedCallee(arguments);
+		})(1),
+		(function (value = 2) {
+			return unmappedCallee(arguments);
+		})(1),
+	],
+	frozenSlots: () => frozenSlots(1, 2),
 	entries: () => [
 		argumentEntries(),
 		argumentEntries(1),

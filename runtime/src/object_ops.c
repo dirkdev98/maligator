@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "arguments_object.h"
 #include "array_object.h"
 #include "ascii.h"
 #include "gc.h"
@@ -298,8 +299,8 @@ static bool mal_object_symbol_may_be_shaped(MalKey key) {
 /**
  * A new public symbol-keyed data property can join the shape. Own-keys order lists
  * symbols after every string, so only an older table symbol must stay ahead of it.
- * Well-known symbols stay in tables, where the protocol and protector fast paths
- * look for them, and so do watched and locked built-ins. Admission comes last,
+ * Ordinary additions keep well-known symbols in tables, where protocol and
+ * protector fast paths look for them, as do watched and locked built-ins. Admission comes last,
  * since it spends the heap's symbol budget.
  */
 static bool mal_object_shapes_symbol(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
@@ -402,7 +403,7 @@ static void mal_object_dictionarize(MalObject *object) {
     }
     for (u32 i = 0; i < shape->inline_count; ++i) {
         const MalShapeProp *prop = &shape->props[i];
-        MalPropertyDesc desc = mal_object_data_desc(mal_object_field_load(object, prop->slot), prop->attrs);
+        MalPropertyDesc desc = mal_object_shaped_descriptor(object, prop);
         mal_property_define(destination, mal_key_from_value(prop->key), &desc);
     }
     if (destination != table) {
@@ -487,12 +488,29 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     return true;
 }
 
+static void mal_arguments_materialize_elements(MalArgumentsObject *arguments) {
+    u32 count = arguments->dense_count;
+    if (count == 0) return;
+    bool layout = mal_heap_concurrent_objects_possible() &&
+        mal_heap_layout_begin(mal_gc_current_heap(), &arguments->object.header);
+    MalTable *table = mal_object_ensure_overflow(&arguments->object);
+    arguments->object.overflow_private_only = false;
+    (void) mal_table_reserve(table, mal_table_size(table) + count);
+    for (u32 i = 0; i < count; i++) {
+        mal_table_append_new_data(table, mal_key_index(i), arguments->elements[i], MAL_DEFAULT_DATA_FLAGS);
+    }
+    arguments->dense_count = 0;
+    mal_heap_layout_end(&arguments->object.header, layout);
+}
+
 MalTable *mal_object_properties(MalObject *object) {
     // The table view must reflect every property, so a shaped object is dropped
     // to dictionary mode first. Callers (seal/freeze, array length, Reflect-style
     // direct set) already imply or tolerate dictionarization.
     mal_object_dictionarize(object);
     MalTable *table = mal_object_ensure_overflow(object);
+    if (mal_object_is_arguments(object))
+        mal_arguments_materialize_elements((MalArgumentsObject *) object);
     // Callers insert rows directly, and process.env relies on its table owning every
     // string key so that no shape store bypasses coercion.
     table->non_symbol_keys = true;
@@ -734,6 +752,20 @@ void mal_object_array_deoptimize(MalArrayObject *array) {
 }
 
 MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
+    if (key.kind == MAL_KEY_INDEX && mal_object_is_arguments(object)) {
+        const MalArgumentsObject *arguments = (const MalArgumentsObject *) object;
+        u32 index = mal_key_index_value(key);
+        MalPropertyLookup own = {0};
+        if (index < arguments->dense_count) {
+            own.present = true;
+            own.desc = mal_object_data_desc(arguments->elements[index], MAL_DEFAULT_DATA_FLAGS);
+        } else if (mal_object_overflow(object) != nullptr) {
+            own = mal_property_lookup(mal_object_overflow(object), key);
+        }
+        i32 slot = mal_arguments_object_mapped_slot(arguments, key);
+        if (own.present && slot >= 0) own.desc.value = arguments->env->slots[slot];
+        return own;
+    }
     // Dense array element: an in-range, non-hole index reads straight from the
     // vector (a synthesized default-data descriptor). In dense mode no index keys
     // live in the table, so a dense miss is absent — do not consult the overflow.
@@ -756,8 +788,7 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
     }
     bool private_key = key.kind == MAL_KEY_SYMBOL &&
         mal_symbol_is_private(mal_value_to_symbol(key.value));
-    // Shaped string or symbol property, or private element: synthesize a data
-    // descriptor from the inline slot.
+    // Shaped string and symbol properties have no table entry.
     if (key.kind == MAL_KEY_STRING ||
         (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
         i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
@@ -766,7 +797,7 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
             return (MalPropertyLookup){
                 .present = true,
                 .entry = nullptr, // shaped props have no table entry
-                .desc = mal_object_data_desc(mal_object_field_load(object, prop->slot), prop->attrs),
+                .desc = mal_object_shaped_descriptor(object, prop),
             };
         }
     }
@@ -883,6 +914,16 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
         return MAL_DEFINE_OWN_APPLIED;
     }
 
+    if (key.kind == MAL_KEY_INDEX && mal_object_is_arguments(object)) {
+        MalArgumentsObject *arguments = (MalArgumentsObject *) object;
+        u32 index = mal_key_index_value(key);
+        if (index < arguments->dense_count && desc->flags == MAL_DEFAULT_DATA_FLAGS) {
+            mal_arguments_element_store(arguments, index, desc->value);
+            return MAL_DEFINE_OWN_APPLIED;
+        }
+        // Sparse additions and descriptor changes use the ordinary compatibility and order rules.
+        mal_arguments_materialize_elements(arguments);
+    }
     // Dense array element fast path. A default-data store at an integer index goes
     // straight into the vector; anything the vector cannot represent (non-default
     // attributes, an accessor, or a too-sparse index) deoptimizes the array to table
@@ -974,8 +1015,12 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
                 && mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0))
         && (mal_object_overflow(object) == nullptr
             || mal_table_size(mal_object_overflow(object)) < MAL_SHAPE_ORDINARY_SLOTS);
-    if (!tail_property) mal_object_dictionarize(object);
-    else object->overflow_private_only = false;
+    // Integer keys precede every named field regardless of when they entered the table.
+    if (tail_property || (key.kind == MAL_KEY_INDEX && mal_object_is_arguments(object))) {
+        object->overflow_private_only = false;
+    } else {
+        mal_object_dictionarize(object);
+    }
     MalTable *table = mal_object_ensure_overflow(object);
     MalPropertyLookup lookup;
     if (object->extensible) {
@@ -1122,6 +1167,10 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
     }
     if (object->watched_method_proto) {
         mal_invalidate_watched_key(object, key);
+    }
+    if (key.kind == MAL_KEY_INDEX && mal_object_is_arguments(object) &&
+        mal_key_index_value(key) < ((MalArgumentsObject *) object)->dense_count) {
+        mal_arguments_materialize_elements((MalArgumentsObject *) object);
     }
     // Dense array element: a configurable present index becomes a hole. In dense
     // mode no index keys live in the table, so this is the whole operation.

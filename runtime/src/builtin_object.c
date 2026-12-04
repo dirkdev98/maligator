@@ -125,7 +125,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
     MalPropertyDescriptorParse parse = *parsed;
     MalArgumentsObject *mapped_arguments = nullptr;
     i32 mapped_slot = -1;
-    if (mal_object_is_mapped_arguments(target)) {
+    if (mal_object_is_arguments(target)) {
         mapped_arguments = (MalArgumentsObject *) target;
         mapped_slot = mal_arguments_object_mapped_slot(mapped_arguments, key);
         if (mapped_slot >= 0) {

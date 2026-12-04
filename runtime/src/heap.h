@@ -362,7 +362,7 @@ typedef enum MalHeapType : u8 {
     /** Immutable BigInt limbs are leaf data, either inline or trailing their cell. */
     MAL_HEAP_BIGINT,
     MAL_HEAP_OBJECT,
-    /** Arguments exotic object with a mutable formal-parameter map. */
+    /** Arguments object with an optional formal-parameter map. */
     MAL_HEAP_ARGUMENTS_OBJECT,
 #if MAL_REALMS
     /**

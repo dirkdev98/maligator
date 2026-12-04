@@ -2210,6 +2210,7 @@ typedef struct MalVm {
 
     /** Shared final shape for CreateIterResultObject's `{ value, done }` layout. */
     struct MalShape *iterator_result_shape;
+    struct MalShape *arguments_shapes[2];
 
     /** Shared `{ proxy, revoke }` layout of Proxy.revocable results. */
     struct MalShape *proxy_revocable_result_shape;
@@ -2714,12 +2715,7 @@ static inline MalPropertyLookup mal_object_get_own_static(
         return (MalPropertyLookup) {
             .present = true,
             .entry = nullptr,
-            .desc = {
-                .flags = (MalPropertyFlags) prop->attrs,
-                .value = mal_object_field_load(object, prop->slot),
-                .getter = mal_value_new_undefined(),
-                .setter = mal_value_new_undefined(),
-            },
+            .desc = mal_object_shaped_descriptor(object, prop),
         };
     }
     return mal_object_get_own_static_resolve(vm, object, name);

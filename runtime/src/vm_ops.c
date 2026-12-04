@@ -866,8 +866,6 @@ bool mal_vm_get_own_property(
         if (own.present) {
             *present_out = true;
             *desc_out = own.desc;
-            i32 slot = mal_arguments_object_mapped_slot(arguments, key);
-            if (slot >= 0) desc_out->value = arguments->env->slots[slot];
         }
         return true;
     }
@@ -2903,60 +2901,13 @@ MalValue mal_create_arguments_object(
     const i32 *mapped_argument_slots
 ) {
     MAL_PERF_COUNT(arguments_objects);
-    // Arguments length is an ordinary data property, independent of indexed writes.
-    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     // Sloppy eval can prepend its persistent object scope before arguments are
     // materialized; the parameter map must retain the activation's own cells.
     MalEnv *parameter_env = mapped && mapped_argument_count > 0
         ? mal_vm_capture_owner(env, owner_function_index) : nullptr;
-    MalObject *arguments = mapped
-        ? (MalObject *) mal_arguments_object_new(
-            &vm->heap, prototype, parameter_env, mapped_argument_slots,
-            mapped_argument_count, arg_count)
-        : mal_object_new(&vm->heap, prototype);
-    arguments->is_arguments = true;
-
-    // Reservation is optional; an unrepresentable capacity keeps incremental growth.
-    MalTable *properties = mal_object_properties(arguments);
-    (void) mal_table_reserve(properties, (usize) arg_count + 3);
-
-    // Fresh indexed entries need no descriptor compatibility or prototype invalidation.
-    for (i32 i = 0; i < arg_count; i++) {
-        mal_table_append_new_data(properties, mal_key_index(i), args[i],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_gc_card(&arguments->header, args[i]);
-    }
-
-    const u8 named_flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
-    MalKey length_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH);
-    mal_table_append_new_data(properties, length_key, mal_value_from_i32(arg_count), named_flags);
-    mal_gc_card(&arguments->header, length_key.value);
-
-    MalKey iterator_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
-    MalValue iterator = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES];
-    mal_table_append_new_data(properties, iterator_key, iterator, named_flags);
-    mal_gc_card(&arguments->header, iterator_key.value);
-    mal_gc_card(&arguments->header, iterator);
-
-    MalKey callee_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CALLEE);
-    if (!mapped) {
-        MalValue thrower = vm->intrinsics[MAL_INTRINSIC_THROW_TYPE_ERROR];
-        MalPropertyDesc callee_desc = {
-            .flags = MAL_PROPERTY_ACCESSOR,
-            .value = mal_value_new_undefined(),
-            .getter = thrower,
-            .setter = thrower,
-        };
-        mal_property_define(properties, callee_key, &callee_desc);
-        mal_gc_card(&arguments->header, callee_key.value);
-        mal_gc_card(&arguments->header, thrower);
-    } else if (mal_value_is_callable(callee)) {
-        mal_table_append_new_data(properties, callee_key, callee, named_flags);
-        mal_gc_card(&arguments->header, callee_key.value);
-        mal_gc_card(&arguments->header, callee);
-    }
-
-    return mal_value_from_object(arguments);
+    MalArgumentsObject *arguments = mal_arguments_object_new(vm, parameter_env,
+        mapped_argument_slots, mapped ? mapped_argument_count : 0, args, arg_count, mapped, callee);
+    return mal_value_from_object(&arguments->object);
 }
 
 void mal_op_create_arguments_object(MalCallable *callable, const MalInstruction *instruction) {
@@ -3410,10 +3361,12 @@ MalValue mal_vm_indexed_load_keyed(
     if (mal_value_is_heap_type(object_value, MAL_HEAP_ARGUMENTS_OBJECT) &&
         mal_value_is_int32(key_value) && mal_value_to_i32(key_value) >= 0) {
         const MalArgumentsObject *arguments = (const MalArgumentsObject *) mal_value_to_heap(object_value);
+        u32 index = (u32) mal_value_to_i32(key_value);
         // Deleting an index or replacing its data descriptor with an accessor
         // severs the map. A live slot therefore supplies the own property's value.
-        i32 slot = mal_arguments_object_mapped_slot(arguments, mal_key_index(mal_value_to_i32(key_value)));
+        i32 slot = mal_arguments_object_mapped_slot(arguments, mal_key_index(index));
         if (slot >= 0) return arguments->env->slots[slot];
+        if (index < arguments->dense_count) return arguments->elements[index];
     }
     // Keys cycling through one record miss the site's row on most reads; answer them
     // from the shared stub, which holds only stable names, before the complete load.
@@ -3464,6 +3417,8 @@ void mal_vm_object_store_hit_card(MalObject *object, MalValue value) {
 MAL_PRESERVE_MOST bool mal_vm_property_try_load_length_static_remaining(
     MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
 ) {
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARGUMENTS_OBJECT) &&
+        mal_vm_object_try_load_monomorphic(mal_value_to_object(receiver), ic->key, ic, out)) return true;
     return mal_vm_typed_array_length_try_load(vm, receiver, ic, out, false) ||
         mal_vm_property_try_load_static(vm, receiver, ic, out);
 }
@@ -6689,11 +6644,7 @@ static bool mal_vm_ordinary_get(MalVm *vm, MalObject *start, MalKey key, MalValu
     for (MalObject *cursor = start; cursor != nullptr;) {
         bool present;
         MalPropertyDesc desc;
-        if (mal_object_is_mapped_arguments(cursor)) {
-            if (!mal_vm_get_own_property(vm, mal_value_from_object(cursor), key, &present, &desc)) {
-                return false;
-            }
-        } else if (cursor->header.type == MAL_HEAP_OBJECT &&
+        if (cursor->header.type == MAL_HEAP_OBJECT &&
                    cursor->shape->inline_count == 0 && mal_object_overflow(cursor) != nullptr) {
             MalPropertyRead read = mal_property_read(mal_object_overflow(cursor), key);
             if (read.kind == MAL_PROPERTY_READ_DATA) {
@@ -6711,7 +6662,8 @@ static bool mal_vm_ordinary_get(MalVm *vm, MalObject *start, MalKey key, MalValu
             }
         } else if (
             cursor->shape->inline_count == 0 && mal_object_overflow(cursor) == nullptr &&
-            !(key.kind == MAL_KEY_INDEX && cursor->header.type == MAL_HEAP_ARRAY_OBJECT)
+            !(key.kind == MAL_KEY_INDEX &&
+              (cursor->header.type == MAL_HEAP_ARRAY_OBJECT || mal_object_is_arguments(cursor)))
         ) {
             present = false;
         } else {
@@ -7028,16 +6980,23 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
                 vm, "Cannot assign locked primordial property '", key);
             return false;
         }
-        if (mal_object_is_mapped_arguments(object) && !object->is_prototype &&
-            !object->watched_method_proto && !object->primordial_locked &&
-            mal_object_overflow(object) != nullptr) {
-            MalTable *table = mal_object_overflow(object);
-            MalTableLookup own = mal_table_lookup(table, key);
-            if (own.present && mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) {
-                mal_table_entry_set_value(table, own.entry, value);
-                mal_gc_card(&object->header, value);
-                mal_vm_update_mapped_parameter((MalArgumentsObject *) object, key, value);
+        if (mal_object_is_arguments(object) && !object->is_prototype &&
+            !object->watched_method_proto && !object->primordial_locked) {
+            MalArgumentsObject *arguments = (MalArgumentsObject *) object;
+            if (key.kind == MAL_KEY_INDEX && mal_key_index_value(key) < arguments->dense_count) {
+                mal_arguments_element_store(arguments, mal_key_index_value(key), value);
+                mal_vm_update_mapped_parameter(arguments, key, value);
                 return true;
+            }
+            MalTable *table = mal_object_overflow(object);
+            if (table != nullptr) {
+                MalTableLookup own = mal_table_lookup(table, key);
+                if (own.present && mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) {
+                    mal_table_entry_set_value(table, own.entry, value);
+                    mal_gc_card(&object->header, value);
+                    mal_vm_update_mapped_parameter(arguments, key, value);
+                    return true;
+                }
             }
         }
         if (mal_object_is_process_environment(object))
@@ -7256,7 +7215,7 @@ bool mal_vm_delete_property(MalVm *vm, MalValue object_value, MalKey key) {
 
     if (ordinary_own.present) {
         bool deleted = mal_object_delete_own(object, key);
-        if (deleted && mal_object_is_mapped_arguments(object)) {
+        if (deleted && mal_object_is_arguments(object)) {
             mal_arguments_object_unmap((MalArgumentsObject *) object, key);
         }
         return deleted;
@@ -8926,6 +8885,8 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             if (idx >= 0) {
                 MAL_PERF_COUNT(ic_load_shape_hits);
                 const MalShapeProp *prop = &object->shape->props[idx];
+                if (prop->attrs & MAL_PROPERTY_ACCESSOR)
+                    return mal_vm_op_load_property_keyed(vm, object_value, key);
                 // Canonical string atoms are rooted by the VM, and shape symbols by
                 // the transition tree, for the lifetime of this VM-owned cache row,
                 // so pointer identity is ABA-safe even when the source expression

@@ -1,5 +1,6 @@
 #include "property_iter.h"
 
+#include "arguments_object.h"
 #include "array_object.h"
 #include "heap_symbol.h"
 
@@ -18,16 +19,6 @@ static bool mal_property_iter_desc_matches(const MalPropertyIter *iter, MalPrope
     }
 
     return (desc.flags & MAL_PROPERTY_ENUMERABLE) != 0;
-}
-
-/** Synthesize a data descriptor for a shaped (inline) property. */
-static MalPropertyDesc mal_property_desc_from_shape(const MalObject *object, const MalShapeProp *prop) {
-    return (MalPropertyDesc){
-        .flags = prop->attrs,
-        .value = mal_object_field_load(object, prop->slot),
-        .getter = mal_value_new_undefined(),
-        .setter = mal_value_new_undefined(),
-    };
 }
 
 /** Whether the object has a dictionary/overflow table to iterate. */
@@ -52,7 +43,7 @@ static bool mal_property_iter_next_shape(
         const MalShapeProp *prop = &shape->props[iter->shape_index++];
         if (mal_value_is_string(prop->key) ? !strings
                 : !symbols || mal_property_iter_key_is_private(prop->key)) continue;
-        MalPropertyDesc desc = mal_property_desc_from_shape(iter->object, prop);
+        MalPropertyDesc desc = mal_object_shaped_descriptor(iter->object, prop);
 
         if (!mal_property_iter_desc_matches(iter, desc)) {
             continue;
@@ -73,6 +64,16 @@ static bool mal_property_iter_next_shape(
  * keys live in the table, so callers fall through to shaped/dictionary keys.
  */
 static bool mal_property_iter_next_dense(MalPropertyIter *iter, MalKey *key_out, MalPropertyDesc *desc_out) {
+    u32 start = iter->has_last_index ? iter->last_index + 1 : 0;
+    if (mal_object_is_arguments(iter->object)) {
+        const MalArgumentsObject *arguments = (const MalArgumentsObject *) iter->object;
+        if (start >= arguments->dense_count) return false;
+        *key_out = mal_key_index(start);
+        *desc_out = mal_object_get_own(iter->object, *key_out).desc;
+        iter->last_index = start;
+        iter->has_last_index = true;
+        return true;
+    }
     if (iter->object->header.type != MAL_HEAP_ARRAY_OBJECT) {
         return false;
     }
@@ -80,7 +81,6 @@ static bool mal_property_iter_next_dense(MalPropertyIter *iter, MalKey *key_out,
     if (!mal_array_object_is_dense(array)) {
         return false;
     }
-    u32 start = iter->has_last_index ? iter->last_index + 1 : 0;
     for (u32 i = start; i < array->dense_count; i++) {
         MalValue value;
         if (!mal_array_object_dense_get(array, i, &value)) {

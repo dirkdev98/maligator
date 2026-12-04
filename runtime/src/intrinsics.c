@@ -409,12 +409,7 @@ MalPropertyLookup mal_object_get_own_static_resolve(
         return (MalPropertyLookup) {
             .present = true,
             .entry = nullptr,
-            .desc = {
-                .flags = (MalPropertyFlags) prop->attrs,
-                .value = mal_object_field_load(object, prop->slot),
-                .getter = mal_value_new_undefined(),
-                .setter = mal_value_new_undefined(),
-            },
+            .desc = mal_object_shaped_descriptor(object, prop),
         };
     }
     MalKey key = mal_intrinsic_static_string_key(vm, name);

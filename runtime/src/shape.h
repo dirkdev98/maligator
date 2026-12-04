@@ -143,7 +143,7 @@ static inline i32 mal_shape_find(
 }
 
 /**
- * The child shape reached by adding a data property `key` with `attrs`,
+ * The child shape reached by adding a property `key` with `attrs`,
  * interned: repeated additions of the same (key, attrs) from the same parent
  * return the same child. The new property occupies slot `shape->inline_count`.
  */

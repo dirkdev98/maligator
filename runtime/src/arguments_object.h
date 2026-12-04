@@ -3,21 +3,25 @@
 #include "object.h"
 
 typedef struct MalEnv MalEnv;
+typedef struct MalVm MalVm;
 
-/** Mapped Arguments exotic object. The trailing map stores captured-slot indices. */
+/** Fresh indices and the parameter map share the cell with the initial named slots. */
 typedef struct MalArgumentsObject {
     MalObject object;
     MalObjectStorage object_storage;
     MalEnv *env;
+    i32 *parameter_map;
     i32 map_count;
-    i32 parameter_map[];
+    u32 dense_count;
+    MalValue named[3];
+    MalValue elements[];
 } MalArgumentsObject;
 
 MalArgumentsObject *mal_arguments_object_new(
-    MalHeap *heap, MalObject *prototype, MalEnv *env,
-    const i32 *parameter_map, i32 map_count, i32 argument_count);
+    MalVm *vm, MalEnv *env, const i32 *parameter_map, i32 map_count,
+    const MalValue *values, i32 count, bool mapped, MalValue callee);
 
-static inline bool mal_object_is_mapped_arguments(const MalObject *object) {
+static inline bool mal_object_is_arguments(const MalObject *object) {
     return object->header.type == MAL_HEAP_ARGUMENTS_OBJECT;
 }
 
@@ -26,6 +30,12 @@ static inline i32 mal_arguments_object_mapped_slot(
     if (key.kind != MAL_KEY_INDEX) return -1;
     u32 index = mal_key_index_value(key);
     return index < (u32) arguments->map_count ? arguments->parameter_map[index] : -1;
+}
+
+static inline void mal_arguments_element_store(MalArgumentsObject *arguments, u32 index, MalValue value) {
+    mal_gc_write_barrier(arguments->elements[index]);
+    arguments->elements[index] = value;
+    mal_gc_card(&arguments->object.header, value);
 }
 
 static inline void mal_arguments_object_unmap(MalArgumentsObject *arguments, MalKey key) {

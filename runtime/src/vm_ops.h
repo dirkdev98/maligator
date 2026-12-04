@@ -1774,6 +1774,7 @@ static inline MalObject *mal_vm_as_own_slot_object(MalValue v) {
     if (!mal_value_is_object(v)) return nullptr;
     switch (mal_value_heap_type(v)) {
         case MAL_HEAP_OBJECT:
+        case MAL_HEAP_ARGUMENTS_OBJECT:
         case MAL_HEAP_ARRAY_OBJECT:
         case MAL_HEAP_TYPED_ARRAY_OBJECT:
         case MAL_HEAP_MAP_OBJECT:
