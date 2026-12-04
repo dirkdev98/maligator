@@ -53,7 +53,7 @@ static inline __attribute__((always_inline)) MalBigInt *bigint_from_inline(
         MalBigInt *cached = owner->small_bigint_cache[cache_index];
         if (cached != nullptr) return cached;
     }
-    MalBigInt *result = mal_heap_try_alloc(heap, sizeof(*result), MAL_HEAP_BIGINT);
+    MalBigInt *result = mal_heap_try_alloc_uninitialized(heap, sizeof(*result), MAL_HEAP_BIGINT);
     if (result == nullptr) {
         bigint_oom(heap);
         return nullptr;
@@ -80,7 +80,7 @@ static MalBigInt *bigint_alloc_wide(MalHeap *heap, i32 sign, u32 count, u64 **li
         bigint_size_error(heap);
         return nullptr;
     }
-    MalBigInt *result = mal_heap_try_alloc(
+    MalBigInt *result = mal_heap_try_alloc_uninitialized(
         heap, sizeof(*result) + (usize) count * sizeof(u64), MAL_HEAP_BIGINT);
     if (result == nullptr) {
         bigint_oom(heap);
@@ -837,13 +837,14 @@ MalBigInt *mal_bigint_shift(MalHeap *heap, const MalBigInt *value, const MalBigI
         MalBigInt *result = bigint_alloc_wide(heap, value->sign, count_out, &limbs);
         if (result == nullptr) return nullptr;
         const u64 *digits = mal_bigint_digits(value);
-        for (u32 i = 0; i < words; i++) limbs[i] = 0;
+        // One store per limb: a separate zero fill of the low limbs becomes a libc call
+        // that costs more than the shift of a few limbs.
         u64 carry = 0;
-        for (u32 i = 0; i < value->digit_count; i++) {
-            limbs[words + i] = digits[i] << bits | carry;
-            carry = bits == 0 ? 0 : digits[i] >> (64 - bits);
+        for (u32 i = 0; i < count_out; i++) {
+            u64 digit = i >= words && i - words < value->digit_count ? digits[i - words] : 0;
+            limbs[i] = digit << bits | carry;
+            carry = bits == 0 ? 0 : digit >> (64 - bits);
         }
-        if (words + value->digit_count < count_out) limbs[count_out - 1] = carry;
         return result;
     }
     BigBuffer buffer;

@@ -1164,6 +1164,17 @@ static inline __attribute__((always_inline)) void *mal_heap_try_alloc(
     return cell;
 }
 
+/** mal_heap_try_alloc under mal_heap_alloc_uninitialized's contract: the caller writes
+ * every payload field before the cell is published or anything allocates. */
+static inline __attribute__((always_inline)) void *mal_heap_try_alloc_uninitialized(
+    MalHeap *heap, usize alloc_size, MalHeapType type
+) {
+    MalHeapHeader *cell = heap->fail_next_cell_allocation
+        ? nullptr : mal_heap_cell_take_storage(heap, alloc_size, type, false);
+    if (__builtin_expect(cell == nullptr, 0)) return mal_heap_try_alloc_slow(heap, alloc_size, type);
+    return cell;
+}
+
 /** Give a freshly allocated cell its final type before anything else can observe it. */
 static inline void mal_heap_header_retype(MalHeapHeader *header, MalHeapType type) {
     if (header->type == type) return;
