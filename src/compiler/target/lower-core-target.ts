@@ -1047,32 +1047,35 @@ function lowerCoreSpecializations(
 				stateSynchronization: "authoritative-language-object" as const,
 				suspension: "forbidden" as const,
 			};
+			const closes = (cursor.closes ?? []).map(requireInstruction);
+			if (closes.some((close) => close.type !== "iteratorClose")) {
+				throw new Error(`Core iterator plan ${id} lost its protocol closes`);
+			}
+			// A cursor whose closes are known may defer allocating its iterator.
+			const deferrable = {
+				cost: {
+					...common.cost,
+					metadataOperations: common.cost.metadataOperations + closes.length,
+				},
+				stateSynchronization:
+					cursor.closes === undefined
+						? ("authoritative-language-object" as const)
+						: ("materialize-before-observation" as const),
+				closes: closes.filter(
+					(close): close is Extract<CompilerInstruction, { type: "iteratorClose" }> =>
+						close.type === "iteratorClose",
+				),
+			};
 			switch (kind) {
-				case "array-values-iterator-cursor": {
-					const closes = (cursor.closes ?? []).map(requireInstruction);
-					if (closes.some((close) => close.type !== "iteratorClose")) {
-						throw new Error(`Core iterator plan ${id} lost its protocol closes`);
-					}
+				case "array-values-iterator-cursor":
 					regions.push({
 						...common,
+						...deferrable,
 						kind: kind,
-						cost: {
-							...common.cost,
-							metadataOperations: common.cost.metadataOperations + closes.length,
-						},
 						representation: "array-values-authoritative-cursor",
 						protocol: "array-values",
-						stateSynchronization:
-							cursor.closes === undefined
-								? "authoritative-language-object"
-								: "materialize-before-observation",
-						closes: closes.filter(
-							(close): close is Extract<CompilerInstruction, { type: "iteratorClose" }> =>
-								close.type === "iteratorClose",
-						),
 					});
 					break;
-				}
 				case "string-iterator-cursor":
 					regions.push({
 						...common,
@@ -1092,6 +1095,7 @@ function lowerCoreSpecializations(
 				case "map-iterator-cursor":
 					regions.push({
 						...common,
+						...deferrable,
 						kind: kind,
 						representation: "map-authoritative-cursor",
 						protocol: "map",
@@ -1100,6 +1104,7 @@ function lowerCoreSpecializations(
 				case "set-iterator-cursor":
 					regions.push({
 						...common,
+						...deferrable,
 						kind: kind,
 						representation: "set-authoritative-cursor",
 						protocol: "set",

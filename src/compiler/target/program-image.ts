@@ -763,14 +763,22 @@ export type VmTypedArrayIteratorCursorRegion = VmIteratorCursorRegion<
 export type VmMapIteratorCursorRegion = VmIteratorCursorRegion<
 	"map-iterator-cursor",
 	"map-authoritative-cursor",
-	"map"
->;
+	"map",
+	"authoritative-language-object" | "materialize-before-observation"
+> & {
+	/** Empty unless the iterator may stay unallocated until one of these observes it. */
+	readonly closeIps: ReadonlyArray<number>;
+};
 
 export type VmSetIteratorCursorRegion = VmIteratorCursorRegion<
 	"set-iterator-cursor",
 	"set-authoritative-cursor",
-	"set"
->;
+	"set",
+	"authoritative-language-object" | "materialize-before-observation"
+> & {
+	/** Empty unless the iterator may stay unallocated until one of these observes it. */
+	readonly closeIps: ReadonlyArray<number>;
+};
 
 export type VmIteratorResultVirtualizationRegion = VmRegionEnvelope<
 	"iterator-result-virtualization",
@@ -1191,7 +1199,11 @@ export function vmRegionActions(
 				for (const [stepIndex, stepIp] of region.stepIps.entries()) {
 					add(regionIndex, stepIp, "step", stepIndex);
 				}
-				if (region.kind === "array-values-iterator-cursor") {
+				if (
+					region.kind === "array-values-iterator-cursor" ||
+					region.kind === "map-iterator-cursor" ||
+					region.kind === "set-iterator-cursor"
+				) {
 					for (const [closeIndex, closeIp] of region.closeIps.entries()) {
 						add(regionIndex, closeIp, "close", closeIndex);
 					}
@@ -3998,10 +4010,13 @@ function lowerExecutionFunctionToNativePlan(
 			const stepIps = region.steps.map((step) =>
 				instructionIndexByTargetInstruction.get(step),
 			);
-			const closeIps =
-				region.kind === "array-values-iterator-cursor"
-					? region.closes.map((close) => instructionIndexByTargetInstruction.get(close))
-					: [];
+			const deferrable =
+				region.kind === "array-values-iterator-cursor" ||
+				region.kind === "map-iterator-cursor" ||
+				region.kind === "set-iterator-cursor";
+			const closeIps = deferrable
+				? region.closes.map((close) => instructionIndexByTargetInstruction.get(close))
+				: [];
 			if (
 				region.license.guard !== "structural" ||
 				region.license.genericTwin !== "retained" ||
@@ -4009,7 +4024,7 @@ function lowerExecutionFunctionToNativePlan(
 				region.license.admission.mode !== "stable" ||
 				region.runtimeGuard !== "exact-iterator-brand-next-target" ||
 				(region.stateSynchronization !== "authoritative-language-object" &&
-					region.kind !== "array-values-iterator-cursor") ||
+					!deferrable) ||
 				(region.stateSynchronization === "authoritative-language-object" &&
 					closeIps.length !== 0) ||
 				region.suspension !== "forbidden" ||
@@ -4110,6 +4125,8 @@ function lowerExecutionFunctionToNativePlan(
 						kind: region.kind,
 						representation: "map-authoritative-cursor",
 						protocol: "map",
+						stateSynchronization: region.stateSynchronization,
+						closeIps: resolvedCloseIps,
 					});
 					break;
 				case "set-iterator-cursor":
@@ -4118,6 +4135,8 @@ function lowerExecutionFunctionToNativePlan(
 						kind: region.kind,
 						representation: "set-authoritative-cursor",
 						protocol: "set",
+						stateSynchronization: region.stateSynchronization,
+						closeIps: resolvedCloseIps,
 					});
 					break;
 			}

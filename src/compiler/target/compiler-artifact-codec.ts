@@ -144,7 +144,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 495;
+export const COMPILER_ARTIFACT_VERSION = 496;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -3637,7 +3637,11 @@ function writeCompilerArtifact(
 								: 0,
 					);
 					w.u8(region.suspension === "forbidden" ? 1 : 0);
-					if (region.kind === "array-values-iterator-cursor") {
+					if (
+						region.kind === "array-values-iterator-cursor" ||
+						region.kind === "map-iterator-cursor" ||
+						region.kind === "set-iterator-cursor"
+					) {
 						w.i32Array([...region.closeIps]);
 					}
 					break;
@@ -4404,7 +4408,11 @@ function validateIteratorCursorRegion(
 	} as const;
 	const [representation, protocol] = expected[region.kind];
 	const initialize = fn.instructions[region.initializeIp];
-	const closeIps = region.kind === "array-values-iterator-cursor" ? region.closeIps : [];
+	const deferrable =
+		region.kind === "array-values-iterator-cursor" ||
+		region.kind === "map-iterator-cursor" ||
+		region.kind === "set-iterator-cursor";
+	const closeIps = deferrable ? region.closeIps : [];
 	const payload = [region.initializeIp, ...region.stepIps, ...closeIps];
 	const activeHandlers = new Set<number>();
 	for (const ip of payload) {
@@ -4418,8 +4426,7 @@ function validateIteratorCursorRegion(
 		region.representation !== representation ||
 		region.protocol !== protocol ||
 		region.runtimeGuard !== "exact-iterator-brand-next-target" ||
-		(region.stateSynchronization !== "authoritative-language-object" &&
-			region.kind !== "array-values-iterator-cursor") ||
+		(region.stateSynchronization !== "authoritative-language-object" && !deferrable) ||
 		(region.stateSynchronization === "authoritative-language-object" &&
 			closeIps.length !== 0) ||
 		closeIps.length > 32 ||
@@ -7063,11 +7070,16 @@ function readCompilerArtifact(
 					const runtimeGuardTag = r.u8();
 					const stateSynchronizationTag = r.u8();
 					const suspensionTag = r.u8();
-					const closeIps = kindTag === 17 ? r.i32Array() : [];
+					const deferrable = kindTag === 17 || kindTag === 20 || kindTag === 21;
+					const closeIps = deferrable ? r.i32Array() : [];
+					const stateSynchronization =
+						stateSynchronizationTag === 2
+							? ("materialize-before-observation" as const)
+							: ("authoritative-language-object" as const);
 					if (
 						runtimeGuardTag !== 1 ||
 						(stateSynchronizationTag !== 1 &&
-							(stateSynchronizationTag !== 2 || kindTag !== 17)) ||
+							(stateSynchronizationTag !== 2 || !deferrable)) ||
 						suspensionTag !== 1
 					) {
 						throw new RangeError("program-image-codec: invalid iterator cursor header");
@@ -7097,10 +7109,7 @@ function readCompilerArtifact(
 							kind: "array-values-iterator-cursor",
 							representation: "array-values-authoritative-cursor",
 							protocol: "array-values",
-							stateSynchronization:
-								stateSynchronizationTag === 2
-									? "materialize-before-observation"
-									: "authoritative-language-object",
+							stateSynchronization,
 							closeIps,
 						};
 					} else if (kindTag === 18) {
@@ -7123,6 +7132,8 @@ function readCompilerArtifact(
 							kind: "map-iterator-cursor",
 							representation: "map-authoritative-cursor",
 							protocol: "map",
+							stateSynchronization,
+							closeIps,
 						};
 					} else {
 						region = {
@@ -7130,6 +7141,8 @@ function readCompilerArtifact(
 							kind: "set-iterator-cursor",
 							representation: "set-authoritative-cursor",
 							protocol: "set",
+							stateSynchronization,
+							closeIps,
 						};
 					}
 				} else if (kindTag === 22) {

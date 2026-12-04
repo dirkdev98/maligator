@@ -3694,7 +3694,9 @@ function iteratorCursorCandidates(
 			continue;
 		const strategy = iteratorCursorKind(program, fn, roots, source);
 		const closes =
-			strategy.kind === "array-values-iterator-cursor"
+			strategy.kind === "array-values-iterator-cursor" ||
+			strategy.kind === "map-iterator-cursor" ||
+			strategy.kind === "set-iterator-cursor"
 				? exclusiveIteratorCloses(fn, control, roots, index, iterator, next, steps)
 				: undefined;
 		const instructions = Object.freeze([initialize, ...steps, ...(closes ?? [])]);

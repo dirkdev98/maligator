@@ -8821,7 +8821,9 @@ function analyzeNativeRegionTopology(
 						? region.initializeIp
 						: action.role === "step"
 							? region.stepIps[action.primaryIndex ?? -1]
-							: region.kind === "array-values-iterator-cursor"
+							: region.kind === "array-values-iterator-cursor" ||
+								  region.kind === "map-iterator-cursor" ||
+								  region.kind === "set-iterator-cursor"
 								? region.closeIps[action.primaryIndex ?? -1]
 								: undefined) ||
 				nativeIteratorCursorActionByIp.has(action.ip)
@@ -9157,7 +9159,9 @@ function emitBody(
 				COMPILER_VALUE_KIND_TOP) &
 				(COMPILER_VALUE_KIND_OBJECT | COMPILER_VALUE_KIND_STRING)) ===
 				0 ||
-			cursor.kind !== "array-values-iterator-cursor" ||
+			(cursor.kind !== "array-values-iterator-cursor" &&
+				cursor.kind !== "map-iterator-cursor" &&
+				cursor.kind !== "set-iterator-cursor") ||
 			cursor.stateSynchronization !== "materialize-before-observation" ||
 			[cursor.initializeIp, ...cursor.stepIps, ...cursor.closeIps].some(
 				(ip) =>
@@ -20257,15 +20261,22 @@ class NativeInstructionEmission {
 			this.context.deferredIteratorCursor &&
 			this.context.nativeIteratorCursorAction?.role === "initialize"
 		) {
-			const id = this.context.nativeIteratorCursorAction.cursor.initializeIp;
+			const { cursor } = this.context.nativeIteratorCursorAction;
+			const id = cursor.initializeIp;
+			// A Set or Map cursor pins its storage until done or a close. The region spans
+			// no suspension, and every exit that does not reach done passes a claimed close.
 			return [
-				`__iter_deferred_${id}_active = mal_vm_deferred_values_begin(vm, ${this.boxed(instruction.source)}, &__iter_deferred_${id});`,
+				`__iter_deferred_${id}_active = mal_vm_deferred_iterable_values_begin(vm, ${this.boxed(instruction.source)}, &__iter_deferred_${id});`,
 				`if (__iter_deferred_${id}_active) {`,
 				`  r${instruction.iteratorDst} = ${this.boxed(instruction.source)};`,
 				`  r${instruction.nextDst} = MAL_VALUE_UNDEFINED;`,
 				`  __iter_cursor_${id} = nullptr;`,
-				`  __iter_string_cursor_${id} = nullptr;`,
-				`  __iter_collection_cursor_${id} = nullptr;`,
+				...(cursor.protocol === "array-values"
+					? [
+							`  __iter_string_cursor_${id} = nullptr;`,
+							`  __iter_collection_cursor_${id} = nullptr;`,
+						]
+					: []),
 				`} else {`,
 				...lines.map((line) => `  ${line}`),
 				`}`,

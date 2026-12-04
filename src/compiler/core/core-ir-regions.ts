@@ -1111,14 +1111,22 @@ export type CoreAllocatedTypedArrayIteratorCursorRegion =
 export type CoreAllocatedMapIteratorCursorRegion = CoreAllocatedIteratorCursorRegion<
 	"map-iterator-cursor",
 	"map-authoritative-cursor",
-	"map"
->;
+	"map",
+	"authoritative-language-object" | "materialize-before-observation"
+> & {
+	/** Empty unless the iterator may stay unallocated until one of these observes it. */
+	readonly closes: ReadonlyArray<Extract<CompilerInstruction, { type: "iteratorClose" }>>;
+};
 
 export type CoreAllocatedSetIteratorCursorRegion = CoreAllocatedIteratorCursorRegion<
 	"set-iterator-cursor",
 	"set-authoritative-cursor",
-	"set"
->;
+	"set",
+	"authoritative-language-object" | "materialize-before-observation"
+> & {
+	/** Empty unless the iterator may stay unallocated until one of these observes it. */
+	readonly closes: ReadonlyArray<Extract<CompilerInstruction, { type: "iteratorClose" }>>;
+};
 
 export interface CoreAllocatedIteratorResultVirtualizationRegion extends CoreAllocatedRegionEnvelope<
 	"iterator-result-virtualization",
