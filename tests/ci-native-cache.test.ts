@@ -306,6 +306,24 @@ describe("CI native cache snapshots", () => {
 		expect(existsSync(path.join(shared, fixture))).toBe(false);
 	});
 
+	it("keeps the libraries a job read in a full shared snapshot before bakes it did not read", () => {
+		const root = path.join(directory, "cache");
+		const now = Date.now();
+		const usedBake = publishBake(root, "a", now);
+		const rust = publishAction(root, "rust-library", "rust", 10, now);
+		publishBake(root, "b", now - DAY_MS);
+		const bakeBytes = "wire a".length + '{"key":"a"}'.length;
+
+		const shared = path.join(directory, "shared");
+		exportSnapshot(shared, root, {
+			part: "shared",
+			usedSinceMs: now - 1_000,
+			maxBytes: 2 * bakeBytes,
+		});
+
+		expect(snapshotContents(shared)).toEqual(new Set([usedBake, rust]));
+	});
+
 	it("shares eval components across jobs and retains each job's additional variants", () => {
 		const now = Date.now();
 		const owner = path.join(directory, "owner");

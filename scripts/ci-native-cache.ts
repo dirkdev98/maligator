@@ -28,11 +28,11 @@ between the Maligator cache and a GitHub Actions cache directory. All of them ar
 content-addressed: a restored entry whose inputs no longer match is never read, so a
 stale snapshot only costs its download. import verifies every blob, bake file and
 ThinLTO entry before publishing it and keeps each one's last-use time. export keeps
-first the bakes and then the actions this job read, then ThinLTO entries, then older
-actions, each in stage order and newest first: a job line only the older actions the
-job that saved its restored snapshot read, the shared snapshot what was read within
-14 days of the most recent use. It reports a digest so unchanged snapshots are not
-saved again.
+first the bakes and then the actions this job read, then ThinLTO entries in a job
+line or other bakes in a shared snapshot, then older actions, each in stage order and
+newest first: a job line only the older actions the job that saved its restored
+snapshot read, the shared snapshot what was read within 14 days of the most recent
+use. It reports a digest so unchanged snapshots are not saved again.
 
 The lane owner publishes Rust libraries, runtime objects and archives, eval
 components, compiler overlay objects and bakes in one shared snapshot.
@@ -447,10 +447,11 @@ export interface ExportOptions {
 }
 
 /**
- * Snapshot what this job used first: bakes, then actions it read since `usedSinceMs`,
- * then ThinLTO entries, then older actions, so a snapshot at the cap drops what the job
- * did not need. A bake replaces about a minute of compilation per job, more than any
- * equal share of fixture objects.
+ * Snapshot what this job used first: its bakes, then actions it read since
+ * `usedSinceMs`; then a shared snapshot's other recent bakes or a line's ThinLTO
+ * entries, then older actions, so a snapshot at the cap drops what the job did not
+ * need. A bake replaces about a minute of compilation per job, more than any equal
+ * share of fixture objects.
  */
 export function exportSnapshot(
 	directory: string,
@@ -508,39 +509,51 @@ export function exportSnapshot(
 	};
 	const allBakes = readBakes(root);
 	const bakeCutoff = (allBakes[0]?.mtimeMs ?? 0) - RETENTION_MS;
-	const bakes: Array<Bake> = [];
-	for (const bake of allBakes) {
-		const source = path.join(root, BAKES, bake.directory);
-		const sizes = bake.files.map((name) => statSync(path.join(source, name)).size);
+	const carriedBakes = allBakes.flatMap((bake) => {
+		const sizes = bake.files.map(
+			(name) => statSync(path.join(root, BAKES, bake.directory, name)).size,
+		);
 		const size = sizes.reduce((total, fileSize) => total + fileSize, 0);
-		if (leftToShared(path.join(BAKES, bake.directory), true)) {
-			leftBytes += size;
-			continue;
+		if (!leftToShared(path.join(BAKES, bake.directory), true))
+			return [{ ...bake, sizes, size }];
+		leftBytes += size;
+		return [];
+	});
+	const bakes: Array<Bake> = [];
+	const exportBakes = (selected: typeof carriedBakes) => {
+		for (const bake of selected) {
+			if (bytes + bake.size > maxBytes) continue;
+			const source = path.join(root, BAKES, bake.directory);
+			const destination = path.join(directory, BAKES, bake.directory);
+			const files = bake.files.map((name, index) => {
+				copyAtomically(path.join(source, name), path.join(destination, name));
+				return {
+					name,
+					digest: hash("sha256", readFileSync(path.join(destination, name)), "hex"),
+					size: bake.sizes[index]!,
+				};
+			});
+			bakes.push({ directory: bake.directory, mtimeMs: bake.mtimeMs, files });
+			bytes += bake.size;
+			breakdown.bakes += bake.size;
 		}
-		// The shared snapshot keeps bakes other jobs of its lane read; a line only its own.
-		if (part === "line" ? !used(bake.mtimeMs) : bake.mtimeMs < bakeCutoff) continue;
-		if (bytes + size > maxBytes) continue;
-		const destination = path.join(directory, BAKES, bake.directory);
-		const files = bake.files.map((name, index) => {
-			copyAtomically(path.join(source, name), path.join(destination, name));
-			return {
-				name,
-				digest: hash("sha256", readFileSync(path.join(destination, name)), "hex"),
-				size: sizes[index]!,
-			};
-		});
-		bakes.push({ directory: bake.directory, mtimeMs: bake.mtimeMs, files });
-		bytes += size;
-		breakdown.bakes += size;
-	}
-	if (bakes.length > 0) {
-		mkdirSync(directory, { recursive: true });
-		writeFileSync(path.join(directory, BAKES_MANIFEST), JSON.stringify(bakes));
-	}
+	};
+	exportBakes(carriedBakes.filter((bake) => used(bake.mtimeMs)));
 	exportActions(
 		entries.filter((entry) => used(entry.mtimeMs)),
 		"used",
 	);
+	// The shared snapshot also keeps bakes other jobs of its lane read, which this job
+	// cannot tell from bakes of earlier compiler revisions. They come after this job's
+	// actions, or they would crowd out the libraries the job just rebuilt.
+	if (part === "shared")
+		exportBakes(
+			carriedBakes.filter((bake) => !used(bake.mtimeMs) && bake.mtimeMs >= bakeCutoff),
+		);
+	if (bakes.length > 0) {
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(path.join(directory, BAKES_MANIFEST), JSON.stringify(bakes));
+	}
 	const thinLto: Array<ThinLtoEntry> = [];
 	if (part === "line") {
 		const thinLtoFiles = readThinLtoFiles(root);

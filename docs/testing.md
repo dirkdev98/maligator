@@ -422,9 +422,11 @@ sanitizer check shards, the macOS smoke job, and the first macOS remainder sanit
 shard). Each job also restores the newest snapshot of its own line, which holds only
 what the shared snapshot lacks: fixture objects, Wasm stages, ThinLTO entries, and
 the library variants peculiar to that job. On `main`, a job saves its line when the
-set changed, within 3 GiB, keeping the bakes and then what the job itself read first,
-then ThinLTO entries, then older entries, each in the order Rust, overlay, runtime,
-fixture objects; the export log breaks the bytes down. The newest compressed
+set changed, within 3 GiB, keeping the bakes and then the actions the job itself read
+first, then ThinLTO entries in a line or the lane's other recent bakes in a shared
+snapshot, then older entries, each in the order Rust, overlay, runtime, fixture
+objects; the export log breaks the bytes down. A shared snapshot carries bakes of
+earlier compiler revisions only in the room its job's libraries leave. The newest compressed
 snapshot of every line and lane has to fit the repository's cache allowance: when
 it does not, GitHub evicts whole lines and their jobs start cold.
 After saving, a job deletes the snapshot it restored: GitHub evicts the least recently
