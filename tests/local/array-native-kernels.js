@@ -790,9 +790,10 @@ async function main() {
 			["", "only", ""].join("") === "only",
 	);
 	check(
-		"join mixes compact strings, wide strings, integer extremes, nullish values, and holes",
-		["caf\u00e9", -2147483648, null, , "\u0100", 2147483647, undefined].join("|") ===
-			"caf\u00e9|-2147483648|||\u0100|2147483647|" && ["", 42, ""].join("") === "42",
+		"join preserves mixed primitive text with compact and wide output",
+		["café", true, -2147483648, null, , "Ā", 2147483647, false, undefined].join("|") ===
+			"café|true|-2147483648|||Ā|2147483647|false|" &&
+			["", false, 42, true, ""].join("") === "false42true",
 	);
 	let numericJoinSeparatorCoercions = 0;
 	const numericJoinSeparator = {

@@ -3037,7 +3037,7 @@ static usize mal_builtin_array_join_i32_digits(i32 value, u8 digits[11], usize *
     return 11 - cursor;
 }
 
-/** Write a validated dense join into one exact allocation. Strings, int32s and
+/** Write a validated dense join into one exact allocation. Primitive text and
  * holes or nullish elements (empty) were sized by the caller; `latin1` holds
  * when the separator and every string part have compact content. Returns null
  * with a pending allocation error. Writing allocates nothing until the result
@@ -3074,12 +3074,18 @@ static MalString *mal_builtin_array_join_write(
             position += mal_string_length(part);
         } else {
             u8 digits[11];
-            usize start;
-            usize count = mal_builtin_array_join_i32_digits(mal_value_to_i32(element), digits, &start);
-            for (usize i = 0; i < count; i++) {
-                if (latin1) bytes[position + i] = digits[start + i];
-                else wide[position + i] = digits[start + i];
+            const u8 *text;
+            usize count;
+            if (mal_value_is_boolean(element)) {
+                text = (const u8 *) (element == MAL_VALUE_TRUE ? "true" : "false");
+                count = element == MAL_VALUE_TRUE ? 4 : 5;
+            } else {
+                usize start;
+                count = mal_builtin_array_join_i32_digits(mal_value_to_i32(element), digits, &start);
+                text = digits + start;
             }
+            if (latin1) memcpy(bytes + position, text, count);
+            else for (usize i = 0; i < count; i++) wide[position + i] = text[i];
             position += count;
         }
     }
@@ -3238,6 +3244,8 @@ static i32 mal_builtin_array_join_dense_primitives(
             latin1 &= part->latin1;
         } else if (mal_value_is_int32(element)) {
             part_length = mal_builtin_array_i32_decimal_length(mal_value_to_i32(element));
+        } else if (mal_value_is_boolean(element)) {
+            part_length = element == MAL_VALUE_TRUE ? 4 : 5;
         } else return 0;
         if (!overflow) overflow = !mal_checked_size_add(
             result_length, part_length, MAL_STRING_MAX_CODE_UNITS, &result_length);
