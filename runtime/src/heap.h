@@ -965,6 +965,7 @@ static inline bool mal_heap_type_finalizes_at_birth(MalHeapType type) {
         case MAL_HEAP_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
         case MAL_HEAP_NATIVE_FUNCTION_OBJECT:
+        case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
         case MAL_HEAP_ARRAY_BUFFER_OBJECT:
         case MAL_HEAP_PROMISE_OBJECT:
         case MAL_HEAP_GENERATOR_OBJECT:

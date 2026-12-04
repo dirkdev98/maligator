@@ -3261,6 +3261,7 @@ static void mal_gc_finalize_cell(MalHeapHeader *cell) {
         }
         case MAL_HEAP_OBJECT:
         case MAL_HEAP_FUNCTION_OBJECT:
+        case MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT:
             if (mal_gc_object_owns_nothing((const MalObject *) cell)) return;
             break;
         case MAL_HEAP_REGEXP_OBJECT: {

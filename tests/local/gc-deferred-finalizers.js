@@ -137,10 +137,33 @@ function dyingPrototypes() {
 	return sum === 3 * ((ROUNDS * (ROUNDS - 1)) / 2 + ROUNDS);
 }
 
+// Wrappers start owning nothing and own storage only once properties, an overflow
+// table or a prototype role give them some.
+function dyingPrimitiveWrappers() {
+	let sum = 0;
+	let expected = 0;
+	let kept;
+	for (let round = 0; round < ROUNDS; round++) {
+		const text = new String("w" + round);
+		text.extra = round;
+		const number = new Number(round);
+		for (let i = 0; i < 40; i++) number["p" + i] = i;
+		const flag = new Boolean(round & 1);
+		sum += readThroughPrototype(Object.create(text, { value: { value: 1 } }));
+		sum += text.length + number.p39 + (flag.valueOf() ? 1 : 0) + new String("").length;
+		expected += 1 + round + ("w" + round).length + 39 + (round & 1);
+		if (round === ROUNDS / 2) kept = text;
+	}
+	return (
+		sum === expected && kept.extra === ROUNDS / 2 && String(kept) === "w" + ROUNDS / 2
+	);
+}
+
 ok("pinned collection storage", pinnedCollectionStorage());
 ok("cons string iteration", consStringIteration());
 ok("abandoned generators", abandonedGenerators());
 ok("buffers and views", buffersAndViews());
 ok("captured stacks", capturedStacks());
 ok("dying prototypes", dyingPrototypes());
+ok("dying primitive wrappers", dyingPrimitiveWrappers());
 console.log("gc-deferred-finalizers PASS " + passed + "/" + passed);
