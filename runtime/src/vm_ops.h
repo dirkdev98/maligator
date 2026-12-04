@@ -417,8 +417,11 @@ static inline bool mal_vm_guard_closure_environment(
     MalVm *vm, MalValue callee, i32 function_index, i32 owner_function_index, MalEnv *scope
 ) {
     if (scope == nullptr || !mal_vm_callee_has_index(vm, callee, function_index)) return false;
-    return mal_vm_capture_owner(
-        mal_value_to_function_object(callee)->creation_env, owner_function_index) == scope;
+    MalEnv *creation = mal_value_to_function_object(callee)->creation_env;
+    if (mal_env_is_single_owner(creation)) {
+        return mal_env_untag_single_owner(creation) == scope && scope->function_index == owner_function_index;
+    }
+    return mal_vm_capture_owner(creation, owner_function_index) == scope;
 }
 
 /**
@@ -1346,6 +1349,12 @@ static inline MalValue mal_vm_load_captured_value_at(
     return mal_vm_load_captured(env, owner_function_index, index);
 }
 
+// The old slot is atomic. Load it only while the snapshot-at-the-beginning barrier needs it.
+static inline void mal_vm_replace_capture(MalEnv *scope, i32 index, MalValue value) {
+    if (mal_gc_marking_active) mal_gc_satb_record(mal_env_slot_load(scope, index));
+    mal_env_slot_store(scope, index, value);
+}
+
 static inline __attribute__((always_inline)) void mal_vm_store_captured_kernel(
     MalEnv *env, i32 owner_function_index, i32 index, MalValue value, bool needs_card
 ) {
@@ -1354,8 +1363,7 @@ static inline __attribute__((always_inline)) void mal_vm_store_captured_kernel(
         scope = mal_vm_capture_owner(env, owner_function_index);
     }
     if (scope == nullptr) return;
-    mal_gc_write_barrier(mal_env_slot_load(scope, index));
-    mal_env_slot_store(scope, index, value);
+    mal_vm_replace_capture(scope, index, value);
     if (needs_card) mal_gc_card(&scope->header, value);
 }
 
@@ -5104,11 +5112,15 @@ static inline f64 mal_vm_read_service_epoch(MalVm *vm) {
     return vm->service_epoch == 9007199254740991ULL ? NAN : (f64) vm->service_epoch;
 }
 
-static inline bool mal_vm_guard_service_epoch(MalVm *vm, f64 expected) {
+static inline bool mal_vm_count_service_epoch_check(bool valid) {
     MAL_PERF_COUNT(accessor_prefix_checks);
-    bool valid = vm->service_epoch < 9007199254740991ULL && expected == (f64) vm->service_epoch;
     if (!valid) MAL_PERF_COUNT(accessor_prefix_invalidations);
     return valid;
+}
+
+static inline bool mal_vm_guard_service_epoch(MalVm *vm, f64 expected) {
+    return mal_vm_count_service_epoch_check(
+        vm->service_epoch < 9007199254740991ULL && expected == (f64) vm->service_epoch);
 }
 
 bool mal_vm_probe_named_read_miss(
@@ -5168,29 +5180,43 @@ static inline bool mal_vm_probe_typed_array_element(
     return true;
 }
 
-static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_read(
-    MalValue receiver, MalValue key, MalValue *out
+static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_element(
+    MalValue receiver, u32 index, MalValue *out
 ) {
     *out = MAL_VALUE_UNDEFINED;
     MAL_PERF_COUNT(probe_read_attempts[2]);
-    f64 number;
     bool array = mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT);
-    if ((!array && !mal_value_is_typed_array_object(receiver)) ||
-        !mal_ops_try_number_as_f64(key, &number) ||
-        !(number >= 0 && number < UINT32_MAX)) {
-        MAL_PERF_COUNT(probe_read_unsupported[2]);
-        return false;
-    }
-    u32 index = (u32) number;
-    if ((f64) index != number) {
+    if (index == UINT32_MAX || (!array && !mal_value_is_typed_array_object(receiver))) {
         MAL_PERF_COUNT(probe_read_unsupported[2]);
         return false;
     }
     bool found = array
-        ? mal_array_object_dense_get((const MalArrayObject *) mal_value_to_heap(receiver), index, out)
+        ? mal_array_object_dense_get(mal_value_to_array_object(receiver), index, out)
         : mal_vm_probe_typed_array_element(mal_value_to_typed_array_object(receiver), index, out);
     if (found) MAL_PERF_COUNT(probe_read_hits[2]);
     return found;
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_probe_array_length(
+    MalValue receiver, MalValue *out
+) {
+    if (!mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) return false;
+    *out = mal_value_from_u32(mal_value_to_array_object(receiver)->length);
+    MAL_PERF_COUNT(probe_read_attempts[1]);
+    MAL_PERF_COUNT(probe_read_hits[1]);
+    return true;
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_read(
+    MalValue receiver, MalValue key, MalValue *out
+) {
+    u32 index;
+    if (!mal_vm_int32_index(key, &index)) {
+        f64 number;
+        index = mal_ops_try_number_as_f64(key, &number)
+            ? mal_vm_typed_array_numeric_index(number) : UINT32_MAX;
+    }
+    return mal_vm_probe_indexed_element(receiver, index, out);
 }
 
 static inline __attribute__((always_inline)) bool mal_vm_probe_named_read(

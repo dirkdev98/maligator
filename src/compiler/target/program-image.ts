@@ -1498,6 +1498,12 @@ export function nativeInstructionEffects(
 				? nativeStaticPropertyEffects.probe
 				: nativeStaticPropertyEffects.miss;
 		case "CHECKED_INT32_ADD":
+		case "PROBE_READ":
+		case "GUARD_FUNCTION_INDEX":
+		case "GUARD_CLOSURE_ENVIRONMENT":
+		case "READ_SERVICE_EPOCH":
+		case "GUARD_SERVICE_EPOCH":
+		case "TYPEOF_COMPARE":
 		case "MATH_UNARY_NUMBER":
 		case "MATH_BINARY_NUMBER":
 			return nativeStaticPropertyEffects.probe;
@@ -3164,6 +3170,9 @@ export function vmNativeInstructionMayCaptureStack(
 		case "LOAD_CALLEE":
 		case "GUARD_FUNCTION_INDEX":
 		case "GUARD_BOUND_FUNCTION":
+		case "PROBE_READ":
+		case "READ_SERVICE_EPOCH":
+		case "GUARD_SERVICE_EPOCH":
 		case "CHECKED_INT32_ADD":
 		case "GUARD_CLOSURE_ENVIRONMENT":
 		case "LOAD_BOUND_FUNCTION_SLOT":

@@ -137,3 +137,25 @@ it("calls closures read back out of an array inline only while the guard matches
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("publishes captured loop writes to observers, handlers and suspended closures", () => {
+	const fixture = "tests/local/captured-loop-promotion.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-promotion-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "captured-loop-promotion",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
+		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);

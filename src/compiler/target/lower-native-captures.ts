@@ -1,3 +1,12 @@
+import { COMPILER_VALUE_KIND_NUMBER } from "../shared/compiler-value-kinds.ts";
+import { instructionInputKind } from "../shared/instruction-facts.ts";
+import { numericLoopShape, numberRecordSuccessors } from "./lower-native-fast-paths.ts";
+import {
+	analyzeNativeBodyFacts,
+	bytecodeDominates,
+	singleWriters,
+} from "./native-body-facts.ts";
+import { nativeInstructionEffects } from "./program-image.ts";
 import type { NativeFunctionPlan } from "./program-image.ts";
 import { vmExceptionHandlerTargets } from "./runtime-image.ts";
 import type { BytecodeFunction, BytecodeInstruction } from "./runtime-image.ts";
@@ -221,4 +230,152 @@ export function planLazyCaptureEnvironment(
 		states,
 		guarded: states.some((state) => state === (ENVIRONMENT_ABSENT | ENVIRONMENT_PRESENT)),
 	};
+}
+
+interface DeferredCapture {
+	owner: number;
+	slot: number;
+	integer: boolean;
+	stores: Array<number>;
+}
+
+/** Scalar stores can cross a backedge only when every path to an observer publishes them.
+ * Service at the polling edge can throw or hand the scope to another fiber.
+ */
+export function deferredLoopCaptures(
+	fn: BytecodeFunction,
+	facts: NativeFunctionPlan["facts"],
+	reps: NativeFunctionPlan["registerRepresentations"],
+	stable: ReadonlySet<number>,
+	required: ReadonlySet<number>,
+	safepoints: ReadonlyMap<number, NativeFunctionPlan["gc"]["safepoints"][number]["kind"]>,
+	expressionLocals: ReadonlySet<number>,
+	reserved: (ip: number) => boolean,
+) {
+	if (
+		fn.handlers.length ||
+		fn.isGenerator ||
+		fn.isAsync ||
+		fn.instructions.length > 2048 ||
+		!fn.instructions.some((op) => op.opcode === "GUARD_SERVICE_EPOCH") ||
+		!fn.instructions.some(
+			(op) =>
+				op.opcode === "STORE_CAPTURED" &&
+				(reps[op.src] === "int32" || reps[op.src] === "number"),
+		)
+	)
+		return;
+	const body = analyzeNativeBodyFacts(fn);
+	const headers = new Set(
+		fn.instructions.flatMap((op, ip) =>
+			op.opcode === "JUMP" && op.targetIp <= ip ? [op.targetIp] : [],
+		),
+	);
+	for (const header of headers) {
+		const loop = numericLoopShape(fn, body, header);
+		if (
+			!loop ||
+			loop.entryIp >= header ||
+			safepoints.has(loop.entryIp) ||
+			reserved(loop.entryIp) ||
+			!loop.order.some((ip) => fn.instructions[ip]!.opcode === "GUARD_SERVICE_EPOCH")
+		)
+			continue;
+		const cells = new Map<string, DeferredCapture>();
+		const polls: Array<number> = [];
+		const exits = new Set<number>();
+		const eligible = loop.order.every((ip) => {
+			const op = fn.instructions[ip]!;
+			if (reserved(ip)) return false;
+			const safepoint = safepoints.get(ip);
+			if (safepoint === "loop-backedge") polls.push(ip);
+			else if (safepoint !== undefined) return false;
+			for (const to of numberRecordSuccessors(op, ip))
+				if (!loop.members.has(to)) exits.add(to);
+			switch (op.opcode) {
+				case "STORE_CAPTURED": {
+					if (
+						!stable.has(op.ownerFunctionIndex) ||
+						!required.has(op.ownerFunctionIndex) ||
+						(reps[op.src] !== "number" && reps[op.src] !== "int32")
+					)
+						return false;
+					const key = `${op.ownerFunctionIndex}:${op.index}`;
+					let cell = cells.get(key);
+					if (!cell) {
+						cell = {
+							owner: op.ownerFunctionIndex,
+							slot: op.index,
+							integer: true,
+							stores: [],
+						};
+						cells.set(key, cell);
+					}
+					cell.stores.push(ip);
+					cell.integer &&= reps[op.src] === "int32";
+					return cells.size <= 4;
+				}
+				case "MOVE":
+				case "JUMP":
+				case "JUMP_IF":
+				case "CREATE_NUMBER":
+				case "CREATE_F64":
+				case "GUARD_SERVICE_EPOCH":
+				case "TYPEOF_COMPARE":
+				case "PROBE_READ":
+				case "CHECKED_INT32_ADD":
+					return true;
+				case "UNARY":
+				case "BINARY": {
+					if (
+						op.opcode === "UNARY" &&
+						op.operator === "+" &&
+						instructionInputKind(facts?.[ip], op.src) === COMPILER_VALUE_KIND_NUMBER
+					)
+						return true;
+					const effects = nativeInstructionEffects(op, facts?.[ip]);
+					return !effects.throwing && !effects.reentry && !effects.collection;
+				}
+				default:
+					return false;
+			}
+		});
+		if (eligible && cells.size && polls.length) {
+			const written = new Set(loop.order.flatMap((ip) => body.writes[ip]!));
+			const indexed = loop.order.flatMap((ip) => {
+				const op = fn.instructions[ip]!;
+				return op.opcode === "PROBE_READ" &&
+					op.readKind === "indexed" &&
+					reps[op.object] === "boxed" &&
+					reps[op.key] === "int32" &&
+					!expressionLocals.has(op.object) &&
+					!written.has(op.object)
+					? [{ ip, receiver: op.object }]
+					: [];
+			});
+			const writers = singleWriters(body);
+			const epochs = loop.order.flatMap((ip) => {
+				const op = fn.instructions[ip]!;
+				if (op.opcode !== "GUARD_SERVICE_EPOCH") return [];
+				const read = writers.get(op.epoch);
+				return read !== undefined &&
+					fn.instructions[read]!.opcode === "READ_SERVICE_EPOCH" &&
+					!reserved(read) &&
+					!expressionLocals.has(op.epoch) &&
+					!written.has(op.epoch) &&
+					bytecodeDominates(fn, body, read, loop.entryIp)
+					? [{ ip, read }]
+					: [];
+			});
+			return {
+				cells: [...cells.values()],
+				polls,
+				exits,
+				entry: loop.entryIp,
+				indexed,
+				epoch: epochs.length === 1 ? epochs[0] : undefined,
+			};
+		}
+	}
+	return;
 }

@@ -1,4 +1,5 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { promoteCapturedLoop } from "./core-captured-loop.ts";
 import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
@@ -894,6 +895,40 @@ export function pruneCoreCaptureLiveness(
 			}
 		}
 		if (!released) break;
+	}
+	// The pruning rounds index original reads. Introduce the speculative reads only
+	// after that index has served its last consumer and closure inlining has finished.
+	if (context.facts.compilationMode === "full" && !unconfinedDynamicCode(context.facts)) {
+		for (const [id, sitesInFunction] of sites) {
+			const fn = program.function(id);
+			if (fn.isAsync || fn.isGenerator || fn.instructionCapacity > 2048) continue;
+			const read = new Set<string>();
+			const stored = new Map<CoreInstructionId, string>();
+			for (const site of sitesInFunction.captures) {
+				if (!fn.isInstructionLive(site)) continue;
+				const op = fn.instructionCode(site);
+				if (op !== Op.loadCaptured && op !== Op.storeCaptured) continue;
+				const { functionIndex, index } = fn.instructionAttributes(site);
+				if (typeof functionIndex !== "number" || functionIndex < 0) continue;
+				const cell = key(functionIndex, index);
+				if (op === Op.loadCaptured) read.add(cell);
+				else stored.set(site, cell);
+			}
+			const stores = new Set(
+				[...stored]
+					.filter(([, cell]) => read.has(cell))
+					.map(([site]) => fn.instructionBlock(site)),
+			);
+			if (stores.size === 0) continue;
+			const cfg = buildCoreControlFlow(program, id, { exceptions: false });
+			for (const loop of cfg.loops) {
+				if (
+					[...stores].some((block) => loop.blocks.has(block)) &&
+					promoteCapturedLoop(fn, loop, cfg, () => edit(id))
+				)
+					break;
+			}
+		}
 	}
 	return [...editors.values()].map((editor) => editor.commit());
 }

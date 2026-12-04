@@ -90,6 +90,7 @@ import {
 	ENVIRONMENT_ABSENT,
 	ENVIRONMENT_PRESENT,
 	planLazyCaptureEnvironment,
+	deferredLoopCaptures,
 } from "./lower-native-captures.ts";
 import type {
 	NativeCaptureAccessPlan,
@@ -8920,6 +8921,74 @@ function runOnceInstructionMask(
 	return mask;
 }
 
+function renderCaptureLoop(
+	capturedLoop: NonNullable<ReturnType<typeof deferredLoopCaptures>>,
+	relocation: NativeRelocationExpressions,
+	loopStateDeclarations: Array<string>,
+) {
+	const pendingCaptureStores = new Map<number, string>();
+	const publishCaptures = new Map<number, string>();
+	const pollCaptures = new Map<number, string>();
+	const packedProbes = new Map<number, string>();
+	const probeEntries: Array<string> = [];
+	if (capturedLoop.epoch) {
+		loopStateDeclarations.push(
+			"u64 __capture_epoch = UINT64_MAX;",
+			"bool __capture_epoch_matches = false;",
+		);
+		probeEntries.push(
+			"__capture_epoch_matches = __capture_epoch < (u64) MAL_NUMBER_MAX_SAFE_INTEGER && __capture_epoch == vm->service_epoch;",
+		);
+		// Service invalidates every token read earlier, including at the saturation limit.
+		for (const ip of capturedLoop.polls)
+			pollCaptures.set(ip, "__capture_epoch_matches = false; ");
+	}
+	for (const receiver of new Set(capturedLoop.indexed.map((x) => x.receiver))) {
+		const span = `__packed_capture_${receiver}`;
+		loopStateDeclarations.push(
+			`const MalValue *${span} = nullptr;`,
+			`u32 ${span}_length = 0;`,
+		);
+		probeEntries.push(
+			`{ MalArrayObject *array = mal_vm_as_array(r${receiver});`,
+			`  ${span} = array == nullptr ? nullptr : array->elements;`,
+			`  ${span}_length = ${span} != nullptr && !array->dense_maybe_holey ? array->dense_count : 0; }`,
+		);
+		for (const read of capturedLoop.indexed)
+			if (read.receiver === receiver) packedProbes.set(read.ip, span);
+		for (const ip of capturedLoop.polls)
+			pollCaptures.set(
+				ip,
+				`${pollCaptures.get(ip) ?? ""}${span}_length = 0; ${span} = nullptr; `,
+			);
+	}
+	for (const cell of capturedLoop.cells) {
+		const owner = captureOwnerName(relocation, cell.owner);
+		const temporary = `__pending_capture_${cell.stores[0]}`;
+		loopStateDeclarations.push(
+			`${cell.integer ? "i32" : "f64"} ${temporary} = 0;`,
+			`bool ${temporary}_dirty = false;`,
+		);
+		for (const ip of cell.stores) pendingCaptureStores.set(ip, temporary);
+		const boxed = `${cell.integer ? "mal_value_from_i32" : "mal_ops_number_value"}(${temporary})`;
+		const publish = `if (${temporary}_dirty) { mal_vm_replace_capture(${owner}, ${cell.slot}, ${boxed}); ${temporary}_dirty = false; }`;
+		for (const ip of capturedLoop.exits)
+			publishCaptures.set(ip, `${publishCaptures.get(ip) ?? ""}${publish} `);
+		for (const ip of capturedLoop.polls)
+			pollCaptures.set(ip, `${pollCaptures.get(ip) ?? ""}${publish} `);
+	}
+	return {
+		pendingCaptureStores,
+		publishCaptures,
+		pollCaptures,
+		epochRead: capturedLoop.epoch?.read,
+		packedProbes,
+		probeEntries,
+		entry: capturedLoop.entry,
+		epochGuard: capturedLoop.epoch?.ip,
+	};
+}
+
 function emitBody(
 	fn: BytecodeFunction,
 	analysis: NativeBodyAnalysis,
@@ -10308,6 +10377,40 @@ function emitBody(
 	): void => {
 		instructionContext[field] = value;
 	};
+	const capturedLoop =
+		!coro && !compactInstructions && !literalSwitches?.length
+			? deferredLoopCaptures(
+					fn,
+					nativeFacts,
+					reps,
+					stableCaptureOwners,
+					requiredCaptureOwners,
+					gcSafepointKinds,
+					expressionLocals,
+					(ip) =>
+						definitionPublicationBarriers.has(ip) ||
+						actionsByIp?.has(ip) === true ||
+						nativeInstructions[ip] !== undefined ||
+						branchTargets.has(ip) ||
+						fastPathPlans.numericLoopRegions.some((plan) =>
+							plan.claimedIps.includes(ip),
+						) ||
+						fastPathPlans.numberRecordRegions.some((plan) =>
+							plan.claimedIps.includes(ip),
+						) ||
+						regionReentryBackEdges.has(ip) ||
+						stringBuilderPlan?.actions.has(ip) === true ||
+						stringBuilderPlan?.codePoints?.actions.has(ip) === true ||
+						stringBuilderPlan?.enums?.observations.has(ip) === true ||
+						stringBuilderPlan?.enums?.operations.has(ip) === true ||
+						stringBuilderPlan?.scans?.has(ip) === true,
+				)
+			: undefined;
+	const captureEmission =
+		capturedLoop &&
+		[...capturedLoop.exits].every((ip) => !stringBuilderPlan?.scans?.has(ip))
+			? renderCaptureLoop(capturedLoop, relocation, loopStateDeclarations)
+			: undefined;
 	let activeActions: ReadonlyArray<Assignment> | undefined;
 	let lastPublishedPos = -1;
 	let lastPublishedSite = -1;
@@ -10375,6 +10478,9 @@ function emitBody(
 					}
 				}
 			}
+			if (captureEmission?.entry === ip) lines.push(...captureEmission.probeEntries);
+			const flushCapture = captureEmission?.publishCaptures.get(ip);
+			if (flushCapture !== undefined) lines.push(`    ${flushCapture}`);
 			if (elided.has(ip)) continue;
 			const virtualRestRootPublication = cVirtualRestRootPublication(
 				virtualRestRootCounts,
@@ -10892,6 +10998,11 @@ function emitBody(
 			instructionContext.profile = instructionProfile;
 			instructionContext.gcSafepoint = safepointKind !== undefined;
 			instructionContext.loopPoll = safepointKind === "loop-backedge";
+			instructionContext.pollCapturePublication = captureEmission?.pollCaptures.get(ip);
+			instructionContext.pendingCapture = captureEmission?.pendingCaptureStores.get(ip);
+			instructionContext.packedProbe = captureEmission?.packedProbes.get(ip);
+			instructionContext.captureEpochMatch = captureEmission?.epochGuard === ip;
+			instructionContext.captureEpochRead = captureEmission?.epochRead === ip;
 			instructionContext.regionReentry = regionReentryBackEdges.get(ip);
 			instructionContext.branchTarget = branchTargets.get(ip);
 			instructionContext.incomingRootPublication =
@@ -11515,6 +11626,11 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly nativePlan?: NativeInstructionPlan;
 	readonly facts?: InstructionFacts;
 	readonly gcSafepoint: boolean;
+	readonly pollCapturePublication?: string;
+	readonly pendingCapture?: string;
+	readonly packedProbe?: string;
+	readonly captureEpochRead?: boolean;
+	readonly captureEpochMatch?: boolean;
 	readonly loopPoll: boolean;
 	/** A back edge's return to its loop's numeric region, which precedes its jump. */
 	readonly regionReentry?: string;
@@ -12529,7 +12645,7 @@ class NativeInstructionEmission {
 	// Isolate termination is sticky and re-arms mal_gc_poll, so it surfaces only at a
 	// poll; raising it there unwinds through the ordinary throw path.
 	safepoint(): string {
-		return `mal_gc_safepoint(vm); if (mal_gc_poll_termination(vm)) ${this.onThrow()}`;
+		return `${this.context.pollCapturePublication ?? ""}mal_gc_safepoint(vm); if (mal_gc_poll_termination(vm)) ${this.onThrow()}`;
 	}
 
 	poll(): string {
@@ -13859,6 +13975,17 @@ class NativeInstructionEmission {
 			}
 		}
 		if (this.reps[left] === "boolean" || this.reps[right] === "boolean") {
+			if (
+				(this.reps[left] === "boolean" || this.reps[left] === "int32") &&
+				(this.reps[right] === "boolean" || this.reps[right] === "int32")
+			) {
+				const bits = nativeInt32Expr(
+					operator,
+					`(i32) ${this.inputValue(left)}`,
+					`(i32) ${this.inputValue(right)}`,
+				);
+				if (bits !== null) return [this.storeNumber(dst, bits)];
+			}
 			const a = this.coerciveNumberOperand(left),
 				b = this.coerciveNumberOperand(right);
 			if (a !== null && b !== null) {
@@ -14627,6 +14754,35 @@ class NativeInstructionEmission {
 		const index = knownOperationIndex(operation)!;
 		const operands = [receiver, ...args];
 		return `mal_vm_call_known_native(vm, ${knownNativeEntries()[index]}, ${knownOperations()[index]!.node}, ((MalValue[]){ ${operands.join(", ")} }), ${args.length}, ${flags})`;
+	}
+
+	readProbe(
+		instruction: Extract<BytecodeInstruction, { opcode: "PROBE_READ" }>,
+		out: string,
+	): string {
+		const receiver = this.boxed(instruction.object);
+		if (
+			instruction.readKind === "named" ||
+			instruction.readKind === "getter" ||
+			instruction.readKind === "setter"
+		) {
+			const key = this.context.relocation.stringIndex(instruction.stringIndex);
+			const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+			if (instruction.readKind !== "named")
+				return `mal_vm_probe_accessor_read(vm, ${receiver}, ${key}, ${cache}, ${instruction.readKind === "setter"}, &${out})`;
+			const named = `mal_vm_probe_named_read(vm, ${receiver}, ${key}, ${cache}, &${out})`;
+			return isLengthPropertyName(this.context.stringConstants[instruction.stringIndex])
+				? `mal_vm_probe_array_length(${receiver}, &${out}) || ${named}`
+				: named;
+		}
+		if (instruction.readKind === "indexed") {
+			const index = instruction.key;
+			if (this.reps[index] === "int32")
+				return `mal_vm_probe_indexed_element(${receiver}, r${index} >= 0 ? (u32) r${index} : UINT32_MAX, &${out})`;
+			if (this.reps[index] === "number")
+				return `mal_vm_probe_indexed_element(${receiver}, mal_vm_typed_array_numeric_index(${this.typedNumber(index)}), &${out})`;
+		}
+		return `mal_vm_probe_${instruction.readKind}_read(${receiver}, ${this.boxed(instruction.key)}, &${out})`;
 	}
 
 	emitKnownCall(
@@ -18636,6 +18792,9 @@ class NativeInstructionEmission {
 				];
 			}
 			case "STORE_CAPTURED": {
+				const pending = this.context.pendingCapture;
+				if (pending !== undefined)
+					return [`${pending} = r${instruction.src};`, `${pending}_dirty = true;`];
 				const needsCard = !compilerValueKindMaskIsSubset(
 					this.operandKind(instruction.src) ?? COMPILER_VALUE_KIND_TOP,
 					COMPILER_VALUE_KIND_NUMERIC_PRIMITIVE,
@@ -18653,7 +18812,7 @@ class NativeInstructionEmission {
 						`${needsCard ? "mal_vm_store_captured" : "mal_vm_store_captured_non_heap"}(env, ${this.context.relocation.ownerFunctionIndex(instruction.ownerFunctionIndex)}, ${instruction.index}, ${this.boxed(instruction.src)});`,
 					];
 				const store = [
-					`mal_gc_write_barrier(mal_env_slot_load(${owner}, ${instruction.index}));`,
+					`if (mal_gc_marking_active) mal_gc_write_barrier(mal_env_slot_load(${owner}, ${instruction.index}));`,
 					`mal_env_slot_store(${owner}, ${instruction.index}, ${this.boxed(instruction.src)});`,
 					...(needsCard
 						? [`mal_gc_card(&${owner}->header, ${this.boxed(instruction.src)});`]
@@ -19431,6 +19590,13 @@ class NativeInstructionEmission {
 				];
 			}
 			case "GUARD_SERVICE_EPOCH":
+				if (this.context.captureEpochMatch)
+					return [
+						this.storeBoolean(
+							instruction.dst,
+							"mal_vm_count_service_epoch_check(__capture_epoch_matches)",
+						),
+					];
 				return [
 					this.storeBoolean(
 						instruction.dst,
@@ -19447,6 +19613,9 @@ class NativeInstructionEmission {
 			case "READ_SERVICE_EPOCH": {
 				const epoch = "mal_vm_read_service_epoch(vm)";
 				return [
+					...(this.context.captureEpochRead
+						? ["__capture_epoch = vm->service_epoch;"]
+						: []),
 					this.reps[instruction.dst] === "number"
 						? `r${instruction.dst} = ${epoch};`
 						: `r${instruction.dst} = mal_ops_number_value(${epoch});`,
@@ -19471,17 +19640,22 @@ class NativeInstructionEmission {
 				];
 			}
 			case "PROBE_READ": {
-				const loaded = `__probe_value_${this.ip}`,
-					success = `__probe_success_${this.ip}`;
-				const probe =
-					instruction.readKind === "named"
-						? `mal_vm_probe_named_read(vm, ${this.boxed(instruction.object)}, ${this.context.relocation.stringIndex(instruction.stringIndex)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}], &${loaded})`
-						: instruction.readKind === "getter" || instruction.readKind === "setter"
-							? `mal_vm_probe_accessor_read(vm, ${this.boxed(instruction.object)}, ${this.context.relocation.stringIndex(instruction.stringIndex)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}], ${instruction.readKind === "setter"}, &${loaded})`
-							: `mal_vm_probe_${instruction.readKind}_read(${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, &${loaded})`;
+				const loaded = `__probe_value_${this.ip}`;
+				const success = `__probe_success_${this.ip}`;
+				const probe = this.readProbe(instruction, loaded);
+				const span = this.context.packedProbe;
+				const key = `r${instruction.key}`;
 				return [
 					`MalValue ${loaded};`,
-					`bool ${success} = ${probe};`,
+					...(span === undefined
+						? [`bool ${success} = ${probe};`]
+						: [
+								`bool ${success};`,
+								`if (${key} >= 0 && (u32) ${key} < ${span}_length) {`,
+								`  ${loaded} = ${span}[${key}]; ${success} = true;`,
+								"  MAL_PERF_COUNT(probe_read_attempts[2]); MAL_PERF_COUNT(probe_read_hits[2]);",
+								`} else { ${success} = ${probe}; }`,
+							]),
 					`r${instruction.dst} = ${loaded};`,
 					this.storeBoolean(instruction.success, success),
 				];
