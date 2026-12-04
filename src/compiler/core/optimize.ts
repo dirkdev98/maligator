@@ -2,7 +2,7 @@ import { exposeCoreAccessorCalls } from "./core-accessor-calls.ts";
 import { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { refineCoreBuiltinCallbackEffects } from "./core-builtin-effects.ts";
 import {
-	forwardCoreOwnCapturedLoads,
+	forwardCoreCapturedLoads,
 	pruneCoreCaptureLiveness,
 } from "./core-capture-liveness.ts";
 import { deferCapturedAllocations } from "./core-captured-materialization.ts";
@@ -250,7 +250,7 @@ export function optimizeCore(
 		deferCapturedAllocations(compilation);
 	// Rest deferral recognizes a captured rest array by its owner's binding reads.
 	if (ablatedFamily !== "memory-ssa-load-store")
-		forwardCoreOwnCapturedLoads(compilation.program, compilation.context);
+		forwardCoreCapturedLoads(compilation.program, compilation.context);
 	if (ablatedFamily !== "proof-value-kind-representation") {
 		const fields = analyzeCorePrivateFields(compilation.program, compilation.context);
 		if (fields !== undefined) installCorePrivateFieldFacts(compilation.program, fields);

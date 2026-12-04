@@ -130,6 +130,18 @@ function tdz(early) {
 attempt("tdz-early", () => tdz(true));
 attempt("tdz-late", () => tdz(false));
 
+function deferredAssignment(assign) {
+	let value;
+	const read = () => value;
+	if (assign) value = 7;
+	return String(read());
+}
+results.push([
+	"deferred-assignment",
+	deferredAssignment(false),
+	deferredAssignment(true),
+]);
+
 function fold(text) {
 	let hash = 0x811c9dc5;
 	let odd = 0;

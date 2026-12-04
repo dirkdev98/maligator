@@ -1,3 +1,5 @@
+import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
 import {
@@ -10,11 +12,13 @@ import { coreFunctionId, coreInstructionId, coreOpcodeId } from "./core-ir.ts";
 import type {
 	CoreBlockId,
 	CoreFunctionId,
+	CoreInstructionAttributes,
 	CoreInstructionId,
 	CoreOpcodeId,
 	CoreRepresentation,
 	CoreValueId,
 } from "./core-ir.ts";
+import { literalDefinition } from "./core-literal-graph.ts";
 import { analyzeCoreMethodReachability } from "./core-method-reachability.ts";
 import type { CoreMethodReachability } from "./core-method-reachability.ts";
 import {
@@ -558,11 +562,88 @@ function forwardAllOwnCapturedLoads(
 	}
 }
 
+const CAPTURE_LITERAL_OPCODES: ReadonlySet<number> = new Set([
+	Op.createUndefined,
+	Op.createNull,
+	Op.createBoolean,
+	Op.createNumber,
+	Op.createF64,
+	Op.createString,
+	Op.createBigint,
+]);
+
 /**
- * Forward each function's reads of its own captured bindings from their stores
- * before local optimization, so the owner sees stored values as plain SSA values.
+ * A closure created after a lexical initializer can read the stored literal
+ * directly when every activation stores that same value.
  */
-export function forwardCoreOwnCapturedLoads(
+function forwardInitializedCaptureLiterals(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+	sites: ReadonlyMap<CoreFunctionId, CaptureLivenessSites>,
+	foreignWrites: ReadonlySet<string>,
+	edit: (id: CoreFunctionId) => CoreEditor,
+): void {
+	if (unconfinedDynamicCode(context.facts)) return;
+	const initialized = coreInitializedCapturedReadMembership(context);
+	if (initialized.size === 0) return;
+	const literals = new Map<
+		string,
+		{ opcode: string; attributes: CoreInstructionAttributes } | null
+	>();
+	for (const [id, { captures }] of sites) {
+		const fn = program.function(id);
+		for (const store of captures) {
+			if (fn.instructionCode(store) !== Op.storeCaptured) continue;
+			const { functionIndex, index } = fn.instructionAttributes(store);
+			const address = key(functionIndex, index);
+			if (
+				functionIndex !== id ||
+				foreignWrites.has(address) ||
+				literals.get(address) === null
+			)
+				continue;
+			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(store));
+			const definition = literalDefinition(fn, value);
+			if (definition !== undefined && fn.instructionCode(definition) === Op.createEmpty)
+				continue;
+			if (
+				definition !== undefined &&
+				!literals.has(address) &&
+				CAPTURE_LITERAL_OPCODES.has(fn.instructionCode(definition))
+			) {
+				literals.set(address, {
+					opcode: fn.instructionOpcodeName(definition),
+					attributes: fn.instructionAttributes(definition),
+				});
+			} else {
+				literals.set(address, null);
+			}
+		}
+	}
+	for (const [id, { captures }] of sites) {
+		const fn = program.function(id);
+		for (const load of captures) {
+			if (fn.instructionCode(load) !== Op.loadCaptured) continue;
+			const { functionIndex, index } = fn.instructionAttributes(load);
+			const address = key(functionIndex, index);
+			const literal = literals.get(address);
+			if (!literal || !initialized.has(`${id}:${address}`)) continue;
+			const editor = edit(id);
+			const proof = fn.instructionEffectRefinement(load)?.proof;
+			editor.replaceInstruction(load, literal.opcode, [], {
+				attributes: literal.attributes,
+				sourcePosition: fn.instructionSourcePosition(load),
+			});
+			removeUnsharedProof(editor, fn, proof);
+		}
+	}
+}
+
+/**
+ * Forward owners' reaching stores and initialized outer literals before inlining
+ * moves captured reads into other functions.
+ */
+export function forwardCoreCapturedLoads(
 	program: CoreProgram,
 	context: CoreCompilationContext,
 ): number {
@@ -573,6 +654,15 @@ export function forwardCoreOwnCapturedLoads(
 	if (uses === undefined) return 0;
 	const editors = new Map<CoreFunctionId, CoreEditor>();
 	const privateSlots = coreEvaluatorPrivateSlotMap(program, context);
+	const edit = (id: CoreFunctionId) => {
+		let editor = editors.get(id);
+		if (editor === undefined) {
+			editor = CoreEditor.open(program, id);
+			editors.set(id, editor);
+		}
+		return editor;
+	};
+	forwardInitializedCaptureLiterals(program, context, sites, uses.foreignWrites, edit);
 	forwardAllOwnCapturedLoads(
 		program,
 		context,
@@ -580,14 +670,7 @@ export function forwardCoreOwnCapturedLoads(
 		sites,
 		uses.foreignWrites,
 		privateSlots,
-		(id) => {
-			let editor = editors.get(id);
-			if (editor === undefined) {
-				editor = CoreEditor.open(program, id);
-				editors.set(id, editor);
-			}
-			return editor;
-		},
+		edit,
 	);
 	for (const editor of editors.values()) editor.commit();
 	return editors.size;
