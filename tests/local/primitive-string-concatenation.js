@@ -255,3 +255,20 @@ console.log(numericEffects.join(","));
 for (const key of new Set([-0, 3, 3.5, 1023, 1024, -1, NaN, Infinity])) {
 	console.log(key + ",", String(key));
 }
+
+function addEmpty(value, prefix) {
+	return prefix ? "" + value : value + "";
+}
+const emptyEffects = [];
+const hooked = {
+	[Symbol.toPrimitive](hint) {
+		emptyEffects.push(hint, this === hooked);
+		collectGarbage();
+		return 17n;
+	},
+};
+for (const prefix of [false, true]) {
+	console.log(addEmpty(hooked, prefix));
+	console.log(numericOutcome(() => addEmpty({ valueOf: () => Symbol() }, prefix)));
+}
+console.log(emptyEffects.join(","));

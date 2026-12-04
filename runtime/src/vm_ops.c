@@ -6076,6 +6076,20 @@ static __attribute__((noinline)) MalValue mal_vm_instanceof_operator(MalVm *vm, 
     return mal_vm_binary_op_coerced(vm, MAL_BIN_INSTANCEOF, left, right);
 }
 
+// A known string needs no ToPrimitive. Root the other operand's conversion
+// result alongside it before concatenation, which may allocate.
+static __attribute__((noinline)) MalValue mal_vm_add_object_string(MalVm *vm, MalValue left, MalValue right) {
+    MalValue operands[] = { left, right };
+    MalValue *object = mal_value_is_string(left) ? &operands[1] : &operands[0];
+    MalRootSpan span;
+    mal_gc_root(&span, operands, countof(operands));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (mal_vm_to_primitive(vm, *object, MAL_TO_PRIMITIVE_DEFAULT, object))
+        result = mal_vm_add(vm, operands[0], operands[1]);
+    mal_gc_unroot(&span);
+    return result;
+}
+
 MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue right) {
     if (op == MAL_BIN_INSTANCEOF) return mal_vm_instanceof_operator(vm, left, right);
     if (mal_ops_is_number(left) && mal_ops_is_number(right)) {
@@ -6091,6 +6105,10 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
         if (mal_value_is_string(left) && mal_value_is_string(right)) {
             return mal_vm_concat_strings_known(
                 vm, mal_value_to_string(left), mal_value_to_string(right));
+        }
+        if ((mal_value_is_string(left) && mal_value_is_object(right)) ||
+            (mal_value_is_string(right) && mal_value_is_object(left))) {
+            return mal_vm_add_object_string(vm, left, right);
         }
         MalValue concatenated;
         if (mal_ops_try_add_string_int32(&vm->heap, left, right, &concatenated)) {
