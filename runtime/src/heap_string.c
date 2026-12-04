@@ -1433,6 +1433,13 @@ MalString *mal_string_new_latin1_cell(MalHeap *heap, usize length) {
     return string;
 }
 
+MalString *mal_string_new_utf16_cell(MalHeap *heap, usize length) {
+    MalString *string = mal_string_new_cell(heap, length, false);
+    if (string == nullptr) abort();
+    mal_perf_string_allocation(length);
+    return string;
+}
+
 MalString *mal_string_new_latin1_copy(MalHeap *heap, const u8 *units, usize length) {
     return mal_string_new_latin1(heap, units, length, false, false);
 }

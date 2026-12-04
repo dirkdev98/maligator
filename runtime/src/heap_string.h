@@ -196,6 +196,12 @@ MalString *mal_string_new_inline_latin1(MalHeap *heap, const u8 *units, usize le
  * before it is read or hashed.
  */
 MalString *mal_string_new_latin1_cell(MalHeap *heap, usize length);
+/**
+ * The UTF-16 counterpart of mal_string_new_latin1_cell, of at most
+ * `MAL_STRING_CELL_CODE_UNITS` units written through mal_string_inline_utf16. Flat
+ * strings stay compact, so the caller's units must include one above Latin-1.
+ */
+MalString *mal_string_new_utf16_cell(MalHeap *heap, usize length);
 /** Takes ownership of a mal_heap_alloc_raw buffer. */
 MalString *mal_string_new_latin1_owned(MalHeap *heap, const u8 *units, usize length);
 /** Takes ownership of UTF-16 storage known to contain a unit above Latin-1. */

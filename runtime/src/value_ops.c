@@ -12,6 +12,7 @@
 #include "heap_string.h"
 #include "mal_number_format.h"
 #include "number_text.h"
+#include "utf16.h"
 #include "vm.h"
 
 bool mal_ops_try_primitive_to_number(MalValue value, f64 *number_out) {
@@ -457,9 +458,38 @@ static i32 mal_ops_to_i32(MalValue value) {
 // mal_ops_number_value is now static inline in value_ops.h (inlined into the
 // emitted native-C backend's boundary boxing).
 
+// The two-byte case of mal_ops_add_string_int32, out of line so the Latin-1 case keeps
+// its registers. A UTF-16 leaf can be a slice whose units all fit Latin-1; those narrow.
+static __attribute__((noinline)) bool mal_ops_add_utf16_int32(
+    MalHeap *heap, const c16 *units, usize unit_count, const byte *digits, usize digit_count,
+    bool number_first, MalValue *out
+) {
+    usize length = unit_count + digit_count;
+    bool latin1 = mal_utf16_units_fit_latin1(units, unit_count);
+    if (length > (latin1 ? MAL_STRING_CELL_LATIN1_CODE_UNITS : MAL_STRING_CELL_CODE_UNITS)) {
+        return false;
+    }
+    usize text_start = number_first ? digit_count : 0;
+    usize digit_start = number_first ? 0 : unit_count;
+    MalString *result;
+    if (latin1) {
+        result = mal_string_new_latin1_cell(heap, length);
+        u8 *write = mal_string_inline_latin1(result);
+        for (usize i = 0; i < unit_count; i++) write[text_start + i] = (u8) units[i];
+        for (usize i = 0; i < digit_count; i++) write[digit_start + i] = digits[i];
+    } else {
+        result = mal_string_new_utf16_cell(heap, length);
+        c16 *write = mal_string_inline_utf16(result);
+        memcpy(write + text_start, units, unit_count * sizeof(c16));
+        for (usize i = 0; i < digit_count; i++) write[digit_start + i] = digits[i];
+    }
+    *out = mal_value_from_string(result);
+    return true;
+}
+
 /*
- * A flat Latin-1 string plus an int32, such as `"row" + i` or `i + "px"`, whose result
- * fits an inline string. It is built in one copy, without the number's own string.
+ * A flat string plus an int32, such as `"row" + i` or `i + "px"`, whose result fits
+ * in its own cell. It is built in one copy, without the number's own string.
  */
 bool mal_ops_add_string_int32(
     MalHeap *heap, MalValue left, MalValue right, MalValue *out
@@ -478,11 +508,14 @@ bool mal_ops_add_string_int32(
     usize length = string->length + digit_count;
     MalStringSegment segment;
     if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS ||
-            !mal_string_try_get_segment(string, 0, string->length, &segment) ||
-            !segment.latin1) {
+            !mal_string_try_get_segment(string, 0, string->length, &segment)) {
         return false;
     }
     // Allocation runs no collection, so the segment stays valid while the cell is filled.
+    if (!segment.latin1) {
+        return mal_ops_add_utf16_int32(
+            heap, segment.utf16_units, segment.length, cursor, digit_count, number_first, out);
+    }
     MalString *result = mal_string_new_latin1_cell(heap, length);
     u8 *write = mal_string_inline_latin1(result);
     if (number_first) {
