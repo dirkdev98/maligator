@@ -149,19 +149,31 @@ delete Circle.prototype.id;
 results.push(["intermediate-removed", measure(shapes)]);
 
 // Re-evaluated classes carry fresh private names and prototypes.
-function makeCounter() {
+function makeCounter(offset) {
 	return class Counter {
 		#count = 0;
+		offset() {
+			return offset;
+		}
 		step() {
 			this.#count++;
 			return this.#count;
 		}
 	};
 }
-const First = makeCounter();
-const Second = makeCounter();
+const First = makeCounter(10);
+const Second = makeCounter(20);
 const first = new First();
 const second = new Second();
+const Third = makeCounter(30);
+Third.prototype.step = () => -1;
+function readCounterPair(counter) {
+	return [counter.offset(), counter.step()];
+}
+results.push([
+	"partial class match",
+	[first, second, new Third(), second, first].map(readCounterPair),
+]);
 let counted = 0;
 for (let index = 0; index < 20; index++) counted += first.step() + second.step();
 try {

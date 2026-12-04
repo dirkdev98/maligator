@@ -53,7 +53,7 @@ static bool mal_class_layout_admits(
             !mal_vm_callee_has_index(vm, method, desc->methods[index * 2 + 1])) {
             return false;
         }
-        methods[index] = method;
+        if (methods != nullptr) methods[index] = method;
     }
     return true;
 }
@@ -65,7 +65,6 @@ bool mal_class_accessor_named_miss(
 }
 
 bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue receiver) {
-    if (cell->ic.shape != nullptr) return true;
     cell->probes++;
     const MalObject *object = mal_vm_as_object(receiver);
     if (object == nullptr || object->is_arguments || mal_object_has_public_overflow(object)) {
@@ -80,7 +79,10 @@ bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue recei
         return false;
     }
     MalObject *prototype = mal_object_prototype(object);
-    if (!mal_class_layout_admits(vm, desc, object, prototype, cell->methods)) {
+    bool replacing = cell->ic.shape != nullptr;
+    // A class expression can create another prototype and method closures from the same
+    // templates. Keep the published methods intact until every member matches again.
+    if (!mal_class_layout_admits(vm, desc, object, prototype, replacing ? nullptr : cell->methods)) {
         cell->attempts++;
         MAL_PERF_COUNT(class_layout_rejections);
         return false;
@@ -89,7 +91,12 @@ bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue recei
     if (prototype != nullptr && desc->method_count > 0 &&
         !mal_object_register_prototype_cache(prototype, nullptr, &cell->ic, true)) {
         cell->attempts++;
+        cell->ic = (MalInlineCache) {0};
         return false;
+    }
+    if (replacing) {
+        cell->attempts++;
+        mal_class_layout_admits(vm, desc, object, prototype, cell->methods);
     }
     cell->ic.shape = object->shape;
     cell->ic.obj = prototype;

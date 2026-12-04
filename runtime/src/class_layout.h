@@ -29,14 +29,14 @@ typedef struct MalClassLayoutCell {
     const MalClassLayoutDesc *desc;
     /** The resolved method values, parallel to `desc->methods`. */
     MalValue *methods;
-    /** Receivers offered while unadmitted, and those among them that failed validation. */
+    /** Bound the work of inspecting misses, failed validations and replacing admitted rows. */
     u32 probes;
     u32 attempts;
 } MalClassLayoutCell;
 
-/** Failed validations after which a cell stops admitting receivers. */
+/** A cell stops learning after this many rejections or replacements. */
 #define MAL_CLASS_CELL_ATTEMPTS 64u
-/** Misses a never-admitted cell inspects before it stops costing every miss a call. */
+/** Maximum misses a cell inspects, including receivers whose fields are still initializing. */
 #define MAL_CLASS_CELL_PROBES 65536u
 
 /** The receiver of a class-member site, or null unless it carries the object value tag. */
@@ -82,10 +82,11 @@ static inline __attribute__((always_inline)) bool mal_class_cell_matches(
 }
 
 static inline __attribute__((always_inline)) bool mal_class_cell_learnable(
-    const MalClassLayoutCell *cell
+    const MalClassLayoutCell *cell, const MalObject *object
 ) {
-    return cell->ic.shape == nullptr && cell->attempts < MAL_CLASS_CELL_ATTEMPTS &&
-        cell->probes < MAL_CLASS_CELL_PROBES;
+    return cell->attempts < MAL_CLASS_CELL_ATTEMPTS && cell->probes < MAL_CLASS_CELL_PROBES &&
+        (cell->ic.shape == nullptr ||
+         (cell->desc->method_count != 0 && mal_object_prototype(object) != cell->ic.obj));
 }
 
 // Generated class-member sites; `vm` is the enclosing compiled function's VM and
@@ -111,8 +112,8 @@ static inline __attribute__((always_inline)) bool mal_class_cell_learnable(
      (MAL_CLASS_COUNT(class_layout_method_hits), true))
 // Only ordinary objects can be admitted, so other receivers must not spend probes.
 #define MAL_CLASS_LEARN(o, v, l) \
-    ((o) != nullptr && __builtin_expect(mal_class_cell_learnable(&vm->class_cells[l]), 0) && \
-     (o)->header.type == MAL_HEAP_OBJECT \
+    ((o) != nullptr && (o)->header.type == MAL_HEAP_OBJECT && \
+     __builtin_expect(mal_class_cell_learnable(&vm->class_cells[l], (o)), 0) \
          ? (void) mal_vm_class_cell_learn(vm, &vm->class_cells[l], (v)) : (void) 0)
 #define MAL_CLASS_MISS(o, v, l) (MAL_CLASS_COUNT(class_layout_misses), MAL_CLASS_LEARN(o, v, l))
 
