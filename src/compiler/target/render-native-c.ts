@@ -15388,9 +15388,14 @@ class NativeInstructionEmission {
 				args.length === 1
 			) {
 				const result = `array_create_${this.ip}`;
+				const number = this.nativeNumberOperand(instruction.arguments[0]!);
+				const helper =
+					number === null
+						? "mal_vm_array_construct_length_try"
+						: "mal_vm_array_construct_number_length_try";
 				return [
 					`MalValue ${result};`,
-					`if (mal_vm_array_construct_length_try(vm, ${this.boxedOperand(instruction.thisValue)}, ${args[0]}, &${result})) {`,
+					`if (${helper}(vm, ${this.boxedOperand(instruction.thisValue)}, ${number ?? args[0]}, &${result})) {`,
 					`  r${instruction.dst} = ${this.callValue(instruction.dst, result)};`,
 					`} else {`,
 					...fallback.map((line) => `  ${line}`),

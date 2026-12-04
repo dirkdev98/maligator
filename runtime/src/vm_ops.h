@@ -4217,22 +4217,29 @@ static inline bool mal_vm_array_try_define_index(MalArrayObject *arr, f64 index,
     return true;
 }
 
-/**
- * `new Array(length)` of %Array% with the running realm's %Array% as new.target, for an
- * int32 length: ArrayCreate under that realm's %Array.prototype%, which %Array%'s
- * non-writable, non-configurable `prototype` guarantees. False keeps the construct call.
- */
+/** %Array% as constructor and new.target uses the running realm's Array prototype. */
+static inline __attribute__((always_inline)) bool mal_vm_array_construct_count_try(
+    MalVm *vm, MalValue new_target, u32 count, MalValue *out
+) {
+    if (new_target != vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR]) return false;
+    *out = mal_value_from_array_object(mal_array_object_new_with_length(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), count));
+    return true;
+}
+
 static inline __attribute__((always_inline)) bool mal_vm_array_construct_length_try(
     MalVm *vm, MalValue new_target, MalValue length, MalValue *out
 ) {
     u32 count;
-    if (new_target != vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] ||
-        !mal_vm_int32_index(length, &count)) {
-        return false;
-    }
-    *out = mal_value_from_array_object(mal_array_object_new_with_length(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), count));
-    return true;
+    return mal_vm_int32_index(length, &count) && mal_vm_array_construct_count_try(vm, new_target, count, out);
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_array_construct_number_length_try(
+    MalVm *vm, MalValue new_target, f64 length, MalValue *out
+) {
+    if (!(length >= 0 && length <= UINT32_MAX)) return false;
+    u32 count = (u32) length;
+    return (f64) count == length && mal_vm_array_construct_count_try(vm, new_target, count, out);
 }
 
 /** Reserve the final capacity of a compiler-proven pristine indexed-fill Array. */

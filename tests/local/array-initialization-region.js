@@ -224,4 +224,15 @@ if (typeof process !== "undefined" && process.env.MAL_ARRAY_MUTABLE === "mutable
 		largeWrites,
 	);
 }
+function arrayWithNumericLength(length) {
+	return new Array(+length);
+}
+for (const length of [-0, 4, 15, 2 ** 31, 2 ** 32 - 1, -1, 0.5, 2 ** 32, Infinity, NaN]) {
+	try {
+		const array = arrayWithNumericLength(length);
+		rows.push(array.length, Object.hasOwn(array, 0));
+	} catch (error) {
+		rows.push(error.name);
+	}
+}
 console.log(JSON.stringify(rows));
