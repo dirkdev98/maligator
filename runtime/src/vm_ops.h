@@ -5256,7 +5256,8 @@ static inline const struct MalShape *mal_ic_accessor_alternate_shape(const MalIn
 static inline bool mal_vm_inherited_accessor_row_holds(
     MalValue object_value, MalValue key_value, const MalInlineCache *ic
 ) {
-    if (key_value != ic->key || !mal_vm_accessor_row_receiver(object_value) ||
+    // Admission already checked that this exact heap type uses ordinary property lookup.
+    if (key_value != ic->key || !mal_value_is_object(object_value) ||
         mal_value_heap_type(object_value) != ic->receiver_type) {
         return false;
     }
