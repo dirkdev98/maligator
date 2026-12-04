@@ -1188,6 +1188,7 @@ struct FastParser<'a> {
     /// Under `i` without `u`, Canonicalize never maps a non-ASCII unit to ASCII, so an
     /// ASCII-only pattern matches as if its letters stood for both cases.
     fold_ascii_case: bool,
+    unicode: bool,
     /// Groups open around the current position.
     depth: usize,
 }
@@ -1209,6 +1210,7 @@ fn fast_fold_ascii_ranges(ranges: &mut Vec<(u16, u16)>) {
 
 enum FastAtom {
     Unit(u16),
+    Pair([u16; 2]),
     Class(FastClass),
     Group(FastNode),
     End,
@@ -1280,6 +1282,11 @@ impl FastParser<'_> {
     fn class(&mut self) -> Option<FastClass> {
         let negate = self.peek() == Some(u16::from(b'^'));
         if negate {
+            // A negated BMP class includes astral code points even when it excludes
+            // every surrogate. Its complement cannot be represented in a unit bitmap.
+            if self.unicode {
+                return None;
+            }
             self.position += 1;
         }
         let mut ranges = Vec::new();
@@ -1384,8 +1391,37 @@ impl FastParser<'_> {
         (self.position > start).then_some(value)
     }
 
+    fn unicode_escape_atom(&mut self) -> Option<FastAtom> {
+        if self.peek() == Some(0x7b) {
+            self.position += 1;
+            let mut value = u32::from(self.hex(1)?);
+            while self.peek()? != 0x7d {
+                value = value.checked_mul(16)?.checked_add(u32::from(self.hex(1)?))?;
+            }
+            self.position += 1;
+            let mut pair = [0; 2];
+            return Some(match char::from_u32(value)?.encode_utf16(&mut pair) {
+                [unit] => FastAtom::Unit(*unit),
+                _ => FastAtom::Pair(pair),
+            });
+        }
+        let lead = self.hex(4)?;
+        // Only adjacent fixed-width escapes form one escaped surrogate pair in
+        // Unicode mode. Mixing braced escapes or raw units keeps the atoms separate.
+        if (0xd800..=0xdbff).contains(&lead)
+            && self.units.get(self.position..self.position + 2) == Some(&[0x5c, 0x75])
+        {
+            self.position += 2;
+            let trail = self.hex(4)?;
+            return (0xdc00..=0xdfff)
+                .contains(&trail)
+                .then_some(FastAtom::Pair([lead, trail]));
+        }
+        Some(FastAtom::Unit(lead))
+    }
+
     fn atom(&mut self, unit: u16) -> Option<FastAtom> {
-        Some(match unit {
+        let atom = match unit {
             0x24 => FastAtom::End, // $
             0x2e => FastAtom::Class(FastClass::from_ranges(
                 vec![(0x0a, 0x0a), (0x0d, 0x0d), (0x2028, 0x2029)],
@@ -1395,11 +1431,12 @@ impl FastParser<'_> {
             0x5c => {
                 let escaped = self.peek()?;
                 self.position += 1;
-                match fast_shorthand_ranges(escaped) {
-                    Some((ranges, negate)) => {
-                        FastAtom::Class(FastClass::from_ranges(ranges, negate))
-                    }
-                    None => FastAtom::Unit(self.escaped_unit(escaped)?),
+                if self.unicode && escaped == 0x75 {
+                    self.unicode_escape_atom()?
+                } else if let Some((ranges, negate)) = fast_shorthand_ranges(escaped) {
+                    FastAtom::Class(FastClass::from_ranges(ranges, negate))
+                } else {
+                    FastAtom::Unit(self.escaped_unit(escaped)?)
                 }
             }
             0x28 => {
@@ -1471,8 +1508,26 @@ impl FastParser<'_> {
                 })
             }
             0x5e | 0x2a | 0x2b | 0x3f | 0x7b | 0x7d | 0x5d | 0x7c | 0x29 => return None,
+            0xd800..=0xdbff if self.unicode => {
+                let trail = self.peek()?;
+                if !(0xdc00..=0xdfff).contains(&trail) {
+                    return None;
+                }
+                self.position += 1;
+                FastAtom::Pair([unit, trail])
+            }
             _ => FastAtom::Unit(unit),
-        })
+        };
+        // A unit plan can consume an astral scalar as an exact pair, but no
+        // atom may consume a lone half or let a quantifier split a pair.
+        if self.unicode {
+            match &atom {
+                FastAtom::Unit(u) if (0xd800..=0xdfff).contains(u) => return None,
+                FastAtom::Class(class) if class.intersects_surrogates() => return None,
+                _ => {}
+            }
+        }
+        Some(atom)
     }
 
     fn next_capture(&mut self) -> Option<usize> {
@@ -1533,6 +1588,15 @@ impl FastParser<'_> {
                     literal.push(unit);
                     continue;
                 }
+                (FastAtom::Pair(pair), None) => {
+                    literal.extend(pair);
+                    continue;
+                }
+                (FastAtom::Pair(pair), Some((min, max, false))) => FastNode::Loop {
+                    body: Box::new([FastNode::Literal(Box::new(pair))]),
+                    min,
+                    max,
+                },
                 (FastAtom::Unit(unit), bounds) => {
                     let mut ranges = vec![(unit, unit)];
                     if folds {
@@ -1753,26 +1817,6 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
     Some(())
 }
 
-/// Under `u` the general engine reads code points while a plan reads code units.
-/// They agree when no plan unit is a surrogate: a pair or lone surrogate then fails
-/// every atom either way, and an empty match between a pair's halves is reached
-/// only after the same empty match at the pair's start.
-fn fast_nodes_avoid_surrogates(nodes: &[FastNode]) -> bool {
-    nodes.iter().all(|node| match node {
-        FastNode::Literal(units) => units.iter().all(|unit| !(0xd800..=0xdfff).contains(unit)),
-        FastNode::Repeat { class, .. } | FastNode::EndOrClass(class) => {
-            !class.intersects_surrogates()
-        }
-        FastNode::Group { body, .. } | FastNode::Loop { body, .. } => {
-            fast_nodes_avoid_surrogates(body)
-        }
-        FastNode::Alternation { alternatives } => alternatives
-            .iter()
-            .all(|(body, _)| fast_nodes_avoid_surrogates(body)),
-        FastNode::End => true,
-    })
-}
-
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     let unicode = flags & FLAG_UNICODE != 0;
     // Unicode ignore-case canonicalizes through simple case folding, which maps
@@ -1789,6 +1833,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         position: usize::from(anchored_start),
         capture_count: 0,
         fold_ascii_case: flags & FLAG_IGNORE_CASE != 0,
+        unicode,
         depth: 0,
     };
     let mut nodes = parser.alternation()?;
@@ -1805,10 +1850,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
             nodes.truncate(last + 1);
         }
     }
-    if parser.position != units.len()
-        || nodes.is_empty()
-        || (unicode && !fast_nodes_avoid_surrogates(&nodes))
-    {
+    if parser.position != units.len() || nodes.is_empty() {
         return None;
     }
     let preferred = !fast_nodes_are_greedy_safe(
@@ -3818,11 +3860,11 @@ mod tests {
     }
 
     #[test]
-    fn unicode_plans_exclude_units_that_can_be_surrogates() {
+    fn unicode_plans_consume_astral_literals_only_as_whole_pairs() {
         assert!(compile_fast_pattern(&utf16("(a)?b"), FLAG_UNICODE).is_some());
         assert!(compile_fast_pattern(&utf16(r"[\u0100-\ud7ff]+"), FLAG_UNICODE).is_some());
-        assert!(compile_fast_pattern(&utf16("a\u{1F600}"), FLAG_UNICODE).is_none());
-        assert!(compile_fast_pattern(&utf16(r"a\ud83d\ude00"), FLAG_UNICODE).is_none());
+        assert!(compile_fast_pattern(&utf16("a\u{1F600}"), FLAG_UNICODE).is_some());
+        assert!(compile_fast_pattern(&utf16(r"a\ud83d\ude00"), FLAG_UNICODE).is_some());
         assert!(compile_fast_pattern(&utf16(r"\ud800"), FLAG_UNICODE).is_none());
         assert!(compile_fast_pattern(&utf16(r"[\u0100-\ud800]"), FLAG_UNICODE).is_none());
         assert!(compile_fast_pattern(&utf16(r"(?:a|\S)"), FLAG_UNICODE).is_none());

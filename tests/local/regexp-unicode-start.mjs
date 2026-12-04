@@ -101,8 +101,11 @@ const codeUnits = (text) =>
 	text === undefined || text === null
 		? null
 		: Array.from({ length: text.length }, (_, index) => text.charCodeAt(index));
-const trailSubjects = ["😀b", "\ud83d\ud83d\ude00", "x\ude00b", "😀"];
+const trailSubjects = ["😀b", "😀😀b", "\ud83d\ud83d\ude00", "x\ude00b", "😀"];
 const trailPatterns = {
+	nonSurrogate: ["[^\\uD800-\\uDFFF]", ["gu", "yu"]],
+	repeatedAstral: ["(?<tag>\\u{1F600}+)", ["dgu", "dyu"]],
+	separateEscapes: ["\\u{d83d}\\u{de00}", ["gu"]],
 	notA: ["[^a]", ["gu", "yu", "gv", "g", "y"]],
 	empty: ["(?:)", ["gu", "yu", "gv", "g", "y"]],
 	optional: ["b?", ["gu", "yu", "g"]],
