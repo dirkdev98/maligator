@@ -813,19 +813,31 @@ static void regexp_template_fill(
     vm->regexp_templates->count++;
 }
 
-static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str) {
+typedef struct RegexpMatcherBinding {
+    void *matcher;
+    u32 bits;
+    // A VM template owns the matcher; otherwise the caller owns one reference.
+    bool borrowed;
+} RegexpMatcherBinding;
+
+// RegExpInitialize's flag validation and pattern parse, answered from the VM's
+// templates when the pair has one. Throws the SyntaxError without touching any
+// object, so a failed RegExp.prototype.compile leaves its receiver unchanged.
+static bool regexp_bind_matcher(
+    MalVm *vm, MalString *pattern, MalString *flags_str, RegexpMatcherBinding *out
+) {
     RegexpTemplate *template = nullptr;
     RegexpComputedTemplate *computed = nullptr;
     if (regexp_template_has_identity(pattern, flags_str)) {
         template = regexp_template_slot(vm, pattern, flags_str);
         if (template != nullptr && template->matcher != nullptr) {
-            regexp_initialize_state(vm, re, template->matcher, true, pattern, flags_str, template->bits);
+            *out = (RegexpMatcherBinding) { template->matcher, template->bits, true };
             return true;
         }
     } else {
         computed = regexp_computed_template_slot(vm, pattern, flags_str);
         if (computed != nullptr && computed->matcher != nullptr) {
-            regexp_initialize_state(vm, re, computed->matcher, true, pattern, flags_str, computed->bits);
+            *out = (RegexpMatcherBinding) { computed->matcher, computed->bits, true };
             return true;
         }
     }
@@ -844,7 +856,15 @@ static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern
     }
     bool borrowed = template != nullptr || (computed != nullptr &&
         regexp_computed_template_fill(vm, computed, pattern, flags_str, matcher, bits));
-    regexp_initialize_state(vm, re, matcher, borrowed, pattern, flags_str, bits);
+    *out = (RegexpMatcherBinding) { matcher, bits, borrowed };
+    return true;
+}
+
+static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str) {
+    RegexpMatcherBinding binding;
+    if (!regexp_bind_matcher(vm, pattern, flags_str, &binding)) return false;
+    regexp_initialize_state(
+        vm, re, binding.matcher, binding.borrowed, pattern, flags_str, binding.bits);
     return true;
 }
 
@@ -1804,24 +1824,18 @@ static MalValue regexp_proto_compile(MalVm *vm, MalValue this_value, const MalVa
             return mal_value_new_undefined();
         }
     }
-    u32 bits;
-    if (!regexp_parse_flags(f_str, &bits)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "invalid regular expression flags");
-        return mal_value_new_undefined();
-    }
-    void *matcher = regexp_compile_pattern(p_str, bits);
-    if (matcher == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "invalid regular expression");
+    RegexpMatcherBinding binding;
+    if (!regexp_bind_matcher(vm, p_str, f_str, &binding)) {
         return mal_value_new_undefined();
     }
     // No exec keeps the old matcher across user code, so it can go right away.
     mal_regexp_object_clear_group_layout(re);
     if (!re->matcher_borrowed) mal_gc_process_release(mal_regexp_release_matcher(re->matcher));
-    re->matcher = matcher;
-    re->matcher_borrowed = false;
+    re->matcher = binding.matcher;
+    re->matcher_borrowed = binding.borrowed;
     re->source = p_str;
     re->flags = f_str;
-    re->flag_bits = bits;
+    re->flag_bits = binding.bits;
     mal_gc_card(&re->object.header, mal_value_from_string(p_str));
     mal_gc_card(&re->object.header, mal_value_from_string(f_str));
     if (!regexp_set_last_index(vm, this_value, 0)) {
