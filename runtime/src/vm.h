@@ -1899,6 +1899,11 @@ typedef struct MalToStringTagEntry {
     MalValue result;
 } MalToStringTagEntry;
 
+typedef struct MalBuiltinInstancePrototype {
+    const struct MalObject *constructor;
+    const struct MalObject *prototype;
+} MalBuiltinInstancePrototype;
+
 typedef struct MalForInSnapshot {
     const void *keys;
     const struct MalShape *shape;
@@ -2490,6 +2495,8 @@ typedef struct MalVm {
      * the atom store keeps them alive.
      */
     MalToStringTagEntry to_string_tag_cache[MAL_TO_STRING_TAG_CACHE_CAPACITY];
+    // Each rooted intrinsic keeps its cached prototype alive while the protector holds.
+    MalBuiltinInstancePrototype builtin_instance_prototypes[64];
 
     /**
      * Lazily interned Latin-1 one-code-unit strings. The atom table owns and roots
@@ -2829,7 +2836,7 @@ static inline __attribute__((always_inline)) bool mal_vm_lacks_own_has_instance(
     MalVm *vm, const MalObject *callable
 ) {
     const MalTable *table = mal_object_overflow(callable);
-    if (table == nullptr || callable->overflow_private_only) return true;
+    if (table == nullptr || !table->public_symbol_keys) return true;
     const MalHeap *heap = &vm->heap;
     for (usize i = 0; i < countof(heap->has_instance_free_tables); i++) {
         if (heap->has_instance_free_tables[i].table == table &&

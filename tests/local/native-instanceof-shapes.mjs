@@ -28,6 +28,38 @@ function check(label, value, target) {
 	record(`${label} helper`, () => isInstance(value, target));
 }
 
+const nativeError = new TypeError();
+check("native subclass", nativeError, TypeError);
+check("native base", nativeError, Error);
+check("unrelated native subclass", nativeError, RangeError);
+const proxyLinks = [];
+const indirectError = Object.create(
+	new Proxy(
+		{},
+		{
+			getPrototypeOf() {
+				proxyLinks.push("prototype");
+				return TypeError.prototype;
+			},
+		},
+	),
+);
+record("proxy within native instance chain", () =>
+	[isInstance(indirectError, Error), proxyLinks.length].join(","),
+);
+Object.defineProperty(Error, Symbol.hasInstance, {
+	configurable: true,
+	get() {
+		return function (value) {
+			return this === TypeError && value === 17;
+		};
+	},
+});
+check("native subclass inherits replacement hook", 17, TypeError);
+check("native instance after inherited hook changed", nativeError, TypeError);
+delete Error[Symbol.hasInstance];
+check("native subclass after inherited hook removal", nativeError, TypeError);
+
 function Detached() {}
 Object.setPrototypeOf(Detached, null);
 check("null-proto function, plain object", {}, Detached);

@@ -6030,7 +6030,54 @@ static __attribute__((noinline)) MalValue mal_vm_binary_op_coerced(
     return result;
 }
 
+// A proxy is the first point at which OrdinaryHasInstance can run user code.
+static i32 mal_vm_try_instance_chain(MalObject **link, const MalObject *prototype) {
+    while ((*link)->header.type != MAL_HEAP_PROXY_OBJECT) {
+        *link = mal_object_prototype(*link);
+        if (*link == prototype) return 1;
+        if (*link == nullptr) return 0;
+    }
+    return -1;
+}
+
+static const MalObject *mal_vm_watched_instance_prototype(MalVm *vm, const MalObject *constructor) {
+    u32 hash = (u32) (((u64) (uptr) constructor * UINT64_C(0x9e3779b97f4a7c15)) >> 32);
+    MalBuiltinInstancePrototype *row =
+        &vm->builtin_instance_prototypes[hash % countof(vm->builtin_instance_prototypes)];
+    if (row->constructor == constructor) return row->prototype;
+
+    // A native subclass may inherit @@hasInstance through another constructor.
+    // The protector must cover every link up to Function.prototype's immutable method.
+    const MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    for (const MalObject *holder = constructor; holder != function_prototype; holder = mal_object_prototype(holder)) {
+        if (holder == nullptr || holder->header.type != MAL_HEAP_NATIVE_FUNCTION_OBJECT ||
+            !holder->watched_method_proto || !mal_vm_lacks_own_has_instance(vm, holder)) return nullptr;
+    }
+    MalValue prototype;
+    if (!mal_vm_constructor_prototype_data(vm, constructor, &prototype) ||
+        !mal_value_is_object(prototype)) return nullptr;
+    *row = (MalBuiltinInstancePrototype) { constructor, mal_value_to_object(prototype) };
+    return row->prototype;
+}
+
+// Only the generic branch can invoke JavaScript and needs its operand roots.
+static __attribute__((noinline)) MalValue mal_vm_instanceof_operator(MalVm *vm, MalValue left, MalValue right) {
+    if (vm->completion.kind != MAL_COMPLETION_THROW &&
+        mal_value_is_native_function_object(right) &&
+        mal_vm_watched_methods_intact(vm) && mal_value_to_object(right)->watched_method_proto) {
+        const MalObject *prototype = mal_vm_watched_instance_prototype(vm, mal_value_to_object(right));
+        if (prototype != nullptr) {
+            if (!mal_value_is_object(left)) return MAL_VALUE_FALSE;
+            MalObject *link = mal_value_to_object(left);
+            i32 result = mal_vm_try_instance_chain(&link, prototype);
+            if (result >= 0) return mal_value_new_boolean(result != 0);
+        }
+    }
+    return mal_vm_binary_op_coerced(vm, MAL_BIN_INSTANCEOF, left, right);
+}
+
 MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue right) {
+    if (op == MAL_BIN_INSTANCEOF) return mal_vm_instanceof_operator(vm, left, right);
     if (mal_ops_is_number(left) && mal_ops_is_number(right)) {
         return mal_vm_binary_dispatch(vm, op, left, right);
     }
@@ -7345,15 +7392,16 @@ bool mal_vm_ordinary_has_instance(MalVm *vm, MalValue target, MalValue value) {
         return false;
     }
 
-    // Walk value's prototype chain via [[GetPrototypeOf]] (proxy-aware): a proxy
-    // link runs the getPrototypeOf trap, whose abrupt completion must propagate
-    // (the caller observes vm->completion). value is already an object here.
-    // A getter or Proxy may have returned the only reference to the prototype, and
-    // a trap can collect before the comparison, so the prototype stays rooted.
+    MalObject *link = mal_value_to_object(value);
+    i32 ordinary = mal_vm_try_instance_chain(&link, mal_value_to_object(prototype_value));
+    if (ordinary >= 0) return ordinary != 0;
+
+    // A prototype getter may have returned the only reference to its result.
+    // Keep it live across the proxy trap and resume at the first observable link.
     MalRootSpan span;
     mal_gc_root(&span, &prototype_value, 1);
     bool found = false;
-    MalValue walk = value;
+    MalValue walk = mal_value_from_object(link);
     while (true) {
         MalValue proto;
         if (mal_value_is_proxy_object(walk)) {
