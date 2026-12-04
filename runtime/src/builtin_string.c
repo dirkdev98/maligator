@@ -844,6 +844,22 @@ static MalValue mal_builtin_string_constructor(MalVm *vm, MalValue this_value, c
         return mal_value_from_string(string);
     }
 
+    // %String%.prototype is non-writable and non-configurable, so the intrinsic
+    // constructor as new.target names the intrinsic prototype without a lookup.
+    if (new_target == vm->intrinsics[MAL_INTRINSIC_STRING_CONSTRUCTOR]) {
+        MalValue root_value = mal_value_from_string(string);
+        MalRootSpan root_span;
+        mal_gc_root(&root_span, &root_value, 1);
+        MalValue result = mal_value_from_primitive_wrapper(mal_primitive_wrapper_object_new(
+            &vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_STRING_PROTOTYPE]),
+            MAL_PRIMITIVE_WRAPPER_STRING,
+            root_value
+        ));
+        mal_gc_unroot(&root_span);
+        return result;
+    }
+
     MalValue roots[2] = {
         mal_value_from_string(string),
         mal_value_new_undefined(),
