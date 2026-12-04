@@ -222,8 +222,7 @@ static MalValue mal_builtin_number_constructor(MalVm *vm, MalValue this_value, c
         // wrapper below.
         number = args[0];
     } else if (mal_value_is_string(args[0])) {
-        MalString *string = mal_value_to_string(args[0]);
-        number = mal_ops_string_range_to_number(string, 0, string->length);
+        number = mal_ops_string_value_to_number(mal_value_to_string(args[0]));
     } else {
         number = mal_ops_number_value(mal_ops_to_number(args[0]));
     }
@@ -366,6 +365,12 @@ f64 mal_builtin_parse_float_range(MalValue source, usize offset, usize length) {
 }
 
 f64 mal_builtin_parse_int_string(MalValue source, f64 radix) {
+    // An omitted, zero or ten radix reads a run of decimal digits the same way.
+    i32 small;
+    if ((radix == 10.0 || radix == 0.0) &&
+        mal_ops_string_try_small_decimal(mal_value_to_string(source), &small)) {
+        return small;
+    }
     return mal_builtin_parse_int_range(source, 0, mal_string_length(mal_value_to_string(source)), radix);
 }
 

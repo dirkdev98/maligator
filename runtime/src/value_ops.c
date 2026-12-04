@@ -267,9 +267,14 @@ done:
     return result;
 }
 
-static MalValue mal_ops_string_to_number(MalValue value) {
-    MalString *string = mal_value_to_string(value);
+MalValue mal_ops_string_value_to_number(MalString *string) {
+    i32 small;
+    if (mal_ops_string_try_small_decimal(string, &small)) return mal_value_from_i32(small);
     return mal_ops_string_range_to_number(string, 0, string->length);
+}
+
+static MalValue mal_ops_string_to_number(MalValue value) {
+    return mal_ops_string_value_to_number(mal_value_to_string(value));
 }
 
 /** Write an int32's decimal digits ending at `end`, two per division, and return the start. */

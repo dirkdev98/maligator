@@ -1172,10 +1172,11 @@ static inline MalValue mal_vm_unary_op_fast(MalVm *vm, MalUnaryOp op, MalValue v
             return mal_value_from_string(mal_ops_to_string(&vm->heap, value));
         }
     }
-    // ToNumber of undefined, null and a Boolean runs no user code and cannot throw.
+    // ToNumber of a String, undefined, null and a Boolean runs no user code and cannot throw.
     // Compiled code may evaluate a coercion before the branch that tests for these,
     // as in `sum += values[index] ?? 0` over a holey array.
     if (op == MAL_UNARY_PLUS || op == MAL_UNARY_TO_NUMERIC) {
+        if (mal_value_is_string(value)) return mal_ops_string_value_to_number(mal_value_to_string(value));
         if (mal_value_is_undefined(value)) return MAL_VALUE_NAN;
         if (mal_value_is_null(value)) return mal_value_from_i32(0);
         if (mal_value_is_boolean(value)) return mal_value_from_i32(mal_value_to_boolean(value) ? 1 : 0);

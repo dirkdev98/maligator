@@ -1022,6 +1022,8 @@ static void mal_perf_stats_print(void) {
     fprintf(stderr, "[perf-string-span-parse-stats] parse_int=%llu parse_float=%llu\n",
         (unsigned long long) mal_perf_stats.string_span_parse_int_calls,
         (unsigned long long) mal_perf_stats.string_span_parse_float_calls);
+    fprintf(stderr, "[perf-string-to-number-stats] small_decimal=%llu\n",
+        (unsigned long long) mal_perf_stats.string_small_decimal_numbers);
     fprintf(stderr, "[perf-string-span-pad-stats] start=%llu end=%llu\n",
         (unsigned long long) mal_perf_stats.string_span_pad_start_calls,
         (unsigned long long) mal_perf_stats.string_span_pad_end_calls);

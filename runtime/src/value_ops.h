@@ -23,6 +23,40 @@ MalValue mal_ops_string_units_to_number(const c16 *code_units, usize length);
 /** StringToNumber over an in-bounds range without changing the string's storage. */
 MalValue mal_ops_string_range_to_number(MalString *string, usize offset, usize length);
 
+/**
+ * The value of a flat Latin-1 string of one to nine ASCII digits after an optional
+ * sign, the shape of most numeric text. StringToNumber and base-10 parseInt agree on
+ * it, and it always fits an int32. Every other form, including "-0", whitespace and
+ * ropes, returns false so callers keep their grammar.
+ */
+static inline bool mal_ops_string_try_small_decimal(const MalString *string, i32 *out) {
+    u32 length = string->length;
+    if (length - 1 >= 10 || !string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT) {
+        return false;
+    }
+    const u8 *units = string->storage == MAL_STRING_STORAGE_INLINE
+        ? mal_string_inline_latin1(string) : string->latin1_units;
+    u32 first_digit = units[0] == '-' || units[0] == '+';
+    if (length - first_digit - 1 >= 9) return false;
+    u32 magnitude = 0;
+    for (u32 i = first_digit; i < length; i++) {
+        u32 digit = (u32) units[i] - '0';
+        if (digit > 9) return false;
+        magnitude = magnitude * 10 + digit;
+    }
+    if (units[0] == '-') {
+        if (magnitude == 0) return false;
+        *out = -(i32) magnitude;
+    } else {
+        *out = (i32) magnitude;
+    }
+    MAL_PERF_COUNT(string_small_decimal_numbers);
+    return true;
+}
+
+/** StringToNumber of a whole string; it runs no user code, cannot throw and never allocates. */
+MalValue mal_ops_string_value_to_number(MalString *string);
+
 #define MAL_NUMBER_MAX_SAFE_INTEGER 9007199254740991.0
 #define MAL_NUMBER_MIN_SAFE_INTEGER (-MAL_NUMBER_MAX_SAFE_INTEGER)
 

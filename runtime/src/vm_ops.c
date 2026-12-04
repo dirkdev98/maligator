@@ -6101,6 +6101,15 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
             return concatenated;
         }
     }
+    // ToNumeric of a String runs no user code and cannot throw or collect, so numeric
+    // operators over parsed text skip the rooted path.
+    if (op >= MAL_BIN_SUB && op <= MAL_BIN_USHR &&
+        (mal_ops_is_number(left) || mal_value_is_string(left)) &&
+        (mal_ops_is_number(right) || mal_value_is_string(right))) {
+        if (mal_value_is_string(left)) left = mal_ops_string_value_to_number(mal_value_to_string(left));
+        if (mal_value_is_string(right)) right = mal_ops_string_value_to_number(mal_value_to_string(right));
+        return mal_vm_binary_dispatch(vm, op, left, right);
+    }
     return mal_vm_binary_op_coerced(vm, op, left, right);
 }
 
@@ -6232,8 +6241,7 @@ MalValue mal_vm_unary_op(MalVm *vm, MalUnaryOp op, MalValue value) {
                 return mal_value_new_undefined();
             }
             if (mal_value_is_string(value)) {
-                MalString *string = mal_value_to_string(value);
-                return mal_ops_string_range_to_number(string, 0, string->length);
+                return mal_ops_string_value_to_number(mal_value_to_string(value));
             }
             return mal_ops_number_value(mal_ops_to_number(value));
         case MAL_UNARY_BIT_NOT:

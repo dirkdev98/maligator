@@ -340,6 +340,7 @@ typedef struct MalPerfStats {
     u64 string_span_nested_searches;
     u64 string_span_parse_int_calls;
     u64 string_span_parse_float_calls;
+    u64 string_small_decimal_numbers;
     u64 string_span_is_finite_calls;
     u64 string_span_is_nan_calls;
     u64 string_span_repeat_calls;
