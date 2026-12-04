@@ -32,7 +32,10 @@ it("drains a cancelled native compiler action before releasing its lock and acce
 			if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
 		}
 	};
-	const timeout = setTimeout(kill, 180_000);
+	// The first build may wait on a concurrent test's runtime rebuild, which takes minutes
+	// on a loaded CI runner after a runtime header change, so the deadline matches the other
+	// runtime-building slow tests and only guards against hangs.
+	const timeout = setTimeout(kill, 1_140_000);
 	try {
 		const exit = await new Promise<{ code: number | null; signal: string | null }>(
 			(resolve, reject) => {
@@ -47,4 +50,4 @@ it("drains a cancelled native compiler action before releasing its lock and acce
 		kill();
 		rmSync(directory, { recursive: true, force: true });
 	}
-}, 200_000);
+}, 1_200_000);
