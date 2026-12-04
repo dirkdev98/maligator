@@ -3230,6 +3230,24 @@ static __attribute__((noinline)) MalValue string_guarded_character_call(
     return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
 }
 
+static MalValue mal_builtin_string_prototype_pad_start(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+static MalValue mal_builtin_string_prototype_pad_end(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+
+// A maximum length whose ToNumber could run user code or throw takes the ordinary call
+// with no observable step taken here. The filler converts inside the kernel, after
+// ToLength, exactly where the builtin converts it.
+static __attribute__((noinline)) MalValue string_guarded_pad_call(
+    MalVm *vm, MalStringGuardedMethod method, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 arg_count
+) {
+    f64 target;
+    if (!mal_ops_try_primitive_to_number(arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED, &target)) {
+        return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
+    }
+    return mal_builtin_string_pad_numeric(vm, mal_value_to_string(receiver), target,
+        arg_count > 1 ? args[1] : MAL_VALUE_UNDEFINED, method == MAL_STRING_GUARDED_PAD_START);
+}
+
 // Every path leaves through a tail call, so this dispatch runs without a frame: a case
 // conversion that hits the atom cache never pays for the search and range paths' roots.
 MalValue mal_builtin_string_method_call(
@@ -3249,6 +3267,8 @@ MalValue mal_builtin_string_method_call(
         [MAL_STRING_GUARDED_SUBSTR] = mal_builtin_string_prototype_substr,
         [MAL_STRING_GUARDED_CODE_POINT_AT] = mal_builtin_string_prototype_code_point_at,
         [MAL_STRING_GUARDED_CHAR_AT] = mal_builtin_string_prototype_char_at,
+        [MAL_STRING_GUARDED_PAD_START] = mal_builtin_string_prototype_pad_start,
+        [MAL_STRING_GUARDED_PAD_END] = mal_builtin_string_prototype_pad_end,
     };
     if (!mal_value_is_string(receiver) || !mal_value_is_native_function_object(callee) ||
         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
@@ -3279,6 +3299,9 @@ MalValue mal_builtin_string_method_call(
         case MAL_STRING_GUARDED_CODE_POINT_AT:
         case MAL_STRING_GUARDED_CHAR_AT:
             return string_guarded_character_call(vm, method, callee, receiver, args, arg_count);
+        case MAL_STRING_GUARDED_PAD_START:
+        case MAL_STRING_GUARDED_PAD_END:
+            return string_guarded_pad_call(vm, method, callee, receiver, args, arg_count);
     }
     return string_guarded_method_fallback(vm, callee, receiver, args, arg_count);
 }
@@ -4950,12 +4973,17 @@ static MalValue mal_builtin_string_pad_range_numeric(
     MalVm *vm, MalString *string, usize start, usize end,
     f64 raw_target, MalValue filler, bool pad_start
 ) {
+    usize length = end - start;
+    raw_target = mal_ops_number_to_length(raw_target);
+    // Text that already reaches the target is the result itself, before the filler is
+    // converted, and returning it needs neither roots nor an allocation.
+    if (raw_target <= (f64) length && start == 0 && length == mal_string_length(string)) {
+        return mal_value_from_string(string);
+    }
     MalValue roots[2] = {mal_value_from_string(string), filler};
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 2);
     MalValue result = mal_value_new_undefined();
-    usize length = end - start;
-    raw_target = mal_ops_number_to_length(raw_target);
     if (raw_target <= (f64) length) {
         result = mal_builtin_string_slice(vm, mal_value_to_string(roots[0]), start, length);
         goto done;

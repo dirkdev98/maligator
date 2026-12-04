@@ -1029,6 +1029,8 @@ const STRING_GUARDED_METHODS: Readonly<Record<string, string>> = {
 	"String.prototype.substr": "SUBSTR",
 	"String.prototype.codePointAt": "CODE_POINT_AT",
 	"String.prototype.charAt": "CHAR_AT",
+	"String.prototype.padStart": "PAD_START",
+	"String.prototype.padEnd": "PAD_END",
 };
 
 const STRING_CHARACTER_KERNELS: Readonly<Record<string, string>> = {
@@ -12668,6 +12670,25 @@ class NativeInstructionEmission {
 					],
 				),
 			];
+		}
+		if (
+			chain.operation === "String.prototype.padStart" ||
+			chain.operation === "String.prototype.padEnd"
+		) {
+			// The kernel converts the filler after ToLength, as the builtin does; a length
+			// that is not a Number takes the builtin for its ToNumber.
+			const [lengthOperand, fill] = args;
+			const length = absent(lengthOperand)
+				? "0.0"
+				: this.nativeNumberOperand(lengthOperand!);
+			const boxed = length === null ? this.boxedOperand(lengthOperand!) : undefined;
+			return guarded(
+				boxed === undefined ? undefined : `mal_ops_is_number(${boxed})`,
+				finish(
+					`mal_builtin_string_pad_numeric(vm, ${string}, ${length ?? `mal_ops_number_as_f64(${boxed})`}, ${fill === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(fill)}, ${chain.operation === "String.prototype.padStart"})`,
+					true,
+				),
+			);
 		}
 		// Case conversion takes no arguments; the root locale is what the builtin uses.
 		return finish(

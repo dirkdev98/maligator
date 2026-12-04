@@ -401,6 +401,8 @@ export const CORE_STRING_METHOD_CHAIN_OPERATIONS = [
 	"String.prototype.substr",
 	"String.prototype.codePointAt",
 	"String.prototype.charAt",
+	"String.prototype.padStart",
+	"String.prototype.padEnd",
 ] as const;
 
 export type CoreStringMethodChainOperation =

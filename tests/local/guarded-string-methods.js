@@ -18,6 +18,10 @@ const codePoint = (value, position) => value.codePointAt(position);
 const firstCodePoint = (value) => value.codePointAt();
 const character = (value, position) => value.charAt(position);
 const firstCharacter = (value) => value.charAt();
+const padStart = (value, length, filler) => value.padStart(length, filler);
+const padEnd = (value, length, filler) => value.padEnd(length, filler);
+const padSpaces = (value, length) => value.padEnd(length);
+const padNothing = (value) => value.padStart();
 const exec = (regexp, input) => regexp.exec(input);
 const read = (store, key) => store.get(key);
 const write = (store, key, value) => store.set(key, value);
@@ -46,6 +50,18 @@ const needle = {
 		return "b";
 	},
 };
+const filler = {
+	toString() {
+		log.push("filler");
+		return "-+";
+	},
+};
+const width = {
+	valueOf() {
+		log.push("width");
+		return 6;
+	},
+};
 const lookalike = {
 	toLowerCase: () => "own toLowerCase",
 	toUpperCase: () => "own toUpperCase",
@@ -59,6 +75,8 @@ const lookalike = {
 	substr: () => "own substr",
 	codePointAt: () => "own codePointAt",
 	charAt: () => "own charAt",
+	padStart: () => "own padStart",
+	padEnd: () => "own padEnd",
 	exec: () => "own exec",
 };
 
@@ -155,6 +173,34 @@ for (let round = 0; round < 3; round++) {
 	show("charAt rope", () => character(rope, 80));
 	show("charAt lookalike", () => character(lookalike, 1));
 	show("charAt undefined receiver", () => character(undefined, 0));
+	show("padEnd already wide", () => padEnd("aba", 3, "ab"));
+	show("padEnd lone surrogate already wide", () => padEnd("a\uD800a", 3, "ab"));
+	show("padStart digits", () => padStart(String(round + 7), 4, "0"));
+	show("padEnd repeated filler", () => padEnd("ab", 7, "xyz"));
+	show("padStart two-byte filler", () => padStart("ab", 5, "\u20AC"));
+	show("padEnd two-byte receiver", () => padEnd("\u20ACuro", 6, "!"));
+	show("padStart lone surrogate filler", () => padStart("a", 3, "\uDC00"));
+	show("padEnd rope", () => padEnd(rope, 90, "."));
+	show("padEnd default filler", () => padSpaces("ab", 4));
+	show("padStart absent", () => padNothing("ab"));
+	show("padEnd empty filler", () => padEnd("ab", 9, ""));
+	show("padEnd fraction", () => padEnd("ab", 4.9, "."));
+	show("padEnd negative", () => padEnd("ab", -4, "."));
+	show("padEnd NaN", () => padEnd("ab", NaN, "."));
+	show("padEnd infinite", () => padEnd("ab", Infinity, "."));
+	show("padEnd infinite empty filler", () => padEnd("ab", Infinity, ""));
+	show("padEnd string length", () => padEnd("ab", "4", "."));
+	show("padEnd object length", () => padEnd("ab", width, "."));
+	show("padEnd object filler", () => padEnd("ab", 5, filler));
+	show("padEnd object filler unused", () => padEnd("abc", 2, filler));
+	show("padEnd symbol filler", () => padEnd("ab", 4, Symbol("x")));
+	show("padEnd symbol filler unused", () => padEnd("ab", 1, Symbol("x")));
+	show("padStart symbol length", () => padStart("ab", Symbol("4"), "."));
+	show("padStart String object", () => padStart(new String("ab"), 4, "."));
+	show("padStart number receiver", () => padStart(12, 4, "0"));
+	show("padEnd lookalike", () => padEnd(lookalike, 4, "."));
+	show("padStart lookalike", () => padStart(lookalike, 4, "."));
+	show("padEnd null receiver", () => padEnd(null, 4, "."));
 
 	const global = /a(\d)/g;
 	show("exec global 1", () => exec(global, "a1 a2"));
@@ -221,6 +267,8 @@ for (let round = 0; round < 3; round++) {
 		String.prototype.substr = () => "patched substr";
 		String.prototype.codePointAt = () => "patched codePointAt";
 		String.prototype.charAt = () => "patched charAt";
+		String.prototype.padStart = () => "patched padStart";
+		String.prototype.padEnd = () => "patched padEnd";
 		RegExp.prototype.exec = () => null;
 	}
 }
