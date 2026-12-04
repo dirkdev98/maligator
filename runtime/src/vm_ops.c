@@ -2293,7 +2293,7 @@ static bool mal_vm_capture_value(MalEnv *env, i32 owner_function_index, i32 inde
             }
             if (low == env->slot_count || layout[low].owner_function_index != owner_function_index ||
                     layout[low].captured_index != index) return false;
-            *value = env->slots[low + 1];
+            *value = mal_env_slot_load(env, low + 1);
             return true;
         }
         if (env->function_index == MAL_ENV_CAPTURE_VECTOR) {
@@ -2303,7 +2303,7 @@ static bool mal_vm_capture_value(MalEnv *env, i32 owner_function_index, i32 inde
         }
         if (env->function_index == owner_function_index) {
             if (index < 0 || index >= env->slot_count) return false;
-            *value = env->slots[index];
+            *value = mal_env_slot_load(env, index);
             return true;
         }
         if (terminal) return false;
@@ -2882,7 +2882,7 @@ void mal_op_env_copy(MalCallable *callable, const MalInstruction *instruction) {
     i32 slot_count = instruction->as.env_scope.slot_count;
     MalEnv *fresh = mal_env_new(callable->vm, old->parent, instruction->as.env_scope.scope_id, slot_count);
     for (i32 i = 0; i < slot_count; i++) {
-        fresh->slots[i] = old->slots[i];
+        mal_env_slot_store(fresh, i, mal_env_slot_load(old, i));
     }
     callable->env = fresh;
 }

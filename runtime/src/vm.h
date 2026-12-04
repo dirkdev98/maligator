@@ -1522,6 +1522,31 @@ static_assert(alignof(_Atomic(MalValue)) == alignof(MalValue),
     "captured slots must retain the MalValue alignment");
 #endif
 
+// Slots are atomic so concurrent tracing workers read whole values; the mutator is
+// their only writer. Its own reads therefore need no ordering, and a release store
+// publishes a cell's initialization to a worker that reads the slot. Plain syntax
+// would make every access sequentially consistent: a full fence per store on x86-64,
+// and on AArch64 a later load would wait for the store buffer to drain.
+static inline __attribute__((always_inline)) MalValue mal_env_slot_load(
+    const MalEnv *env, i32 index
+) {
+#if defined(__wasi__)
+    return env->slots[index];
+#else
+    return atomic_load_explicit(&env->slots[index], memory_order_relaxed);
+#endif
+}
+
+static inline __attribute__((always_inline)) void mal_env_slot_store(
+    MalEnv *env, i32 index, MalValue value
+) {
+#if defined(__wasi__)
+    env->slots[index] = value;
+#else
+    atomic_store_explicit(&env->slots[index], value, memory_order_release);
+#endif
+}
+
 // ENV_SAVE keeps a handler's env in a register as its bare address, which reads as a
 // finite double that root scans skip. The env is not always a heap cell: an activation
 // without captured slots runs in its closure's creation env, which can be a tagged

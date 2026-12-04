@@ -1281,7 +1281,7 @@ static inline MalValue mal_vm_load_captured(MalEnv *env, i32 owner_function_inde
     const MalEnv *scope = mal_env_untag_single_owner(env);
     if (scope != nullptr && scope->function_index == owner_function_index &&
         index >= 0 && index < scope->slot_count) {
-        return scope->slots[index];
+        return mal_env_slot_load(scope, index);
     }
     return mal_vm_load_captured_slow(env, owner_function_index, index);
 }
@@ -1292,13 +1292,13 @@ static inline MalValue mal_vm_load_captured_value_at(
     if (mal_env_is_single_owner(env)) {
         MalEnv *owner = mal_env_untag_single_owner(env);
         return owner->function_index == owner_function_index && index >= 0 && index < owner->slot_count
-            ? owner->slots[index] : MAL_VALUE_UNDEFINED;
+            ? mal_env_slot_load(owner, index) : MAL_VALUE_UNDEFINED;
     }
     if (env != nullptr && env->function_index == MAL_ENV_CAPTURE_VALUES &&
             capture_index >= 0 && capture_index < env->slot_count) {
         const MalClosureCaptureValue *capture = &mal_env_capture_values_layout(env)[capture_index];
         if (capture->owner_function_index == owner_function_index && capture->captured_index == index)
-            return env->slots[capture_index + 1];
+            return mal_env_slot_load(env, capture_index + 1);
     }
     return mal_vm_load_captured(env, owner_function_index, index);
 }
@@ -1311,8 +1311,8 @@ static inline __attribute__((always_inline)) void mal_vm_store_captured_kernel(
         scope = mal_vm_capture_owner(env, owner_function_index);
     }
     if (scope == nullptr) return;
-    mal_gc_write_barrier(scope->slots[index]);
-    scope->slots[index] = value;
+    mal_gc_write_barrier(mal_env_slot_load(scope, index));
+    mal_env_slot_store(scope, index, value);
     if (needs_card) mal_gc_card(&scope->header, value);
 }
 

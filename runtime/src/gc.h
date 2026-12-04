@@ -233,7 +233,8 @@ void mal_gc_array_card_slow(MalHeapHeader *owner, u32 index, MalValue value);
  * young target is not a single inspectable value — the minor collector traces the
  * whole cell, so unconditional remembering of an old owner is correct. */
 static inline void mal_gc_remember_if_old(MalHeapHeader *owner) {
-    if (owner != nullptr && mal_heap_mark_is_old(owner->mark) && owner->dirty != MAL_REMEMBERED_FULL) {
+    if (owner != nullptr && mal_heap_mark_is_old(mal_heap_mark_load(owner)) &&
+            owner->dirty != MAL_REMEMBERED_FULL) {
         mal_gc_remember(owner);
     }
 }
@@ -243,11 +244,14 @@ static inline void mal_gc_remember_if_old(MalHeapHeader *owner) {
  * case — a non-heap or already-old value never dirties the owner. Call AT or just
  * after the store of `new_value` into a pointer field of `owner`. */
 static inline void mal_gc_card(MalHeapHeader *owner, MalValue new_value) {
-    if (owner == nullptr || !mal_heap_mark_is_old(owner->mark) || owner->dirty == MAL_REMEMBERED_FULL) {
+    // The decision depends only on the bits read, not on ordering with other accesses.
+    // A sequentially consistent read would also wait for the slot store just before it.
+    if (owner == nullptr || !mal_heap_mark_is_old(mal_heap_mark_load(owner)) ||
+            owner->dirty == MAL_REMEMBERED_FULL) {
         return;
     }
     if (mal_value_is_heap(new_value) &&
-        !mal_heap_mark_is_old(mal_value_to_heap(new_value)->mark)) {
+        !mal_heap_mark_is_old(mal_heap_mark_load(mal_value_to_heap(new_value)))) {
         mal_gc_remember(owner);
     }
 }
