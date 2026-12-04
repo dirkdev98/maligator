@@ -346,22 +346,27 @@ static inline __attribute__((always_inline)) MalValue mal_builtin_array_iteratio
     return mal_value_new_boolean(mal_builtin_array_iteration_eligible_known(vm, method, receiver, method_id, callback));
 }
 
-bool mal_builtin_array_at_try_direct(
-    MalVm *vm,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue *result_out
+MalValue mal_builtin_array_at(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
 );
 
-MalCompletion mal_builtin_array_at_direct(
-    MalVm *vm,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-);
+/** A dense own element needs no observable Get. A miss may invoke an indexed accessor. */
+static inline bool mal_builtin_array_at_try(
+    MalValue callee, MalValue receiver, f64 index, MalValue *out
+) {
+    if (!mal_value_is_array_object(receiver) || !mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_array_at)
+        return false;
+    const MalArrayObject *array = mal_value_to_array_object(receiver);
+    f64 relative = mal_ops_number_to_integer_or_infinity(index);
+    if (relative < 0) relative += (f64) array->length;
+    if (relative < 0 || relative >= (f64) array->length) {
+        *out = MAL_VALUE_UNDEFINED;
+        return true;
+    }
+    return mal_array_object_dense_get(array, (u32) relative, out);
+}
 
 // Families share callback argument contracts, never receiver or result semantics.
 typedef enum MalBuiltinArrayIterationOp {

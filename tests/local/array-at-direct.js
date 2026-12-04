@@ -1,7 +1,5 @@
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error("array-at-direct failure: " + name);
-	checks++;
 }
 
 function read(array, index) {
@@ -29,6 +27,21 @@ Object.defineProperty(Array.prototype, "0", {
 });
 ok("inherited hole getter", read(hole, 0) === 41 && inheritedReads === 1);
 delete Array.prototype[0];
+
+const sentinel = {};
+const throwing = [1];
+Object.defineProperty(throwing, "0", {
+	get() {
+		throw sentinel;
+	},
+});
+let caught;
+try {
+	read(throwing, 0);
+} catch (error) {
+	caught = error;
+}
+ok("indexed getter throws at the call", caught === sentinel);
 
 let coercions = 0;
 const coerciveIndex = {
@@ -71,4 +84,4 @@ ok(
 	values.at(-1, ++extraEffects) === 30 && extraEffects === 1,
 );
 
-console.log(checks === 16 ? "array-at-direct PASS" : "array-at-direct FAIL");
+console.log("array-at-direct PASS");

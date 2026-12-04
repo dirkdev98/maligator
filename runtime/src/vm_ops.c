@@ -4830,15 +4830,11 @@ bool mal_op_call_guarded_builtin(
         MalValue argument = argument_count == 0 ? MAL_VALUE_UNDEFINED
             : mal_op_value_operand(callable, argument_operands[0]);
         MalValue result;
-        if (!mal_builtin_array_at_try_direct(
-                vm,
-                mal_op_value_operand(callable, instruction->as.call.callee),
-                receiver,
-                &argument,
-                argument_count,
-                &result)) {
+        if ((!mal_value_is_undefined(argument) && !mal_ops_is_number(argument)) ||
+            !mal_builtin_array_at_try(
+                mal_op_value_operand(callable, instruction->as.call.callee), receiver,
+                mal_value_is_undefined(argument) ? 0 : mal_ops_number_as_f64(argument), &result))
             return false;
-        }
         callable->registers[instruction->as.call.dst] = result;
         return true;
     }

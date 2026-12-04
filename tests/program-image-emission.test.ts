@@ -4739,7 +4739,7 @@ describe("native update-expression representation", () => {
 			function last(values) { return values.at(-1); }
 			globalThis.result = last([1, 2, 3]);
 		`);
-		expect(output).toContain("mal_builtin_array_at_direct(vm, ");
+		expect(output).toContain("mal_builtin_array_at_try(");
 	});
 
 	it("consumes the Core-owned String charCodeAt operation chain", () => {

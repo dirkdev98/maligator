@@ -9380,7 +9380,18 @@ function emitBody(
 	const stringTransforms = new Map(
 		fastPathPlans.stringTransforms.map((plan) => [plan.instructionIp, plan]),
 	);
-	const { iterationEligibilityRegisters, arrayMethodRegisters } = analysis;
+	const { iterationEligibilityRegisters } = analysis;
+	const arrayMethodRegisters = new Set(analysis.arrayMethodRegisters);
+	for (let ip = 0; ip < nativeInstructions.length; ip++) {
+		const plan = nativeInstructions[ip];
+		const call = fn.instructions[ip];
+		if (
+			plan?.kind === "call" &&
+			call?.opcode === "CALL" &&
+			vmCallProvesBuiltin(plan, "Array.prototype.at")
+		)
+			arrayMethodRegisters.add(call.callee);
+	}
 	const nativeStringSplitProjectionActionByIp = new Map<
 		number,
 		NativeStringSplitProjectionAction
@@ -10936,7 +10947,7 @@ function emitBody(
 				compactInstructions?.[ip] === 1 &&
 				(instruction.opcode !== "LOAD_PROPERTY_STATIC" ||
 					seededPropertySites?.has(instruction.icIndex) !== true);
-			instructionContext.arrayIterationMethodLoad =
+			instructionContext.arrayMethodLoad =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				arrayMethodRegisters.has(instruction.dst);
 			instructionContext.watchedMathCallee =
@@ -11539,7 +11550,7 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly recordForwarded?: Set<number>;
 	/** The load reads a callee that a guarded Math call checks, so its row is a watched intrinsic. */
 	readonly watchedMathCallee?: boolean;
-	readonly arrayIterationMethodLoad?: boolean;
+	readonly arrayMethodLoad?: boolean;
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
 	readonly mappedArguments: boolean;
 	readonly mappedArgumentSlots: ReadonlyArray<number>;
@@ -13329,7 +13340,7 @@ class NativeInstructionEmission {
 			if (stringConstantEquals(name, "call")) {
 				probes.push(`mal_vm_locked_function_call_try_load(vm, ${receiver}, ${result})`);
 			}
-			if (this.context.arrayIterationMethodLoad === true) {
+			if (this.context.arrayMethodLoad === true) {
 				probes.push(
 					`(${row}.mode == MAL_IC_MODE_INHERITED_VALUE && mal_vm_inherited_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
 				);
@@ -17135,10 +17146,27 @@ class NativeInstructionEmission {
 			];
 		}
 		if (vmCallProvesBuiltin(callPlan, "Array.prototype.at")) {
+			const index = args[0];
+			const numeric = index === undefined ? "0.0" : this.nativeNumberOperand(index);
+			const key = index === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(index);
+			const guard =
+				numeric === null
+					? `(mal_value_is_undefined(${key}) || mal_ops_is_number(${key})) && `
+					: "";
+			const relative =
+				numeric ??
+				`(mal_value_is_undefined(${key}) ? 0.0 : mal_ops_number_as_f64(${key}))`;
+			const value = `__at_${this.ip}`;
 			return [
-				`MalCompletion ${tmp} = mal_builtin_array_at_direct(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length});`,
+				`MalValue ${value};`,
+				`if (${guard}mal_builtin_array_at_try(${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${relative}, &${value})) {`,
+				`r${instruction.dst} = ${callResult(value)};`,
+				"} else {",
+				...this.guardedCallFallbackRootPublication(),
+				`MalCompletion ${tmp} = mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length});`,
 				`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
-				`r${instruction.dst} = ${tmp}.value;`,
+				`r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+				"}",
 				this.callPoll(),
 			];
 		}

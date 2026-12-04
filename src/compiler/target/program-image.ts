@@ -1427,7 +1427,11 @@ const NATIVE_BUFFER_WRITE_EFFECTS: NativeEdgeEffects = Object.freeze({
 export function nativeGuardedBuiltinEffects(
 	operation: VmGuardedBuiltinOperation,
 ): NativeEdgeEffects | undefined {
-	if (operation === "String.prototype.charCodeAt" || operation === "Object.is")
+	if (
+		operation === "Array.prototype.at" ||
+		operation === "String.prototype.charCodeAt" ||
+		operation === "Object.is"
+	)
 		return nativeStaticPropertyEffects.probe;
 	const descriptor = builtinOperationDescriptor(operation);
 	if (
