@@ -14,6 +14,7 @@ if (scenario === "shapes") {
 		{ value: 1, done: false },
 		{ done: false, value: 2 },
 		{ value: 3 },
+		{ done: 0 },
 		Object.assign(Object.create({ value: 4 }), { done: false }),
 	];
 	for (let round = 0; round < 50; round++)

@@ -505,6 +505,18 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       loop copy without the handler, so keep this for a workload whose nested loops gain
       from canonical analysis beyond what the dense region gives.
 
+- [ ] Fuse `for...of` over a user-defined iterable whose `[Symbol.iterator]` returns a
+      `{ next, return }` literal of closures. Each loop entry allocates the factory's
+      environment, two method closures, the iterator object and a result per step, and
+      calls `next`/`return` indirectly: about 4x Node, which inlines them all. Runtime
+      lookups and calls are already direct, and a variant that allocates almost nothing
+      still ran 3x Node, so the calls have to go too. Prove the iterable's cell only
+      holds fresh literals whose `@@iterator` is the factory closure and reaches only
+      GetIterator sites (the privacy proof generator fusion makes), call and inline the
+      factory, resolve `next` and `return` to its closures and inline them, virtualize
+      the factory's captured environment (only guarded callback inlining does that
+      today), then scalar-replace the results, the iterator and the closures.
+
 - [ ] Give reverse loops (`length - 1` down to `>= 0`, `while (i--)`) a guarded int32
       counter and proven indexed reads once a profile shows their checks cost
       something. Loops advanced on several back edges and bounded by `length` already

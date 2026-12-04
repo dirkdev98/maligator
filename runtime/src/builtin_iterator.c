@@ -1384,22 +1384,32 @@ static bool mal_vm_iterator_read_result(
     }
 
     const MalObject *object = mal_value_to_object(result);
-    if (object->header.type == MAL_HEAP_OBJECT && object->storage_kind == MAL_OBJECT_COMPACT &&
-        object->shape->inline_count == 2) {
-        // The shape's immutable keys prove both properties are own data slots.
-        const MalShapeProp *props = object->shape->props;
+    if (object->header.type == MAL_HEAP_OBJECT && object->storage_kind == MAL_OBJECT_COMPACT) {
+        // The shape's immutable keys prove each property is an own data slot.
+        const MalShape *shape = object->shape;
+        const MalShapeProp *props = shape->props;
         MalValue done_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_DONE]);
-        MalValue value_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_VALUE]);
-        u32 done = props[0].key == done_key ? 0 : 1;
-        u32 value = done ^ 1;
-        if (props[done].key == done_key && props[value].key == value_key) {
-            const MalValue *fields = mal_object_fields_nonempty(object);
-            if (mal_value_is_truthy(fields[props[done].slot])) {
-                *done_out = true;
-            } else {
-                *value_out = fields[props[value].slot];
+        if (shape->inline_count == 2) {
+            MalValue value_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_VALUE]);
+            u32 done = props[0].key == done_key ? 0 : 1;
+            u32 value = done ^ 1;
+            if (props[done].key == done_key && props[value].key == value_key) {
+                const MalValue *fields = mal_object_fields_nonempty(object);
+                if (mal_value_is_truthy(fields[props[done].slot])) {
+                    *done_out = true;
+                } else {
+                    *value_out = fields[props[value].slot];
+                }
+                return true;
             }
-            return true;
+        } else if (shape->inline_count == 1 && props[0].key == done_key) {
+            // A finished `{ done: true }` is never asked for its value. An unfinished
+            // one inherits `value`, which the prototype walk below reads.
+            const MalValue *fields = mal_object_fields_nonempty(object);
+            if (mal_value_is_truthy(fields[props[0].slot])) {
+                *done_out = true;
+                return true;
+            }
         }
     }
 
