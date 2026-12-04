@@ -441,7 +441,7 @@ typedef struct MalInstruction {
             i32 scope_id, slot_count;
         } env_scope;
 
-        // ENV_SAVE boxes the activation's env into dst before a protected range;
+        // ENV_SAVE stores the activation's env in dst before a protected range;
         // ENV_RESTORE reinstates it at handler entry.
         struct { i32 dst; } env_save;
         struct { i32 src; } env_restore;
@@ -1522,15 +1522,19 @@ static_assert(alignof(_Atomic(MalValue)) == alignof(MalValue),
     "captured slots must retain the MalValue alignment");
 #endif
 
-// ENV_SAVE keeps a handler's env in a register: boxed as a heap value, undefined for
-// an activation without one. While its protected range runs the env stays on the
-// activation's chain, so the register adds no reachability of its own.
+// ENV_SAVE keeps a handler's env in a register as its bare address, which reads as a
+// finite double that root scans skip. The env is not always a heap cell: an activation
+// without captured slots runs in its closure's creation env, which can be a tagged
+// single owner or a display inside the function object. While the protected range
+// runs, the env stays reachable through the activation's chain.
 static inline MalValue mal_vm_env_save(MalEnv *env) {
-    return env == nullptr ? mal_value_new_undefined() : mal_value_from_heap(&env->header);
+    // Heap addresses fit the boxed payload, so the exponent bits stay clear.
+    assert(((uptr) env & ~(uptr) MAKS_PTR) == 0);
+    return (MalValue) (uptr) env;
 }
 
 static inline MalEnv *mal_vm_env_restored(MalValue saved) {
-    return mal_value_is_undefined(saved) ? nullptr : (MalEnv *) mal_value_to_heap(saved);
+    return (MalEnv *) (uptr) saved;
 }
 
 // function_index sentinel marking an object environment record: a `with` scope.

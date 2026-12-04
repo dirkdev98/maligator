@@ -147,6 +147,121 @@ console.log(
 	JSON.stringify([returned.return("early"), thrown.throw("boom")]),
 );
 
+// Each protected range starts in its function's creation environment: the closures
+// capture only loop bindings and the factory's counter, and a factory that runs twice
+// keeps that counter in an activation scope rather than static storage.
+function finallyAcrossLoopScopes(label) {
+	let finalized = 0;
+
+	function* yieldAcrossFinally() {
+		try {
+			const fns = [];
+			for (let i = 0; i < 2; i++) {
+				fns.push(() => i);
+				yield i;
+			}
+			return fns.length;
+		} finally {
+			finalized++;
+		}
+	}
+	console.log(label, "generator", JSON.stringify([...yieldAcrossFinally()]), finalized);
+
+	function returnAcrossFinally() {
+		try {
+			const fns = [];
+			for (let i = 0; i < 2; i++) {
+				fns.push(() => i);
+				if (i === 0) return fns.length;
+			}
+			return -1;
+		} finally {
+			finalized++;
+		}
+	}
+	console.log(label, "return", returnAcrossFinally(), finalized);
+
+	function labelsAcrossFinally() {
+		const fns = [];
+		const rounds = [];
+		outer: for (let round = 0; round < 3; round++) {
+			try {
+				for (let i = 0; i < 3; i++) {
+					fns.push(() => i);
+					rounds.push(round);
+					if (i === 1 && round === 0) continue outer;
+					if (round === 1) break outer;
+				}
+			} finally {
+				finalized++;
+			}
+		}
+		return JSON.stringify([rounds, fns.map((f) => f())]);
+	}
+	console.log(label, "labels", labelsAcrossFinally(), finalized);
+
+	function throwAcrossFinally() {
+		const fns = [];
+		let caught;
+		try {
+			for (let i = 0; i < 3; i++) {
+				fns.push(() => i);
+				if (i === 1) throw new Error(`stop ${i}`);
+			}
+		} catch (error) {
+			caught = error.message;
+		} finally {
+			finalized++;
+		}
+		return JSON.stringify([caught, fns.map((f) => f())]);
+	}
+	console.log(label, "throw", throwAcrossFinally(), finalized);
+
+	function finallyOverridesReturn() {
+		const fns = [];
+		try {
+			for (let i = 0; i < 3; i++) {
+				fns.push(() => i * 2);
+				if (i === 1) return "body";
+			}
+		} finally {
+			finalized++;
+			return JSON.stringify(fns.map((f) => f()));
+		}
+	}
+	console.log(label, "finally return", finallyOverridesReturn(), finalized);
+
+	function* nestedFinally() {
+		const fns = [];
+		try {
+			try {
+				for (let i = 0; i < 3; i++) {
+					fns.push(() => i);
+					if (i === 2) return fns.length;
+					yield i;
+				}
+			} finally {
+				finalized++;
+				fns.push(() => "inner");
+			}
+		} finally {
+			finalized++;
+			fns.push(() => "outer");
+		}
+	}
+	console.log(label, "nested", JSON.stringify([...nestedFinally()]), finalized);
+	const closedEarly = nestedFinally();
+	closedEarly.next();
+	console.log(
+		label,
+		"nested return",
+		JSON.stringify(closedEarly.return("early")),
+		finalized,
+	);
+}
+finallyAcrossLoopScopes("first");
+finallyAcrossLoopScopes("second");
+
 async function awaitedHeads() {
 	const fns = [];
 	for (let i = await 0; i < 2; i++) fns.push(() => i);
