@@ -3404,10 +3404,7 @@ export function corePrimitiveEffectRefinement(
 			strict ||
 			(nonReentrantComparison && !comparisonThrows && !comparisonMaterializes) ||
 			compilerOperatorIsNullishEquality(opcode, operator, masks) ||
-			(numericPrimitives &&
-				(NUMERIC_BINARY_OPERATORS.has(operator) ||
-					compilerOperatorFixedResultKind(opcode, operator) ===
-						COMPILER_VALUE_KIND_BOOLEAN));
+			(numericPrimitives && NUMERIC_BINARY_OPERATORS.has(operator));
 		mayThrow =
 			stringConcatenation || comparisonThrows || (!strict && comparisonMaterializes);
 	}

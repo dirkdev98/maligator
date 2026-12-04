@@ -111,4 +111,10 @@ try {
 }
 record("primitiveThrows", threw);
 
+try {
+	record("numericOperands", typeof (0 in 1));
+} catch (error) {
+	record("numericOperands", error.name);
+}
+
 console.log(results.join("\n"));

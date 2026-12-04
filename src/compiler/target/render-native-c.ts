@@ -14444,10 +14444,9 @@ class NativeInstructionEmission {
 				...compareCheck,
 			];
 		}
-		// Past here the result is boxed; a boolean-rep dst could only come from
-		// a comparison (handled above), so anything else is a lattice bug.
 		if (dstIsBool) {
-			return null;
+			// A primitive right operand misses the membership probe and must still throw.
+			return operator === "in" ? this.boxedLoad(dst, slow()) : null;
 		}
 		if (numericInputs !== undefined && producesNumberFromNumbers(operator)) {
 			const nativeExpr = nativeNumberExpr(

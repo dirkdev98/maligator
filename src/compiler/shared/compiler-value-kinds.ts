@@ -149,6 +149,17 @@ export function compilerNumericResultKind(
 	);
 }
 
+const comparisonOperators: ReadonlySet<string> = new Set([
+	"<",
+	"<=",
+	">",
+	">=",
+	"==",
+	"!=",
+	"===",
+	"!==",
+]);
+
 // Describes normal completion only; coercion can still call user code, collect or throw.
 export function compilerOperatorFixedResultKind(
 	opcode: string,
@@ -166,18 +177,12 @@ export function compilerOperatorFixedResultKind(
 			case "void":
 				return COMPILER_VALUE_KIND_UNDEFINED;
 		}
-	} else if (opcode === "binary") {
-		switch (operator) {
-			case "<":
-			case "<=":
-			case ">":
-			case ">=":
-			case "==":
-			case "!=":
-			case "===":
-			case "!==":
-				return COMPILER_VALUE_KIND_BOOLEAN;
-		}
+	} else if (
+		opcode === "binary" &&
+		typeof operator === "string" &&
+		(operator === "in" || comparisonOperators.has(operator))
+	) {
+		return COMPILER_VALUE_KIND_BOOLEAN;
 	}
 	return undefined;
 }
@@ -313,7 +318,7 @@ export function compilerComparisonInputKindsAvoidObjectCoercion(
 	masks: ReadonlyArray<CompilerValueKindMask>,
 ): boolean {
 	if (
-		compilerOperatorFixedResultKind("binary", operator) !== COMPILER_VALUE_KIND_BOOLEAN ||
+		!comparisonOperators.has(operator) ||
 		masks.length !== 2 ||
 		!masks.every((mask) => compilerValueKindMaskIsValid(mask, { allowTop: true }))
 	)
