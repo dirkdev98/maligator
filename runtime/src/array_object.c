@@ -11,11 +11,7 @@
 #include "perf_stats.h"
 #include "profile.h"
 
-// A store this far past the dense region is sparse and deoptimizes the array to
-// table storage rather than allocate a mostly-hole vector, unless it lands below
-// the array's declared length (an out-of-order fill of `new Array(n)`) and the
-// vector stays within the byte cap.
-#define MAL_ARRAY_DENSE_MAX_GAP 1024u
+// A store beyond the dense gap limit can still fill a bounded preallocated length.
 #define MAL_ARRAY_DENSE_PREALLOCATED_MAX_BYTES (512u * 1024u)
 
 #if MAL_PERF_STATS

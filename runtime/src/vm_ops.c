@@ -6992,13 +6992,13 @@ static inline bool mal_vm_can_overwrite_data(u8 flags) {
         MAL_PROPERTY_WRITABLE;
 }
 
-bool mal_vm_array_try_create_dense_index(
-    MalArrayObject *arr, u32 index, MalValue value, const MalObject *clean_prototype
+bool mal_vm_array_prototype_allows_index(
+    const MalObject *prototype, u32 index, const MalObject *clean_prototype
 ) {
     MalKey key = mal_key_index(index);
     // An intact intrinsic tail contains no indexed property. Only the links
     // before it can intercept this [[Set]].
-    for (const MalObject *cursor = mal_object_prototype(&arr->object);
+    for (const MalObject *cursor = prototype;
          cursor != nullptr && cursor != clean_prototype; cursor = mal_object_prototype(cursor)) {
         // A Proxy can intercept even an absent index. Other exotics can synthesize
         // indexed descriptors that ordinary property storage cannot see.
@@ -7011,8 +7011,6 @@ bool mal_vm_array_try_create_dense_index(
             break;
         }
     }
-    if (mal_array_object_dense_store(arr, index, value) != MAL_ARRAY_DENSE_APPLIED) return false;
-    if (index >= arr->length) arr->length = index + 1;
     return true;
 }
 

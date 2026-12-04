@@ -333,8 +333,23 @@ typedef enum MalArrayDenseStore {
  */
 MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u32 index, MalValue value);
 
-/* Overwrites, and literals and pushes appending into capacity reserved beforehand,
- * need no gap fill or growth and should not cost a call per element. */
+#define MAL_ARRAY_DENSE_MAX_GAP 1024u
+
+/** Publish one default-data element in a reserved tail. The preceding gap has
+ * never been traced, so its hole sentinels need no deletion barrier. */
+static inline void mal_array_object_define_reserved_tail(MalArrayObject *array, u32 index, MalValue value) {
+    u32 start = array->dense_count;
+    assert(start <= index && index < array->capacity);
+    if (start < index) {
+        for (u32 i = start; i < index; i++) array->elements[i] = MAL_VALUE_ARRAY_HOLE;
+        array->dense_maybe_holey = true;
+    }
+    array->elements[index] = value;
+    array->dense_count = index + 1;
+    mal_array_object_card(array, index, value);
+}
+
+/* Default-data writes into reserved capacity need neither allocation nor a descriptor lookup. */
 static inline MalArrayDenseStore mal_array_object_dense_store(
     MalArrayObject *array, u32 index, MalValue value
 ) {
@@ -346,10 +361,8 @@ static inline MalArrayDenseStore mal_array_object_dense_store(
         mal_array_object_card(array, index, value);
         return MAL_ARRAY_DENSE_APPLIED;
     }
-    if (index == array->dense_count && index < array->capacity && array->elements != nullptr) {
-        array->elements[index] = value;
-        array->dense_count = index + 1;
-        mal_array_object_card(array, index, value);
+    if (index < array->capacity && index - array->dense_count < MAL_ARRAY_DENSE_MAX_GAP) {
+        mal_array_object_define_reserved_tail(array, index, value);
         return MAL_ARRAY_DENSE_APPLIED;
     }
 #endif

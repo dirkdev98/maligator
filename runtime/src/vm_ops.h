@@ -4076,8 +4076,8 @@ static inline i32 mal_vm_array_try_get_present_index(
     return (f64) integer == index ? mal_vm_array_try_get_present_proven_index(arr, integer, out) : -1;
 }
 
-bool mal_vm_array_try_create_dense_index(
-    MalArrayObject *arr, u32 index, MalValue value, const MalObject *clean_prototype
+bool mal_vm_array_prototype_allows_index(
+    const MalObject *prototype, u32 index, const MalObject *clean_prototype
 );
 
 /** A writable own element shadows every inherited descriptor. A fresh own index
@@ -4095,7 +4095,12 @@ static inline __attribute__((always_inline)) bool mal_vm_array_try_store_proven_
     const MalIsolateLocals *isolate = mal_isolate_locals();
     const MalObject *clean_prototype =
         isolate->array_elements_protector ? isolate->array_prototype_object : nullptr;
-    return mal_vm_array_try_create_dense_index(arr, index, value, clean_prototype);
+    const MalObject *prototype = mal_object_prototype(&arr->object);
+    if (prototype != clean_prototype && prototype != nullptr &&
+        !mal_vm_array_prototype_allows_index(prototype, index, clean_prototype)) return false;
+    if (mal_array_object_dense_store(arr, index, value) != MAL_ARRAY_DENSE_APPLIED) return false;
+    if (index >= arr->length) arr->length = index + 1;
+    return true;
 }
 
 static inline bool mal_vm_array_try_store(MalArrayObject *arr, f64 index, MalValue value) {
@@ -4177,15 +4182,8 @@ static inline __attribute__((always_inline)) bool mal_vm_array_private_define_in
     if (array->dense_deopted) return false;
 #if !MAL_PERF_STATS
     if (index < array->capacity) {
-        u32 start = array->dense_count;
-        assert(start <= index && index < array->length);
-        if (start < index) {
-            for (u32 i = start; i < index; i++) array->elements[i] = MAL_VALUE_ARRAY_HOLE;
-            array->dense_maybe_holey = true;
-        }
-        array->elements[index] = value;
-        array->dense_count = index + 1;
-        mal_array_object_card(array, index, value);
+        assert(index < array->length);
+        mal_array_object_define_reserved_tail(array, index, value);
         return true;
     }
 #endif
