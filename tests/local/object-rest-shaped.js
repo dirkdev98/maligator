@@ -74,11 +74,36 @@ const symbol = Symbol("copied");
 const symbolSource = { omitted: 1, keep: 2, ["__proto__"]: 4, [symbol]: 3 };
 const [, symbolRest] = omitStatic(symbolSource);
 check(
-	"symbol fallback",
+	"rest copies the symbol",
 	symbolRest.keep === 2 &&
 		symbolRest[symbol] === 3 &&
 		Object.getOwnPropertySymbols(symbolRest)[0] === symbol,
 );
+
+let hiddenReads = 0;
+Object.defineProperty(symbolSource, "hidden", {
+	configurable: true,
+	get() {
+		return ++hiddenReads;
+	},
+});
+function copyWithPrefix(source) {
+	return { prefix: 1, ...source };
+}
+for (const enumerable of [false, true, false]) {
+	Object.defineProperty(symbolSource, "hidden", { enumerable });
+	const before = hiddenReads;
+	const [, rest] = omitComputed(symbolSource, symbol);
+	const spread = copyWithPrefix(symbolSource);
+	check(
+		"copy rechecks overflow enumerability and respects symbol exclusions",
+		hiddenReads === before + (enumerable ? 2 : 0) &&
+			Object.hasOwn(rest, "hidden") === enumerable &&
+			Object.hasOwn(spread, "hidden") === enumerable &&
+			!Object.hasOwn(rest, symbol) &&
+			spread[symbol] === 3,
+	);
+}
 
 const [, proxyRest] = omitComputed(new Proxy(symbolSource, {}), "omitted");
 for (const rest of [symbolRest, proxyRest]) {

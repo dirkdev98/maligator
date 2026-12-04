@@ -215,7 +215,7 @@ try {
 check("revoked Proxy spread throws", caught instanceof TypeError);
 
 const nonempty = { prefix: 53, ...shapedSource };
-check("nonempty target fallback", nonempty.prefix === 53 && nonempty.value === shared);
+check("spread preserves the prefix", nonempty.prefix === 53 && nonempty.value === shared);
 
 const wideSource = {};
 for (let index = 0; index < 40; index++) wideSource["field-" + index] = index;

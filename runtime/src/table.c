@@ -330,6 +330,15 @@ usize mal_table_size(const MalTable *table) {
     return table->size;
 }
 
+bool mal_table_has_enumerable_properties(const MalTable *table) {
+    for (u32 i = 0; i < table->entry_count; i++) {
+        const MalTableEntry *row = &table->entries[i];
+        if (mal_table_row_live(row) &&
+            (row->key & ((u64) MAL_PROPERTY_ENUMERABLE << MAL_TABLE_FLAGS_SHIFT))) return true;
+    }
+    return false;
+}
+
 bool mal_table_properties_have_integrity(const MalTable *table, bool check_writable) {
     for (u32 i = 0; i < table->entry_count; i++) {
         u64 key = table->entries[i].key;
