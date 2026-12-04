@@ -42,14 +42,17 @@ import type {
 	CoreProgram,
 } from "./core-store.ts";
 
-interface Protocol {
-	readonly call: CoreInstructionId;
+export interface CoreIterationProtocol {
 	readonly get: CoreInstructionId;
 	readonly step: CoreInstructionId;
 	readonly closes: ReadonlyArray<CoreInstructionId>;
 	readonly header: CoreBlockId;
 	readonly initial: CoreBlockId;
 	readonly predecessors: ReadonlyArray<CoreBlockId>;
+}
+
+interface Protocol extends CoreIterationProtocol {
+	readonly call: CoreInstructionId;
 }
 
 interface GeneratorShape {
@@ -81,7 +84,7 @@ export interface CoreGeneratorFusion extends Protocol, GeneratorShape {
 
 type KindQuery = (functionId: CoreFunctionId, value: CoreValueId) => number;
 
-function operands(
+export function operands(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): Array<CoreValueId> {
@@ -92,7 +95,7 @@ function operands(
 	);
 }
 
-function results(
+export function results(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): Array<CoreValueId> {
@@ -103,7 +106,10 @@ function results(
 	);
 }
 
-function parameters(fn: CoreFunctionStore, block: CoreBlockId): Array<CoreValueId> {
+export function parameters(
+	fn: CoreFunctionStore,
+	block: CoreBlockId,
+): Array<CoreValueId> {
 	const start = fn.kernel.blockParameterStart(block);
 	return Array.from({ length: fn.kernel.blockParameterCount(block) }, (_, index) =>
 		fn.kernel.blockParameterValue(start + index),
@@ -120,7 +126,7 @@ function edges(input: CoreTerminatorInput): ReadonlyArray<CoreEdge> {
 				: [];
 }
 
-function uses(
+export function uses(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
 ): Array<{ instruction: CoreInstructionId; position: number }> {
@@ -135,7 +141,7 @@ function uses(
 	return result;
 }
 
-function bridges(
+export function bridges(
 	source: ReturnType<CoreFunctionStore["valueRepresentation"]>,
 	destination: ReturnType<CoreFunctionStore["valueRepresentation"]>,
 ): boolean {
@@ -158,12 +164,22 @@ function protocol(
 	const consumers = uses(fn, value);
 	if (consumers.length !== 1 || consumers[0]!.position !== 0) return undefined;
 	const get = consumers[0]!.instruction;
-	if (
-		fn.instructionKind(get) !== "operation" ||
-		fn.instructionOpcodeName(get) !== "getIterator" ||
-		fn.instructionNext(call) !== get ||
-		results(fn, get).length !== 2
-	)
+	if (fn.instructionKind(get) !== "operation" || fn.instructionNext(call) !== get)
+		return undefined;
+	const iteration = coreIterationProtocol(fn, get, control);
+	return iteration === undefined ? undefined : { call, ...iteration };
+}
+
+/**
+ * The single-step loop a GetIterator feeds: its iterator reaches only one step,
+ * which heads a loop entered once from the GetIterator's block, and the closes.
+ */
+export function coreIterationProtocol(
+	fn: CoreFunctionStore,
+	get: CoreInstructionId,
+	control: CoreControlFlow,
+): CoreIterationProtocol | undefined {
+	if (fn.instructionOpcodeName(get) !== "getIterator" || results(fn, get).length !== 2)
 		return undefined;
 	const [iterator, next] = results(fn, get);
 	if (
@@ -194,7 +210,7 @@ function protocol(
 	)
 		return undefined;
 	const header = fn.instructionBlock(step),
-		initial = fn.instructionBlock(call);
+		initial = fn.instructionBlock(get);
 	if ([...fn.bodyInstructionIds(header)].length !== 1 || results(fn, step).length !== 2)
 		return undefined;
 	const [yielded, doneValue] = results(fn, step);
@@ -254,7 +270,6 @@ function protocol(
 	}
 	if (closes.length > 32) return undefined;
 	return {
-		call,
 		get,
 		step,
 		closes,
@@ -423,7 +438,7 @@ function generatorShape(
 }
 
 /** The cell a `loadGlobal`, `storeGlobal`, `loadCaptured` or `storeCaptured` names. */
-function cellKey(
+export function cellKey(
 	fn: CoreFunctionStore,
 	instruction: CoreInstructionId,
 ): string | undefined {
@@ -442,7 +457,7 @@ function cellKey(
 	}
 }
 
-interface Alias {
+export interface Alias {
 	readonly function: CoreFunctionId;
 	readonly value: CoreValueId;
 }
@@ -454,6 +469,10 @@ interface FunctionReferences {
 		readonly value: CoreValueId;
 	}>;
 	readonly loads: ReadonlyArray<{ readonly cell: string; readonly value: CoreValueId }>;
+	readonly stores: ReadonlyArray<{
+		readonly cell: string;
+		readonly instruction: CoreInstructionId;
+	}>;
 }
 
 const functionReferences = new WeakMap<CoreFunctionStore, FunctionReferences>();
@@ -464,7 +483,8 @@ function referencesOf(fn: CoreFunctionStore): FunctionReferences {
 	const cached = functionReferences.get(fn);
 	if (bodyVersion !== undefined && cached?.bodyVersion === bodyVersion) return cached;
 	const creations: Array<{ target: unknown; value: CoreValueId }> = [],
-		loads: Array<{ cell: string; value: CoreValueId }> = [];
+		loads: Array<{ cell: string; value: CoreValueId }> = [],
+		stores: Array<{ cell: string; instruction: CoreInstructionId }> = [];
 	for (const instruction of fn.instructionIds()) {
 		if (fn.instructionKind(instruction) !== "operation") continue;
 		const opcode = fn.instructionOpcodeName(instruction);
@@ -476,26 +496,36 @@ function referencesOf(fn: CoreFunctionStore): FunctionReferences {
 		else if (opcode === "loadGlobal" || opcode === "loadCaptured") {
 			const cell = cellKey(fn, instruction);
 			if (cell !== undefined) loads.push({ cell, value: results(fn, instruction)[0]! });
+		} else if (opcode === "storeGlobal" || opcode === "storeCaptured") {
+			const cell = cellKey(fn, instruction);
+			if (cell !== undefined) stores.push({ cell, instruction });
 		}
 	}
-	const references = { bodyVersion: bodyVersion ?? -1, creations, loads };
+	const references = { bodyVersion: bodyVersion ?? -1, creations, loads, stores };
 	if (bodyVersion !== undefined) functionReferences.set(fn, references);
 	return references;
 }
 
 /**
- * Where a program creates each function and reads each private cell, so a privacy
+ * Where a program creates each function and reads and writes each private cell, so a privacy
  * proof visits only its generator's own aliases. A private cell is one every reader
  * of which is a Core load: a private module slot, or a captured cell outside any
  * mapped arguments object. CommonJS top-level bindings are captured cells of the
  * module wrapper, so they are as private as an ES module's slots.
  */
-interface PrivacyIndex {
+export interface PrivacyIndex {
 	readonly versions: string;
 	readonly context: CoreCompilationContext;
 	readonly privateCells: ReadonlySet<string>;
 	readonly creations: ReadonlyMap<unknown, ReadonlyArray<Alias>>;
 	readonly loads: ReadonlyMap<string, ReadonlyArray<Alias>>;
+	readonly stores: ReadonlyMap<
+		string,
+		ReadonlyArray<{
+			readonly function: CoreFunctionId;
+			readonly instruction: CoreInstructionId;
+		}>
+	>;
 	/** Proof results per generator under `targets`, which they also depend on. */
 	readonly proofs: WeakMap<object, Map<CoreFunctionId, boolean>>;
 }
@@ -515,7 +545,7 @@ const PRIVACY_FUNCTION_DOMAINS = [
 	"representations",
 ] as const;
 
-function privacyIndex(
+export function privacyIndex(
 	program: CoreProgram,
 	context: CoreCompilationContext,
 ): PrivacyIndex {
@@ -548,7 +578,11 @@ function privacyIndex(
 	for (const { owner, index } of coreClosedCapturedValueSlots(program, context))
 		privateCells.add(`captured:${owner}:${index}`);
 	const creations = new Map<unknown, Array<Alias>>(),
-		loads = new Map<string, Array<Alias>>();
+		loads = new Map<string, Array<Alias>>(),
+		stores = new Map<
+			string,
+			Array<{ function: CoreFunctionId; instruction: CoreInstructionId }>
+		>();
 	for (const id of program.functionIds()) {
 		const references = referencesOf(program.function(id));
 		for (const { target, value } of references.creations) {
@@ -562,6 +596,12 @@ function privacyIndex(
 			if (group === undefined) loads.set(cell, [{ function: id, value }]);
 			else group.push({ function: id, value });
 		}
+		for (const { cell, instruction } of references.stores) {
+			if (!privateCells.has(cell)) continue;
+			const group = stores.get(cell);
+			if (group === undefined) stores.set(cell, [{ function: id, instruction }]);
+			else group.push({ function: id, instruction });
+		}
 	}
 	const index: PrivacyIndex = {
 		versions,
@@ -569,6 +609,7 @@ function privacyIndex(
 		privateCells,
 		creations,
 		loads,
+		stores,
 		proofs: new WeakMap<object, Map<CoreFunctionId, boolean>>(),
 	};
 	if (program.editingFunctions.size === 0) privacyIndexes.set(program, index);

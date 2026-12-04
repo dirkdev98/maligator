@@ -190,6 +190,7 @@ import type {
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreInstructionId, coreOpcodeId } from "./core-ir.ts";
+import { applyCoreIterableFusion, coreIterableFusion } from "./core-iterable-fusion.ts";
 import { coreEvaluatorGlobalWrites, coreGlobalSlotUses } from "./core-module-globals.ts";
 import type { CoreGlobalSlotUses } from "./core-module-globals.ts";
 import { coreArgumentObservation } from "./core-native-entry-analysis.ts";
@@ -2132,6 +2133,39 @@ function offerFunctionCandidates(
 		return inline;
 	};
 	const offeredReadAccessorSites = new Set<CoreInstructionId>();
+	const getIterator = fn.registry.get("getIterator")?.id;
+	if (getIterator !== undefined)
+		for (const instruction of fn.opcodeSites().instructions([getIterator])) {
+			if (!fn.isInstructionLive(instruction)) continue;
+			const fusion = coreIterableFusion(
+				program,
+				analyses.compilationContext,
+				summaries,
+				fn,
+				instruction,
+				analyses
+					.get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, {
+						scope: "function",
+						function: functionId,
+					})
+					.exceptional(),
+			);
+			if (fusion === undefined) continue;
+			service.offer({
+				kind: "iterable-fusion",
+				caller: functionId,
+				site: instruction,
+				revision: fn.version("body"),
+				priorityClass: 0,
+				priorityScore: -64,
+				loopFrequency: loopAt(instruction).frequency,
+				targets: [fusion.factory, fusion.next, fusion.return],
+				iterableFusion: fusion,
+				generatedCodeCost: fusion.cost,
+				compilerWorkCost: fusion.cost * 2,
+				expansive: true,
+			});
+		}
 	for (const site of outgoing) {
 		const target =
 			site.targets.functions.length === 1 ? site.targets.functions[0] : undefined;
@@ -4995,6 +5029,22 @@ function applyCandidate(
 			);
 			return applyCoreGeneratorFusion(program, editor, plan, positions);
 		}
+		case "iterable-fusion": {
+			if (candidate.iterableFusion === undefined) return undefined;
+			// Other callers' unpublished edits are already in the store, and the proof
+			// reads it directly, so proving again covers them.
+			const plan = coreIterableFusion(
+				program,
+				context,
+				summaries,
+				editor.function,
+				candidate.site,
+				buildCoreControlFlow(program, candidate.caller, { exceptions: true }),
+			);
+			return plan === undefined
+				? undefined
+				: applyCoreIterableFusion(program, editor, plan);
+		}
 		case "factory-projection": {
 			if (candidate.factoryProjection === undefined) return undefined;
 			const introduced = applyCoreFactoryProjection(
@@ -7267,12 +7317,14 @@ export function runCoreCrossCallTransforms(
 			// adds no invocation of any function beyond twins of its own target, and
 			// leaves every generator body as it was.
 			if (
-				candidate.kind === "generator-fusion" &&
-				[...editors].some(
-					([functionId, editor]) =>
-						editor.pendingEdits !== 0 &&
-						(functionId === candidate.caller || !fusionOnlyCallers.has(functionId)),
-				)
+				(candidate.kind === "generator-fusion" &&
+					[...editors].some(
+						([functionId, editor]) =>
+							editor.pendingEdits !== 0 &&
+							(functionId === candidate.caller || !fusionOnlyCallers.has(functionId)),
+					)) ||
+				(candidate.kind === "iterable-fusion" &&
+					(editors.get(candidate.caller)?.pendingEdits ?? 0) !== 0)
 			) {
 				service.recordDeclined("stale-anchor");
 				continue;
@@ -7302,6 +7354,7 @@ export function runCoreCrossCallTransforms(
 			blocksIntroduced += applied.blocksIntroduced;
 			if (
 				candidate.kind === "generator-fusion" ||
+				candidate.kind === "iterable-fusion" ||
 				candidate.kind === "factory-projection" ||
 				candidate.kind === "inline" ||
 				candidate.kind === "synchronous-callback-inline" ||

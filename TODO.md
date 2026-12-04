@@ -505,31 +505,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       loop copy without the handler, so keep this for a workload whose nested loops gain
       from canonical analysis beyond what the dense region gives.
 
-- [ ] Fuse `for...of` over a user-defined iterable whose `[Symbol.iterator]` returns a
-      `{ next, return }` literal of closures. A warm loop entry with one step and a
-      `break` costs about 4x Node (67 against 16 ns on arm64). GetIterator takes half
-      of that: the factory's frame and environment, two closures (14% on their own)
-      and the iterator object. The `next` step takes a fifth and the `return` close a
-      sixth. Runtime dispatch is already direct, and a variant that allocates almost
-      nothing still ran 3x Node, so the calls have to go too. Inlining the factory
-      alone keeps every allocation, since the step still calls its closures, so the
-      steps land together. First prove that the iterable's private cell only holds
-      fresh literals whose `@@iterator` is the factory closure, stored by the
-      activation that created them, and that the literal reaches only GetIterator
-      operands. Generator fusion's `provePrivateInvocations` follows a function's
-      closures; this proof follows the literal, and the factory closure's only other
-      use is `setFunctionName`. `closureFactoryMembers` already proves that only the
-      factory and its closures touch the factory's cells, and generator fusion's
-      `protocol` that the iterator reaches only the step and its closes. Then inline
-      the factory at GetIterator, `next` at the step and `return` at each close.
-      `inlineTarget` refuses any callee with cells of its own (`capturedCount`), so
-      the factory's cells become values threaded through the loop, and the closures'
-      other captured reads resolve through the consumer's chain, which shares the
-      factory's parent scope. Last, replace each result literal by its fields. A
-      result whose `done` can be falsy needs an own `value`, or the inherited read
-      stays. A normal close may drop its result check only when the inlined `return`
-      provably yields an object; an abrupt close must discard what `return` throws.
-
 - [ ] Give reverse loops (`length - 1` down to `>= 0`, `while (i--)`) a guarded int32
       counter and proven indexed reads once a profile shows their checks cost
       something. Loops advanced on several back edges and bounded by `length` already

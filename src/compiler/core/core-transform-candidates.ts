@@ -4,6 +4,7 @@ import type { CoreFactoryProjection } from "./core-factory-projections.ts";
 import type { CoreGeneratorFusion } from "./core-generator-fusion.ts";
 import { CORE_CONTROL_FLOW_BUNDLE_ANALYSIS } from "./core-ir-control-flow.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
+import type { CoreIterableFusion } from "./core-iterable-fusion.ts";
 import { coreOptimizationPolicy } from "./core-optimization-policy.ts";
 import type {
 	CoreTransformBudgetPhase,
@@ -17,6 +18,7 @@ import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
 export type CoreTransformKind =
 	| "generator-fusion"
+	| "iterable-fusion"
 	| "factory-projection"
 	| "static-argument-specialization"
 	| "callback-specialization"
@@ -75,6 +77,7 @@ export interface CoreTransformCandidate {
 	readonly readAccessorRegion?: CoreReadAccessorRegionPlan;
 	readonly factoryProjection?: CoreFactoryProjection;
 	readonly generatorFusion?: CoreGeneratorFusion;
+	readonly iterableFusion?: CoreIterableFusion;
 	readonly readAccessorLoopEligible?: true;
 	readonly generatedCodeCost: number;
 	readonly compilerWorkCost: number;
@@ -195,6 +198,7 @@ function clampPriority(value: number): number {
 function transformKindCounts(): Record<CoreTransformKind, number> {
 	return {
 		"generator-fusion": 0,
+		"iterable-fusion": 0,
 		"factory-projection": 0,
 		"static-argument-specialization": 0,
 		"callback-specialization": 0,
