@@ -7293,11 +7293,18 @@ bool mal_vm_instanceof(MalVm *vm, MalValue value, MalValue target) {
     // OrdinaryHasInstance re-enters InstanceofOperator with a bound function's target,
     // so a bind chain loops here instead of recursing.
     while (true) {
-        if (!mal_vm_inherits_default_has_instance(vm, target)) {
-            MalKey has_instance_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE);
-            MalValue method;
-            if (!mal_vm_get_property(vm, target, has_instance_key, &method)) {
-                return false;
+        // An own data @@hasInstance is the whole GetMethod answer for a script or
+        // native function, so a class's static method skips the generic [[Get]].
+        MalValue method = mal_value_new_undefined();
+        bool own_method = (mal_value_is_function_object(target) ||
+            mal_value_is_native_function_object(target)) &&
+            mal_vm_own_has_instance_data(vm, mal_value_to_object(target), &method);
+        if (own_method || !mal_vm_inherits_default_has_instance(vm, target)) {
+            if (!own_method) {
+                MalKey has_instance_key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE);
+                if (!mal_vm_get_property(vm, target, has_instance_key, &method)) {
+                    return false;
+                }
             }
             if (!mal_value_is_nil(method)) {
                 if (!mal_value_is_callable(method)) {

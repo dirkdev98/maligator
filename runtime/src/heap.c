@@ -787,12 +787,14 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     memset(heap->constructor_prototype_shapes, 0, sizeof(heap->constructor_prototype_shapes));
     memset(heap->constructor_prototype_rows, 0, sizeof(heap->constructor_prototype_rows));
     memset(heap->has_instance_free_tables, 0, sizeof(heap->has_instance_free_tables));
+    memset(heap->has_instance_rows, 0, sizeof(heap->has_instance_rows));
     memset(heap->json_plain_shapes, 0, sizeof(heap->json_plain_shapes));
     memset(heap->json_plain_prototypes, 0, sizeof(heap->json_plain_prototypes));
     heap->json_plain_prototype_next = 0;
     heap->constructor_prototype_shape_next = 0;
     heap->constructor_prototype_row_next = 0;
     heap->has_instance_free_next = 0;
+    heap->has_instance_row_next = 0;
     heap->for_in_silent_next = 0;
     do {
         heap->identity = atomic_fetch_add(&g_next_heap_identity, 1);

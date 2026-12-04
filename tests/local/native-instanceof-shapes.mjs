@@ -254,6 +254,66 @@ const throwingTrap = new Proxy(
 check("left proxy throwing", throwingTrap, Target);
 check("null-proto left side against null-proto function", Object.create(null), Detached);
 
+let matcherCalls = 0;
+class Matcher {
+	static [Symbol.hasInstance](value) {
+		matcherCalls++;
+		return this === Matcher && value?.match === true;
+	}
+}
+class MatcherChild extends Matcher {}
+function readMatcher(value) {
+	return [
+		value instanceof Matcher,
+		isInstance(value, Matcher),
+		value instanceof MatcherChild,
+	].join(",");
+}
+record("static hasInstance, matching object", () => readMatcher({ match: true }));
+record("static hasInstance, own instance", () => readMatcher(new Matcher()));
+record("static hasInstance, primitive", () => readMatcher(1));
+record("static hasInstance calls", () => matcherCalls);
+Matcher[Symbol.hasInstance] = (value) => value === 2;
+record("static hasInstance reassigned", () => readMatcher(2));
+let getterReads = 0;
+Object.defineProperty(Matcher, Symbol.hasInstance, {
+	get() {
+		getterReads++;
+		return (value) => value === 3;
+	},
+	configurable: true,
+});
+record("static hasInstance getter", () => `${readMatcher(3)}/${getterReads}`);
+Object.defineProperty(Matcher, Symbol.hasInstance, { value: 4, configurable: true });
+record("static hasInstance non-callable", () => 1 instanceof Matcher);
+Object.defineProperty(Matcher, Symbol.hasInstance, {
+	value: () => "truthy",
+	configurable: true,
+});
+record("static hasInstance truthy result", () => readMatcher(null));
+delete Matcher[Symbol.hasInstance];
+record("static hasInstance deleted", () => readMatcher(new MatcherChild()));
+const rotated = [0, 1, 2].map(
+	(index) =>
+		class {
+			static [Symbol.hasInstance](value) {
+				if (value === -1) throw new RangeError("hook");
+				return value === index;
+			}
+		},
+);
+record("static hasInstance rotating classes", () => {
+	const seen = [];
+	for (let round = 0; round < 3; round++) {
+		for (let index = 0; index < 3; index++) {
+			seen.push(isInstance(index, rotated[index]), isInstance(index + 1, rotated[index]));
+		}
+		churn();
+	}
+	return seen.join(",");
+});
+record("static hasInstance throwing", () => (-1) instanceof rotated[1]);
+
 for (let round = 0; round < 3; round++) {
 	churn();
 	if (globalThis.gc) globalThis.gc();

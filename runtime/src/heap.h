@@ -267,6 +267,14 @@ typedef struct MalHeap {
         u32 heap_epoch;
     } has_instance_free_tables[4];
     u8 has_instance_free_next;
+    /**
+     * Overflow row handles of recent callables' own @@hasInstance. A read through a
+     * handle only answers while the row at that index holds the @@hasInstance key in
+     * the callable's own table, so deletion, compaction and a handle taken from
+     * another table need no invalidation, and redefinition is read in place.
+     */
+    const void *has_instance_rows[2];
+    u8 has_instance_row_next;
     /** Shapes with no accessor and no own `toJSON`; shapes are immortal and immutable. */
     const MalShape *json_plain_shapes[8];
     /** Prototypes whose chain has no `toJSON`, valid like for_in_silent_prototypes. */

@@ -2825,6 +2825,14 @@ static inline __attribute__((always_inline)) bool mal_vm_lacks_own_has_instance(
 bool mal_vm_default_instanceof_prototype(MalVm *vm, const MalObject *callable, MalValue *out);
 
 /**
+ * The value of `callable`'s own @@hasInstance when it is a data property, as
+ * OrdinaryGetOwnProperty would answer, remembering its overflow row for later
+ * reads. False means the property is absent or an accessor. Never allocates or
+ * throws.
+ */
+bool mal_vm_own_has_instance_data(MalVm *vm, const MalObject *callable, MalValue *out);
+
+/**
  * GetPrototypeFromConstructor's answer for a script function from the constructor
  * prototype entries, inline for construct sites. A non-object `prototype` takes the
  * full path, which falls back to the realm's intrinsic.

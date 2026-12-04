@@ -2358,6 +2358,26 @@ bool mal_vm_default_instanceof_prototype(MalVm *vm, const MalObject *callable, M
         mal_vm_constructor_prototype_data(vm, callable, out);
 }
 
+bool mal_vm_own_has_instance_data(MalVm *vm, const MalObject *callable, MalValue *out) {
+    MalTable *table = mal_object_overflow(callable);
+    if (table == nullptr || callable->overflow_private_only) return false;
+    MalHeap *heap = &vm->heap;
+    MalValue symbol = vm->intrinsics[MAL_INTRINSIC_SYMBOL_HAS_INSTANCE];
+    for (usize i = 0; i < countof(heap->has_instance_rows); i++) {
+        u8 flags;
+        if (mal_table_named_hint_read(table, heap->has_instance_rows[i], symbol, out, &flags)) {
+            return !(flags & MAL_PROPERTY_ACCESSOR);
+        }
+    }
+    if (mal_vm_lacks_own_has_instance(vm, callable)) return false;
+    MalPropertyLookup own = mal_property_lookup(table, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = symbol});
+    if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) return false;
+    usize next = heap->has_instance_row_next++ % countof(heap->has_instance_rows);
+    heap->has_instance_rows[next] = own.entry;
+    *out = own.desc.value;
+    return true;
+}
+
 // Dozens of native constructors call this. Inlined into each, it grew the runtime
 // text by 5.7 KB in Express, while construct sites already inline the shape check.
 __attribute__((noinline)) bool mal_vm_get_prototype_from_constructor(
