@@ -1240,10 +1240,11 @@ usize mal_gc_worker_limit(MalVm *vm) {
 }
 #endif
 
-/* Auto-collection heap-growth policy: the first collection fires once this many
- * bytes have been allocated; after each one the next trigger is set past the
- * surviving set by at least this floor (so a small live set cannot thrash). */
-#define MAL_GC_DEFAULT_THRESHOLD ((usize) 16 * 1024 * 1024)
+/* Auto-collection heap-growth policy: after each collection the program may allocate
+ * twice the surviving set again, and at least this floor so a small live set cannot
+ * thrash. A fresh heap starts at the floor too. Its first step lands entirely on pages
+ * the process has never touched, so a larger one costs short programs page faults,
+ * while survival grows the steps of programs that build a large live set anyway. */
 #define MAL_GC_MIN_INCREMENT ((usize) 4 * 1024 * 1024)
 /* The allocation increment otherwise follows twice the live set, so a large heap
  * carves fresh blocks for hundreds of megabytes of young cells between minors. On
@@ -1611,7 +1612,7 @@ void mal_gc_configure_heap(MalVm *vm) {
         const char *threshold = getenv("MAL_GC_THRESHOLD");
         vm->heap.next_gc_at = threshold != nullptr
             ? (usize) strtoull(threshold, nullptr, 10)
-            : MAL_GC_DEFAULT_THRESHOLD;
+            : MAL_GC_MIN_INCREMENT;
         if (vm->heap.next_gc_at == 0) {
             vm->heap.next_gc_at = 1;
         }
@@ -4380,7 +4381,7 @@ static void mal_gc_deferred_sweep_pause(MalVm *vm, usize max_cells, u64 *finaliz
 
 // --- Synchronous (stop-the-world) collection -------------------------------
 
-/* Collect again only after another live-set of allocation, with a floor. */
+/* Collect again only after twice the live set of allocation, with a floor. */
 static usize mal_gc_advance_trigger(MalVm *vm) {
     usize grow = vm->heap.live_bytes > SIZE_MAX / 2 ? SIZE_MAX : vm->heap.live_bytes * 2;
     if (g_gc->nursery_max_bytes != 0 && grow > g_gc->nursery_max_bytes)
