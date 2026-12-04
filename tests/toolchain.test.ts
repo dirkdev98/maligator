@@ -16,6 +16,11 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+	exportSnapshot,
+	importSnapshot,
+	snapshotContents,
+} from "../scripts/ci-native-cache.ts";
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import { normalizeNativeFeatures, selectNativeBuildPlan } from "../src/build-flags.ts";
 import type { NativeFeatureInput } from "../src/build-flags.ts";
@@ -1873,6 +1878,61 @@ printf '!<arch>\\n' > "$2"
 				});
 			}
 		} finally {
+			rmSync(fake.root, { recursive: true, force: true });
+		}
+	});
+
+	it("recompiles only the edited runtime source after restoring an archive-hit job's cache", () => {
+		const fake = createFakeToolchain();
+		vi.stubEnv("GITHUB_OUTPUT", "");
+		vi.stubEnv("GITHUB_ENV", "");
+		try {
+			const runtimeDirectory = createMinimalRuntime(fake);
+			mkdirSync(path.join(runtimeDirectory, "src/eval"));
+			writeFileSync(
+				path.join(runtimeDirectory, "src/eval/eval_component.c"),
+				"int compiler;\n",
+			);
+			const toolchain = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				env: fake.env,
+				needsCxx: false,
+				platform: "linux",
+			}).toolchain!;
+			const build = (cacheDirectory: string) =>
+				ensureNativeArtifacts(
+					resolveNativeBuildContext({
+						toolchain,
+						runtimeDirectory,
+						cacheDirectory,
+						environment: fake.env,
+						features: { evalEnabled: true, usesHost: false },
+						compilerBake: { kind: "bytes", bytes: new Uint8Array([1]) },
+					}),
+				);
+			const root = path.join(fake.root, "cache");
+			build(root);
+			const importedAt = Date.now() - 10_000;
+			const previousRun = new Date(importedAt - 10_000);
+			for (const file of snapshotContents(root)) {
+				utimesSync(path.join(root, file), previousRun, previousRun);
+			}
+			build(root);
+			const snapshot = path.join(fake.root, "snapshot");
+			exportSnapshot(snapshot, root, { usedSinceMs: importedAt });
+			const restored = path.join(fake.root, "restored");
+			importSnapshot(snapshot, restored);
+
+			writeFileSync(
+				path.join(runtimeDirectory, "src/engine.c"),
+				"int engine_value = 2;\n",
+			);
+			const before = compileInvocationCount(fake.logPath);
+			build(restored);
+			expect(compileInvocationCount(fake.logPath) - before).toBe(1);
+		} finally {
+			vi.unstubAllEnvs();
 			rmSync(fake.root, { recursive: true, force: true });
 		}
 	});

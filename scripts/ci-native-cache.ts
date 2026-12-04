@@ -28,8 +28,8 @@ between the Maligator cache and a GitHub Actions cache directory. All of them ar
 content-addressed: a restored entry whose inputs no longer match is never read, so a
 stale snapshot only costs its download. import verifies every blob, bake file and
 ThinLTO entry before publishing it and keeps each one's last-use time. export keeps
-first the bakes and then the actions this job read, then ThinLTO entries in a job
-line or other bakes in a shared snapshot, then older actions, each in stage order and
+first the bakes and actions this job read, then the objects in those archives,
+then ThinLTO entries in a job line or other bakes in a shared snapshot, then older actions, each in stage order and
 newest first: a job line only the older actions the job that saved its restored
 snapshot read, the shared snapshot what was read within 14 days of the most recent
 use. It reports a digest so unchanged snapshots are not saved again.
@@ -103,6 +103,7 @@ interface Entry {
 	manifest: string;
 	stage: number;
 	stageName: string;
+	inputActions: Array<string>;
 	outputs: Array<{ digest: string; size: number }>;
 	mtimeMs: number;
 	bytes: number;
@@ -129,6 +130,7 @@ function readEntries(root: string): Array<Entry> {
 				try {
 					const parsed = JSON.parse(readFileSync(path.join(root, manifest), "utf8")) as {
 						outputs?: Array<{ digest?: unknown; size?: unknown }>;
+						inputActions?: unknown;
 					};
 					const outputs = (parsed.outputs ?? []).map(({ digest, size }) => {
 						if (
@@ -147,6 +149,11 @@ function readEntries(root: string): Array<Entry> {
 							manifest,
 							stage: stageIndex,
 							stageName: stage,
+							inputActions: Array.isArray(parsed.inputActions)
+								? parsed.inputActions.filter(
+										(key): key is string => typeof key === "string",
+									)
+								: [],
 							outputs,
 							mtimeMs: statSync(path.join(root, manifest)).mtimeMs,
 							bytes: outputs.reduce((total, output) => total + output.size, 0),
@@ -168,7 +175,11 @@ function snapshotDigest(
 		"sha256",
 		JSON.stringify([
 			...entries
-				.map((entry) => [entry.manifest, ...entry.outputs.map((output) => output.digest)])
+				.map((entry) => [
+					entry.manifest,
+					...entry.outputs.map((output) => output.digest),
+					...(entry.inputActions.length > 0 ? [JSON.stringify(entry.inputActions)] : []),
+				])
 				.sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
 			...thinLto
 				.map((entry) => [entry.file, entry.digest])
@@ -448,8 +459,8 @@ export interface ExportOptions {
 
 /**
  * Snapshot what this job used first: its bakes, then actions it read since
- * `usedSinceMs`; then a shared snapshot's other recent bakes or a line's ThinLTO
- * entries, then older actions, so a snapshot at the cap drops what the job did not
+ * `usedSinceMs`, then the objects in those archives. Other recent bakes in a shared
+ * snapshot or ThinLTO in a line precede older actions, so a snapshot at the cap drops what the job did not
  * need. A bake replaces about a minute of compilation per job, more than any equal
  * share of fixture objects.
  */
@@ -466,8 +477,18 @@ export function exportSnapshot(
 	const leftToShared = (key: string, shared: boolean) =>
 		part === "line" &&
 		(withoutShared === "all" ? shared : withoutShared?.has(key) === true);
+	const used = (mtimeMs: number) => usedSinceMs === undefined || mtimeMs >= usedSinceMs;
+	const allEntries = readEntries(root);
+	// An archive hit bypasses its object lookups. A later source edit needs those
+	// objects even when the archive and its members travel in different snapshots.
+	const memberUse = new Map<string, number>();
+	for (const entry of allEntries) {
+		if (!used(entry.mtimeMs)) continue;
+		for (const key of entry.inputActions)
+			memberUse.set(key, Math.max(entry.mtimeMs, memberUse.get(key) ?? 0));
+	}
 	let leftBytes = 0;
-	const entries = readEntries(root)
+	const entries = allEntries
 		.filter((entry) => {
 			const shared = SHARED_STAGES.has(entry.stageName);
 			if (part === "shared") return shared;
@@ -475,16 +496,26 @@ export function exportSnapshot(
 			leftBytes += entry.bytes;
 			return false;
 		})
-		.sort((left, right) => left.stage - right.stage || right.mtimeMs - left.mtimeMs);
+		.map((entry) => ({
+			...entry,
+			lastUseMs: Math.max(
+				entry.mtimeMs,
+				memberUse.get(path.basename(entry.manifest, ".json")) ?? 0,
+			),
+		}))
+		.sort((left, right) => left.stage - right.stage || right.lastUseMs - left.lastUseMs);
 	const cutoff =
-		entries.reduce((newest, entry) => Math.max(newest, entry.mtimeMs), 0) - RETENTION_MS;
-	const used = (mtimeMs: number) => usedSinceMs === undefined || mtimeMs >= usedSinceMs;
+		entries.reduce((newest, entry) => Math.max(newest, entry.lastUseMs), 0) -
+		RETENTION_MS;
 	const exported: Array<Entry> = [];
-	const breakdown = { used: 0, older: 0, bakes: 0, thinLto: 0 };
+	const breakdown = { used: 0, members: 0, older: 0, bakes: 0, thinLto: 0 };
 	let bytes = 0;
-	const exportActions = (selected: ReadonlyArray<Entry>, category: "used" | "older") => {
+	const exportActions = (
+		selected: typeof entries,
+		category: "used" | "members" | "older",
+	) => {
 		for (const entry of selected) {
-			if (entry.mtimeMs < cutoff || bytes + entry.bytes > maxBytes) continue;
+			if (entry.lastUseMs < cutoff || bytes + entry.bytes > maxBytes) continue;
 			const sources = entry.outputs.map((output) => blob(root, output.digest));
 			if (
 				sources.some(
@@ -500,7 +531,7 @@ export function exportSnapshot(
 			}
 			const manifest = path.join(directory, entry.manifest);
 			copyAtomically(path.join(root, entry.manifest), manifest);
-			const lastUse = new Date(entry.mtimeMs);
+			const lastUse = new Date(entry.lastUseMs);
 			utimesSync(manifest, lastUse, lastUse);
 			exported.push(entry);
 			bytes += entry.bytes;
@@ -543,6 +574,10 @@ export function exportSnapshot(
 		entries.filter((entry) => used(entry.mtimeMs)),
 		"used",
 	);
+	exportActions(
+		entries.filter((entry) => !used(entry.mtimeMs) && used(entry.lastUseMs)),
+		"members",
+	);
 	// The shared snapshot also keeps bakes other jobs of its lane read, which this job
 	// cannot tell from bakes of earlier compiler revisions. They come after this job's
 	// actions, or they would crowd out the libraries the job just rebuilt.
@@ -577,7 +612,7 @@ export function exportSnapshot(
 	const olderSince =
 		part === "shared" ? cutoff : (previousUsedSinceMs ?? Number.POSITIVE_INFINITY);
 	exportActions(
-		entries.filter((entry) => !used(entry.mtimeMs) && entry.mtimeMs >= olderSince),
+		entries.filter((entry) => !used(entry.lastUseMs) && entry.lastUseMs >= olderSince),
 		"older",
 	);
 	if (part === "line" && usedSinceMs !== undefined && exported.length > 0)
@@ -590,7 +625,7 @@ export function exportSnapshot(
 		`[ci-native-cache] exported ${exported.length} actions, ${bakes.length} compiler bakes and ${thinLto.length} ThinLTO entries (${mebibytes(bytes)} of ${mebibytes(maxBytes)}) to the ${part === "shared" ? "shared" : "job"} snapshot ${directory}${digest === "" ? "" : ` · ${digest}`}`,
 	);
 	console.log(
-		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, older actions ${mebibytes(breakdown.older)}, bakes ${mebibytes(breakdown.bakes)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}`,
+		`[ci-native-cache] actions this job read ${mebibytes(breakdown.used)}, archive members ${mebibytes(breakdown.members)}, older actions ${mebibytes(breakdown.older)}, bakes ${mebibytes(breakdown.bakes)}, ThinLTO ${mebibytes(breakdown.thinLto)}${part === "line" ? `, left to the shared snapshot ${mebibytes(leftBytes)}` : ""}`,
 	);
 	appendGitHubFile(process.env.GITHUB_OUTPUT, `digest=${digest}`);
 }

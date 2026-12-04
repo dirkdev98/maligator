@@ -54,6 +54,7 @@ function publishAction(
 	name: string,
 	bytes: number,
 	lastUsedMs: number,
+	inputActions?: Array<string>,
 ): string {
 	const content = Buffer.alloc(bytes, name);
 	const digest = createHash("sha256").update(content).digest("hex");
@@ -63,7 +64,10 @@ function publishAction(
 	mkdirSync(path.dirname(path.join(root, manifest)), { recursive: true });
 	writeFileSync(
 		path.join(root, manifest),
-		JSON.stringify({ outputs: [{ name: "object.o", digest, size: bytes, mode: 420 }] }),
+		JSON.stringify({
+			inputActions,
+			outputs: [{ name: "object.o", digest, size: bytes, mode: 420 }],
+		}),
 	);
 	const lastUse = new Date(lastUsedMs);
 	utimesSync(path.join(root, manifest), lastUse, lastUse);
@@ -306,11 +310,18 @@ describe("CI native cache snapshots", () => {
 		expect(existsSync(path.join(shared, fixture))).toBe(false);
 	});
 
-	it("keeps the libraries a job read in a full shared snapshot before bakes it did not read", () => {
+	it("keeps the libraries a job read and their member objects ahead of older bakes", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const usedBake = publishBake(root, "a", now);
-		const rust = publishAction(root, "rust-library", "rust", 10, now);
+		const member = publishAction(
+			root,
+			"compiler-overlay-object",
+			"member",
+			10,
+			now - 20 * DAY_MS,
+		);
+		const archive = publishAction(root, "eval-component", "archive", 10, now, ["member"]);
 		publishBake(root, "b", now - DAY_MS);
 		const bakeBytes = "wire a".length + '{"key":"a"}'.length;
 
@@ -318,10 +329,10 @@ describe("CI native cache snapshots", () => {
 		exportSnapshot(shared, root, {
 			part: "shared",
 			usedSinceMs: now - 1_000,
-			maxBytes: 2 * bakeBytes,
+			maxBytes: bakeBytes + 20,
 		});
 
-		expect(snapshotContents(shared)).toEqual(new Set([usedBake, rust]));
+		expect(snapshotContents(shared)).toEqual(new Set([usedBake, archive, member]));
 	});
 
 	it("shares eval components across jobs and retains each job's additional variants", () => {

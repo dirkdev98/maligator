@@ -89,7 +89,8 @@ const NOMINAL_SMOKE_WORKERS = 4;
 const WARM_SMOKE_FUSE_MS = 20_000;
 // Cold CI builds both the development runtime and the eval-enabled Test262 runtime.
 const COLD_SMOKE_FUSE_MS = 900_000;
-// An optional eval runtime links from the overlay objects and bake a CI cache line carries.
+// Warm CI snapshots supply the bake and objects. A runtime source edit still
+// preprocesses the units and recreates the archives; ABI edits can require compilation.
 const SHARD_PREPARATION_SECONDS = 20;
 
 function smokeBudgetForWorkers(workers: number): { warmMs: number; coldMs: number } {

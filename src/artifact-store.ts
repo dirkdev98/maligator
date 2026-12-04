@@ -41,6 +41,8 @@ interface ArtifactActionManifest {
 	action: string;
 	maligatorVersion: string;
 	createdAt: number;
+	/** Intermediate actions a cache snapshot can retain for the next incremental build. */
+	inputActions?: ReadonlyArray<string>;
 	outputs: Array<Omit<ArtifactOutput, "path">>;
 }
 
@@ -248,6 +250,7 @@ export function publishArtifactAction(
 	producer: string,
 	action: string,
 	publications: ReadonlyArray<ArtifactPublication>,
+	inputActions?: ReadonlyArray<string>,
 ): ArtifactAction {
 	if (publications.length === 0) throw new Error("an artifact action needs an output");
 	const names = new Set<string>();
@@ -283,6 +286,7 @@ export function publishArtifactAction(
 		action,
 		maligatorVersion: MALIGATOR_VERSION,
 		createdAt: Date.now(),
+		inputActions,
 		outputs: outputs.map(({ path: _blob, ...output }) => output),
 	};
 	writeFileAtomically(

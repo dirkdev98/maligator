@@ -216,7 +216,6 @@ interface RuntimeSource {
 	layerDirectory: string;
 	logicalPath: string;
 	includeArguments?: Array<string>;
-	/** Overlay objects churn with compiler edits, so CI carries them without runtime objects. */
 	objectStage?: "compiler-overlay-object";
 }
 
@@ -440,7 +439,7 @@ function objectActionKey(
 interface RuntimeObject {
 	source: RuntimeSource;
 	path: string;
-	digest: string;
+	action: string;
 }
 
 interface ProjectedRuntimeSource {
@@ -570,7 +569,7 @@ function ensureRuntimeObjects(
 		);
 		if (cached !== undefined) {
 			const output = artifactOutput(cached, "object.o");
-			results.set(source.path, { source, path: output.path, digest: output.digest });
+			results.set(source.path, { source, path: output.path, action });
 			return [];
 		}
 		const output = path.join(directory, `${artifactDigest(source.path).slice(0, 12)}.o`);
@@ -635,7 +634,7 @@ function ensureRuntimeObjects(
 		results.set(source.path, {
 			source,
 			path: artifact.path,
-			digest: artifact.digest,
+			action,
 		});
 	}
 	return sources.map((source) => results.get(source.path)!);
@@ -702,6 +701,7 @@ function buildRuntimeArchives(
 			RUNTIME_ARCHIVE_PRODUCER,
 			layout.cacheKey,
 			publications,
+			objects.map((object) => object.action),
 		);
 		return archivesFromAction(published);
 	} finally {
@@ -750,6 +750,7 @@ function buildEvalComponent(
 			EVAL_COMPONENT_PRODUCER,
 			layout.cacheKey,
 			[{ name: EVAL_COMPONENT_ARCHIVE, file: archive }],
+			objects.map((object) => object.action),
 		);
 		return artifactOutput(published, EVAL_COMPONENT_ARCHIVE).path;
 	} finally {
