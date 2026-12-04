@@ -2188,6 +2188,10 @@ typedef struct MalVm {
     /** Shared `{ read, written }` layout of Uint8Array setFromBase64/setFromHex results. */
     struct MalShape *uint8_set_from_result_shape;
 
+    /** Shared final layouts of FromPropertyDescriptor's data and accessor descriptors. */
+    struct MalShape *data_descriptor_shape;
+    struct MalShape *accessor_descriptor_shape;
+
     /** Canonical RegExp instance layout: the sole shaped `lastIndex` property. */
     struct MalShape *regexp_instance_shape;
 

@@ -655,43 +655,36 @@ static MalValue mal_builtin_object_define_properties(MalVm *vm, MalValue this_va
 
 /**
  * FromPropertyDescriptor: build the plain descriptor object for a property.
+ *
+ * Both complete descriptor kinds have one fixed key order, so the result is a single
+ * shaped allocation instead of four defines that each walk a shape transition and
+ * regrow the slots. Allocation only requests a safepoint, so the descriptor's values
+ * need no roots between reading `desc` and initializing the cell.
  */
 MalValue mal_builtin_object_descriptor_object(MalVm *vm, MalPropertyDesc desc) {
-    MalValue roots[4] = {
-        mal_value_new_undefined(),
-        desc.value,
-        desc.getter,
-        desc.setter,
+    bool accessor = (desc.flags & MAL_PROPERTY_ACCESSOR) != 0;
+    MalShape **shape = accessor ? &vm->accessor_descriptor_shape : &vm->data_descriptor_shape;
+    if (*shape == nullptr) {
+        MalString *keys[4] = {
+            mal_intrinsic_ascii(vm, (const byte *) (accessor ? "get" : "value")),
+            mal_intrinsic_ascii(vm, (const byte *) (accessor ? "set" : "writable")),
+            mal_intrinsic_ascii(vm, (const byte *) "enumerable"),
+            mal_intrinsic_ascii(vm, (const byte *) "configurable"),
+        };
+        *shape = mal_shape_from_string_keys(&vm->heap, keys, countof(keys));
+    }
+    MalValue values[4] = {
+        accessor ? desc.getter : desc.value,
+        accessor ? desc.setter
+                 : mal_value_new_boolean((desc.flags & MAL_PROPERTY_WRITABLE) != 0),
+        mal_value_new_boolean((desc.flags & MAL_PROPERTY_ENUMERABLE) != 0),
+        mal_value_new_boolean((desc.flags & MAL_PROPERTY_CONFIGURABLE) != 0),
     };
-    MalRootSpan roots_span;
-    // Most standalone descriptor calls still run under their native frame's
-    // no-GC suppression and need no root-list traffic. The bulk descriptors
-    // path deliberately lifts that suppression around Proxy/exotic callbacks;
-    // there, publish descriptor fields before allocating the result object.
-    bool rooted = vm->gc_native_frames == 0;
-    if (rooted) {
-        mal_gc_root(&roots_span, roots, countof(roots));
-    }
-    roots[0] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalObject *result = mal_value_to_object(roots[0]);
-    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-
-    if (desc.flags & MAL_PROPERTY_ACCESSOR) {
-        mal_intrinsic_define_data(vm, result, "get", roots[2], flags);
-        mal_intrinsic_define_data(vm, result, "set", roots[3], flags);
-    } else {
-        mal_intrinsic_define_data(vm, result, "value", roots[1], flags);
-        mal_intrinsic_define_data(vm, result, "writable", mal_value_new_boolean(desc.flags & MAL_PROPERTY_WRITABLE), flags);
-    }
-
-    mal_intrinsic_define_data(vm, result, "enumerable", mal_value_new_boolean(desc.flags & MAL_PROPERTY_ENUMERABLE), flags);
-    mal_intrinsic_define_data(vm, result, "configurable", mal_value_new_boolean(desc.flags & MAL_PROPERTY_CONFIGURABLE), flags);
-
-    MalValue value = roots[0];
-    if (rooted) {
-        mal_gc_unroot(&roots_span);
-    }
-    return value;
+    MAL_PERF_COUNT(object_shaped_creations);
+    MalObject *prototype =
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    return mal_value_from_object(
+        mal_object_new_shaped(&vm->heap, prototype, *shape, values, countof(values)));
 }
 
 MalValue mal_builtin_object_parsed_descriptor_object(
@@ -1769,7 +1762,12 @@ static MalValue mal_builtin_object_create(MalVm *vm, MalValue this_value, const 
         properties = mal_builtin_object_box_primitive(vm, properties);
     }
 
-    MalValue result = mal_value_from_object(mal_object_new(&vm->heap, prototype));
+    // The compiler sizes literals and constructor receivers, but not the fields a
+    // caller adds to this object, such as an Object.assign onto it. Growth from an
+    // empty cell would move them to an external buffer of this size, where every
+    // read takes the non-compact path, so the cell holds them inline instead.
+    MalValue result = mal_value_from_object(
+        mal_object_new_reserved(&vm->heap, prototype, MAL_OBJECT_FIRST_GROWTH_SLOTS));
     if (!mal_value_is_undefined(properties)) {
         if (!mal_builtin_object_define_properties_impl(vm, result, properties)) {
             return mal_value_new_undefined();
