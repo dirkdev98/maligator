@@ -136,6 +136,12 @@ try {
 assert(events.length === 0, "Reflect.construct validates before reading its list");
 assert(reflectDate([11], Date).getTime() === 11, "Reflect.construct target");
 function Custom() {}
+const pattern = Reflect.construct(RegExp, ["ab", "g"], Custom);
+assert(
+	Object.getPrototypeOf(pattern) === Custom.prototype &&
+		RegExp.prototype.test.call(pattern, "abc"),
+	"RegExp uses the supplied newTarget prototype and initializes its matcher",
+);
 const constructed = reflectDate([12], Custom);
 assert(
 	Object.getPrototypeOf(constructed) === Custom.prototype,

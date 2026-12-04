@@ -14876,29 +14876,6 @@ class NativeInstructionEmission {
 			}
 		}
 		if (
-			instruction.operation === "RegExp" &&
-			instruction.construct &&
-			instruction.argumentMode === undefined &&
-			instruction.arguments.length === 2
-		) {
-			const [pattern, flags] = instruction.arguments.map(decodeVmValueOperand);
-			// With two strings, constructing %RegExp% as its own new.target is RegExpCreate:
-			// IsRegExp is false and %RegExp%.prototype is non-writable and non-configurable.
-			if (pattern?.kind === "string" && flags?.kind === "string") {
-				const value = `known_result_${this.ip}`;
-				const patternValue = this.context.relocation.stringValue(pattern.index);
-				const flagsValue = this.context.relocation.stringValue(flags.index);
-				// RegExpCreate refuses under engine.regexp:false; the eval compiler overlay is
-				// baked independently of the application's engine policy.
-				return [
-					`MalValue ${value} = mal_regexp_create(vm, mal_value_to_string(${patternValue}), mal_value_to_string(${flagsValue}));`,
-					this.throwCheck(),
-					`r${instruction.dst} = ${this.callValue(instruction.dst, value)};`,
-					this.callPoll(),
-				];
-			}
-		}
-		if (
 			!instruction.construct &&
 			instruction.argumentMode === undefined &&
 			OBJECT_BRAND_PREDICATES.has(instruction.operation)
@@ -14923,8 +14900,24 @@ class NativeInstructionEmission {
 			const arguments_ =
 				args.length === 0 ? "nullptr" : `((MalValue[]){ ${args.join(", ")} })`;
 			const value = `known_result_${this.ip}`;
+			const receiver = this.boxedOperand(instruction.thisValue);
+			let call = `mal_vm_call_known_native(vm, ${knownNativeEntries()[knownOperationIndex(instruction.operation)!]}, ${knownOperationIndex(instruction.operation)}, ${receiver}, ${arguments_}, ${args.length}, ${knownOperationFlags(instruction)})`;
+			if (
+				instruction.operation === "RegExp" &&
+				instruction.construct &&
+				instruction.argumentMode === undefined &&
+				args.length === 2
+			) {
+				const [pattern, flags] = instruction.arguments.map(decodeVmValueOperand);
+				if (pattern?.kind === "string" && flags?.kind === "string") {
+					// RegExpCreate checks the engine policy and selects the intrinsic prototype.
+					// Reflect.construct can request a different prototype through new.target.
+					const direct = `mal_regexp_create(vm, mal_value_to_string(${args[0]}), mal_value_to_string(${args[1]}))`;
+					call = `${receiver} == vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR] ? ${direct} : ${call}`;
+				}
+			}
 			const fallback = [
-				`MalValue ${value} = mal_vm_call_known_native(vm, ${knownNativeEntries()[knownOperationIndex(instruction.operation)!]}, ${knownOperationIndex(instruction.operation)}, ${this.boxedOperand(instruction.thisValue)}, ${arguments_}, ${args.length}, ${knownOperationFlags(instruction)});`,
+				`MalValue ${value} = ${call};`,
 				this.throwCheck(),
 				`r${instruction.dst} = ${this.callValue(instruction.dst, value)};`,
 				this.callPoll(),
