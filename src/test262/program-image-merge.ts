@@ -412,6 +412,7 @@ function cloneInstruction(
 				ownerFunctionIndex: shifted(instruction.ownerFunctionIndex, base.function),
 			};
 		case "READ_SERVICE_EPOCH":
+		case "CHECKED_INT32_ADD":
 		case "GUARD_SERVICE_EPOCH":
 		case "GUARD_SEMANTIC_EPOCH":
 		case "GUARD_BOUND_FUNCTION":

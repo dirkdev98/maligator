@@ -1205,6 +1205,32 @@ describe("program-image-codec", () => {
 			).toThrow(/invalid precise sum operands/);
 	});
 
+	it("preserves checked integer addition operands and rejects aliased outputs", () => {
+		const operation = {
+			opcode: "CHECKED_INT32_ADD",
+			dst: 1,
+			success: 0,
+			left: 1,
+			right: 2,
+		} satisfies BytecodeInstruction;
+		const withAddition = (success: number) =>
+			withBytecodeFunctions(definition, [
+				{
+					...mainFn,
+					registerCount: 3,
+					positions: [],
+					instructions: [{ ...operation, success }],
+				},
+			]);
+		const restored = deserializeCompilerArtifact(
+			serializeCompilerArtifact(withAddition(operation.success)),
+		);
+		expect(restored.runtime.functions[0]!.instructions).toEqual([operation]);
+		expect(() => serializeCompilerArtifact(withAddition(operation.dst))).toThrow(
+			/invalid checked integer addition registers/,
+		);
+	});
+
 	it("round-trips closure environment guards for function and per-iteration owners", () => {
 		for (const ownerFunctionIndex of [0, -3]) {
 			const operation = {

@@ -1497,6 +1497,7 @@ export function nativeInstructionEffects(
 				scalarBuiltinInvocationEffects(instruction.operation) !== undefined
 				? nativeStaticPropertyEffects.probe
 				: nativeStaticPropertyEffects.miss;
+		case "CHECKED_INT32_ADD":
 		case "MATH_UNARY_NUMBER":
 		case "MATH_BINARY_NUMBER":
 			return nativeStaticPropertyEffects.probe;
@@ -3163,6 +3164,7 @@ export function vmNativeInstructionMayCaptureStack(
 		case "LOAD_CALLEE":
 		case "GUARD_FUNCTION_INDEX":
 		case "GUARD_BOUND_FUNCTION":
+		case "CHECKED_INT32_ADD":
 		case "GUARD_CLOSURE_ENVIRONMENT":
 		case "LOAD_BOUND_FUNCTION_SLOT":
 		case "GUARD_BASE_CONSTRUCTOR_LAYOUT":

@@ -4405,6 +4405,8 @@ function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) 
 			return `{ .opcode = MAL_OP_LOAD_PRIVATE, .as.load_private = { .dst = ${instruction.dst}, .object = ${instruction.object}, .key = ${instruction.key} } }`;
 		case "GUARD_SERVICE_EPOCH":
 			return `{ .opcode = MAL_OP_GUARD_SERVICE_EPOCH, .as.guard_service_epoch = { .dst = ${instruction.dst}, .epoch = ${instruction.epoch} } }`;
+		case "CHECKED_INT32_ADD":
+			return `{ .opcode = MAL_OP_CHECKED_INT32_ADD, .as.checked_int32_add = { .dst = ${instruction.dst}, .success = ${instruction.success}, .left = ${instruction.left}, .right = ${instruction.right} } }`;
 		case "READ_SERVICE_EPOCH":
 			return `{ .opcode = MAL_OP_READ_SERVICE_EPOCH, .as.read_service_epoch = { .dst = ${instruction.dst} } }`;
 		case "GUARD_SEMANTIC_EPOCH":

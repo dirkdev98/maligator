@@ -3891,6 +3891,17 @@ void mal_vm_interpret(
                 registers[instruction->as.guard_semantic_epoch.dst] = mal_value_new_boolean(mal_vm_guard_semantic_epoch(vm, instruction->as.guard_semantic_epoch.dependencies));
                 MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
+            MAL_VM_CASE(CHECKED_INT32_ADD) {
+                MalValue left = registers[instruction->as.checked_int32_add.left];
+                MalValue right = registers[instruction->as.checked_int32_add.right];
+                i32 result = 0;
+                bool success = mal_value_is_int32(left) && mal_value_is_int32(right) &&
+                    !__builtin_add_overflow(mal_value_to_i32(left), mal_value_to_i32(right), &result);
+                registers[instruction->as.checked_int32_add.dst] = mal_value_from_i32(result);
+                registers[instruction->as.checked_int32_add.success] = mal_value_new_boolean(success);
+                MAL_VM_INTERPRETER_DIRECT_LEAF();
+                continue;
+            }
             MAL_VM_CASE(PROBE_READ) {
                 const i32 *data = frame->function->instruction_data + instruction->as.probe_read.data_offset;
                 MalValue value;

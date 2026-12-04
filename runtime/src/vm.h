@@ -413,6 +413,7 @@ typedef struct MalInstruction {
             i32 dst, success, object, data_offset;
         } probe_read;
 
+        struct { i32 dst, success, left, right; } checked_int32_add;
         struct { i32 dst; } read_service_epoch;
         struct { i32 dst, epoch; } guard_service_epoch;
         struct { i32 dst; u8 dependencies; } guard_semantic_epoch;

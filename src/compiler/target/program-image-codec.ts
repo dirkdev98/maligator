@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 115;
+export const WIRE_VERSION = 116;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -1206,6 +1206,12 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "GUARD_SEMANTIC_EPOCH":
 			w.i32(i.dst);
 			w.u8(GUARDED_SEMANTIC_EPOCH_MASKS[i.family]);
+			return;
+		case "CHECKED_INT32_ADD":
+			w.i32(i.dst);
+			w.i32(i.success);
+			w.i32(i.left);
+			w.i32(i.right);
 			return;
 		case "PROBE_READ":
 			w.i32(i.dst);
@@ -2399,6 +2405,8 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 			return { opcode, dst: r.i32() };
 		case "GUARD_SEMANTIC_EPOCH":
 			return { opcode, dst: r.i32(), family: guardedSemanticEpochFamily(r.u8()) };
+		case "CHECKED_INT32_ADD":
+			return { opcode, dst: r.i32(), success: r.i32(), left: r.i32(), right: r.i32() };
 		case "PROBE_READ": {
 			const dst = r.i32(),
 				success = r.i32(),

@@ -19452,6 +19452,24 @@ class NativeInstructionEmission {
 						: `r${instruction.dst} = mal_ops_number_value(${epoch});`,
 				];
 			}
+			case "CHECKED_INT32_ADD": {
+				const result = `__sum_${this.ip}`;
+				const success = `__sum_ok_${this.ip}`;
+				const condition: Array<string> = [];
+				const inputs = [instruction.left, instruction.right].map((register) => {
+					if (this.reps[register] === "int32") return `r${register}`;
+					const value = this.boxed(register);
+					condition.push(`mal_value_is_int32(${value})`);
+					return `mal_value_to_i32(${value})`;
+				});
+				condition.push(`!__builtin_add_overflow(${inputs[0]}, ${inputs[1]}, &${result})`);
+				return [
+					`i32 ${result} = 0;`,
+					`bool ${success} = ${condition.join(" && ")};`,
+					this.storeNumber(instruction.dst, result),
+					this.storeBoolean(instruction.success, success),
+				];
+			}
 			case "PROBE_READ": {
 				const loaded = `__probe_value_${this.ip}`,
 					success = `__probe_success_${this.ip}`;

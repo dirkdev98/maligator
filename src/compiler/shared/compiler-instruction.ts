@@ -1278,6 +1278,11 @@ type CompilerOperation =
 			registers: [number];
 	  }
 	| {
+			/** Only a successful sum can be committed. A miss returns an i32 without coercing either operand. */
+			type: "checkedInt32Add";
+			registers: [number, number, number, number];
+	  }
+	| {
 			/** A miss is non-observable and must enter the original JavaScript continuation. */
 			type: "probeRead";
 			registers: [number, number, number, number];

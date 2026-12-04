@@ -150,6 +150,7 @@ export const BYTECODE_OPERATIONS = [
 	"ENV_SAVE",
 	"ENV_RESTORE",
 	"GUARD_CLOSURE_ENVIRONMENT",
+	"CHECKED_INT32_ADD",
 ] as const;
 
 export function generateBytecodeOperationInclude(): string {

@@ -1507,6 +1507,13 @@ export type BytecodeInstruction =
 			key: number;
 			value: number;
 	  }
+	| {
+			opcode: "CHECKED_INT32_ADD";
+			dst: number;
+			success: number;
+			left: number;
+			right: number;
+	  }
 	| { opcode: "READ_SERVICE_EPOCH"; dst: number }
 	| { opcode: "GUARD_SERVICE_EPOCH"; dst: number; epoch: number }
 	| { opcode: "GUARD_SEMANTIC_EPOCH"; dst: number; family: GuardedSemanticEpochFamily }
@@ -1679,6 +1686,7 @@ export function vmInstructionWriteRegisters(
 			return [instruction.valueDst, instruction.doneDst];
 		case "LOAD_STATIC_ARGUMENT":
 			return [instruction.dst, instruction.fallback];
+		case "CHECKED_INT32_ADD":
 		case "PROBE_READ":
 			return [instruction.dst, instruction.success];
 		case "WITH_SET":
@@ -2504,6 +2512,22 @@ export function validateRuntimeImageMetadata(definition: RuntimeImage): void {
 					instruction.methodFunctionIndex >= definition.functionCount
 				)
 					throw new RangeError("invalid constructor layout guard");
+				continue;
+			}
+			if (instruction.opcode === "CHECKED_INT32_ADD") {
+				if (
+					instruction.dst === instruction.success ||
+					[
+						instruction.dst,
+						instruction.success,
+						instruction.left,
+						instruction.right,
+					].some(
+						(register) =>
+							!isNonnegativeSafeInteger(register) || register >= fn.registerCount,
+					)
+				)
+					throw new RangeError("invalid checked integer addition registers");
 				continue;
 			}
 			if (instruction.opcode === "PROBE_READ") {
@@ -5278,6 +5302,10 @@ function lowerInstructionToBytecodeInstruction(
 				dst: instruction.registers[0],
 				family: instruction.family,
 			};
+		case "checkedInt32Add": {
+			const [dst, success, left, right] = instruction.registers;
+			return { opcode: "CHECKED_INT32_ADD", dst, success, left, right };
+		}
 		case "probeRead":
 			return {
 				opcode: "PROBE_READ",

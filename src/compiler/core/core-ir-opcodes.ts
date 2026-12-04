@@ -67,6 +67,7 @@ const NO_OUTPUT = new Set<CoreOpcode>([
 
 const TWO_OUTPUTS = new Set<CoreOpcode>([
 	"withResolveBase",
+	"checkedInt32Add",
 	"probeRead",
 	"await",
 	"getAsyncIterator",
@@ -83,6 +84,7 @@ const GC_FREE = new Set<CoreOpcode>([
 	"guardSemanticEpoch",
 	"guardServiceEpoch",
 	"readServiceEpoch",
+	"checkedInt32Add",
 	"probeRead",
 	"baseConstructResult",
 	"createBigint",
@@ -209,6 +211,7 @@ const DISCARDABLE = new Set<CoreOpcode>([
 	"guardSemanticEpoch",
 	"guardServiceEpoch",
 	"readServiceEpoch",
+	"checkedInt32Add",
 	"probeRead",
 	"baseConstructResult",
 	"createBigint",
@@ -518,6 +521,7 @@ function opcodeCallTransfer(opcode: CoreOpcode): CoreOpcodeCallTransfer | undefi
 
 /** Operands inspected without anything retaining the reference passed in. */
 const OBSERVES_OPERANDS = new Set<CoreOpcode>([
+	"checkedInt32Add",
 	"stringConcatLength",
 	"concatStrings",
 	"baseConstructResult",
@@ -540,6 +544,7 @@ const OBSERVES_OPERANDS = new Set<CoreOpcode>([
  * can be held weakly and `loadIntrinsic` therefore cannot join this set.
  */
 const RESULT_CANNOT_BE_HELD_WEAKLY = new Set<CoreOpcode>([
+	"checkedInt32Add",
 	"stringConcatLength",
 	"concatStrings",
 	"preciseNumberSum",
@@ -676,6 +681,7 @@ const INPUT_ARITIES = {
 	loadLocal: [0, 0],
 	loadNewTarget: [0, 0],
 	loadPrivate: [2, 3],
+	checkedInt32Add: [2, 2],
 	probeRead: [2, 2],
 	readServiceEpoch: [0, 0],
 	guardServiceEpoch: [1, 1],

@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 115u
+#define WIRE_VERSION 116u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -1135,6 +1135,13 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->as.guard_semantic_epoch.dst = rd_i32(r);
             o->as.guard_semantic_epoch.dependencies = rd_u8(r);
             return;
+        case WIRE_CHECKED_INT32_ADD:
+            o->opcode = MAL_OP_CHECKED_INT32_ADD;
+            o->as.checked_int32_add.dst = rd_i32(r);
+            o->as.checked_int32_add.success = rd_i32(r);
+            o->as.checked_int32_add.left = rd_i32(r);
+            o->as.checked_int32_add.right = rd_i32(r);
+            return;
         case WIRE_PROBE_READ: {
             o->opcode = MAL_OP_PROBE_READ;
             o->as.probe_read.dst = rd_i32(r);
@@ -1742,6 +1749,9 @@ static bool mal_loaded_instruction_writes_register(
         case MAL_OP_LOAD_STATIC_ARGUMENT:
             return instruction->as.load_static_argument.dst == target_register ||
                 instruction->as.load_static_argument.fallback == target_register;
+        case MAL_OP_CHECKED_INT32_ADD:
+            return instruction->as.checked_int32_add.dst == target_register ||
+                instruction->as.checked_int32_add.success == target_register;
         case MAL_OP_PROBE_READ:
             return instruction->as.probe_read.dst == target_register || instruction->as.probe_read.success == target_register;
         MAL_WRITES_DST(MAL_OP_GUARD_SERVICE_EPOCH, guard_service_epoch);
@@ -3209,6 +3219,12 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
             } else if (instruction->opcode == MAL_OP_GUARD_SEMANTIC_EPOCH) {
                 const u8 known = MAL_SEMANTIC_DEPENDENCY_WATCHED_METHODS | MAL_SEMANTIC_DEPENDENCY_ARRAY_ELEMENTS | MAL_SEMANTIC_DEPENDENCY_ARRAY_ITERATION | MAL_SEMANTIC_DEPENDENCY_GENERATOR_PROTOCOL | MAL_SEMANTIC_DEPENDENCY_PRIMORDIAL_BINDINGS;
                 if (instruction->as.guard_semantic_epoch.dst < 0 || instruction->as.guard_semantic_epoch.dst >= fn->register_count || instruction->as.guard_semantic_epoch.dependencies == 0 || (instruction->as.guard_semantic_epoch.dependencies & ~known) != 0) r.ok = false;
+            } else if (instruction->opcode == MAL_OP_CHECKED_INT32_ADD) {
+                const i32 registers[] = { instruction->as.checked_int32_add.dst, instruction->as.checked_int32_add.success,
+                    instruction->as.checked_int32_add.left, instruction->as.checked_int32_add.right };
+                if (registers[0] == registers[1]) r.ok = false;
+                for (u32 index = 0; index < 4; index++)
+                    if (registers[index] < 0 || registers[index] >= fn->register_count) r.ok = false;
             } else if (instruction->opcode == MAL_OP_PROBE_READ) {
                 i32 offset = instruction->as.probe_read.data_offset;
                 if (offset < 0 || offset > fn->instruction_data_count - 4) { r.ok = false; continue; }
