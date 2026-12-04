@@ -375,33 +375,16 @@ MalArrayObject *mal_array_object_new_from_values_slow(
     MalHeap *heap, MalObject *prototype, const MalValue *values, u32 count
 );
 
-/** Inputs must remain rooted across allocation. No safepoint occurs between
- * reserving capacity and initializing every published dense element. Young cells
- * need no remembered-set updates; black/old allocations retain their card barriers.
- * Inlined so a literal whose elements fit the cell settles its size class and
- * copy at compile time. */
-static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_from_values(
-    MalHeap *heap, MalObject *prototype, const MalValue *values, u32 count
+/* Small arrays reserve their dense vector in the cell. Keeping the common four-slot
+ * capacity constant also fixes the allocator size class for a dynamic small length. */
+static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_inline_values(
+    MalHeap *heap, MalObject *prototype, u32 length, u32 inline_capacity, const MalValue *values
 ) {
-#if MAL_PERF_STATS
-    // Stats builds observe each element through the out-of-line constructor.
-    return mal_array_object_new_from_values_slow(heap, prototype, values, count);
-#else
-    u32 inline_capacity = count <= 4 ? 4 : (count + 1) & ~1u;
-    MalHeapHeader *cell = count > MAL_ARRAY_INLINE_CAPACITY_MAX ? nullptr
-        : mal_heap_cell_take(
-            heap, sizeof(MalArrayObject) + sizeof(MalValue) * inline_capacity,
-            MAL_HEAP_ARRAY_OBJECT);
-    if (__builtin_expect(cell == nullptr, 0)) {
-        if (count > MAL_ARRAY_INLINE_CAPACITY_MAX) {
-            return mal_array_object_new_from_values_slow(heap, prototype, values, count);
-        }
-        cell = mal_heap_alloc_slow(heap,
-            sizeof(MalArrayObject) + sizeof(MalValue) * inline_capacity, MAL_HEAP_ARRAY_OBJECT);
-    }
-    MalArrayObject *array = (MalArrayObject *) cell;
+    MalArrayObject *array = mal_heap_alloc_uninitialized(
+        heap, sizeof(MalArrayObject) + sizeof(MalValue) * inline_capacity, MAL_HEAP_ARRAY_OBJECT);
     MalHeapHeader header = array->object.header;
-    MalValue *elements = count == 0 ? nullptr : mal_array_object_inline_elements(array);
+    MalValue *elements = mal_array_object_inline_elements(array);
+    u32 count = values == nullptr ? 0 : length;
     *array = (MalArrayObject) {
         .object = {
             .header = header,
@@ -410,14 +393,15 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
             .shape = mal_shape_root(heap),
         },
         .object_storage = {.prototype = prototype},
-        .elements = elements,
-        .length = count,
-        .capacity = count == 0 ? 0 : inline_capacity,
+        .elements = length == 0 ? nullptr : elements,
+        .length = length,
+        .capacity = length == 0 ? 0 : inline_capacity,
         .dense_count = count,
         .length_writable = true,
         .dense_elements_writable = true,
         .dense_elements_configurable = true,
         .inline_capacity = inline_capacity,
+        .dense_pointer_free = true,
     };
     mal_object_mark_as_prototype(prototype);
     bool pointer_free = true;
@@ -426,14 +410,28 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         pointer_free = pointer_free && !mal_value_is_heap(values[index]);
     }
     array->dense_pointer_free = pointer_free;
-    // Incremental major marking allocates black/old cells; those still need cards.
-    if (mal_heap_mark_is_old(header.mark)) {
-        for (u32 index = 0; index < count; index++) {
-            mal_gc_card(&array->object.header, values[index]);
-        }
+    // Concurrent readers may see spare slots across a later layout change.
+    if (count < inline_capacity && heap->concurrent_objects) {
+        memset(elements + count, 0, sizeof(MalValue) * (inline_capacity - count));
+    }
+    if (!pointer_free && mal_heap_mark_is_old(header.mark)) {
+        for (u32 index = 0; index < count; index++) mal_gc_card(&array->object.header, values[index]);
     }
     return array;
+}
+
+/** Inputs must remain rooted across allocation. No safepoint separates the
+ * initialization of the cell and its dense elements. */
+static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_from_values(
+    MalHeap *heap, MalObject *prototype, const MalValue *values, u32 count
+) {
+#if !MAL_PERF_STATS
+    if (count <= 4) return mal_array_object_new_inline_values(heap, prototype, count, 4, values);
+    if (count <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        return mal_array_object_new_inline_values(heap, prototype, count, (count + 1) & ~1u, values);
+    }
 #endif
+    return mal_array_object_new_from_values_slow(heap, prototype, values, count);
 }
 
 MalArrayObject *mal_array_object_new_reserved(
@@ -503,39 +501,13 @@ MalArrayObject *mal_array_object_new_with_length_slow(
 static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_with_length(
     MalHeap *heap, MalObject *prototype, u32 length
 ) {
-#if MAL_PERF_STATS
-    return mal_array_object_new_with_length_slow(heap, prototype, length);
-#else
-    u32 inline_capacity = length <= 4 ? 4 : (length + 1) & ~1u;
-    MalHeapHeader *cell = length > MAL_ARRAY_INLINE_CAPACITY_MAX ? nullptr
-        : mal_heap_cell_take(
-            heap, sizeof(MalArrayObject) + sizeof(MalValue) * inline_capacity,
-            MAL_HEAP_ARRAY_OBJECT);
-    if (__builtin_expect(cell == nullptr, 0)) {
-        return mal_array_object_new_with_length_slow(heap, prototype, length);
+#if !MAL_PERF_STATS
+    if (length <= 4) return mal_array_object_new_inline_values(heap, prototype, length, 4, nullptr);
+    if (length <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        return mal_array_object_new_inline_values(heap, prototype, length, (length + 1) & ~1u, nullptr);
     }
-    MalArrayObject *array = (MalArrayObject *) cell;
-    MalHeapHeader header = array->object.header;
-    *array = (MalArrayObject) {
-        .object = {
-            .header = header,
-            .extensible = true,
-            .storage_kind = MAL_OBJECT_DEFERRED,
-            .shape = mal_shape_root(heap),
-        },
-        .object_storage = {.prototype = prototype},
-        .elements = length == 0 ? nullptr : mal_array_object_inline_elements(array),
-        .length = length,
-        .capacity = length == 0 ? 0 : inline_capacity,
-        .length_writable = true,
-        .dense_elements_writable = true,
-        .dense_elements_configurable = true,
-        .inline_capacity = inline_capacity,
-        .dense_pointer_free = true,
-    };
-    mal_object_mark_as_prototype(prototype);
-    return array;
 #endif
+    return mal_array_object_new_with_length_slow(heap, prototype, length);
 }
 
 static inline u32 mal_array_object_length(const MalArrayObject *array) {

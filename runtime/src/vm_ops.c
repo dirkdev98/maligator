@@ -1269,7 +1269,7 @@ void mal_op_create_object_shaped(MalCallable *callable, const MalInstruction *in
         mal_vm_create_object_shaped(callable->vm, shape, values, count);
 }
 
-MalValue mal_vm_op_create_array(MalVm *vm, i32 length) {
+MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length) {
     MalArrayObject *array = mal_array_object_new(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])

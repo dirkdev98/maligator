@@ -4736,7 +4736,14 @@ static inline __attribute__((always_inline)) MalValue mal_vm_create_object_shape
     return mal_value_from_object((MalObject *) cell);
 }
 
-MalValue mal_vm_op_create_array(MalVm *vm, i32 length);
+MalValue mal_vm_op_create_array_sparse(MalVm *vm, i32 length);
+
+static inline __attribute__((always_inline)) MalValue mal_vm_op_create_array(MalVm *vm, i32 length) {
+    // A literal with a long elision needs only its logical length until the first store.
+    if ((u32) length > MAL_ARRAY_INLINE_CAPACITY_MAX) return mal_vm_op_create_array_sparse(vm, length);
+    return mal_value_from_array_object(mal_array_object_new_with_length(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), (u32) length));
+}
 MalValue mal_vm_instantiate_literal_template(MalVm *vm, i32 template_offset, i32 cache_slot);
 #define MAL_STATIC_DATA_QUERY_POLL_INTERVAL 1024u
 MalValue mal_vm_query_static_data(MalVm *vm, i32 template_offset, i32 query_kind, MalValue needle, MalValue from_index);
