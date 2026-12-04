@@ -6177,19 +6177,18 @@ MalTypeofResult mal_vm_typeof_result(MalValue value) {
     return MAL_TYPEOF_NUMBER;
 }
 
-static const byte *mal_vm_typeof_tag(MalTypeofResult result) {
-    switch (result) {
-        case MAL_TYPEOF_UNDEFINED: return "undefined";
-        case MAL_TYPEOF_OBJECT: return "object";
-        case MAL_TYPEOF_BOOLEAN: return "boolean";
-        case MAL_TYPEOF_NUMBER: return "number";
-        case MAL_TYPEOF_STRING: return "string";
-        case MAL_TYPEOF_SYMBOL: return "symbol";
-        case MAL_TYPEOF_BIGINT: return "bigint";
-        case MAL_TYPEOF_FUNCTION: return "function";
-        case MAL_TYPEOF_RESULT_COUNT: break;
-    }
-    return "undefined";
+static MalValue mal_vm_typeof_string(MalVm *vm, MalValue value) {
+    static const byte tags[MAL_TYPEOF_RESULT_COUNT][sizeof("undefined")] = {
+        [MAL_TYPEOF_UNDEFINED] = "undefined",
+        [MAL_TYPEOF_OBJECT] = "object",
+        [MAL_TYPEOF_BOOLEAN] = "boolean",
+        [MAL_TYPEOF_NUMBER] = "number",
+        [MAL_TYPEOF_STRING] = "string",
+        [MAL_TYPEOF_SYMBOL] = "symbol",
+        [MAL_TYPEOF_BIGINT] = "bigint",
+        [MAL_TYPEOF_FUNCTION] = "function",
+    };
+    return mal_value_from_string(mal_intrinsic_static_ascii(vm, tags[mal_vm_typeof_result(value)]));
 }
 
 // Value-returning core of a unary operator, shared by mal_op_unary and the
@@ -6215,9 +6214,6 @@ MalValue mal_vm_unary_op(MalVm *vm, MalUnaryOp op, MalValue value) {
         f64 unit = op == MAL_UNARY_INCREMENT ? 1.0 : -1.0;
         return mal_value_from_f64_convert_nan(mal_ops_to_number(value) + unit);
     }
-    // `!`, typeof, and the unary numeric ops all need an object operand reduced
-    // to a primitive first; only the numeric ops require a *numeric* primitive,
-    // so route just those through ToNumeric (which also throws on a Symbol).
     if (op == MAL_UNARY_NEGATE || op == MAL_UNARY_PLUS || op == MAL_UNARY_BIT_NOT) {
         if (mal_value_is_object(value) || mal_value_is_symbol(value)) {
             if (!mal_vm_to_numeric(vm, value, &value)) {
@@ -6260,14 +6256,8 @@ MalValue mal_vm_unary_op(MalVm *vm, MalUnaryOp op, MalValue value) {
             }
             return mal_value_from_string(string);
         }
-        case MAL_UNARY_TYPEOF: {
-            const byte *tag = mal_vm_typeof_tag(mal_vm_typeof_result(value));
-            usize length = 0;
-            while (tag[length] != '\0') {
-                length++;
-            }
-            return mal_value_from_string(mal_string_new_ascii(&vm->heap, tag, length));
-        }
+        case MAL_UNARY_TYPEOF:
+            return mal_vm_typeof_string(vm, value);
         case MAL_UNARY_TO_NUMERIC:
         case MAL_UNARY_INCREMENT:
         case MAL_UNARY_DECREMENT:
@@ -10881,8 +10871,7 @@ MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 que
     if (lexical) value = mal_vm_op_load_global_property(vm, name_string_index);
     else mal_vm_get_property(vm, global, key, &value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
-    const byte *tag = mal_vm_typeof_tag(mal_vm_typeof_result(value));
-    return mal_value_from_string(mal_intrinsic_ascii(vm, tag));
+    return mal_vm_typeof_string(vm, value);
 }
 
 void mal_op_global_binding_query(MalCallable *callable, const MalInstruction *instruction) {
