@@ -1,0 +1,48 @@
+// Radix digits and short decimal texts take shared-string and allocation-free paths;
+// their neighbours must keep the general algorithms' results.
+const lines = [];
+const show = (value) => (Object.is(value, -0) ? "-0" : String(value));
+
+const digitInputs = [0, -0, 1, 7, 9, 10, 15, 35, 36, -1, -7, NaN, Infinity, -Infinity];
+// Halves terminate after one digit in an even radix.
+const halves = [0.5, -0.5, 1.5, 35.5];
+for (let radix = 2; radix <= 36; radix++) {
+	const texts = [];
+	for (const value of radix % 2 === 0 ? [...digitInputs, ...halves] : digitInputs)
+		texts.push(value.toString(radix));
+	lines.push(`${radix}: ${texts.join(" ")}`);
+}
+let counter = 0;
+for (let i = 0; i < 40; i++) counter += (i % 36).toString(36).length;
+lines.push(`digits ${counter}`);
+
+const decimalTexts = [
+	"10",
+	"0",
+	"-0",
+	"+0",
+	"+7",
+	"-12",
+	"007",
+	"123456789",
+	"1234567890",
+	"-999999999",
+	"1e3",
+	"1.5",
+	" 5",
+	"5 ",
+	"",
+	"-",
+	"+",
+	"0x1f",
+	"12abc",
+	" 7",
+	"٣",
+];
+for (const text of decimalTexts) {
+	lines.push(
+		`${JSON.stringify(text)} ${show(parseFloat(text))} ${show(Number.parseFloat(text))} ${show(parseInt(text))}`,
+	);
+}
+
+console.log(lines.join("\n"));

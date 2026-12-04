@@ -25,9 +25,9 @@ MalValue mal_ops_string_range_to_number(MalString *string, usize offset, usize l
 
 /**
  * The value of a flat Latin-1 string of one to nine ASCII digits after an optional
- * sign, the shape of most numeric text. StringToNumber and base-10 parseInt agree on
- * it, and it always fits an int32. Every other form, including "-0", whitespace and
- * ropes, returns false so callers keep their grammar.
+ * sign, the shape of most numeric text. StringToNumber, base-10 parseInt and
+ * parseFloat agree on it, and it always fits an int32. Every other form, including
+ * "-0", whitespace and ropes, returns false so callers keep their grammar.
  */
 static inline bool mal_ops_string_try_small_decimal(const MalString *string, i32 *out) {
     u32 length = string->length;

@@ -375,6 +375,10 @@ f64 mal_builtin_parse_int_string(MalValue source, f64 radix) {
 }
 
 f64 mal_builtin_parse_float_string(MalValue source) {
+    i32 small;
+    if (mal_ops_string_try_small_decimal(mal_value_to_string(source), &small)) {
+        return small;
+    }
     return mal_builtin_parse_float_range(source, 0, mal_string_length(mal_value_to_string(source)));
 }
 
