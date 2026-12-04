@@ -1480,6 +1480,8 @@ function fastInstruction(
 			return `__fast_r${op.dst} = mal_value_new_boolean(mal_vm_guard_semantic_epoch(vm, ${GUARDED_SEMANTIC_EPOCH_MASKS[op.family]}));`;
 		case "LOAD_BOUND_FUNCTION_SLOT":
 			return `__fast_r${op.dst} = mal_vm_load_bound_function_slot(__fast_r${op.callee}, ${op.slot});`;
+		case "HAS_PRIVATE":
+			return `if (!mal_vm_try_has_private(__fast_r${op.object}, __fast_r${op.key}, false, &__fast_r${op.dst})) goto __full;`;
 		case "LOAD_PRIVATE": {
 			const site = fastClassSite(input, ip);
 			if (site?.kind !== "slot") return undefined;

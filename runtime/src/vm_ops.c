@@ -11849,24 +11849,13 @@ void mal_op_store_private(MalCallable *callable, const MalInstruction *instructi
 // Shared by the interpreter op and the native backend: the ergonomic brand check
 // `#x in obj`. `#x in <non-object>` throws; otherwise returns the presence boolean.
 MalValue mal_vm_op_has_private(MalVm *vm, MalValue object_value, MalValue key_value) {
-    if (!mal_value_is_object(object_value)) {
-        // `#x in <non-object>` throws (ergonomic brand check step 6).
-        mal_vm_throw_error(
-            vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot use 'in' to check for a private member of a non-object"
-        );
-        return mal_value_new_undefined();
-    }
-
-    // The hint that PrivateGet uses proves presence; only an absent brand or an
-    // unhinted name pays for the full own-key search.
-    MalValue ignored;
-    if (mal_vm_private_try_load(object_value, key_value, &ignored)) {
-        return mal_value_new_boolean(true);
-    }
-    MalKey key = {.kind = MAL_KEY_SYMBOL, .value = key_value};
-    bool present = mal_object_get_own(mal_value_to_object(object_value), key).present;
-    return mal_value_new_boolean(present);
+    MalValue result;
+    if (mal_vm_try_has_private(object_value, key_value, true, &result)) return result;
+    mal_vm_throw_error(
+        vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Cannot use 'in' to check for a private member of a non-object"
+    );
+    return mal_value_new_undefined();
 }
 
 void mal_op_has_private(MalCallable *callable, const MalInstruction *instruction) {

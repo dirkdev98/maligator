@@ -41,6 +41,7 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_vm_leaf_unobserved",
 	"mal_vm_as_object",
 	"mal_class_receiver",
+	"mal_vm_try_has_private",
 	"mal_vm_callee_has_index",
 	"mal_vm_guard_semantic_epoch",
 	"mal_object_leaf_field_load_shaped",
@@ -266,6 +267,17 @@ it.each([false, true])(
 		expect(lines.join("\n")).not.toContain("mal_vm_op_load_private(");
 	},
 );
+
+it("admits private brand tests in a noncollecting entry", () => {
+	const lines = fastEntry(
+		body([
+			{ opcode: "HAS_PRIVATE", dst: 2, object: 0, key: 1 },
+			{ opcode: "RETURN", value: 2 },
+		]),
+	);
+	expect(lines).toBeDefined();
+	expect(unexpectedHelpers(lines!)).toEqual([]);
+});
 
 it("keeps function identity guards noncollecting inside a fast entry", () => {
 	const lines = fastEntry(

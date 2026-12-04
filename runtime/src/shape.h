@@ -94,6 +94,8 @@ static inline MalShape *mal_shape_root(MalHeap *heap) {
  */
 MalShape *mal_shape_dictionary_empty(void);
 
+#define MAL_SHAPE_FIND_INDEX_THRESHOLD 4
+
 /** Multi-property shape lookup through the shape's own hashed key index. */
 i32 mal_shape_find_wide(
     const MalShape *shape, MalKey key, MalShapeFindCaller caller);

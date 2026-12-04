@@ -25,7 +25,6 @@ static inline void mal_shape_publish_fence(void) {
 
 #define MAL_SHAPE_TRANSITION_INDEX_THRESHOLD 8
 // Below this width a linear scan of the props beats hashing the key.
-#define MAL_SHAPE_FIND_INDEX_THRESHOLD 4
 
 /* Open addressing over the props: an entry holds the key's 32-bit hash above the
  * prop index plus one, so zero marks an empty slot and most mismatches never load

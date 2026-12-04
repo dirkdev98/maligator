@@ -5033,6 +5033,24 @@ static inline bool mal_vm_private_try_load(
     return hit;
 }
 
+/** A leaf can read an existing shape index, but building one belongs to the framed path. */
+static inline bool mal_vm_try_has_private(
+    MalValue receiver, MalValue key, bool allow_index_build, MalValue *out
+) {
+    if (!mal_value_is_object(receiver)) return false;
+    MalValue ignored;
+    if (mal_vm_private_try_load(receiver, key, &ignored)) {
+        *out = MAL_VALUE_TRUE;
+    } else {
+        const MalObject *object = mal_value_to_object(receiver);
+        if (!allow_index_build && object->shape->inline_count >= MAL_SHAPE_FIND_INDEX_THRESHOLD &&
+            object->shape->find_index == nullptr) return false;
+        const MalKey name = {.kind = MAL_KEY_SYMBOL, .value = key};
+        *out = mal_value_new_boolean(mal_object_get_own(object, name).present);
+    }
+    return true;
+}
+
 /** PrivateSet of an installed private data element through its name's hint. */
 static inline bool mal_vm_private_try_store(
     MalValue object_value, MalValue key_value, MalValue value

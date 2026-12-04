@@ -42,6 +42,19 @@ show("for-in", forIn.join(","));
 show("clone", JSON.stringify(structuredClone(point)));
 show("brand", `${Point.has(point)} ${Point.has({ z: 3 })}`);
 
+const wrappedPoint = new Proxy(point, {
+	has() {
+		throw new Error("private presence invoked a proxy trap");
+	},
+});
+show("wrapped brand", Point.has(wrappedPoint));
+try {
+	Point.has(1);
+	show("primitive brand", "returned");
+} catch (error) {
+	show("primitive brand", error.name);
+}
+
 Object.freeze(point);
 point.move(10);
 show("frozen write", `${point.sum} ${Object.isFrozen(point)}`);
