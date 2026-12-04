@@ -6981,6 +6981,30 @@ static inline bool mal_vm_can_overwrite_data(u8 flags) {
         MAL_PROPERTY_WRITABLE;
 }
 
+bool mal_vm_array_try_create_dense_index(
+    MalArrayObject *arr, u32 index, MalValue value, const MalObject *clean_prototype
+) {
+    MalKey key = mal_key_index(index);
+    // An intact intrinsic tail contains no indexed property. Only the links
+    // before it can intercept this [[Set]].
+    for (const MalObject *cursor = mal_object_prototype(&arr->object);
+         cursor != nullptr && cursor != clean_prototype; cursor = mal_object_prototype(cursor)) {
+        // A Proxy can intercept even an absent index. Other exotics can synthesize
+        // indexed descriptors that ordinary property storage cannot see.
+        if (cursor->header.type != MAL_HEAP_OBJECT && cursor->header.type != MAL_HEAP_ARRAY_OBJECT) {
+            return false;
+        }
+        MalPropertyLookup own = mal_object_get_own(cursor, key);
+        if (own.present) {
+            if (!mal_vm_can_overwrite_data(own.desc.flags)) return false;
+            break;
+        }
+    }
+    if (mal_array_object_dense_store(arr, index, value) != MAL_ARRAY_DENSE_APPLIED) return false;
+    if (index >= arr->length) arr->length = index + 1;
+    return true;
+}
+
 static void mal_vm_update_mapped_parameter(MalArgumentsObject *arguments, MalKey key, MalValue value) {
     i32 slot = mal_arguments_object_mapped_slot(arguments, key);
     if (slot >= 0) {
@@ -7056,39 +7080,10 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
         }
     }
 
-    // Fast paths for an integer-index [[Set]] of a dense array (target is receiver),
-    // skipping the prototype-chain resolve(s) the slow path performs.
-    if (target == receiver && key.kind == MAL_KEY_INDEX &&
-        mal_value_heap_type(target) == MAL_HEAP_ARRAY_OBJECT) {
-        MalArrayObject *array = (MalArrayObject *) mal_value_to_object(target);
+    if (target == receiver && key.kind == MAL_KEY_INDEX && mal_value_is_array_object(target)) {
         u32 index = mal_key_index_value(key);
-        if (index < UINT32_MAX) {
-            // (a) Overwrite of a present element: an own writable data property shadows
-            // any inherited accessor, so this is sound regardless of the prototype
-            // chain or the protector.
-            if (mal_array_object_dense_has(array, index) &&
-                array->dense_elements_writable) {
-                return mal_array_object_dense_store(array, index, value) ==
-                    MAL_ARRAY_DENSE_APPLIED;
-            }
-            // (b) Fresh-index store (append / hole-fill): sound to store directly only
-            // when no inherited indexed setter can intercept — the array keeps the
-            // default %Array.prototype% and the fast-elements protector holds — and it
-            // is extensible with a writable length (else the slow path must reject or
-            // handle length specially). A too-sparse index (NEEDS_TABLE) falls through.
-            if (!array->dense_deopted && mal_vm_array_elements_intact(vm) &&
-                array->object.extensible && array->length_writable &&
-                mal_object_prototype(&array->object) ==
-                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-                if (mal_array_object_dense_store(array, index, value) ==
-                    MAL_ARRAY_DENSE_APPLIED) {
-                    if (index >= array->length) {
-                        array->length = index + 1;
-                    }
-                    return true;
-                }
-            }
-        }
+        if (index < UINT32_MAX &&
+            mal_vm_array_try_store_proven_index(mal_value_to_array_object(target), index, value)) return true;
     }
 
     bool own_present;
@@ -9867,39 +9862,6 @@ static void mal_vm_op_store_property_keyed(
             // check, then drop the write without creating an ordinary property.
             mal_typed_array_object_set(vm, array, UINT32_MAX, value);
             return;
-        }
-    }
-
-    // Fast paths for an integer-index store of a dense array — the arr[i]=v hot path —
-    // skipping the prototype-chain resolve(s) the slow path below performs.
-    if (key.kind == MAL_KEY_INDEX && mal_value_heap_type(object_value) == MAL_HEAP_ARRAY_OBJECT) {
-        MalArrayObject *array = (MalArrayObject *) mal_value_to_object(object_value);
-        u32 index = mal_key_index_value(key);
-        if (index < UINT32_MAX) {
-            // Overwrite of a present element: an own writable data property shadows
-            // any inherited accessor — sound regardless of the prototype / protector.
-            if (mal_array_object_dense_has(array, index) &&
-                array->dense_elements_writable &&
-                mal_array_object_dense_store(array, index, value) ==
-                    MAL_ARRAY_DENSE_APPLIED) {
-                return;
-            }
-            // Fresh-index store (append / hole-fill): sound to store directly only when
-            // no inherited indexed setter can intercept (default %Array.prototype% +
-            // the fast-elements protector) and the array is extensible with a writable
-            // length. A too-sparse index (NEEDS_TABLE) falls through to the slow path.
-            if (!array->dense_deopted && mal_vm_array_elements_intact(vm) &&
-                array->object.extensible && array->length_writable &&
-                mal_object_prototype(&array->object) ==
-                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-                if (mal_array_object_dense_store(array, index, value) ==
-                    MAL_ARRAY_DENSE_APPLIED) {
-                    if (index >= array->length) {
-                        array->length = index + 1;
-                    }
-                    return;
-                }
-            }
         }
     }
 

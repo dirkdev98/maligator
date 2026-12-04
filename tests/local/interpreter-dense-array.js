@@ -72,6 +72,12 @@ const fixedLength = [1];
 Object.defineProperty(fixedLength, "length", { writable: false });
 store(fixedLength, 0, 2);
 check(load(fixedLength, 0) === 2, "existing element ignores fixed length");
+delete fixedLength[0];
+store(fixedLength, 0, 4);
+check(
+	Object.hasOwn(fixedLength, 0) && fixedLength[0] === 4,
+	"fixed length permits filling a hole",
+);
 check(
 	throwsTypeError(() => store(fixedLength, 1, 3)) && fixedLength.length === 1,
 	"fixed length rejects append",
@@ -457,6 +463,48 @@ store(custom, 2, 72);
 check(customSetValue === 72 && !Object.hasOwn(custom, 2), "custom prototype hole setter");
 store(custom, 0, 73);
 check(load(custom, 0) === 73, "own element shadows custom prototype");
+
+let trappedStore;
+const indexedPrototype = Object.create(
+	new Proxy(
+		{},
+		{
+			set(target, key, value, receiver) {
+				trappedStore = [key, value, receiver];
+				return true;
+			},
+		},
+	),
+);
+Object.defineProperty(indexedPrototype, 1, {
+	value: 21,
+	writable: true,
+	configurable: true,
+});
+const shadowing = [];
+Object.setPrototypeOf(shadowing, indexedPrototype);
+store(shadowing, 1, 22);
+check(
+	shadowing.length === 2 && shadowing[1] === 22 && indexedPrototype[1] === 21,
+	"a writable inherited index creates an own element before a deeper Proxy",
+);
+Object.defineProperty(indexedPrototype, 1, { writable: false });
+store(shadowing, 1, 23);
+check(shadowing[1] === 23, "an own element shadows a newly read-only prototype index");
+delete shadowing[1];
+check(
+	throwsTypeError(() => store(shadowing, 1, 24)) && !Object.hasOwn(shadowing, 1),
+	"a newly read-only prototype index rejects filling the hole",
+);
+delete indexedPrototype[1];
+store(shadowing, 1, 25);
+check(
+	trappedStore[0] === "1" &&
+		trappedStore[1] === 25 &&
+		trappedStore[2] === shadowing &&
+		!Object.hasOwn(shadowing, 1),
+	"deleting the prototype index exposes the Proxy set trap with the original receiver",
+);
 
 let inheritedGetCalls = 0;
 const frozenInheritedHole = Object.freeze([70, , 72]);

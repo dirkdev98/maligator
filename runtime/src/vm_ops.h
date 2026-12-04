@@ -4004,30 +4004,26 @@ static inline i32 mal_vm_array_try_get_present_index(
     return (f64) integer == index ? mal_vm_array_try_get_present_proven_index(arr, integer, out) : -1;
 }
 
-/**
- * Attempt a dense-vector store of `arr[index] = value`. Returns true when applied
- * (an overwrite of a present element — own data shadows any inherited setter — or a
- * fresh index under the fast-elements protector on the default %Array.prototype% with
- * a writable length); false when the general [[Set]] is required. Never runs user code.
- * Mirrors the dense Array arms of mal_vm_indexed_fast_store_index exactly.
- */
-/** `k` must be an ECMAScript Array index, which excludes UINT32_MAX. */
-static inline bool mal_vm_array_try_store_proven_index(
-    MalArrayObject *arr, u32 k, MalValue value
+bool mal_vm_array_try_create_dense_index(
+    MalArrayObject *arr, u32 index, MalValue value, const MalObject *clean_prototype
+);
+
+/** A writable own element shadows every inherited descriptor. A fresh own index
+ * requires permission from the receiver and its prototype chain. The caller has
+ * proved an Array index below UINT32_MAX. A miss leaves [[Set]] to the caller. */
+static inline __attribute__((always_inline)) bool mal_vm_array_try_store_proven_index(
+    MalArrayObject *arr, u32 index, MalValue value
 ) {
-    if (mal_array_object_dense_has(arr, k) && arr->dense_elements_writable) {
-        return mal_array_object_dense_store(arr, k, value) == MAL_ARRAY_DENSE_APPLIED;
+    if (mal_array_object_dense_has(arr, index)) {
+        return arr->dense_elements_writable &&
+            mal_array_object_dense_store(arr, index, value) == MAL_ARRAY_DENSE_APPLIED;
     }
-    if (!arr->dense_deopted && mal_array_elements_protector && arr->object.extensible &&
-        arr->length_writable && mal_object_prototype(&arr->object) == mal_array_prototype_object) {
-        if (mal_array_object_dense_store(arr, k, value) == MAL_ARRAY_DENSE_APPLIED) {
-            if (k >= arr->length) {
-                arr->length = k + 1;
-            }
-            return true;
-        }
-    }
-    return false;
+    if (arr->dense_deopted || !arr->object.extensible || arr->object.is_prototype ||
+        (index >= arr->length && !arr->length_writable)) return false;
+    const MalIsolateLocals *isolate = mal_isolate_locals();
+    const MalObject *clean_prototype =
+        isolate->array_elements_protector ? isolate->array_prototype_object : nullptr;
+    return mal_vm_array_try_create_dense_index(arr, index, value, clean_prototype);
 }
 
 static inline bool mal_vm_array_try_store(MalArrayObject *arr, f64 index, MalValue value) {
