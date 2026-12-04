@@ -285,10 +285,22 @@ enum FastProgram {
     Tree(Box<[FastNode]>),
 }
 
+/// A lookbehind that opens the pattern, such as `(?<=\$)` or `(?<![a-z_])`, as one
+/// class per unit of the window that ends at the match start. Every class matches
+/// a single unit, and in Unicode mode only an exact pair admits surrogates, so the
+/// window agrees with the specification's backward code point match. Assertions
+/// before any choice point need no backtracking proof.
+#[derive(Debug)]
+struct FastBehind {
+    units: Box<[FastClass]>,
+    negate: bool,
+}
+
 #[derive(Debug)]
 struct FastPattern {
     preferred: bool,
     anchored_start: bool,
+    behind: Box<[FastBehind]>,
     program: FastProgram,
     capture_count: usize,
     /// Units a match can begin with, when every match consumes one.
@@ -590,6 +602,22 @@ impl FastPattern {
         Some(position)
     }
 
+    #[inline(always)]
+    fn behind_holds<U: SubjectUnit>(&self, subject: &[U], start: usize) -> bool {
+        self.behind.iter().all(|assertion| {
+            let found = start
+                .checked_sub(assertion.units.len())
+                .is_some_and(|from| {
+                    assertion
+                        .units
+                        .iter()
+                        .zip(&subject[from..start])
+                        .all(|(class, unit)| class.contains(unit.code_unit()))
+                });
+            found != assertion.negate
+        })
+    }
+
     // Inlined with `find_admitted` into the exec frame, so a hit enters the plan walk
     // through the exec entry's one out-of-line call.
     #[inline(always)]
@@ -599,6 +627,11 @@ impl FastPattern {
         start: usize,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
     ) -> bool {
+        // The captures still hold the -1 that `find_admitted` or the last failed
+        // attempt wrote.
+        if !self.behind_holds(subject, start) {
+            return false;
+        }
         let (range, captures) = slots.split_at_mut(2);
         let captures = &mut captures[..self.capture_count * 2];
         let position = start + self.plan_offset;
@@ -673,7 +706,9 @@ impl FastPattern {
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
         at_start_only: bool,
     ) -> bool {
-        if let (FastProgram::Tree(nodes), 0) = (&self.program, self.plan_offset) {
+        if let (FastProgram::Tree(nodes), 0, []) =
+            (&self.program, self.plan_offset, self.behind.as_ref())
+        {
             if let [FastNode::EndOrClass(class)] = nodes.as_ref() {
                 let mut position = start;
                 while position < subject.len() && !class.contains(subject[position].code_unit()) {
@@ -1530,6 +1565,46 @@ impl FastParser<'_> {
         Some(atom)
     }
 
+    /// The lookbehinds at the parser's position whose bodies are single-unit atoms
+    /// without quantifiers or groups.
+    fn leading_lookbehinds(&mut self) -> Option<Vec<FastBehind>> {
+        let mut assertions = Vec::new();
+        while let Some(&[0x28, 0x3f, 0x3c, kind @ (0x3d | 0x21)]) =
+            self.units.get(self.position..self.position + 4)
+        {
+            self.position += 4;
+            self.depth += 1;
+            let body = self.sequence()?;
+            self.depth -= 1;
+            if self.peek() != Some(u16::from(b')')) {
+                return None;
+            }
+            self.position += 1;
+            let mut units = Vec::new();
+            for node in body {
+                match node {
+                    FastNode::Literal(literal) => units.extend(
+                        literal
+                            .iter()
+                            .map(|unit| FastClass::from_ranges(vec![(*unit, *unit)], false)),
+                    ),
+                    FastNode::Repeat {
+                        class,
+                        min: 1,
+                        max: 1,
+                        ..
+                    } => units.push(class),
+                    _ => return None,
+                }
+            }
+            assertions.push(FastBehind {
+                units: units.into(),
+                negate: kind == 0x21,
+            });
+        }
+        Some(assertions)
+    }
+
     fn next_capture(&mut self) -> Option<usize> {
         (self.capture_count < FAST_CAPTURE_CAPACITY).then(|| {
             self.capture_count += 1;
@@ -1836,7 +1911,14 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         unicode,
         depth: 0,
     };
-    let mut nodes = parser.alternation()?;
+    let behind = parser.leading_lookbehinds()?;
+    // A lookbehind belongs to the top-level alternative it opens, so a pattern that
+    // starts with one must continue as a single sequence.
+    let mut nodes = if behind.is_empty() {
+        parser.alternation()?
+    } else {
+        parser.sequence()?
+    };
     // A greedy run of every code unit first stops at end of input. There, an
     // optional capture-free suffix and an end assertion always succeed without
     // consuming or writing anything, so the engine can never shorten the run.
@@ -1862,6 +1944,9 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         None,
     );
     if preferred {
+        if !behind.is_empty() {
+            return None;
+        }
         // Bound the extra per-group proofs to small whole-input parsers.
         let ends_at_input = |body: &[FastNode]| matches!(body.last(), Some(FastNode::End));
         let anchored_end = match nodes.as_slice() {
@@ -1879,6 +1964,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         return Some(FastPattern {
             preferred,
             anchored_start,
+            behind: Box::new([]),
             capture_count: parser.capture_count,
             program: FastProgram::Tree(nodes.into()),
             first: None,
@@ -1908,6 +1994,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     Some(FastPattern {
         preferred,
         anchored_start,
+        behind: behind.into(),
         program,
         capture_count: parser.capture_count,
         first,
@@ -3840,8 +3927,15 @@ mod tests {
         assert!(compile_fast_pattern(&utf16("x{2,1}"), 0).is_none());
         assert!(compile_fast_pattern(&utf16("a{"), 0).is_none());
         assert!(compile_fast_pattern(&utf16("(?<name>a)"), 0).is_some());
-        assert!(compile_fast_pattern(&utf16("(?<=a)b"), 0).is_none());
-        assert!(compile_fast_pattern(&utf16("(?<!a)b"), 0).is_none());
+        assert!(compile_fast_pattern(&utf16("(?<=a)b"), 0).is_some());
+        assert!(compile_fast_pattern(&utf16("(?<!a)b"), 0).is_some());
+        // A lookbehind past a choice point, one with a quantifier or capture, and
+        // one that opens only the first top-level alternative stay with the engine.
+        assert!(compile_fast_pattern(&utf16("a*(?<=b)a"), 0).is_none());
+        assert!(compile_fast_pattern(&utf16("(?<=a+)b"), 0).is_none());
+        assert!(compile_fast_pattern(&utf16("(?<=(a))b"), 0).is_none());
+        assert!(compile_fast_pattern(&utf16("(?<=a|b)c"), 0).is_none());
+        assert!(compile_fast_pattern(&utf16("(?<=a)b|c"), 0).is_none());
         assert!(compile_fast_pattern(&utf16(r"(?<name>a)\k<name>"), 0).is_none());
         assert!(compile_fast_pattern(&utf16("value=([0-9]+)"), FLAG_IGNORE_CASE).is_some());
         assert!(compile_fast_pattern(&utf16("caf\u{e9}"), FLAG_IGNORE_CASE).is_none());
@@ -4258,6 +4352,19 @@ mod tests {
             (r#"\s*([^,]*)(?:,|$)"#, " x, y", 0),
             (r#"^(?:a|b)c"#, "bc", 0),
             (r#"(?:x(?:ab|c))+d"#, "xabxcd", 0),
+            (r#"(?<=a)(?<letter>2)(?<digit>b)?"#, "a2b\u{1F680}b", 0),
+            (r#"(?<!a)(2)(b)?"#, "a2b2b", 0),
+            (r#"(?<=[ab]c)\d+"#, "ac12 bc3 c4", 0),
+            (r#"(?<![a-z_])x"#, "ax _x x", 0),
+            (r#"(?<=A)b"#, "ab Ab aB", FLAG_IGNORE_CASE),
+            (r#"(?<=\$)\d+(?:\.\d+)?"#, "$12.5 13 $7", 0),
+            (r#"(?<=a)(?<!ba)c"#, "ac bac aac", 0),
+            (r#"^(?<=a)b"#, "ab", 0),
+            (r#"^(?<!a)b"#, "b", 0),
+            (r#"(?<=)a"#, "ba", 0),
+            (r#"(?<!)a"#, "ba", 0),
+            (r#"(?<=\u{1F680})b"#, "\u{1F680}b b", FLAG_UNICODE),
+            (r#"(?<!a)b"#, "\u{1F680}b ab", FLAG_UNICODE),
         ];
         let extras = [
             'a', 'b', 'c', 'x', 'y', 'Z', '0', '9', ' ', '/', ';', '=', ',', '-', '.', '\t',
@@ -4313,14 +4420,22 @@ mod tests {
                     }
                 }
                 for start in 0..=subject.len() {
-                    let expected =
-                        regex.find_from_ucs2(&subject, start).next().map(|found| {
-                            let mut ranges = vec![Some((found.range.start, found.range.end))];
-                            ranges.extend(found.captures.iter().map(|capture| {
-                                capture.as_ref().map(|range| (range.start, range.end))
-                            }));
-                            ranges
-                        });
+                    // As in `find_wide`, a Unicode pattern reads surrogate pairs as
+                    // one code point.
+                    let found = if flags & FLAG_UNICODE != 0 {
+                        regex.find_from_utf16(&subject, start).next()
+                    } else {
+                        regex.find_from_ucs2(&subject, start).next()
+                    };
+                    let expected = found.map(|found| {
+                        let groups = found
+                            .captures
+                            .iter()
+                            .map(|capture| capture.as_ref().map(|range| (range.start, range.end)));
+                        let mut ranges = vec![Some((found.range.start, found.range.end))];
+                        ranges.extend(groups);
+                        ranges
+                    });
                     // A sticky search succeeds exactly when the search from `start`
                     // finds its first match there.
                     let sticky = expected
