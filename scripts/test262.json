@@ -1,14 +1,14 @@
 {
   "sha": "225d9c898829cd4e88a38c3605c05eba2d3730b6",
   "summary": {
-    "FAILED": 447,
-    "PASSED": 53329
+    "FAILED": 446,
+    "PASSED": 53330
   },
   "skips": {},
   "code": {
     "compiledFiles": 94561,
     "functionCount": 3016512,
-    "instructionCount": 118634608
+    "instructionCount": 118645499
   },
   "results": {
     "test/annexB/built-ins/Array/from/iterator-method-emulates-undefined.js": "FAILED",
@@ -26702,7 +26702,7 @@
     "test/staging/sm/RegExp/unicode-class-lead-trail.js": "FAILED",
     "test/staging/sm/RegExp/unicode-disallow-extended.js": "PASSED",
     "test/staging/sm/RegExp/unicode-ignoreCase-negated.js": "PASSED",
-    "test/staging/sm/RegExp/unicode-raw.js": "FAILED",
+    "test/staging/sm/RegExp/unicode-raw.js": "PASSED",
     "test/staging/sm/Set/is-subset-of.js": "PASSED",
     "test/staging/sm/String/15.5.4.11-01.js": "PASSED",
     "test/staging/sm/String/IsRegExp.js": "PASSED",
