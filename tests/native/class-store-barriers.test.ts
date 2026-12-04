@@ -40,14 +40,16 @@ describe("class-slot and constructor stores under incremental collection", () =>
 		expect(record?.storage?.constructorInitialization).toBeDefined();
 	}, 600_000);
 
-	// Concurrent helpers can finish marking before a store lands, so only the edge
-	// snapshot protocol is guaranteed to log overwritten values in its SATB buffer.
+	// Neither protocol guarantees a logged overwrite: a store logs only an old value that
+	// marking has not reached yet, and where each major starts and how far helpers and
+	// assists have marked by then varies between runs. Given helper threads, a protocol
+	// does fix how helpers reach objects: through copied edge snapshots or direct reads.
 	it.each([
-		{ protocol: "edge snapshots", concurrentObjects: "0", logsOverwrites: true },
-		{ protocol: "concurrent reads", concurrentObjects: "1", logsOverwrites: false },
+		{ protocol: "edge snapshots", concurrentObjects: "0", tracesSnapshots: true },
+		{ protocol: "concurrent reads", concurrentObjects: "1", tracesSnapshots: false },
 	])(
 		"keeps stored references alive and Numbers exact while marking runs with $protocol",
-		({ concurrentObjects, logsOverwrites }) => {
+		({ concurrentObjects, tracesSnapshots }) => {
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				env: {
@@ -67,9 +69,10 @@ describe("class-slot and constructor stores under incremental collection", () =>
 			expect(result.status, result.stderr || result.stdout).toBe(0);
 			assertExactLines(result.stdout, ["class-store-barriers PASS"]);
 			expect(counter(result.stderr, "cycles"), result.stderr).toBeGreaterThan(0);
-			if (logsOverwrites)
-				expect(counter(result.stderr, "satb_high_water"), result.stderr).toBeGreaterThan(
-					0,
+			// Without helper threads both settings leave marking to the mutator.
+			if (counter(result.stderr, "worker_limit") > 0)
+				expect(counter(result.stderr, "snapshot_traces") > 0, result.stderr).toBe(
+					tracesSnapshots,
 				);
 			expect(counter(result.stderr, "remembered_owners"), result.stderr).toBeGreaterThan(
 				0,
