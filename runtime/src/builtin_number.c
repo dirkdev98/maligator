@@ -490,6 +490,13 @@ MalValue mal_builtin_number_to_string_numeric(MalVm *vm, f64 number, i32 radix) 
         return mal_value_from_string(mal_ops_to_string(&vm->heap, mal_ops_number_value(number)));
     }
 
+    // A single digit, including -0, is a one-unit string that the VM already keeps,
+    // so digit-at-a-time formatting allocates nothing.
+    if (number >= 0.0 && number < (f64) radix && trunc(number) == number) {
+        static const byte digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+        return mal_value_from_string(mal_intrinsic_code_unit(vm, digits[(usize) number]));
+    }
+
     // Every safe integer has an exact u64 magnitude, so common IDs, masks, and
     // counters use integer division rather than the general f64 expansion.
     if (trunc(number) == number && fabs(number) <= MAL_NUMBER_MAX_SAFE_INTEGER) {
