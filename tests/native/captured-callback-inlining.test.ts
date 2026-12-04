@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -79,3 +80,38 @@ it("preserves activation-sensitive CommonJS helpers across strict callers", () =
 		rmSync(outDir, { recursive: true, force: true });
 	}
 });
+
+it("runs replaceable closure callbacks inline only while the binding holds the closure", () => {
+	const fixture = "tests/local/guarded-closure-callbacks.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const outDir = mkdtempSync(join(tmpdir(), "mal-guarded-closure-callbacks-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "guarded-closure-callbacks",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
+		}
+		const invocation = resolveHarnessExecutionInvocation(pair.compiled);
+		const measured = spawnSync(invocation.executable, invocation.args, {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(measured.status, measured.stderr).toBe(0);
+		expect(measured.stdout).toBe(expected);
+		const kernelCalls = measured.stderr.match(/iteration_direct_hits=(\d+)/);
+		expect(kernelCalls, measured.stderr).not.toBeNull();
+		// The 300 warm rounds make 14 method calls each through a binding that still holds
+		// its own closure; only the rounds after a replacement reach the runtime kernel.
+		expect(Number(kernelCalls![1])).toBeLessThan(300 * 14);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);

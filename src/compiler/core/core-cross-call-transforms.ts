@@ -609,6 +609,104 @@ interface CapturedCellWrites {
 	readonly rebinding: ReadonlySet<CoreFunctionId>;
 }
 
+interface GuardedClosureCallee {
+	readonly target: CoreFunctionId;
+	// The scopes whose identity the guard compares, ascending; none needs only the template.
+	readonly owners: ReadonlyArray<number>;
+}
+
+/**
+ * A callee read from a cell whose every created closure comes from one template, while
+ * other values, such as a bound wrapper of it, can also reach the cell. A guard on the
+ * template and on the scope each captured owner resolves to proves that a held closure
+ * reads and writes the bindings the caller resolves, so its body can run inline there.
+ * The writes only nominate the template: the guard is the proof, whoever stored the value.
+ */
+function guardedClosureCallee(
+	program: CoreProgram,
+	cells: CapturedCellWrites,
+	caller: CoreFunctionStore,
+	callee: CoreValueId,
+): GuardedClosureCallee | undefined {
+	if (caller.kernel.valueDefinitionKind(callee) !== 1) return undefined;
+	const load = coreInstructionId(caller.kernel.valueDefinitionOwner(callee));
+	if (
+		caller.instructionKind(load) !== "operation" ||
+		caller.instructionOpcodeName(load) !== "loadCaptured"
+	)
+		return undefined;
+	const { functionIndex: cellOwner, index } = caller.instructionAttributes(load);
+	if (typeof cellOwner !== "number" || typeof index !== "number") return undefined;
+	let target: CoreFunctionId | undefined;
+	for (const write of cells.writes.get(`${cellOwner}:${index}`) ?? []) {
+		const writer = program.function(write.function);
+		if (writer.instructionOpcodeName(write.instruction) !== "storeCaptured") continue;
+		const created = coreDirectCreatedFunction(
+			writer,
+			writer.kernel.operandAt(writer.kernel.instructionOperandStart(write.instruction)),
+		);
+		if (created === undefined) continue;
+		if (target !== undefined && created !== target) return undefined;
+		target = created;
+	}
+	if (target === undefined || target === caller.id) return undefined;
+	const fn = program.function(target);
+	// A closure created in the copy would bind the caller's scope, not the callee's.
+	if (coreCreatesFunctions(fn)) return undefined;
+	const owners = [...coreCaptureOwners(fn)].sort((left, right) => left - right);
+	const callerOwners = coreCaptureOwners(caller);
+	// The caller's own scope can still be unmaterialized where the guard runs, and a
+	// per-iteration scope can be replaced between the guard and the copy's accesses.
+	if (
+		owners.some(
+			(owner) => owner < 0 || owner === caller.id || !callerOwners.has(owner),
+		) ||
+		mayCopyCaptureValues(program, cells, fn, owners)
+	)
+		return undefined;
+	return { target, owners };
+}
+
+/**
+ * Whether creation may copy the closure's captures instead of linking their scope: a
+ * read-only leaf whose single owner stores each cell it reads once. Such a closure names
+ * no scope, so an environment guard would never pass.
+ */
+function mayCopyCaptureValues(
+	program: CoreProgram,
+	cells: CapturedCellWrites,
+	fn: CoreFunctionStore,
+	owners: ReadonlyArray<number>,
+): boolean {
+	if (owners.length !== 1) return false;
+	for (const instruction of fn.instructionIds()) {
+		if (fn.instructionKind(instruction) !== "operation") continue;
+		const opcode = fn.instructionOpcodeName(instruction);
+		if (opcode === "storeCaptured" || CAPTURE_ENVIRONMENT_REBINDS.has(opcode))
+			return false;
+		if (opcode !== "loadCaptured") continue;
+		const { functionIndex: owner, index } = fn.instructionAttributes(instruction);
+		if (typeof owner !== "number" || typeof index !== "number") return true;
+		let stores = 0;
+		for (const write of cells.writes.get(`${owner}:${index}`) ?? []) {
+			if (write.function !== owner) return false;
+			const writer = program.function(write.function);
+			if (writer.instructionOpcodeName(write.instruction) !== "storeCaptured")
+				return false;
+			const value = writer.kernel.operandAt(
+				writer.kernel.instructionOperandStart(write.instruction),
+			);
+			const sentinel =
+				writer.kernel.valueDefinitionKind(value) === 1 &&
+				writer.instructionOpcodeName(
+					coreInstructionId(writer.kernel.valueDefinitionOwner(value)),
+				) === "createEmpty";
+			if (!sentinel && ++stores > 1) return false;
+		}
+	}
+	return true;
+}
+
 // Each discovery resets this; a wave's inlines never add captured-cell writers.
 const discoveredCapturedCellWrites = new WeakMap<CoreProgram, CapturedCellWrites>();
 
@@ -2261,41 +2359,49 @@ function offerFunctionCandidates(
 				: coreDirectCreatedFunction(fn, iteration.callback);
 		// A callback read from a binding's cell, module slot or parameter, such as a function
 		// declaration, has no local creation. A closed single target proves it always holds
-		// that function; any other writer leaves the targets open and the call generic.
-		const callback =
+		// that function. Other writers leave the targets open; a cell whose created closures
+		// share one template still runs that body inline behind a guard on the closure.
+		const closedCallback =
 			iteration === undefined
 				? undefined
 				: (createdCallback ??
 					coreCalleeTargetsSingleFunction(
 						summaries.targets.targets(functionId, iteration.callback),
 					));
+		const guardedCallback =
+			iteration === undefined || closedCallback !== undefined
+				? undefined
+				: guardedClosureCallee(program, capturedCells(), fn, iteration.callback);
+		const callback = closedCallback ?? guardedCallback?.target;
 		if (iteration !== undefined && callback !== undefined && callback !== functionId) {
 			const captureContext =
-				createdCallback === undefined
-					? (ancestorCaptureContext(
-							program,
-							capturedCells(),
-							fn,
-							iteration.callback,
-							site.instruction,
-							callback,
-						) ??
-						singleActivationCaptureContext(
-							program,
-							singleActivations(),
-							fn,
-							iteration.callback,
-							site.instruction,
-							callback,
-						) ??
-						movedModuleFunction(fn, iteration.callback, site.instruction, callback))
-					: directCaptureContext(
-							fn,
-							iteration.callback,
-							site.instruction,
-							callback,
-							captureStable,
-						);
+				guardedCallback !== undefined
+					? { caller: fn, callee: iteration.callback, site: site.instruction }
+					: createdCallback === undefined
+						? (ancestorCaptureContext(
+								program,
+								capturedCells(),
+								fn,
+								iteration.callback,
+								site.instruction,
+								callback,
+							) ??
+							singleActivationCaptureContext(
+								program,
+								singleActivations(),
+								fn,
+								iteration.callback,
+								site.instruction,
+								callback,
+							) ??
+							movedModuleFunction(fn, iteration.callback, site.instruction, callback))
+						: directCaptureContext(
+								fn,
+								iteration.callback,
+								site.instruction,
+								callback,
+								captureStable,
+							);
 			const inline = inlineTarget(
 				program,
 				fn,
@@ -2308,14 +2414,19 @@ function offerFunctionCandidates(
 			);
 			// A callback with its own loop would nest it in every expanded call site.
 			if (inline !== undefined && !inline.loops) {
+				// Flat-singleton receivers version the call on their own, with no room for the
+				// callback's guard.
 				const singleton =
+					guardedCallback === undefined &&
 					!coreArrayIterationNeedsGuard(
 						fn,
 						site.instruction,
 						iteration,
 						analyses.compilationContext,
-					) && coreArrayFlatSingleton(fn, iteration, inline.function) !== undefined;
+					) &&
+					coreArrayFlatSingleton(fn, iteration, inline.function) !== undefined;
 				const guardedSingleton =
+					guardedCallback === undefined &&
 					coreGuardedArrayFlatSingleton(
 						program,
 						fn,
@@ -2337,7 +2448,10 @@ function offerFunctionCandidates(
 					32 +
 					inline.instructions.length +
 					(inline.linear ? 0 : inline.blocks.length) +
-					(singleton ? 8 : guardedSingleton ? 16 : 0);
+					(singleton ? 8 : guardedSingleton ? 16 : 0) +
+					(guardedCallback === undefined
+						? 0
+						: 4 * Math.max(1, guardedCallback.owners.length));
 				service.offer({
 					kind: "array-iteration-inline",
 					caller: functionId,
@@ -5078,22 +5192,29 @@ function applyCandidate(
 			const target = candidate.targets[0];
 			if (iteration === undefined || target === undefined) return undefined;
 			const created = coreDirectCreatedFunction(fn, iteration.callback) === target;
-			if (
-				!created &&
+			const closed =
+				created ||
 				coreCalleeTargetsSingleFunction(
 					summaries.targets.targets(candidate.caller, iteration.callback),
-				) !== target
-			)
-				return undefined;
-			const captureContext = created
-				? directCaptureContext(fn, iteration.callback, candidate.site, target)
-				: applicationCaptureContext(
-						program,
-						fn,
-						iteration.callback,
-						candidate.site,
-						target,
-					);
+				) === target;
+			const cells = discoveredCapturedCellWrites.get(program);
+			const guardedCallback =
+				closed || cells === undefined
+					? undefined
+					: guardedClosureCallee(program, cells, fn, iteration.callback);
+			if (!closed && guardedCallback?.target !== target) return undefined;
+			const captureContext =
+				guardedCallback !== undefined
+					? { caller: fn, callee: iteration.callback, site: candidate.site }
+					: created
+						? directCaptureContext(fn, iteration.callback, candidate.site, target)
+						: applicationCaptureContext(
+								program,
+								fn,
+								iteration.callback,
+								candidate.site,
+								target,
+							);
 			const inline = inlineTarget(
 				program,
 				fn,
@@ -5105,13 +5226,16 @@ function applyCandidate(
 				"array-iteration",
 			);
 			if (inline === undefined || inline.loops) return undefined;
-			const guardedPlan = coreGuardedArrayFlatSingleton(
-				program,
-				fn,
-				candidate.site,
-				iteration,
-				inline.function,
-			);
+			const guardedPlan =
+				guardedCallback === undefined
+					? coreGuardedArrayFlatSingleton(
+							program,
+							fn,
+							candidate.site,
+							iteration,
+							inline.function,
+						)
+					: undefined;
 			const versioned =
 				guardedPlan === undefined
 					? undefined
@@ -5126,7 +5250,8 @@ function applyCandidate(
 			const fastSite = versioned?.site ?? candidate.site;
 			const guarded =
 				versioned === undefined &&
-				coreArrayIterationNeedsGuard(fn, candidate.site, iteration, context);
+				(guardedCallback !== undefined ||
+					coreArrayIterationNeedsGuard(fn, candidate.site, iteration, context));
 			const singletonPlan = guarded
 				? undefined
 				: (versioned?.plan ?? coreArrayFlatSingleton(fn, iteration, inline.function));
@@ -5141,6 +5266,7 @@ function applyCandidate(
 				singleton?.call ?? fastIteration,
 				guarded,
 				singleton,
+				guardedCallback,
 			);
 			if (singleton !== undefined && versioned === undefined)
 				editor.removeInstruction(singleton.lookup);

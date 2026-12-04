@@ -6,6 +6,7 @@ import { coreInstructionId } from "./core-ir.ts";
 import type {
 	CoreAttributeValue,
 	CoreBlockId,
+	CoreFunctionId,
 	CoreInstructionId,
 	CoreValueId,
 } from "./core-ir.ts";
@@ -162,6 +163,8 @@ export function coreArrayIterationCall(
  * mapping and filtering create their default-species result before the loop. The result Array
  * stays unreachable from the callback, so CreateDataProperty is a plain define.
  * The caller admits the loop and callback inline together before expanding either graph.
+ * A guarded expansion can also require the callback to be one closure: `target` with
+ * the caller's scope for each of `owners`, or only `target` without owners.
  */
 export function expandCoreArrayIterationCall(
 	fn: CoreFunctionStore,
@@ -170,6 +173,10 @@ export function expandCoreArrayIterationCall(
 	call: CoreArrayIterationCall,
 	guarded = true,
 	singleton?: { readonly element: CoreValueId; readonly isArray: CoreValueId },
+	callbackGuard?: {
+		readonly target: CoreFunctionId;
+		readonly owners: ReadonlyArray<number>;
+	},
 ): {
 	readonly callback: CoreInstructionId;
 	readonly instructionsIntroduced: number;
@@ -201,6 +208,14 @@ export function expandCoreArrayIterationCall(
 	)
 		tail.push(next);
 	const fallback = guarded ? editor.createBlock() : undefined;
+	if (callbackGuard !== undefined && fallback === undefined)
+		throw new Error("A callback guard needs the generic call as its fallback");
+	const callbackChecks =
+		callbackGuard === undefined
+			? []
+			: (callbackGuard.owners.length === 0 ? [undefined] : callbackGuard.owners).map(
+					(owner) => ({ owner, block: editor.createBlock() }),
+				);
 	const scalar = singleton === undefined ? undefined : editor.createBlock();
 	const fast = editor.createBlock();
 	const seedHeader = seedless ? editor.createBlock([{}]) : undefined;
@@ -221,6 +236,7 @@ export function expandCoreArrayIterationCall(
 	const join = editor.createBlock([{ representation: fn.valueRepresentation(result) }]);
 	const blocks = [
 		fallback,
+		...callbackChecks.map((check) => check.block),
 		scalar,
 		fast,
 		seedHeader,
@@ -309,14 +325,34 @@ export function expandCoreArrayIterationCall(
 	const undefinedValue = append(block, "createUndefined").outputs[0]!;
 	if (fallback !== undefined) {
 		jump(fallback, join, [result]);
-		const guard = append(block, "loadIntrinsic", [], {
+		let checked = block;
+		for (const check of callbackChecks) {
+			instructionsIntroduced++;
+			const matches = editor.appendInstruction(
+				checked,
+				check.owner === undefined ? "guardFunctionIndex" : "guardClosureEnvironment",
+				[call.callback],
+				{
+					attributes: {
+						functionIndex: callbackGuard!.target,
+						...(check.owner === undefined ? {} : { ownerFunctionIndex: check.owner }),
+					},
+					outputRepresentations: ["boolean"],
+					sourcePosition,
+				},
+			).outputs[0]!;
+			branch(checked, matches, check.block, fallback);
+			checked = check.block;
+		}
+		const guard = append(checked, "loadIntrinsic", [], {
 			intrinsic: "__arrayIterationEligible",
 		}).outputs[0]!;
-		const method = append(block, "createNumber", [], {
+		const method = append(checked, "createNumber", [], {
 			value: ARRAY_ITERATION_METHOD_IDS[name],
 		}).outputs[0]!;
-		// Exact created callbacks are callable; avoiding a guard use permits capture virtualization.
-		const eligible = append(block, "call", [
+		// Exact created callbacks are callable, as are guarded closures; avoiding a guard
+		// use of a created one permits capture virtualization.
+		const eligible = append(checked, "call", [
 			guard,
 			undefinedValue,
 			call.callee,
@@ -324,7 +360,7 @@ export function expandCoreArrayIterationCall(
 			method,
 			call.callee,
 		]).outputs[0]!;
-		branch(block, eligible, fast, fallback);
+		branch(checked, eligible, fast, fallback);
 	} else if (singleton !== undefined) branch(block, singleton.isArray, fast, scalar!);
 	else jump(block, fast);
 	if (scalar !== undefined) {
