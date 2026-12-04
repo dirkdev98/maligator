@@ -458,4 +458,91 @@ assert(
 		throwingPoint.y === 3,
 	"field updates and iterator close precede a caught getter failure",
 );
+function joinedParts(text, separator) {
+	return text.split(separator).join("|");
+}
+assert(
+	joinedParts("a,b,c", ",") === "a|b|c" && joinedParts("a1b", 1) === "a|b",
+	"a split result joins through the intrinsic method",
+);
+const customSplitter = {
+	[Symbol.split](text) {
+		return { join: (glue) => `custom:${text}${glue}` };
+	},
+};
+assert(
+	joinedParts("abc", customSplitter) === "custom:abc|",
+	"an object separator's @@split result keeps its own join",
+);
+function tamperedParts(text, tamper) {
+	const parts = text.split(",");
+	tamper(parts);
+	return parts.join("|");
+}
+assert(
+	tamperedParts("a,b", (parts) => {
+		parts.join = () => "own join";
+	}) === "own join",
+	"an escaped split result observes an own join",
+);
+assert(
+	tamperedParts("a,b", (parts) => {
+		Object.setPrototypeOf(parts, { join: () => "replaced prototype" });
+	}) === "replaced prototype",
+	"an escaped split result observes a replaced prototype",
+);
+function callbackTamper(text) {
+	const parts = text.split(",");
+	[0].forEach(() => {
+		parts.join = () => "callback join";
+	});
+	return parts.join("|");
+}
+assert(
+	callbackTamper("a,b") === "callback join",
+	"a captured split result observes a callback's own join",
+);
+class TaggedArray extends Array {
+	join() {
+		return "tagged";
+	}
+}
+function speciesJoin(constructor) {
+	const values = [1, 2];
+	if (constructor !== undefined) values.constructor = constructor;
+	return values.map((value) => value * 2).join("-");
+}
+assert(
+	speciesJoin(undefined) === "2-4" && speciesJoin(TaggedArray) === "tagged",
+	"map results follow the receiver's species constructor",
+);
+function lateSpeciesJoin() {
+	return [1, 2]
+		.map((value, _, source) => {
+			source.constructor = TaggedArray;
+			return value + 1;
+		})
+		.join("-");
+}
+assert(
+	lateSpeciesJoin() === "2-3",
+	"a callback cannot change the species of a result it never receives",
+);
+function chainedKeys(record) {
+	return Object.keys(record)
+		.map((key) => `${key}!`)
+		.filter((key) => key !== "skip!")
+		.slice(0, 2)
+		.concat(["tail"])
+		.toSorted()
+		.join(",");
+}
+assert(
+	chainedKeys({ b: 1, skip: 2, a: 3, c: 4 }) === "a!,b!,tail",
+	"chained fresh array results keep intrinsic methods",
+);
+assert(
+	Object.entries({ x: 1 }).flat().with(1, 2).toReversed().indexOf("x") === 1,
+	"list results expose intrinsic Array methods",
+);
 console.log("known operations passed");

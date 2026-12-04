@@ -47,6 +47,7 @@ import type {
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { coreStaticArrayCopyResult } from "./core-static-array-copies.ts";
+import { coreStaticFreshArrayResult } from "./core-static-fresh-arrays.ts";
 import { coreStaticStringResult } from "./core-static-string-results.ts";
 import { CORE_STATIC_CELL_INDEX } from "./core-static-value-cells.ts";
 import type {
@@ -2354,6 +2355,20 @@ export class CoreStaticValueAnalysis {
 								operands.slice(2),
 							);
 				if (stringResult !== undefined) return stringResult;
+				const freshArray =
+					operands[1] === undefined || this.#context.facts.world.realms
+						? undefined
+						: coreStaticFreshArrayResult(
+								program,
+								fn,
+								this,
+								instruction,
+								value,
+								canonical,
+								operands[1],
+								operands.slice(2),
+							);
+				if (freshArray !== undefined) return freshArray;
 				const primitiveBrand = primitiveResultBrands.get(
 					builtinNormalResultKinds(canonical) ?? 0,
 				);

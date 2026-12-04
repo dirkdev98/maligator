@@ -83,6 +83,18 @@ function fixture(options: { locked?: boolean; realms?: boolean } = {}) {
 	return { builder, entry, input, source, primitive, split, finish };
 }
 
+// Without folded contents a split result is at most a fresh Array of unknown length.
+function describesNoContents(
+	inspected: ReturnType<ReturnType<typeof fixture>["finish"]>,
+) {
+	return (
+		inspected.fact.kind === "unknown" ||
+		(inspected.description?.kind === "array" &&
+			inspected.description.length === null &&
+			inspected.description.properties.length === 0)
+	);
+}
+
 describe("partially known plain string split results", () => {
 	it("binds an unknown string payload into a fresh singleton array", () => {
 		const f = fixture();
@@ -137,7 +149,7 @@ describe("partially known plain string split results", () => {
 
 	it("retains substring search when the receiver contents are unknown", () => {
 		const f = fixture();
-		expect(f.finish(f.split([f.primitive(",")])).fact.kind).toBe("unknown");
+		expect(describesNoContents(f.finish(f.split([f.primitive(",")])))).toBe(true);
 	});
 
 	it.each(["receiver", "separator", "limit"] as const)(
@@ -150,29 +162,32 @@ describe("partially known plain string split results", () => {
 					: position === "separator"
 						? f.split([f.input, f.primitive(0)])
 						: f.split([f.primitive(undefined), f.input]);
-			expect(f.finish(result).fact.kind).toBe("unknown");
+			expect(describesNoContents(f.finish(result))).toBe(true);
 		},
 	);
 
 	it("retains separator protocol behavior even when the limit is zero", () => {
 		const f = fixture();
 		const [separator] = f.builder.appendInstruction(f.entry, "createObject", []);
-		expect(f.finish(f.split([separator!, f.primitive(0)])).fact.kind).toBe("unknown");
+		expect(describesNoContents(f.finish(f.split([separator!, f.primitive(0)])))).toBe(
+			true,
+		);
 	});
 
 	it("retains the BigInt limit TypeError", () => {
 		const f = fixture();
-		expect(f.finish(f.split([f.primitive(undefined), f.primitive(0n)])).fact.kind).toBe(
-			"unknown",
-		);
+		expect(
+			describesNoContents(f.finish(f.split([f.primitive(undefined), f.primitive(0n)]))),
+		).toBe(true);
 	});
 
 	it("bounds numeric text conversion work", () => {
 		const f = fixture();
 		expect(
-			f.finish(f.split([f.primitive(undefined), f.primitive("0".repeat(4097))])).fact
-				.kind,
-		).toBe("unknown");
+			describesNoContents(
+				f.finish(f.split([f.primitive(undefined), f.primitive("0".repeat(4097))])),
+			),
+		).toBe(true);
 	});
 
 	it.each([{ locked: false }, { realms: true }])(

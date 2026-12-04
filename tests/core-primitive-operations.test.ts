@@ -1679,18 +1679,21 @@ describe("primitive operation results", () => {
 			),
 		).toBe(false);
 	});
-	it("retains separate fresh split results", () => {
+	it("never equates separate fresh split results", () => {
 		const output = inspectStaticValueFunction(
 			"function probe(x){const s=String(x);return s.split(',')===s.split(',');}globalThis.probe=probe;",
 			"probe",
 		);
-		expect(
-			output.core.filter(
-				(op) =>
-					op.opcode === "callKnown" &&
-					op.attributes.operation === "String.prototype.split",
-			),
-		).toHaveLength(2);
+		const splits = output.core.filter(
+			(op) =>
+				op.opcode === "callKnown" && op.attributes.operation === "String.prototype.split",
+		);
+		const constant = (value: boolean) =>
+			output.core.some(
+				(op) => op.opcode === "createBoolean" && op.attributes.value === value,
+			);
+		expect(constant(true)).toBe(false);
+		expect(splits.length === 2 || (splits.length === 0 && constant(false))).toBe(true);
 	});
 	it.each([
 		[
