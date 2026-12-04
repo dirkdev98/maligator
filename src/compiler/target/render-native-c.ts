@@ -19930,12 +19930,12 @@ class NativeInstructionEmission {
 			) {
 				const result = `${prefix}_pad_${this.ip}`;
 				declarations.push(`MalValue ${result};`);
-				const locked = instruction.opcode === "CALL_KNOWN";
+				const callee = this.spanCallCallee(instruction);
 				const argument = (index: number) =>
 					instruction.arguments[index] === undefined
 						? "MAL_VALUE_UNDEFINED"
 						: this.boxedOperand(instruction.arguments[index]);
-				guard += ` && mal_builtin_string_span_pad(vm, ${locked ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(instruction.callee)}, ${locked}, ${source}, ${prefix}_start, ${prefix}_end, ${argument(0)}, ${argument(1)}, ${role === "padStartCall"}, &${result})`;
+				guard += ` && mal_builtin_string_span_pad(vm, ${callee ?? "MAL_VALUE_UNDEFINED"}, ${callee === undefined}, ${source}, ${prefix}_start, ${prefix}_end, ${argument(0)}, ${argument(1)}, ${role === "padStartCall"}, &${result})`;
 				projected = `${this.throwCheck()} r${instruction.dst} = ${this.callValue(instruction.dst, result)};`;
 			} else if (
 				(role === "toLowerCaseCall" || role === "toUpperCaseCall") &&
