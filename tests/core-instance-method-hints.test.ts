@@ -103,7 +103,8 @@ function compile(
 		return new Set(
 			[...fn.instructionIds()].flatMap((instruction) =>
 				fn.instructionKind(instruction) === "operation" &&
-				fn.instructionOpcodeName(instruction) === "guardFunctionIndex"
+				(fn.instructionOpcodeName(instruction) === "guardFunctionIndex" ||
+					fn.instructionOpcodeName(instruction) === "guardClosureEnvironment")
 					? [fn.instructionAttributes(instruction).functionIndex]
 					: [],
 			),

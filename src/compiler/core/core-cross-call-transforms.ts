@@ -145,6 +145,7 @@ import {
 } from "./core-internal-attributes.ts";
 import {
 	coreDirectCreatedFunction,
+	coreElementFunctionHints,
 	coreValueIsLoadedGlobalProperty,
 } from "./core-ir-call-targets.ts";
 import type { CoreIndexedCallSite } from "./core-ir-call-targets.ts";
@@ -652,7 +653,23 @@ function guardedClosureCallee(
 		if (target !== undefined && created !== target) return undefined;
 		target = created;
 	}
-	if (target === undefined || target === caller.id) return undefined;
+	return target === undefined
+		? undefined
+		: guardedClosureTemplate(program, cells, caller, target);
+}
+
+/**
+ * The environment guard for a closure of `target` called from `caller`, whichever
+ * analysis nominated the template. A hit on the template and on the scope of each owner
+ * the template captures means a copy of its body reads and writes the caller's bindings.
+ */
+function guardedClosureTemplate(
+	program: CoreProgram,
+	cells: CapturedCellWrites,
+	caller: CoreFunctionStore,
+	target: CoreFunctionId,
+): GuardedClosureCallee | undefined {
+	if (target === caller.id) return undefined;
 	const fn = program.function(target);
 	// A closure created in the copy would bind the caller's scope, not the callee's.
 	if (coreCreatesFunctions(fn)) return undefined;
@@ -2650,7 +2667,21 @@ function offerFunctionCandidates(
 					)))
 				? coreInstanceMethodHint(fn, site.callee, site.receiver, instanceMethodHints)
 				: undefined;
-		const target = exactTarget ?? hintedTarget;
+		// A closure that the loop reads back out of an array names a template only as a guess;
+		// the inline's guard proves it.
+		const elementHints =
+			exactTarget === undefined &&
+			hintedTarget === undefined &&
+			inLoop &&
+			invocation === "call" &&
+			site.targets.functions.length === 0 &&
+			coreCalleeTargetsAreOpen(site.targets)
+				? coreElementFunctionHints(program, fn, site.callee, true)
+				: [];
+		const target =
+			exactTarget ??
+			hintedTarget ??
+			(elementHints.length === 1 ? elementHints[0] : undefined);
 		if (target === undefined) continue;
 		const accessor = summaries.summary(target)?.readAccessor;
 		let readAccessor =
@@ -2660,7 +2691,7 @@ function offerFunctionCandidates(
 			accessor.reads.every(
 				(read) => read.kind !== "private" || privateNames.validSlot(read.slot),
 			);
-		const open = hintedTarget !== undefined || coreCalleeTargetsAreOpen(site.targets);
+		const open = exactTarget === undefined || coreCalleeTargetsAreOpen(site.targets);
 		// Primitive literals can sink into guarded misses; heap fields must retain their lifetime.
 		if (
 			open &&
@@ -2688,7 +2719,7 @@ function offerFunctionCandidates(
 						exactTarget,
 						captureStable,
 					);
-		const captureContext =
+		const provenCaptureContext =
 			localCaptureContext ??
 			(exactTarget === undefined
 				? undefined
@@ -2710,8 +2741,24 @@ function offerFunctionCandidates(
 					) ??
 					movedModuleFunction(fn, site.callee, site.instruction, exactTarget)));
 		if (localCaptureContext !== undefined) capturedCells();
+		// A closure read from an array, a property or a parameter has no proven creation
+		// scope. A guard on its template and captured scopes supplies one, and the call
+		// stays for a miss.
+		const environmentGuard =
+			provenCaptureContext === undefined &&
+			invocation === "call" &&
+			coreCaptureOwners(program.function(target)).size > 0
+				? guardedClosureTemplate(program, capturedCells(), fn, target)
+				: undefined;
+		const captureContext =
+			provenCaptureContext ??
+			(environmentGuard === undefined
+				? undefined
+				: { caller: fn, callee: site.callee, site: site.instruction });
+		const guarded = open || environmentGuard !== undefined;
+		if (environmentGuard !== undefined) readAccessor = false;
 		const consumerProof =
-			exactTarget === undefined || open || invocation !== "call"
+			exactTarget === undefined || guarded || invocation !== "call"
 				? undefined
 				: coreSynchronousCallbackConsumer(
 						program,
@@ -2770,7 +2817,7 @@ function offerFunctionCandidates(
 		) {
 			continue;
 		}
-		const consumerDuplication = open
+		const consumerDuplication = guarded
 			? guardedConstructorConsumerDuplication(
 					program,
 					fn,
@@ -2795,7 +2842,7 @@ function offerFunctionCandidates(
 			0,
 			(inline === undefined
 				? 0
-				: open
+				: guarded
 					? inline.instructions.length + inline.restExpansionCost
 					: inlineCodeSize(inline)) +
 				(inline?.linear === false ? inline.blocks.length : 0) +
@@ -2803,7 +2850,8 @@ function offerFunctionCandidates(
 					? 0
 					: synchronousCallback.invocations * callbackInline!.instructions.length) +
 				consumerDuplication +
-				(open ? 1 : inline === undefined ? 0 : -1),
+				(guarded ? 1 : inline === undefined ? 0 : -1) +
+				4 * (environmentGuard?.owners.length ?? 0),
 		);
 		const regionCost = readAccessor
 			? coreReadAccessorRegionCost(
@@ -2830,12 +2878,12 @@ function offerFunctionCandidates(
 		// A forwarding clone is the other half of its caller's specialization.
 		const cloneSpecialization =
 			(clones.has(functionId) || clones.has(target)) &&
-			!open &&
+			!guarded &&
 			!readAccessor &&
 			synchronousCallback === undefined;
 		const replacesCallWithoutGrowth =
 			invocation === "call" &&
-			!open &&
+			!guarded &&
 			!readAccessor &&
 			synchronousCallback === undefined &&
 			generatedCodeCost === 0;
@@ -2845,10 +2893,10 @@ function offerFunctionCandidates(
 					synchronousCallback !== undefined && inline !== undefined
 						? "synchronous-callback-inline"
 						: readAccessor
-							? open
+							? guarded
 								? "guarded-read-accessor"
 								: "read-accessor"
-							: open
+							: guarded
 								? "guarded-inline"
 								: "inline",
 				caller: functionId,
@@ -2876,7 +2924,7 @@ function offerFunctionCandidates(
 									)
 							: 1),
 					regionCost?.generatedCode ?? generatedCodeCost,
-					open ? CORE_GENERATED_CODE_COST_WEIGHTS.runtime.guard : 0,
+					guarded ? CORE_GENERATED_CODE_COST_WEIGHTS.runtime.guard : 0,
 					regionCost?.loopPrefixCount,
 				),
 				targets: Object.freeze([target]),
@@ -2898,7 +2946,7 @@ function offerFunctionCandidates(
 								(callbackInline!.instructions.length +
 									callbackInline!.function.valueCapacity)) +
 						consumerDuplication +
-						(open ? 4 : 1),
+						(guarded ? 4 : 1),
 				expansive: localCaptureContext === undefined && !replacesCallWithoutGrowth,
 				...(target === functionId
 					? { unsupportedReason: "recursive" as const }
@@ -4446,6 +4494,21 @@ function applyGuardedInline(
 	const operands = materializeInstructionOperands(caller, candidate.site);
 	const callee = operands[descriptor.callTransfer.calleeOperand];
 	if (callee === undefined) return undefined;
+	const provenCaptureContext =
+		selectedInline === undefined
+			? applicationCaptureContext(program, caller, callee, candidate.site, target)
+			: undefined;
+	const cells = discoveredCapturedCellWrites.get(program);
+	const environmentGuard =
+		selectedInline === undefined &&
+		provenCaptureContext === undefined &&
+		descriptor.callTransfer.invocation === "call" &&
+		cells !== undefined &&
+		coreCaptureOwners(program.function(target)).size > 0
+			? guardedClosureTemplate(program, cells, caller, target)
+			: undefined;
+	// Only the guard proves which scopes the copy's captured accesses reach.
+	if (environmentGuard !== undefined && !guarded) return undefined;
 	const inline =
 		selectedInline ??
 		inlineTarget(
@@ -4453,7 +4516,10 @@ function applyGuardedInline(
 			caller,
 			target,
 			descriptor.callTransfer.invocation,
-			applicationCaptureContext(program, caller, callee, candidate.site, target),
+			provenCaptureContext ??
+				(environmentGuard === undefined
+					? undefined
+					: { caller, callee, site: candidate.site }),
 			synchronousCallback,
 			positionalArgumentCount(caller, candidate.site),
 		);
@@ -4512,9 +4578,10 @@ function applyGuardedInline(
 		instruction = caller.instructionNext(instruction)
 	)
 		tail.push(instruction);
-	const candidateScalarLayout = guarded
-		? scalarConstructorLayout(program, inline)
-		: undefined;
+	const candidateScalarLayout =
+		guarded && environmentGuard === undefined
+			? scalarConstructorLayout(program, inline)
+			: undefined;
 	const scalarLayout =
 		candidateScalarLayout !== undefined &&
 		candidateScalarLayout.primitiveParameterIndices.every((index) => {
@@ -5015,7 +5082,37 @@ function applyGuardedInline(
 		emitReturn(fast, inline.returnValue);
 	}
 
-	if (fallback !== undefined) {
+	const ownerChecks: Array<CoreBlockId> = [];
+	if (fallback !== undefined && environmentGuard !== undefined) {
+		// Each owner's scope is compared on its own; the first mismatch takes the call.
+		let checked = block;
+		for (const [index, owner] of environmentGuard.owners.entries()) {
+			const matches = editor.appendInstruction(
+				checked,
+				"guardClosureEnvironment",
+				[callee],
+				{
+					outputRepresentations: ["boolean"],
+					attributes: { functionIndex: target, ownerFunctionIndex: owner },
+					sourcePosition: callerPosition,
+				},
+			).outputs[0]!;
+			if (index > 0) introduced++;
+			const next =
+				index + 1 < environmentGuard.owners.length ? editor.createBlock() : fast;
+			const branch = {
+				kind: "branch",
+				condition: matches,
+				consequent: { block: next, arguments: [] },
+				alternate: { block: fallback, arguments: [] },
+				sourcePosition: callerPosition,
+			} as const;
+			if (checked === block) editor.replaceTerminator(block, branch);
+			else editor.setTerminator(checked, branch);
+			if (next !== fast) ownerChecks.push(next);
+			checked = next;
+		}
+	} else if (fallback !== undefined) {
 		const keyStringIndices = scalarLayout?.keyStringIndices;
 		const guard = editor.appendInstruction(
 			block,
@@ -5057,6 +5154,7 @@ function applyGuardedInline(
 	if (handlerBlock !== undefined) {
 		for (const guardedBlock of [
 			...clonedBlocks.values(),
+			...ownerChecks,
 			join,
 			...(fallback === undefined ? [] : [fallback]),
 		])
@@ -5083,7 +5181,7 @@ function applyGuardedInline(
 	}
 	return {
 		instructionsIntroduced: introduced,
-		blocksIntroduced: clonedBlocks.size + 1 + (guarded ? 1 : 0),
+		blocksIntroduced: clonedBlocks.size + 1 + (guarded ? 1 : 0) + ownerChecks.length,
 	};
 }
 

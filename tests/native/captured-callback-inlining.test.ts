@@ -115,3 +115,25 @@ it("runs replaceable closure callbacks inline only while the binding holds the c
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("calls closures read back out of an array inline only while the guard matches", () => {
+	const fixture = "tests/local/guarded-closure-element-calls.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const outDir = mkdtempSync(join(tmpdir(), "mal-guarded-closure-element-calls-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "guarded-closure-element-calls",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60_000 })).toBe(expected);
+		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);
