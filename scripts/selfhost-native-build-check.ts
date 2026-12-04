@@ -27,6 +27,12 @@ const root = path.join(
 const fixture = path.resolve("tests/fixtures/selfhost-native/entry.mts");
 // Wide private roots, shared slots, collecting getters, exceptions and suspension.
 const storageFixture = path.resolve("tests/fixtures/selfhost-native/storage.mts");
+// The self-hosted compiler builds the C runtime and the Rust library under its own
+// tools key, which only the job's cache snapshot keeps warm. An evicted snapshot costs
+// about three and a half minutes of that build on a hosted runner, and a run killed
+// during it saves a snapshot that still lacks the library. The storage fixture's
+// frames with 70+ live roots also take about a minute to optimize in C.
+const selfhostBuildTimeout = 600000;
 const progress = new CommandProgress("selfhost-native");
 progress.start("isolate tools, build the compiler, and compare native outputs");
 rmSync(root, { recursive: true, force: true });
@@ -103,7 +109,7 @@ const nativeOutput = execFileSync(compiler, [fixture, "native-output", root], {
 	env: isolatedEnv,
 	encoding: "utf-8",
 	stdio: ["ignore", "pipe", "inherit"],
-	timeout: 180000,
+	timeout: selfhostBuildTimeout,
 }).trim();
 
 function run(
@@ -145,8 +151,7 @@ for (const input of [fixture, storageFixture]) {
 			env: isolatedEnv,
 			encoding: "utf-8",
 			stdio: ["ignore", "pipe", "inherit"],
-			// The storage fixture's frames with 70+ live roots take about a minute to optimize in C.
-			timeout: 600000,
+			timeout: selfhostBuildTimeout,
 		},
 	).trim();
 	const definition = compileEntrypoint(input, {
@@ -208,7 +213,7 @@ const evalOutput = execFileSync(
 		env: isolatedEnv,
 		encoding: "utf-8",
 		stdio: ["ignore", "pipe", "inherit"],
-		timeout: 180000,
+		timeout: selfhostBuildTimeout,
 	},
 ).trim();
 const evalActual = run(evalOutput);
