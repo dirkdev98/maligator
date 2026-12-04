@@ -1820,9 +1820,16 @@ function integerWorkRecorder(
 		: (values) => recordResult({ integerValues: values });
 }
 
-/** Captured cells that hold a Number once initialized, for reads that cannot precede that. */
-export interface CoreNumericCapturedCells {
-	loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId): boolean;
+/**
+ * Captured cells that hold only Numbers or only Strings once initialized, for reads
+ * that cannot precede that.
+ */
+export interface CoreCapturedCellKinds {
+	/** The proven kind of a `loadCaptured`, Number or String, or `undefined`. */
+	loadKind(
+		fn: CoreFunctionStore,
+		load: CoreInstructionId,
+	): CompilerValueKindMask | undefined;
 }
 
 /**
@@ -1831,50 +1838,56 @@ export interface CoreNumericCapturedCells {
  */
 type CapturedCell = number;
 
-/** A store keeps its cell numeric when every listed cell is numeric; `null` never does. */
-interface CapturedNumberStore {
+/**
+ * Per kind, a store keeps its cell of that kind when every listed cell is of it;
+ * `null` never does.
+ */
+interface CapturedKindStore {
 	readonly cell: CapturedCell;
-	readonly requires: ReadonlyArray<CapturedCell> | null;
+	readonly number: ReadonlyArray<CapturedCell> | null;
+	readonly string: ReadonlyArray<CapturedCell> | null;
 }
 
 /** One function's part of the proof. */
-interface CapturedNumberContribution {
+interface CapturedKindContribution {
 	readonly dynamicScope: boolean;
 	readonly aliased: ReadonlyArray<CapturedCell>;
-	readonly stores: ReadonlyArray<CapturedNumberStore>;
+	readonly stores: ReadonlyArray<CapturedKindStore>;
 }
 
 /** The cells each function reads only after their initialization, by function id. */
 type InitializedCapturedReads = ReadonlyMap<number, ReadonlySet<CapturedCell>>;
 
-interface ProvenNumericCapturedCells {
-	readonly numeric: ReadonlySet<CapturedCell>;
-	readonly cells: CoreNumericCapturedCells;
+interface ProvenCapturedCellKinds {
+	readonly numbers: ReadonlySet<CapturedCell>;
+	readonly strings: ReadonlySet<CapturedCell>;
+	readonly cells: CoreCapturedCellKinds;
 }
 
 /**
  * The proof of one program generation, brought up to date from the program-flow
  * log: only functions whose bodies changed since `revision` are rescanned.
  */
-interface NumericCapturedCellProof {
+interface CapturedCellKindProof {
 	readonly generation: number;
 	readonly initializedReads: InitializedCapturedReads;
 	revision: number;
 	/** Function ids at or above this were created after the last scan. */
 	functionCapacity: number;
 	/** Non-empty contributions only, so a re-proof never visits the other functions. */
-	readonly contributions: Map<CoreFunctionId, CapturedNumberContribution>;
+	readonly contributions: Map<CoreFunctionId, CapturedKindContribution>;
 	/** Functions scanned under an open editor; their edits reach the log only at commit. */
 	provisional: Set<CoreFunctionId>;
-	proven: ProvenNumericCapturedCells;
+	proven: ProvenCapturedCellKinds;
 }
 
-const NO_NUMERIC_CAPTURED_CELLS: CoreNumericCapturedCells = Object.freeze({
-	loadIsNumber: () => false,
+const NO_CAPTURED_CELL_KINDS: CoreCapturedCellKinds = Object.freeze({
+	loadKind: () => undefined,
 });
-const NO_PROVEN_NUMERIC_CAPTURED_CELLS: ProvenNumericCapturedCells = Object.freeze({
-	numeric: new Set<CapturedCell>(),
-	cells: NO_NUMERIC_CAPTURED_CELLS,
+const NO_PROVEN_CAPTURED_CELL_KINDS: ProvenCapturedCellKinds = Object.freeze({
+	numbers: new Set<CapturedCell>(),
+	strings: new Set<CapturedCell>(),
+	cells: NO_CAPTURED_CELL_KINDS,
 });
 // Both limits lie far beyond any program the compiler can hold, and keep the packed cell exact.
 const CAPTURED_CELL_INDEX_LIMIT = 2 ** 26;
@@ -1899,14 +1912,14 @@ const NUMBER_PRESERVING_BINARY_OPERATORS: ReadonlySet<string> = new Set([
 	"<<",
 	">>",
 ]);
-const NO_CAPTURED_NUMBER_CONTRIBUTION: CapturedNumberContribution = Object.freeze({
+const NO_CAPTURED_KIND_CONTRIBUTION: CapturedKindContribution = Object.freeze({
 	dynamicScope: false,
 	aliased: [],
 	stores: [],
 });
 // The optimizer edits bodies thousands of times per program, and each edit invalidates
 // the analysis, so the proof is kept per program and updated from the edited functions.
-const numericCapturedCellProofs = new WeakMap<CoreProgram, NumericCapturedCellProof>();
+const capturedCellKindProofs = new WeakMap<CoreProgram, CapturedCellKindProof>();
 const initializedCapturedReadsBySource = new WeakMap<
 	ReadonlyArray<CoreInitializedCapturedRead>,
 	InitializedCapturedReads
@@ -1921,9 +1934,16 @@ function sameCells(
 	);
 }
 
-function sameCapturedNumberContribution(
-	left: CapturedNumberContribution,
-	right: CapturedNumberContribution,
+function sameRequirements(
+	left: ReadonlyArray<CapturedCell> | null,
+	right: ReadonlyArray<CapturedCell> | null,
+): boolean {
+	return left === null || right === null ? left === right : sameCells(left, right);
+}
+
+function sameCapturedKindContribution(
+	left: CapturedKindContribution,
+	right: CapturedKindContribution,
 ): boolean {
 	return (
 		left.dynamicScope === right.dynamicScope &&
@@ -1933,9 +1953,8 @@ function sameCapturedNumberContribution(
 			const other = right.stores[index]!;
 			return (
 				store.cell === other.cell &&
-				(store.requires === null || other.requires === null
-					? store.requires === other.requires
-					: sameCells(store.requires, other.requires))
+				sameRequirements(store.number, other.number) &&
+				sameRequirements(store.string, other.string)
 			);
 		})
 	);
@@ -2006,13 +2025,14 @@ function isCapturedEmptyInitialization(
 }
 
 /**
- * The cells a stored value's Number result depends on, or `null` when no cell
- * proof can make it a Number. Reads that may precede initialization see the TDZ
- * marker or `undefined`, so only initialized reads can contribute a Number.
+ * The cells a stored value's result of `kind` depends on, or `null` when no cell
+ * proof can give it that kind. Reads that may precede initialization see the TDZ
+ * marker or `undefined`, so only initialized reads can contribute a kind.
  */
-function capturedNumberRequirements(
+function capturedKindRequirements(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
+	kind: CompilerValueKindMask,
 	initializedReads: InitializedCapturedReads,
 	memo: Map<CoreValueId, ReadonlyArray<CapturedCell> | null>,
 ): ReadonlyArray<CapturedCell> | null {
@@ -2024,20 +2044,32 @@ function capturedNumberRequirements(
 		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 		const opcode = fn.instructionOpcode(definition) | 0;
 		const operand = (index: number) =>
-			capturedNumberRequirements(
+			capturedKindRequirements(
 				fn,
 				fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition) + index),
+				kind,
 				initializedReads,
 				memo,
 			);
 		const attributes = fn.instructionAttributes(definition);
 		const operator = attributes.operator;
-		if (staticOpcodeKind(opcode) === COMPILER_VALUE_KIND_NUMBER) result = [];
+		if (staticOpcodeKind(opcode) === kind) result = [];
 		else if (opcode === Op.move) result = operand(0);
 		else if (opcode === Op.loadCaptured)
 			result = capturedLoadInitialized(fn, definition, initializedReads)
 				? [capturedCell(fn, definition)]
 				: null;
+		else if (
+			opcode === Op.callKnown &&
+			attributes.construct !== true &&
+			typeof attributes.operation === "string" &&
+			builtinNormalResultKinds(attributes.operation) === kind
+		)
+			result = [];
+		else if (kind === COMPILER_VALUE_KIND_STRING)
+			// ToPrimitive returns a String operand unchanged, so `+` then concatenates.
+			result =
+				opcode === Op.binary && operator === "+" ? (operand(0) ?? operand(1)) : null;
 		else if (opcode === Op.loadPropertyStatic)
 			result =
 				attributes.exactArrayLength === true || attributes.primitiveStringLength === true
@@ -2058,28 +2090,23 @@ function capturedNumberRequirements(
 				const right = left === null ? null : operand(1);
 				result = left === null || right === null ? null : [...left, ...right];
 			}
-		} else if (
-			opcode === Op.callKnown &&
-			attributes.construct !== true &&
-			typeof attributes.operation === "string" &&
-			builtinNormalResultKinds(attributes.operation) === COMPILER_VALUE_KIND_NUMBER
-		)
-			result = [];
+		}
 	}
 	memo.set(value, result);
 	return result;
 }
 
-function capturedNumberContribution(
+function capturedKindContribution(
 	fn: CoreFunctionStore,
 	initializedReads: InitializedCapturedReads,
-): CapturedNumberContribution {
+): CapturedKindContribution {
 	let dynamicScope = false;
 	const aliased: Array<CapturedCell> = [];
 	for (const index of fn.metadata.mappedArgumentSlots)
 		if (index >= 0) aliased.push(packCapturedCell(fn.id, index));
-	const stores: Array<CapturedNumberStore> = [];
-	const memo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
+	const stores: Array<CapturedKindStore> = [];
+	const numberMemo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
+	const stringMemo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
 	const sites = fn.opcodeSites();
 	for (const opcode of sites.opcodes)
 		if (fn.registry.byId(opcode).opcode.startsWith("with")) dynamicScope = true;
@@ -2097,56 +2124,68 @@ function capturedNumberContribution(
 			if (isCapturedEmptyInitialization(fn, value)) continue;
 			stores.push({
 				cell: capturedCell(fn, instruction),
-				requires: capturedNumberRequirements(fn, value, initializedReads, memo),
+				number: capturedKindRequirements(
+					fn,
+					value,
+					COMPILER_VALUE_KIND_NUMBER,
+					initializedReads,
+					numberMemo,
+				),
+				string: capturedKindRequirements(
+					fn,
+					value,
+					COMPILER_VALUE_KIND_STRING,
+					initializedReads,
+					stringMemo,
+				),
 			});
 		}
 	}
 	return !dynamicScope && aliased.length === 0 && stores.length === 0
-		? NO_CAPTURED_NUMBER_CONTRIBUTION
+		? NO_CAPTURED_KIND_CONTRIBUTION
 		: { dynamicScope, aliased, stores };
 }
 
 /**
- * Prove captured cells whose every store holds a Number, assuming the same of
- * the cells those stores read and dropping cells until the assumption holds.
- * A closed source exposes every store as Core `storeCaptured`, apart from
- * mapped arguments, private-name slots and `with` scopes, which disqualify.
- * Before its first store a cell holds the TDZ marker or `undefined`; neither is
- * a heap value, and initialized reads never observe them.
+ * Prove captured cells whose every store holds a Number, or every store a String,
+ * assuming the same of the cells those stores read and dropping cells until the
+ * assumption holds. A closed source exposes every store as Core `storeCaptured`,
+ * apart from mapped arguments, private-name slots and `with` scopes, which
+ * disqualify. Before its first store a cell holds the TDZ marker or `undefined`;
+ * neither is a heap value, and initialized reads never observe them.
  */
-export function analyzeCoreNumericCapturedCells(
+export function analyzeCoreCapturedCellKinds(
 	program: CoreProgram,
 	context: CoreCompilationContext,
-): CoreNumericCapturedCells {
-	if (context.facts.closure.sourceClosure.kind !== "known")
-		return NO_NUMERIC_CAPTURED_CELLS;
+): CoreCapturedCellKinds {
+	if (context.facts.closure.sourceClosure.kind !== "known") return NO_CAPTURED_CELL_KINDS;
 	const initializedReads = initializedCapturedReads(context);
-	if (initializedReads === undefined) return NO_NUMERIC_CAPTURED_CELLS;
-	let proof = numericCapturedCellProofs.get(program);
+	if (initializedReads === undefined) return NO_CAPTURED_CELL_KINDS;
+	let proof = capturedCellKindProofs.get(program);
 	if (
 		proof?.generation === program.generation &&
 		proof.initializedReads === initializedReads
 	)
-		refreshNumericCapturedCellProof(program, proof);
+		refreshCapturedCellKindProof(program, proof);
 	else {
-		proof = scanNumericCapturedCellProof(program, initializedReads);
-		numericCapturedCellProofs.set(program, proof);
+		proof = scanCapturedCellKindProof(program, initializedReads);
+		capturedCellKindProofs.set(program, proof);
 	}
-	if (debugEnabled) checkNumericCapturedCellProof(program, proof);
+	if (debugEnabled) checkCapturedCellKindProof(program, proof);
 	return proof.proven.cells;
 }
 
-function scanNumericCapturedCellProof(
+function scanCapturedCellKindProof(
 	program: CoreProgram,
 	initializedReads: InitializedCapturedReads,
-): NumericCapturedCellProof {
-	const contributions = new Map<CoreFunctionId, CapturedNumberContribution>();
+): CapturedCellKindProof {
+	const contributions = new Map<CoreFunctionId, CapturedKindContribution>();
 	const provisional = new Set<CoreFunctionId>();
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
 		if (fn.hasActiveEditor) provisional.add(functionId);
-		const contribution = capturedNumberContribution(fn, initializedReads);
-		if (contribution !== NO_CAPTURED_NUMBER_CONTRIBUTION)
+		const contribution = capturedKindContribution(fn, initializedReads);
+		if (contribution !== NO_CAPTURED_KIND_CONTRIBUTION)
 			contributions.set(functionId, contribution);
 	}
 	return {
@@ -2156,7 +2195,7 @@ function scanNumericCapturedCellProof(
 		functionCapacity: program.functionCapacity,
 		contributions,
 		provisional,
-		proven: proveNumericCapturedCells(contributions.values(), initializedReads),
+		proven: proveCapturedCellKinds(contributions.values(), initializedReads),
 	};
 }
 
@@ -2165,9 +2204,9 @@ function scanNumericCapturedCellProof(
  * prove again only when one of their contributions changed. Metadata such as
  * mapped argument slots changes with the body domain, so the body log covers it.
  */
-function refreshNumericCapturedCellProof(
+function refreshCapturedCellKindProof(
 	program: CoreProgram,
-	proof: NumericCapturedCellProof,
+	proof: CapturedCellKindProof,
 ): void {
 	const dirty = proof.provisional;
 	proof.provisional = new Set();
@@ -2182,112 +2221,142 @@ function refreshNumericCapturedCellProof(
 	proof.functionCapacity = program.functionCapacity;
 	let changed = false;
 	for (const functionId of dirty) {
-		const previous =
-			proof.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION;
-		let scanned = NO_CAPTURED_NUMBER_CONTRIBUTION;
+		const previous = proof.contributions.get(functionId) ?? NO_CAPTURED_KIND_CONTRIBUTION;
+		let scanned = NO_CAPTURED_KIND_CONTRIBUTION;
 		if (program.hasFunction(functionId)) {
 			const fn = program.function(functionId);
 			if (fn.hasActiveEditor) proof.provisional.add(functionId);
-			scanned = capturedNumberContribution(fn, proof.initializedReads);
+			scanned = capturedKindContribution(fn, proof.initializedReads);
 		}
-		if (sameCapturedNumberContribution(previous, scanned)) continue;
-		if (scanned === NO_CAPTURED_NUMBER_CONTRIBUTION)
-			proof.contributions.delete(functionId);
+		if (sameCapturedKindContribution(previous, scanned)) continue;
+		if (scanned === NO_CAPTURED_KIND_CONTRIBUTION) proof.contributions.delete(functionId);
 		else proof.contributions.set(functionId, scanned);
 		changed = true;
 	}
 	if (changed)
-		proof.proven = proveNumericCapturedCells(
+		proof.proven = proveCapturedCellKinds(
 			proof.contributions.values(),
 			proof.initializedReads,
 		);
 }
 
+function sameCellSet(left: ReadonlySet<CapturedCell>, right: ReadonlySet<CapturedCell>) {
+	return left.size === right.size && [...right].every((cell) => left.has(cell));
+}
+
 /**
  * Debug builds compare the incremental proof with one built from scratch, since
- * an edit the log missed would leave a stale Number proof and wrong unboxed code.
+ * an edit the log missed would leave a stale kind proof and wrong unboxed code.
  */
-function checkNumericCapturedCellProof(
+function checkCapturedCellKindProof(
 	program: CoreProgram,
-	proof: NumericCapturedCellProof,
+	proof: CapturedCellKindProof,
 ): void {
-	const fresh = scanNumericCapturedCellProof(program, proof.initializedReads);
+	const fresh = scanCapturedCellKindProof(program, proof.initializedReads);
 	for (const functionId of program.functionIds())
 		if (
-			!sameCapturedNumberContribution(
-				proof.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION,
-				fresh.contributions.get(functionId) ?? NO_CAPTURED_NUMBER_CONTRIBUTION,
+			!sameCapturedKindContribution(
+				proof.contributions.get(functionId) ?? NO_CAPTURED_KIND_CONTRIBUTION,
+				fresh.contributions.get(functionId) ?? NO_CAPTURED_KIND_CONTRIBUTION,
 			)
 		)
 			throw new Error(
-				`Numeric captured-cell proof kept a stale scan of Core function ${functionId}`,
+				`Captured-cell kind proof kept a stale scan of Core function ${functionId}`,
 			);
-	const { numeric } = proof.proven;
 	if (
-		numeric.size !== fresh.proven.numeric.size ||
-		[...fresh.proven.numeric].some((cell) => !numeric.has(cell))
+		!sameCellSet(proof.proven.numbers, fresh.proven.numbers) ||
+		!sameCellSet(proof.proven.strings, fresh.proven.strings)
 	)
-		throw new Error("Numeric captured-cell proof differs from a full recomputation");
+		throw new Error("Captured-cell kind proof differs from a full recomputation");
 }
 
-function proveNumericCapturedCells(
-	contributions: Iterable<CapturedNumberContribution>,
-	initializedReads: InitializedCapturedReads,
-): ProvenNumericCapturedCells {
-	const aliased = new Set<CapturedCell>();
+function proveCapturedCellKind(
+	contributions: ReadonlyArray<CapturedKindContribution>,
+	aliased: ReadonlySet<CapturedCell>,
+	kind: CompilerValueKindMask,
+): Set<CapturedCell> {
 	const stores = new Map<CapturedCell, Array<ReadonlyArray<CapturedCell>>>();
 	const rejected = new Set<CapturedCell>();
-	for (const scan of contributions) {
-		if (scan.dynamicScope) return NO_PROVEN_NUMERIC_CAPTURED_CELLS;
-		for (const cell of scan.aliased) aliased.add(cell);
+	for (const scan of contributions)
 		for (const store of scan.stores) {
-			if (store.requires === null) rejected.add(store.cell);
+			const requires = kind === COMPILER_VALUE_KIND_NUMBER ? store.number : store.string;
+			if (requires === null) rejected.add(store.cell);
 			else {
 				const cellStores = stores.get(store.cell) ?? [];
-				cellStores.push(store.requires);
+				cellStores.push(requires);
 				stores.set(store.cell, cellStores);
 			}
 		}
-	}
-	const numeric = new Set<CapturedCell>();
+	const proven = new Set<CapturedCell>();
 	for (const cell of stores.keys())
-		if (!rejected.has(cell) && !aliased.has(cell)) numeric.add(cell);
+		if (!rejected.has(cell) && !aliased.has(cell)) proven.add(cell);
 	for (let changed = true; changed;) {
 		changed = false;
-		for (const cell of numeric)
+		for (const cell of proven)
 			if (
 				stores
 					.get(cell)!
-					.some((requires) => requires.some((source) => !numeric.has(source)))
+					.some((requires) => requires.some((source) => !proven.has(source)))
 			) {
-				numeric.delete(cell);
+				proven.delete(cell);
 				changed = true;
 			}
 	}
-	if (numeric.size === 0) return NO_PROVEN_NUMERIC_CAPTURED_CELLS;
+	return proven;
+}
+
+function proveCapturedCellKinds(
+	contributionValues: Iterable<CapturedKindContribution>,
+	initializedReads: InitializedCapturedReads,
+): ProvenCapturedCellKinds {
+	const contributions = [...contributionValues];
+	const aliased = new Set<CapturedCell>();
+	for (const scan of contributions) {
+		if (scan.dynamicScope) return NO_PROVEN_CAPTURED_CELL_KINDS;
+		for (const cell of scan.aliased) aliased.add(cell);
+	}
+	const numbers = proveCapturedCellKind(
+		contributions,
+		aliased,
+		COMPILER_VALUE_KIND_NUMBER,
+	);
+	const strings = proveCapturedCellKind(
+		contributions,
+		aliased,
+		COMPILER_VALUE_KIND_STRING,
+	);
+	if (numbers.size === 0 && strings.size === 0) return NO_PROVEN_CAPTURED_CELL_KINDS;
 	return Object.freeze({
-		numeric,
+		numbers,
+		strings,
 		cells: Object.freeze({
-			loadIsNumber(fn: CoreFunctionStore, load: CoreInstructionId) {
-				return (
-					fn.instructionOpcode(load) === Op.loadCaptured &&
-					numeric.has(capturedCell(fn, load)) &&
-					capturedLoadInitialized(fn, load, initializedReads)
-				);
+			loadKind(fn: CoreFunctionStore, load: CoreInstructionId) {
+				if (
+					fn.instructionOpcode(load) !== Op.loadCaptured ||
+					!capturedLoadInitialized(fn, load, initializedReads)
+				)
+					return undefined;
+				const cell = capturedCell(fn, load);
+				// A cell in both sets only copies other such cells, so no store ever runs.
+				return numbers.has(cell)
+					? COMPILER_VALUE_KIND_NUMBER
+					: strings.has(cell)
+						? COMPILER_VALUE_KIND_STRING
+						: undefined;
 			},
 		}),
 	});
 }
 
-export const CORE_NUMERIC_CAPTURED_CELL_ANALYSIS: CoreAnalysisDefinition<CoreNumericCapturedCells> =
+export const CORE_CAPTURED_CELL_KIND_ANALYSIS: CoreAnalysisDefinition<CoreCapturedCellKinds> =
 	{
-		key: "numeric-captured-cells",
+		key: "captured-cell-kinds",
 		scope: "program",
 		programDependencies: ["functions"],
 		programFunctionDependencies: ["body"],
 		contextIdentity: (context) => context,
 		compute({ program, context }) {
-			return analyzeCoreNumericCapturedCells(program, context);
+			return analyzeCoreCapturedCellKinds(program, context);
 		},
 	};
 
@@ -2325,16 +2394,14 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 				) !== undefined
 					? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
 					: undefined;
-			let numericCells: CoreNumericCapturedCells | undefined;
+			let capturedCells: CoreCapturedCellKinds | undefined;
 			const operationResultMask = (instruction: CoreInstructionId) => {
 				const opcode = fn.instructionOpcode(instruction) | 0;
 				if (opcode === Op.loadPrivate) return fields?.readMask(fn, instruction);
 				if (opcode === Op.loadCaptured)
-					return (numericCells ??= get(CORE_NUMERIC_CAPTURED_CELL_ANALYSIS, {
+					return (capturedCells ??= get(CORE_CAPTURED_CELL_KIND_ANALYSIS, {
 						scope: "program",
-					})).loadIsNumber(fn, instruction)
-						? COMPILER_VALUE_KIND_NUMBER
-						: undefined;
+					})).loadKind(fn, instruction);
 				if (opcode !== Op.loadProperty) return undefined;
 				return (numericArrayLoads ??= corePrivateNumericArrayLoads(
 					program,

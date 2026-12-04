@@ -15,13 +15,13 @@ import type { CoreLoopInductionAnalysis } from "./core-ir-loops.ts";
 import { coreInstructionEffects } from "./core-ir-opcodes.ts";
 import type { CoreDirectEntryPlan, CorePlanRepresentation } from "./core-ir-regions.ts";
 import type {
-	CoreNumericCapturedCells,
+	CoreCapturedCellKinds,
 	CoreValueKindAnalysis,
 	CoreValueKindInputs,
 } from "./core-ir-value-kinds.ts";
 import {
 	analyzeCoreValueKinds,
-	CORE_NUMERIC_CAPTURED_CELL_ANALYSIS,
+	CORE_CAPTURED_CELL_KIND_ANALYSIS,
 } from "./core-ir-value-kinds.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
@@ -44,7 +44,7 @@ const representationProofs = new WeakMap<
 		readonly fn: CoreFunctionStore;
 		readonly program: CoreProgram;
 		readonly programFlowRevision: number | undefined;
-		readonly capturedNumberVersions: { functions: number; body: number } | undefined;
+		readonly capturedKindVersions: { functions: number; body: number } | undefined;
 		readonly versions: CoreFunctionVersions;
 		readonly resultRepresentation: CorePlanRepresentation;
 		readonly controlFlow: CoreNativeEntryControlFlow | undefined;
@@ -87,8 +87,8 @@ export function analyzeCoreNativeEntry(
 				: representation === "string"
 					? COMPILER_VALUE_KIND_STRING
 					: COMPILER_VALUE_KIND_TOP;
-	let numericCells: CoreNumericCapturedCells | undefined;
-	let usesCapturedNumberProof = false;
+	let capturedCells: CoreCapturedCellKinds | undefined;
+	let usesCapturedKindProof = false;
 	const kindInputs: CoreValueKindInputs = {
 		parameterMasks: parameters.map(mask),
 		operationResultMask(instruction, result) {
@@ -98,13 +98,15 @@ export function analyzeCoreNativeEntry(
 			if (
 				opcode === Op.loadCaptured &&
 				analyses !== undefined &&
-				program.editingFunctions.size === 0 &&
-				(numericCells ??= analyses.get(CORE_NUMERIC_CAPTURED_CELL_ANALYSIS, {
-					scope: "program",
-				})).loadIsNumber(fn, instruction)
+				program.editingFunctions.size === 0
 			) {
-				usesCapturedNumberProof = true;
-				return COMPILER_VALUE_KIND_NUMBER;
+				const kind = (capturedCells ??= analyses.get(CORE_CAPTURED_CELL_KIND_ANALYSIS, {
+					scope: "program",
+				})).loadKind(fn, instruction);
+				if (kind !== undefined) {
+					usesCapturedKindProof = true;
+					return kind;
+				}
 			}
 			if (fields !== undefined) {
 				const field = fields.loads.find((load) => load.instruction === instruction);
@@ -264,7 +266,7 @@ export function analyzeCoreNativeEntry(
 		fn,
 		program,
 		programFlowRevision: callbackEffectRevision,
-		capturedNumberVersions: usesCapturedNumberProof
+		capturedKindVersions: usesCapturedKindProof
 			? {
 					functions: program.programVersion("functions"),
 					body: program.functionVersion("body"),
@@ -312,7 +314,7 @@ function currentRepresentationProof(fn: CoreFunctionStore, entry: CoreDirectEntr
 			? undefined
 			: representationProofs.get(entry.valueRepresentations);
 	if (proof?.fn !== fn || !coreFunctionVersionsAreCurrent(fn, proof.versions)) return;
-	const { program, programFlowRevision, capturedNumberVersions } = proof;
+	const { program, programFlowRevision, capturedKindVersions } = proof;
 	if (
 		programFlowRevision !== undefined &&
 		programFlowRevision !== program.programFlowRevision
@@ -320,10 +322,10 @@ function currentRepresentationProof(fn: CoreFunctionStore, entry: CoreDirectEntr
 		return;
 	// A sibling closure can write to the same cell without changing this function's versions.
 	if (
-		capturedNumberVersions !== undefined &&
+		capturedKindVersions !== undefined &&
 		(program.editingFunctions.size !== 0 ||
-			capturedNumberVersions.functions !== program.programVersion("functions") ||
-			capturedNumberVersions.body !== program.functionVersion("body"))
+			capturedKindVersions.functions !== program.programVersion("functions") ||
+			capturedKindVersions.body !== program.functionVersion("body"))
 	)
 		return;
 	return proof;

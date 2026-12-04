@@ -167,16 +167,26 @@ it("withdraws evaluator numeric cell bounds when another function starts writing
 	);
 });
 
-it.each(["an edited", "a new"] as const)(
-	"withdraws a captured cell's Number kind when %s function stores an Object in it",
-	(writer) => {
+it.each([
+	["Number", "an edited"],
+	["Number", "a new"],
+	["String", "an edited"],
+	["String", "a new"],
+] as const)(
+	"withdraws a captured cell's %s kind when %s function stores an Object in it",
+	(kind, writer) => {
 		const program = analysisProgram();
 		const cell = { functionIndex: -1, index: 0 };
-		const appendWriter = (opcode: "createNumber" | "createObject") => {
+		const appendWriter = (opcode: "createNumber" | "createString" | "createObject") => {
 			const builder = new CoreFunctionBuilder(program);
 			const entry = builder.createBlock();
 			const [value] = builder.appendInstruction(entry, opcode, [], {
-				attributes: opcode === "createNumber" ? { value: 1 } : {},
+				attributes:
+					opcode === "createNumber"
+						? { value: 1 }
+						: opcode === "createString"
+							? { stringIndex: 0 }
+							: {},
 			});
 			builder.appendInstruction(entry, "storeCaptured", [value!], { attributes: cell });
 			builder.setTerminator(entry, { kind: "return", value: value! });
@@ -185,7 +195,7 @@ it.each(["an edited", "a new"] as const)(
 				value: builder.bodyInstructionIds(entry)[0]!,
 			};
 		};
-		const numberWriter = appendWriter("createNumber");
+		const kindWriter = appendWriter(kind === "Number" ? "createNumber" : "createString");
 		const reader = new CoreFunctionBuilder(program);
 		const entry = reader.createBlock();
 		const [loaded] = reader.appendInstruction(entry, "loadCaptured", [], {
@@ -207,12 +217,12 @@ it.each(["an edited", "a new"] as const)(
 		);
 		const request = { scope: "function", function: readerId } as const;
 		expect(manager.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, request).kindMask(loaded!)).toBe(
-			COMPILER_VALUE_KIND_NUMBER,
+			kind === "Number" ? COMPILER_VALUE_KIND_NUMBER : COMPILER_VALUE_KIND_STRING,
 		);
 		if (writer === "a new") appendWriter("createObject");
 		else {
-			const edit = CoreEditor.open(program, numberWriter.function);
-			edit.replaceInstruction(numberWriter.value, "createObject", []);
+			const edit = CoreEditor.open(program, kindWriter.function);
+			edit.replaceInstruction(kindWriter.value, "createObject", []);
 			edit.commit();
 		}
 		expect(manager.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, request).kindMask(loaded!)).toBe(
