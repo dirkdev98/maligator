@@ -4935,6 +4935,29 @@ static inline bool mal_vm_global_data_property_cached(
     return true;
 }
 
+/* Whether an earlier lookup's proof that the name resolves nowhere still holds; see
+ * MalGlobalPropertyCacheEntry.absent_chain_epoch. Feature tests such as
+ * `typeof window` repeat that lookup on every call. */
+static inline bool mal_vm_global_name_absent_cached(MalVm *vm, i32 name_string_index) {
+    if (vm->global_property_cache == nullptr) return false;
+    const MalGlobalPropertyCacheEntry *cache = &vm->global_property_cache[
+        (u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)];
+    if (cache->string_index != name_string_index || cache->absent_chain_epoch == 0 ||
+        cache->absent_chain_epoch != vm->isolate->prototype_chain_epoch ||
+        cache->realm_intrinsics != vm->intrinsics ||
+        cache->binding_generation != mal_vm_global_environment(vm)->generation) {
+        return false;
+    }
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    if (!mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) return false;
+    const MalObject *global_object = (const MalObject *) mal_value_to_heap(global);
+    const MalTable *table = mal_object_overflow(global_object);
+    return global_object == cache->global_object && global_object->shape == cache->absent_shape &&
+        table == cache->table && table->handle_epoch == cache->table_handle_epoch &&
+        table->entry_count == cache->absent_rows &&
+        mal_object_prototype(global_object) == cache->absent_prototype;
+}
+
 /** Lexical bindings, the global object's own and inherited properties, and the cache fill. */
 MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index);
 

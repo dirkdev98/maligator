@@ -131,6 +131,85 @@ const cases = {
 		vm.runInThisContext("let directGlobalEvalVar = 28");
 		return [vm.runInThisContext("directGlobalEvalVar"), globalThis.directGlobalEvalVar];
 	},
+	absentNameDefinitions() {
+		const typeOf = new Function("return typeof absentGlobalName");
+		const read = new Function("return absentGlobalName");
+		const seen = [];
+		const look = () => seen.push([typeOf(), observe(read)]);
+		look();
+		look();
+		(0, eval)("absentGlobalName = 1");
+		look();
+		delete globalThis.absentGlobalName;
+		look();
+		(0, eval)("var absentGlobalName = 'var'");
+		look();
+		delete globalThis.absentGlobalName;
+		look();
+		Object.defineProperty(globalThis, "absentGlobalName", {
+			get: () => true,
+			configurable: true,
+		});
+		look();
+		delete globalThis.absentGlobalName;
+		look();
+		Object.prototype.absentGlobalName = 2;
+		look();
+		delete Object.prototype.absentGlobalName;
+		look();
+		const prototype = Object.getPrototypeOf(globalThis);
+		const middle = Object.create(prototype);
+		Object.setPrototypeOf(globalThis, middle);
+		look();
+		middle.absentGlobalName = "middle";
+		look();
+		delete middle.absentGlobalName;
+		look();
+		Object.setPrototypeOf(
+			globalThis,
+			Object.create(prototype, { absentGlobalName: { value: null } }),
+		);
+		look();
+		Object.setPrototypeOf(globalThis, prototype);
+		look();
+		vm.runInThisContext("let absentGlobalName = 'lexical'");
+		look();
+		return seen;
+	},
+	absentNameStrictAssignment() {
+		const store = new Function("'use strict'; absentStrictName = 1;");
+		const before = [observe(store), observe(store), "absentStrictName" in globalThis];
+		globalThis.absentStrictName = 0;
+		const defined = [observe(store), globalThis.absentStrictName];
+		delete globalThis.absentStrictName;
+		return [before, defined, observe(store)];
+	},
+	typeofProxiedChain() {
+		const log = [];
+		const prototype = Object.getPrototypeOf(globalThis);
+		const trapped = (key) => key === "proxiedGlobalName";
+		Object.setPrototypeOf(
+			globalThis,
+			new Proxy(prototype, {
+				has(target, key) {
+					if (trapped(key)) log.push("has");
+					return trapped(key) || Reflect.has(target, key);
+				},
+				get(target, key, receiver) {
+					if (!trapped(key)) return Reflect.get(target, key, receiver);
+					log.push("get");
+					return 1;
+				},
+			}),
+		);
+		try {
+			log.push(vm.runInThisContext("typeof proxiedGlobalName"));
+		} finally {
+			Object.setPrototypeOf(globalThis, prototype);
+		}
+		log.push(vm.runInThisContext("typeof proxiedGlobalName"));
+		return log;
+	},
 	realmIsolation() {
 		const context = vm.createContext({});
 		vm.runInContext("eval('var realmEvalVar = 29')", context);

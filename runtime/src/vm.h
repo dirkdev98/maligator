@@ -1867,6 +1867,19 @@ typedef struct MalGlobalPropertyCacheEntry {
      */
     u32 binding_generation;
     u64 data_key;
+    /**
+     * Nonzero once a lookup proved the name resolves nowhere: no lexical binding at
+     * `binding_generation`, no own property of `global_object`, and nothing on its
+     * prototype chain. The own half holds while the object keeps `absent_shape` and
+     * `table` keeps its handle epoch and appends no row past `absent_rows`, since a
+     * new key is always appended and compaction advances the epoch. The inherited
+     * half holds while the prototype stays `absent_prototype` and this prototype-chain
+     * epoch, which every structural mutation of a prototype advances.
+     */
+    u64 absent_chain_epoch;
+    const struct MalShape *absent_shape;
+    const struct MalObject *absent_prototype;
+    u32 absent_rows;
 } MalGlobalPropertyCacheEntry;
 
 /**

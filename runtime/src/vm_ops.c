@@ -10703,6 +10703,61 @@ void mal_op_declare_global_lexical(MalCallable *callable, const MalInstruction *
         instruction->as.declare_global_lexical.check_only);
 }
 
+/* Let `mal_vm_global_data_property_cached` answer a name that a lookup just resolved
+ * to this own data entry of the global object, with no lexical binding in the way. */
+static void mal_vm_global_note_data(
+    MalVm *vm, i32 name_string_index, const MalObject *global_object, const void *entry
+) {
+    MalGlobalPropertyCacheEntry *cache = vm->global_property_cache == nullptr
+        ? nullptr
+        : &vm->global_property_cache[
+            (u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)];
+    const MalTable *table = global_object == nullptr ? nullptr : mal_object_overflow(global_object);
+    const MalTableEntry *row = table == nullptr ? nullptr : mal_table_handle_row(table, entry);
+    if (cache != nullptr && row != nullptr && cache->string_index == name_string_index &&
+        cache->entry == entry && cache->table == table) {
+        cache->binding_generation = mal_vm_global_environment(vm)->generation;
+        cache->data_key = row->key;
+    }
+}
+
+/*
+ * Let `mal_vm_global_name_absent_cached` answer a name that a lookup just found in no
+ * lexical binding, own property or inherited property. Only a chain of ordinary
+ * objects qualifies: its lookups run no code and depend only on the structure the
+ * entry records. A process environment table answers from outside the heap.
+ */
+static void mal_vm_global_note_absent(MalVm *vm, i32 name_string_index) {
+    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
+    if (vm->global_property_cache == nullptr || mal_prototype_chain_epoch == 0 ||
+        !mal_value_is_heap_type(global, MAL_HEAP_OBJECT)) {
+        return;
+    }
+    MalObject *global_object = mal_value_to_object(global);
+    MalTable *table = mal_object_overflow(global_object);
+    if (table == nullptr || table->process_environment || global_object->is_arguments) return;
+    for (const MalObject *cursor = mal_object_prototype(global_object); cursor != nullptr;
+         cursor = mal_object_prototype(cursor)) {
+        if (cursor->header.type != MAL_HEAP_OBJECT || cursor->is_arguments ||
+            mal_object_is_process_environment(cursor)) {
+            return;
+        }
+    }
+    vm->global_property_cache[(u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)] =
+        (MalGlobalPropertyCacheEntry) {
+            .realm_intrinsics = vm->intrinsics,
+            .global_object = global_object,
+            .table = table,
+            .table_handle_epoch = mal_table_handle_epoch(table),
+            .string_index = name_string_index,
+            .binding_generation = mal_vm_global_environment(vm)->generation,
+            .absent_chain_epoch = mal_prototype_chain_epoch,
+            .absent_shape = global_object->shape,
+            .absent_prototype = mal_object_prototype(global_object),
+            .absent_rows = table->entry_count,
+        };
+}
+
 MalValue mal_vm_loop_invariant_global(MalVm *vm, i32 name_string_index) {
     MalValue value;
     if (mal_vm_global_data_property_cached(vm, name_string_index, &value)) return value;
@@ -10718,44 +10773,51 @@ MalValue mal_vm_loop_invariant_global(MalVm *vm, i32 name_string_index) {
         : MAL_VALUE_EMPTY;
 }
 
-MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index) {
+/*
+ * HasBinding of the global environment, with GetBindingValue into `value` when `read`
+ * asks for it. A lexical binding in its dead zone throws on the read, even under
+ * typeof. A pending throw leaves the answer meaningless.
+ */
+static bool mal_vm_global_resolve(MalVm *vm, i32 name_string_index, bool read, MalValue *value) {
+    *value = mal_value_new_undefined();
+    if (mal_vm_global_data_property_cached(vm, name_string_index, value)) return true;
+    if (mal_vm_global_name_absent_cached(vm, name_string_index)) return false;
     MalGlobalBinding *binding = mal_vm_global_binding(vm, name_string_index);
     if (binding != nullptr) {
-        MalValue value = vm->globals[binding->global_index];
-        if (mal_value_is_empty(value)) {
-            mal_vm_op_load_undeclared(vm, name_string_index);
-            return mal_value_new_undefined();
+        if (read) {
+            *value = vm->globals[binding->global_index];
+            if (mal_value_is_empty(*value)) {
+                *value = mal_value_new_undefined();
+                mal_vm_op_load_undeclared(vm, name_string_index);
+            }
         }
-        return value;
+        return true;
     }
     MalObject *global_object;
     MalKey key;
     MalPropertyLookup own = mal_vm_global_dictionary_lookup(
         vm, name_string_index, &global_object, &key);
     if (own.present && !(own.desc.flags & MAL_PROPERTY_ACCESSOR)) {
-        MalGlobalPropertyCacheEntry *cache = vm->global_property_cache == nullptr
-            ? nullptr
-            : &vm->global_property_cache[
-                (u32) name_string_index & (MAL_GLOBAL_PROPERTY_CACHE_SIZE - 1u)];
-        const MalTable *table = global_object == nullptr ? nullptr : mal_object_overflow(global_object);
-        const MalTableEntry *row = table == nullptr ? nullptr : mal_table_handle_row(table, own.entry);
-        if (cache != nullptr && row != nullptr && cache->string_index == name_string_index &&
-            cache->entry == own.entry && cache->table == table) {
-            cache->binding_generation = mal_vm_global_environment(vm)->generation;
-            cache->data_key = row->key;
-        }
-        return own.desc.value;
+        mal_vm_global_note_data(vm, name_string_index, global_object, own.entry);
+        *value = own.desc.value;
+        return true;
     }
-
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    if (mal_vm_has_property(vm, global, key)) {
-        MalValue out = mal_value_new_undefined();
-        mal_vm_get_property(vm, global, key, &out);
-        return out;
+    if (!mal_vm_has_property(vm, global, key)) {
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            mal_vm_global_note_absent(vm, name_string_index);
+        }
+        return false;
     }
+    if (read) mal_vm_get_property(vm, global, key, value);
+    return true;
+}
 
+MalValue mal_vm_op_load_global_property_slow(MalVm *vm, i32 name_string_index) {
+    MalValue value;
+    if (mal_vm_global_resolve(vm, name_string_index, true, &value)) return value;
     // Unresolved even on the global object: a ReferenceError, as in strict mode.
-    mal_vm_op_load_undeclared(vm, name_string_index);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_load_undeclared(vm, name_string_index);
     return mal_value_new_undefined();
 }
 
@@ -10878,22 +10940,19 @@ void mal_vm_op_store_global_property(
 }
 
 MalValue mal_vm_op_global_binding_query(MalVm *vm, i32 name_string_index, u8 query) {
-    MalGlobalBinding *binding = mal_vm_global_binding(vm, name_string_index);
-    bool lexical = binding != nullptr;
-    MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
-    MalKey key = {
-        .kind = MAL_KEY_STRING,
-        .value = mal_value_from_string(vm->string_constant_atoms[name_string_index]),
-    };
-    if (query == 1) return mal_value_new_boolean(lexical || mal_vm_has_property(vm, global, key));
     if (query == 2) {
-        if (lexical) return mal_value_new_boolean(false);
-        return mal_value_new_boolean(mal_vm_delete_property(vm, global, key));
+        if (mal_vm_global_binding(vm, name_string_index) != nullptr) return mal_value_new_boolean(false);
+        MalKey key = {
+            .kind = MAL_KEY_STRING,
+            .value = mal_value_from_string(vm->string_constant_atoms[name_string_index]),
+        };
+        return mal_value_new_boolean(
+            mal_vm_delete_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], key));
     }
-    MalValue value = mal_value_new_undefined();
-    if (lexical) value = mal_vm_op_load_global_property(vm, name_string_index);
-    else mal_vm_get_property(vm, global, key, &value);
+    MalValue value;
+    bool present = mal_vm_global_resolve(vm, name_string_index, query == 0, &value);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    if (query == 1) return mal_value_new_boolean(present);
     return mal_vm_typeof_string(vm, value);
 }
 
