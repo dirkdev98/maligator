@@ -102,6 +102,7 @@ import {
 	numericLoopBuiltinCallView,
 	numericLoopCalleeGuardChains,
 	numericLoopCallMethods,
+	numericLoopElidedView,
 	numericLoopFrameCopies,
 	numericLoopHasTerminalStore,
 	numericLoopPassedGuards,
@@ -2404,7 +2405,7 @@ function emitNumericLoopRegion(
 	bounces?: string,
 ): ReadonlyArray<string> {
 	const builtin = numericLoopRegionBuiltinCalls(source, plan, nativeInstructions);
-	const fn = builtin.fn;
+	const fn = numericLoopElidedView(builtin.fn, plan.elided);
 	if (plan.kind === "array-iteration" && plan.recordGraph !== undefined)
 		return emitRecordIterationRegion(
 			fn,
@@ -2528,6 +2529,11 @@ function emitNumericLoopRegion(
 	};
 	const local = (register: number) => `${id}_r${register}`;
 	const start = (register: number) => `${id}_s${register}`;
+	const kept = plan.kept ?? [];
+	const keptSet = new Set(kept);
+	// Whether the region wrote a kept register since its entry, and by an iteration's start.
+	const written = (register: number) => `${id}_w${register}`;
+	const writtenStart = (register: number) => `${id}_ws${register}`;
 	const globals = plan.globals ?? [];
 	const slotted = new Set(globals);
 	// Only stored slots are written back, and only they need an iteration's start.
@@ -3237,6 +3243,10 @@ function emitNumericLoopRegion(
 		if (ip === plan.id)
 			return `${[
 				...plan.carried.map((register) => `${start(register)} = ${local(register)};`),
+				...kept.map(
+					(register) =>
+						`${start(register)} = ${local(register)}; ${writtenStart(register)} = ${written(register)};`,
+				),
 				...stored.map((index) => `${slotStart(index)} = ${slot(index)};`),
 			].join(
 				" ",
@@ -3722,6 +3732,11 @@ function emitNumericLoopRegion(
 			...plan.carried.map(
 				(register) => `    ${cType(register)} ${start(register)} = ${local(register)};`,
 			),
+			...kept.flatMap((register) => [
+				`    ${cType(register)} ${start(register)} = ${local(register)};`,
+				`    bool ${written(register)} = false;`,
+				`    bool ${writtenStart(register)} = false;`,
+			]),
 			...stored.map((index) => `    ${slotType} ${slotStart(index)} = ${slot(index)};`),
 			// The cursor lives in memory its helpers can reach; the loop steps a local copy.
 			...(cursor === undefined
@@ -3764,7 +3779,11 @@ function emitNumericLoopRegion(
 			);
 			let ip = head;
 			for (;;) {
-				body.push(`        ${statement(ip, mode, numberValue)}`);
+				const marks = vmInstructionWriteRegisters(fn.instructions[ip]!)
+					.filter((register) => keptSet.has(register))
+					.map((register) => ` ${written(register)} = true;`)
+					.join("");
+				body.push(`        ${statement(ip, mode, numberValue)}${marks}`);
 				if (isBranch(ip)) break;
 				if (!members.has(ip + 1) || headSet.has(ip + 1)) {
 					body.push(`        ${reach(ip + 1, ip, mode)}`);
@@ -3784,7 +3803,11 @@ function emitNumericLoopRegion(
 			if (cursor !== undefined && exit.targetIp !== doneTarget)
 				lines.push("      MAL_PERF_COUNT(dense_array_region_close_exits);");
 			for (const register of exit.outputs)
-				lines.push(`      ${materialize(register, local(register))}`);
+				lines.push(
+					keptSet.has(register)
+						? `      if (${written(register)}) ${materialize(register, local(register))}`
+						: `      ${materialize(register, local(register))}`,
+				);
 			if (cursor !== undefined)
 				lines.push(
 					`      ${cursor}.index = ${id}_ci;`,
@@ -3796,6 +3819,10 @@ function emitNumericLoopRegion(
 		}
 		for (const register of plan.carried)
 			lines.push(`    ${materialize(register, start(register))}`);
+		for (const register of kept)
+			lines.push(
+				`    if (${writtenStart(register)}) ${materialize(register, start(register))}`,
+			);
 		for (const index of stored)
 			lines.push(`    ${globalSlot(index)} = ${boxSlot(slotStart(index))};`);
 		if (cursor !== undefined) lines.push(`    ${cursor}.index = ${id}_si;`);

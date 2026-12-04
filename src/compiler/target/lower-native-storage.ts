@@ -2035,7 +2035,9 @@ export function validateNativeStorage(
 				sameNumbers(plan.globals ?? [], expected.globals ?? []) &&
 				sameNumbers(plan.invariantLoads ?? [], expected.invariantLoads ?? []) &&
 				sameNumbers(plan.calleeGuards ?? [], expected.calleeGuards ?? []) &&
-				sameNumbers(plan.builtinCalls ?? [], expected.builtinCalls ?? [])
+				sameNumbers(plan.builtinCalls ?? [], expected.builtinCalls ?? []) &&
+				sameNumbers(plan.kept ?? [], expected.kept ?? []) &&
+				sameNumbers(plan.elided ?? [], expected.elided ?? [])
 			);
 		});
 

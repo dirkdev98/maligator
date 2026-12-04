@@ -202,6 +202,13 @@ interface NativeNumericLoopRegionBase {
 	readonly inputs: ReadonlyArray<number>;
 	/** Written inputs, restored from the iteration's start when a guard sends it back to the header. */
 	readonly carried: ReadonlyArray<number>;
+	/**
+	 * Written boxed registers that are not inputs but that the original loop may read
+	 * after an exit or a restart. Each keeps the value it entered with until the region
+	 * writes it, so the entry need not admit that value, and an exit or restart
+	 * materializes it only once the region has written it.
+	 */
+	readonly kept?: ReadonlyArray<number>;
 	readonly exits: ReadonlyArray<{
 		readonly targetIp: number;
 		/** Written registers read after this exit. */
@@ -209,6 +216,8 @@ interface NativeNumericLoopRegionBase {
 	}>;
 	readonly claimedIps: ReadonlyArray<number>;
 	readonly borrowedRegisters: ReadonlyArray<number>;
+	/** Member moves the region skips, which `numericLoopElidedView` presents as jumps. */
+	readonly elided?: ReadonlyArray<number>;
 	readonly fallback: "original-instructions";
 	/**
 	 * Global slots the region keeps in locals, entered as Numbers. It writes each slot it
@@ -1896,24 +1905,38 @@ export interface NativeNumericLoopShape {
  * The loop headed at `header` when control enters it only through one jump to the
  * header and its body is acyclic apart from the edges back to the header, or with
  * `nested`, apart from the back edges of reducible loops inside it.
+ *
+ * With `handled`, the body may protect code with handlers whose code rejoins the loop.
+ * Only an exception that an iteration of the original loop throws enters that code, so
+ * it is not a member, and its jumps into the loop are not entries. A region never
+ * throws: what would throw restarts the iteration in the original loop, where the
+ * handler runs exactly as it would have.
  */
 export function numericLoopShape(
 	fn: BytecodeFunction,
 	body: NativeBodyFacts,
 	header: number,
 	nested = false,
+	handled = false,
 ): NativeNumericLoopShape | undefined {
 	if (body.externalEntries.has(header)) return undefined;
 	const predecessors = bytecodePredecessors(fn, body, header);
 	if (!predecessors.some((source) => source >= header)) return undefined;
-	// A back edge leaves an instruction that every path from an entry reaches through the header.
+	// A back edge leaves an instruction that every path from an entry reaches through the
+	// header. A handler is entered from the instructions it protects, so with `handled`
+	// one whose protected code lies past the header is not an entry of its own.
 	const outside = new Uint8Array(fn.instructions.length);
-	const pending = [0, ...body.externalEntries];
+	const pending = [
+		0,
+		...[...body.externalEntries].filter((ip) => !handled || !body.handlerEntries.has(ip)),
+	];
 	while (pending.length > 0) {
 		let ip = pending.pop()!;
 		while (ip !== header && ip < fn.instructions.length && outside[ip] !== 1) {
 			outside[ip] = 1;
 			const instruction = fn.instructions[ip]!;
+			const handler = body.handlerTargets[ip];
+			if (handled && handler !== undefined) pending.push(handler);
 			if (instruction.opcode === "RETURN" || instruction.opcode === "THROW") break;
 			if (instruction.opcode === "JUMP") ip = instruction.targetIp;
 			else {
@@ -1922,31 +1945,60 @@ export function numericLoopShape(
 			}
 		}
 	}
-	const members = new Set([header]);
+	const reach = new Set([header]);
 	const backward = predecessors.filter((source) => outside[source] === 0);
 	if (backward.length === 0) return undefined;
 	while (backward.length > 0) {
 		const ip = backward.pop()!;
-		if (members.has(ip)) continue;
-		if (members.size >= NUMERIC_LOOP_INSTRUCTION_LIMIT) return undefined;
-		members.add(ip);
+		if (reach.has(ip)) continue;
+		if (reach.size >= NUMERIC_LOOP_INSTRUCTION_LIMIT) return undefined;
+		reach.add(ip);
 		backward.push(...bytecodePredecessors(fn, body, ip));
+	}
+	// Members are what an iteration reaches from the header without an exception.
+	let members: Set<number> = reach;
+	if (handled) {
+		members = new Set<number>();
+		const forward = [header];
+		while (forward.length > 0) {
+			const ip = forward.pop()!;
+			if (members.has(ip) || !reach.has(ip)) continue;
+			members.add(ip);
+			for (const successor of numberRecordSuccessors(fn.instructions[ip]!, ip))
+				if (successor !== header) forward.push(successor);
+		}
 	}
 	let entryIp: number | undefined;
 	for (const source of predecessors) {
-		if (members.has(source)) continue;
+		if (reach.has(source)) continue;
 		const jump = fn.instructions[source]!;
 		if (entryIp !== undefined || jump.opcode !== "JUMP") return undefined;
 		entryIp = source;
 	}
 	if (entryIp === undefined) return undefined;
-	for (const ip of members) {
+	for (const ip of reach) {
 		if (ip === header) continue;
 		if (
-			body.externalEntries.has(ip) ||
-			bytecodePredecessors(fn, body, ip).some((source) => !members.has(source))
+			(body.externalEntries.has(ip) &&
+				(members.has(ip) || !body.handlerEntries.has(ip))) ||
+			bytecodePredecessors(fn, body, ip).some((source) => !reach.has(source))
 		)
 			return undefined;
+	}
+	if (members !== reach) {
+		// The original loop runs handler code between region entries, so that code may
+		// not change a register an iteration reads but never writes, which the region
+		// treats as invariant.
+		const memberWrites = new Set([...members].flatMap((ip) => body.writes[ip]!));
+		const memberReads = new Set([...members].flatMap((ip) => body.reads[ip]!));
+		for (const ip of reach)
+			if (
+				!members.has(ip) &&
+				body.writes[ip]!.some(
+					(register) => memberReads.has(register) && !memberWrites.has(register),
+				)
+			)
+				return undefined;
 	}
 	const order = numericLoopOrder(fn, header, members, nested);
 	if (order === undefined) return undefined;
@@ -3706,6 +3758,93 @@ export function numericLoopFrameCopies(
 	);
 }
 
+/**
+ * Moves a region skips because skipping them changes nothing it or the original loop
+ * observes: a move into a register that already holds the moved value, such as a
+ * variable a catch block may assign carried around the iteration's normal path, and a
+ * move whose destination nothing inside reads and neither a restart nor an exit reads
+ * before writing it, such as the copy a try block keeps for its catch block.
+ */
+function numericLoopElidedMoves(
+	fn: BytecodeFunction,
+	body: NativeBodyFacts,
+	shape: NativeNumericLoopShape,
+	passed: ReadonlySet<number>,
+	// The original loop's code that a region exit continues at.
+	exitIps: ReadonlyArray<number>,
+): ReadonlySet<number> {
+	const header = shape.order[0]!;
+	const elided = new Set<number>();
+	// Inner loops' back edges would need a fixed point; their moves stay.
+	if (shape.inner.size === 0) {
+		// Each register's value as a symbol: its value at the header, a write, or a join
+		// of differing values. A move whose source and destination hold the same symbol
+		// copies the value the destination holds already.
+		const states = new Map<number, Map<number, string>>([[header, new Map()]]);
+		for (const ip of shape.order) {
+			const state = states.get(ip)!;
+			const value = (register: number) => state.get(register) ?? `in${register}`;
+			const op = fn.instructions[ip]!;
+			const after = new Map(state);
+			if (op.opcode === "MOVE" && value(op.src) === value(op.dst)) elided.add(ip);
+			else if (op.opcode === "MOVE") after.set(op.dst, value(op.src));
+			else
+				for (const register of vmInstructionWriteRegisters(op))
+					after.set(register, `${ip}:${register}`);
+			for (const successor of numericLoopRegionSuccessors(op, ip, passed)) {
+				if (successor === header || !shape.members.has(successor)) continue;
+				const prior = states.get(successor);
+				if (prior === undefined) {
+					states.set(successor, new Map(after));
+					continue;
+				}
+				for (const register of new Set([...prior.keys(), ...after.keys()]))
+					if (
+						(prior.get(register) ?? `in${register}`) !==
+						(after.get(register) ?? `in${register}`)
+					)
+						prior.set(register, `${successor}:${register}`);
+			}
+		}
+	}
+	const live = (register: number) =>
+		[header, ...exitIps].some(
+			(ip) => registersLiveAt(fn, body, ip, new Set([register])).length > 0,
+		);
+	for (let changed = true; changed;) {
+		changed = false;
+		const read = new Set(
+			shape.order.flatMap((ip) =>
+				elided.has(ip) ? [] : vmInstructionReadRegisters(fn.instructions[ip]!),
+			),
+		);
+		for (const ip of shape.order) {
+			const op = fn.instructions[ip]!;
+			if (op.opcode !== "MOVE" || elided.has(ip) || read.has(op.dst) || live(op.dst))
+				continue;
+			elided.add(ip);
+			changed = true;
+		}
+	}
+	return elided;
+}
+
+/** The function as a region sees it, with the moves it skips as jumps to the next instruction. */
+export function numericLoopElidedView(
+	fn: BytecodeFunction,
+	elided: ReadonlyArray<number> | ReadonlySet<number> | undefined,
+): BytecodeFunction {
+	const skipped = new Set(elided);
+	return skipped.size === 0
+		? fn
+		: {
+				...fn,
+				instructions: fn.instructions.map((op, ip): BytecodeInstruction =>
+					skipped.has(ip) ? { opcode: "JUMP", targetIp: ip + 1 } : op,
+				),
+			};
+}
+
 function lowerArrayIterationRegion(
 	fn: BytecodeFunction,
 	header: number,
@@ -4039,7 +4178,7 @@ function lowerNumericLoopRegion(
 		conflicts(header, undefined)
 	)
 		return undefined;
-	const loop = numericLoopShape(fn, body, header, true);
+	const loop = numericLoopShape(fn, body, header, true, true);
 	if (loop === undefined) return undefined;
 	const methods = numericLoopCallMethods(fn, loop.order, codeUnitReads, dataViewCalls);
 	const guarded = numericLoopGuardedShape(
@@ -4106,8 +4245,18 @@ function lowerNumericLoopRegion(
 			}))
 	)
 		return undefined;
+	const passed = numericLoopPassedGuards(fn, bindings.guards);
+	const targets = new Set<number>();
+	for (const ip of shape.order)
+		for (const successor of numericLoopRegionSuccessors(fn.instructions[ip]!, ip, passed))
+			if (!shape.members.has(successor)) targets.add(successor);
+	if (targets.size === 0) return undefined;
+	// An inner back edge polls by leaving at its header, since the iteration's stores
+	// already happened and a restart would repeat them.
+	const exitIps = [...targets, ...shape.inner.keys()].sort((a, b) => a - b);
+	const elided = numericLoopElidedMoves(fn, body, shape, passed, exitIps);
 	const flow = numberRecordDataflow(
-		fn,
+		numericLoopElidedView(fn, elided),
 		shape.order,
 		-1,
 		representations,
@@ -4128,51 +4277,57 @@ function lowerNumericLoopRegion(
 	);
 	if (flow === undefined) return undefined;
 	const inputs = new Set(flow.inputs);
-	const targets = new Set<number>();
-	const passed = numericLoopPassedGuards(fn, bindings.guards);
-	for (const ip of shape.order)
-		for (const successor of numericLoopRegionSuccessors(fn.instructions[ip]!, ip, passed))
-			if (!shape.members.has(successor)) targets.add(successor);
-	if (targets.size === 0) return undefined;
+	const kept = new Set<number>();
+	const representable = (register: number) => {
+		const representation = representations[register];
+		return flow.kinds.get(register) === "number"
+			? representation === "number" ||
+					representation === "int32" ||
+					representation === "boxed"
+			: representation === "boolean" || representation === "boxed";
+	};
+	// The original loop can read a written register before writing it again after an
+	// exit that skipped the write, or after a restart, which continues at the header.
+	// Nothing inside reads such a register first, so a boxed one keeps the value it
+	// entered with until the region writes it, which the entry need not admit.
+	const restore = (register: number): boolean => {
+		if (!representable(register)) return false;
+		if (!inputs.has(register))
+			(representations[register] === "boxed" ? kept : inputs).add(register);
+		return true;
+	};
 	const exits: Array<NativeNumericLoopRegionPlan["exits"][number]> = [];
-	// An inner back edge polls by leaving at its header, since the iteration's stores
-	// already happened and a restart would repeat them.
-	for (const targetIp of [...targets, ...shape.inner.keys()].sort((a, b) => a - b)) {
+	for (const targetIp of exitIps) {
 		if (targetIp >= fn.instructions.length) return undefined;
 		const outputs = registersLiveAt(fn, body, targetIp, flow.written);
 		const assigned = flow.assigned.get(targetIp) ?? new Set<number>();
-		for (const register of outputs) {
-			const representation = representations[register];
-			const kind = flow.kinds.get(register);
-			if (
-				kind === "number"
-					? representation !== "number" &&
-						representation !== "int32" &&
-						representation !== "boxed"
-					: representation !== "boolean" && representation !== "boxed"
+		if (
+			!outputs.every((register) =>
+				assigned.has(register) ? representable(register) : restore(register),
 			)
-				return undefined;
-			// A path that skips the write leaves the output with the value it entered with.
-			if (!assigned.has(register)) {
-				if (numberRecordInputKind(representation) !== kind) return undefined;
-				inputs.add(register);
-			}
-		}
+		)
+			return undefined;
 		exits.push(Object.freeze({ targetIp, outputs: Object.freeze(outputs) }));
 	}
+	// Handler code that the original loop runs after a throw can read what an earlier
+	// iteration wrote.
+	if (!registersLiveAt(fn, body, header, flow.written).every(restore)) return undefined;
 	const preparedKeys = shape.order.flatMap((ip) => {
 		const op = fn.instructions[ip]!;
 		return op.opcode === "TO_PROPERTY_KEY" ? [op.dst] : [];
 	});
 	if (
 		preparedKeys.some(
-			(key) => inputs.has(key) || exits.some((exit) => exit.outputs.includes(key)),
+			(key) =>
+				inputs.has(key) ||
+				kept.has(key) ||
+				exits.some((exit) => exit.outputs.includes(key)),
 		)
 	)
 		return undefined;
 	// A record is an iteration's borrowed element, never a Number to pass in or out.
 	if (
-		[...inputs].some((register) => records.has(register)) ||
+		[...inputs, ...kept].some((register) => records.has(register)) ||
 		exits.some((exit) => exit.outputs.some((register) => records.has(register)))
 	)
 		return undefined;
@@ -4190,9 +4345,13 @@ function lowerNumericLoopRegion(
 		carried: Object.freeze(
 			[...inputs].filter((register) => flow.written.has(register)).sort((a, b) => a - b),
 		),
+		...(kept.size === 0 ? {} : { kept: Object.freeze([...kept].sort((a, b) => a - b)) }),
 		exits: Object.freeze(exits),
 		claimedIps: Object.freeze(claimedIps),
 		borrowedRegisters: borrowedRegisters(fn, claimedIps, body),
+		...(elided.size === 0
+			? {}
+			: { elided: Object.freeze([...elided].sort((a, b) => a - b)) }),
 		fallback: "original-instructions",
 		...(bindings.slots.size === 0
 			? {}

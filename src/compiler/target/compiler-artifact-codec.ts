@@ -144,7 +144,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 494;
+export const COMPILER_ARTIFACT_VERSION = 495;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1124,6 +1124,8 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 		w.i32Array([...(plan.invariantLoads ?? [])]);
 		w.i32Array([...(plan.calleeGuards ?? [])]);
 		w.i32Array([...(plan.builtinCalls ?? [])]);
+		w.i32Array([...(plan.kept ?? [])]);
+		w.i32Array([...(plan.elided ?? [])]);
 		w.u8(0);
 	}
 	w.u32(storage.pairedArrayLoops.length);
@@ -1825,7 +1827,9 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			globals = r.i32Array(),
 			invariantLoads = r.i32Array(),
 			calleeGuards = r.i32Array(),
-			builtinCalls = r.i32Array();
+			builtinCalls = r.i32Array(),
+			kept = r.i32Array(),
+			elided = r.i32Array();
 		if (r.u8() !== 0) throw new RangeError("Invalid native integer loop fallback");
 		numericLoopRegions.push({
 			...storage,
@@ -1841,6 +1845,8 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 			...(invariantLoads.length === 0 ? {} : { invariantLoads }),
 			...(calleeGuards.length === 0 ? {} : { calleeGuards }),
 			...(builtinCalls.length === 0 ? {} : { builtinCalls }),
+			...(kept.length === 0 ? {} : { kept }),
+			...(elided.length === 0 ? {} : { elided }),
 		});
 	}
 	const pairedArrayLoops: Array<NativePairedArrayLoopPlan> = Array.from(
