@@ -480,6 +480,20 @@ Runtime eval may remove source closure without invalidating authority closure.
       own whole-program passes, and each value-kind solve rebuilds its dependency
       graph, SCCs and promise callbacks from every call site.
 
+- [ ] Maintain the structural CFG across edits instead of rebuilding it. On the
+      frozen Node self-compile, functions build about 143k ordinary and exceptional
+      structural CFGs (about 0.9 s, plus 0.55 s of control flows), and the per-block
+      successor and predecessor arrays are the largest group of scavenge survivors
+      (2.2 of 12.3 GB sampled). Only 7.7% of CFG commits change edge arguments alone,
+      so reuse needs editors that patch the adjacency, or a CSR adjacency they can
+      patch; the adjacency arrays have about 160 readers.
+
+- [ ] Keep Core function store columns in typed arrays. The columns are growable JS
+      arrays that scavenges copy and promote: 1.3 of 12.3 GB sampled survivors on the
+      frozen Node self-compile. The kernel caches column references, so growth needs
+      resizable buffers or a rebinding step, and reads past a column's logical length
+      must still return `undefined` where callers rely on it.
+
 - [ ] Measure a single numeric discriminator per target instruction, deriving names
       for diagnostics and readers that need them. Storing both fields cut frozen
       self-compile instructions by 0.2%, below the 0.7% landing threshold.
