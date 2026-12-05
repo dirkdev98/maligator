@@ -1,3 +1,4 @@
+import { verificationEnabled } from "../shared/debug-env.ts";
 import { analyzeClosureCaptureValues } from "./analyze-closure-capture-values.ts";
 import { analyzeClosureCaptures } from "./analyze-closure-captures.ts";
 import { compactCaptureStorage } from "./compact-capture-storage.ts";
@@ -19,8 +20,10 @@ export function lowerExecutionToProgramImage(
 		throw new Error(
 			"Native image requires independent lowering of the same Core program",
 		);
-	verifyNativeExecutionProgram(program);
-	verifyNativeExecutionProgram(nativeProgram);
+	if (verificationEnabled()) {
+		verifyNativeExecutionProgram(program);
+		verifyNativeExecutionProgram(nativeProgram);
+	}
 	const image = lowerVerifiedExecutionToProgramImage(
 		program,
 		nativeProgram,

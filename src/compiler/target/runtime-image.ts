@@ -53,6 +53,7 @@ import type {
 	GuardedSemanticEpochFamily,
 	NamedProbeReadKind,
 } from "../shared/compiler-instruction.ts";
+import { verificationEnabled } from "../shared/debug-env.ts";
 import type { KnownBuiltinError } from "../shared/known-builtin-errors.ts";
 import type { KnownArgumentMode } from "../shared/known-operations.ts";
 import {
@@ -3987,7 +3988,7 @@ function materializePortableSuspensionCleanup(
 }
 
 export function lowerExecutionToRuntimeImage(program: ExecutionProgram): RuntimeImage {
-	verifyExecutionProgram(program);
+	if (verificationEnabled()) verifyExecutionProgram(program);
 	return compactRuntimeCaptureStorage(
 		buildVerifiedRuntimeProducts(program).runtime,
 		program.context,

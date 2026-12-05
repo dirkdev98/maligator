@@ -164,8 +164,12 @@ for the pushed checkpoint instead of running the gate locally. Without push auth
 report which focused lanes ran and what remains for CI. Focused full-tier fixtures
 still run when relevant; a check pass does not replace them.
 
-For a compiler representation failure, use the product CLI with `MAL_DEBUG=true`
-and a self-contained fixture. A raw Test262 file may require harness includes;
+Product compiles skip the Core and execution IR verifiers; they never change the
+output, only turn a compiler bug into a loud failure. Vitest and the Test262 runner set
+`MAL_VERIFY=1`, so every test compile verifies between stages. Set it yourself to verify
+a CLI build or a benchmark run. For a compiler representation failure, use the product
+CLI with `MAL_DEBUG=true`, which also verifies after every pass, and a self-contained
+fixture. A raw Test262 file may require harness includes;
 reproduce it through `scripts/test262.ts --filter <path> --variant strict --policy bail`
 instead of assuming it can be built as a standalone program. Select the intended
 dimensions with explicit `--backend` and `--mode` arguments.

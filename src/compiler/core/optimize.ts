@@ -1,3 +1,4 @@
+import { verificationEnabled } from "../shared/debug-env.ts";
 import { CoreAccessorCallExposure } from "./core-accessor-calls.ts";
 import { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { refineCoreBuiltinCallbackEffects } from "./core-builtin-effects.ts";
@@ -107,6 +108,8 @@ export function optimizeCore(
 	specializeCoreForeignCalls(compilation);
 	specializeCoreHostResults(compilation);
 	const instrumentation = options.instrumentation ?? "off";
+	// An explicit profile asks for verification; otherwise only test and debug runs pay for it.
+	const verifyBoundaries = options.verification !== undefined || verificationEnabled();
 	const ablatedFamily = options.benchmarkAblation?.family;
 	const ablatedPassFamily =
 		ablatedFamily === "guarded-direct-call" ||
@@ -138,20 +141,22 @@ export function optimizeCore(
 		}
 	};
 	reportBuilder.recordCheckpoint("after-core-construction", compilation.program);
-	measurePhase(
-		"pre-optimization-verification",
-		() =>
-			verifyCoreProgram(
-				compilation.program,
-				{ stage: "pre-optimization" },
-				compilation.context,
-			),
-		CORE_OPTIMIZATION_OWNER.coreVerification,
-	);
-	reportBuilder.recordOwnerWork(
-		CORE_OPTIMIZATION_OWNER.coreVerification,
-		compilation.program.functionCapacity,
-	);
+	if (verifyBoundaries) {
+		measurePhase(
+			"pre-optimization-verification",
+			() =>
+				verifyCoreProgram(
+					compilation.program,
+					{ stage: "pre-optimization" },
+					compilation.context,
+				),
+			CORE_OPTIMIZATION_OWNER.coreVerification,
+		);
+		reportBuilder.recordOwnerWork(
+			CORE_OPTIMIZATION_OWNER.coreVerification,
+			compilation.program.functionCapacity,
+		);
+	}
 	if (reportBuilder.collectsCounters) {
 		for (const functionId of compilation.program.functionIds()) {
 			compilation.program.function(functionId).configureUseTraversalStatistics(true);
@@ -579,15 +584,17 @@ export function optimizeCore(
 		CORE_OPTIMIZATION_OWNER.specializationSelection,
 		verifiedPlan.statistics.applied + verifiedPlan.statistics.declined,
 	);
-	measurePhase(
-		"final-core-verification",
-		() => verifyCoreProgram(program, { stage: "pre-target" }, compilation.context),
-		CORE_OPTIMIZATION_OWNER.coreVerification,
-	);
-	reportBuilder.recordOwnerWork(
-		CORE_OPTIMIZATION_OWNER.coreVerification,
-		program.functionCapacity,
-	);
+	if (verifyBoundaries) {
+		measurePhase(
+			"final-core-verification",
+			() => verifyCoreProgram(program, { stage: "pre-target" }, compilation.context),
+			CORE_OPTIMIZATION_OWNER.coreVerification,
+		);
+		reportBuilder.recordOwnerWork(
+			CORE_OPTIMIZATION_OWNER.coreVerification,
+			program.functionCapacity,
+		);
+	}
 	const optimized = Object.freeze({
 		program,
 		context: compilation.context,

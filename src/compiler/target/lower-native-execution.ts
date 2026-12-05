@@ -1,4 +1,5 @@
 import type { CoreCompilation } from "../core/core-compilation.ts";
+import { verificationEnabled } from "../shared/debug-env.ts";
 import type { ExecutionProgram } from "./execution-ir.ts";
 import type { LowerCoreToExecutionOptions } from "./lower-execution.ts";
 import { lowerCoreCompilationToExecutionProgram } from "./lower-execution.ts";
@@ -14,6 +15,6 @@ export function lowerCoreCompilationToExecution(
 		...(options.preparation === undefined ? { mappedFunctionArrayCallHints } : {}),
 		...options,
 	});
-	verifyNativeExecutionProgram(program);
+	if (verificationEnabled()) verifyNativeExecutionProgram(program);
 	return program;
 }

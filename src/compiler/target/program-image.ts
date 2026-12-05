@@ -3449,7 +3449,10 @@ function remapNativeConstants(
 	};
 }
 
-/** Materialize the native product after its terminal has verified every ABI variant. */
+/**
+ * Materialize the native product from targets whose lowering established every ABI
+ * variant. Test compiles verify the targets before this; product compiles rely on it.
+ */
 export function lowerVerifiedExecutionToProgramImage(
 	program: RuntimeImageSource,
 	nativeProgram: RuntimeImageSource,

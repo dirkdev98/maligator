@@ -1,6 +1,7 @@
 import type { CoreCompilation } from "../core/core-compilation.ts";
 import type { CoreBlockId, CoreRepresentation, CoreValueId } from "../core/core-ir.ts";
 import type { CoreFunctionStore } from "../core/core-store.ts";
+import { verificationEnabled } from "../shared/debug-env.ts";
 import { nativeLoopBackedgeInstructions } from "./execution-liveness.ts";
 import { lowerCoreCompilationToTargetProgram } from "./lower-core-target.ts";
 import type {
@@ -82,6 +83,6 @@ export function lowerCoreCompilationToNativeProgram(
 		return { ...fn, storageValues: fn.storageValues };
 	});
 	const program: NativeProgram = { ...target, kind: "native", functions };
-	verifyNativeExecutionProgram(program);
+	if (verificationEnabled()) verifyNativeExecutionProgram(program);
 	return program;
 }

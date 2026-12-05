@@ -32,10 +32,11 @@ export function prepareWasmSource(
 		stripTypes: stripCompactTypes,
 		entryGoal: "module" as const,
 		coreInstrumentation: "off" as const,
-		// The embedded compiler has no process environment to read for MAL_DEBUG.
+		// The embedded compiler has no process environment to read for MAL_DEBUG or MAL_VERIFY.
 		transformSource: {
 			files: new Set([path.resolve(root, "src/compiler/shared/debug-env.ts")]),
-			transform: () => "export const debugEnabled = false;",
+			transform: () =>
+				"export const debugEnabled = false;\nexport function verificationEnabled() { return false; }",
 		},
 	};
 	const entryPath = path.resolve(root, entry);

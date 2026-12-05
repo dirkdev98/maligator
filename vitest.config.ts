@@ -6,6 +6,9 @@ import type { TestSpecification } from "vitest/node";
 import { readShardDurations } from "./scripts/test-suite-shards.ts";
 import { workerBudget, workerCount } from "./src/worker-budget.ts";
 
+// Product compiles skip IR verification; every test compile pays for it, including
+// those in spawned workers and child processes, which inherit the environment.
+process.env.MAL_VERIFY ??= "1";
 const budget = workerBudget(process.env.MALIGATOR_WORKERS);
 const testWorkers = workerCount(
 	process.env.MAL_TEST_WORKERS,

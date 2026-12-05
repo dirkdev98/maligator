@@ -212,6 +212,8 @@ if (
 			: {}),
 	});
 }
+// Product compiles skip IR verification; the corpus is a test, so its compiles verify.
+process.env.MAL_VERIFY ??= "1";
 
 const random = arguments_.random;
 // Gate mode never rewrites the committed results and exits non-zero if a
