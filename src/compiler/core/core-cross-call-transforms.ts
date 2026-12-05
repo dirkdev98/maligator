@@ -1164,8 +1164,6 @@ function inlineTarget(
 		synchronousCallback.bodyVersion === fn.version("body");
 	// A closure whose only use is this call moves its body here rather than copying it.
 	const moved = captureContext?.moved === true;
-	const loopsAllowed =
-		callbackConsumer || moved || captureContext?.sameScopeChain === true;
 	if (
 		fn.isGenerator ||
 		fn.isAsync ||
@@ -1229,7 +1227,7 @@ function inlineTarget(
 		if (active.has(block)) {
 			linear = false;
 			loops = true;
-			return loopsAllowed;
+			return true;
 		}
 		if (visited.has(block)) return true;
 		const handler = fn.kernel.blockHandlerBlock(block);
@@ -1358,6 +1356,8 @@ function inlineTarget(
 			blocks: visited.size,
 			instructions: instructionCount,
 			hasLoops: loops,
+			sameScopeChain: captureContext?.sameScopeChain === true,
+			readsClosure: captureContext !== undefined && sites.hasAny([Op.loadCaptured]),
 			hasHandler,
 		}) !== true
 	)

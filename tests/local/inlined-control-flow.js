@@ -174,3 +174,28 @@ function main() {
 }
 
 main();
+
+function throughMethod(limit) {
+	let value = 0;
+	function advance() {
+		do {
+			if (++value > limit) throw value;
+		} while (value < 3);
+		return value;
+	}
+	const counter = {
+		read() {
+			return advance();
+		},
+	};
+	let trace = "";
+	for (let i = 0; i < 4; i++) {
+		try {
+			trace += counter.read();
+		} catch (error) {
+			trace += ":" + error;
+		}
+	}
+	return trace;
+}
+console.log(throughMethod(1), throughMethod(4));

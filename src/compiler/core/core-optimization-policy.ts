@@ -89,6 +89,8 @@ export interface CoreInlineBodyScanFeatures {
 }
 
 export interface CoreInlineBodyFeatures extends CoreInlineBodyScanFeatures {
+	readonly sameScopeChain: boolean;
+	readonly readsClosure: boolean;
 	readonly blocks: number;
 	readonly instructions: number;
 	readonly hasLoops: boolean;
@@ -190,8 +192,16 @@ export const coreOptimizationPolicy = Object.freeze({
 		return callbackConsumer || moved || arrayIteration ? 128 : 48;
 	},
 
-	inlineBody(_features: CoreInlineBodyFeatures): boolean {
-		return true;
+	inlineBody(features: CoreInlineBodyFeatures): boolean {
+		// A small closure can expose captured operands to its caller. Other loop
+		// bodies keep their native entry and its argument and result specializations.
+		return (
+			!features.hasLoops ||
+			features.callbackConsumer ||
+			features.moved ||
+			features.sameScopeChain ||
+			(features.readsClosure && features.blocks <= 8 && features.instructions <= 16)
+		);
 	},
 
 	fastEntryScan(features: CoreFastEntryScanFeatures): boolean {
