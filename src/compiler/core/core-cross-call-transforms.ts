@@ -31,6 +31,7 @@ import {
 	compilerIntegerRangeIsValid,
 } from "../shared/integer-range.ts";
 import type { CompilerIntegerRange } from "../shared/integer-range.ts";
+import type { CoreAccessorCallExposure } from "./core-accessor-calls.ts";
 import type { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import {
 	coreArrayFlatSingleton,
@@ -7281,6 +7282,7 @@ export function runCoreCrossCallTransforms(
 	readAccessors = true,
 	collectAccessorWork = false,
 	liveInstructions = 0,
+	accessorExposure?: CoreAccessorCallExposure,
 ): CoreCrossCallTransformResult {
 	const phaseLimits =
 		limits ?? coreProgramTransformBudgets("cross-call", liveInstructions);
@@ -7750,12 +7752,21 @@ export function runCoreCrossCallTransforms(
 		}
 		if (waveChanges.length === 0 || !published) break;
 		waves++;
+		// An inlined callee can carry a class accessor read into its caller's loop, which
+		// the exposure before the first wave never saw; probing it now lets the next wave
+		// inline the accessor.
+		const exposedCallers =
+			accessorExposure?.expose(finishCallers.map(({ function: caller }) => caller)) ?? [];
 		refreshFlow();
 		const spent = service.programBudgetExhaustionReason(phaseLimits);
 		if (spent !== undefined && (spent !== "generated-code-cost" || clones.size === 0))
 			break;
 		// Committed edits can introduce consumers without changing published summaries.
-		if (wave >= 1) focus = budgetedCallers.size === 0 ? undefined : budgetedCallers;
+		if (wave >= 1)
+			focus =
+				budgetedCallers.size === 0 && exposedCallers.length === 0
+					? undefined
+					: new Set([...budgetedCallers, ...exposedCallers]);
 	}
 	if (analyses.get(CORE_PROGRAM_FLOW_ANALYSIS, { scope: "program" }) !== flow)
 		refreshFlow();

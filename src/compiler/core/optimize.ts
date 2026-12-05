@@ -1,4 +1,4 @@
-import { exposeCoreAccessorCalls } from "./core-accessor-calls.ts";
+import { CoreAccessorCallExposure } from "./core-accessor-calls.ts";
 import { CoreAnalysisManager } from "./core-analysis-manager.ts";
 import { refineCoreBuiltinCallbackEffects } from "./core-builtin-effects.ts";
 import {
@@ -317,8 +317,11 @@ export function optimizeCore(
 	] as const) {
 		reportBuilder.recordPhase(phase, functionPhaseTimes.get(phase) ?? 0);
 	}
-	if (ablatedFamily !== "class-read-accessors" && ablatedFamily !== "inlining-cross-call")
-		exposeCoreAccessorCalls(compilation);
+	const accessorExposure =
+		ablatedFamily !== "class-read-accessors" && ablatedFamily !== "inlining-cross-call"
+			? new CoreAccessorCallExposure(compilation.program)
+			: undefined;
+	accessorExposure?.expose(compilation.program.functionIds());
 	reportBuilder.recordCheckpoint("before-memory-and-provenance", compilation.program);
 	const analyses = new CoreAnalysisManager(
 		compilation.program,
@@ -372,6 +375,7 @@ export function optimizeCore(
 						ablatedFamily !== "class-read-accessors",
 						instrumentation === "counters" || instrumentation === "full",
 						liveInstructions,
+						accessorExposure,
 					),
 		CORE_OPTIMIZATION_OWNER.crossCallTransforms,
 	);

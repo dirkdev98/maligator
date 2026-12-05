@@ -205,4 +205,82 @@ Object.defineProperty(replaced, "read", {
 Reader.prototype = replaced;
 show("restored prototype with getter", borrowed(Reader));
 
+// A getter read in a helper that inlining carries into a loop, around an instanceof
+// whose right side owns a @@hasInstance that changes between iterations.
+function hasInstanceReads() {
+	let calls = 0;
+	class Match {
+		static [Symbol.hasInstance](value) {
+			calls++;
+			return value?.match === true;
+		}
+	}
+	let item = { match: true };
+	class Matcher {
+		get matches() {
+			return item instanceof Match;
+		}
+	}
+	const matcher = new Matcher();
+	function readMatch() {
+		return matcher.matches;
+	}
+	function readRounds(changes) {
+		const runs = [];
+		for (let round = 0; round < 1200; round++) {
+			changes.get(round)?.();
+			let result;
+			try {
+				result = String(readMatch());
+			} catch (error) {
+				result = error.name;
+			}
+			const last = runs.at(-1);
+			if (last?.result === result) last.count++;
+			else runs.push({ result, count: 1 });
+		}
+		return runs.map(({ result, count }) => `${result}x${count}`).join(",");
+	}
+	const define = (descriptor) =>
+		Object.defineProperty(Match, Symbol.hasInstance, {
+			configurable: true,
+			...descriptor,
+		});
+	const changes = new Map([
+		[100, () => (item = Object.create({ match: true }))],
+		[200, () => define({ value: (value) => value === item })],
+		[300, () => (item = { match: true })],
+		[400, () => delete Match[Symbol.hasInstance]],
+		[500, () => (item = new Match())],
+		[
+			600,
+			() =>
+				define({
+					value() {
+						throw new RangeError("no match");
+					},
+				}),
+		],
+		[700, () => define({ value: 1 })],
+		[750, () => define({ get: () => () => (calls++, true) })],
+		[
+			800,
+			() =>
+				Object.defineProperty(matcher, "matches", { value: "own", configurable: true }),
+		],
+		[900, () => delete matcher.matches],
+		[
+			1000,
+			() =>
+				Object.defineProperty(Matcher.prototype, "matches", {
+					get: () => "redefined",
+					configurable: true,
+				}),
+		],
+	]);
+	show("instanceof getter rounds", readRounds(changes));
+	show("instanceof hook calls", calls);
+}
+hasInstanceReads();
+
 console.log(lines.join("\n"));

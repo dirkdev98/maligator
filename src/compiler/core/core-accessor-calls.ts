@@ -1,4 +1,3 @@
-import type { ConstructedCoreCompilation } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
 import { coreAccessorHints } from "./core-instance-method-hints.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
@@ -184,37 +183,57 @@ function exposeAccessorSite(
  * Class accessors run through each access site's rooted miss path and a generic
  * call. A method's defining prototype hints at the getter for a read on this.
  * Other receivers need an unambiguous name in a loop to repay the probe.
+ *
+ * The hints are the program's class accessor definitions when the exposure is
+ * created. Exposing again after inlining reaches sites that a small callee's body
+ * carried into a caller's loop; a site exposed once leaves only its fallback, which
+ * is never exposed again.
  */
-export function exposeCoreAccessorCalls(compilation: ConstructedCoreCompilation): number {
-	const program = compilation.program;
-	const hints = coreAccessorHints(program);
-	if (hints.getters.size === 0 && hints.setters.size === 0) return 0;
-	// A name alone justifies a loop probe only when the accessor can expand inline.
-	const small = new Map<CoreFunctionId, boolean>();
-	const accessible = (target: CoreFunctionId): boolean => {
-		let admitted = small.get(target);
+export class CoreAccessorCallExposure {
+	readonly #program: CoreProgram;
+	readonly #hints: ReturnType<typeof coreAccessorHints>;
+	readonly #small = new Map<CoreFunctionId, boolean>();
+
+	constructor(program: CoreProgram) {
+		this.#program = program;
+		this.#hints = coreAccessorHints(program);
+	}
+
+	/** Probes the accessor sites of `functions`, returning the functions it changed. */
+	expose(functions: Iterable<CoreFunctionId>): Array<CoreFunctionId> {
+		const hints = this.#hints;
+		if (hints.getters.size === 0 && hints.setters.size === 0) return [];
+		const program = this.#program;
+		const changed: Array<CoreFunctionId> = [];
+		for (const functionId of functions) {
+			const fn = program.function(functionId);
+			const sites = accessorSites(program, fn, hints, (target) =>
+				this.#accessible(target),
+			);
+			if (sites.length === 0) continue;
+			const editor = CoreEditor.open(program, functionId);
+			for (const site of sites) exposeAccessorSite(fn, editor, site);
+			editor.commit();
+			changed.push(functionId);
+		}
+		return changed;
+	}
+
+	// A name alone justifies a loop probe only when the accessor can expand inline:
+	// a straight-line getter, which takes no arguments, or setter, which takes one.
+	#accessible(target: CoreFunctionId): boolean {
+		let admitted = this.#small.get(target);
 		if (admitted === undefined) {
-			const accessor = program.function(target);
-			const cfg = buildCoreControlFlow(program, target);
+			const accessor = this.#program.function(target);
+			const cfg = buildCoreControlFlow(this.#program, target);
 			admitted =
 				coreReadAccessorSummary(accessor, cfg) !== undefined ||
-				(accessor.parameterCount === 1 &&
+				(accessor.parameterCount <= 1 &&
 					cfg.reachable.size <= 2 &&
 					cfg.loops.length === 0 &&
 					[...accessor.instructionIds()].length <= 12);
-			small.set(target, admitted);
+			this.#small.set(target, admitted);
 		}
 		return admitted;
-	};
-	let exposed = 0;
-	for (const functionId of program.functionIds()) {
-		const fn = program.function(functionId);
-		const sites = accessorSites(program, fn, hints, accessible);
-		if (sites.length === 0) continue;
-		const editor = CoreEditor.open(program, functionId);
-		for (const site of sites) exposeAccessorSite(fn, editor, site);
-		editor.commit();
-		exposed += sites.length;
 	}
-	return exposed;
 }

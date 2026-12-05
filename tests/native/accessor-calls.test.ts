@@ -27,17 +27,20 @@ describe("class accessor calls", () => {
 		expect(probes.has("getter")).toBe(true);
 		expect(probes.has("setter")).toBe(true);
 		const { runtime, native } = pair.programImage;
-		const meter = native.functions.find(
-			(fn) =>
-				String.fromCharCode(
-					...(runtime.stringConstants[fn.body.nameStringIndex] ?? []),
-				) === "sampleMeter",
-		);
-		expect(
-			meter?.body.instructions.some(
-				(op) => op.opcode === "PROBE_READ" && op.readKind === "getter",
-			),
-		).toBe(true);
+		const probesGetter = (name: string) =>
+			native.functions
+				.find(
+					(fn) =>
+						String.fromCharCode(
+							...(runtime.stringConstants[fn.body.nameStringIndex] ?? []),
+						) === name,
+				)
+				?.body.instructions.some(
+					(op) => op.opcode === "PROBE_READ" && op.readKind === "getter",
+				);
+		expect(probesGetter("sampleMeter")).toBe(true);
+		// The read sits in a helper without a loop until inlining moves it into one.
+		expect(probesGetter("readRounds")).toBe(true);
 		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
