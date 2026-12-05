@@ -4456,11 +4456,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		throw new Error("Invalid uint32 seed");
 	let state = seed || 0x9e3779b9;
 	const choices: Array<number> = [];
-	const choose: Choose = (options) => {
+	const draw = <T>(options: ReadonlyArray<T>, index: (unit: number) => number) => {
 		state ^= state << 13;
 		state ^= state >>> 17;
 		state ^= state << 5;
-		const original = Math.floor(((state >>> 0) / 4294967296) * options.length);
+		const original = index((state >>> 0) / 4294967296);
 		const choice = recipe ? recipe[choices.length] : original;
 		if (
 			choice === undefined ||
@@ -4472,6 +4472,16 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		choices.push(choice);
 		return options[choice]!;
 	};
+	const choose: Choose = (options) =>
+		draw(options, (unit) => Math.floor(unit * options.length));
+	// Each shape choice keeps its plain option half the time and spreads the other half
+	// evenly. A case then wraps its operation in a few kinds of language code rather than
+	// all of them, and plain or near-plain cases keep a share: shapes add the same work to
+	// both engines, which dilutes the ratio of a slow operation they surround.
+	const chooseShape: Choose = (options) =>
+		draw(options, (unit) =>
+			unit < 0.5 ? 0 : 1 + Math.floor((unit - 0.5) * 2 * (options.length - 1)),
+		);
 	const selection = choose([...families, "combined"] as const);
 	const combined = selection === "combined";
 	const first = combined ? choose(families) : selection;
@@ -4498,14 +4508,14 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		receiverSensitive.test(`${scenario.beforeRead ?? ""} ${measured[i]!}`),
 	);
 	const contexts = sensitive.map((s) =>
-		choose(s ? readContexts.filter((context) => !context.moves) : readContexts),
+		chooseShape(s ? readContexts.filter((context) => !context.moves) : readContexts),
 	);
-	const callPath = choose(
+	const callPath = chooseShape(
 		sensitive.some(Boolean) ? callPaths.filter((path) => !path.detaches) : callPaths,
 	);
-	const work = choose(interleavedWork);
-	const consumer = choose(resultConsumers);
-	const loop = choose(loopShapes);
+	const work = chooseShape(interleavedWork);
+	const consumer = chooseShape(resultConsumers);
+	const loop = chooseShape(loopShapes);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
 	const sides = ["left", "right"] as const;
 	const shape =
