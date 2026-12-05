@@ -1,0 +1,69 @@
+const subjects = [
+	"a2b\u{1F600}b",
+	"street rhythm2 STREET ſK",
+	"xabcab\u{1F600}a",
+	"0a9 5_　é",
+	"\ud800a\udc00b\ud83d",
+	"-&}\u{1F601}ac bc",
+];
+const specs = {
+	subtraction: ["(?<letter>[[a-c]--[b]])(?<digit>2)?", "gv"],
+	intersection: ["(?<letter>[[a-c]&&[b-d]])(?<digit>2)?", "gv"],
+	consonants: ["([[a-z]--[aeiou]]{2,})(\\d)?", "gv"],
+	consonantsIgnoreCase: ["[[a-z]--[aeiou]]+", "giv"],
+	wordNotDigit: ["[\\w--\\d]+", "gv"],
+	nestedNegation: ["[[^a-z]&&[\\x20-\\x7e]]", "gv"],
+	shorthandComplement: ["[\\D&&[0-9a]]", "gv"],
+	asciiOnly: ["[[\\s\\w]--[\\x80-\\u{10FFFF}]]+", "gv"],
+	singleStrings: ["[\\q{a|\\u00e9|x}\\d]+", "gv"],
+	longestString: ["[\\q{abc|ab|x}]", "gv"],
+	astralString: ["[\\q{\\u{1F600}|a}]+", "gv"],
+	property: ["[\\p{ASCII_Hex_Digit}--[a-f]]+", "gv"],
+	negatedAstral: ["[^\\d--[5]]", "gv"],
+	astralMembers: ["[[\\u{1F600}-\\u{1F601}]--[\\uD83D\\uDE00]]", "gv"],
+	loneSurrogate: ["[\\uD800--[a]]", "gv"],
+	characterOperands: ["[a--b]c", "gv"],
+	escapes: ["[\\-\\&\\q{\\}}]", "gv"],
+	sticky: ["[\\w--\\d]", "yv"],
+	stickyIgnoreCase: ["[[a-z]--[aeiou]]", "iyv"],
+	plain: ["[[a-c]--[b]]2?", "v"],
+};
+function exec(pattern, subject) {
+	const match = pattern.exec(subject);
+	return match && { match: [...match], index: match.index, groups: match.groups ?? null };
+}
+const output = {};
+for (const [name, [source, flags]] of Object.entries(specs)) {
+	const pattern = new RegExp(source, flags);
+	const literalPattern = new RegExp(pattern);
+	const results = [];
+	for (const subject of subjects) {
+		pattern.lastIndex = 0;
+		const steps = [];
+		for (let i = 0; i < 8; i++) steps.push([pattern.test(subject), pattern.lastIndex]);
+		const starts = [];
+		for (let start = 0; start <= subject.length + 1; start++) {
+			pattern.lastIndex = start;
+			starts.push([exec(pattern, subject), pattern.lastIndex]);
+		}
+		literalPattern.lastIndex = 0;
+		results.push({
+			steps,
+			starts,
+			replaced: subject.replace(literalPattern, "<$&>"),
+			split: subject.split(literalPattern),
+			all: pattern.global
+				? [...subject.matchAll(pattern)].map((m) => [m[0], m.index])
+				: null,
+		});
+	}
+	output[name] = results;
+}
+let reused = 0;
+const hot = /(?<letter>[[a-c]--[b]])(?<digit>2)?/gv;
+for (let i = 0; i < 20000; i++) {
+	if (i % 7 === 0) hot.lastIndex = 0;
+	if (hot.test(subjects[i % subjects.length])) reused += hot.lastIndex;
+}
+output.reused = reused;
+console.log(JSON.stringify(output));

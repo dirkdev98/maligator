@@ -1224,6 +1224,8 @@ struct FastParser<'a> {
     /// ASCII-only pattern matches as if its letters stood for both cases.
     fold_ascii_case: bool,
     unicode: bool,
+    /// `v` mode: classes are `ClassSetExpression`s with nesting and set operators.
+    unicode_sets: bool,
     /// Groups open around the current position.
     depth: usize,
 }
@@ -1250,6 +1252,68 @@ enum FastAtom {
     Group(FastNode),
     End,
     EndOrClass(FastClass),
+}
+
+const MAX_CODE_POINT: u32 = 0x10_ffff;
+
+/// One `ClassSetOperand` of a `v`-mode class, as sorted disjoint code point ranges
+/// unless it is a single character, which may still start a range.
+enum ClassSetOperand {
+    Character(u32),
+    Set(Vec<(u32, u32)>),
+}
+
+impl ClassSetOperand {
+    fn into_ranges(self) -> Vec<(u32, u32)> {
+        match self {
+            Self::Character(code_point) => vec![(code_point, code_point)],
+            Self::Set(ranges) => ranges,
+        }
+    }
+}
+
+fn code_point_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (first, last) in ranges {
+        match merged.last_mut() {
+            Some(previous) if first <= previous.1 + 1 => previous.1 = previous.1.max(last),
+            _ => merged.push((first, last)),
+        }
+    }
+    merged
+}
+
+fn code_point_complement(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut complement = Vec::with_capacity(ranges.len() + 1);
+    let mut next = 0;
+    for &(first, last) in ranges {
+        if first > next {
+            complement.push((next, first - 1));
+        }
+        next = last + 1;
+    }
+    if next <= MAX_CODE_POINT {
+        complement.push((next, MAX_CODE_POINT));
+    }
+    complement
+}
+
+fn code_point_intersection(left: &[(u32, u32)], right: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut shared = Vec::new();
+    let (mut l, mut r) = (0, 0);
+    while l < left.len() && r < right.len() {
+        let (first, last) = (left[l].0.max(right[r].0), left[l].1.min(right[r].1));
+        if first <= last {
+            shared.push((first, last));
+        }
+        if left[l].1 < right[r].1 {
+            l += 1;
+        } else {
+            r += 1;
+        }
+    }
+    shared
 }
 
 fn fast_shorthand_ranges(unit: u16) -> Option<(Vec<(u16, u16)>, bool)> {
@@ -1378,6 +1442,181 @@ impl FastParser<'_> {
         (negate || members > 0).then(|| FastClass::from_ranges(ranges, negate))
     }
 
+    /// A `v`-mode class after its `[`. Nesting, `&&` and `--` are evaluated here,
+    /// once per compiled pattern, so the plan matches the result as an ordinary
+    /// unit class. A set with astral members has no unit class and declines; the
+    /// atom rejects surrogate members as for `u` classes.
+    fn set_class(&mut self) -> Option<FastClass> {
+        let set = self.class_set_contents()?;
+        if set.is_empty() || set.last()?.1 > 0xffff {
+            return None;
+        }
+        let ranges = set
+            .into_iter()
+            .map(|(first, last)| (first as u16, last as u16))
+            .collect();
+        Some(FastClass::from_ranges(ranges, false))
+    }
+
+    /// The `ClassContents` of a `v`-mode class through its closing `]`, as exact
+    /// code point ranges. Regress has validated the syntax, so an operator after
+    /// the first operand fixes the expression kind for the whole class.
+    fn class_set_contents(&mut self) -> Option<Vec<(u32, u32)>> {
+        let negate = self.peek() == Some(u16::from(b'^'));
+        if negate {
+            self.position += 1;
+        }
+        let mut set = Vec::new();
+        if self.peek()? != u16::from(b']') {
+            let first = self.class_set_operand()?;
+            let operator: Option<[u16; 2]> = match self.units.get(self.position..) {
+                Some([0x26, 0x26, ..]) => Some([0x26, 0x26]), // &&
+                Some([0x2d, 0x2d, ..]) => Some([0x2d, 0x2d]), // --
+                _ => None,
+            };
+            if let Some(operator) = operator {
+                set = first.into_ranges();
+                while self.peek()? != u16::from(b']') {
+                    if self.units.get(self.position..self.position + 2) != Some(&operator) {
+                        return None;
+                    }
+                    self.position += 2;
+                    let operand = self.class_set_operand()?.into_ranges();
+                    set = if operator[0] == 0x26 {
+                        code_point_intersection(&set, &operand)
+                    } else {
+                        code_point_intersection(&set, &code_point_complement(&operand))
+                    };
+                }
+            } else {
+                let mut members = Vec::new();
+                let mut operand = first;
+                loop {
+                    match operand {
+                        ClassSetOperand::Character(first)
+                            if self.peek() == Some(u16::from(b'-')) =>
+                        {
+                            self.position += 1;
+                            let ClassSetOperand::Character(last) = self.class_set_operand()? else {
+                                return None;
+                            };
+                            if first > last {
+                                return None;
+                            }
+                            members.push((first, last));
+                        }
+                        operand => members.extend(operand.into_ranges()),
+                    }
+                    if self.peek()? == u16::from(b']') {
+                        break;
+                    }
+                    operand = self.class_set_operand()?;
+                }
+                set = code_point_ranges(members);
+            }
+        }
+        self.position += 1;
+        Some(if negate {
+            code_point_complement(&set)
+        } else {
+            set
+        })
+    }
+
+    fn class_set_operand(&mut self) -> Option<ClassSetOperand> {
+        let unit = self.peek()?;
+        self.position += 1;
+        Some(match unit {
+            0x5b => ClassSetOperand::Set(self.class_set_contents()?), // [
+            0x5c => {
+                let escaped = self.peek()?;
+                self.position += 1;
+                if let Some((ranges, negate)) = fast_shorthand_ranges(escaped) {
+                    let ranges = code_point_ranges(
+                        ranges
+                            .into_iter()
+                            .map(|(first, last)| (u32::from(first), u32::from(last)))
+                            .collect(),
+                    );
+                    ClassSetOperand::Set(if negate {
+                        code_point_complement(&ranges)
+                    } else {
+                        ranges
+                    })
+                } else if escaped == u16::from(b'q') {
+                    ClassSetOperand::Set(self.class_string_disjunction()?)
+                } else {
+                    ClassSetOperand::Character(self.class_set_escape(escaped)?)
+                }
+            }
+            // The remaining ClassSetSyntaxCharacters never stand for themselves.
+            0x28 | 0x29 | 0x2d | 0x2f | 0x5d | 0x7b | 0x7c | 0x7d => return None,
+            _ => ClassSetOperand::Character(self.source_code_point(unit)),
+        })
+    }
+
+    /// `\q{...}` after its `q`. An alternative of one code point is an ordinary
+    /// member; longer strings match longest first and the empty string matches
+    /// without consuming, neither of which a unit class can express.
+    fn class_string_disjunction(&mut self) -> Option<Vec<(u32, u32)>> {
+        if self.peek()? != 0x7b {
+            return None;
+        }
+        self.position += 1;
+        let mut members = Vec::new();
+        loop {
+            let unit = self.peek()?;
+            self.position += 1;
+            let member = match unit {
+                0x5c => {
+                    let escaped = self.peek()?;
+                    self.position += 1;
+                    self.class_set_escape(escaped)?
+                }
+                0x7c | 0x7d => return None,
+                _ => self.source_code_point(unit),
+            };
+            members.push((member, member));
+            match self.peek()? {
+                0x7c => self.position += 1,
+                0x7d => {
+                    self.position += 1;
+                    return Some(code_point_ranges(members));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// A `ClassSetCharacter` escape after its backslash.
+    fn class_set_escape(&mut self, escaped: u16) -> Option<u32> {
+        match escaped {
+            0x62 => Some(0x08), // b
+            0x75 => match self.unicode_escape_atom()? {
+                FastAtom::Unit(unit) => Some(u32::from(unit)),
+                FastAtom::Pair([lead, trail]) => {
+                    Some(0x10000 + ((u32::from(lead) - 0xd800) << 10) + (u32::from(trail) - 0xdc00))
+                }
+                _ => None,
+            },
+            // ClassSetReservedPunctuator
+            _ if escaped < 0x80 && b"&-!#%,:;<=>@`~".contains(&(escaped as u8)) => {
+                Some(u32::from(escaped))
+            }
+            _ => self.escaped_unit(escaped).map(u32::from),
+        }
+    }
+
+    /// The code point that starts with the consumed `unit`; Unicode mode reads a
+    /// surrogate pair in the pattern source as one character.
+    fn source_code_point(&mut self, unit: u16) -> u32 {
+        if let (0xd800..=0xdbff, Some(trail @ 0xdc00..=0xdfff)) = (unit, self.peek()) {
+            self.position += 1;
+            return 0x10000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(trail) - 0xdc00);
+        }
+        u32::from(unit)
+    }
+
     /// The bounds of a quantifier after an atom and whether it is lazy.
     fn quantifier(&mut self) -> Option<Option<(u32, u32, bool)>> {
         let bounds = match self.peek() {
@@ -1462,7 +1701,8 @@ impl FastParser<'_> {
                 vec![(0x0a, 0x0a), (0x0d, 0x0d), (0x2028, 0x2029)],
                 true,
             )),
-            0x5b => FastAtom::Class(self.class()?), // [
+            0x5b if self.unicode_sets => FastAtom::Class(self.set_class()?), // [
+            0x5b => FastAtom::Class(self.class()?),
             0x5c => {
                 let escaped = self.peek()?;
                 self.position += 1;
@@ -1893,11 +2133,11 @@ fn prepare_preferred_path(nodes: &mut [FastNode]) -> Option<()> {
 }
 
 fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
-    let unicode = flags & FLAG_UNICODE != 0;
+    let unicode = flags & (FLAG_UNICODE | FLAG_UNICODE_SETS) != 0;
     // Unicode ignore-case canonicalizes through simple case folding, which maps
     // non-ASCII code points such as U+017F onto ASCII letters.
     if units.is_empty()
-        || flags & COMPILE_FLAGS & !(FLAG_IGNORE_CASE | FLAG_UNICODE) != 0
+        || flags & COMPILE_FLAGS & !(FLAG_IGNORE_CASE | FLAG_UNICODE | FLAG_UNICODE_SETS) != 0
         || (unicode && flags & FLAG_IGNORE_CASE != 0)
     {
         return None;
@@ -1909,6 +2149,7 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         capture_count: 0,
         fold_ascii_case: flags & FLAG_IGNORE_CASE != 0,
         unicode,
+        unicode_sets: flags & FLAG_UNICODE_SETS != 0,
         depth: 0,
     };
     let behind = parser.leading_lookbehinds()?;
@@ -3950,7 +4191,22 @@ mod tests {
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_MULTILINE).is_none());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE).is_some());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|[^b])"), FLAG_UNICODE).is_none());
-        assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE_SETS).is_none());
+        assert!(compile_fast_pattern(&utf16(r"a(?=$|b)"), FLAG_UNICODE_SETS).is_some());
+    }
+
+    #[test]
+    fn unicode_sets_plans_decline_strings_properties_and_non_unit_members() {
+        let v = FLAG_UNICODE_SETS;
+        assert!(compile_fast_pattern(&utf16(r"[[a-c]--[b]]"), v).is_some());
+        assert!(compile_fast_pattern(&utf16(r"[\q{a|b}]"), v).is_some());
+        assert!(compile_fast_pattern(&utf16(r"[\q{ab}]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[\q{|a}]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[\p{ASCII}--[a]]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[^a]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[\u{1F680}--[a]]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[\ud800--a]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[[a]&&[b]]"), v).is_none());
+        assert!(compile_fast_pattern(&utf16(r"[[a-c]--[b]]"), v | FLAG_IGNORE_CASE).is_none());
     }
 
     #[test]
@@ -4365,6 +4621,36 @@ mod tests {
             (r#"(?<!)a"#, "ba", 0),
             (r#"(?<=\u{1F680})b"#, "\u{1F680}b b", FLAG_UNICODE),
             (r#"(?<!a)b"#, "\u{1F680}b ab", FLAG_UNICODE),
+            (
+                r"(?<letter>[[a-c]--[b]])(?<digit>2)?",
+                "a2b\u{1F680}b",
+                FLAG_UNICODE_SETS,
+            ),
+            (
+                r"(?<letter>[[a-c]&&[b-d]])(?<digit>2)?",
+                "a2b\u{1F680}b",
+                FLAG_UNICODE_SETS,
+            ),
+            (
+                r"([[a-z]--[aeiou]]{2,})(\d)?",
+                "street rhythm2",
+                FLAG_UNICODE_SETS,
+            ),
+            (r"[\w--\d]+", "ab12_c\u{e9}", FLAG_UNICODE_SETS),
+            (r"[[^a-z]&&[\x20-\x7e]]", "a B;", FLAG_UNICODE_SETS),
+            (r"[\D&&[0-9a]]", "0a9", FLAG_UNICODE_SETS),
+            (
+                r"[[\s\w]--[\x80-\u{10FFFF}]]+",
+                "a b\u{3000}\u{1F680}c",
+                FLAG_UNICODE_SETS,
+            ),
+            (
+                r"[\q{a|\u00e9|x}\d]+",
+                "xa9\u{e9}\u{1F680}",
+                FLAG_UNICODE_SETS,
+            ),
+            (r"[a--b]c", "ac bc", FLAG_UNICODE_SETS),
+            (r"[\-\&\q{\}}]", "-&}", FLAG_UNICODE_SETS),
         ];
         let extras = [
             'a', 'b', 'c', 'x', 'y', 'Z', '0', '9', ' ', '/', ';', '=', ',', '-', '.', '\t',
@@ -4422,7 +4708,7 @@ mod tests {
                 for start in 0..=subject.len() {
                     // As in `find_wide`, a Unicode pattern reads surrogate pairs as
                     // one code point.
-                    let found = if flags & FLAG_UNICODE != 0 {
+                    let found = if flags & (FLAG_UNICODE | FLAG_UNICODE_SETS) != 0 {
                         regex.find_from_utf16(&subject, start).next()
                     } else {
                         regex.find_from_ucs2(&subject, start).next()
