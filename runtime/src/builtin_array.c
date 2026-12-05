@@ -1344,8 +1344,10 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
         return result;
     }
 
-    if (mal_builtin_array_copy_set_members(
-            vm, roots[2], roots[0], mal_value_to_array_object(roots[1]))) {
+    MalArrayObject *fresh = mal_value_to_array_object(roots[1]);
+    if (mal_builtin_array_copy_set_members(vm, roots[2], roots[0], fresh) ||
+        (vm->url_search_params_copy != nullptr && mal_value_is_url_search_params_object(roots[0]) &&
+         vm->url_search_params_copy(vm, mal_value_to_url_search_params_object(roots[0]), roots[2], fresh))) {
         MalValue copied = roots[1];
         mal_gc_unroot(&roots_span);
         return copied;

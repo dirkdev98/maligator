@@ -85,6 +85,20 @@ throwsTypeError("next rejects plain object", () => next.call({}));
 throwsTypeError("next rejects params", () => next.call(sample));
 throwsTypeError("next rejects Array iterator", () => next.call([][Symbol.iterator]()));
 
+let pair;
+let spreadPair;
+Object.defineProperty(Array.prototype, "0", { value: "inherited", configurable: true });
+try {
+	pair = sample.entries().next().value;
+	spreadPair = [...sample][0];
+} finally {
+	delete Array.prototype[0];
+}
+check(
+	"iteration and spread define entry names over an inherited read-only index",
+	pair[0] === "a" && spreadPair[0] === "a",
+);
+
 const appended = new URLSearchParams("a=1");
 const appendedEntries = appended.entries();
 appended.append("b", "2");

@@ -1319,6 +1319,15 @@ static MalValue usp_make_iterator(MalVm *vm, MalUrlSearchParamsObject *p,
     return mal_value_from_heap((MalHeapHeader *) iterator);
 }
 
+static MalValue usp_iterator_value(
+    MalVm *vm, const MalUspPair *pair, MalUrlSearchParamsIteratorKind kind
+) {
+    if (kind == MAL_URL_SEARCH_PARAMS_ITERATOR_KEYS) return mal_value_from_string(pair->name);
+    if (kind == MAL_URL_SEARCH_PARAMS_ITERATOR_VALUES) return mal_value_from_string(pair->value);
+    return mal_value_from_array_object(mal_intrinsic_new_dense_pair(
+        vm, mal_value_from_string(pair->name), mal_value_from_string(pair->value)));
+}
+
 static MalValue usp_iterator_next(MalVm *vm, MalValue self, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
     (void) args;
@@ -1339,23 +1348,7 @@ static MalValue usp_iterator_next(MalVm *vm, MalValue self, const MalValue *args
         return mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
     }
 
-    u64 index = iterator->index++;
-    MalValue value;
-    if (iterator->kind == MAL_URL_SEARCH_PARAMS_ITERATOR_KEYS) {
-        value = mal_value_from_string(p->pairs[index].name);
-    } else if (iterator->kind == MAL_URL_SEARCH_PARAMS_ITERATOR_VALUES) {
-        value = mal_value_from_string(p->pairs[index].value);
-    } else {
-        value = mal_value_from_array_object(mal_intrinsic_new_array(vm, 2));
-        MalRootSpan value_span;
-        mal_gc_root(&value_span, &value, 1);
-        MalObject *pair = (MalObject *) mal_value_to_array_object(value);
-        mal_object_set(pair, mal_key_index(0),
-            mal_value_from_string(p->pairs[index].name));
-        mal_object_set(pair, mal_key_index(1),
-            mal_value_from_string(p->pairs[index].value));
-        mal_gc_unroot(&value_span);
-    }
+    MalValue value = usp_iterator_value(vm, &p->pairs[iterator->index++], iterator->kind);
     MalRootSpan value_span;
     mal_gc_root(&value_span, &value, 1);
     MalValue result = mal_vm_create_iter_result(vm, value, false);
@@ -1380,6 +1373,43 @@ static MalValue usp_iterator_next(MalVm *vm, MalValue self, const MalValue *args
 USP_ITER(usp_entries, MAL_URL_SEARCH_PARAMS_ITERATOR_ENTRIES)
 USP_ITER(usp_keys, MAL_URL_SEARCH_PARAMS_ITERATOR_KEYS)
 USP_ITER(usp_values, MAL_URL_SEARCH_PARAMS_ITERATOR_VALUES)
+
+static MalNativeFunctionCallback usp_realm_callback(MalVm *vm, MalValue method) {
+    if (!mal_value_is_native_function_object(method)) return nullptr;
+    MalNativeFunctionObject *fn = mal_value_to_native_function_object(method);
+#if MAL_REALMS
+    // The factory's realm supplies the iterator prototype. The next method's realm supplies entry Arrays.
+    if (fn->realm != vm->current_realm) return nullptr;
+#else
+    (void) vm;
+#endif
+    return mal_native_function_object_callback(fn);
+}
+
+static bool usp_copy_to_array(MalVm *vm, MalUrlSearchParamsObject *params,
+    MalValue method, MalArrayObject *fresh) {
+    MalNativeFunctionCallback callback = usp_realm_callback(vm, method);
+    MalUrlSearchParamsIteratorKind kind;
+    if (callback == usp_entries) kind = MAL_URL_SEARCH_PARAMS_ITERATOR_ENTRIES;
+    else if (callback == usp_keys) kind = MAL_URL_SEARCH_PARAMS_ITERATOR_KEYS;
+    else if (callback == usp_values) kind = MAL_URL_SEARCH_PARAMS_ITERATOR_VALUES;
+    else return false;
+
+    MalObject *prototype = mal_value_to_object(
+        vm->intrinsics[MAL_INTRINSIC_URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE]);
+    MalPropertyLookup next = mal_object_get_own(
+        prototype, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NEXT));
+    if (!next.present || (next.desc.flags & MAL_PROPERTY_ACCESSOR) ||
+        usp_realm_callback(vm, next.desc.value) != usp_iterator_next) return false;
+
+    // After the observable @@iterator lookup, only an overridden next could mutate the list.
+    if (!mal_array_object_fresh_dense_reserve_exact(fresh, (u32) params->count)) return false;
+    for (i32 i = 0; i < params->count; i++) {
+        mal_array_object_fresh_dense_append_reserved(
+            fresh, usp_iterator_value(vm, &params->pairs[i], kind));
+    }
+    return true;
+}
 
 static MalValue usp_get_size(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -1503,6 +1533,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(url_accessors_2, MAL_URL_ACCESSORS_2)
 #undef MAL_URL_ACCESSORS_2
 
 void mal_url_install(MalVm *vm, MalObject *global_this) {
+    vm->url_search_params_copy = usp_copy_to_array;
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *obj_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
 
