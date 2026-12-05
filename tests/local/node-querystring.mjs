@@ -107,6 +107,15 @@ const getterObject = {
 };
 check(stringify(getterObject) === "value=read" && getterCalls === 1, "getter order");
 check(stringify(null) === "" && stringify("text") === "", "non-object stringify");
+const manyKeys = {};
+for (let i = 0; i < 40; i++) {
+	manyKeys[`k${i}`] = i;
+	if (i === 20) manyKeys[Symbol("skipped")] = "symbol";
+}
+check(
+	stringify(manyKeys) === Array.from({ length: 40 }, (_, i) => `k${i}=${i}`).join("&"),
+	"stringify keeps key order beyond a small key count",
+);
 
 let uriError = false;
 try {
