@@ -3,7 +3,10 @@ import {
 	unconfinedDynamicCode,
 } from "../shared/compiler-facts.ts";
 import { CoreEditor } from "./core-editor.ts";
-import { removeUnsharedProof } from "./core-effect-proof-edits.ts";
+import {
+	removeInstructionAndOwnedProof,
+	removeUnsharedProof,
+} from "./core-effect-proof-edits.ts";
 import {
 	emitGuardedIterationInstruction,
 	guardedIterationEntrySplittable,
@@ -237,7 +240,7 @@ function instructionPrecedes(
 ) {
 	const block = fn.instructionBlock(first);
 	if (block !== fn.instructionBlock(second))
-		return control.dominates(block, fn.instructionBlock(second));
+		return control.instructionDominatesBlock(block, fn.instructionBlock(second));
 	for (const instruction of fn.bodyInstructionIds(block)) {
 		if (instruction === first) return true;
 		if (instruction === second) return false;
@@ -246,9 +249,52 @@ function instructionPrecedes(
 }
 
 /**
- * A `for...of` over an array literal that nothing else reads: each index below its
- * length is defined once, before the loop starts, with no spread or hole.
+ * Steps in the initializer's block advance in source order exactly once per iterator.
+ * A branch or a loop that can revisit a step needs a runtime cursor.
  */
+function straightLineSteps(fn: CoreFunctionStore, initialize: CoreInstructionId) {
+	const iterator = result(fn, initialize);
+	const next = result(fn, initialize, 1);
+	const nextUses = uses(fn, next);
+	const iteratorUses = uses(fn, iterator);
+	if (
+		!nextUses?.length ||
+		nextUses.length > MAX_LITERAL_ITERATION_ELEMENTS ||
+		!iteratorUses
+	)
+		return undefined;
+	const steps = new Set(nextUses.map((use) => use.instruction));
+	if (
+		nextUses.some(
+			({ instruction, position }) =>
+				position !== 1 ||
+				fn.instructionCode(instruction) !== Op.iteratorStep ||
+				operand(fn, instruction, 0) !== iterator ||
+				fn.instructionBlock(instruction) !== fn.instructionBlock(initialize),
+		)
+	)
+		return undefined;
+	const closes: Array<CoreInstructionId> = [];
+	for (const { instruction, position } of iteratorUses) {
+		if (position !== 0) return undefined;
+		if (steps.has(instruction)) continue;
+		if (fn.instructionCode(instruction) !== Op.iteratorClose) return undefined;
+		closes.push(instruction);
+	}
+	const ordered: Array<CoreInstructionId> = [];
+	for (
+		let at = fn.instructionNext(initialize);
+		at !== undefined && ordered.length < steps.size;
+		at = fn.instructionNext(at)
+	) {
+		if (steps.has(at)) ordered.push(at);
+	}
+	return ordered.length === steps.size
+		? { steps: ordered, closes, initialize }
+		: undefined;
+}
+
+/** All elements are own data, and the literal escapes only into its single iterator. */
 function literalIteration(program: CoreProgram, fn: CoreFunctionStore) {
 	for (const allocation of fn
 		.opcodeSites()
@@ -301,26 +347,21 @@ function literalIteration(program: CoreProgram, fn: CoreFunctionStore) {
 		}
 		if (defines.length !== length) continue;
 		const values = elements as Array<CoreValueId>;
-		const representation: CoreRepresentation = values.every(
-			(value) => fn.valueRepresentation(value) === fn.valueRepresentation(values[0]!),
-		)
-			? fn.valueRepresentation(values[0]!)
-			: "boxed";
-		const loop = iterationLoop(program, fn, initialize);
-		if (loop === undefined) continue;
+		const iteration =
+			straightLineSteps(fn, initialize) ?? iterationLoop(program, fn, initialize);
+		if (iteration === undefined) continue;
 		const control = buildCoreControlFlow(program, fn.id, { exceptions: true });
 		if (defines.some((define) => !instructionPrecedes(fn, control, define, initialize)))
 			continue;
-		return { allocation, defines, values, representation, ...loop };
+		return { allocation, defines, values, ...iteration };
 	}
 	return undefined;
 }
 
 /**
- * Threads a private literal's elements through the loop header: the first cell is
- * the current element, and each iteration shifts the next one into it. Nothing else
- * reads the array, and locked iterator prototypes make its Array iterator and the
- * iterator's close unobservable, so neither is created.
+ * Straight-line steps consume one stored element each. In a loop the header
+ * carries the remaining elements and shifts the next one into the first cell.
+ * Locked iterator prototypes make closing either iterator unobservable.
  */
 function lowerLiteralIteration(
 	program: CoreProgram,
@@ -328,6 +369,41 @@ function lowerLiteralIteration(
 	plan: NonNullable<ReturnType<typeof literalIteration>>,
 ) {
 	const editor = CoreEditor.open(program, fn.id);
+	if ("steps" in plan) {
+		for (const [index, step] of plan.steps.entries()) {
+			const block = fn.instructionBlock(step);
+			const sourcePosition = fn.instructionSourcePosition(step);
+			const output = result(fn, step);
+			const representation = fn.valueRepresentation(output);
+			const element = plan.values[index];
+			const options = { sourcePosition, outputRepresentations: [representation] };
+			let value = element;
+			if (value === undefined) {
+				value = editor.insertInstruction(block, step, "createUndefined", [], options)
+					.outputs[0]!;
+			} else if (fn.valueRepresentation(value) !== representation) {
+				value = editor.insertInstruction(block, step, "move", [value], options)
+					.outputs[0]!;
+			}
+			const doneOutput = result(fn, step, 1);
+			const done = editor.insertInstruction(block, step, "createBoolean", [], {
+				attributes: { value: element === undefined },
+				sourcePosition,
+				outputRepresentations: [fn.valueRepresentation(doneOutput)],
+			}).outputs[0]!;
+			editor.replaceValueUses(output, value);
+			editor.replaceValueUses(doneOutput, done);
+			removeInstructionAndOwnedProof(editor, fn, step);
+		}
+		for (const instruction of [
+			...plan.closes,
+			plan.initialize,
+			...plan.defines,
+			plan.allocation,
+		])
+			removeInstructionAndOwnedProof(editor, fn, instruction);
+		return editor.commit();
+	}
 	const sourcePosition = fn.instructionSourcePosition(plan.step);
 	const insert = (
 		block: CoreBlockId,
@@ -347,17 +423,22 @@ function lowerLiteralIteration(
 	const one = constant(1);
 	const length = constant(plan.values.length);
 	// Elements of different representations share boxed cells.
+	const representation: CoreRepresentation = plan.values.every(
+		(value) => fn.valueRepresentation(value) === fn.valueRepresentation(plan.values[0]!),
+	)
+		? fn.valueRepresentation(plan.values[0]!)
+		: "boxed";
 	const initial = plan.values.map((value) =>
-		fn.valueRepresentation(value) === plan.representation
+		fn.valueRepresentation(value) === representation
 			? value
 			: editor.insertInstruction(initializeBlock, plan.initialize, "move", [value], {
 					sourcePosition,
-					outputRepresentations: [plan.representation],
+					outputRepresentations: [representation],
 				}).outputs[0]!,
 	);
 	const index = editor.appendBlockParameter(plan.header);
 	const cells = plan.values.map(() =>
-		editor.appendBlockParameter(plan.header, { representation: plan.representation }),
+		editor.appendBlockParameter(plan.header, { representation }),
 	);
 	const done = insert(plan.header, plan.step, "binary", [index, length], {
 		operator: ">=",
@@ -431,7 +512,10 @@ export const lowerPrivateRestIteration: CoreFunctionPass = {
 			if (
 				literal === undefined ||
 				context.remainingEdits <
-					16 + literal.incoming.length + literal.closes.length + 3 * literal.values.length
+					16 +
+						("steps" in literal ? 4 * literal.steps.length : literal.incoming.length) +
+						literal.closes.length +
+						3 * literal.values.length
 			)
 				return undefined;
 			return lowerLiteralIteration(context.program, fn, literal);

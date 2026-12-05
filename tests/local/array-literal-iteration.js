@@ -241,3 +241,15 @@ function churn() {
 show("heap elements across collections", churn());
 
 console.log(lines.join("\n"));
+
+function unpack(make) {
+	const {
+		list: [first, , third, missing],
+	} = { list: [make(1), make(2), make(3)] };
+	return [first, third, missing].join("/");
+}
+const visits = [];
+console.log(
+	unpack((n) => (visits.push(n), n * 2)),
+	visits.join(""),
+);

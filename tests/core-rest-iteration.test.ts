@@ -197,6 +197,8 @@ it("iterates an array literal that escapes through its iterator", () => {
 });
 
 it("keeps an array literal's iterator while the iteration protocol may change", () => {
-	const { core } = inspectLiteral(iterateLiteral, { locked: false, realms: false });
-	expect(core.some((op) => op.opcode === "getIterator")).toBe(true);
+	for (const source of [iterateLiteral, "const [first]=[a,b];return first;"]) {
+		const { core } = inspectLiteral(source, { locked: false, realms: false });
+		expect(core.some((op) => op.opcode === "getIterator")).toBe(true);
+	}
 });
