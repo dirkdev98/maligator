@@ -585,6 +585,14 @@ const MAPPED_REST_FORWARDING_OPCODES: ReadonlyArray<CoreOpcodeId> = [
 	Op.constructRestArguments,
 ].map(coreOpcodeId);
 
+const OBJECT_HELD_CALLEES = new Set<number>([
+	Op.probeRead,
+	Op.loadProperty,
+	Op.loadPropertyStatic,
+	Op.loadPrivate,
+	Op.loadSuperProperty,
+]);
+
 const CAPTURE_ENVIRONMENT_REBINDS = new Set([
 	"envPush",
 	"envCopy",
@@ -677,16 +685,19 @@ function guardedClosureTemplate(
 	if (coreCreatesFunctions(fn)) return undefined;
 	const owners = [...coreCaptureOwners(fn)].sort((left, right) => left - right);
 	const callerOwners = coreCaptureOwners(caller);
-	// Probed methods already exist as objects. Guarding a call through the caller's
-	// own binding would materialize a closure its native direct entry can omit.
+	// Methods and accessors read out of an object already exist as closures. Guarding a
+	// call through the caller's own binding would materialize a closure its native
+	// direct entry can omit.
 	if (
 		owners.includes(caller.id) &&
 		(caller.metadata.capturedCount === 0 ||
 			cells.rebinding.has(caller.id) ||
 			caller.kernel.valueDefinitionKind(callee) !== 1 ||
-			caller.instructionCode(
-				coreInstructionId(caller.kernel.valueDefinitionOwner(callee)),
-			) !== Op.probeRead)
+			!OBJECT_HELD_CALLEES.has(
+				caller.instructionCode(
+					coreInstructionId(caller.kernel.valueDefinitionOwner(callee)),
+				),
+			))
 	)
 		return undefined;
 	if (
