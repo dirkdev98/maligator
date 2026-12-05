@@ -33,11 +33,12 @@ void mal_node_module_install_selected(
 /* Formatting and other native consumers can observe a module's public exports. */
 #define MAL_NODE_MODULE_EXPORT_KEY(id, key) key
 
-/* Brand checks node:crypto registers when installed, so util.types can recognize its
- * objects without linking it; before that no KeyObject or CryptoKey can exist. */
+/* Brand checks node:crypto registers in each isolate that installs it, so util.types can
+ * recognize its objects without linking it; before that the isolate holds no KeyObject or
+ * CryptoKey. */
 typedef bool (*MalNodeBrandCheck)(MalValue value);
-extern MalNodeBrandCheck mal_node_key_object_brand;
-extern MalNodeBrandCheck mal_node_crypto_key_brand;
+extern MAL_ISOLATE_LOCAL MalNodeBrandCheck mal_node_key_object_brand;
+extern MAL_ISOLATE_LOCAL MalNodeBrandCheck mal_node_crypto_key_brand;
 
 /** NodeError classes format their code in strings and stack traces. */
 MalValue mal_node_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);

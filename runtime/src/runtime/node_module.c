@@ -118,8 +118,8 @@ void mal_node_module_install_selected(
     mal_gc_unroot(&root);
 }
 
-MalNodeBrandCheck mal_node_key_object_brand;
-MalNodeBrandCheck mal_node_crypto_key_brand;
+MAL_ISOLATE_LOCAL MalNodeBrandCheck mal_node_key_object_brand;
+MAL_ISOLATE_LOCAL MalNodeBrandCheck mal_node_crypto_key_brand;
 
 static bool node_error_append_field(MalVm *vm, MalValue error, const byte *key, MalTextBuffer *out) {
     MalValue field;
