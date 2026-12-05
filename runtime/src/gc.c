@@ -447,11 +447,14 @@ struct MalGcState {
     MalGcPollTarget *poll_target;
     pthread_mutex_t worker_mutex;
     pthread_cond_t worker_done;
-    MalGcWorker workers[MAL_GC_WORKER_COUNT];
+    // One slot per helper, then the owner's own share of a parked batch.
+    MalGcWorker workers[MAL_GC_WORKER_COUNT + 1];
     usize worker_limit;
-    // Batch stride: slots admitted at first use, independent of helper thread count.
+    // Helper slots admitted at first use, independent of helper thread count.
     usize workers_created;
     usize workers_pending;
+    // The current batch's stride: its helper slots, plus the owner's when parked.
+    usize worker_batch_slots;
     usize worker_batch_count;
     bool worker_batch_active;
     bool worker_batch_concurrent;
@@ -1718,15 +1721,20 @@ static __attribute__((noinline)) void mal_gc_shade_slow(
             desired = (expected & ~MAL_MARK_COLOR) | ctx->vm->heap.mark_color;
         } else {
             if (mal_heap_mark_is_old(expected)) return;
-            // Minors park the mutator and never dispatch workers, so no other
-            // thread can compete for this young cell's mark.
-            atomic_store_explicit(&cell->mark, expected | MAL_MARK_OLD,
-                memory_order_relaxed);
-            mal_heap_note_minor_survivor(cell, expected);
-            break;
+            desired = expected | MAL_MARK_OLD;
+            // Minors park the mutator, so outside a helper batch no other thread can
+            // compete for this young cell's mark.
+            if (!ctx->gc->worker_batch_active) {
+                atomic_store_explicit(&cell->mark, desired, memory_order_relaxed);
+                mal_heap_note_minor_survivor(cell, expected);
+                break;
+            }
         }
         if (atomic_compare_exchange_weak_explicit(&cell->mark, &expected, desired,
-                memory_order_relaxed, memory_order_relaxed)) break;
+                memory_order_relaxed, memory_order_relaxed)) {
+            if (!ctx->gc->major_collection) mal_heap_note_shared_minor_survivor(cell, expected);
+            break;
+        }
     }
 #endif
     mal_gc_grey_push_in(ctx, cell);
@@ -3482,7 +3490,7 @@ static void mal_gc_helper_trace_slice(MalGcWorker *worker) {
     MalHeapHeader **batch = g->batch;
     struct timespec cpu_start;
     if (g->stats_enabled && clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_start) != 0) abort();
-    for (usize i = worker->index; i < count; i += g->workers_created) {
+    for (usize i = worker->index; i < count; i += g->worker_batch_slots) {
         if (g->worker_batch_concurrent && g->batch_edge_counts[i] != SIZE_MAX) {
             if (mal_gc_test_trace_snapshot_hook != nullptr && !worker->owner_inline) {
                 mal_gc_test_trace_snapshot_hook(batch[i]);
@@ -3606,6 +3614,8 @@ static bool mal_gc_workers_start(MalGcState *g) {
         g->worker_limit = 0;
         g->workers_created = 0;
     }
+    g->workers[g->workers_created].gc = g;
+    g->workers[g->workers_created].index = g->workers_created;
     if (g->workers_created > 0) mal_profile_mark_worker_cpu_possible();
     return g->workers_created > 0;
 }
@@ -3630,8 +3640,11 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
     g->worker_batch_concurrent = concurrent;
     g->worker_batch_drain = drain;
     if (g->stats_enabled && !g->major_collection && !concurrent) g->minor_worker_batches++;
-    g->workers_pending = g->workers_created;
-    for (usize i = 0; i < g->workers_created; ++i) {
+    // A parked owner would otherwise only wait, so it traces a share of its own;
+    // a concurrent batch leaves the owner running JavaScript.
+    g->worker_batch_slots = g->workers_created + (concurrent ? 0 : 1);
+    g->workers_pending = g->worker_batch_slots;
+    for (usize i = 0; i < g->worker_batch_slots; ++i) {
         g->workers[i].batch_snapshot_discoveries = 0;
         g->workers[i].batch_drain_traces = 0;
         g->workers[i].batch_cpu_ns = 0;
@@ -3656,6 +3669,9 @@ static void mal_gc_workers_start_batch(MalGcState *g, usize count,
                 worker, 0, 0, false)) {
             mal_gc_helper_run_inline(worker);
         }
+    }
+    if (g->worker_batch_slots > g->workers_created) {
+        mal_gc_helper_run_inline(&g->workers[g->workers_created]);
     }
 }
 
@@ -3706,14 +3722,14 @@ static bool mal_gc_workers_collect_batch(MalGcState *g, bool wait) {
     if (wait_start != 0) g->worker_wait_ns += mal_monotonic_now_ns() - wait_start;
     u64 merge_start = g->stats_enabled ? mal_monotonic_now_ns() : 0;
     usize merged_count = g->grey_count;
-    for (usize i = 0; i < g->workers_created; ++i) {
+    for (usize i = 0; i < g->worker_batch_slots; ++i) {
         if (g->workers[i].discovered_count > SIZE_MAX - merged_count) abort();
         merged_count += g->workers[i].discovered_count;
     }
     if (merged_count > g->grey_capacity) mal_gc_grey_reserve(g, merged_count);
     g->worker_traces += g->worker_batch_count;
     u64 batch_traces = g->worker_batch_count;
-    for (usize i = 0; i < g->workers_created; ++i) {
+    for (usize i = 0; i < g->worker_batch_slots; ++i) {
         MalGcWorker *worker = &g->workers[i];
         g->worker_drain_traces += worker->batch_drain_traces;
         g->worker_traces += worker->batch_drain_traces;
@@ -3854,8 +3870,7 @@ static void mal_gc_trace_parked_batch(usize count, bool drain) {
         }
     }
 #if !defined(__wasi__)
-    if (g_gc->major_collection && g_gc->worker_limit > 0 &&
-        safe_count >= MAL_GC_PARALLEL_BATCH_MIN) {
+    if (g_gc->worker_limit > 0 && safe_count >= MAL_GC_PARALLEL_BATCH_MIN) {
         if (mal_gc_workers_trace_batch(g_gc, safe_count, drain)) return;
     }
 #endif
@@ -4640,7 +4655,7 @@ static void mal_gc_park_minor_trigger(MalVm *vm) {
  */
 static void mal_gc_minor_during_cycle(MalVm *vm) {
 #if !defined(__wasi__)
-    // The minor writes young marks without atomics.
+    // Outside its own helper batches the minor writes young marks without atomics.
     mal_gc_workers_collect_batch(g_gc, true);
 #endif
     MalGcMarkLists major = mal_gc_swap_mark_lists((MalGcMarkLists) {0});
@@ -5212,7 +5227,7 @@ void mal_gc_state_free(MalVm *vm) {
     if (g->worker_sync_initialized) {
         // Idempotent after begin_teardown; required when teardown skipped it.
         mal_executor_client_free(&g->helpers);
-        for (usize i = 0; i < MAL_GC_WORKER_COUNT; ++i) {
+        for (usize i = 0; i <= MAL_GC_WORKER_COUNT; ++i) {
             free(g->workers[i].discovered);
             free(g->workers[i].handback);
         }

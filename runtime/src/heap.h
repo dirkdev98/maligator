@@ -1028,6 +1028,15 @@ static inline void mal_heap_note_minor_survivor(MalHeapHeader *cell, u8 mark) {
     mal_heap_cell_block(cell)->young_cells[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
 }
 
+/** As mal_heap_note_minor_survivor, while helper threads also report survivors: cells
+ * of one block share bitmap words. */
+static inline void mal_heap_note_shared_minor_survivor(MalHeapHeader *cell, u8 mark) {
+    if ((mark & MAL_MARK_BLOCK) == 0) return;
+    usize unit = mal_heap_cell_unit(cell);
+    __atomic_fetch_and(&mal_heap_cell_block(cell)->young_cells[unit / 64],
+        ~(UINT64_C(1) << (unit % 64)), __ATOMIC_RELAXED);
+}
+
 /** Whether a managed cell has been reclaimed, including a dead owner awaiting its
  * deferred finalizer. Unmanaged and large headers never are while reachable. */
 static inline bool mal_heap_cell_reclaimed(const MalHeapHeader *cell) {
