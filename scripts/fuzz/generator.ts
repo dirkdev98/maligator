@@ -4328,6 +4328,56 @@ export const resultConsumers: ReadonlyArray<ResultConsumer> = [
 	},
 ];
 
+interface LoopShape {
+	name: string;
+	// Runs `body` once for each index from 0 below `iterations`, in order, with the index
+	// bound to a fresh `i` in every step, including for zero and odd counts.
+	render: (body: string) => string;
+}
+
+export const loopShapes: ReadonlyArray<LoopShape> = [
+	{
+		name: "for",
+		render: (body) => `for (let i = 0; i < iterations; i++) {
+        ${body}
+      }`,
+	},
+	{
+		name: "while",
+		render: (body) => `let ctxNext = 0;
+      while (ctxNext < iterations) {
+        const i = ctxNext++;
+        ${body}
+      }`,
+	},
+	{
+		name: "do-while",
+		render: (body) => `if (iterations > 0) {
+        let ctxNext = 0;
+        do {
+          const i = ctxNext++;
+          ${body}
+        } while (ctxNext < iterations);
+      }`,
+	},
+	{
+		name: "countdown",
+		render: (body) => `for (let ctxLeft = iterations; ctxLeft > 0; ctxLeft--) {
+        const i = iterations - ctxLeft;
+        ${body}
+      }`,
+	},
+	{
+		name: "unrolled",
+		render: (body) => `let ctxNext = 0;
+      for (; ctxNext + 1 < iterations; ctxNext += 2) {
+        { const i = ctxNext; ${body} }
+        { const i = ctxNext + 1; ${body} }
+      }
+      if (ctxNext < iterations) { const i = ctxNext; ${body} }`,
+	},
+];
+
 // Text that reads differently when the operation moves to another function or `read`
 // is called with another receiver.
 const receiverSensitive = /\b(?:this|arguments|eval)\b|\bnew\.target\b/;
@@ -4351,9 +4401,9 @@ export interface Program {
 	// Older standalone generators return only the correctness workload.
 	transitionKind?: string;
 	transition?: string;
-	// A readable label of the read contexts, call path, interleaved work and result
-	// consumer around the operation. Historical generators recorded none and always used
-	// the plain shape.
+	// A readable label of the language code around the operation: read contexts, call
+	// path, interleaved work, result consumer and loop form. Historical generators
+	// recorded none and always used the plain shape.
 	shape?: string;
 	// Recipe positions of the shape choices; zeroing all of them yields the plain shape.
 	shapeChoices?: Array<number>;
@@ -4455,6 +4505,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	);
 	const work = choose(interleavedWork);
 	const consumer = choose(resultConsumers);
+	const loop = choose(loopShapes);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
 	const sides = ["left", "right"] as const;
 	const shape =
@@ -4467,6 +4518,9 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			...(callPath === callPaths[0] ? [] : [`called via ${callPath.name}`]),
 			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
 			...(consumer === resultConsumers[0] ? [] : [`consumed by ${consumer.name}`]),
+			...(loop === loopShapes[0]
+				? []
+				: [`in ${/^[aeiou]/.test(loop.name) ? "an" : "a"} ${loop.name} loop`]),
 		].join(", ") || "plain";
 	const parts = scenarios.map((scenario, i) => {
 		const part = component(
@@ -4554,9 +4608,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
     let elapsed;
     while (true) {
       const start = timed ? performance.now() : 0;
-      for (let i = 0; i < iterations; i++) {
-        ${[...(between ? [between] : []), ...parts.map((p) => p.step)].join("\n        ")}
-      }
+      ${loop.render([...(between ? [between] : []), ...parts.map((p) => p.step)].join("\n        "))}
       elapsed = timed ? performance.now() - start : 0;
       if (!calibrate || elapsed >= 3 || iterations >= ${maxPhaseIterations}) break;
       iterations *= 4;

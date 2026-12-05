@@ -169,6 +169,7 @@ const shapeKinds = [
 	["call path", "called via "],
 	["interleaved work", "with "],
 	["result consumer", "consumed by "],
+	["loop form", "in a"],
 ] as const;
 
 function showsShape(program: Program, prefix: string) {

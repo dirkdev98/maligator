@@ -9,6 +9,7 @@ import {
 	familyNames,
 	generate,
 	interleavedWork,
+	loopShapes,
 	readContexts,
 	resultConsumers,
 } from "../scripts/fuzz/generator.ts";
@@ -66,8 +67,8 @@ function pairedCase(left: Program, right: Program) {
 		...left.choices.slice(left.fixedChoices, left.shapeChoices![0]),
 		...right.choices.slice(right.fixedChoices, right.shapeChoices![0]),
 		// Plain reads called directly without interleaved work or a consumer, in the
-		// shortest loop.
-		...Array<number>(7).fill(0),
+		// shortest plain loop.
+		...Array<number>(8).fill(0),
 	];
 	// Each recipe entry may only reduce the original choice at that position.
 	for (const { seed, program } of generatedCases(131_072)) {
@@ -347,7 +348,13 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 	expect(covered).toEqual(new Set(familyNames));
 });
 
-const shapeTables = [readContexts, callPaths, interleavedWork, resultConsumers] as const;
+const shapeTables = [
+	readContexts,
+	callPaths,
+	interleavedWork,
+	resultConsumers,
+	loopShapes,
+] as const;
 
 // Reshaping may only lower a recorded choice, so the case must draw the last option of the
 // dimension under test; the other dimensions drop to their plain option.
@@ -383,7 +390,7 @@ it.each([
 	["async", (p: Program) => p.source.includes("async function scenario(")],
 	["module", (p: Program) => Object.keys(p.files ?? {}).some((f) => f.endsWith(".mjs"))],
 ] as const)(
-	"keeps the %s scenario's observations under every read context, call path, interleaved work and result consumer",
+	"keeps the %s scenario's observations under every read context, call path, interleaved work, result consumer and loop form",
 	(_, kind) => {
 		for (const [dimension, table] of shapeTables.entries()) {
 			const { seed, program } = caseDrawingLastOf(dimension, kind);
@@ -407,6 +414,36 @@ it.each([
 		}
 	},
 );
+
+it("runs the same reads in the same order in every loop form for even and odd counts", () => {
+	const loop = shapeTables.indexOf(loopShapes);
+	// Index-folding work and a consumer folding every result make each read observable.
+	const { seed, program } = caseDrawingLastOf(
+		loop,
+		(p) =>
+			!p.source.includes("async function scenario(") &&
+			p.shape!.includes(" work") &&
+			p.shape!.includes("consumed by "),
+	);
+	const recorded = program.shapeChoices!.map((slot) => program.choices[slot]!);
+	for (const counts of [
+		["1", "7"],
+		["64", "129"],
+	]) {
+		const observed = (index: number) => {
+			const shape = recorded.with(loop, index);
+			const { stdout, stderr } = execute(reshaped(seed, program, shape), [
+				"measure",
+				...counts,
+			]);
+			return [stdout, stderr.replace(/^fuzz-time (\w+) (\d+) .*$/gm, "$1 $2")];
+		};
+		const expected = observed(0);
+		expect(expected[1]).toContain(`before ${counts[0]}\n`);
+		for (let index = 1; index < loopShapes.length; index++)
+			expect(observed(index), loopShapes[index]!.name).toEqual(expected);
+	}
+});
 
 it("retains successful RegExp tests when the final global match misses", () => {
 	const output = runNode(

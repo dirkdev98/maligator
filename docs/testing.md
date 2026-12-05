@@ -883,18 +883,20 @@ like an application than a benchmark:
   or a closure created per iteration;
 - optional cheap work between reads that feeds an observed checksum;
 - a consumer that folds every successful result into another observed checksum, the
-  way callers branch on a value's type, truthiness or identity.
+  way callers branch on a value's type, truthiness or identity;
+- the form of the measured loop, such as a `while`, a guarded `do`-`while`, a
+  countdown or a loop unrolled by two, each running the same reads in the same order.
 
 A shape evaluates the operation once and passes its value or exception through
 unchanged, and a consumer inspects results only in ways that never run user code, so
-the case observes what the plain shape observes: `read()` returning the operation,
-called directly. Operations that mention `this`, `arguments` or `eval` skip contexts
-that move the operation into another function and call paths that call `read()` with
-another receiver. The work stays under the slowdown bars on its own, so a slowdown
-points at the operation or its shape. Reduction drops the shape choices a disagreement
-or slowdown doesn't need. Plain-shape findings keep the signatures of cases filed
-before shapes existed; any other shape adds its label to the signature and to the
-issue title.
+the case observes what the plain shape observes: a `for` loop that calls `read()`
+directly, which returns the operation. Operations that mention `this`, `arguments` or
+`eval` skip contexts that move the operation into another function and call paths
+that call `read()` with another receiver. The work stays under the slowdown bars on
+its own, so a slowdown points at the operation or its shape. Reduction drops the shape
+choices a disagreement or slowdown doesn't need. Plain-shape findings keep the
+signatures of cases filed before shapes existed; any other shape adds its label to the
+signature and to the issue title.
 
 The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
 with receivers and argument roles. The same seed selects a member, its inputs and the
