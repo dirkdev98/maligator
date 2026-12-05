@@ -386,9 +386,7 @@ export class Writer {
 	/** Length-prefixed i32 array. */
 	i32Array(values: Array<number>): void {
 		this.u32(values.length);
-		for (const v of values) {
-			this.i32(v);
-		}
+		for (let index = 0; index < values.length; index++) this.i32(values[index]!);
 	}
 
 	finish(): Uint8Array {

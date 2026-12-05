@@ -108,14 +108,10 @@ function edgeRow(edge: CoreControlEdge): number {
 /** Endpoints and operand ranges belong to the topology revision that named them. */
 export class CoreControlEdges {
 	readonly #fn: CoreFunctionStore;
-	readonly #ordinary: ReadonlyArray<number>;
+	readonly #ordinary: Int32Array;
 	readonly #exceptional: Int32Array | undefined;
 
-	constructor(
-		fn: CoreFunctionStore,
-		ordinary: ReadonlyArray<number>,
-		exceptional?: Int32Array,
-	) {
+	constructor(fn: CoreFunctionStore, ordinary: Int32Array, exceptional?: Int32Array) {
 		this.#fn = fn;
 		this.#ordinary = ordinary;
 		this.#exceptional = exceptional;
@@ -256,39 +252,47 @@ function buildEdges(fn: CoreFunctionStore): {
 	const successors = new Array<ReadonlyArray<CoreControlEdge>>(fn.blockCapacity);
 	const predecessors = new Array<ReadonlyArray<CoreControlEdge>>(fn.blockCapacity);
 	const counts = new Uint32Array(fn.blockCapacity);
-	const rows: Array<number> = [];
+	let edgeCount = 0;
+	for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
+		const block = coreBlockId(blockIndex);
+		if (fn.kernel.blockLive(block) !== 0)
+			edgeCount += fn.kernel.terminatorEdgeCount(fn.blockTerminator(block));
+	}
+	// Edge rows live as long as the CFG snapshot. Sized once in a typed array, a large
+	// function's rows stay out of the young generation instead of being copied by scavenges.
+	const rows = new Int32Array(edgeCount * 4);
+	let rowCount = 0;
 	for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
 		const block = coreBlockId(blockIndex);
 		if (fn.kernel.blockLive(block) === 0) continue;
 		predecessors[block] = NO_CONTROL_EDGES;
 		const terminator = fn.blockTerminator(block);
 		const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
-		const edgeCount = fn.kernel.terminatorEdgeCount(terminator);
-		if (edgeCount === 0) {
+		const blockEdgeCount = fn.kernel.terminatorEdgeCount(terminator);
+		if (blockEdgeCount === 0) {
 			successors[block] = NO_CONTROL_EDGES;
 			continue;
 		}
-		const outgoing = new Array<CoreControlEdge>(edgeCount);
+		const outgoing = new Array<CoreControlEdge>(blockEdgeCount);
 		successors[block] = outgoing;
-		for (let offset = 0; offset < edgeCount; offset++) {
-			const row = edgeStart + offset;
-			const to = fn.kernel.terminatorEdgeBlock(row);
-			outgoing[offset] = ordinaryEdge(rows.length / 4);
-			rows.push(
-				block,
-				to,
-				fn.kernel.terminatorEdgeArgumentStart(row),
-				fn.kernel.terminatorEdgeArgumentCount(row),
-			);
+		for (let offset = 0; offset < blockEdgeCount; offset++) {
+			const kernelRow = edgeStart + offset;
+			const to = fn.kernel.terminatorEdgeBlock(kernelRow);
+			outgoing[offset] = ordinaryEdge(rowCount);
+			const at = rowCount++ * 4;
+			rows[at] = block;
+			rows[at + 1] = to;
+			rows[at + 2] = fn.kernel.terminatorEdgeArgumentStart(kernelRow);
+			rows[at + 3] = fn.kernel.terminatorEdgeArgumentCount(kernelRow);
 			counts[to]!++;
 		}
 	}
 	// The backward fill preserves predecessor order, including duplicate edges
 	// from a branch or switch to the same block.
-	for (let offset = rows.length - 4; offset >= 0; offset -= 4) {
-		const from = rows[offset]! as CoreBlockId;
-		const to = rows[offset + 1]! as CoreBlockId;
-		const edge = ordinaryEdge(offset / 4);
+	for (let row = rowCount - 1; row >= 0; row--) {
+		const from = rows[row * 4]! as CoreBlockId;
+		const to = rows[row * 4 + 1]! as CoreBlockId;
+		const edge = ordinaryEdge(row);
 		const index = --counts[to]!;
 		const incoming = predecessors[to];
 		if (incoming === undefined || incoming === NO_CONTROL_EDGES) {

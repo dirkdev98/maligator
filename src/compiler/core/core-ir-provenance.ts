@@ -2125,15 +2125,15 @@ export function buildCoreLocalFactIndex(
 	const controlUses = new Set<CoreValueId>();
 	const transportedControlUses = new Set<CoreValueId>();
 	const handlerTargets = new Set<CoreBlockId>();
-	const mutableValuesByRoot = new Map<CoreValueId, Array<CoreValueId>>();
+	const valuesByRoot = new Map<CoreValueId, Array<CoreValueId>>();
 	const mutableOpcodes: Array<Array<CoreInstructionId> | undefined> = [];
 	const operations: Array<CoreInstructionId> = [];
 	for (let valueIndex = 0; valueIndex < fn.valueCapacity; valueIndex++) {
 		const value = valueIndex as CoreValueId;
 		if (fn.kernel.valueLive(value) === 0) continue;
 		const resolved = root(value);
-		const values = mutableValuesByRoot.get(resolved);
-		if (values === undefined) mutableValuesByRoot.set(resolved, [value]);
+		const values = valuesByRoot.get(resolved);
+		if (values === undefined) valuesByRoot.set(resolved, [value]);
 		else values.push(value);
 	}
 	for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
@@ -2190,10 +2190,7 @@ export function buildCoreLocalFactIndex(
 			}
 		}
 	}
-	const valuesByRoot = new Map<CoreValueId, ReadonlyArray<CoreValueId>>();
-	for (const [value, aliases] of mutableValuesByRoot) {
-		valuesByRoot.set(value, Object.freeze(aliases));
-	}
+	for (const aliases of valuesByRoot.values()) Object.freeze(aliases);
 	const opcodes = mutableOpcodes.map((instructions) => Object.freeze(instructions ?? []));
 	return Object.freeze({
 		statistics: Object.freeze({
