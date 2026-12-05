@@ -50,8 +50,11 @@ export function coreRegisterClasses(
 ): CoreStorageAssignment {
 	const kernel = fn.kernel;
 	const included = new Set(blockOrder);
-	const uses = new Array<Set<CoreValueId>>(fn.blockCapacity);
-	const definitions = new Array<Set<CoreValueId>>(fn.blockCapacity);
+	const uses = new Array<Array<CoreValueId>>(fn.blockCapacity);
+	// Core values have one definition, so the defining block answers what the per-block
+	// definition sets would; the use stamp keeps each block's uses in first-use order.
+	const definedIn = new Int32Array(fn.valueCapacity).fill(-1);
+	const usedIn = new Int32Array(fn.valueCapacity).fill(-1);
 	const successors = new Array<Set<CoreBlockId>>(fn.blockCapacity);
 	const predecessors = new Array<Array<CoreBlockId>>(fn.blockCapacity);
 	const terminatorValues = new Array<ReadonlyArray<CoreValueId>>(fn.blockCapacity);
@@ -77,21 +80,21 @@ export function coreRegisterClasses(
 		return explicit;
 	};
 	for (const block of blockOrder) {
-		uses[block] = new Set();
-		definitions[block] = new Set();
+		uses[block] = [];
 		successors[block] = new Set();
 		predecessors[block] = [];
 	}
 	for (const block of blockOrder) {
 		const blockUses = uses[block]!;
-		const blockDefinitions = definitions[block]!;
 		const parameterStart = kernel.blockParameterStart(block);
 		const parameterCount = kernel.blockParameterCount(block);
 		for (let index = 0; index < parameterCount; index++) {
-			blockDefinitions.add(kernel.blockParameterValue(parameterStart + index));
+			definedIn[kernel.blockParameterValue(parameterStart + index)] = block;
 		}
 		const addUse = (value: CoreValueId): void => {
-			if (!blockDefinitions.has(value)) blockUses.add(value);
+			if (definedIn[value] === block || usedIn[value] === block) return;
+			usedIn[value] = block;
+			blockUses.push(value);
 		};
 		for (const instruction of fn.bodyInstructionIds(block)) {
 			const operandStart = kernel.instructionOperandStart(instruction);
@@ -102,7 +105,7 @@ export function coreRegisterClasses(
 			const resultStart = kernel.instructionResultStart(instruction);
 			const resultCount = kernel.instructionResultCount(instruction);
 			for (let index = 0; index < resultCount; index++) {
-				blockDefinitions.add(kernel.resultAt(resultStart + index));
+				definedIn[kernel.resultAt(resultStart + index)] = block;
 			}
 		}
 		const terminator = fn.blockTerminator(block);
@@ -139,7 +142,7 @@ export function coreRegisterClasses(
 	for (const block of blockOrder) {
 		liveIn[block] = new Set(uses[block]);
 		liveOut[block] = new Set();
-		liveInOrder[block] = [...liveIn[block]];
+		liveInOrder[block] = uses[block]!;
 	}
 	const pending = [...blockOrder];
 	const queued = new Uint8Array(fn.blockCapacity);
@@ -156,7 +159,7 @@ export function coreRegisterClasses(
 			for (let index = start; index < order.length; index++) {
 				const value = order[index]!;
 				liveOut[predecessor]!.add(value);
-				if (definitions[predecessor]!.has(value) || liveIn[predecessor]!.has(value)) {
+				if (definedIn[value] === predecessor || liveIn[predecessor]!.has(value)) {
 					continue;
 				}
 				liveIn[predecessor]!.add(value);
