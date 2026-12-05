@@ -1,5 +1,6 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
 import { promoteCapturedLoop } from "./core-captured-loop.ts";
+import { forwardCapturedMembers } from "./core-captured-members.ts";
 import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CoreEditor } from "./core-editor.ts";
@@ -729,6 +730,7 @@ export function forwardCoreCapturedLoads(
 		}
 		return editor;
 	};
+	forwardCapturedMembers(program, context, sites, uses.foreignWrites, edit);
 	forwardInitializedCaptureLiterals(program, context, sites, uses.foreignWrites, edit);
 	forwardAllOwnCapturedLoads(
 		program,

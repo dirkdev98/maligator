@@ -1,0 +1,94 @@
+function makeReader(items) {
+	class Reader {
+		static readItem() {
+			return items[1] + 1;
+		}
+	}
+	function readStatic() {
+		return Reader.readItem();
+	}
+	const dispatch = [() => readStatic()];
+	return function invoke() {
+		return dispatch[0]();
+	};
+}
+
+globalThis.makeReader = makeReader;
+const items = [1, 4];
+const first = globalThis.makeReader(items);
+const second = globalThis.makeReader([2, "x"]);
+console.log(first(), second());
+items.length = 1;
+console.log(first(), second());
+Object.defineProperty(items, 1, {
+	get() {
+		return { valueOf: () => 12 };
+	},
+});
+console.log(first());
+
+function receiver() {
+	class Reader {
+		static read() {
+			return this.name;
+		}
+	}
+	const table = [
+		function () {
+			return this.length;
+		},
+	];
+	return () => [Reader.read(), table[0]()];
+}
+console.log(receiver()().join("/"));
+
+function change(install) {
+	class Reader {
+		static read() {
+			return 1;
+		}
+	}
+	const read = () => Reader.read();
+	const before = read();
+	install(Reader);
+	console.log(before, read());
+}
+let getterReads = 0;
+change((cls) =>
+	Object.defineProperty(cls, "read", {
+		get() {
+			getterReads++;
+			return () => 2;
+		},
+	}),
+);
+console.log(getterReads);
+
+function early(use) {
+	const read = () => Reader.read();
+	try {
+		use(read);
+	} catch (error) {
+		console.log(error.name);
+	}
+	class Reader {
+		static read() {
+			return "ready";
+		}
+	}
+	return read();
+}
+console.log(early((read) => read()));
+
+function beforeAssignment(use) {
+	let evaluated = 0;
+	const read = () => table[0](++evaluated);
+	try {
+		use(read);
+	} catch (error) {
+		console.log(error.name, evaluated);
+	}
+	var table = [(value) => value];
+	return read();
+}
+console.log(beforeAssignment((read) => read()));

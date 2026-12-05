@@ -1,0 +1,271 @@
+import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
+import type { CoreCompilationContext } from "./core-compilation.ts";
+import type { CoreEditor } from "./core-editor.ts";
+import { removeInstructionAndOwnedProof } from "./core-effect-proof-edits.ts";
+import { coreFunctionId } from "./core-ir.ts";
+import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
+import { literalDefinition, literalResult } from "./core-literal-graph.ts";
+import * as Op from "./core-opcode-ids.ts";
+import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+
+type Site = { fn: CoreFunctionStore; at: CoreInstructionId };
+interface Candidate extends Site {
+	reads: Array<Site>;
+}
+
+function operand(fn: CoreFunctionStore, at: CoreInstructionId, n: number) {
+	return fn.kernel.operandAt(fn.kernel.instructionOperandStart(at) + n);
+}
+
+function address(fn: CoreFunctionStore, at: CoreInstructionId) {
+	const { functionIndex, index } = fn.instructionAttributes(at);
+	return `${functionIndex as number}:${index as number}`;
+}
+
+function* uses(fn: CoreFunctionStore, value: CoreValueId) {
+	for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use)) {
+		if (fn.kernel.useLive(use))
+			yield { at: fn.kernel.useInstruction(use), position: fn.kernel.useOperand(use) };
+	}
+}
+
+function memberKey(fn: CoreFunctionStore, at: CoreInstructionId, array: boolean) {
+	if (fn.instructionCode(at) === Op.loadPropertyStatic)
+		return array ? undefined : fn.instructionAttributes(at).stringIndex;
+	const definition = literalDefinition(fn, operand(fn, at, 1));
+	if (definition === undefined) return undefined;
+	const attrs = fn.instructionAttributes(definition);
+	if (!array && fn.instructionCode(definition) === Op.createString)
+		return attrs.stringIndex;
+	if (
+		array &&
+		fn.instructionCode(definition) === Op.createNumber &&
+		typeof attrs.value === "number" &&
+		Number.isInteger(attrs.value) &&
+		attrs.value >= 0 &&
+		attrs.value < 0xffffffff
+	)
+		return attrs.value;
+	return undefined;
+}
+
+function precedes(
+	fn: CoreFunctionStore,
+	before: CoreInstructionId,
+	after: CoreInstructionId,
+) {
+	if (fn.instructionBlock(before) !== fn.instructionBlock(after)) return false;
+	for (let at = fn.instructionNext(before); at !== undefined; at = fn.instructionNext(at))
+		if (at === after) return true;
+	return false;
+}
+
+function privateMember(
+	program: CoreProgram,
+	{ fn, at: store }: Site,
+	readSlots: ReadonlySet<string>,
+	foreignWrites: ReadonlySet<string>,
+) {
+	const object = operand(fn, store, 0);
+	const allocation = literalDefinition(fn, object);
+	if (
+		allocation === undefined ||
+		fn.instructionBlock(allocation) !== fn.instructionBlock(store) ||
+		fn.kernel.valueHandlerUseCount(object) !== 0
+	)
+		return;
+	const array = fn.instructionCode(allocation) === Op.createArray;
+	let define: CoreInstructionId | undefined;
+	for (const { at, position } of uses(fn, object)) {
+		if (position !== 0) return;
+		if (at === store) continue;
+		const code = fn.instructionCode(at);
+		if (code === Op.defineProperty && define === undefined && precedes(fn, at, store)) {
+			define = at;
+			continue;
+		}
+		if (!array && code === Op.storeCaptured) {
+			// Class evaluation publishes its inner name before installing the static members.
+			const alias = address(fn, at);
+			if (!foreignWrites.has(alias) && !readSlots.has(alias)) continue;
+		}
+		if (
+			!array &&
+			code === Op.loadPropertyStatic &&
+			fn.instructionAttributes(at).stringIndex ===
+				program.stringConstantSlot("prototype", "first") &&
+			fn.valueUseCount(literalResult(fn, at)) === 0 &&
+			fn.kernel.valueHandlerUseCount(literalResult(fn, at)) === 0
+		)
+			continue;
+		return;
+	}
+	if (define === undefined) return;
+	const key = memberKey(fn, define, array);
+	if (typeof key !== "number") return;
+	if (array) {
+		const length = fn.instructionAttributes(allocation).length;
+		if (typeof length !== "number" || key >= length) return;
+	}
+	const field = operand(fn, define, 2);
+	const created = literalDefinition(fn, field);
+	if (created === undefined || fn.instructionCode(created) !== Op.createFunction) return;
+	const target = program.function(
+		coreFunctionId(fn.instructionAttributes(created).functionIndex as number),
+	);
+	// A method that reads or captures its receiver can expose or mutate the holder.
+	const ignoresReceiver =
+		target.metadata.lexicalThis ||
+		(target.metadata.strict &&
+			!target.metadata.isClassConstructor &&
+			!target.isAsync &&
+			!target.isGenerator &&
+			!target
+				.opcodeSites()
+				.hasAny([
+					Op.loadThis,
+					Op.createFunction,
+					Op.loadSuperProperty,
+					Op.storeSuperProperty,
+				]));
+	return { allocation, define, array, field, key, ignoresReceiver };
+}
+
+function startsEmpty(fn: CoreFunctionStore, key: string) {
+	for (const at of fn.bodyInstructionIds(fn.entry)) {
+		const code = fn.instructionCode(at);
+		if (code === Op.createEmpty) continue;
+		if (code !== Op.storeCaptured) break;
+		const input = literalDefinition(fn, operand(fn, at, 0));
+		if (
+			address(fn, at) === key &&
+			input !== undefined &&
+			fn.instructionCode(input) === Op.createEmpty
+		)
+			return true;
+	}
+	return false;
+}
+
+function projectedReads(
+	cell: Candidate,
+	key: string,
+	member: NonNullable<ReturnType<typeof privateMember>>,
+	initialized: ReadonlySet<string>,
+) {
+	const reads: Array<Site & { receiver: CoreValueId }> = [];
+	let emptyOnEntry: boolean | undefined;
+	for (const { fn, at: load } of cell.reads) {
+		const receiver = literalResult(fn, load);
+		if (fn.kernel.valueHandlerUseCount(receiver)) return;
+		const properties = new Set<CoreInstructionId>();
+		const calls: Array<CoreInstructionId> = [];
+		const checks: Array<CoreInstructionId> = [];
+		for (const { at, position } of uses(fn, receiver)) {
+			const code = fn.instructionCode(at);
+			if (
+				position === 0 &&
+				(code === Op.loadProperty || code === Op.loadPropertyStatic) &&
+				memberKey(fn, at, member.array) === member.key &&
+				fn.valueRepresentation(literalResult(fn, at)) === fn.valueRepresentation(receiver)
+			)
+				properties.add(at);
+			else if (position === 0 && code === Op.throwIfTdz) checks.push(at);
+			else if (position === 1 && code === Op.call && member.ignoresReceiver)
+				calls.push(at);
+			else return;
+		}
+		for (const call of calls) {
+			const callee = literalDefinition(fn, operand(fn, call, 0));
+			if (callee === undefined || !properties.has(callee)) return;
+		}
+		const ready = initialized.has(`${fn.id}:${key}`);
+		for (const at of properties) {
+			// A lookup on undefined must throw before the call evaluates its arguments.
+			if (
+				!ready &&
+				(!(emptyOnEntry ??= startsEmpty(cell.fn, key)) ||
+					!checks.some((check) => precedes(fn, check, at)))
+			)
+				return;
+			reads.push({ fn, at, receiver });
+		}
+	}
+	return reads;
+}
+
+/**
+ * Store the actual member closure from each activation so inlining can use its
+ * environment. The holder is private only if every alias and call receiver is accounted for.
+ */
+export function forwardCapturedMembers(
+	program: CoreProgram,
+	context: CoreCompilationContext,
+	sites: ReadonlyMap<CoreFunctionId, { captures: ReadonlyArray<CoreInstructionId> }>,
+	foreignWrites: ReadonlySet<string>,
+	edit: (id: CoreFunctionId) => CoreEditor,
+) {
+	if (unconfinedDynamicCode(context.facts)) return;
+	const candidates = new Map<string, Candidate>();
+	for (const [id, { captures }] of sites) {
+		const fn = program.function(id);
+		for (const at of captures) {
+			if (fn.instructionCode(at) !== Op.storeCaptured) continue;
+			const value = literalDefinition(fn, operand(fn, at, 0));
+			if (value === undefined) continue;
+			const code = fn.instructionCode(value);
+			if (
+				code !== Op.createArray &&
+				(code !== Op.createFunction ||
+					!program.function(
+						coreFunctionId(fn.instructionAttributes(value).functionIndex as number),
+					).metadata.isClassConstructor)
+			)
+				continue;
+			const key = address(fn, at);
+			if (!foreignWrites.has(key)) candidates.set(key, { fn, at, reads: [] });
+		}
+	}
+	if (!candidates.size) return;
+	const readSlots = new Set<string>();
+	for (const [id, { captures }] of sites) {
+		const fn = program.function(id);
+		for (const at of captures) {
+			const code = fn.instructionCode(at);
+			if (code !== Op.loadCaptured && code !== Op.storeCaptured) continue;
+			const key = address(fn, at);
+			const cell = candidates.get(key);
+			if (code === Op.loadCaptured) {
+				readSlots.add(key);
+				cell?.reads.push({ fn, at });
+			} else if (cell && (cell.fn !== fn || at !== cell.at)) {
+				const input = literalDefinition(fn, operand(fn, at, 0));
+				if (input === undefined || fn.instructionCode(input) !== Op.createEmpty)
+					candidates.delete(key);
+			}
+		}
+	}
+	const initialized = coreInitializedCapturedReadMembership(context);
+	for (const [key, cell] of candidates) {
+		if (!cell.reads.length) continue;
+		const member = privateMember(program, cell, readSlots, foreignWrites);
+		if (!member) continue;
+		const reads = projectedReads(cell, key, member, initialized);
+		if (!reads?.length) continue;
+		const editor = edit(cell.fn.id);
+		editor.replaceInstruction(cell.at, "storeCaptured", [member.field], {
+			attributes: cell.fn.instructionAttributes(cell.at),
+			sourcePosition: cell.fn.instructionSourcePosition(cell.at),
+		});
+		for (const { fn, at, receiver } of reads) {
+			const reader = edit(fn.id);
+			reader.replaceValueUses(literalResult(fn, at), receiver);
+			removeInstructionAndOwnedProof(reader, fn, at);
+		}
+		if (member.array) {
+			removeInstructionAndOwnedProof(editor, cell.fn, member.define);
+			removeInstructionAndOwnedProof(editor, cell.fn, member.allocation);
+		}
+	}
+}
