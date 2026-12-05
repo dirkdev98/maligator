@@ -127,6 +127,7 @@ interface Projection {
 export function selectNativeStringBuilders(
 	fn: BytecodeFunction,
 	inputs: NativeStringBuilderInputs,
+	enumRegisters: ReadonlySet<number>,
 ): NativeStringBuilderPlan | undefined {
 	const { instructions } = fn;
 	const count = instructions.length;
@@ -173,6 +174,7 @@ export function selectNativeStringBuilders(
 		if (
 			register >= fn.parameterCount + fn.argumentSnapshotCount &&
 			!invalid.has(register) &&
+			!enumRegisters.has(register) &&
 			(representation === "boxed" || representation === "string")
 		)
 			candidates.add(register);
@@ -456,9 +458,16 @@ export function planNativeStringBuilders(
 		forcedReads,
 		actionIps: new Set([...rendering.actions].flatMap((actions) => [...actions.keys()])),
 	};
-	const builders = selectNativeStringBuilders(fn, inputs);
+	const enums =
+		fn.profileSiteIds === undefined
+			? selectNativeStringEnums(fn, inputs, rendering.switches)
+			: undefined;
+	// An enum register's definition renders as a tag assignment in place of the
+	// instruction, which would drop a builder reset there and leave the builder
+	// uninitialized. A web whose start is copied from an enum register still resets
+	// at the copy, which materializes the String.
+	const builders = selectNativeStringBuilders(fn, inputs, enums?.registers ?? new Set());
 	if (fn.profileSiteIds !== undefined) return builders;
-	const enums = selectNativeStringEnums(fn, inputs, rendering.switches);
 	if (builders === undefined && enums === undefined) return undefined;
 	const plan = builders ?? {
 		builderCount: 0,
