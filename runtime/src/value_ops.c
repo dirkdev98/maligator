@@ -511,19 +511,14 @@ bool mal_ops_add_string_int32(
             heap, segment.utf16_units, segment.length, cursor, digit_count, number_first, out);
     }
     MalString *result = mal_string_new_latin1_cell(heap, length);
-    u8 *write = mal_string_inline_latin1(result);
-    if (number_first) {
-        for (usize i = 0; i < digit_count; i++) write[i] = cursor[i];
-        write += digit_count;
-    }
+    u8 *units = mal_string_inline_latin1(result);
+    u8 *text_out = number_first ? units + digit_count : units;
+    u8 *digits_out = number_first ? units : units + segment.length;
+    mal_string_copy_inline_latin1(digits_out, (const u8 *) cursor, digit_count);
     if (segment.length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
-        mal_string_copy_inline_latin1(write, segment.latin1_units, segment.length);
+        mal_string_copy_inline_latin1(text_out, segment.latin1_units, segment.length);
     } else {
-        memcpy(write, segment.latin1_units, segment.length);
-    }
-    write += segment.length;
-    if (!number_first) {
-        for (usize i = 0; i < digit_count; i++) write[i] = cursor[i];
+        memcpy(text_out, segment.latin1_units, segment.length);
     }
     *out = mal_value_from_string(result);
     return true;

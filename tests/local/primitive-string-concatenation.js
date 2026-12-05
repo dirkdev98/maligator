@@ -26,6 +26,9 @@ console.log(numberSuffix("x", 6));
 console.log(
 	numberPrefix(":n", [0, -0, 1.5, -2, 1e21, 1e-7, 2 ** 53, NaN, Infinity, -Infinity]),
 );
+for (const value of [-2147483648, 7654321, -999, 12]) {
+	console.log("é" + value, value + "abcdefghijklmnoéq");
+}
 console.log(flags("b=", [0, 2, 1, 3]));
 console.log(nullish("v=", [0, 2]));
 console.log(numberSuffix("", 3).length);
