@@ -16,7 +16,7 @@ use core::fmt;
 use fixed_decimal::{Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
 use icu_provider::prelude::*;
-use core::cell::RefCell;
+use core::cell::{OnceCell, RefCell};
 use writeable::Writeable;
 
 fn localized<M: DataMarker>(
@@ -77,7 +77,7 @@ struct NumberPlan {
     notation: i32,
     compact_display: i32,
     compact: Option<Box<Compact>>,
-    exponent_separator: &'static str,
+    special_symbols: OnceCell<(&'static str, &'static str, &'static str)>,
     unit: Option<Box<NumberUnit>>,
     currency: Option<Box<CurrencyFormat>>,
     data_locale: DataLocale,
@@ -137,16 +137,18 @@ impl NumberPlan {
     }
 
     fn special_symbols(&self) -> (&'static str, &'static str, &'static str) {
-        let fallbacker = icu_locale::LocaleFallbacker::new().for_config(DecimalSymbolsV1::INFO.fallback_config);
-        let mut fallback = fallbacker.fallback_for(self.data_locale.clone());
-        loop {
-            let locale = fallback.get();
-            if let Some(symbols) = special_symbols::special(&locale.write_to_string(), self.numbering.as_str()) {
-                return symbols;
+        *self.special_symbols.get_or_init(|| {
+            let fallbacker = icu_locale::LocaleFallbacker::new().for_config(DecimalSymbolsV1::INFO.fallback_config);
+            let mut fallback = fallbacker.fallback_for(self.data_locale.clone());
+            loop {
+                let locale = fallback.get();
+                if let Some(symbols) = special_symbols::special(&locale.write_to_string(), self.numbering.as_str()) {
+                    return symbols;
+                }
+                if locale.is_unknown() { return ("NaN", "∞", "E"); }
+                fallback.step();
             }
-            if locale.is_unknown() { return ("NaN", "∞", "E"); }
-            fallback.step();
-        }
+        })
     }
 
     fn heap_bytes(&self) -> usize {
@@ -335,9 +337,9 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
         };
         Some(Box::new(patterns))
     } else { None };
-    let mut plan = Box::new(NumberPlan {
+    let plan = Box::new(NumberPlan {
         compact,
-        exponent_separator: "E",
+        special_symbols: OnceCell::new(),
         data_locale: DecimalSymbolsV1::make_locale(prefs.locale_preferences),
         currency,
         formatter,
@@ -352,7 +354,6 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
         sign_display,
         rounding,
     });
-    if matches!(notation, 1 | 2) { plan.exponent_separator = plan.special_symbols().2; }
     if !resolved.is_null() {
         unsafe {
             *resolved = plan.resolved();
@@ -440,7 +441,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
                 compact.write(decimal, magnitude, sink, digits)?;
             } else {
                 digits(sink)?;
-                sink.tagged(26, |s| s.write_str(plan.exponent_separator))?;
+                sink.tagged(26, |s| s.write_str(plan.special_symbols().2))?;
                 if exponent < 0 {
                     sink.tagged(27, |s| s.write_str(strings.minus_sign_prefix()))?;
                 }
