@@ -62,6 +62,8 @@ enum ClassAtom {
 struct ClassSet {
     codepoints: CodePointSet,
     strings: Vec<Box<[CodePoint]>>,
+    // MayContainStrings can stay true after all strings are subtracted.
+    may_contain_strings: bool,
 }
 
 impl ClassSet {
@@ -98,6 +100,7 @@ impl ClassSet {
             }
         }
         let mut result = Self::from_codepoints(singles, icase, false);
+        result.may_contain_strings = !sequences.is_empty();
         result.strings = sequences;
         result
     }
@@ -114,25 +117,36 @@ impl ClassSet {
         self.strings
             .sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         self.strings.dedup();
-        let strings = ir::Node::StringSet {
-            alternatives: self.strings,
-            icase,
-        };
-        if codepoints_empty {
-            strings
-        } else {
-            make_alt(vec![strings, bracket])
+        let has_empty = self.strings.last().is_some_and(|s| s.is_empty());
+        if has_empty {
+            self.strings.pop();
         }
+        let mut alternatives = Vec::new();
+        if !self.strings.is_empty() {
+            alternatives.push(ir::Node::StringSet {
+                alternatives: self.strings,
+                icase,
+            });
+        }
+        if !codepoints_empty {
+            alternatives.push(bracket);
+        }
+        if has_empty {
+            alternatives.push(ir::Node::Empty);
+        }
+        make_alt(alternatives)
     }
 
     fn union(&mut self, other: Self) {
         self.codepoints.add_set(other.codepoints);
         self.strings.extend(other.strings);
+        self.may_contain_strings |= other.may_contain_strings;
     }
 
     fn intersect(&mut self, other: Self) {
         self.codepoints.intersect(other.codepoints.intervals());
         self.strings.retain(|s| other.strings.contains(s));
+        self.may_contain_strings &= other.may_contain_strings;
     }
 
     fn subtract(&mut self, other: Self) {
@@ -897,17 +911,16 @@ where
     }
 
     // CharacterClass :: ClassContents :: ClassSetExpression
-    // `in_negated_class` forbids string operands. It does not invert the result.
     fn consume_class_set_expression(&mut self, in_negated_class: bool) -> Result<ClassSet, Error> {
         if self.try_consume(']') {
             return Ok(ClassSet::default());
         }
         let icase = self.flags.icase;
-        let mut operand = self.consume_class_set_operand(in_negated_class)?;
+        let mut operand = self.consume_class_set_operand()?;
         let result = if self.try_consume_str("&&") {
             let mut result = operand.into_class(icase);
             loop {
-                let rhs = self.consume_class_set_operand(in_negated_class)?;
+                let rhs = self.consume_class_set_operand()?;
                 result.intersect(rhs.into_class(icase));
                 if !self.try_consume_str("&&") {
                     break;
@@ -917,7 +930,7 @@ where
         } else if self.try_consume_str("--") {
             let mut result = operand.into_class(icase);
             loop {
-                let rhs = self.consume_class_set_operand(in_negated_class)?;
+                let rhs = self.consume_class_set_operand()?;
                 result.subtract(rhs.into_class(icase));
                 if !self.try_consume_str("--") {
                     break;
@@ -946,7 +959,7 @@ where
                 if self.peek() == Some(']' as u32) {
                     break;
                 }
-                operand = self.consume_class_set_operand(in_negated_class)?;
+                operand = self.consume_class_set_operand()?;
             }
             result.union(ClassSet::from_codepoints(literals, icase, false));
             result
@@ -954,13 +967,13 @@ where
         if !self.try_consume(']') {
             return error("Unbalanced class set bracket");
         }
+        if in_negated_class && result.may_contain_strings {
+            return error("Negated class set may contain strings");
+        }
         Ok(result)
     }
 
-    fn consume_class_set_operand(
-        &mut self,
-        in_negated_class: bool,
-    ) -> Result<ClassSetOperand, Error> {
+    fn consume_class_set_operand(&mut self) -> Result<ClassSetOperand, Error> {
         use ClassSetOperand::*;
         let Some(cp) = self.peek() else {
             return error("Empty class set operand");
@@ -1004,18 +1017,12 @@ where
                             match self.peek() {
                                 Some(0x7D /* } */) => {
                                     self.consume('}');
-                                    if !alternative.is_empty() {
-                                        alternatives.push(alternative.into_boxed_slice());
-                                    }
+                                    alternatives.push(alternative.into_boxed_slice());
                                     break;
                                 }
                                 Some(0x7C /* | */) => {
                                     self.consume('|');
-                                    if !alternative.is_empty() {
-                                        let alternative = mem::take(&mut alternative).into_boxed_slice();
-                                        alternatives.push(alternative);
-
-                                    }
+                                    alternatives.push(mem::take(&mut alternative).into_boxed_slice());
                                 }
                                 Some(_) => {
                                     alternative.push(self.consume_class_set_character()?);
@@ -1049,11 +1056,14 @@ where
                                 self.flags.icase,
                                 negate,
                             ))),
-                            PropertyEscapeKind::StringSet(_) if negate || in_negated_class => error("Invalid character escape"),
-                            PropertyEscapeKind::StringSet(strings) => Ok(Class(ClassSet::from_strings(
-                                strings.iter().map(|s| Box::from(*s)),
-                                self.flags.icase,
-                            ))),
+                            PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
+                            PropertyEscapeKind::StringSet(strings) => {
+                                let mut class = ClassSet::from_strings(
+                                    strings.iter().map(|s| Box::from(*s)), self.flags.icase,
+                                );
+                                class.may_contain_strings = true;
+                                Ok(Class(class))
+                            }
                         }
                     }
                     // ClassSetCharacter:: \b

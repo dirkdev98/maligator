@@ -105,7 +105,10 @@ impl Emitter {
     // Emit a sequence of code points, lowering to literal bytes (UTF-8).
     #[cfg(not(feature = "utf16"))]
     fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
+        let mut pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
+        if self.in_lookbehind {
+            pieces.reverse();
+        }
         for piece in pieces {
             self.emit_node(&Node::from(piece));
         }
@@ -115,7 +118,8 @@ impl Emitter {
     #[cfg(feature = "utf16")]
     fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
         let unicode = self.result.flags.unicode;
-        for &cp in cps {
+        let backwards = self.in_lookbehind;
+        let emit = |&cp: &u32| {
             let chars = unicode::expand_code_point(cp, icase, unicode);
             let node = match chars.len() {
                 0 => panic!("Char should always unfold to at least itself"),
@@ -124,6 +128,11 @@ impl Emitter {
                 _ => panic!("Unicode case fold exceeded maximum expansion"),
             };
             self.emit_node(&node);
+        };
+        if backwards {
+            cps.iter().rev().for_each(emit);
+        } else {
+            cps.iter().for_each(emit);
         }
     }
 

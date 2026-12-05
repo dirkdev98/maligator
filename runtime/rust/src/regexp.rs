@@ -4222,6 +4222,47 @@ mod tests {
     }
 
     #[test]
+    fn empty_class_strings_follow_longer_matches_and_remain_available_on_backtracking() {
+        let flags = regress_flags(FLAG_UNICODE_SETS);
+        for (pattern, subject, expected) in [
+            (r"[\q{|ab}a]", "ab", "ab"),
+            (r"[a\q{ab|}]", "ax", "a"),
+            (r"[a\q{ab||}]", "x", ""),
+            (r"[a\q{ab|}]ab", "ab", "ab"),
+            (r"[\q{}&&\q{|x}]", "", ""),
+        ] {
+            let re = Regex::with_flags(pattern, flags).unwrap();
+            assert_eq!(
+                re.find(subject).map(|m| m.as_str(subject)),
+                Some(expected),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn negated_unicode_sets_check_string_possibility_before_matching() {
+        let flags = regress_flags(FLAG_UNICODE_SETS);
+        for pattern in [
+            r"[^\q{}]",
+            r"[^[\q{a|}]]",
+            r"[^\q{ab}&&\q{cd}]",
+            r"[^\q{ab}--\q{ab}]",
+        ] {
+            assert!(Regex::with_flags(pattern, flags).is_err(), "{pattern}");
+        }
+        for pattern in [
+            r"[^\q{a|b}]",
+            r"[^\q{}&&a]",
+            r"[^a--\q{}]",
+            r"[^a&&\p{RGI_Emoji}]",
+        ] {
+            let re = Regex::with_flags(pattern, flags).unwrap();
+            assert!(re.find("x").is_some(), "{pattern}");
+        }
+    }
+
+    #[test]
     fn unicode_sets_plans_decline_strings_properties_and_non_unit_members() {
         let v = FLAG_UNICODE_SETS;
         assert!(compile_fast_pattern(&utf16(r"[[a-c]--[b]]"), v).is_some());
