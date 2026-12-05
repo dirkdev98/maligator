@@ -24,8 +24,11 @@ struct MalGcProcessParticipant {
 static MalGcProcessParticipant *g_participants;
 static _Atomic usize g_bytes;
 static _Atomic usize g_budget;
-static usize g_next_pressure;
-static usize g_busy;
+/* Written under the registry lock; release reads it without one to skip a no-op update. */
+static _Atomic usize g_next_pressure;
+/* Mutators count themselves busy and idle around every event-loop wait, so the count
+ * changes without the registry lock; helper grants read it as a snapshot. */
+static _Atomic usize g_busy;
 static usize g_helpers;
 static usize g_cpus;
 #if !defined(__wasi__)
@@ -46,7 +49,7 @@ static void configure(void) {
         unsigned long long value = strtoull(option, &end, 10);
         if (*end == '\0' && value >= (1u << 20) && value <= SIZE_MAX) budget = (usize) value;
     }
-    g_next_pressure = budget;
+    atomic_store_explicit(&g_next_pressure, budget, memory_order_relaxed);
     g_cpus = 1;
 #if !defined(__wasi__)
     long online = sysconf(_SC_NPROCESSORS_ONLN);
@@ -83,7 +86,7 @@ MalGcProcessParticipant *mal_gc_process_register(MalGcPollTarget *poll) {
     configure();
     participant->next = g_participants;
     g_participants = participant;
-    g_busy++;
+    atomic_fetch_add_explicit(&g_busy, 1, memory_order_relaxed);
     UNLOCK();
     return participant;
 }
@@ -94,7 +97,7 @@ void mal_gc_process_unregister(MalGcProcessParticipant *participant) {
     for (MalGcProcessParticipant **link = &g_participants; *link != nullptr; link = &(*link)->next) {
         if (*link == participant) {
             *link = participant->next;
-            if (participant->busy) g_busy--;
+            if (participant->busy) atomic_fetch_sub_explicit(&g_busy, 1, memory_order_relaxed);
             break;
         }
     }
@@ -102,15 +105,12 @@ void mal_gc_process_unregister(MalGcProcessParticipant *participant) {
     free(participant);
 }
 
+// Only the participant's own mutator thread writes `busy`.
 void mal_gc_process_set_busy(MalGcProcessParticipant *participant, bool busy) {
-    if (participant == nullptr) return;
-    LOCK();
-    if (participant->busy != busy) {
-        participant->busy = busy;
-        if (busy) g_busy++;
-        else g_busy--;
-    }
-    UNLOCK();
+    if (participant == nullptr || participant->busy == busy) return;
+    participant->busy = busy;
+    if (busy) atomic_fetch_add_explicit(&g_busy, 1, memory_order_relaxed);
+    else atomic_fetch_sub_explicit(&g_busy, 1, memory_order_relaxed);
 }
 
 bool mal_gc_process_take_pressure(MalGcProcessParticipant *participant) {
@@ -136,9 +136,10 @@ void mal_gc_process_charge(usize bytes) {
     LOCK();
     configure();
     usize total = atomic_load_explicit(&g_bytes, memory_order_relaxed);
-    if (total >= g_next_pressure) {
+    if (total >= atomic_load_explicit(&g_next_pressure, memory_order_relaxed)) {
         usize step = pressure_step(total, atomic_load_explicit(&g_budget, memory_order_relaxed));
-        g_next_pressure = total > SIZE_MAX - step ? SIZE_MAX : total + step;
+        atomic_store_explicit(
+            &g_next_pressure, total > SIZE_MAX - step ? SIZE_MAX : total + step, memory_order_relaxed);
         // Registry ownership protects each mutator's TLS poll target through this request.
         for (MalGcProcessParticipant *p = g_participants; p != nullptr; p = p->next) {
             atomic_store_explicit(&p->pressure, true, memory_order_relaxed);
@@ -153,17 +154,24 @@ void mal_gc_process_release(usize bytes) {
     if (bytes == 0) return;
     usize previous = atomic_fetch_sub_explicit(&g_bytes, bytes, memory_order_relaxed);
     if (previous < bytes) abort();
+    usize budget = atomic_load_explicit(&g_budget, memory_order_acquire);
+    // Every message frees its payload here, so the common case, a threshold already back
+    // at the budget, must not serialize threads on the registry lock.
+    if (budget != 0 && previous - bytes < budget - budget / 4
+        && atomic_load_explicit(&g_next_pressure, memory_order_relaxed) == budget) return;
     LOCK();
-    usize budget = atomic_load_explicit(&g_budget, memory_order_relaxed);
+    budget = atomic_load_explicit(&g_budget, memory_order_relaxed);
     usize current = atomic_load_explicit(&g_bytes, memory_order_relaxed);
     if (current < budget - budget / 4) {
-        g_next_pressure = budget;
+        atomic_store_explicit(&g_next_pressure, budget, memory_order_relaxed);
     } else {
         usize step = pressure_step(current, budget);
         usize next = current > SIZE_MAX - step ? SIZE_MAX : current + step;
         if (next < budget) next = budget;
         // A released peak must not suppress pressure during later, smaller native growth.
-        if (next < g_next_pressure) g_next_pressure = next;
+        if (next < atomic_load_explicit(&g_next_pressure, memory_order_relaxed)) {
+            atomic_store_explicit(&g_next_pressure, next, memory_order_relaxed);
+        }
     }
     UNLOCK();
 }
@@ -191,7 +199,8 @@ usize mal_gc_process_cpu_capacity(void) {
 bool mal_gc_process_helper_acquire(void) {
     LOCK();
     configure();
-    bool granted = g_helpers < 2 && g_busy < g_cpus && g_helpers < g_cpus - g_busy;
+    usize busy = atomic_load_explicit(&g_busy, memory_order_relaxed);
+    bool granted = g_helpers < 2 && busy < g_cpus && g_helpers < g_cpus - busy;
     if (granted) g_helpers++;
     UNLOCK();
     return granted;
