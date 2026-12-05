@@ -1603,6 +1603,27 @@ function nativeInt32Expr(operator: string, left: string, right: string): string 
 	return `${left} ${bitwise} ${right32}`;
 }
 
+/**
+ * Whether a rendered line names a negative register, as `\br-\d` would match. Most
+ * lines contain `r-` only through `->`, so a regex per candidate line costs more than
+ * this scan over the whole body.
+ */
+function rendersNegativeRegister(line: string): boolean {
+	for (let at = line.indexOf("r-"); at >= 0; at = line.indexOf("r-", at + 2)) {
+		const digit = line.charCodeAt(at + 2);
+		if (!(digit >= 48 && digit <= 57)) continue;
+		if (at === 0) return true;
+		const before = line.charCodeAt(at - 1);
+		const word =
+			(before >= 48 && before <= 57) ||
+			(before >= 65 && before <= 90) ||
+			(before >= 97 && before <= 122) ||
+			before === 95;
+		if (!word) return true;
+	}
+	return false;
+}
+
 const LENGTH_PROPERTY_UNITS = [..."length"].map((character) => character.charCodeAt(0));
 
 function isLengthPropertyName(units: ReadonlyArray<number> | undefined): boolean {
@@ -5093,7 +5114,7 @@ function emitCompiledVariant(
 	// Defensive: a register operand of -1 (a "no register" sentinel beyond the
 	// RETURN case handled below) would emit invalid C like `r-1`. Bail to the
 	// interpreter rather than emit broken code.
-	if (body.lines.some((line) => line.includes("r-") && /\br-\d/.test(line))) {
+	if (body.lines.some(rendersNegativeRegister)) {
 		return null;
 	}
 
