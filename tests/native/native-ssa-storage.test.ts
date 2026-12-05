@@ -594,11 +594,14 @@ describe("independent native SSA storage", () => {
 				) === "projectScalarStorage",
 		)!;
 		expect(projection.storage!.propertyProjections).toHaveLength(1);
-		const scalarProjection = projection.directEntries.find((entry) =>
-			entry.parameterRepresentations.slice(1).every((rep) => rep === "number"),
-		)!;
-		expect(scalarProjection).toBeDefined();
-		expect(scalarProjection.storage!.propertyProjections).toHaveLength(1);
+		// Callers with different argument facts can each form an entry with these
+		// representations, and the order of entries is not part of the contract.
+		const scalarProjections = projection.directEntries
+			.filter((entry) =>
+				entry.parameterRepresentations.slice(1).every((rep) => rep === "number"),
+			)
+			.map((entry) => entry.storage!.propertyProjections.length);
+		expect(scalarProjections).toContain(1);
 		for (const name of ["postProperty", "preProperty", "addProperty", "copyProperty"]) {
 			const fn = image.native.functions.find(
 				(candidate) =>
