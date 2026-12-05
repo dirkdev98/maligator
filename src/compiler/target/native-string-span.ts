@@ -255,7 +255,13 @@ export function validateNativeStringSpan(
 			if ((methodCall === undefined || method !== undefined) && method !== consumer.kind)
 				fail();
 		}
+		const unaryNumber =
+			consumer.kind === "number" &&
+			instruction.opcode === "UNARY" &&
+			instruction.operator === "+" &&
+			instruction.src === consumer.value;
 		if (
+			!unaryNumber &&
 			(consumer.kind === "number" ||
 				consumer.kind === "parseInt" ||
 				consumer.kind === "parseFloat" ||

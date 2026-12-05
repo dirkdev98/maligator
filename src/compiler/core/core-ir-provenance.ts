@@ -4376,6 +4376,14 @@ export function coreStringSpanCandidates(
 				const other = instructionOperand(fn, instruction, 1 - use.position)!;
 				if (root(other) !== resultRoot) kind = "equal";
 			} else if (
+				opcode === Op.unary &&
+				use.position === 0 &&
+				fn.instructionAttributes(instruction).operator === "+"
+			) {
+				// ToNumber of a String is what `Number(string)` returns, and inlining folds
+				// a known `Number` call into unary plus, so both are the same consumer.
+				kind = "number";
+			} else if (
 				(opcode === Op.call && use.position === 2) ||
 				(opcode === Op.callKnown && use.position === 1)
 			) {

@@ -20404,7 +20404,9 @@ class NativeInstructionEmission {
 				projected = `MAL_PERF_COUNT(string_span_${finite ? "is_finite" : "is_nan"}_calls); ${this.storeBoolean(instruction.dst, `${finite ? "isfinite" : "isnan"}(${number})`)}`;
 			} else if (
 				role === "number" &&
-				(instruction.opcode === "CALL" || instruction.opcode === "CALL_KNOWN")
+				(instruction.opcode === "CALL" ||
+					instruction.opcode === "CALL_KNOWN" ||
+					(instruction.opcode === "UNARY" && instruction.operator === "+"))
 			) {
 				if (instruction.opcode === "CALL")
 					guard += ` && ${this.boxedOperand(instruction.callee)} == vm->intrinsics[MAL_INTRINSIC_NUMBER_CONSTRUCTOR]`;
