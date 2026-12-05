@@ -480,7 +480,7 @@ static bool mal_builtin_set_get_set_record(MalVm *vm, MalValue obj, MalSetRecord
     bool ok = false;
 
     // Later getters can explicitly collect a freshly returned earlier method or size object.
-    if (!mal_vm_get_property(vm, obj, mal_intrinsic_string_key(vm, "size"), &raw_size)) {
+    if (!mal_vm_get_static(vm, obj, (const byte *) "size", &raw_size)) {
         goto done;
     }
     f64 num_size;
@@ -494,14 +494,14 @@ static bool mal_builtin_set_get_set_record(MalVm *vm, MalValue obj, MalSetRecord
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Set-like size is negative");
         goto done;
     }
-    if (!mal_vm_get_property(vm, obj, mal_intrinsic_string_key(vm, "has"), &record.has)) {
+    if (!mal_vm_get_static(vm, obj, (const byte *) "has", &record.has)) {
         goto done;
     }
     if (!mal_value_is_callable(record.has)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Set-like 'has' is not callable");
         goto done;
     }
-    if (!mal_vm_get_property(vm, obj, mal_intrinsic_string_key(vm, "keys"), &record.keys)) {
+    if (!mal_vm_get_static(vm, obj, (const byte *) "keys", &record.keys)) {
         goto done;
     }
     if (!mal_value_is_callable(record.keys)) {
@@ -582,9 +582,8 @@ static bool mal_builtin_set_record_keys_iterator(MalVm *vm, const MalSetRecord *
     // Publish the fresh iterator into the caller's rooted record before its
     // observable `next` lookup can allocate or collect.
     iter_out->iterator = completion.value;
-    if (!mal_vm_get_property(
-            vm, iter_out->iterator, mal_intrinsic_string_key(vm, "next"),
-            &iter_out->next_method)) {
+    if (!mal_vm_get_static(
+            vm, iter_out->iterator, (const byte *) "next", &iter_out->next_method)) {
         return false;
     }
     return true;
