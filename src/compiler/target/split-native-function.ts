@@ -428,12 +428,21 @@ const TOKEN_COLON = 18;
 const TOKEN_STAR = 19;
 const TOKEN_OTHER = 20;
 
+const IDENTIFIER_START = 1;
+const IDENTIFIER_PART = 2;
+const IDENTIFIER_CLASSES = new Uint8Array(128);
+for (let code = 0; code < 128; code++) {
+	if ((code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code === 95)
+		IDENTIFIER_CLASSES[code] = IDENTIFIER_START | IDENTIFIER_PART;
+	else if (code >= 48 && code <= 57) IDENTIFIER_CLASSES[code] = IDENTIFIER_PART;
+}
+
 function isIdentifierStart(code: number): boolean {
-	return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code === 95;
+	return code < 128 && (IDENTIFIER_CLASSES[code]! & IDENTIFIER_START) !== 0;
 }
 
 function isIdentifierPart(code: number): boolean {
-	return isIdentifierStart(code) || (code >= 48 && code <= 57);
+	return code < 128 && (IDENTIFIER_CLASSES[code]! & IDENTIFIER_PART) !== 0;
 }
 
 /** A tokenizer for the C the native renderer emits; block comments may span lines. */
@@ -1695,21 +1704,34 @@ function planInterfaces(graph: Graph, partition: Partition, frame: Frame): Inter
 			}
 		}
 	}
+	// A block is re-evaluated only when a live-in set it reads grows. Every transfer is
+	// monotone, so this reaches the same least fixed point as sweeping all blocks.
+	const readers: Array<Array<number>> = blocks.map(() => []);
+	for (const block of order) {
+		if (blocks[block]!.fallsThrough) readers[block + 1]!.push(block);
+		forEachLiveInRead(programs[block]!, (target) => readers[target]!.push(block));
+	}
+	const pending = order.toReversed();
+	const queued = new Uint8Array(blocks.length);
+	for (const block of order) queued[block] = 1;
 	const live = new Uint32Array(words);
-	for (let changed = true; changed;) {
-		changed = false;
-		for (const block of order) {
-			if (blocks[block]!.fallsThrough) live.set(liveIn[block + 1]!);
-			else live.fill(0);
-			evaluate(programs[block]!, live, liveIn);
-			const into = liveIn[block]!;
-			for (let word = 0; word < words; word++)
-				if (live[word] !== into[word]) {
-					into.set(live);
-					changed = true;
-					break;
-				}
-		}
+	while (pending.length > 0) {
+		const block = pending.pop()!;
+		queued[block] = 0;
+		if (blocks[block]!.fallsThrough) live.set(liveIn[block + 1]!);
+		else live.fill(0);
+		evaluate(programs[block]!, live, liveIn);
+		const into = liveIn[block]!;
+		for (let word = 0; word < words; word++)
+			if (live[word] !== into[word]) {
+				into.set(live);
+				for (const reader of readers[block]!)
+					if (queued[reader] === 0) {
+						queued[reader] = 1;
+						pending.push(reader);
+					}
+				break;
+			}
 	}
 	const byDepth = functions
 		.map((_, id) => id)
@@ -1895,6 +1917,18 @@ function evaluate(
 				break;
 			}
 		}
+	}
+}
+
+/** Visits every block whose live-in set `evaluate` reads for these ops. */
+function forEachLiveInRead(
+	ops: ReadonlyArray<LiveOp>,
+	visit: (block: number) => void,
+): void {
+	for (const op of ops) {
+		if (op.op === OP_EXIT || op.op === OP_JUMP) visit(op.block);
+		else if (op.op === OP_BRANCH)
+			for (const arm of op.arms) forEachLiveInRead(arm, visit);
 	}
 }
 
