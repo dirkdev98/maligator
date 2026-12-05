@@ -28,7 +28,25 @@ static MalObject *mal_builtin_object_receiver_holder(MalVm *vm, MalValue this_va
 
 static bool mal_builtin_object_descriptor_field(
     MalVm *vm, MalValue descriptor, const byte *name, bool *present_out, MalValue *value_out) {
-    MalKey key = mal_intrinsic_string_key(vm, name);
+    if (mal_value_is_heap_type(descriptor, MAL_HEAP_OBJECT)) {
+        const MalObject *object = mal_value_to_object(descriptor);
+        const MalObject *prototype = mal_object_prototype(object);
+        // None of the descriptor fields are installed on the original Object.prototype.
+        // An earlier field getter can change either the prototype or its properties.
+        if (!mal_object_is_process_environment(object) &&
+            (prototype == nullptr || (mal_vm_watched_objects_intact(vm) &&
+                prototype == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])))) {
+            MalPropertyLookup own = mal_object_get_own_static(vm, object, name);
+            *present_out = own.present;
+            if (!own.present) return true;
+            if (!(own.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+                *value_out = own.desc.value;
+                return true;
+            }
+            return mal_vm_get_property(vm, descriptor, mal_intrinsic_static_string_key(vm, name), value_out);
+        }
+    }
+    MalKey key = mal_intrinsic_static_string_key(vm, name);
     bool present = mal_vm_has_property(vm, descriptor, key);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return false;
@@ -121,7 +139,7 @@ done:
 
 static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
     MalVm *vm, MalObject *target, MalKey key,
-    const MalPropertyDescriptorParse *parsed) {
+    const MalPropertyDescriptorParse *parsed, MalPropertyLookup existing) {
     MalPropertyDescriptorParse parse = *parsed;
     MalArgumentsObject *mapped_arguments = nullptr;
     i32 mapped_slot = -1;
@@ -272,7 +290,6 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
     // Merge fields the descriptor left out from the current descriptor, so
     // partial updates keep the unmentioned attributes.
     MalPropertyDesc desc = parse.desc;
-    MalPropertyLookup existing = mal_object_get_own(target, key);
     if (existing.present) {
         bool existing_accessor = (existing.desc.flags & MAL_PROPERTY_ACCESSOR) != 0;
         if (parse.has_get || parse.has_set) {
@@ -305,6 +322,13 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
             desc.flags |= MAL_PROPERTY_CONFIGURABLE;
         }
         desc.flags |= existing.desc.flags & MAL_PROPERTY_INTERNAL_FLAGS;
+        if (target->header.type == MAL_HEAP_OBJECT && mapped_slot < 0 &&
+            desc.flags == existing.desc.flags &&
+            (existing_accessor
+                ? desc.getter == existing.desc.getter && desc.setter == existing.desc.setter
+                : (!parse.has_value || mal_ops_same_value(desc.value, existing.desc.value)))) {
+            return MAL_DEFINE_OWN_APPLIED;
+        }
     }
 
     // Array exotic [[DefineOwnProperty]] for an index (10.4.2.1): defining at or
@@ -357,7 +381,7 @@ MalDefineOwnStatus mal_builtin_object_try_define_parsed(
     }
     MalPropertyLookup before = mal_object_get_own(target, key);
     MalDefineOwnStatus status =
-        mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed);
+        mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed, before);
     if (status == MAL_DEFINE_OWN_REJECTED &&
         (mal_object_is_locked_primordial(target) ||
          (before.present && mal_property_flags_locked_primordial(before.desc.flags))) &&

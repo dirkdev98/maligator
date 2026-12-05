@@ -216,6 +216,36 @@ const cases = {
 		});
 		check(keys(record) === "head,accessor,hidden", "reentrant insertion order");
 		check(record.hidden === value && record.accessor === 3, "reentrant value");
+
+		const descriptor = {
+			get enumerable() {
+				Object.setPrototypeOf(this, { configurable: true, value: 42 });
+				return true;
+			},
+		};
+		Object.defineProperty(record, "updated", descriptor);
+		check(
+			record.updated === 42 && Reflect.deleteProperty(record, "updated"),
+			"new inherited fields",
+		);
+
+		try {
+			Object.defineProperty(record, "fromPrototype", {
+				get enumerable() {
+					Object.defineProperty(Object.prototype, "writable", {
+						value: true,
+						configurable: true,
+					});
+					return true;
+				},
+			});
+		} finally {
+			delete Object.prototype.writable;
+		}
+		check(
+			Object.getOwnPropertyDescriptor(record, "fromPrototype").writable,
+			"new prototype field",
+		);
 	},
 };
 
