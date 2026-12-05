@@ -176,6 +176,43 @@ function restIteration(program: CoreProgram, fn: CoreFunctionStore) {
 	};
 }
 
+/**
+ * Opens a block on the edge from `from` into the loop body for the values each
+ * iteration starts with. The body may begin a `try`: a value defined in a block is
+ * unavailable on that block's exception edges, and its `catch` can read the element
+ * or continue the loop.
+ */
+function iterationEntry(
+	editor: CoreEditor,
+	fn: CoreFunctionStore,
+	from: CoreBlockId,
+	body: CoreBlockId,
+) {
+	const test = fn.blockTerminator(from);
+	const exit = coreTerminatorInput(fn, test);
+	if (exit.kind !== "branch" || exit.alternate.block !== body)
+		throw new Error("Iteration entry requires the loop test's continuing edge");
+	const entry = editor.createBlock();
+	const handler = fn.kernel.blockHandlerBlock(from);
+	if (handler !== undefined) {
+		const start = fn.kernel.blockHandlerArgumentStart(from);
+		editor.setHandler(
+			entry,
+			handler,
+			Array.from({ length: fn.kernel.blockHandlerArgumentCount(from) }, (_, position) =>
+				fn.kernel.handlerArgumentAt(start + position),
+			),
+		);
+	}
+	editor.setTerminator(entry, {
+		kind: "jump",
+		edge: exit.alternate,
+		sourcePosition: fn.instructionSourcePosition(test),
+	});
+	editor.redirectEdge(from, body, { block: entry, arguments: [] });
+	return entry;
+}
+
 export const lowerPrivateRestIteration: CoreFunctionPass = {
 	name: "lower-private-rest-iteration",
 	stage: "memory",
@@ -256,13 +293,12 @@ export const lowerPrivateRestIteration: CoreFunctionPass = {
 		const done = insert(plan.header, plan.step, "binary", [index, length], {
 			operator: ">=",
 		});
-		const firstBodyInstruction =
-			[...fn.bodyInstructionIds(plan.body)][0] ?? fn.blockTerminator(plan.body);
-		const value = insert(plan.body, firstBodyInstruction, "loadProperty", [
+		const entry = iterationEntry(editor, fn, plan.header, plan.body);
+		const value = insert(entry, fn.blockTerminator(entry), "loadProperty", [
 			plan.rest,
 			index,
 		]);
-		const following = insert(plan.body, firstBodyInstruction, "binary", [index, one], {
+		const following = insert(entry, fn.blockTerminator(entry), "binary", [index, one], {
 			operator: "+",
 		});
 		for (const edge of plan.incoming)
@@ -627,11 +663,11 @@ function lowerGuardedRestIteration(
 		finished,
 	]);
 
-	const firstBodyInstruction =
-		[...fn.bodyInstructionIds(plan.body)][0] ?? fn.blockTerminator(plan.body);
+	edits.blocks++;
+	const entry = iterationEntry(editor, fn, stepped, plan.body);
 	const following = editor.insertInstruction(
-		plan.body,
-		firstBodyInstruction,
+		entry,
+		fn.blockTerminator(entry),
 		"binary",
 		[index, one],
 		{ attributes: { operator: "+" }, sourcePosition },

@@ -166,6 +166,18 @@ function chooseLast(...values) {
 	return last;
 }
 
+function recover(...values) {
+	let out = "";
+	for (const value of values) {
+		try {
+			out += value.toFixed(1);
+		} catch (error) {
+			out += `!${typeof value}`;
+		}
+	}
+	return out;
+}
+
 const scenario = process.env.REST_ITERATION_CASE ?? "numbers";
 switch (scenario) {
 	case "numbers":
@@ -334,6 +346,10 @@ switch (scenario) {
 		check(chooseLast(1, -1) === 11);
 		check(chooseLast(-1, 1) === 7);
 		check(chooseLast() === 5);
+		break;
+	case "catch":
+		check(recover(1, Symbol("skip"), 2, null) === "1.0!symbol2.0!object");
+		check(recover() === "");
 		break;
 	case "mutable": {
 		let closes = 0;

@@ -66,6 +66,7 @@ describe("private rest iteration", () => {
 		["forward", "unlinks virtual and forwarded argument roots in reverse order"],
 		["delayed", "retains rest values across fused numeric loop polls"],
 		["joins", "preserves different values carried by branch and continue edges"],
+		["catch", "reads the value from a catch and continues the loop"],
 	])("%s: %s", (scenario) => {
 		const oracle = expected(scenario);
 		for (const binary of [
