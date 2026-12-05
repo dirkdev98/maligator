@@ -68,7 +68,15 @@ function accessorSites(
 					stringIndex,
 				);
 		if (target === undefined) {
-			if (!inLoop(instruction) || hints.ordinary.has(stringIndex)) continue;
+			// Every Array, String and TypedArray reads `length` as its own value, and the
+			// native loop planners bound their regions by those loads, so a class getter of
+			// that name rarely repays a probe on a receiver nothing else identifies.
+			if (
+				!inLoop(instruction) ||
+				hints.ordinary.has(stringIndex) ||
+				program.stringConstantText(stringIndex) === "length"
+			)
+				continue;
 			const targets = (setter ? hints.setters : hints.getters).get(stringIndex);
 			if (targets?.length !== 1 || !accessible(targets[0]!)) continue;
 			target = targets[0]!;
