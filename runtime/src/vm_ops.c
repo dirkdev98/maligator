@@ -10215,7 +10215,6 @@ static MalValue mal_for_in_collect_keys(MalVm *vm, MalValue source, const MalSha
 MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
     const MalShape *snapshot = nullptr;
     MalValue keys = mal_for_in_collect_keys(vm, source, &snapshot);
-    mal_value_to_object(keys)->for_in_keys = true;
     // Every key array records an entry, which also retires a stale one at its address.
     MalForInSnapshot *entry = mal_for_in_snapshot_entry(vm, keys);
     entry->keys = mal_value_to_heap(keys);

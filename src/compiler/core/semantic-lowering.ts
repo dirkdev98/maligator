@@ -9518,7 +9518,7 @@ function compileForOfStatement(
 			lexicalHead && perIter !== null,
 		);
 	} else {
-		compileForInOfLoop(
+		compileForOfLoop(
 			program,
 			fn,
 			entryCursor,
@@ -9531,13 +9531,6 @@ function compileForOfStatement(
 	}
 }
 
-/**
- * for-in reuses the iterator-driven loop: a runtime op collects the source's
- * enumerable property keys into an array, which is then iterated like any other
- * iterable, skipping keys deleted before their turn. for-in over null/undefined
- * yields an empty key list (no iteration) rather than throwing, which the
- * key-collection op handles.
- */
 function compileForInStatement(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
@@ -9575,24 +9568,106 @@ function compileForInStatement(
 		return;
 	}
 
+	const literal = statement.right;
+	const property =
+		program.facts.world.primordialPolicy === "locked" &&
+		literal.type === "ObjectExpression" &&
+		literal.properties.length === 1
+			? literal.properties[0]
+			: undefined;
+	const name = property?.type === "Property" ? staticPropertyName(property) : undefined;
+	// A fresh literal with a locked Object.prototype has no inherited enumerable
+	// keys. The __proto__ definition can give the literal a different prototype.
+	const onlyKey = name === "__proto__" ? undefined : name;
 	const keys = nextCoreVariable(fn);
-	entryCursor.block.emitter.emit({
-		type: "forInKeys",
-		registers: [keys, source],
-	});
+	if (onlyKey === undefined)
+		entryCursor.block.emitter.emit({ type: "forInKeys", registers: [keys, source] });
 	resetEvalCompletion(fn, entryCursor.block);
-
-	compileForInOfLoop(
+	if (perIter && !lexicalHead) {
+		entryCursor.block.emitter.emit({
+			type: "envPush",
+			scopeId: perIter.scopeId,
+			slotCount: perIter.slotCount,
+		});
+	}
+	const loop: SemanticControlContext = {
+		kind: "loop",
+		breakJumps: [],
+		continueJumps: [],
+		labels: takePendingLabels(fn),
+		perIterationScopeId: perIter?.scopeId,
+		perIterationSlotCount: perIter?.slotCount,
+	};
+	(fn.loops ??= []).push(loop);
+	const key = nextCoreVariable(fn);
+	let bind = entryCursor.block;
+	let headerIdx: number | undefined;
+	let exit: Extract<CompilerInstruction, { type: "jump" }> | undefined;
+	if (onlyKey !== undefined) {
+		bind.emitter.emit({
+			type: "createString",
+			registers: [key],
+			stringIndex: getOrCreateStringConstant(program, onlyKey),
+		});
+	} else {
+		// The snapshot is a private dense array. Binding or leaving a key never
+		// invokes the array iterator protocol or requires an IteratorClose handler.
+		const index = nextCoreVariable(fn);
+		const length = nextCoreVariable(fn);
+		const lengthKey = nextCoreVariable(fn);
+		const header: CoreFrontendBlock = { emitter: unboundCoreEmitter };
+		headerIdx = fn.blocks.push(header) - 1;
+		entryCursor.block.emitter.emit(
+			{ type: "createNumber", registers: [index], value: 0 },
+			{
+				type: "createString",
+				registers: [lengthKey],
+				stringIndex: getOrCreateStringConstant(program, "length"),
+			},
+			{ type: "loadProperty", registers: [length, keys, lengthKey] },
+			{ type: "jump", blocks: [headerIdx] },
+		);
+		const filter: CoreFrontendBlock = { emitter: unboundCoreEmitter };
+		const filterIdx = fn.blocks.push(filter) - 1;
+		bind = { emitter: unboundCoreEmitter };
+		const bindIdx = fn.blocks.push(bind) - 1;
+		const inBounds = nextCoreVariable(fn);
+		const present = nextCoreVariable(fn);
+		exit = { type: "jump", blocks: [-1] };
+		header.emitter.emit(
+			{ type: "binary", registers: [inBounds, index, length], operator: "<" },
+			{ type: "jumpIf", registers: [inBounds], blocks: [filterIdx] },
+			exit,
+		);
+		filter.emitter.emit(
+			{ type: "loadProperty", registers: [key, keys, index] },
+			{ type: "unary", registers: [index, index], operator: "increment" },
+			{ type: "forInHas", registers: [present, source, key, keys] },
+			{ type: "jumpIf", registers: [present], blocks: [bindIdx] },
+			{ type: "jump", blocks: [headerIdx] },
+		);
+	}
+	if (perIter)
+		bind.emitter.emit({
+			type: "envCopy",
+			scopeId: perIter.scopeId,
+			slotCount: perIter.slotCount,
+		});
+	const last = compileForInOfIteration(
 		program,
 		fn,
-		entryCursor,
-		keys,
+		bind,
 		statement.left,
+		key,
 		statement.body,
-		perIter,
-		lexicalHead && perIter !== null,
-		source,
 	);
+	const exitIdx = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
+	last.emitter.emit({ type: "jump", blocks: [headerIdx ?? exitIdx] });
+	if (exit !== undefined) exit.blocks[0] = exitIdx;
+	if (perIter) fn.blocks[exitIdx]!.emitter.emit({ type: "envPop" });
+	for (const jump of loop.breakJumps) jump.blocks[0] = exitIdx;
+	for (const jump of loop.continueJumps) jump.blocks[0] = headerIdx ?? exitIdx;
+	fn.loops.pop();
 }
 
 function compileForInOfIteration(
@@ -9670,11 +9745,11 @@ function compileForInOfBindingAndBody(
 }
 
 /**
- * The shared body of for-of and for-in: drive an iterable through the iterator
+ * Drive a for-of iterable through the iterator
  * protocol, binding each value to the loop target and running the body inside a
  * protected range that closes the iterator on a throw.
  */
-function compileForInOfLoop(
+function compileForOfLoop(
 	program: CoreFrontendContext,
 	fn: CoreFrontendFunction,
 	entryCursor: CoreFrontendCursor,
@@ -9683,7 +9758,6 @@ function compileForInOfLoop(
 	body: ESTree.Statement,
 	perIter: { scopeId: number; slotCount: number } | null,
 	perIterEnvEntered: boolean | "deferred",
-	forInSource?: number,
 ) {
 	const labels = takePendingLabels(fn);
 	const iteratorRegister = nextCoreVariable(fn);
@@ -9747,27 +9821,7 @@ function compileForInOfLoop(
 	// iterator and propagates. The step itself stays unprotected, as specced.
 	const bindBlock: CoreFrontendBlock = { emitter: unboundCoreEmitter };
 	const bindIdx = fn.blocks.push(bindBlock) - 1;
-	if (forInSource === undefined) {
-		header.emitter.emit({
-			type: "jump",
-			blocks: [bindIdx],
-		});
-	} else {
-		const filterIdx = fn.blocks.push({ emitter: unboundCoreEmitter }) - 1;
-		header.emitter.emit({
-			type: "jump",
-			blocks: [filterIdx],
-		});
-		const present = nextCoreVariable(fn);
-		fn.blocks[filterIdx]!.emitter.emit(
-			{
-				type: "forInHas",
-				registers: [present, forInSource, valueRegister, iterable],
-			},
-			{ type: "jumpIf", registers: [present], blocks: [bindIdx] },
-			{ type: "jump", blocks: [headerIdx] },
-		);
-	}
+	header.emitter.emit({ type: "jump", blocks: [bindIdx] });
 
 	let protectedBindBlock = bindBlock;
 	if (perIter) {
@@ -9886,7 +9940,7 @@ function compileForInOfLoop(
  * for-await-of: like for-of, but the source is obtained as an async iterator
  * (@@asyncIterator, or the sync iterator wrapped) and each step's next() result
  * is awaited before unpacking { value, done }. Only valid inside an async
- * function/generator. Structurally mirrors compileForInOfLoop; the difference
+ * function/generator. Structurally mirrors compileForOfLoop; the difference
  * is the async-iterator get and the await-driven header step.
  */
 function compileForAwaitOfLoop(

@@ -1250,7 +1250,7 @@ static bool mal_promise_combinator_try_dense(
         !mal_value_is_array_object(args[0])) return false;
     MalArrayObject *source = mal_value_to_array_object(args[0]);
     u32 count = source->length;
-    if (source->object.for_in_keys || source->dense_count < count ||
+    if (source->dense_count < count ||
         (count > 0 && source->elements == nullptr)) return false;
     for (u32 index = 0; index < count; index++) {
         if (!mal_promise_is_canonical_intrinsic(

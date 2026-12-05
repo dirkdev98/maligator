@@ -2898,7 +2898,6 @@ static void mal_gc_scan_roots(MalVm *vm) {
     mal_gc_mark_value(vm->node_net_timeout_marker);
     mal_gc_mark_value(vm->async_resource_key);
     mal_gc_mark_value(vm->async_execution.resource);
-    mal_gc_mark_value(vm->for_in_iterator_next);
     for (MalPreparedValue *entry = vm->prepared_values; entry != nullptr; entry = entry->next) {
         mal_gc_mark_value(entry->value);
     }

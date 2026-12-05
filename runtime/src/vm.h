@@ -2653,8 +2653,6 @@ typedef struct MalVm {
      * collected array cannot match a later key array at the same address.
      */
     MalForInSnapshot for_in_snapshots[4];
-    /** %ArrayIteratorPrototype%.next's behaviour for for-in key Arrays, unreachable from JavaScript. */
-    MalValue for_in_iterator_next;
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so

@@ -67,3 +67,41 @@ let sum = 0;
 for (const k in b) sum += b[k];
 out.push(sum);
 console.log(out.join("\n"));
+
+const prototype = { inherited: "initial" };
+const subject = Object.assign(Object.create(prototype), { one: 1, two: 2 });
+const visited = [];
+const captures = [];
+outer: for (let pass = 0; pass < 3; pass++) {
+	try {
+		for (const key in subject) {
+			captures.push(() => key);
+			visited.push(key);
+			if (pass === 0 && key === "one") prototype.added = true;
+			if (pass === 0 && key === "inherited") continue outer;
+			if (pass === 1 && key === "added") throw key;
+			if (pass === 2) break outer;
+		}
+	} catch (error) {
+		visited.push("caught " + error);
+	}
+}
+console.log(visited.join(","), captures.map((capture) => capture()).join(","));
+
+function* enumerateKeys(object) {
+	for (const key in object) yield key;
+}
+const suspended = { first: 1, removed: 2, last: 3 };
+const enumeration = enumerateKeys(suspended);
+console.log(enumeration.next().value);
+delete suspended.removed;
+console.log(enumeration.next().value, enumeration.next().done);
+
+Object.prototype.inheritedKey = true;
+try {
+	const fromLiteral = [];
+	for (const key in { own: 1 }) fromLiteral.push(key);
+	console.log(fromLiteral.join(","));
+} finally {
+	delete Object.prototype.inheritedKey;
+}

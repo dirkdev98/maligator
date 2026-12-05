@@ -199,3 +199,25 @@ function throughMethod(limit) {
 	return trace;
 }
 console.log(throughMethod(1), throughMethod(4));
+
+const literalKeys = [];
+for (const key in { first: literalKeys.push("initializer") }) {
+	literalKeys.push(() => key);
+	continue;
+}
+for (const key in {
+	get second() {
+		throw new Error("enumeration read the property");
+	},
+}) {
+	literalKeys.push(key);
+}
+for (const key in { __proto__: { inherited: true } }) literalKeys.push(key);
+try {
+	for (const key in { fails: key }) literalKeys.push("unreachable");
+} catch (error) {
+	literalKeys.push(error.name);
+}
+console.log(
+	literalKeys.map((key) => (typeof key === "function" ? key() : key)).join(","),
+);

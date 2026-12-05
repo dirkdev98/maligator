@@ -4118,10 +4118,10 @@ describe("native update-expression representation", () => {
 			false,
 		],
 		[
-			"admits for-in keys before a yield",
-			`function* visit(query) {
+			"admits an array iterator before a yield",
+			`function* visit(keys) {
 				let text = "";
-				for (const key in query) text += key;
+				for (const key of keys) text += key;
 				yield text;
 			}`,
 			"array-values-iterator-cursor",

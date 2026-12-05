@@ -1043,8 +1043,7 @@ type CompilerOperation =
 	| {
 			type: "forInKeys";
 
-			// [destination, source] — collect the enumerable string keys of
-			// source into a fresh array the for-in loop then iterates.
+			// The private dense key snapshot can be shared by objects of the same shape.
 			registers: [number, number];
 	  }
 	| {
