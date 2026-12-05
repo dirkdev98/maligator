@@ -30,6 +30,7 @@ async function main() {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
 		options: {
+			help: { type: "boolean", short: "h" },
 			seed: { type: "string" },
 			recipe: { type: "string" },
 			generator: { type: "string" },
@@ -50,6 +51,19 @@ async function main() {
 	});
 	const [command = "print"] = positionals;
 	if (positionals.length > 1) throw new Error("Expected one fuzz command");
+	if (values.help) {
+		console.log(`Usage: npm run fuzz -- <command> [options]
+
+  print --seed N [--directory PATH]
+  replay --seed N [--perf] [--iterations BEFORE,AFTER]
+  list
+  batch [--cases N] [--minutes N] [--directory PATH]
+  reconcile [--directory PATH] [--dry-run | --apply]
+
+For print and replay, --recipe accepts comma-separated choices, --generator selects
+a full commit SHA from main's first-parent history, and --digest checks the source.`);
+		return;
+	}
 	if (command === "print" || command === "replay") {
 		const seed = integer("seed", values.seed, 0, 0xffffffff);
 		const recipe = values.recipe
