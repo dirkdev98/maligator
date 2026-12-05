@@ -288,7 +288,7 @@ export function issueBody(finding: Finding, report: Report): string {
 			? [
 					"**Shape**",
 					signatureShape(finding).length
-						? `${finding.shape}. The full program below shows the read contexts, call path and interleaved work around the operation.`
+						? `${finding.shape}. The full program below shows the code this shape wraps around the operation.`
 						: "plain: the measured loop calls `read()`, which returns the operation.",
 				]
 			: []),

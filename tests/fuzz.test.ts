@@ -7,7 +7,7 @@ import {
 	intrinsicOwners,
 	oracleUnavailable,
 } from "../scripts/fuzz/builtins/manifest.ts";
-import { familyNames, generate, readContexts } from "../scripts/fuzz/generator.ts";
+import { familyNames, generate } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
@@ -163,14 +163,32 @@ it("reduces a divergence that every shape shows to the plain shape", async () =>
 	expect(program.shape).toBe("plain");
 });
 
-it("keeps only the read context a divergence needs", async () => {
-	const needsContext = (p: Program) => divergentResult(p, p.shape!.includes("read in "));
-	const original = generate(shapedSeed);
-	const { program } = await shrink(shapedSeed, original, needsContext(original), (p) =>
-		Promise.resolve(needsContext(p)),
-	);
-	expect(program.shape).toBe(`read in ${readContexts[1]!.name}`);
-});
+// The label prefix that names each shape choice, in recipe order.
+const shapeKinds = [
+	["read context", "read in "],
+	["call path", "called via "],
+	["interleaved work", "with "],
+	["result consumer", "consumed by "],
+] as const;
+
+function showsShape(program: Program, prefix: string) {
+	return program.shape!.split(", ").find((part) => part.startsWith(prefix));
+}
+
+it.each(shapeKinds.map(([kind, prefix], dimension) => ({ kind, prefix, dimension })))(
+	"keeps only the $kind a divergence needs",
+	async ({ prefix, dimension }) => {
+		const needsShape = (p: Program) => divergentResult(p, !!showsShape(p, prefix));
+		const original = generate(shapedSeed);
+		const { program } = await shrink(shapedSeed, original, needsShape(original), (p) =>
+			Promise.resolve(needsShape(p)),
+		);
+		const recipe = [...original.choices];
+		for (const [i, slot] of original.shapeChoices!.entries())
+			recipe[slot] = i === dimension ? 1 : 0;
+		expect(program.shape).toBe(generate(shapedSeed, recipe).shape);
+	},
+);
 
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
 	const plain = plainShape(shapedSeed);
@@ -480,20 +498,21 @@ it("files a slowdown that the plain shape also shows under the plain shape", asy
 	expect(program.shape).toBe("plain");
 });
 
-it("keeps only the read context a slowdown needs", async () => {
-	const needsContext = (p: Program) => slowdownResult(p, p.shape!.includes("read in "));
-	const original = generate(shapedSeed);
-	const { program } = await shrinkSlowdown(
-		shapedSeed,
-		original,
-		needsContext(original),
-		"after",
-		(p) => Promise.resolve(needsContext(p)),
-	);
-	const [context] = original.shape!.split(", ");
-	expect(context).toMatch(/^read in /);
-	expect(program.shape).toBe(context);
-});
+it.each(shapeKinds.map(([kind, prefix]) => ({ kind, prefix })))(
+	"keeps only the $kind a slowdown needs",
+	async ({ prefix }) => {
+		const needsShape = (p: Program) => slowdownResult(p, !!showsShape(p, prefix));
+		const original = generate(shapedSeed);
+		const { program } = await shrinkSlowdown(
+			shapedSeed,
+			original,
+			needsShape(original),
+			"after",
+			(p) => Promise.resolve(needsShape(p)),
+		);
+		expect(program.shape).toBe(showsShape(original, prefix));
+	},
+);
 
 it("screens each phase at the inclusive slowdown threshold", () => {
 	expect(screens(slow, "before")).toBe(false);

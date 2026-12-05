@@ -4205,6 +4205,48 @@ export const interleavedWork: ReadonlyArray<InterleavedWork> = [
 	},
 ];
 
+interface ResultConsumer {
+	name: string;
+	// Folds a successful read's `value` into `ctxSum`. `previous` names a sample-local
+	// variable the fold may keep the last value in.
+	fold: (value: string, previous: string) => string;
+	previous?: true;
+}
+
+// How the measured loop uses each read's result, beyond keeping the last one for the
+// observations. A fold only inspects the value with `typeof`, strict or null equality,
+// ToBoolean and a primitive string's length, which never run user code, so a proxy or
+// an object with getters or conversion methods sees the same operations as in the plain
+// shape. Object key counts are left out: listing keys runs proxy traps and spreading runs
+// getters. Index 0 keeps only the last result.
+export const resultConsumers: ReadonlyArray<ResultConsumer> = [
+	{ name: "last", fold: () => "" },
+	{
+		name: "typeof-dispatch",
+		fold: (value) => `switch (typeof ${value}) {
+          case "number": ctxSum = (ctxSum + ${value}) | 0; break;
+          case "string": ctxSum = (ctxSum + ${value}.length) | 0; break;
+          case "boolean": ctxSum = (ctxSum + (${value} ? 2 : 1)) | 0; break;
+          default: ctxSum = (ctxSum + 3) | 0;
+        }`,
+	},
+	{
+		name: "compare-previous",
+		previous: true,
+		fold: (value, previous) =>
+			`if (${value} !== ${previous}) ctxSum = (ctxSum + 1) | 0; ${previous} = ${value};`,
+	},
+	{
+		name: "truthiness",
+		fold: (value) =>
+			`if (${value}) ctxSum = (ctxSum + 1) | 0; else ctxSum = (ctxSum * 3 + 1) | 0;`,
+	},
+	{
+		name: "nullish-check",
+		fold: (value) => `ctxSum = (ctxSum + (${value} == null ? 5 : 1)) | 0;`,
+	},
+];
+
 // Text that reads differently when the operation moves to another function or `read`
 // is called with another receiver.
 const receiverSensitive = /\b(?:this|arguments|eval)\b|\bnew\.target\b/;
@@ -4228,8 +4270,9 @@ export interface Program {
 	// Older standalone generators return only the correctness workload.
 	transitionKind?: string;
 	transition?: string;
-	// A readable label of the read contexts, call path and interleaved work around the
-	// operation. Historical generators recorded none and always used the plain shape.
+	// A readable label of the read contexts, call path, interleaved work and result
+	// consumer around the operation. Historical generators recorded none and always used
+	// the plain shape.
 	shape?: string;
 	// Recipe positions of the shape choices; zeroing all of them yields the plain shape.
 	shapeChoices?: Array<number>;
@@ -4329,6 +4372,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	// Every path but the direct call changes the `this` value `read` receives.
 	const callPath = choose(sensitive.some(Boolean) ? callPaths.slice(0, 1) : callPaths);
 	const work = choose(interleavedWork);
+	const consumer = choose(resultConsumers);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
 	const sides = ["left", "right"] as const;
 	const shape =
@@ -4340,6 +4384,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			),
 			...(callPath === callPaths[0] ? [] : [`called via ${callPath.name}`]),
 			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
+			...(consumer === resultConsumers[0] ? [] : [`consumed by ${consumer.name}`]),
 		].join(", ") || "plain";
 	const parts = scenarios.map((scenario, i) => {
 		const part = component(
@@ -4349,13 +4394,20 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			combined ? sides[i] : undefined,
 		);
 		const read = `${scenario.async ? "await " : ""}${callPath.call(part.target, i)}`;
+		const fold = consumer.fold(part.result, `ctxPrevious${i}`);
 		return {
 			...part,
 			read,
-			step: `try { ${part.result} = ${read}; } catch (e) { ${part.error} = e.name; }`,
+			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
 		};
 	});
 	const tracksWork = !!callPath.alternate || work !== interleavedWork[0];
+	const consumes = consumer !== resultConsumers[0];
+	const consumerLocals = consumes
+		? [
+				`let ctxSum = 0${consumer.previous ? parts.map((_, i) => `, ctxPrevious${i}`).join("") : ""};`,
+			]
+		: [];
 	const shapeSetup = [
 		...(tracksWork ? ["let ctxWork = 0;"] : []),
 		...(work.setup ? [work.setup] : []),
@@ -4369,6 +4421,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const labels = ["before", "after"].flatMap((phase) => [
 		...parts.flatMap((part) => part.labels.map((field) => `${phase}.${field}`)),
 		...(tracksWork ? [`${phase}.work`] : []),
+		...(consumes ? [`${phase}.consumed`] : []),
 	]);
 	const asynchronous = scenarios.some((s) => s.async);
 	const asyncFn = asynchronous ? "async " : "";
@@ -4414,7 +4467,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
   ${asyncFn}function sample(phase, count) {
     const timed = count > 0;
     let iterations = count || ${rounds};
-    ${parts.map((p) => p.locals).join("\n    ")}
+    ${[...parts.map((p) => p.locals), ...consumerLocals].join("\n    ")}
     let elapsed;
     while (true) {
       const start = timed ? performance.now() : 0;
@@ -4426,7 +4479,11 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
       iterations *= 4;
     }
     if (!calibrate) {
-      ${[...parts.map((p) => p.emit), ...(tracksWork ? ['observe(phase + ".work", ctxWork, timed);'] : [])].join("\n      ")}
+      ${[
+				...parts.map((p) => p.emit),
+				...(tracksWork ? ['observe(phase + ".work", ctxWork, timed);'] : []),
+				...(consumes ? ['observe(phase + ".consumed", ctxSum, timed);'] : []),
+			].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
     }
     return iterations;

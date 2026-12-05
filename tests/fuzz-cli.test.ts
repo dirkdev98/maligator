@@ -10,6 +10,7 @@ import {
 	generate,
 	interleavedWork,
 	readContexts,
+	resultConsumers,
 } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { writeProgram } from "../scripts/fuzz/program.ts";
@@ -64,8 +65,9 @@ function pairedCase(left: Program, right: Program) {
 		right.choices[1]!,
 		...left.choices.slice(left.fixedChoices, left.shapeChoices![0]),
 		...right.choices.slice(right.fixedChoices, right.shapeChoices![0]),
-		// Plain reads called directly without interleaved work, in the shortest loop.
-		...Array<number>(6).fill(0),
+		// Plain reads called directly without interleaved work or a consumer, in the
+		// shortest loop.
+		...Array<number>(7).fill(0),
 	];
 	// Each recipe entry may only reduce the original choice at that position.
 	for (const { seed, program } of generatedCases(131_072)) {
@@ -345,26 +347,32 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 	expect(covered).toEqual(new Set(familyNames));
 });
 
-function caseDrawingEveryShape(kind: (program: Program) => boolean) {
-	const last = [readContexts, callPaths, interleavedWork].map(
-		(options) => options.length - 1,
-	);
+const shapeTables = [readContexts, callPaths, interleavedWork, resultConsumers] as const;
+
+// Reshaping may only lower a recorded choice, so the case must draw the last option of the
+// dimension under test; the other dimensions drop to their plain option.
+function caseDrawingLastOf(dimension: number, kind: (program: Program) => boolean) {
+	const last = shapeTables[dimension]!.length - 1;
 	for (const entry of generatedCases(131_072)) {
 		const { program } = entry;
 		if (
 			program.family !== "combined" &&
 			kind(program) &&
-			program.shapeChoices!.every((slot, i) => program.choices[slot] === last[i])
+			program.choices[program.shapeChoices![dimension]!] === last
 		)
 			return entry;
 	}
-	throw new Error("No generated case draws the last of every shape choice");
+	throw new Error(`No generated case draws the last option of shape choice ${dimension}`);
 }
 
-function reshaped(seed: number, program: Program, shape: Array<number>) {
+function reshaped(seed: number, program: Program, shape: ReadonlyArray<number>) {
 	const recipe = [...program.choices];
 	for (const [i, slot] of program.shapeChoices!.entries()) recipe[slot] = shape[i]!;
 	return generate(seed, recipe);
+}
+
+function onlyShape(dimension: number, index: number) {
+	return shapeTables.map((_, i) => (i === dimension ? index : 0));
 }
 
 it.each([
@@ -375,30 +383,27 @@ it.each([
 	["async", (p: Program) => p.source.includes("async function scenario(")],
 	["module", (p: Program) => Object.keys(p.files ?? {}).some((f) => f.endsWith(".mjs"))],
 ] as const)(
-	"keeps the %s scenario's observations under every read context, call path and interleaved work",
+	"keeps the %s scenario's observations under every read context, call path, interleaved work and result consumer",
 	(_, kind) => {
-		const { seed, program } = caseDrawingEveryShape(kind);
-		const plain = reshaped(seed, program, [0, 0, 0]);
-		// Shapes may add their own bookkeeping rows; the scenario's rows must not change.
-		const observed = (p: Program) => {
-			const { stdout, stderr } = measure(p);
-			return [stdout, stderr].map((text) =>
-				text.split("\n").filter((row) => plain.labels.includes(row.split("=")[0]!)),
-			);
-		};
-		const expected = observed(plain);
-		expect(expected.map((rows) => rows.length)).toEqual([
-			plain.labels.length,
-			plain.labels.length,
-		]);
-		const shapes = [
-			...readContexts.slice(1).map((_, i) => [i + 1, 0, 0]),
-			...callPaths.slice(1).map((_, i) => [0, i + 1, 0]),
-			...interleavedWork.slice(1).map((_, i) => [0, 0, i + 1]),
-		];
-		for (const shape of shapes) {
-			const shaped = reshaped(seed, program, shape);
-			expect(observed(shaped), shaped.shape).toEqual(expected);
+		for (const [dimension, table] of shapeTables.entries()) {
+			const { seed, program } = caseDrawingLastOf(dimension, kind);
+			const plain = reshaped(seed, program, onlyShape(dimension, 0));
+			// Shapes may add their own bookkeeping rows; the scenario's rows must not change.
+			const observed = (p: Program) => {
+				const { stdout, stderr } = measure(p);
+				return [stdout, stderr].map((text) =>
+					text.split("\n").filter((row) => plain.labels.includes(row.split("=")[0]!)),
+				);
+			};
+			const expected = observed(plain);
+			expect(expected.map((rows) => rows.length)).toEqual([
+				plain.labels.length,
+				plain.labels.length,
+			]);
+			for (let index = 1; index < table.length; index++) {
+				const shaped = reshaped(seed, program, onlyShape(dimension, index));
+				expect(observed(shaped), shaped.shape).toEqual(expected);
+			}
 		}
 	},
 );
