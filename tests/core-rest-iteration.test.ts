@@ -171,3 +171,32 @@ it.each([
 		),
 	).toBe(false);
 });
+
+function inspectLiteral(body: string, options: Parameters<typeof inspect>[1] = {}) {
+	return inspectStaticValueFunction(
+		`function target(a,b){${body}} globalThis.target=target;`,
+		"target",
+		options,
+	);
+}
+const iterateLiteral =
+	"let total=0;for(const value of [a,b,a])total+=value;return total;";
+
+it("iterates a private array literal without the array or its iterator", () => {
+	const { core } = inspectLiteral(iterateLiteral);
+	expect(
+		core.some((op) => op.opcode === "getIterator" || op.opcode === "createArray"),
+	).toBe(false);
+});
+
+it("iterates an array literal that escapes through its iterator", () => {
+	const { core } = inspectLiteral(
+		"const items=[a,b];globalThis.saved=items;let total=0;for(const value of items)total+=value;return total;",
+	);
+	expect(core.some((op) => op.opcode === "getIterator")).toBe(true);
+});
+
+it("keeps an array literal's iterator while the iteration protocol may change", () => {
+	const { core } = inspectLiteral(iterateLiteral, { locked: false, realms: false });
+	expect(core.some((op) => op.opcode === "getIterator")).toBe(true);
+});

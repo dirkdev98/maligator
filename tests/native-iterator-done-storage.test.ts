@@ -46,7 +46,7 @@ describe("native iterator done storage", () => {
 	});
 
 	it.each([
-		["[source,{amount:2}]", "total+=value.amount"],
+		["(globalThis.items=[source,{amount:2}])", "total+=value.amount"],
 		["'prefix:'+source", "total+=value.length"],
 	])("preserves the selected cursor and fallback contract for %s", (source, body) => {
 		const out = iteratorKernel(false, source, body);

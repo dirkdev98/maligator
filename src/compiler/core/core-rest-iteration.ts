@@ -12,13 +12,16 @@ import {
 } from "./core-guarded-iteration.ts";
 import type { CoreGuardedIterationEdits } from "./core-guarded-iteration.ts";
 import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flow.ts";
+import { coreInstructionId } from "./core-ir.ts";
 import type {
 	CoreAttributeValue,
 	CoreBlockId,
 	CoreInstructionId,
+	CoreOpcodeId,
 	CoreRepresentation,
 	CoreValueId,
 } from "./core-ir.ts";
+import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass } from "./core-pass.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -71,10 +74,23 @@ function restIteration(program: CoreProgram, fn: CoreFunctionStore) {
 		return undefined;
 	const rest = result(fn, allocation);
 	const restUses = uses(fn, rest);
-	if (restUses?.length !== 1) return undefined;
-	const initialize = restUses[0]!.instruction;
+	if (restUses?.length !== 1 || restUses[0]!.position !== 0) return undefined;
+	const loop = iterationLoop(program, fn, restUses[0]!.instruction);
+	if (loop === undefined || uses(fn, loop.value)?.length === 0) return undefined;
+	return { allocation, rest, ...loop };
+}
+
+/**
+ * The `for...of` loop a `getIterator` starts: one step at the head of a natural loop
+ * entered once, whose body is the only successor that continues, and whose iterator
+ * is otherwise only closed.
+ */
+function iterationLoop(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	initialize: CoreInstructionId,
+) {
 	if (
-		restUses[0]!.position !== 0 ||
 		fn.instructionOpcodeName(initialize) !== "getIterator" ||
 		fn.kernel.instructionResultCount(initialize) !== 2
 	)
@@ -137,7 +153,6 @@ function restIteration(program: CoreProgram, fn: CoreFunctionStore) {
 		control.edges.from(bodyIncoming[0]!) !== header ||
 		control.edges.kind(bodyIncoming[0]!) !== "ordinary" ||
 		valueUses === undefined ||
-		valueUses.length === 0 ||
 		valueUses.some(
 			(use) => !control.dominates(body, fn.instructionBlock(use.instruction)),
 		) ||
@@ -160,8 +175,6 @@ function restIteration(program: CoreProgram, fn: CoreFunctionStore) {
 			return undefined;
 	}
 	return {
-		allocation,
-		rest,
 		initialize,
 		step,
 		value: result(fn, step),
@@ -213,10 +226,183 @@ function iterationEntry(
 	return entry;
 }
 
+/** A longer literal keeps its array rather than threading every element through the loop. */
+const MAX_LITERAL_ITERATION_ELEMENTS = 8;
+
+function instructionPrecedes(
+	fn: CoreFunctionStore,
+	control: ReturnType<typeof buildCoreControlFlow>,
+	first: CoreInstructionId,
+	second: CoreInstructionId,
+) {
+	const block = fn.instructionBlock(first);
+	if (block !== fn.instructionBlock(second))
+		return control.dominates(block, fn.instructionBlock(second));
+	for (const instruction of fn.bodyInstructionIds(block)) {
+		if (instruction === first) return true;
+		if (instruction === second) return false;
+	}
+	return false;
+}
+
+/**
+ * A `for...of` over an array literal that nothing else reads: each index below its
+ * length is defined once, before the loop starts, with no spread or hole.
+ */
+function literalIteration(program: CoreProgram, fn: CoreFunctionStore) {
+	for (const allocation of fn
+		.opcodeSites()
+		.instructions([Op.createArray as CoreOpcodeId])) {
+		if (!fn.isInstructionLive(allocation)) continue;
+		const length = fn.instructionAttributes(allocation).length;
+		if (
+			typeof length !== "number" ||
+			!Number.isInteger(length) ||
+			length < 1 ||
+			length > MAX_LITERAL_ITERATION_ELEMENTS
+		)
+			continue;
+		const arrayUses = uses(fn, result(fn, allocation));
+		if (arrayUses?.length !== length + 1 || arrayUses.some((use) => use.position !== 0))
+			continue;
+		const initializes = arrayUses.filter(
+			(use) => fn.instructionOpcodeName(use.instruction) === "getIterator",
+		);
+		if (initializes.length !== 1) continue;
+		const initialize = initializes[0]!.instruction;
+		const elements = new Array<CoreValueId | undefined>(length);
+		const defines: Array<CoreInstructionId> = [];
+		for (const { instruction } of arrayUses) {
+			if (instruction === initialize) continue;
+			const attributes = fn.instructionAttributes(instruction);
+			const key = operand(fn, instruction, 1);
+			const index =
+				fn.kernel.valueDefinitionKind(key) === 1 &&
+				fn.instructionOpcodeName(
+					coreInstructionId(fn.kernel.valueDefinitionOwner(key)),
+				) === "createNumber"
+					? fn.instructionAttributes(
+							coreInstructionId(fn.kernel.valueDefinitionOwner(key)),
+						).value
+					: undefined;
+			if (
+				fn.instructionOpcodeName(instruction) !== "defineProperty" ||
+				attributes.enumerable !== true ||
+				Object.keys(attributes).length !== 1 ||
+				typeof index !== "number" ||
+				!Number.isInteger(index) ||
+				index < 0 ||
+				index >= length ||
+				elements[index] !== undefined
+			)
+				break;
+			elements[index] = operand(fn, instruction, 2);
+			defines.push(instruction);
+		}
+		if (defines.length !== length) continue;
+		const values = elements as Array<CoreValueId>;
+		const representation: CoreRepresentation = values.every(
+			(value) => fn.valueRepresentation(value) === fn.valueRepresentation(values[0]!),
+		)
+			? fn.valueRepresentation(values[0]!)
+			: "boxed";
+		const loop = iterationLoop(program, fn, initialize);
+		if (loop === undefined) continue;
+		const control = buildCoreControlFlow(program, fn.id, { exceptions: true });
+		if (defines.some((define) => !instructionPrecedes(fn, control, define, initialize)))
+			continue;
+		return { allocation, defines, values, representation, ...loop };
+	}
+	return undefined;
+}
+
+/**
+ * Threads a private literal's elements through the loop header: the first cell is
+ * the current element, and each iteration shifts the next one into it. Nothing else
+ * reads the array, and locked iterator prototypes make its Array iterator and the
+ * iterator's close unobservable, so neither is created.
+ */
+function lowerLiteralIteration(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	plan: NonNullable<ReturnType<typeof literalIteration>>,
+) {
+	const editor = CoreEditor.open(program, fn.id);
+	const sourcePosition = fn.instructionSourcePosition(plan.step);
+	const insert = (
+		block: CoreBlockId,
+		before: CoreInstructionId,
+		opcode: string,
+		inputs: ReadonlyArray<CoreValueId>,
+		attributes = {},
+	) =>
+		editor.insertInstruction(block, before, opcode, inputs, {
+			attributes,
+			sourcePosition,
+		}).outputs[0]!;
+	const initializeBlock = fn.instructionBlock(plan.initialize);
+	const constant = (value: number) =>
+		insert(initializeBlock, plan.initialize, "createNumber", [], { value });
+	const zero = constant(0);
+	const one = constant(1);
+	const length = constant(plan.values.length);
+	// Elements of different representations share boxed cells.
+	const initial = plan.values.map((value) =>
+		fn.valueRepresentation(value) === plan.representation
+			? value
+			: editor.insertInstruction(initializeBlock, plan.initialize, "move", [value], {
+					sourcePosition,
+					outputRepresentations: [plan.representation],
+				}).outputs[0]!,
+	);
+	const index = editor.appendBlockParameter(plan.header);
+	const cells = plan.values.map(() =>
+		editor.appendBlockParameter(plan.header, { representation: plan.representation }),
+	);
+	const done = insert(plan.header, plan.step, "binary", [index, length], {
+		operator: ">=",
+	});
+	const entry = iterationEntry(editor, fn, plan.header, plan.body);
+	const following = insert(entry, fn.blockTerminator(entry), "binary", [index, one], {
+		operator: "+",
+	});
+	// The last cell repeats; the loop exits before reading it again.
+	const shifted = [...cells.slice(1), cells.at(-1)!];
+	for (const edge of plan.incoming) {
+		const repeated = plan.loop.blocks.has(edge.from);
+		editor.redirectEdge(edge.from, plan.header, {
+			block: plan.header,
+			arguments: [
+				...edge.arguments,
+				repeated ? following : zero,
+				...(repeated ? shifted : initial),
+			],
+		});
+	}
+	editor.replaceValueUses(plan.value, cells[0]!);
+	editor.replaceValueUses(plan.done, done);
+	for (const instruction of [
+		...plan.closes,
+		plan.step,
+		plan.initialize,
+		...plan.defines,
+		plan.allocation,
+	]) {
+		const proof = fn.instructionEffectRefinement(instruction)?.proof;
+		editor.removeInstruction(instruction);
+		removeUnsharedProof(editor, fn, proof);
+	}
+	return editor.commit();
+}
+
+/**
+ * Iterates a private Array by index: rest arguments, guarded unless the iteration
+ * protocol is locked, and array literals, whose elements need no array at all.
+ */
 export const lowerPrivateRestIteration: CoreFunctionPass = {
 	name: "lower-private-rest-iteration",
 	stage: "memory",
-	requiredFunctionOpcodesAny: ["createRestArguments"],
+	requiredFunctionOpcodesAny: ["createRestArguments", "getIterator"],
 	requiredAnalyses: [],
 	wakesOn: ["body", "cfg", "facts"],
 	changes: { cfg: true, calls: true, facts: true, representations: true },
@@ -229,19 +415,28 @@ export const lowerPrivateRestIteration: CoreFunctionPass = {
 			unconfinedDynamicCode(context.compilationContext.facts) ||
 			fn.isAsync ||
 			fn.isGenerator ||
-			fn.metadata.isClassConstructor ||
-			fn.metadata.isDerivedConstructor ||
-			fn.metadata.mappedArguments ||
 			(!guarded &&
 				(!compilerFactIsWorldInvariant(protectors.get("primitive-methods")) ||
 					!compilerFactIsWorldInvariant(protectors.get("array-elements"))))
 		)
 			return undefined;
-		const plan = restIteration(context.program, fn);
-		if (
-			plan === undefined ||
-			context.remainingEdits < 16 + plan.incoming.length + plan.closes.length
-		)
+		const plan =
+			fn.metadata.isClassConstructor ||
+			fn.metadata.isDerivedConstructor ||
+			fn.metadata.mappedArguments
+				? undefined
+				: restIteration(context.program, fn);
+		if (plan === undefined) {
+			const literal = guarded ? undefined : literalIteration(context.program, fn);
+			if (
+				literal === undefined ||
+				context.remainingEdits <
+					16 + literal.incoming.length + literal.closes.length + 3 * literal.values.length
+			)
+				return undefined;
+			return lowerLiteralIteration(context.program, fn, literal);
+		}
+		if (context.remainingEdits < 16 + plan.incoming.length + plan.closes.length)
 			return undefined;
 		if (guarded) {
 			if (!guardedIterationEntrySplittable(fn, plan.initialize)) return undefined;
