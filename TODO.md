@@ -85,10 +85,14 @@ executions, measuring both compiler hosts.
       improvement after link cost, peak memory, binary size and representative execution
       are included on both compiler hosts.
 
-- [ ] Bound the end-to-end cost of splitter text recovery on current self-compile output
-      before designing emitted read/write and control metadata. Migrate renderer and
-      splitter together only if removing that work pays on both hosts while preserving
-      split semantics, build time and size.
+- [ ] Bound the self-hosted compiler's cost of splitter text recovery before designing
+      emitted read/write and control metadata. On the frozen Node self-compile the
+      splitter takes about 1.5 s in place: 51 oversized functions scan 29 MB of C in
+      0.8 s, mostly tokenizing and hashing identifiers into frame-local maps, and the
+      module-initialization attempts cost under 0.1 s. Interning identifiers in
+      JavaScript and prefiltering frame names both failed to beat V8's own string
+      hashing. Migrate renderer and splitter together only if removing that work pays on
+      both hosts while preserving split semantics, build time and size.
 
 - [ ] Finish remaining legality-affecting renderer selection in explicit native
       plans; capture-owner and String-transform strategies now persist and validate.
