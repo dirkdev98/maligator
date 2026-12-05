@@ -52,11 +52,14 @@ publishing the clean snapshot. Base-only historical tests and the Test262 harnes
 intact. Select the registered derived commit with the same `--corpus` option; reports and
 caches identify the complete composed tree rather than either upstream parent.
 
-The native harness shares persistent frontend, generated-object, runtime, and
-linked-binary caches. `buildBackendPairFromOneProgramImage` goes further: one
-in-memory optimized image feeds native emission while its interpreted half runs as
-MALW through a reusable development runner, avoiding a second generated object and
-link. Use that helper for ordinary compiled/interpreted parity. Custom C drivers,
+The native harness shares frontend artifacts, generated objects and runtime
+libraries. Local runs also reuse linked fixture binaries across files. In CI each
+file owns its program links and private runner copies through
+`MALIGATOR_LINK_SCRATCH_DIR`, so teardown releases them when the file finishes.
+`buildBackendPairFromOneProgramImage` compiles one optimized image. Its native
+half links a fixture binary and its interpreted half runs as MALW through a
+development runner shared across files with the same configuration. Use that
+helper for ordinary compiled/interpreted parity. Custom C drivers,
 the `$262` test host, exact embedded-interpreter/link behavior, and other native
 boundary tests keep explicit binaries. Script-goal, profiled, and custom-type-stripper
 fixtures retain their explicit frontend behavior.

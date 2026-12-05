@@ -85,9 +85,17 @@ const GENERATED_OBJECT_COST_PRODUCER = artifactProducer(
 );
 const LINKED_BINARY_PRODUCER = artifactProducer("linked-binary", 1, "cc-link");
 
+function linkScratchDirectory(context: NativeBuildContext): string {
+	const scratch = context.environment.MALIGATOR_LINK_SCRATCH_DIR;
+	// A batch can use independent cache roots to exercise cold and warm builds.
+	return scratch
+		? path.resolve(scratch, artifactDigest(context.cacheDirectory))
+		: context.cacheDirectory;
+}
+
 function runnerWorkDirectory(context: NativeBuildContext): string {
 	return path.join(
-		context.cacheDirectory,
+		linkScratchDirectory(context),
 		"work",
 		"local-runner",
 		`${process.pid}-${RUNNER_WORK_ID}`,
@@ -888,14 +896,17 @@ export function buildLoadDriver(
 	compilerBake: CompilerBakeInput,
 ): string {
 	const context = resolveNativeBuildContext({ compilerBake });
-	return buildLocalBinary({
-		context,
-		name: "MaligatorLoad",
-		cSource: languageComponentAnchorSource(context.features),
-		verbose,
-		mainFile: path.join(context.runtimeDirectory, "load_main.c"),
-		outDir: runnerWorkDirectory(context),
-	}).binaryPath;
+	return linkLocalBinary(
+		{
+			context,
+			name: "MaligatorLoad",
+			cSource: languageComponentAnchorSource(context.features),
+			verbose,
+			mainFile: path.join(context.runtimeDirectory, "load_main.c"),
+			outDir: runnerWorkDirectory(context),
+		},
+		context.cacheDirectory,
+	).binaryPath;
 }
 
 /** Build or restore the stable host-aware development wire runner. */
@@ -905,8 +916,9 @@ export function buildDevelopmentRunner(
 	cacheSuffix?: string,
 	libraries?: Pick<LocalBuildOptions, "externalUnits" | "linkInputs">,
 ): LocalBuildResult {
-	return buildLocalBinary(
+	return linkLocalBinary(
 		developmentRunnerOptions(context, verbose, cacheSuffix, libraries),
+		context.cacheDirectory,
 	);
 }
 
@@ -1108,8 +1120,11 @@ export function buildSharedDevelopmentRunner(
 	mkdirSync(workRoot, { recursive: true });
 	const work = mkdtempSync(path.join(workRoot, "shared-runner-"));
 	try {
-		return linkLocalBinary({ ...options, outDir: work }, { artifacts, key, keyForInputs })
-			.binaryPath;
+		return linkLocalBinary({ ...options, outDir: work }, context.cacheDirectory, {
+			artifacts,
+			key,
+			keyForInputs,
+		}).binaryPath;
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
@@ -1140,11 +1155,12 @@ function resolvesInstallersByName(options: LocalBuildOptions): boolean {
 
 /** Link emitted generated C into a standalone binary using one resolved context. */
 export function buildLocalBinary(options: LocalBuildOptions): LocalBuildResult {
-	return linkLocalBinary(options);
+	return linkLocalBinary(options, linkScratchDirectory(options.context));
 }
 
 function linkLocalBinary(
 	options: LocalBuildOptions,
+	binaryCacheDirectory: string,
 	sharedRunner?: {
 		artifacts: NativeArtifacts;
 		key: string | undefined;
@@ -1367,7 +1383,7 @@ function linkLocalBinary(
 		if (!sharedRunner || !existsSync(executable)) materializeArtifact(binary, executable);
 	};
 	const cached = readArtifactAction(
-		context.cacheDirectory,
+		binaryCacheDirectory,
 		"linked-binary",
 		LINKED_BINARY_PRODUCER,
 		linkKey,
@@ -1401,13 +1417,13 @@ function linkLocalBinary(
 	let linkDurationMs = 0;
 	let linkCache: "hit" | "miss" = "miss";
 	withArtifactActionLock(
-		context.cacheDirectory,
+		binaryCacheDirectory,
 		"linked-binary",
 		LINKED_BINARY_PRODUCER,
 		linkKey,
 		() => {
 			const raced = readArtifactAction(
-				context.cacheDirectory,
+				binaryCacheDirectory,
 				"linked-binary",
 				LINKED_BINARY_PRODUCER,
 				linkKey,
@@ -1424,7 +1440,7 @@ function linkLocalBinary(
 				});
 				return;
 			}
-			const linkWorkRoot = path.join(context.cacheDirectory, "work", "link");
+			const linkWorkRoot = path.join(linkScratchDirectory(context), "work", "link");
 			mkdirSync(linkWorkRoot, { recursive: true });
 			const linkDirectory = mkdtempSync(path.join(linkWorkRoot, "inputs-"));
 			try {
@@ -1517,7 +1533,7 @@ function linkLocalBinary(
 				}
 				const publishStartedAt = performance.now();
 				const published = publishArtifactAction(
-					context.cacheDirectory,
+					binaryCacheDirectory,
 					"linked-binary",
 					LINKED_BINARY_PRODUCER,
 					linkKey,

@@ -27,6 +27,7 @@ import type { NativeFeatureInput } from "../src/build-flags.ts";
 import { cargoCacheDirectory, maligatorCacheDirectory } from "../src/cache-root.ts";
 import { ensureCompilerWire } from "../src/compiler-bake.ts";
 import {
+	buildDevelopmentRunner,
 	buildLocalBinary,
 	buildSharedDevelopmentRunner,
 	prepareGeneratedSources,
@@ -360,6 +361,55 @@ it("restores an unchanged shared development runner without invoking native tool
 		expect(buildSharedDevelopmentRunner(context, false)).toBe(runner);
 		expect(existsSync(runner)).toBe(true);
 		expect(onCommand).not.toHaveBeenCalled();
+	} finally {
+		rmSync(fake.root, { recursive: true, force: true });
+	}
+});
+
+it("reuses program links within a batch and development runners across batches", () => {
+	const fake = createFakeToolchain();
+	try {
+		const runtimeDirectory = createMinimalRuntime(fake);
+		writeFileSync(
+			path.join(runtimeDirectory, "dev_main.c"),
+			"int main(void) { return 0; }\n",
+		);
+		const scratch = path.join(fake.root, "batch");
+		const context = resolveNativeBuildContext({
+			runtimeDirectory,
+			cacheDirectory: path.join(fake.root, "cache"),
+			environment: { ...fake.env, MALIGATOR_LINK_SCRATCH_DIR: scratch },
+			features: { evalEnabled: false },
+			toolchain: requireToolchain({
+				rootDir: fake.root,
+				rustDir: fake.rustDir,
+				env: fake.env,
+				platform: "linux",
+			}),
+		});
+		const link = () =>
+			buildLocalBinary({
+				context,
+				outDir: scratch,
+				name: "program",
+				cSource: "int value;",
+				verbose: false,
+			});
+		expect(link().measurements.linkCache).toBe("miss");
+		expect(link().measurements.linkCache).toBe("hit");
+		const firstRunner = buildDevelopmentRunner(context, false);
+		expect(existsSync(firstRunner.binaryPath)).toBe(true);
+
+		rmSync(scratch, { recursive: true });
+		expect(existsSync(firstRunner.binaryPath)).toBe(false);
+		const next = link();
+		expect(next.measurements.linkCache).toBe("miss");
+		expect(new Set(next.measurements.objects.map((object) => object.cache))).toEqual(
+			new Set(["hit"]),
+		);
+		const nextRunner = buildDevelopmentRunner(context, false);
+		expect(nextRunner.measurements.linkCache).toBe("hit");
+		expect(existsSync(nextRunner.binaryPath)).toBe(true);
 	} finally {
 		rmSync(fake.root, { recursive: true, force: true });
 	}

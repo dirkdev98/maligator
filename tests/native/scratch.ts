@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "vitest";
 
-const keys = ["TMPDIR", "TMP", "TEMP", "MAL_TEST_ARTIFACT_DIRECTORY"] as const;
+const keys = ["TMPDIR", "TMP", "TEMP", "MAL_TEST_ARTIFACT_DIRECTORY"];
+if (process.env.CI === "true") keys.push("MALIGATOR_LINK_SCRATCH_DIR");
 const previous = keys.map((key) => process.env[key]);
 const directory = mkdtempSync(join(tmpdir(), "native-file-"));
 for (const key of keys) process.env[key] = directory;

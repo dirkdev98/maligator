@@ -313,6 +313,12 @@ reusable artifacts. `maligator cache status` and `maligator cache prune --dry-ru
 inspect the user cache; `maligator cache clear --all` is an intentional full reset.
 Normal identity changes invalidate affected actions automatically.
 
+Set `MALIGATOR_LINK_SCRATCH_DIR` to a caller-owned directory when building a
+disposable batch of programs. Each program's final link is reusable within the
+batch. Remove the directory after its readers finish to release those links and
+private runner copies. Compiled objects, runtime libraries and reusable runner
+actions stay in the shared cache.
+
 Cross builds lease the shared Zig local cache while using it. Pruning evicts
 the oldest eligible entries in `zig/local/o` first and invalidates the local
 manifests together, since Zig can otherwise treat a missing object as a cache
