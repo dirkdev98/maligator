@@ -540,6 +540,48 @@ describe("CoreLocalOptimizer", () => {
 		expect(result.statistics.rulesApplied).toBeGreaterThanOrEqual(7);
 	});
 
+	it("selects the switch case whose label text equals a constant stored at another index", () => {
+		const number = Array.from("number", (character) => character.charCodeAt(0));
+		const program = new CoreProgram(coreOpcodeRegistry, {
+			stringConstants: [number, [98], number],
+		});
+		const builder = new CoreFunctionBuilder(program);
+		const entry = builder.createBlock();
+		const other = builder.createBlock();
+		const matched = builder.createBlock();
+		const fallback = builder.createBlock();
+		const [selector] = builder.appendInstruction(entry, "createString", [], {
+			attributes: { stringIndex: 2 },
+		});
+		builder.setTerminator(entry, {
+			kind: "switch",
+			discriminant: selector!,
+			cases: [
+				{ value: { kind: "string", index: 1 }, edge: { block: other, arguments: [] } },
+				{ value: { kind: "string", index: 0 }, edge: { block: matched, arguments: [] } },
+			],
+			default: { block: fallback, arguments: [] },
+		});
+		for (const [block, value] of [
+			[other, 1],
+			[matched, 2],
+			[fallback, 3],
+		] as const) {
+			const [result] = builder.appendInstruction(block, "createNumber", [], {
+				attributes: { value },
+			});
+			builder.setTerminator(block, { kind: "return", value: result! });
+		}
+		const fn = program.function(builder.finish(entry).function);
+
+		new CoreLocalOptimizer(program, fn.id).run();
+
+		expect(inspectCoreTerminatorPayload(fn, fn.blockTerminator(entry))).toEqual({
+			kind: "jump",
+			edge: { block: matched, arguments: [] },
+		});
+	});
+
 	it("removes represented ToNumeric without requesting value-kind analysis", () => {
 		const program = new CoreProgram(coreOpcodeRegistry);
 		const builder = new CoreFunctionBuilder(program);

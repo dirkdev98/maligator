@@ -1306,8 +1306,14 @@ export class CoreLocalOptimizer {
 			case "boolean":
 			case "number":
 				return immediate.value === (constant as { readonly value: unknown }).value;
-			case "string":
-				return immediate.index === (constant as { readonly index: number }).index;
+			case "string": {
+				// The constant table may hold the same text at several indexes, such as a
+				// folded `typeof` result and a case label, so equal indexes are not required.
+				const index = (constant as { readonly index: number }).index;
+				if (immediate.index === index) return true;
+				const text = this.#decodeString(immediate.index);
+				return text !== undefined && text === this.#decodeString(index);
+			}
 		}
 	}
 
