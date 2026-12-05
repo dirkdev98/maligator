@@ -1586,7 +1586,10 @@ const rewriteContainedFreshArrayBuiltins: CoreFunctionPass = {
 		);
 		if (retained.length === 0) return undefined;
 		const editor = CoreEditor.open(program, item.function);
+		const poppedAllocations = new Set<CoreInstructionId>();
 		for (const candidate of retained) {
+			if (candidate.operation === "Array.prototype.pop")
+				poppedAllocations.add(candidate.allocation);
 			if (fn.instructionAttributes(candidate.call).specialized === candidate.operation)
 				continue;
 			editor.replaceInstruction(
@@ -1607,9 +1610,114 @@ const rewriteContainedFreshArrayBuiltins: CoreFunctionPass = {
 			);
 			if (candidate.property !== undefined) editor.removeInstruction(candidate.property);
 		}
+		foldBalancedArrayStacks(program, fn, editor, poppedAllocations);
 		return editor.commit();
 	},
 };
+
+/** A private stack drained in its only use block is empty on every entry, including backedges. */
+function foldBalancedArrayStacks(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	editor: CoreEditor,
+	allocations: ReadonlySet<CoreInstructionId>,
+) {
+	type Edit = { instruction: CoreInstructionId } & (
+		| { length: number }
+		| { popped: CoreValueId | undefined }
+	);
+	type Stack = { values: Array<CoreValueId>; edits: Array<Edit> };
+	const byBlock = new Map<CoreBlockId, Map<CoreValueId, Stack>>();
+	for (const allocation of allocations) {
+		if (fn.instructionAttributes(allocation).length !== 0) continue;
+		const receiver = instructionResultAt(fn, allocation, 0)!;
+		let block: CoreBlockId | undefined;
+		for (
+			let use = fn.kernel.valueFirstUse(receiver);
+			use >= 0;
+			use = fn.kernel.useNext(use)
+		) {
+			if (!fn.kernel.useLive(use)) continue;
+			const instruction = fn.kernel.useInstruction(use);
+			block ??= fn.instructionBlock(instruction);
+			if (
+				fn.kernel.useOperand(use) !== 0 ||
+				block !== fn.instructionBlock(instruction) ||
+				fn.kernel.blockHandlerBlock(block) !== undefined
+			) {
+				block = undefined;
+				break;
+			}
+		}
+		if (block === undefined) continue;
+		const stacks = byBlock.get(block) ?? new Map<CoreValueId, Stack>();
+		stacks.set(receiver, { values: [], edits: [] });
+		byBlock.set(block, stacks);
+	}
+	for (const [block, stacks] of byBlock) {
+		for (const instruction of fn.instructionIds(block)) {
+			if (stacks.size === 0) break;
+			const receiver = instructionOperandAt(fn, instruction, 0);
+			if (receiver === undefined) continue;
+			const stack = stacks.get(receiver);
+			if (stack === undefined) continue;
+			const code = fn.instructionCode(instruction);
+			if (code === Op.callKnown) {
+				const operation = fn.instructionAttributes(instruction).specialized;
+				if (operation === "Array.prototype.push") {
+					const count = fn.kernel.instructionOperandCount(instruction);
+					if (stack.values.length + count - 1 <= 0xffffffff) {
+						const start = fn.kernel.instructionOperandStart(instruction);
+						for (let i = 1; i < count; i++)
+							stack.values.push(fn.kernel.operandAt(start + i));
+						stack.edits.push({ instruction, length: stack.values.length });
+						continue;
+					}
+				} else if (
+					operation === "Array.prototype.pop" &&
+					fn.valueRepresentation(instructionResultAt(fn, instruction, 0)!) === "boxed"
+				) {
+					stack.edits.push({ instruction, popped: stack.values.pop() });
+					continue;
+				}
+			} else if (code === Op.loadPropertyStatic) {
+				const index = fn.instructionAttributes(instruction).stringIndex;
+				if (typeof index === "number" && isLengthString(program, index)) {
+					stack.edits.push({ instruction, length: stack.values.length });
+					continue;
+				}
+			}
+			stacks.delete(receiver);
+		}
+		for (const [receiver, { values, edits }] of stacks) {
+			if (values.length !== 0 || edits.length !== fn.valueUseCount(receiver)) continue;
+			for (const edit of edits) {
+				const { instruction } = edit;
+				const sourcePosition = fn.instructionSourcePosition(instruction);
+				if ("length" in edit) {
+					editor.replaceInstruction(instruction, "createNumber", [], {
+						attributes: { value: edit.length },
+						sourcePosition,
+					});
+				} else if (edit.popped === undefined) {
+					editor.replaceInstruction(instruction, "createUndefined", [], {
+						sourcePosition,
+					});
+				} else {
+					// Even an unused popped value was reachable across intervening collections.
+					if (fn.valueRepresentation(edit.popped) === "boxed")
+						editor.insertInstruction(block, instruction, "rootUse", [edit.popped], {
+							outputCount: 0,
+							sourcePosition,
+						});
+					editor.replaceInstruction(instruction, "move", [edit.popped], {
+						sourcePosition,
+					});
+				}
+			}
+		}
+	}
+}
 
 function propertyBaseUse(
 	fn: CoreFunctionStore,

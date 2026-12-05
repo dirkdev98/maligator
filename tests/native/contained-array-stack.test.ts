@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
-	assertExactLines,
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
 	runToStdout,
@@ -14,12 +14,16 @@ import {
 const fixture = "tests/local/contained-array-stack.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-contained-array-stack-"));
 
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
 describe("contained fresh Array stack operations", () => {
+	let expected: string;
 	let lockedCompiled: string;
 	let lockedInterpreted: string;
 	let mutableCompiled: string;
 
 	beforeAll(() => {
+		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		const locked = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "contained-array-stack-locked",
@@ -38,17 +42,15 @@ describe("contained fresh Array stack operations", () => {
 
 	it("preserves locked compiled and interpreted behavior", () => {
 		for (const binary of [lockedCompiled, lockedInterpreted]) {
-			assertExactLines(runToStdout(binary), ["contained-array-stack PASS"]);
+			expect(runToStdout(binary)).toBe(expected);
 		}
 	});
 
 	it("keeps pushed object values live under GC stress", () => {
-		assertExactLines(runToStdout(lockedCompiled, { env: STRESS_ENV }), [
-			"contained-array-stack PASS",
-		]);
+		expect(runToStdout(lockedCompiled, { env: STRESS_ENV })).toBe(expected);
 	});
 
 	it("retains mutable-world and escaping behavior", () => {
-		assertExactLines(runToStdout(mutableCompiled), ["contained-array-stack PASS"]);
+		expect(runToStdout(mutableCompiled)).toBe(expected);
 	});
 });

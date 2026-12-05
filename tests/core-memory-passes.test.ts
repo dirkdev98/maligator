@@ -221,7 +221,7 @@ describe("Core local memory, provenance, and escape optimization", () => {
 				body,
 				contained!,
 				"Array.prototype.push",
-				escape === "push-argument" ? [escaped!] : [flag],
+				escape === "push-argument" ? [flag, escaped!] : [flag, flag],
 			);
 			const escapedPush = appendArrayBuiltin(
 				builder,
@@ -281,6 +281,23 @@ describe("Core local memory, provenance, and escape optimization", () => {
 			}
 		},
 	);
+
+	it("executes a balanced local stack loop without allocating its array", () => {
+		const output = inspectStaticValueFunction(
+			`function probe(rounds) {
+				const stack = [];
+				let total = 0;
+				for (let i = 0; i < rounds; i++) {
+					stack.push(i, total & 7);
+					total = (total + stack.pop() * 5 + stack.pop() + stack.length) | 0;
+				}
+				return total;
+			} globalThis.probe = probe;`,
+			"probe",
+			{ realms: false },
+		);
+		expect(output.structure.allocations).toBe(0);
+	});
 
 	it.each(["before", "after"] as const)(
 		"checks return-wrapper publication against each array's last call: %s",

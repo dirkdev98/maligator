@@ -41,6 +41,26 @@ function numericPushLengths() {
 	return singleTotal === 325 && pairTotal === 650;
 }
 
+function balancedPairs(count) {
+	const stack = [];
+	let checksum = 0;
+	for (let i = 0; i < count; i++) {
+		const entry = JSON.parse(`{"index":${i}}`);
+		const pushed = stack.push(entry, i & 15);
+		const last = stack.pop();
+		const middle = JSON.stringify([stack.length, i]);
+		const first = stack.pop();
+		const empty = stack.pop();
+		checksum +=
+			pushed +
+			last +
+			Number(middle === `[1,${i}]`) +
+			first.index +
+			Number(empty === undefined);
+	}
+	return checksum;
+}
+
 function initiallyDenseFrames() {
 	const stack = [{ value: 1, next: 0 }];
 	let total = 0;
@@ -94,6 +114,7 @@ function escapedAndShadowed() {
 assert(drain(4000), "drain");
 assert(multipleAndExtraArguments(), "multiple arguments");
 assert(numericPushLengths(), "numeric push results across growth");
+assert(balancedPairs(32) === 864, "balanced stack order and intermediate lengths");
 assert(initiallyDenseFrames(), "initial dense frames");
 assert(holesStaySemantic(), "holes");
 assert(sparseWriteBeforePop(), "sparse write");
