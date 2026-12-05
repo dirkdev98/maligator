@@ -1445,17 +1445,15 @@ export class CoreFunctionStore {
 		for (const block of blocks) {
 			const parameterStart = this.#blockParameterStart[block]!;
 			const parameterCount = this.#blockParameterCount[block]!;
-			const created = dense._createBlock(
-				mutation,
-				Array.from({ length: parameterCount }, (_, index) => {
-					const row = parameterStart + index;
-					const value = this.#blockParameterValues[row]!;
-					return {
-						representation: this.valueRepresentation(value),
-						role: BLOCK_PARAMETER_ROLES[this.#blockParameterRoles[row]!]!,
-					};
-				}),
-			);
+			const parameters = new Array<CoreBlockParameterSpec>(parameterCount);
+			for (let index = 0; index < parameterCount; index++) {
+				const row = parameterStart + index;
+				parameters[index] = {
+					representation: this.valueRepresentation(this.#blockParameterValues[row]!),
+					role: BLOCK_PARAMETER_ROLES[this.#blockParameterRoles[row]!]!,
+				};
+			}
+			const created = dense._createBlock(mutation, parameters);
 			blockMap[block] = created.block;
 			for (let index = 0; index < parameterCount; index++) {
 				valueMap[this.#blockParameterValues[parameterStart + index]!] =
@@ -1473,8 +1471,11 @@ export class CoreFunctionStore {
 			this.instructionCapacity,
 		);
 		const ready: Array<CoreInstructionId> = [];
+		// Holds the last dependent (plus one) recorded for each dependency, so an
+		// instruction that reads several results of one operation counts it once.
+		const lastDependent = new Int32Array(this.instructionCapacity);
 		for (const instruction of operations) {
-			const dependencies = new Set<CoreInstructionId>();
+			let dependencyCount = 0;
 			const operandStart = this.#instructionOperandStart[instruction]!;
 			const operandCount = this.#instructionOperandCount[instruction]!;
 			for (let offset = 0; offset < operandCount; offset++) {
@@ -1487,15 +1488,15 @@ export class CoreFunctionStore {
 				if (this.instructionKind(dependency) !== "operation") {
 					throw new Error(`Core value ${value} is defined by a terminator`);
 				}
-				dependencies.add(dependency);
+				if (lastDependent[dependency] === instruction + 1) continue;
+				lastDependent[dependency] = instruction + 1;
+				dependencyCount++;
+				const users = dependents[dependency];
+				if (users === undefined) dependents[dependency] = [instruction];
+				else users.push(instruction);
 			}
-			pendingDependencies[instruction] = dependencies.size;
-			if (dependencies.size === 0) ready.push(instruction);
-			for (const dependency of dependencies) {
-				const users = dependents[dependency] ?? [];
-				users.push(instruction);
-				dependents[dependency] = users;
-			}
+			pendingDependencies[instruction] = dependencyCount;
+			if (dependencyCount === 0) ready.push(instruction);
 		}
 		let relocatedOperations = 0;
 		for (let cursor = 0; cursor < ready.length; cursor++) {
@@ -1505,18 +1506,22 @@ export class CoreFunctionStore {
 			const resultStart = this.#instructionResultStart[instruction]!;
 			const resultCount = this.#instructionResultCount[instruction]!;
 			const opcode = coreOpcodeId(this.#instructionOpcode[instruction]!);
+			const operands = new Array<CoreValueId>(operandCount);
+			for (let index = 0; index < operandCount; index++)
+				operands[index] = mappedValue(this.#operands[operandStart + index]!);
+			const representations = new Array<CoreRepresentation>(resultCount);
+			for (let index = 0; index < resultCount; index++)
+				representations[index] = this.valueRepresentation(
+					this.#results[resultStart + index]!,
+				);
 			const created = dense._insertOperation(
 				mutation,
 				mappedBlock(coreBlockId(this.#instructionBlock[instruction]!)),
 				undefined,
 				opcode,
-				Array.from({ length: operandCount }, (_, index) =>
-					mappedValue(this.#operands[operandStart + index]!),
-				),
+				operands,
 				resultCount,
-				Array.from({ length: resultCount }, (_, index) =>
-					this.valueRepresentation(this.#results[resultStart + index]!),
-				),
+				representations,
 				EMPTY_CORE_INSTRUCTION_ATTRIBUTES,
 				this.#instructionSourcePosition[instruction]! < 0
 					? undefined
