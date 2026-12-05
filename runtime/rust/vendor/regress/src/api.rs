@@ -459,7 +459,9 @@ impl Regex {
         I: Iterator<Item = u32> + Clone,
         F: Into<Flags>,
     {
-        let flags = flags.into();
+        let mut flags = flags.into();
+        // Both Unicode flags select code point parsing and simple case folding.
+        flags.unicode |= flags.unicode_sets;
         let mut ire = parse::try_parse(pattern, flags)?;
         if !flags.no_opt {
             optimizer::optimize(&mut ire);

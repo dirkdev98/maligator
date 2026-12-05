@@ -4195,6 +4195,33 @@ mod tests {
     }
 
     #[test]
+    fn unicode_set_operations_compare_case_folded_operands() {
+        let flags = Flags::from("iv");
+        for (pattern, subject, expected) in [
+            (r"[\w--[a-r]]", "a2b😀bS", vec!["2", "S"]),
+            (r"[[\q{AB|K}]&&[\q{ab}]]", "xabKkK", vec!["ab"]),
+            (r"[\q{K|AB}--\q{k|ab}]", "ABKkK", vec![]),
+            (r"[\q{AK}&&\q{ak}]", "AK aK", vec!["AK", "aK"]),
+        ] {
+            let re = Regex::with_flags(pattern, flags).unwrap();
+            let matches: Vec<_> = re.find_iter(subject).map(|m| m.as_str(subject)).collect();
+            assert_eq!(matches, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn single_character_class_strings_match_every_simple_case_equivalent() {
+        let subject = "xabKkK";
+        let re = Regex::with_flags(
+            r"[\q{AB|k}]",
+            regress_flags(FLAG_UNICODE_SETS | FLAG_IGNORE_CASE),
+        )
+        .unwrap();
+        let matches: Vec<_> = re.find_iter(subject).map(|m| m.as_str(subject)).collect();
+        assert_eq!(matches, ["ab", "K", "k", "K"]);
+    }
+
+    #[test]
     fn unicode_sets_plans_decline_strings_properties_and_non_unit_members() {
         let v = FLAG_UNICODE_SETS;
         assert!(compile_fast_pattern(&utf16(r"[[a-c]--[b]]"), v).is_some());
