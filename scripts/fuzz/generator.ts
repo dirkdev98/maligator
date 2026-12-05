@@ -4177,13 +4177,13 @@ export const callPaths: ReadonlyArray<CallPath> = [
 
 interface InterleavedWork {
 	name: string;
+	setup?: string;
 	step: string;
 }
 
 // Cheap, deterministic work between reads. It feeds `ctxWork`, which the program
-// observes, so it stays live. Each kind must stay under the slowdown bars on its own:
-// work that crosses them, such as `push` and `pop` on a local array, files a slowdown
-// for every cheap operation it accompanies instead of pointing at one.
+// observes, so it stays live. Work above the slowdown bars on its own would
+// produce findings for every cheap operation it accompanies.
 export const interleavedWork: ReadonlyArray<InterleavedWork> = [
 	{ name: "none", step: "" },
 	{
@@ -4197,6 +4197,11 @@ export const interleavedWork: ReadonlyArray<InterleavedWork> = [
 	{
 		name: "string-concat",
 		step: 'const ctxText = "w" + (i & 7) + ":" + ctxWork; ctxWork = (ctxWork + ctxText.length) | 0;',
+	},
+	{
+		name: "push-pop",
+		setup: "const ctxStack = [];",
+		step: "ctxStack.push(i & 15); ctxWork = (ctxWork + ctxStack.pop()) | 0;",
 	},
 ];
 
@@ -4353,6 +4358,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const tracksWork = !!callPath.alternate || work !== interleavedWork[0];
 	const shapeSetup = [
 		...(tracksWork ? ["let ctxWork = 0;"] : []),
+		...(work.setup ? [work.setup] : []),
 		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
 	];
 	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
