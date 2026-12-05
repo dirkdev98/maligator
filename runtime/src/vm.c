@@ -2350,10 +2350,22 @@ bool mal_vm_constructor_prototype_data(MalVm *vm, const MalObject *constructor, 
 
 bool mal_vm_lacks_own_has_instance_slow(MalVm *vm, const MalObject *callable) {
     MalTable *table = mal_object_overflow(callable);
-    if (mal_table_lookup(table, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_HAS_INSTANCE)).present) {
+    MalHeap *heap = &vm->heap;
+    // A class with a static @@hasInstance reaches here on every default-instanceof
+    // attempt, such as a leaf entry's, before its own method answers.
+    MalValue symbol = vm->intrinsics[MAL_INTRINSIC_SYMBOL_HAS_INSTANCE];
+    for (usize i = 0; i < countof(heap->has_instance_rows); i++) {
+        MalValue value;
+        u8 flags;
+        if (mal_table_named_hint_read(table, heap->has_instance_rows[i], symbol, &value, &flags))
+            return false;
+    }
+    MalTableLookup own = mal_table_lookup(table, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = symbol});
+    if (own.present) {
+        usize next = heap->has_instance_row_next++ % countof(heap->has_instance_rows);
+        heap->has_instance_rows[next] = own.entry;
         return false;
     }
-    MalHeap *heap = &vm->heap;
     usize next = heap->has_instance_free_next++ % countof(heap->has_instance_free_tables);
     heap->has_instance_free_tables[next].table = table;
     heap->has_instance_free_tables[next].handle_epoch = table->handle_epoch;
