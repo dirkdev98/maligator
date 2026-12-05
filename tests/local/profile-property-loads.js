@@ -9,12 +9,15 @@ Object.defineProperty(own, "ownValue", {
 	},
 });
 
-class Base {
-	get inheritedValue() {
+// A small class getter would be probed and inlined at the loop's read, leaving no
+// static load to profile.
+class Base {}
+Object.defineProperty(Base.prototype, "inheritedValue", {
+	get() {
 		inheritedCalls++;
 		return 3;
-	}
-}
+	},
+});
 class Child extends Base {}
 const inherited = new Child();
 const absent = [];
