@@ -53,6 +53,13 @@ jobs:
         if: github.ref != 'refs/heads/main'
         run: exit 1
 
+      - name: Report disk space before setup
+        shell: bash
+        run: |
+          volumes=(/ "$RUNNER_TEMP")
+          if [[ -d /mnt ]]; then volumes+=(/mnt); fi
+          df -h "${volumes[@]}"
+
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,6 +126,9 @@ jobs:
             echo "MAL_POSTGRES_TYPES_LIVE=1"
           } >> "$GITHUB_ENV"
 
+      - name: Report space available to the shard
+        run: df -h "${TMPDIR:-/tmp}" "$MALIGATOR_CACHE_DIR/"
+
       - name: Run the remaining native dimension
         run: >-
           npm run test:native:remainder -- --workers "$REMAINDER_WORKERS" --lane ${{ matrix.lane }}
@@ -126,13 +136,18 @@ jobs:
           ${{ runner.os == 'macOS' && matrix.lane == 'sanitizer' &&
           env.MALIGATOR_NATIVE_CACHE_RESTORED != '' && '--sanitizer-workers 2' || '' }}
 
-      # A Linux shard without /mnt filled 87 GB of free root disk; record where it goes.
       - name: Report disk usage
         if: always()
         shell: bash
         run: |
           df -h / "${TMPDIR:-/tmp}" "$MALIGATOR_CACHE_DIR/" 2>/dev/null || true
-          du -sh "$MALIGATOR_CACHE_DIR"/v1/* "$MALIGATOR_CACHE_DIR"/v1/blobs/* 2>/dev/null | sort -h | tail -15 || true
+          du -sh "$MALIGATOR_CACHE_DIR"/v1/* 2>/dev/null | sort -h | tail -15 || true
+          du -sh "$MALIGATOR_CACHE_DIR"/v1/work/* 2>/dev/null | sort -h | tail -15 || true
+          # Several actions can reference one blob. Count its bytes once per stage.
+          find "$MALIGATOR_CACHE_DIR/v1/actions" -name '*.json' -exec jq -r \
+            '.stage as $stage | .outputs[] | [$stage, .digest, .size] | @tsv' {} + 2>/dev/null |
+            sort -u | awk '{ bytes[$1] += $3 } END { for (s in bytes) printf "%.1f MiB referenced by %s\n", bytes[s]/1048576, s }' |
+            sort -nr || true
           echo "temporary directories: $(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 1 | wc -l)"
           du -sh "${TMPDIR:-/tmp}"/* 2>/dev/null | sort -h | tail -15 || true
 
