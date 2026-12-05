@@ -165,7 +165,7 @@ report which focused lanes ran and what remains for CI. Focused full-tier fixtur
 still run when relevant; a check pass does not replace them.
 
 Product compiles skip the Core and execution IR verifiers; they never change the
-output, only turn a compiler bug into a loud failure. Vitest and the Test262 runner set
+output, only turn a compiler bug into a loud failure. The test runners and CI set
 `MAL_VERIFY=1`, so every test compile verifies between stages. Set it yourself to verify
 a CLI build or a benchmark run. For a compiler representation failure, use the product
 CLI with `MAL_DEBUG=true`, which also verifies after every pass, and a self-contained
