@@ -26,6 +26,7 @@ describe("class accessor calls", () => {
 				if (instruction.opcode === "PROBE_READ") probes.add(instruction.readKind);
 		expect(probes.has("getter")).toBe(true);
 		expect(probes.has("setter")).toBe(true);
+		expect(probes.has("has-instance")).toBe(true);
 		const { runtime, native } = pair.programImage;
 		const probesGetter = (name: string) =>
 			native.functions

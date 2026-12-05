@@ -1525,7 +1525,7 @@ export type BytecodeInstruction =
 			key: number;
 	  } & (
 			| { readKind: NamedProbeReadKind; stringIndex: number; icIndex: number }
-			| { readKind: "private" | "indexed"; stringIndex?: undefined }
+			| { readKind: "private" | "indexed" | "has-instance"; stringIndex?: undefined }
 	  ))
 	| {
 			opcode: "HAS_PRIVATE";

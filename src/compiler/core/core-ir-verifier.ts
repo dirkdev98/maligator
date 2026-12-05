@@ -608,7 +608,8 @@ function verifyInstructionRows(
 				fail("Invalid cached private read");
 			if (descriptor.id === Op.probeRead) {
 				const readKind = attributes.readKind as ProbeReadKind;
-				const accessor = readKind === "getter" || readKind === "setter";
+				const callable =
+					readKind === "getter" || readKind === "setter" || readKind === "has-instance";
 				if (
 					!PROBE_READ_KINDS.includes(readKind) ||
 					(probeReadKindIsNamed(readKind)
@@ -617,9 +618,9 @@ function verifyInstructionRows(
 							attributes.stringIndex < 0 ||
 							attributes.stringIndex >= program.stringConstants.length
 						: attributes.stringIndex !== undefined) ||
-					// An accessor probe may name the function its hint expects.
+					// A method probe may name the function its hint expects.
 					(attributes.functionIndex !== undefined &&
-						(!accessor ||
+						(!callable ||
 							typeof attributes.functionIndex !== "number" ||
 							!Number.isSafeInteger(attributes.functionIndex) ||
 							attributes.functionIndex < 0 ||

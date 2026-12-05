@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { stripCompactTypes } from "../../src/compiler/frontend/compact-type-strip.ts";
+import { PROBE_READ_KINDS } from "../../src/compiler/shared/compiler-instruction.ts";
 import { parseCompilerCapture } from "../../src/profile-artifact.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -340,13 +341,16 @@ console.log(count);`),
 						.reduce((total, site) => total + events.bySite[site.id]!.executions, 0);
 				for (const name of accessors)
 					expect(executions(name), `${mode}: ${name}`).toBe(0);
-				const probes = { private: 0, named: 0, indexed: 0, getter: 0, setter: 0 };
+				const probes: Record<string, number> = Object.fromEntries(
+					PROBE_READ_KINDS.map((kind) => [kind, 0] as const),
+				);
 				for (const [functionIndex, fn] of built.programImage.native.functions.entries()) {
 					if (names[functionIndex] !== "materializeInstructionOperands") continue;
 					for (const [index, instruction] of fn.body.instructions.entries()) {
 						const siteId = fn.body.profileSiteIds?.[index] ?? -1;
 						if (instruction.opcode === "PROBE_READ" && siteId >= 0)
-							probes[instruction.readKind] += events.bySite[siteId]!.executions;
+							probes[instruction.readKind] =
+								probes[instruction.readKind]! + events.bySite[siteId]!.executions;
 					}
 				}
 				if (mode === "dense") {

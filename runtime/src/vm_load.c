@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 116u
+#define WIRE_VERSION 117u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -1150,7 +1150,7 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             i32 key = rd_i32(r);
             u8 kind = rd_u8(r);
             i32 string_index = rd_i32(r);
-            if (kind > 4 || !i32_builder_reserve(side_data, r, 4)) { r->ok = false; return; }
+            if (kind > 5 || !i32_builder_reserve(side_data, r, 4)) { r->ok = false; return; }
             o->as.probe_read.data_offset = (i32) side_data->count;
             side_data->data[side_data->count++] = key;
             side_data->data[side_data->count++] = kind;

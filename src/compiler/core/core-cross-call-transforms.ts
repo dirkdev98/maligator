@@ -656,7 +656,7 @@ function guardedClosureCallee(
 	}
 	return target === undefined
 		? undefined
-		: guardedClosureTemplate(program, cells, caller, target);
+		: guardedClosureTemplate(program, cells, caller, target, callee);
 }
 
 /**
@@ -669,6 +669,7 @@ function guardedClosureTemplate(
 	cells: CapturedCellWrites,
 	caller: CoreFunctionStore,
 	target: CoreFunctionId,
+	callee: CoreValueId,
 ): GuardedClosureCallee | undefined {
 	if (target === caller.id) return undefined;
 	const fn = program.function(target);
@@ -676,11 +677,21 @@ function guardedClosureTemplate(
 	if (coreCreatesFunctions(fn)) return undefined;
 	const owners = [...coreCaptureOwners(fn)].sort((left, right) => left - right);
 	const callerOwners = coreCaptureOwners(caller);
-	// The caller's own scope can still be unmaterialized where the guard runs, and a
-	// per-iteration scope can be replaced between the guard and the copy's accesses.
+	// Probed methods already exist as objects. Guarding a call through the caller's
+	// own binding would materialize a closure its native direct entry can omit.
+	if (
+		owners.includes(caller.id) &&
+		(caller.metadata.capturedCount === 0 ||
+			cells.rebinding.has(caller.id) ||
+			caller.kernel.valueDefinitionKind(callee) !== 1 ||
+			caller.instructionCode(
+				coreInstructionId(caller.kernel.valueDefinitionOwner(callee)),
+			) !== Op.probeRead)
+	)
+		return undefined;
 	if (
 		owners.some(
-			(owner) => owner < 0 || owner === caller.id || !callerOwners.has(owner),
+			(owner) => owner < 0 || (owner !== caller.id && !callerOwners.has(owner)),
 		) ||
 		mayCopyCaptureValues(program, cells, fn, owners)
 	)
@@ -2749,7 +2760,7 @@ function offerFunctionCandidates(
 			provenCaptureContext === undefined &&
 			invocation === "call" &&
 			coreCaptureOwners(program.function(target)).size > 0
-				? guardedClosureTemplate(program, capturedCells(), fn, target)
+				? guardedClosureTemplate(program, capturedCells(), fn, target, site.callee)
 				: undefined;
 		const captureContext =
 			provenCaptureContext ??
@@ -4506,7 +4517,7 @@ function applyGuardedInline(
 		descriptor.callTransfer.invocation === "call" &&
 		cells !== undefined &&
 		coreCaptureOwners(program.function(target)).size > 0
-			? guardedClosureTemplate(program, cells, caller, target)
+			? guardedClosureTemplate(program, cells, caller, target, callee)
 			: undefined;
 	// Only the guard proves which scopes the copy's captured accesses reach.
 	if (environmentGuard !== undefined && !guarded) return undefined;

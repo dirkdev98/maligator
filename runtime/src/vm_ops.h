@@ -5400,6 +5400,18 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
         mal_vm_probe_accessor_read_miss(vm, receiver, string_index, ic, setter, out);
 }
 
+// An ordinary script function's own data method is the entire GetMethod result.
+// A miss must leave the observable property access to InstanceofOperator.
+static inline bool mal_vm_probe_has_instance(MalVm *vm, MalValue target, MalValue *out) {
+    *out = MAL_VALUE_UNDEFINED;
+    MalValue method;
+    if (!mal_value_is_function_object(target) ||
+        !mal_vm_own_has_instance_data(vm, mal_value_to_object(target), &method) ||
+        !mal_value_is_function_object(method)) return false;
+    *out = method;
+    return true;
+}
+
 static inline bool mal_vm_probe_read(
     MalVm *vm, MalValue receiver, MalValue key, u8 kind, i32 string_index,
     MalInlineCache *ic, MalValue *out
@@ -5410,6 +5422,7 @@ static inline bool mal_vm_probe_read(
         case 2: return mal_vm_probe_indexed_read(receiver, key, out);
         case 3: return mal_vm_probe_accessor_read(vm, receiver, string_index, ic, false, out);
         case 4: return mal_vm_probe_accessor_read(vm, receiver, string_index, ic, true, out);
+        case 5: return mal_vm_probe_has_instance(vm, receiver, out);
         default:
             *out = MAL_VALUE_UNDEFINED;
             return false;

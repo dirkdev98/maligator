@@ -1,3 +1,4 @@
+import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import {
 	coreCommonJsRequiredModule,
@@ -738,6 +739,7 @@ function commonJsExportFunctions(
 }
 
 export interface CoreAccessorHints {
+	readonly hasInstanceTarget?: CoreFunctionValueResolver;
 	readonly getters: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	readonly setters: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Names some object literal, store, or definition also gives an ordinary property. */
@@ -774,8 +776,44 @@ export function literalTemplateKeys(
 	return position;
 }
 
-/** Class prototype getters and setters by static name. */
+function isHasInstanceKey(
+	fn: CoreFunctionStore,
+	program: CoreProgram,
+	key: CoreValueId,
+): boolean {
+	let source = movedDefinition(fn, key);
+	if (source !== undefined && fn.instructionCode(source) === Op.toPropertyKey)
+		source = movedDefinition(
+			fn,
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(source) + 1),
+		);
+	if (source === undefined) return false;
+	const attrs = fn.instructionAttributes(source);
+	if (fn.instructionCode(source) === Op.loadPrimordial)
+		return (
+			getPrimordialCatalog().nodes[attrs.nodeIndex as number]?.[0] ===
+			"%Symbol.hasInstance%"
+		);
+	if (
+		fn.instructionCode(source) !== Op.loadPropertyStatic ||
+		typeof attrs.stringIndex !== "number" ||
+		!stringConstantEquals(program, attrs.stringIndex, "hasInstance")
+	)
+		return false;
+	const base = movedDefinition(
+		fn,
+		fn.kernel.operandAt(fn.kernel.instructionOperandStart(source)),
+	);
+	if (base === undefined || fn.instructionCode(base) !== Op.loadGlobalProperty)
+		return false;
+	const name = fn.instructionAttributes(base).nameStringIndex;
+	return typeof name === "number" && stringConstantEquals(program, name, "Symbol");
+}
+
+/** Class definitions nominate callable targets. The runtime probe and call guard establish their identities. */
 export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
+	const hasInstance = new Map<CoreFunctionId, CoreFunctionId>();
+	const hasInstanceCells = new Map<string, CoreFunctionId>();
 	const getters = new Map<number, Array<CoreFunctionId>>();
 	const setters = new Map<number, Array<CoreFunctionId>>();
 	const ordinary = new Set<number>();
@@ -816,9 +854,42 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 				continue;
 			}
 			if (opcode === Op.storeProperty || opcode === Op.defineProperty) {
-				const key = materializeInstructionOperands(fn, instruction)[1];
-				const stringIndex = key === undefined ? undefined : directStringIndex(fn, key);
-				if (stringIndex !== undefined) ordinary.add(stringIndex);
+				const [receiver, key, method] = materializeInstructionOperands(fn, instruction);
+				if (key === undefined) continue;
+				const stringIndex = directStringIndex(fn, key);
+				if (stringIndex !== undefined) {
+					ordinary.add(stringIndex);
+					continue;
+				}
+				if (
+					opcode !== Op.defineProperty ||
+					attributes.enumerable !== false ||
+					receiver === undefined ||
+					method === undefined ||
+					!isHasInstanceKey(fn, program, key)
+				)
+					continue;
+				const owner = coreDirectCreatedFunction(fn, receiver);
+				const target = coreDirectCreatedFunction(fn, method);
+				if (
+					owner === undefined ||
+					!program.function(owner).metadata.isClassConstructor ||
+					target === undefined
+				)
+					continue;
+				hasInstance.set(owner, target);
+				for (
+					let use = fn.kernel.valueFirstUse(receiver);
+					use >= 0;
+					use = fn.kernel.useNext(use)
+				) {
+					if (!fn.kernel.useLive(use)) continue;
+					const store = fn.kernel.useInstruction(use);
+					const code = fn.instructionCode(store);
+					if (code !== Op.storeGlobal && code !== Op.storeCaptured) continue;
+					const cell = cellKey(fn, store);
+					if (cell !== undefined) hasInstanceCells.set(cell, target);
+				}
 				continue;
 			}
 			if (opcode !== Op.defineAccessor) continue;
@@ -876,6 +947,16 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	for (const stringIndex of stored)
 		if (!setters.has(stringIndex)) ordinary.add(stringIndex);
 	return {
+		hasInstanceTarget:
+			hasInstance.size === 0
+				? undefined
+				: (fn, rhs) => {
+						const owner = coreDirectCreatedFunction(fn, rhs);
+						if (owner !== undefined) return hasInstance.get(owner);
+						const source = movedDefinition(fn, rhs);
+						const cell = source === undefined ? undefined : cellKey(fn, source);
+						return cell === undefined ? undefined : hasInstanceCells.get(cell);
+					},
 		getters,
 		setters,
 		ordinary,
@@ -890,8 +971,8 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	};
 }
 
-/** The receiver and expected accessor of a getter or setter probe result. */
-function accessorProbe(
+/** The receiver and script function a probe nominates for guarded dispatch. */
+function methodProbe(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
 ): { readonly receiver: CoreValueId; readonly target: CoreFunctionId } | undefined {
@@ -900,7 +981,9 @@ function accessorProbe(
 	if (fn.instructionOpcode(definition) !== Op.probeRead) return undefined;
 	const { readKind, functionIndex } = fn.instructionAttributes(definition);
 	const receiver = materializeInstructionOperands(fn, definition)[0];
-	return (readKind === "getter" || readKind === "setter") &&
+	return (readKind === "getter" ||
+		readKind === "setter" ||
+		readKind === "has-instance") &&
 		typeof functionIndex === "number" &&
 		receiver !== undefined &&
 		fn.kernel.resultAt(fn.kernel.instructionResultStart(definition)) === value
@@ -1009,11 +1092,11 @@ export function coreInstanceMethodTargets(
 	hints: CoreInstanceMethodHints,
 	literalFunctions = false,
 ): ReadonlyArray<CoreFunctionId> | undefined {
-	const accessor = accessorProbe(fn, callee);
-	if (accessor !== undefined)
+	const probe = methodProbe(fn, callee);
+	if (probe !== undefined)
 		return receiver !== undefined &&
-			canonicalMoveRoot(fn, accessor.receiver) === canonicalMoveRoot(fn, receiver)
-			? [accessor.target]
+			canonicalMoveRoot(fn, probe.receiver) === canonicalMoveRoot(fn, receiver)
+			? [probe.target]
 			: undefined;
 	const calleeCell = movedDefinition(fn, callee);
 	const cellFunction =

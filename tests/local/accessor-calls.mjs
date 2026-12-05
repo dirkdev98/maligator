@@ -283,4 +283,35 @@ function hasInstanceReads() {
 }
 hasInstanceReads();
 
+function instanceActivations(depth, borrowed) {
+	let calls = 0;
+	class Parent {
+		static [Symbol.hasInstance](value) {
+			return this === Match && value;
+		}
+	}
+	class Match extends Parent {
+		static [Symbol.hasInstance](value) {
+			calls++;
+			return value.match;
+		}
+	}
+	const sample = { match: "yes" };
+	const bound = Match.bind(null);
+	const own = Match[Symbol.hasInstance];
+	if (depth) instanceActivations(0, own);
+	let results = "";
+	for (let i = 0; i < 7; i++) {
+		if (i === 1) sample.match = 0;
+		if (i === 2) Match[Symbol.hasInstance] = borrowed ?? own;
+		if (i === 3) delete Match[Symbol.hasInstance];
+		if (i === 4) Object.defineProperty(bound, Symbol.hasInstance, { value: undefined });
+		if (i === 5) Object.defineProperty(Match, Symbol.hasInstance, { value: undefined });
+		const item = i === 6 ? new Match() : sample;
+		results += Number(item instanceof Match) + "/" + Number(item instanceof bound) + " ";
+	}
+	show("method activation " + depth, results + calls);
+}
+instanceActivations(1);
+
 console.log(lines.join("\n"));

@@ -14,7 +14,7 @@ import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 interface AccessorSite {
 	readonly instruction: CoreInstructionId;
 	readonly target: CoreFunctionId;
-	readonly setter: boolean;
+	readonly kind: "getter" | "setter" | "has-instance";
 }
 
 function accessorSites(
@@ -25,13 +25,39 @@ function accessorSites(
 ): Array<AccessorSite> {
 	const sites: Array<AccessorSite> = [];
 	let loopBlocks: Set<CoreBlockId> | undefined;
+	const inLoop = (instruction: CoreInstructionId) => {
+		loopBlocks ??= new Set(
+			buildCoreControlFlow(program, fn.id).loops.flatMap((loop) => [...loop.blocks]),
+		);
+		return loopBlocks.has(fn.instructionBlock(instruction));
+	};
 	for (const instruction of fn.instructionIds()) {
 		const header = fn.instructionHeader(instruction);
 		if (typeof header === "string") continue;
 		const opcode = header.opcode;
-		if (opcode !== "loadPropertyStatic" && opcode !== "storePropertyStatic") continue;
-		const setter = opcode === "storePropertyStatic";
+		if (
+			(opcode !== "binary" || hints.hasInstanceTarget === undefined) &&
+			opcode !== "loadPropertyStatic" &&
+			opcode !== "storePropertyStatic"
+		)
+			continue;
 		const attributes = fn.instructionAttributes(instruction);
+		if (
+			attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true ||
+			fn.instructionEffectRefinement(instruction) !== undefined ||
+			fn.instructionKind(fn.blockTerminator(fn.instructionBlock(instruction))) === "guard"
+		)
+			continue;
+		if (opcode === "binary") {
+			if (attributes.operator !== "instanceof" || hints.hasInstanceTarget === undefined)
+				continue;
+			const rhs = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1);
+			const target = hints.hasInstanceTarget(fn, rhs);
+			if (target !== undefined && inLoop(instruction))
+				sites.push({ instruction, target, kind: "has-instance" });
+			continue;
+		}
+		const setter = opcode === "storePropertyStatic";
 		const stringIndex = attributes.stringIndex;
 		if (typeof stringIndex !== "number") continue;
 		let target = setter
@@ -42,41 +68,25 @@ function accessorSites(
 					stringIndex,
 				);
 		if (target === undefined) {
-			loopBlocks ??= new Set(
-				buildCoreControlFlow(program, fn.id).loops.flatMap((loop) => [...loop.blocks]),
-			);
-			if (
-				!loopBlocks.has(fn.instructionBlock(instruction)) ||
-				hints.ordinary.has(stringIndex)
-			)
-				continue;
+			if (!inLoop(instruction) || hints.ordinary.has(stringIndex)) continue;
 			const targets = (setter ? hints.setters : hints.getters).get(stringIndex);
 			if (targets?.length !== 1 || !accessible(targets[0]!)) continue;
 			target = targets[0]!;
 		}
 		if (
-			attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true ||
 			attributes.knownOwnSlot !== undefined ||
-			fn.instructionEffectRefinement(instruction) !== undefined ||
-			fn.instructionKind(fn.blockTerminator(fn.instructionBlock(instruction))) ===
-				"guard" ||
 			(!setter &&
 				fn.valueRepresentation(
 					fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction)),
 				) !== "boxed")
 		)
 			continue;
-		sites.push({ instruction, target, setter });
+		sites.push({ instruction, target, kind: setter ? "setter" : "getter" });
 	}
 	return sites;
 }
 
-/**
- * Splits a static access into a probe for the class accessor its name hints at:
- * a hit calls that accessor with the receiver, as [[Get]] and [[Set]] would, and
- * the call's hinted target lets the cross-call transforms inline it; a miss runs
- * the original access unchanged.
- */
+/** A probe hit calls the method the receiver actually supplied. A miss evaluates the original operation once. */
 function exposeAccessorSite(
 	fn: CoreFunctionStore,
 	editor: CoreEditor,
@@ -87,11 +97,17 @@ function exposeAccessorSite(
 	const originalTerminator = fn.blockTerminator(block);
 	const sourcePosition = fn.instructionSourcePosition(instruction);
 	const operandStart = fn.kernel.instructionOperandStart(instruction);
-	const receiver = fn.kernel.operandAt(operandStart);
-	const stored = site.setter ? fn.kernel.operandAt(operandStart + 1) : undefined;
-	const result = site.setter
-		? undefined
-		: fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
+	const operands = Array.from(
+		{ length: fn.kernel.instructionOperandCount(instruction) },
+		(_, i) => fn.kernel.operandAt(operandStart + i),
+	);
+	const instance = site.kind === "has-instance";
+	const receiver = operands[instance ? 1 : 0]!;
+	const argument = instance ? operands[0] : operands[1];
+	const result =
+		site.kind === "setter"
+			? undefined
+			: fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 	const tail: Array<CoreInstructionId> = [];
 	for (
 		let next = fn.instructionNext(instruction);
@@ -102,7 +118,7 @@ function exposeAccessorSite(
 	const call = editor.createBlock();
 	const fallback = editor.createBlock();
 	const join = editor.createBlock(
-		result === undefined ? [] : [{ representation: "boxed" }],
+		result === undefined ? [] : [{ representation: fn.valueRepresentation(result) }],
 	);
 	const handler = fn.kernel.blockHandlerBlock(block);
 	if (handler !== undefined) {
@@ -129,7 +145,7 @@ function exposeAccessorSite(
 	editor.replaceInstruction(
 		instruction,
 		fn.instructionOpcodeName(instruction),
-		site.setter ? [receiver, stored!] : [receiver],
+		operands,
 		{
 			attributes: {
 				...fn.instructionAttributes(instruction),
@@ -151,8 +167,10 @@ function exposeAccessorSite(
 		[receiver, key],
 		{
 			attributes: {
-				readKind: site.setter ? "setter" : "getter",
-				stringIndex: fn.instructionAttributes(instruction).stringIndex as number,
+				readKind: site.kind,
+				...(instance
+					? {}
+					: { stringIndex: fn.instructionAttributes(instruction).stringIndex as number }),
 				functionIndex: site.target,
 			},
 			outputRepresentations: ["boxed", "boolean"],
@@ -166,12 +184,24 @@ function exposeAccessorSite(
 		alternate: { block: fallback, arguments: [] },
 		sourcePosition,
 	});
-	const value = editor.appendInstruction(
+	let value = editor.appendInstruction(
 		call,
 		"call",
-		site.setter ? [accessor!, receiver, stored!] : [accessor!, receiver],
+		argument === undefined ? [accessor!, receiver] : [accessor!, receiver, argument],
 		{ outputRepresentations: ["boxed"], sourcePosition },
 	).outputs[0]!;
+	if (instance) {
+		const negated = editor.appendInstruction(call, "unary", [value], {
+			attributes: { operator: "!" },
+			outputRepresentations: ["boolean"],
+			sourcePosition,
+		}).outputs[0]!;
+		value = editor.appendInstruction(call, "unary", [negated], {
+			attributes: { operator: "!" },
+			outputRepresentations: [fn.valueRepresentation(result!)],
+			sourcePosition,
+		}).outputs[0]!;
+	}
 	editor.setTerminator(call, {
 		kind: "jump",
 		edge: { block: join, arguments: result === undefined ? [] : [value] },
@@ -184,10 +214,9 @@ function exposeAccessorSite(
  * call. A method's defining prototype hints at the getter for a read on this.
  * Other receivers need an unambiguous name in a loop to repay the probe.
  *
- * The hints are the program's class accessor definitions when the exposure is
- * created. Exposing again after inlining reaches sites that a small callee's body
- * carried into a caller's loop; a site exposed once leaves only its fallback, which
- * is never exposed again.
+ * Class definitions also nominate an own @@hasInstance method for a loop test.
+ * Exposing again after inlining reaches sites a callee carried into a caller's loop.
+ * Each site retains a marked fallback to prevent repeated exposure.
  */
 export class CoreAccessorCallExposure {
 	readonly #program: CoreProgram;
@@ -199,10 +228,15 @@ export class CoreAccessorCallExposure {
 		this.#hints = coreAccessorHints(program);
 	}
 
-	/** Probes the accessor sites of `functions`, returning the functions it changed. */
+	/** Exposes implicit calls in the supplied functions and returns the functions it changed. */
 	expose(functions: Iterable<CoreFunctionId>): Array<CoreFunctionId> {
 		const hints = this.#hints;
-		if (hints.getters.size === 0 && hints.setters.size === 0) return [];
+		if (
+			hints.getters.size === 0 &&
+			hints.setters.size === 0 &&
+			hints.hasInstanceTarget === undefined
+		)
+			return [];
 		const program = this.#program;
 		const changed: Array<CoreFunctionId> = [];
 		for (const functionId of functions) {

@@ -14771,6 +14771,8 @@ class NativeInstructionEmission {
 		out: string,
 	): string {
 		const receiver = this.boxed(instruction.object);
+		if (instruction.readKind === "has-instance")
+			return `mal_vm_probe_has_instance(vm, ${receiver}, &${out})`;
 		if (
 			instruction.readKind === "named" ||
 			instruction.readKind === "getter" ||
@@ -18722,15 +18724,24 @@ class NativeInstructionEmission {
 			case "GUARD_CLOSURE_ENVIRONMENT": {
 				const owner = instruction.ownerFunctionIndex;
 				const relocation = this.context.relocation;
-				// The frame's own scope can still be absent here; failing sends the call down
-				// its generic path.
-				const scope =
-					this.reps[instruction.callee] !== "boxed" ||
-					owner === this.context.ownedCaptureFunctionIndex
-						? undefined
-						: this.context.fixedCaptureOwners?.has(owner) === true
-							? captureOwnerName(relocation, owner)
-							: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+				let scope: string | undefined;
+				if (this.reps[instruction.callee] === "boxed") {
+					if (owner === this.context.ownedCaptureFunctionIndex) {
+						// Before materialization env can name an outer activation of this same function.
+						const state =
+							this.context.captureShadow?.plan.states[this.ip] ?? ENVIRONMENT_PRESENT;
+						if ((state & ENVIRONMENT_PRESENT) !== 0)
+							scope =
+								state === ENVIRONMENT_PRESENT
+									? "env"
+									: "(__capture_env_ready ? env : nullptr)";
+					} else {
+						scope =
+							this.context.fixedCaptureOwners?.has(owner) === true
+								? captureOwnerName(relocation, owner)
+								: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+					}
+				}
 				return [
 					this.storeBoolean(
 						instruction.dst,

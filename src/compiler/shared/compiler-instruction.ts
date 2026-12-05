@@ -69,7 +69,8 @@ export type CompilerExactCollectionBrand = "Map" | "Set" | "WeakMap" | "WeakSet"
 /**
  * Non-observable read probes, in wire order. Named, getter, and setter probes name
  * a static property and own a property cache row; getter and setter probes answer
- * the accessor a static load or store would call, without calling it.
+ * the accessor a static load or store would call. The has-instance probe reads an
+ * own data method without invoking any getter or proxy trap.
  */
 export const PROBE_READ_KINDS = [
 	"private",
@@ -77,6 +78,7 @@ export const PROBE_READ_KINDS = [
 	"indexed",
 	"getter",
 	"setter",
+	"has-instance",
 ] as const;
 export type ProbeReadKind = (typeof PROBE_READ_KINDS)[number];
 export type NamedProbeReadKind = "named" | "getter" | "setter";
