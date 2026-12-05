@@ -15770,10 +15770,10 @@ class NativeInstructionEmission {
 			: "nullptr";
 		if (instruction.operation === "Array.prototype.push") {
 			const receiver = this.boxedOperand(instruction.thisValue);
-			const pushed = [
-				`r${instruction.dst} = mal_builtin_array_push_contained(vm, ${receiver}, ${argsExpr}, ${instruction.arguments.length});`,
-				this.throwCheck(),
-			];
+			const pushed = this.boxedLoad(
+				instruction.dst,
+				`mal_builtin_array_push_contained(vm, ${receiver}, ${argsExpr}, ${instruction.arguments.length})`,
+			);
 			if (instruction.arguments.length !== 1) return [...pushed, this.callPoll()];
 			return [
 				`if (mal_vm_array_contained_push_one(${receiver}, ${this.boxedOperand(instruction.arguments[0]!)})) {`,

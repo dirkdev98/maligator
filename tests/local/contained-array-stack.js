@@ -29,6 +29,18 @@ function multipleAndExtraArguments() {
 	return stack.pop() === 2 && stack.pop() === 1 && stack.length === 0;
 }
 
+function numericPushLengths() {
+	const singles = [];
+	const pairs = [];
+	let singleTotal = 0;
+	let pairTotal = 0;
+	for (let i = 0; i < 25; i++) {
+		singleTotal += singles.push(i);
+		pairTotal += pairs.push(i, i);
+	}
+	return singleTotal === 325 && pairTotal === 650;
+}
+
 function initiallyDenseFrames() {
 	const stack = [{ value: 1, next: 0 }];
 	let total = 0;
@@ -81,6 +93,7 @@ function escapedAndShadowed() {
 
 assert(drain(4000), "drain");
 assert(multipleAndExtraArguments(), "multiple arguments");
+assert(numericPushLengths(), "numeric push results across growth");
 assert(initiallyDenseFrames(), "initial dense frames");
 assert(holesStaySemantic(), "holes");
 assert(sparseWriteBeforePop(), "sparse write");
