@@ -3934,8 +3934,9 @@ interface ReadContext {
 
 // Every context runs `beforeRead` and then evaluates the operation exactly once, from a
 // single source position, and passes its value or exception through unchanged. None
-// applies a destructuring default, `??` or `||`, or awaits, so a returned promise reaches
-// the awaiting loop as is. Index 0 is the plain read that reductions fall back to.
+// applies `??` or `||`, or a default that the operation's value could trigger, or awaits,
+// so a returned promise reaches the awaiting loop as is. Index 0 is the plain read that
+// reductions fall back to.
 export const readContexts: ReadonlyArray<ReadContext> = [
 	{
 		name: "plain",
@@ -4114,19 +4115,76 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     return ctxOut;
   }`,
 	},
+	{
+		name: "try-catch",
+		render: (before, operation) => `function read() {
+    ${before}try { return (${operation}); } catch (ctxError) { throw ctxError; }
+  }`,
+	},
+	{
+		name: "computed-key",
+		render: (before, operation) => `let ctxTurn = 0;
+  function read() {
+    ${before}const ctxKey = ctxTurn++ & 1 ? "beta" : "alpha";
+    const ctxRecord = { [ctxKey]: (${operation}) };
+    return ctxRecord[ctxKey];
+  }`,
+	},
+	{
+		// The counter stays within 0..3, so both conditions are always false.
+		name: "nested-ternary",
+		render: (before, operation) => `let ctxDepth = 0;
+  function read() {
+    ${before}ctxDepth = (ctxDepth + 1) & 3;
+    return ctxDepth > 3 ? 0 : ctxDepth < 0 ? "" : (${operation});
+  }`,
+	},
+	{
+		// An arrow function shares `this`, `arguments`, `new.target` and the scope a direct
+		// eval sees with `read`, so the operation doesn't move.
+		name: "immediate-closure",
+		render: (before, operation) =>
+			`function read() { ${before}return (() => (${operation}))(); }`,
+	},
+	{
+		// `read` calls ctxRead without an argument, so the default always evaluates the
+		// operation. `beforeRead` holds only statements, which stay in `read`.
+		name: "default-parameter",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `function ctxRead(ctxValue = (${operation})) { return ctxValue; }
+  function read() { ${before}return ctxRead(); }`,
+	},
+	{
+		name: "object-getter",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `const ctxSource = { get value() { ${before}return (${operation}); } };
+  function read() { return ctxSource.value; }`,
+	},
 ];
 
 interface CallPath {
 	name: string;
+	// Calls `read` as a detached value or as another object's method, so it receives
+	// another `this` than the direct call gives it.
+	detaches?: true;
 	setup?: (targets: ReadonlyArray<string>) => string;
 	call: (target: string, part: number) => string;
 	// Calls the path with a second function each iteration; it adds to `ctxWork`.
 	alternate?: string;
+	// The call itself adds to `ctxWork`.
+	work?: true;
 }
 
 function helperFrames(depth: number): CallPath {
 	return {
 		name: `helpers-${depth}`,
+		detaches: true,
 		setup: () =>
 			Array.from({ length: depth }, (_, i) =>
 				i === 0
@@ -4145,6 +4203,7 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	helperFrames(3),
 	{
 		name: "polymorphic-site",
+		detaches: true,
 		setup: () => `function ctxInvoke(target) { return target(); }
   function ctxOther() { return "other"; }`,
 		call: (target) => `ctxInvoke(${target})`,
@@ -4152,6 +4211,7 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	},
 	{
 		name: "class-instance",
+		detaches: true,
 		setup: (targets) => `class CtxDriver {
     constructor(target) { this.target = target; }
     run() { return this.target(); }
@@ -4172,6 +4232,27 @@ export const callPaths: ReadonlyArray<CallPath> = [
 		setup: (targets) =>
 			`const ctxReaders = [${targets.map((target) => `() => ${target}()`).join(", ")}];`,
 		call: (_, part) => `ctxReaders[${part}]()`,
+	},
+	{ name: "optional-call", call: (target) => `${target}?.()` },
+	{
+		name: "spread-call",
+		setup: () => "const ctxNoArgs = [];",
+		call: (target) => `${target}(...ctxNoArgs)`,
+	},
+	{
+		name: "destructured",
+		detaches: true,
+		setup: (targets) =>
+			targets
+				.map((target, i) => `const { read: ctxRead${i} } = { read: ${target} };`)
+				.join("\n  "),
+		call: (_, part) => `ctxRead${part}()`,
+	},
+	{
+		// Folding the captured index into `ctxWork` observes each iteration's own binding.
+		name: "per-iteration-closure",
+		work: true,
+		call: (target) => `(() => (ctxWork = (ctxWork + i) | 0, ${target}()))()`,
 	},
 ];
 
@@ -4369,8 +4450,9 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const contexts = sensitive.map((s) =>
 		choose(s ? readContexts.filter((context) => !context.moves) : readContexts),
 	);
-	// Every path but the direct call changes the `this` value `read` receives.
-	const callPath = choose(sensitive.some(Boolean) ? callPaths.slice(0, 1) : callPaths);
+	const callPath = choose(
+		sensitive.some(Boolean) ? callPaths.filter((path) => !path.detaches) : callPaths,
+	);
 	const work = choose(interleavedWork);
 	const consumer = choose(resultConsumers);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
@@ -4401,7 +4483,8 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
 		};
 	});
-	const tracksWork = !!callPath.alternate || work !== interleavedWork[0];
+	const tracksWork =
+		!!callPath.alternate || !!callPath.work || work !== interleavedWork[0];
 	const consumes = consumer !== resultConsumers[0];
 	const consumerLocals = consumes
 		? [
