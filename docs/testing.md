@@ -872,6 +872,17 @@ cases await the collecting pipeline or read the iterator to completion before
 recording its chunks. Combined cases run both families in each iteration and
 change only the left family's state between phases.
 
+Each case also draws a shape around its operations: the statement or expression
+context `read()` evaluates the operation in, such as a switch, a labeled loop,
+destructuring, a class member, a closure or a generator; the call path from the
+measured loop to `read()`, such as helper frames, a polymorphic call site or a method;
+and optional cheap work between reads that feeds an observed checksum. A shape
+evaluates the operation once and passes its value or exception through unchanged, so
+the case observes what the plain shape observes: `read()` returning the operation,
+called directly. Contexts that move the operation into another function skip
+operations that mention `this`, `arguments` or `eval`. The work stays under the
+slowdown bars on its own, so a slowdown points at the operation or its shape.
+
 The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
 with receivers and argument roles. The same seed selects a member, its inputs and the
 inputs that change after warmup. Mutating operations that need fresh inputs recreate

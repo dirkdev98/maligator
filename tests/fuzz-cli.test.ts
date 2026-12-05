@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { batch, batchSucceeded, discoveryCase } from "../scripts/fuzz/batch.ts";
-import { familyNames, generate } from "../scripts/fuzz/generator.ts";
+import {
+	callPaths,
+	familyNames,
+	generate,
+	interleavedWork,
+	readContexts,
+} from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { writeProgram } from "../scripts/fuzz/program.ts";
 import { classify, compare, FuzzDeadlineError } from "../scripts/fuzz/runner.ts";
@@ -56,10 +62,10 @@ function pairedCase(left: Program, right: Program) {
 		rightFamily,
 		left.choices[1]!,
 		right.choices[1]!,
-		...left.choices.slice(left.fixedChoices, -2),
-		...right.choices.slice(right.fixedChoices, -2),
-		0,
-		0,
+		...left.choices.slice(left.fixedChoices, left.shapeChoices![0]),
+		...right.choices.slice(right.fixedChoices, right.shapeChoices![0]),
+		// Plain reads called directly without interleaved work, in the shortest loop.
+		...Array<number>(6).fill(0),
 	];
 	// Each recipe entry may only reduce the original choice at that position.
 	for (const { seed, program } of generatedCases(131_072)) {
@@ -338,6 +344,64 @@ it("repeats the ordinary and amplified Node observations for every family", () =
 	}
 	expect(covered).toEqual(new Set(familyNames));
 });
+
+function caseDrawingEveryShape(kind: (program: Program) => boolean) {
+	const last = [readContexts, callPaths, interleavedWork].map(
+		(options) => options.length - 1,
+	);
+	for (const entry of generatedCases(131_072)) {
+		const { program } = entry;
+		if (
+			program.family !== "combined" &&
+			kind(program) &&
+			program.shapeChoices!.every((slot, i) => program.choices[slot] === last[i])
+		)
+			return entry;
+	}
+	throw new Error("No generated case draws the last of every shape choice");
+}
+
+function reshaped(seed: number, program: Program, shape: Array<number>) {
+	const recipe = [...program.choices];
+	for (const [i, slot] of program.shapeChoices!.entries()) recipe[slot] = shape[i]!;
+	return generate(seed, recipe);
+}
+
+it.each([
+	[
+		"synchronous",
+		(p: Program) => !p.files && !p.source.includes("async function scenario("),
+	],
+	["async", (p: Program) => p.source.includes("async function scenario(")],
+	["module", (p: Program) => Object.keys(p.files ?? {}).some((f) => f.endsWith(".mjs"))],
+] as const)(
+	"keeps the %s scenario's observations under every read context, call path and interleaved work",
+	(_, kind) => {
+		const { seed, program } = caseDrawingEveryShape(kind);
+		const plain = reshaped(seed, program, [0, 0, 0]);
+		// Shapes may add their own bookkeeping rows; the scenario's rows must not change.
+		const observed = (p: Program) => {
+			const { stdout, stderr } = measure(p);
+			return [stdout, stderr].map((text) =>
+				text.split("\n").filter((row) => plain.labels.includes(row.split("=")[0]!)),
+			);
+		};
+		const expected = observed(plain);
+		expect(expected.map((rows) => rows.length)).toEqual([
+			plain.labels.length,
+			plain.labels.length,
+		]);
+		const shapes = [
+			...readContexts.slice(1).map((_, i) => [i + 1, 0, 0]),
+			...callPaths.slice(1).map((_, i) => [0, i + 1, 0]),
+			...interleavedWork.slice(1).map((_, i) => [0, 0, i + 1]),
+		];
+		for (const shape of shapes) {
+			const shaped = reshaped(seed, program, shape);
+			expect(observed(shaped), shaped.shape).toEqual(expected);
+		}
+	},
+);
 
 it("retains successful RegExp tests when the final global match misses", () => {
 	const output = runNode(

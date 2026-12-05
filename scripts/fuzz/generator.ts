@@ -3922,6 +3922,288 @@ async function roundTripChunks() {
 export const maxPhaseIterations = 262144;
 export const familyNames = [...families.map((family) => family.name), "combined"];
 
+interface ReadContext {
+	name: string;
+	// Evaluates the operation in a function other than `read`, which rebinds `this`,
+	// `arguments`, `new.target` and a direct eval's scope.
+	moves?: true;
+	// Bookkeeping the context keeps beside the operation, observed with the scenario.
+	observe?: string;
+	render: (before: string, operation: string) => string;
+}
+
+// Every context runs `beforeRead` and then evaluates the operation exactly once, from a
+// single source position, and passes its value or exception through unchanged. None
+// applies a destructuring default, `??` or `||`, or awaits, so a returned promise reaches
+// the awaiting loop as is. Index 0 is the plain read that reductions fall back to.
+export const readContexts: ReadonlyArray<ReadContext> = [
+	{
+		name: "plain",
+		render: (before, operation) => `function read() { ${before}return ${operation}; }`,
+	},
+	{
+		name: "switch",
+		observe: "ctxPath",
+		render: (before, operation) => `let ctxTicks = 0, ctxPath = 0;
+  function read() {
+    ${before}let ctxOut;
+    switch (ctxTicks++ % 3) {
+      case 0:
+        ctxPath += 1;
+      case 1:
+        ctxPath += 2;
+      default:
+        ctxOut = (${operation});
+    }
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "labeled-loop",
+		render: (before, operation) => `function read() {
+    ${before}let ctxOut;
+    ctxOuter: for (let ctxI = 0; ctxI < 2; ctxI++) {
+      for (let ctxJ = 0; ; ctxJ++) {
+        if (ctxJ < ctxI) continue;
+        if (ctxI === 0) continue ctxOuter;
+        ctxOut = (${operation});
+        break ctxOuter;
+      }
+    }
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "do-while",
+		render: (before, operation) => `function read() {
+    ${before}let ctxOut, ctxRuns = 0;
+    do ctxOut = (${operation});
+    while (++ctxRuns < 1);
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "for-of",
+		render: (before, operation) => `function read() {
+    ${before}let ctxOut;
+    for (const ctxItem of [0]) ctxOut = (${operation});
+    return ctxOut;
+  }`,
+	},
+	{
+		// The break keeps one iteration even if a scenario adds enumerable inherited keys.
+		name: "for-in",
+		render: (before, operation) => `function read() {
+    ${before}let ctxOut;
+    for (const ctxKey in { only: 0 }) { ctxOut = (${operation}); break; }
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "try-finally",
+		observe: "ctxSettled",
+		render: (before, operation) => `let ctxSettled = 0;
+  function read() {
+    ${before}try { return (${operation}); } finally { ctxSettled++; }
+  }`,
+	},
+	{
+		name: "nested-blocks",
+		render: (before, operation) => `function read() {
+    ${before}const ctxValue = 0;
+    {
+      let ctxValue = (${operation});
+      {
+        const ctxCopy = ctxValue;
+        { const ctxValue = ctxCopy; return ctxValue; }
+      }
+    }
+  }`,
+	},
+	{
+		name: "comma-conditional",
+		render: (before, operation) => `let ctxSeen = 0;
+  function read() { ${before}return (ctxSeen++, ctxSeen > 0 ? (${operation}) : ctxSeen); }`,
+	},
+	{
+		// The holder drops the value after each read so it outlives the read no longer than
+		// in the plain shape.
+		name: "optional-holder",
+		render: (before, operation) => `const ctxHolder = { inner: null, missing: null };
+  function read() {
+    ${before}ctxHolder.inner = { value: (${operation}) };
+    const ctxOut = ctxHolder?.inner?.value;
+    ctxHolder.inner = ctxHolder.missing?.inner;
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "destructuring",
+		render: (before, operation) => `function read() {
+    ${before}let ctxOut;
+    ({ list: [ctxOut] } = { list: [(${operation})] });
+    return ctxOut;
+  }`,
+	},
+	{
+		name: "spread",
+		render: (before, operation) => `function read() {
+    ${before}const ctxList = [0, ...[(${operation})]];
+    return ctxList[1];
+  }`,
+	},
+	{
+		name: "class-method",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `class CtxReader { read() { ${before}return (${operation}); } }
+  const ctxReader = new CtxReader();
+  function read() { return ctxReader.read(); }`,
+	},
+	{
+		name: "class-getter",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `class CtxReader { get value() { ${before}return (${operation}); } }
+  const ctxReader = new CtxReader();
+  function read() { return ctxReader.value; }`,
+	},
+	{
+		name: "class-static",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `class CtxReader { static read() { ${before}return (${operation}); } }
+  function read() { return CtxReader.read(); }`,
+	},
+	{
+		name: "class-private",
+		moves: true,
+		render: (before, operation) => `class CtxReader {
+    #read() { ${before}return (${operation}); }
+    read() { return this.#read(); }
+  }
+  const ctxReader = new CtxReader();
+  function read() { return ctxReader.read(); }`,
+	},
+	{
+		name: "closure",
+		moves: true,
+		render: (before, operation) => `function ctxMakeReader() {
+    let ctxCount = 0;
+    return () => { ctxCount++; ${before}return (${operation}); };
+  }
+  const ctxReadClosure = ctxMakeReader();
+  function read() { return ctxReadClosure(); }`,
+	},
+	{
+		name: "generator",
+		moves: true,
+		render: (
+			before,
+			operation,
+		) => `function* ctxProduce() { ${before}yield (${operation}); }
+  function read() {
+    let ctxOut;
+    for (const ctxValue of ctxProduce()) ctxOut = ctxValue;
+    return ctxOut;
+  }`,
+	},
+];
+
+interface CallPath {
+	name: string;
+	setup?: (targets: ReadonlyArray<string>) => string;
+	call: (target: string, part: number) => string;
+	// Calls the path with a second function each iteration; it adds to `ctxWork`.
+	alternate?: string;
+}
+
+function helperFrames(depth: number): CallPath {
+	return {
+		name: `helpers-${depth}`,
+		setup: () =>
+			Array.from({ length: depth }, (_, i) =>
+				i === 0
+					? "function ctxHop1(target) { return target(); }"
+					: `function ctxHop${i + 1}(target) { return ctxHop${i}(target); }`,
+			).join("\n  "),
+		call: (target) => `ctxHop${depth}(${target})`,
+	};
+}
+
+// How the sample loop reaches each part's `read`. A target is the part's read function.
+export const callPaths: ReadonlyArray<CallPath> = [
+	{ name: "direct", call: (target) => `${target}()` },
+	helperFrames(1),
+	helperFrames(2),
+	helperFrames(3),
+	{
+		name: "polymorphic-site",
+		setup: () => `function ctxInvoke(target) { return target(); }
+  function ctxOther() { return "other"; }`,
+		call: (target) => `ctxInvoke(${target})`,
+		alternate: "ctxWork = (ctxWork + ctxInvoke(ctxOther).length) | 0;",
+	},
+	{
+		name: "class-instance",
+		setup: (targets) => `class CtxDriver {
+    constructor(target) { this.target = target; }
+    run() { return this.target(); }
+  }
+  ${targets.map((target, i) => `const ctxDriver${i} = new CtxDriver(${target});`).join("\n  ")}`,
+		call: (_, part) => `ctxDriver${part}.run()`,
+	},
+	{
+		name: "object-method",
+		setup: (targets) =>
+			targets
+				.map((target, i) => `const ctxApi${i} = { invoke() { return ${target}(); } };`)
+				.join("\n  "),
+		call: (_, part) => `ctxApi${part}.invoke()`,
+	},
+	{
+		name: "array-closure",
+		setup: (targets) =>
+			`const ctxReaders = [${targets.map((target) => `() => ${target}()`).join(", ")}];`,
+		call: (_, part) => `ctxReaders[${part}]()`,
+	},
+];
+
+interface InterleavedWork {
+	name: string;
+	step: string;
+}
+
+// Cheap, deterministic work between reads. It feeds `ctxWork`, which the program
+// observes, so it stays live. Each kind must stay under the slowdown bars on its own:
+// work that crosses them, such as `push` and `pop` on a local array, files a slowdown
+// for every cheap operation it accompanies instead of pointing at one.
+export const interleavedWork: ReadonlyArray<InterleavedWork> = [
+	{ name: "none", step: "" },
+	{
+		name: "object-literal",
+		step: "const ctxEntry = { index: i, previous: ctxWork & 7 }; ctxWork = (ctxWork + ctxEntry.index + ctxEntry.previous) | 0;",
+	},
+	{
+		name: "array-literal",
+		step: "const ctxPair = [i, ctxWork & 3]; ctxWork = (ctxWork * 3 + ctxPair[0] + ctxPair[1]) | 0;",
+	},
+	{
+		name: "string-concat",
+		step: 'const ctxText = "w" + (i & 7) + ":" + ctxWork; ctxWork = (ctxWork + ctxText.length) | 0;',
+	},
+];
+
+// Text that reads differently when the operation moves to another function or `read`
+// is called with another receiver.
+const receiverSensitive = /\b(?:this|arguments|eval)\b|\bnew\.target\b/;
+
 export interface Program {
 	source: string;
 	files?: Record<string, string>;
@@ -3941,15 +4223,26 @@ export interface Program {
 	// Older standalone generators return only the correctness workload.
 	transitionKind?: string;
 	transition?: string;
+	// A readable label of the read contexts, call path and interleaved work around the
+	// operation. Historical generators recorded none and always used the plain shape.
+	shape?: string;
+	// Recipe positions of the shape choices; zeroing all of them yields the plain shape.
+	shapeChoices?: Array<number>;
 	choices: Array<number>;
 	labels: Array<string>;
 }
 
-function component(scenario: Scenario, operation: string, side?: "left" | "right") {
+function component(
+	scenario: Scenario,
+	operation: string,
+	context: ReadContext,
+	side?: "left" | "right",
+) {
 	const fields: Array<Observation> = [
 		["result", scenario.result ?? "result"],
 		["error", "error"],
 		...scenario.observations,
+		...(context.observe ? [["context", context.observe] as Observation] : []),
 	];
 	const labels = fields.map(([field]) => (side ? `${side}.${field}` : field));
 	const observe = fields
@@ -3957,16 +4250,17 @@ function component(scenario: Scenario, operation: string, side?: "left" | "right
 		.join("\n      ");
 	const setup = `let calls = 0;
   ${scenario.setup}
-  function read() { ${scenario.beforeRead ? `${scenario.beforeRead} ` : ""}return ${operation}; }`;
+  ${context.render(scenario.beforeRead ? `${scenario.beforeRead} ` : "", operation)}`;
 	const change = side === "left" ? `change() { ${scenario.transition} },` : "";
 	const cleanup =
 		side === "left" && scenario.cleanup ? `cleanup() { ${scenario.cleanup} },` : "";
-	const read = `${scenario.async ? "await " : ""}${side ? `${side}.` : ""}read()`;
 	const result = side ? `${side}Result` : "result";
 	const error = side ? `${side}Error` : "error";
 	return {
 		labels,
-		read,
+		target: side ? `${side}.read` : "read",
+		result,
+		error,
 		setup: side
 			? `const ${side} = (() => {
     ${setup}
@@ -3974,7 +4268,6 @@ function component(scenario: Scenario, operation: string, side?: "left" | "right
   })();`
 			: setup,
 		locals: `let ${result}, ${error};`,
-		step: `try { ${result} = ${read}; } catch (e) { ${error} = e.name; }`,
 		emit: side ? `${side}.observe(phase, timed, ${result}, ${error});` : observe,
 	};
 }
@@ -4007,29 +4300,70 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		? [first, choose(families.filter((f) => f !== first))]
 		: [first];
 	const operations = participants.map((f) => choose(f.operations));
-	// Changing a participant or its operation can change the shape of the remaining recipe.
+	// Changing a participant or its operation can change the length and bounds of the
+	// remaining recipe.
 	const fixedChoices = choices.length;
 	const scenarios = participants.map((f, i) => f.scenario(choose, operations[i]!));
+	const measured = scenarios.map((s, i) => s.operation ?? operations[i]!);
 	const evalEnabled = scenarios.some((s) => s.eval);
 	const intlEnabled = scenarios.some((s) => s.intl);
 	// A reduction keeps its engine policy even when every scenario choice is zeroed.
 	const mutable =
 		participants.some((f) => f.primordials === "mutable") ||
 		((evalEnabled || intlEnabled) && seed % 2 === 1);
-	const parts = scenarios.map((scenario, i) =>
-		component(
-			scenario,
-			scenario.operation ?? operations[i]!,
-			combined ? (i === 0 ? "left" : "right") : undefined,
-		),
+	// The shape options may depend only on what the fixed choices decide, such as the code
+	// `read()` evaluates. Reducing a scenario choice then keeps every shape choice within
+	// its bounds.
+	const shapeStart = choices.length;
+	const sensitive = scenarios.map((scenario, i) =>
+		receiverSensitive.test(`${scenario.beforeRead ?? ""} ${measured[i]!}`),
 	);
+	const contexts = sensitive.map((s) =>
+		choose(s ? readContexts.filter((context) => !context.moves) : readContexts),
+	);
+	// Every path but the direct call changes the `this` value `read` receives.
+	const callPath = choose(sensitive.some(Boolean) ? callPaths.slice(0, 1) : callPaths);
+	const work = choose(interleavedWork);
+	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
+	const sides = ["left", "right"] as const;
+	const shape =
+		[
+			...contexts.flatMap((context, i) =>
+				context === readContexts[0]
+					? []
+					: [`${combined ? `${sides[i]} ` : ""}read in ${context.name}`],
+			),
+			...(callPath === callPaths[0] ? [] : [`called via ${callPath.name}`]),
+			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
+		].join(", ") || "plain";
+	const parts = scenarios.map((scenario, i) => {
+		const part = component(
+			scenario,
+			measured[i]!,
+			contexts[i]!,
+			combined ? sides[i] : undefined,
+		);
+		const read = `${scenario.async ? "await " : ""}${callPath.call(part.target, i)}`;
+		return {
+			...part,
+			read,
+			step: `try { ${part.result} = ${read}; } catch (e) { ${part.error} = e.name; }`,
+		};
+	});
+	const tracksWork = !!callPath.alternate || work !== interleavedWork[0];
+	const shapeSetup = [
+		...(tracksWork ? ["let ctxWork = 0;"] : []),
+		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
+	];
+	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
 	const rounds = choose([4, 8, 16, 48]);
 	const warmup = choose([0, 8, 16]);
 	if (recipe && recipe.length !== choices.length)
 		throw new Error("Invalid reduction recipe for seed");
-	const labels = ["before", "after"].flatMap((phase) =>
-		parts.flatMap((part) => part.labels.map((field) => `${phase}.${field}`)),
-	);
+	const labels = ["before", "after"].flatMap((phase) => [
+		...parts.flatMap((part) => part.labels.map((field) => `${phase}.${field}`)),
+		...(tracksWork ? [`${phase}.work`] : []),
+	]);
 	const asynchronous = scenarios.some((s) => s.async);
 	const asyncFn = asynchronous ? "async " : "";
 	const wait = asynchronous ? "await " : "";
@@ -4070,7 +4404,7 @@ ${imports ? `${imports}\n` : ""}function observe(label, v, timed) {
   else console.log(label + "=" + text);
 }
 ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(beforeCount, afterCount, calibrate) {
-  ${parts.map((p) => p.setup).join("\n  ")}
+  ${[...parts.map((p) => p.setup), ...shapeSetup].join("\n  ")}
   ${asyncFn}function sample(phase, count) {
     const timed = count > 0;
     let iterations = count || ${rounds};
@@ -4079,14 +4413,14 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
     while (true) {
       const start = timed ? performance.now() : 0;
       for (let i = 0; i < iterations; i++) {
-        ${parts.map((p) => p.step).join("\n        ")}
+        ${[...(between ? [between] : []), ...parts.map((p) => p.step)].join("\n        ")}
       }
       elapsed = timed ? performance.now() - start : 0;
       if (!calibrate || elapsed >= 3 || iterations >= ${maxPhaseIterations}) break;
       iterations *= 4;
     }
     if (!calibrate) {
-      ${parts.map((p) => p.emit).join("\n      ")}
+      ${[...parts.map((p) => p.emit), ...(tracksWork ? ['observe(phase + ".work", ctxWork, timed);'] : [])].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
     }
     return iterations;
@@ -4104,7 +4438,7 @@ ${invocation}
 			setup: [scenario.imports, scenario.resource?.setup, scenario.setup]
 				.filter(Boolean)
 				.join("\n"),
-			operation: scenario.operation ?? operations[i]!,
+			operation: measured[i]!,
 		})),
 		family: combined ? "combined" : first.name,
 		engine: {
@@ -4121,6 +4455,8 @@ ${invocation}
 			? changing.transitionKind
 			: `${first.name}-${changing.transitionKind}`,
 		transition: changing.transition,
+		shape,
+		shapeChoices,
 		fixedChoices,
 		choices,
 		labels,
