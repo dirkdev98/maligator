@@ -4995,6 +4995,59 @@ static MalValue mal_builtin_string_pad_impl(MalVm *vm, MalValue this_value, cons
     return result;
 }
 
+// A result that fits one string cell is written there directly. The text buffer
+// would allocate raw storage, copy it into the string, and free it again, which
+// costs more than the padding itself for typical short widths. Ropes and longer
+// results keep the buffer path. The caller roots `string` and `pad`; segments are
+// read only after the cell allocation, since it may collect.
+static bool mal_builtin_string_pad_cell(
+    MalVm *vm, MalString *string, usize start, usize length, MalString *pad,
+    usize target, bool pad_start, MalValue *out
+) {
+    usize fill_length = target - length;
+    usize pad_length = mal_string_length(pad);
+    usize pad_used = pad_length < fill_length ? pad_length : fill_length;
+    MalStringSegment text;
+    MalStringSegment filler;
+    if (target > MAL_STRING_CELL_LATIN1_CODE_UNITS ||
+        !mal_string_try_get_segment(string, start, length, &text) ||
+        !mal_string_try_get_segment(pad, 0, pad_used, &filler)) {
+        return false;
+    }
+    // Flat strings stay compact: the result is UTF-16 only when a unit it
+    // actually copies lies above Latin-1.
+    bool wide = (!text.latin1 && !mal_utf16_units_fit_latin1(text.utf16_units, length)) ||
+        (!filler.latin1 && !mal_utf16_units_fit_latin1(filler.utf16_units, pad_used));
+    if (wide && target > MAL_STRING_CELL_CODE_UNITS) return false;
+    MalString *result = wide ? mal_string_new_utf16_cell(&vm->heap, target)
+        : mal_string_new_latin1_cell(&vm->heap, target);
+    if (!mal_string_try_get_segment(string, start, length, &text) ||
+        !mal_string_try_get_segment(pad, 0, pad_used, &filler)) {
+        abort();
+    }
+    usize text_at = pad_start ? fill_length : 0;
+    usize fill_at = pad_start ? 0 : length;
+    if (wide) {
+        c16 *write = mal_string_inline_utf16(result);
+        for (usize i = 0; i < length; i++) {
+            write[text_at + i] = mal_string_segment_code_unit_at(&text, i);
+        }
+        for (usize i = 0; i < fill_length; i++) {
+            write[fill_at + i] = mal_string_segment_code_unit_at(&filler, i % pad_used);
+        }
+    } else {
+        u8 *write = mal_string_inline_latin1(result);
+        for (usize i = 0; i < length; i++) {
+            write[text_at + i] = (u8) mal_string_segment_code_unit_at(&text, i);
+        }
+        for (usize i = 0; i < fill_length; i++) {
+            write[fill_at + i] = (u8) mal_string_segment_code_unit_at(&filler, i % pad_used);
+        }
+    }
+    *out = mal_value_from_string(result);
+    return true;
+}
+
 MalValue mal_builtin_string_pad_range_to_length(
     MalVm *vm, MalString *string, usize start, usize length,
     f64 target_length, MalValue filler, bool pad_start
@@ -5032,6 +5085,11 @@ MalValue mal_builtin_string_pad_range_to_length(
         goto done;
     }
     usize fill_length = target - length;
+    string = mal_value_to_string(roots[0]);
+    pad = mal_value_to_string(roots[1]);
+    if (mal_builtin_string_pad_cell(vm, string, start, length, pad, target, pad_start, &result)) {
+        goto done;
+    }
     MalTextBuffer output = {.heap = &vm->heap};
     mal_text_buffer_hint_capacity(&output, target);
     string = mal_value_to_string(roots[0]);

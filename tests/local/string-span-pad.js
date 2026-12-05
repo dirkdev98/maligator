@@ -71,6 +71,9 @@ if (["range", "split", "regexp", "nested"].includes(mode)) {
 			rows.push(visit(source(text), target, "😀x", target === 1));
 	for (const filler of [undefined, "", "_", "😀x", null, false, 12n])
 		rows.push(visit(source("ab"), 7, filler, true));
+	// A UTF-16 parent or filler whose copied units all fit Latin-1.
+	rows.push(visit(source("ab") + "Ā", 6, "_", true));
+	rows.push(visit(source("ab"), 3, "x😀", true));
 	rows.push(visit(source("ab"), Infinity, "", true));
 	const events = [];
 	const filler = {
