@@ -199,6 +199,23 @@ check(
 	changedEnumerableClone.first === 1 && changedEnumerableClone.second === 2,
 );
 
+const mutatedSiblings = { before: 0, nested: {}, updated: 1, deleted: 2 };
+Object.defineProperty(mutatedSiblings.nested, "trigger", {
+	enumerable: true,
+	get() {
+		mutatedSiblings.updated = 9;
+		delete mutatedSiblings.deleted;
+		return 3;
+	},
+});
+const mutatedSiblingsClone = structuredClone(mutatedSiblings);
+check(
+	"nested getter changes are seen by later siblings",
+	mutatedSiblingsClone.nested.trigger === 3 &&
+		mutatedSiblingsClone.updated === 9 &&
+		!("deleted" in mutatedSiblingsClone),
+);
+
 const transferredBuffer = new Uint8Array([4, 5, 6]).buffer;
 const transferredBufferClone = structuredClone(transferredBuffer, {
 	transfer: [transferredBuffer],

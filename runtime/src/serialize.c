@@ -119,12 +119,41 @@ struct MalSerializedValue {
     const MalSerializeHooks *hooks;
 };
 
+#define ENC_INLINE_ROOTS 64
+#define ENC_INLINE_MEMO 32
+
+// A rooted value stack whose first entries live in the encoder itself.
+typedef struct {
+    MalValue *values;
+    u32 count;
+    u32 capacity;
+    MalRootSpan span;
+    MalValue inline_values[ENC_INLINE_ROOTS];
+} EncRoots;
+
+// Open-addressed identity table from object values to record ids. It keys on raw
+// value bits, so the encoder roots every memoized object: a getter may drop the
+// last other reference, and a collection would let a new object reuse the address.
+typedef struct {
+    MalValue *keys;
+    u32 *ids;
+    u32 mask;
+    u32 count;
+    MalValue inline_keys[ENC_INLINE_MEMO];
+    u32 inline_ids[ENC_INLINE_MEMO];
+} EncMemo;
+
 typedef struct {
     MalVm *vm;
     MalSerializedValue *snap;
     usize capacity;
     u32 resource_capacity;
-    MalMapObject *memo;
+    EncMemo memo;
+    EncRoots memo_roots;
+    // Keys and values of the objects being encoded, one frame per nesting level.
+    EncRoots scratch;
+    // Counts calls that may run JavaScript, which can redefine any property.
+    u64 user_code_calls;
     // Transfer list items read once before encoding: a getter may mutate the
     // caller's array, and every later lookup must match transfer_sources.
     MalRootedValueList transfers;
@@ -139,6 +168,108 @@ static bool enc_fail(SerEncoder *enc, const char *message) {
         enc->error = message;
     }
     return false;
+}
+
+static void enc_roots_init(EncRoots *roots) {
+    roots->values = roots->inline_values;
+    roots->count = 0;
+    roots->capacity = ENC_INLINE_ROOTS;
+    mal_gc_root(&roots->span, roots->values, 0);
+}
+
+static void enc_roots_dispose(EncRoots *roots) {
+    mal_gc_unroot(&roots->span);
+    if (roots->values != roots->inline_values) free(roots->values);
+}
+
+static bool enc_roots_push(SerEncoder *enc, EncRoots *roots, MalValue value) {
+    if (roots->count == roots->capacity) {
+        if (roots->capacity > UINT32_MAX / 2) return enc_fail(enc, "out of memory while serializing");
+        u32 capacity = roots->capacity * 2;
+        MalValue *values = malloc((usize) capacity * sizeof(MalValue));
+        if (values == nullptr) return enc_fail(enc, "out of memory while serializing");
+        memcpy(values, roots->values, (usize) roots->count * sizeof(MalValue));
+        if (roots->values != roots->inline_values) free(roots->values);
+        roots->values = values;
+        roots->capacity = capacity;
+        roots->span.slots = values;
+    }
+    roots->values[roots->count++] = value;
+    roots->span.count = (i32) roots->count;
+    return true;
+}
+
+static void enc_roots_truncate(EncRoots *roots, u32 count) {
+    roots->count = count;
+    roots->span.count = (i32) count;
+}
+
+static void enc_memo_init(EncMemo *memo) {
+    memset(memo->inline_keys, 0, sizeof memo->inline_keys);
+    memo->keys = memo->inline_keys;
+    memo->ids = memo->inline_ids;
+    memo->mask = ENC_INLINE_MEMO - 1;
+    memo->count = 0;
+}
+
+static void enc_memo_dispose(EncMemo *memo) {
+    if (memo->keys == memo->inline_keys) return;
+    free(memo->keys);
+    free(memo->ids);
+}
+
+// Object values are tagged pointers, never the all-zero empty slot.
+static u32 enc_memo_slot(MalValue value, u32 mask) {
+    return (u32) (((value >> 3) * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
+}
+
+static bool enc_memo_find(const EncMemo *memo, MalValue value, u32 *id) {
+    for (u32 i = enc_memo_slot(value, memo->mask);; i = (i + 1) & memo->mask) {
+        if (memo->keys[i] == value) {
+            *id = memo->ids[i];
+            return true;
+        }
+        if (memo->keys[i] == 0) return false;
+    }
+}
+
+static void enc_memo_place(EncMemo *memo, MalValue value, u32 id) {
+    u32 i = enc_memo_slot(value, memo->mask);
+    while (memo->keys[i] != 0) i = (i + 1) & memo->mask;
+    memo->keys[i] = value;
+    memo->ids[i] = id;
+    memo->count++;
+}
+
+static bool enc_memo_insert(SerEncoder *enc, MalValue value, u32 id) {
+    EncMemo *memo = &enc->memo;
+    if ((memo->count + 1) * 2 > memo->mask + 1) {
+        if (memo->mask >= UINT32_MAX / 4) return enc_fail(enc, "out of memory while serializing");
+        u32 capacity = (memo->mask + 1) * 2;
+        MalValue *keys = calloc(capacity, sizeof(MalValue));
+        u32 *ids = malloc((usize) capacity * sizeof(u32));
+        if (keys == nullptr || ids == nullptr) {
+            free(keys);
+            free(ids);
+            return enc_fail(enc, "out of memory while serializing");
+        }
+        MalValue *old_keys = memo->keys;
+        u32 *old_ids = memo->ids;
+        u32 old_capacity = memo->mask + 1;
+        memo->keys = keys;
+        memo->ids = ids;
+        memo->mask = capacity - 1;
+        memo->count = 0;
+        for (u32 i = 0; i < old_capacity; i++) {
+            if (old_keys[i] != 0) enc_memo_place(memo, old_keys[i], old_ids[i]);
+        }
+        if (old_keys != memo->inline_keys) {
+            free(old_keys);
+            free(old_ids);
+        }
+    }
+    enc_memo_place(memo, value, id);
+    return true;
 }
 
 static bool enc_reserve(SerEncoder *enc, usize extra) {
@@ -209,8 +340,8 @@ static bool enc_memoize(SerEncoder *enc, MalValue value) {
         snap->object_count >= enc->limits->max_objects) {
         return enc_fail(enc, "structured clone exceeds the object limit");
     }
-    mal_map_object_set(enc->memo, value, mal_value_from_u32(snap->object_count++));
-    return true;
+    return enc_roots_push(enc, &enc->memo_roots, value) &&
+        enc_memo_insert(enc, value, snap->object_count++);
 }
 
 static bool enc_string(SerEncoder *enc, MalString *string) {
@@ -334,50 +465,56 @@ static bool enc_collection(SerEncoder *enc, MalValue value, bool is_set) {
     return ok;
 }
 
+// StructuredSerialize collects the keys first, then rechecks HasOwnProperty and
+// calls Get per key, because a getter may delete or redefine later keys. Until
+// something that may run JavaScript is called, the pass that collected a data
+// property's key already holds its value, so the per-key lookups are skipped. Only
+// plain objects and arrays reach here, whose own lookups are ordinary.
 static bool enc_properties(SerEncoder *enc, MalValue value) {
-    MalRootedValueList keys;
-    mal_rooted_value_list_init(&keys);
+    EncRoots *scratch = &enc->scratch;
+    u32 base = scratch->count;
     MalPropertyIter iter;
     mal_property_iter_init(&iter, mal_value_to_object(value), MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER);
     MalKey key;
     MalPropertyDesc desc;
-    while (mal_property_iter_next(&iter, &key, &desc)) {
-        if (key.kind != MAL_KEY_SYMBOL) {
-            mal_rooted_value_list_append(&keys, key.value);
-        }
+    bool ok = true;
+    while (ok && mal_property_iter_next(&iter, &key, &desc)) {
+        if (key.kind == MAL_KEY_SYMBOL) continue;
+        // An accessor's value is read later through Get.
+        MalValue data = (desc.flags & MAL_PROPERTY_ACCESSOR) == 0 ? desc.value : mal_value_new_empty();
+        ok = enc_roots_push(enc, scratch, key.value) && enc_roots_push(enc, scratch, data);
     }
-    // The count is patched afterwards: a getter may delete a later key, which
-    // StructuredSerialize then skips (HasOwnProperty is rechecked per key).
+    u64 collected_at = enc->user_code_calls;
+    // The count is patched afterwards: a getter may delete a later key, which is then skipped.
     usize count_at = enc->snap->length;
     u32 written = 0;
-    bool ok = keys.count <= UINT32_MAX && enc_u32(enc, 0);
-    for (usize i = 0; ok && i < keys.count; i++) {
-        MalKey key = mal_key_from_value(keys.values[i]);
-        bool present = false;
-        MalPropertyDesc own;
-        if (!mal_vm_get_own_property(enc->vm, value, key, &present, &own)) {
-            ok = false;
-            break;
+    ok = ok && enc_u32(enc, 0);
+    for (u32 i = base; ok && i < scratch->count; i += 2) {
+        if (enc->user_code_calls != collected_at || mal_value_is_empty(scratch->values[i + 1])) {
+            MalKey own_key = mal_key_from_value(scratch->values[i]);
+            bool present = false;
+            MalPropertyDesc own;
+            if (!mal_vm_get_own_property(enc->vm, value, own_key, &present, &own)) {
+                ok = false;
+                break;
+            }
+            if (!present) continue;
+            enc->user_code_calls++;
+            MalValue property = mal_value_new_undefined();
+            if (!mal_vm_get_property(enc->vm, value, own_key, &property)) {
+                ok = false;
+                break;
+            }
+            // A getter's fresh result stays rooted in this frame until encoded.
+            scratch->values[i + 1] = property;
         }
-        if (!present) {
-            continue;
-        }
-        MalValue property = mal_value_new_undefined();
-        if (!mal_vm_get_property(enc->vm, value, key, &property)) {
-            ok = false;
-            break;
-        }
-        // A getter's fresh result is reachable only from here until memoized.
-        MalRootSpan span;
-        mal_gc_root(&span, &property, 1);
-        ok = enc_value(enc, keys.values[i]) && enc_value(enc, property);
-        mal_gc_unroot(&span);
+        ok = enc_value(enc, scratch->values[i]) && enc_value(enc, scratch->values[i + 1]);
         written++;
     }
     if (ok) {
         memcpy(enc->snap->bytes + count_at, &written, sizeof written);
     }
-    mal_rooted_value_list_dispose(&keys);
+    enc_roots_truncate(scratch, base);
     return ok;
 }
 
@@ -409,6 +546,8 @@ static bool enc_error(SerEncoder *enc, MalValue value) {
     MalValue field = mal_value_new_undefined();
     MalRootSpan span;
     mal_gc_root(&span, &field, 1);
+    // Get and ToString below may run getters or toString.
+    enc->user_code_calls++;
     bool ok = mal_vm_get_property(vm, value, mal_intrinsic_string_key(vm, "name"), &field);
     u8 kind = 0;
     if (ok && mal_value_is_string(field)) {
@@ -470,9 +609,9 @@ static bool enc_value(SerEncoder *enc, MalValue value) {
         f64 number = mal_ops_to_number(value);
         return enc_u8(enc, SER_NUMBER) && enc_put(enc, &number, sizeof number);
     }
-    if (mal_map_object_has(enc->memo, value)) {
-        f64 id = mal_ops_to_number(mal_map_object_get(enc->memo, value));
-        return enc_u8(enc, SER_BACKREF) && enc_u32(enc, (u32) id);
+    u32 id;
+    if (enc_memo_find(&enc->memo, value, &id)) {
+        return enc_u8(enc, SER_BACKREF) && enc_u32(enc, id);
     }
     if (enc->hooks != nullptr && enc->hooks->reject != nullptr && enc->hooks->reject(enc->hooks->data, vm, value)) {
         return vm->completion.kind != MAL_COMPLETION_THROW &&
@@ -571,6 +710,9 @@ static bool enc_validate_transfers(SerEncoder *enc, MalValue list_value) {
     }
     MalArrayObject *list = mal_value_to_array_object(list_value);
     u32 length = mal_array_object_length(list);
+    if (length == 0) {
+        return true;
+    }
     MalSerializedValue *snap = enc->snap;
     snap->transfer_sources = calloc(length == 0 ? 1 : length, sizeof(MalArrayBufferObject *));
     snap->transfer_resources = calloc(length == 0 ? 1 : length, sizeof(u32));
@@ -641,18 +783,18 @@ MalSerializedValue *mal_serialize(
         return nullptr;
     }
     snap->hooks = hooks;
-    // This identity table never escapes to JavaScript, including in realms without Map.
-    MalValue memo = mal_value_from_map_object(mal_map_object_new(&vm->heap, nullptr));
-    MalValue roots[3] = {value, transfer_list, memo};
+    MalValue roots[2] = {value, transfer_list};
     MalRootSpan span;
-    mal_gc_root(&span, roots, 3);
+    mal_gc_root(&span, roots, 2);
     SerEncoder enc = {
         .vm = vm,
         .snap = snap,
-        .memo = mal_value_to_map_object(memo),
         .limits = limits,
         .hooks = hooks,
     };
+    enc_memo_init(&enc.memo);
+    enc_roots_init(&enc.memo_roots);
+    enc_roots_init(&enc.scratch);
     mal_rooted_value_list_init(&enc.transfers);
     bool ok = enc_validate_transfers(&enc, transfer_list) && enc_value(&enc, value);
     // Every ArrayBuffer listed for transfer must appear in the graph so commit
@@ -704,6 +846,9 @@ MalSerializedValue *mal_serialize(
         snap->transfer_resources[i] = index;
     }
     mal_rooted_value_list_dispose(&enc.transfers);
+    enc_roots_dispose(&enc.scratch);
+    enc_roots_dispose(&enc.memo_roots);
+    enc_memo_dispose(&enc.memo);
     mal_gc_unroot(&span);
     // Getters have all run; reject a transferable they detached, closed or
     // re-transferred before the caller admits or commits anything.
