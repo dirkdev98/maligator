@@ -464,6 +464,8 @@ function runCommand(
 	const result = spawnSync(command.command, command.args, {
 		cwd: root,
 		env: cleanTestEnvironment({
+			// Product compiles skip IR verification; every stage is a test, so it verifies.
+			MAL_VERIFY: "1",
 			...stageEnvironment(command),
 			[TEST_TELEMETRY_ENV]: telemetryDirectory,
 		}),

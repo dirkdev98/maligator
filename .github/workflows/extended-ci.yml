@@ -14,6 +14,8 @@ concurrency:
 
 env:
   MALIGATOR_WORKERS: "4"
+  # Product compiles skip IR verification; these checks are tests, so they verify.
+  MAL_VERIFY: "1"
 
 jobs:
   compiler:
