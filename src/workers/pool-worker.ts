@@ -1,32 +1,57 @@
 import { parentPort, workerData, failCurrent } from "maligator:internal/workers";
 import type { MessagePort } from "maligator:internal/workers";
-import type { TaskContext, WorkerUrl } from "maligator:workers";
-import type { TaskRequest, TaskResponse } from "./runtime.ts";
+import type { TaskContext } from "maligator:workers";
+import type { PoolWorkerData, TaskRequest, TaskResponse } from "./runtime.ts";
 import { unwrapTransfer } from "./transfer.ts";
 
 // Only createPool launches this bootstrap and supplies its private request protocol.
-const data = workerData as { readonly entry: WorkerUrl };
+const data = workerData as PoolWorkerData;
+const control = data.control;
 const port = parentPort as MessagePort<TaskResponse, TaskRequest>;
 // oxlint-disable-next-line import/no-dynamic-require -- Node runs this worker; the pool names the task module.
 const taskModule = (await import(data.entry.href)) as Record<string, unknown>;
 let active = false;
-let activeId: number | undefined;
+let sequence = 0;
+let controller: AbortController | undefined;
+
+// Counts like runtime.ts, which stores a task's sequence in `control` to cancel it.
+function nextTaskSequence(value: number): number {
+	const next = (value + 1) | 0;
+	return next === 0 ? 1 : next;
+}
+
+function abortIfCancelled(): void {
+	if (active && Atomics.load(control, 0) === sequence) controller!.abort();
+}
+
+// One waiter for the worker's lifetime delivers cancellation to awaiting tasks;
+// running code polls `control` through throwIfCancelled.
+function watchCancellation(): void {
+	for (;;) {
+		const wait = Atomics.waitAsync(control, 0, Atomics.load(control, 0));
+		if (wait.async) {
+			void wait.value.then(() => {
+				abortIfCancelled();
+				watchCancellation();
+			});
+			return;
+		}
+		abortIfCancelled();
+	}
+}
+watchCancellation();
 
 port.addEventListener("message", async (event) => {
 	const request = event.data;
 	if (active) throw new Error("Task executor received overlapping work");
 	active = true;
-	const controller = new AbortController();
-	activeId = request.id;
-	const cancellation = Atomics.waitAsync(request.flag, 0, 0);
-	if (cancellation.async) {
-		void cancellation.value.then(() => {
-			if (activeId === request.id) controller.abort();
-		});
-	}
+	sequence = nextTaskSequence(sequence);
+	const taskSequence = sequence;
+	const taskController = new AbortController();
+	controller = taskController;
 	function throwIfCancelled() {
-		if (Atomics.load(request.flag, 0) === 0) return;
-		if (!controller.signal.aborted) controller.abort();
+		if (Atomics.load(control, 0) !== taskSequence) return;
+		if (!taskController.signal.aborted) taskController.abort();
 		const error = new Error("Worker task was cancelled");
 		error.name = "AbortError";
 		throw error;
@@ -38,7 +63,7 @@ port.addEventListener("message", async (event) => {
 			throw new TypeError(`Worker export ${request.name} is not callable`);
 		const result = unwrapTransfer(
 			await (task as (context: TaskContext, ...args: Array<unknown>) => unknown)(
-				{ signal: controller.signal, throwIfCancelled },
+				{ signal: taskController.signal, throwIfCancelled },
 				...request.args,
 			),
 		);
@@ -59,10 +84,8 @@ port.addEventListener("message", async (event) => {
 			}
 		}
 	} finally {
-		Atomics.store(request.flag, 0, 1);
-		Atomics.notify(request.flag, 0);
 		active = false;
-		activeId = undefined;
+		controller = undefined;
 	}
 });
 port.start();

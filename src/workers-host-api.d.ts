@@ -32,11 +32,13 @@ declare module "maligator:internal/workers" {
 	/**
 	 * A transactional endpoint. postMessage returns the admission ticket, or undefined
 	 * when nothing was queued; _discard drops a posted message the peer has not
-	 * received.
+	 * received; _forward hands the oldest message queued for this port to target's peer
+	 * undecoded and returns its ticket.
 	 */
 	export type MessagePort<Send = unknown, Receive = unknown> = {
 		postMessage(value: Send, transfer?: ReadonlyArray<Transferable>): number | undefined;
 		_discard(ticket: number): boolean;
+		_forward<Peer>(target: MessagePort<Receive, Peer>): number | undefined;
 		addEventListener(
 			type: "message",
 			listener: (

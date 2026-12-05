@@ -14,7 +14,6 @@ import type {
 	MapOptions,
 	PoolOptions,
 	RunOptions,
-	Transferable,
 	WorkerPool,
 	WorkerUrl,
 } from "maligator:workers";
@@ -23,8 +22,21 @@ export interface TaskRequest {
 	readonly id: number;
 	readonly name: string;
 	readonly args: ReadonlyArray<unknown>;
-	readonly flag: Int32Array<SharedArrayBuffer>;
-	readonly transfer: ReadonlyArray<Transferable>;
+}
+
+/** Startup data of each pool worker. */
+export interface PoolWorkerData {
+	readonly entry: WorkerUrl;
+	// Holds the sequence number of the worker's last cancelled task.
+	readonly control: Int32Array<SharedArrayBuffer>;
+}
+
+// Numbers the tasks one worker receives; pool-worker.ts counts identically. Zero is
+// the initial control value and never a task's sequence, so a stale cancellation can
+// only match again after 2^32 further tasks on that worker.
+function nextTaskSequence(sequence: number): number {
+	const next = (sequence + 1) | 0;
+	return next === 0 ? 1 : next;
 }
 
 export interface TaskResponse {
@@ -35,12 +47,15 @@ export interface TaskResponse {
 
 interface WorkerSlot {
 	readonly handle: NativeWorker<TaskRequest, TaskResponse>;
+	readonly control: Int32Array<SharedArrayBuffer>;
+	sequence: number;
 	job: Job | undefined;
 }
 
 interface Job {
 	readonly id: number;
-	readonly flag: Int32Array<SharedArrayBuffer>;
+	// The task's number on its worker, once started.
+	sequence: number;
 	readonly resolve: (value: unknown) => void;
 	readonly reject: (reason: unknown) => void;
 	readonly signal: AbortSignal | undefined;
@@ -145,6 +160,11 @@ export function createPool<Module>(
 	queue.port2.unref();
 	const jobs = new Map<number, Job>();
 	const workers: Array<WorkerSlot> = [];
+	// Ready workers without a job; the most recently freed one runs next.
+	const idle: Array<WorkerSlot> = [];
+	// Jobs posted to the queue mailbox, in its order; cancelled ones are skipped.
+	const pending: Array<Job | undefined> = [];
+	let pendingHead = 0;
 	let state: "open" | "closing" | "terminating" | "closed" = "open";
 	let ready = false;
 	let nextId = 1;
@@ -223,8 +243,7 @@ export function createPool<Module>(
 		void shutdownPromise();
 		// A failed worker may have changed persistent module state; accepted tasks are never replayed.
 		for (const job of jobs.values()) {
-			Atomics.store(job.flag, 0, 1);
-			Atomics.notify(job.flag, 0);
+			cancelRunning(job);
 			if (!job.settled) {
 				failed++;
 				settle(job, false, error);
@@ -237,33 +256,59 @@ export function createPool<Module>(
 		finishShutdown();
 	}
 
+	function nextPending(): Job | undefined {
+		while (pendingHead < pending.length) {
+			const job = pending[pendingHead]!;
+			pending[pendingHead++] = undefined;
+			if (pendingHead >= 1024 && pendingHead * 2 >= pending.length) {
+				pending.splice(0, pendingHead);
+				pendingHead = 0;
+			}
+			if (!job.settled) return job;
+		}
+		pending.length = 0;
+		pendingHead = 0;
+		return undefined;
+	}
+
+	function start(worker: WorkerSlot, job: Job): void {
+		active++;
+		worker.sequence = nextTaskSequence(worker.sequence);
+		job.sequence = worker.sequence;
+		worker.job = job;
+		job.worker = worker;
+	}
+
+	function cancelRunning(job: Job): void {
+		const worker = job.worker;
+		if (worker === undefined) return;
+		Atomics.store(worker.control, 0, job.sequence);
+		Atomics.notify(worker.control, 0);
+	}
+
+	// Queued snapshots move to workers natively, so each task is serialized once.
 	function dispatch() {
 		if (!ready || state === "terminating" || state === "closed") return;
-		for (const worker of workers) {
-			if (queued === 0) break;
-			if (worker.job !== undefined) continue;
-			for (;;) {
-				const envelope = receiveMessageOnPort(queue.port2);
-				if (envelope === undefined) break;
-				const request = envelope.message;
-				const job = jobs.get(request.id);
-				if (job === undefined) continue;
-				queued--;
-				active++;
-				worker.job = job;
-				job.worker = worker;
-				try {
-					worker.handle.port.postMessage(request, request.transfer);
-				} catch (error) {
-					worker.job = undefined;
-					active--;
-					jobs.delete(job.id);
-					failed++;
-					settle(job, false, error);
-					continue;
-				}
-				break;
+		while (queued > 0 && idle.length > 0) {
+			const job = nextPending();
+			if (job === undefined) break;
+			queued--;
+			const worker = idle.pop()!;
+			let ticket: number | undefined;
+			try {
+				ticket = queue.port2._forward(worker.handle.port);
+			} catch (error) {
+				idle.push(worker);
+				jobs.delete(job.id);
+				failed++;
+				settle(job, false, error);
+				continue;
 			}
+			if (ticket !== job.ticket) {
+				failPool(namedError("InvalidStateError", "Worker pool queue lost its order"));
+				return;
+			}
+			start(worker, job);
 		}
 		updateReferences();
 		finishShutdown();
@@ -275,24 +320,27 @@ export function createPool<Module>(
 		worker.job = undefined;
 		active--;
 		jobs.delete(job.id);
+		idle.push(worker);
+		dispatch();
 		if (!job.settled) {
 			if (response.ok) completed++;
 			else failed++;
 			settle(job, response.ok, response.value);
 		}
-		dispatch();
 	}
 
 	try {
 		for (let index = 0; index < size; index++) {
+			const control = new Int32Array(new SharedArrayBuffer(4));
+			const data: PoolWorkerData = { entry, control };
 			const handle = new Worker<TaskRequest, TaskResponse>(poolEntry, {
 				name: options.name === undefined ? undefined : `${options.name}-${index + 1}`,
-				data: { entry },
+				data,
 				maxQueuedMessages: 2,
 				maxQueuedBytes,
 				maxMessageBytes,
 			});
-			const worker: WorkerSlot = { handle, job: undefined };
+			const worker: WorkerSlot = { handle, control, sequence: 0, job: undefined };
 			workers.push(worker);
 			workerHandlesReferenced = undefined;
 			handle.port.addEventListener("message", (event) => onResponse(worker, event.data));
@@ -320,6 +368,8 @@ export function createPool<Module>(
 	const readyPromise = Promise.all(workers.map((worker) => worker.handle.ready)).then(
 		() => {
 			ready = true;
+			for (let index = workers.length - 1; index >= 0; index--)
+				idle.push(workers[index]!);
 			dispatch();
 		},
 		(error: unknown) => {
@@ -356,7 +406,6 @@ export function createPool<Module>(
 	): Promise<unknown> {
 		const signal = runOptions.signal;
 		if (signal !== undefined && signalAborted.call(signal)) throw abortReason(signal);
-		const flag = new Int32Array(new SharedArrayBuffer(4));
 		if (nextId > Number.MAX_SAFE_INTEGER)
 			throw new RangeError("Worker task identifiers are exhausted");
 		const id = nextId++;
@@ -368,7 +417,7 @@ export function createPool<Module>(
 		});
 		const job: Job = {
 			id,
-			flag,
+			sequence: 0,
 			resolve: resolve!,
 			reject: reject!,
 			signal,
@@ -379,10 +428,8 @@ export function createPool<Module>(
 			ticket: undefined,
 		};
 		job.abort = () => {
-			if (job.settled) return;
-			Atomics.store(flag, 0, 1);
-			Atomics.notify(flag, 0);
-			if (!job.admitted) return;
+			if (job.settled || !job.admitted) return;
+			cancelRunning(job);
 			cancelled++;
 			settle(job, false, abortReason(signal!));
 			if (job.worker === undefined) {
@@ -395,24 +442,39 @@ export function createPool<Module>(
 		// This local mailbox owns the admitted snapshot even while every executor is busy.
 		if (signal !== undefined)
 			addAbortListener.call(signal, "abort", job.abort, { once: true });
+		let direct: WorkerSlot | undefined;
 		try {
 			const transferList = Object.freeze(Array.from(runOptions.transfer ?? []));
 			if (state !== "open")
 				throw namedError("InvalidStateError", "Worker pool is closed");
 			if (signal !== undefined && signalAborted.call(signal)) throw abortReason(signal);
-			job.ticket = queue.port1.postMessage(
-				{ id, name, args, flag, transfer: transferList },
-				transferList,
-			);
-			if (job.ticket === undefined)
-				throw namedError("InvalidStateError", "Worker pool is closed");
+			const request: TaskRequest = { id, name, args };
+			// With nothing queued an idle worker takes the task directly. Clone getters
+			// may re-enter run, so the worker is claimed before serialization starts.
+			direct = ready && queued === 0 ? idle.pop() : undefined;
+			if (direct !== undefined) {
+				const ticket = direct.handle.port.postMessage(request, transferList);
+				// A clone getter may have shut the pool down, sending its workers away.
+				if (ticket === undefined || shuttingDown)
+					throw namedError("InvalidStateError", "Worker pool is closed");
+			} else {
+				job.ticket = queue.port1.postMessage(request, transferList);
+				if (job.ticket === undefined)
+					throw namedError("InvalidStateError", "Worker pool is closed");
+			}
 		} catch (error) {
+			if (direct !== undefined) idle.push(direct);
 			detachAbort(job);
 			throw error;
 		}
 		jobs.set(id, job);
 		job.admitted = true;
-		queued++;
+		if (direct !== undefined) {
+			start(direct, job);
+		} else {
+			queued++;
+			pending.push(job);
+		}
 		if (signal !== undefined && signalAborted.call(signal)) job.abort();
 		dispatch();
 		return result;
@@ -488,8 +550,7 @@ export function createPool<Module>(
 			if (state !== "closed" && state !== "terminating") {
 				state = "terminating";
 				for (const job of jobs.values()) {
-					Atomics.store(job.flag, 0, 1);
-					Atomics.notify(job.flag, 0);
+					cancelRunning(job);
 					if (!job.settled) {
 						cancelled++;
 						settle(job, false, namedError("AbortError", "Worker pool was terminated"));

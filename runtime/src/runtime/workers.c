@@ -438,6 +438,65 @@ static Message *endpoint_pop(Endpoint *endpoint) {
     return message;
 }
 
+// No other path holds two channel locks, so address order keeps forwards deadlock-free.
+static void channel_lock_pair(Channel *a, Channel *b) {
+    if (a == b) {
+        pthread_mutex_lock(&a->mutex);
+        return;
+    }
+    if ((uintptr_t) a > (uintptr_t) b) {
+        Channel *swap = a;
+        a = b;
+        b = swap;
+    }
+    pthread_mutex_lock(&a->mutex);
+    pthread_mutex_lock(&b->mutex);
+}
+
+static void channel_unlock_pair(Channel *a, Channel *b) {
+    pthread_mutex_unlock(&a->mutex);
+    if (a != b) pthread_mutex_unlock(&b->mutex);
+}
+
+// Move the oldest message queued for `source` to `receiver` without decoding it, as
+// if `sender` had posted it. Its snapshot, ticket and process charge move with it,
+// so only the receiver's own limits apply. Sets *ticket to the moved message's
+// ticket, or 0 when nothing is queued. A message the receiver cannot admit is still
+// popped and returned in *rejected for the caller to free outside the locks, so one
+// undeliverable snapshot never blocks the messages behind it.
+static AdmitResult endpoint_forward(Endpoint *source, Endpoint *receiver, const Endpoint *sender,
+    u64 *ticket, Message **rejected) {
+    Channel *from = source->channel;
+    Channel *to = receiver->channel;
+    channel_lock_pair(from, to);
+    Message *message = endpoint_pop_locked(source);
+    AdmitResult result = ADMIT_OK;
+    *ticket = 0;
+    *rejected = nullptr;
+    if (message != nullptr) {
+        u64 bytes = message->bytes;
+        *ticket = message->ticket;
+        if (to->closed) result = ADMIT_CLOSED;
+        else if (receiver->count + receiver->reserved_count >= receiver->max_count) result = ADMIT_FULL;
+        else if (bytes > receiver->max_message_bytes) result = ADMIT_TOO_LARGE;
+        else if (bytes > receiver->max_bytes - receiver->bytes) result = ADMIT_FULL;
+        if (result == ADMIT_OK) {
+            message->sender = sender;
+            message->next = nullptr;
+            if (receiver->tail != nullptr) receiver->tail->next = message;
+            else receiver->head = message;
+            receiver->tail = message;
+            receiver->count++;
+            receiver->bytes += bytes;
+            endpoint_notify_locked(receiver);
+        } else {
+            *rejected = message;
+        }
+    }
+    channel_unlock_pair(from, to);
+    return result;
+}
+
 struct MalWorkerDomain {
     _Atomic(u32) refcount;
     MalWorkerEntry *entries;
@@ -1738,7 +1797,8 @@ static void throw_clone_error(MalVm *vm, const char *error, const char *fallback
 
 static void throw_admission_error(MalVm *vm, AdmitResult admit) {
     mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-        admit == ADMIT_FULL ? "MessagePort queue limit reached"
+        admit == ADMIT_CLOSED ? "MessagePort is closed"
+        : admit == ADMIT_FULL ? "MessagePort queue limit reached"
         : admit == ADMIT_TOO_LARGE ? "message exceeds maxMessageBytes"
         : admit == ADMIT_PROCESS_FULL ? "process-wide queued message limit reached"
         : admit == ADMIT_PROCESS_BYTES ? "process-wide queued message byte limit reached"
@@ -1894,6 +1954,38 @@ static MalValue port_discard_method(MalVm *vm, MalValue receiver, const MalValue
         : mal_value_is_f64(args[0]) ? mal_value_to_f64(args[0]) : 0;
     if (!(number >= 1) || number > 9.0e15 || number != (f64) (u64) number) return mal_value_new_boolean(false);
     return mal_value_new_boolean(endpoint_discard(endpoint_peer(port->endpoint), port->endpoint, (u64) number));
+}
+
+// Private: hand the oldest message queued for this port to `target`'s peer
+// undecoded, returning its ticket, or undefined when nothing is queued. A message
+// the target cannot admit is dropped and the admission error thrown.
+static MalValue port_forward_method(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    PortRecord *port = this_port(vm, receiver);
+    if (port == nullptr) return mal_value_new_undefined();
+    PortRecord *target = argc > 0 ? port_record(args[0]) : nullptr;
+    if (target == nullptr || target->broadcast) {
+        throw_type(vm, "target must be a MessagePort");
+        return mal_value_new_undefined();
+    }
+    if (port->endpoint == nullptr) return mal_value_new_undefined();
+    u64 ticket = 0;
+    Message *rejected = nullptr;
+    AdmitResult admit = ADMIT_CLOSED;
+    if (target->endpoint == nullptr) {
+        rejected = endpoint_pop(port->endpoint);
+    } else {
+        admit = endpoint_forward(port->endpoint, endpoint_peer(target->endpoint), target->endpoint,
+            &ticket, &rejected);
+    }
+    if (rejected != nullptr) {
+        message_free(rejected);
+        throw_admission_error(vm, admit);
+        return mal_value_new_undefined();
+    }
+    if (ticket == 0) return mal_value_new_undefined();
+    return ticket <= INT32_MAX ? mal_value_from_i32((i32) ticket) : mal_value_from_f64((f64) ticket);
 }
 
 static MalValue port_start_method(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
@@ -3915,7 +4007,10 @@ static void workers_cleanup(MalVm *vm) {
 
 static void define_port_methods(MalVm *vm, MalObject *prototype, PostingPolicy posting_policy) {
     define_method(vm, prototype, "postMessage", 1, port_post_message);
-    if (posting_policy == POST_TRANSACTIONAL) define_method(vm, prototype, "_discard", 1, port_discard_method);
+    if (posting_policy == POST_TRANSACTIONAL) {
+        define_method(vm, prototype, "_discard", 1, port_discard_method);
+        define_method(vm, prototype, "_forward", 1, port_forward_method);
+    }
     define_method(vm, prototype, "start", 0, port_start_method);
     define_method(vm, prototype, "close", 0, port_close_method);
     define_method(vm, prototype, "ref", 0, port_ref_method);

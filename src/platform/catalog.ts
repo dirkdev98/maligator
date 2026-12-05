@@ -673,8 +673,8 @@ const internalWorkerTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	),
 	workerType(
 		"MessagePort<Send = unknown, Receive = unknown>",
-		"{ postMessage(value: Send, transfer?: ReadonlyArray<Transferable>): number | undefined; _discard(ticket: number): boolean; addEventListener(type: 'message', listener: (event: Omit<MessageEvent, 'data'> & { readonly data: Receive }) => void | Promise<void>, options?: AddEventListenerOptions | boolean): void; onmessage: ((event: Omit<MessageEvent, 'data'> & { readonly data: Receive }) => void) | null; onmessageerror: ((event: Omit<MessageEvent, 'data'> & { readonly data: unknown }) => void) | null; start(): void; close(): void; ref(): MessagePort<Send, Receive>; unref(): MessagePort<Send, Receive>; hasRef(): boolean } & EventTarget",
-		"A transactional endpoint. postMessage returns the admission ticket, or undefined when nothing was queued; _discard drops a posted message the peer has not received.",
+		"{ postMessage(value: Send, transfer?: ReadonlyArray<Transferable>): number | undefined; _discard(ticket: number): boolean; _forward<Peer>(target: MessagePort<Receive, Peer>): number | undefined; addEventListener(type: 'message', listener: (event: Omit<MessageEvent, 'data'> & { readonly data: Receive }) => void | Promise<void>, options?: AddEventListenerOptions | boolean): void; onmessage: ((event: Omit<MessageEvent, 'data'> & { readonly data: Receive }) => void) | null; onmessageerror: ((event: Omit<MessageEvent, 'data'> & { readonly data: unknown }) => void) | null; start(): void; close(): void; ref(): MessagePort<Send, Receive>; unref(): MessagePort<Send, Receive>; hasRef(): boolean } & EventTarget",
+		"A transactional endpoint. postMessage returns the admission ticket, or undefined when nothing was queued; _discard drops a posted message the peer has not received; _forward hands the oldest message queued for this port to target's peer undecoded and returns its ticket.",
 	),
 	workerType(
 		"MessageChannel<Forward = unknown, Backward = unknown>",
