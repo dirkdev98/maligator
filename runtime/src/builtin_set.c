@@ -110,17 +110,22 @@ static MalValue mal_builtin_set_construct(
 #endif
     bool direct_adder = direct_set_adder || direct_weak_adder;
     MalDeferredValuesCursor array_cursor;
-    // The builtin adder runs no code, so nothing can observe the ArrayIterator this skips.
-    if (direct_set_adder && mal_vm_deferred_array_values_begin(vm, args[0], &array_cursor)) {
+    if (direct_adder && mal_vm_deferred_array_values_begin(vm, args[0], &array_cursor)) {
         record.iterator = args[0];
         MalArrayObject *array = mal_value_to_array_object(record.iterator);
-        (void) mal_set_object_reserve(set, array->length);
+        if (weak) (void) mal_weak_set_object_reserve(weak_set, array->length);
+        else (void) mal_set_object_reserve(set, array->length);
         // Own data elements and the intrinsic adder leave no call that can
         // change the input or expose the iterator between steps.
         if (!array->dense_deopted && !array->dense_maybe_holey && array->dense_count == array->length) {
             for (u32 i = 0; i < array->length; i++) {
                 mal_perf_collection_iteration_step(array);
-                mal_set_object_add(set, array->elements[i]);
+                if (weak) {
+                    if (mal_value_is_undefined(mal_builtin_weak_set_add_key(
+                            vm, set_value, array->elements[i]))) goto done;
+                } else {
+                    mal_set_object_add(set, array->elements[i]);
+                }
             }
             ret = roots[0];
             goto done;
@@ -135,7 +140,16 @@ static MalValue mal_builtin_set_construct(
                 ret = roots[0];
                 goto done;
             }
-            mal_set_object_add(set, roots[2]);
+            if (weak) {
+                if (mal_value_is_undefined(mal_builtin_weak_set_add_key(
+                        vm, set_value, roots[2]))) {
+                    // An element getter can install return and observe the cursor on this error.
+                    mal_vm_deferred_values_close(vm, record.iterator, &array_cursor, false);
+                    goto done;
+                }
+            } else {
+                mal_set_object_add(set, roots[2]);
+            }
         }
     }
     if (!mal_vm_get_iterator(vm, args[0], &record)) {
