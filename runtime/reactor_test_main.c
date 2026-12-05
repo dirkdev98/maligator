@@ -94,6 +94,20 @@ static bool reactor_concurrent_interests(void) {
     return ok;
 }
 
+/* A waker that finds the reactor thread running leaves its wake for the next wait
+ * instead of the backend; that wait must run it rather than block. */
+static bool reactor_wake_before_wait(void) {
+    MalReactor reactor;
+    int wakes = 0;
+    mal_reactor_init(&reactor);
+    mal_reactor_set_waker(&reactor, (MalWaker) {.fn = count_wake, .data = &wakes});
+    bool ok = mal_reactor_wake(&reactor) && mal_reactor_has_pending(&reactor);
+    mal_reactor_wait(&reactor);
+    ok = ok && wakes == 1 && !mal_reactor_has_pending(&reactor);
+    mal_reactor_free(&reactor);
+    return ok;
+}
+
 static bool reactor_cancellation(void) {
     MalReactor reactor;
     int fds[2] = {-1, -1};
@@ -1563,6 +1577,7 @@ int main(void) {
         {"sleepers woke in deadline order", order_ok},
         {"pipe reader woken by fd readiness, got byte", pipe_ok},
         {"same fd supports independent read and write ops", reactor_concurrent_interests()},
+        {"a wake before the wait runs without blocking", reactor_wake_before_wait()},
         {"cancelled readiness does not wake", reactor_cancellation()},
         {"deferred ops preserve cancellation and callback boundaries", reactor_deferred_op()},
         {"one-shot readiness rearms without duplicate wake", reactor_rearm_is_one_shot()},

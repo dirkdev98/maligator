@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "gc_process.h"
 #include "monotonic_clock.h"
 
 #if defined(__APPLE__) || defined(__FreeBSD__)
@@ -26,6 +27,9 @@
 #endif
 
 #define MAL_REACTOR_MAX_EVENTS 64
+/* About one park and unpark round trip: past this, spinning costs more CPU than the
+ * producer's backend trigger and this thread's reschedule that it saves. */
+#define MAL_REACTOR_SPIN_NS 50000
 #define MAL_REACTOR_FD_PAGE_SHIFT 8u
 #define MAL_REACTOR_FD_PAGE_SIZE (1u << MAL_REACTOR_FD_PAGE_SHIFT)
 /* Reclaimed fd states kept for reuse. A keep-alive connection retires its state
@@ -281,12 +285,11 @@ static void mal_backend_drain_wake(MalReactor *r) {
 }
 #endif
 
-static void mal_reactor_dispatch_wake(MalReactor *r) {
-    mal_backend_drain_wake(r);
-
+static void mal_reactor_run_wake(MalReactor *r) {
     /* Clear before invoking the consumer. A producer racing the batch drain then
-     * writes a fresh byte; one racing earlier is included in this callback. */
-    atomic_store_explicit(&r->wake_pending, false, memory_order_release);
+     * signals again; one racing earlier is included in this callback. */
+    atomic_store_explicit(&r->wake_pending, false, memory_order_seq_cst);
+    r->wake_dispatched = true;
 #if MAL_REACTOR_EPOLL
     if (r->child_signal_count != 0) mal_reactor_reap_signalled_children(r);
 #endif
@@ -294,6 +297,11 @@ static void mal_reactor_dispatch_wake(MalReactor *r) {
     if (waker.fn != nullptr) {
         waker.fn(waker.data);
     }
+}
+
+static void mal_reactor_dispatch_wake(MalReactor *r) {
+    mal_backend_drain_wake(r);
+    mal_reactor_run_wake(r);
 }
 
 static MalReactorFd *mal_reactor_find_fd(MalReactor *r, int fd) {
@@ -601,6 +609,7 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
     // The kernel applies a change list before it waits, even when the wait is interrupted.
     r->change_count = 0;
     int n = kevent(r->backend_fd, changes, change_count, evs, MAL_REACTOR_MAX_EVENTS, tsp);
+    atomic_store_explicit(&r->parked, false, memory_order_seq_cst);
     mal_reactor_update_time(r);
     for (int i = 0; i < n; i++) {
         if (evs[i].udata == r) {
@@ -637,6 +646,7 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
     struct epoll_event evs[MAL_REACTOR_MAX_EVENTS];
     int timeout_ms = timeout_ns < 0 ? -1 : (int) ((timeout_ns + 999999) / 1000000);
     int n = epoll_wait(r->backend_fd, evs, MAL_REACTOR_MAX_EVENTS, timeout_ms);
+    atomic_store_explicit(&r->parked, false, memory_order_seq_cst);
     mal_reactor_update_time(r);
     for (int i = 0; i < n; i++) {
         if (evs[i].data.ptr == r) {
@@ -694,6 +704,9 @@ void mal_reactor_init(MalReactor *r) {
     r->wake_write_fd = -1;
     r->wake_ready = false;
     atomic_init(&r->wake_pending, false);
+    atomic_init(&r->parked, false);
+    r->spin_before_park = false;
+    r->wake_dispatched = false;
     atomic_init(&r->retained_work, 0);
     r->wake_waker = (MalWaker) {0};
     r->timers = nullptr;
@@ -789,6 +802,7 @@ void mal_reactor_free(MalReactor *r) {
     r->pending_ops = 0;
     r->unreferenced_ops = 0;
     atomic_store_explicit(&r->wake_pending, false, memory_order_relaxed);
+    atomic_store_explicit(&r->parked, false, memory_order_relaxed);
     atomic_store_explicit(&r->retained_work, 0, memory_order_relaxed);
     r->wake_waker = (MalWaker) {0};
 }
@@ -844,9 +858,12 @@ bool mal_reactor_wake(MalReactor *r) {
     if (!r->wake_ready) {
         return false;
     }
-    if (atomic_exchange_explicit(&r->wake_pending, true, memory_order_acq_rel)) {
+    if (atomic_exchange_explicit(&r->wake_pending, true, memory_order_seq_cst)) {
         return true;
     }
+    // Pairs with mal_reactor_park: either this load sees `parked`, or the reactor thread
+    // sees wake_pending before it blocks and runs the wake itself.
+    if (!atomic_load_explicit(&r->parked, memory_order_seq_cst)) return true;
     if (mal_backend_trigger_wake(r)) return true;
     atomic_store_explicit(&r->wake_pending, false, memory_order_release);
     return false;
@@ -1217,6 +1234,74 @@ static void mal_reactor_reap_process(MalReactorProcess *process, int options) {
     process->waker.fn(process->waker.data);
 }
 
+static inline void mal_reactor_spin_hint(void) {
+#if defined(__aarch64__)
+    __asm__ __volatile__("isb" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+}
+
+/* Spinning on more threads than there are usable cores only takes CPU from the
+ * threads that would wake the spinners, so one core stays free of them. */
+static _Atomic(i32) g_reactor_spinners;
+static _Atomic(i32) g_reactor_spin_limit = -1;
+
+static bool mal_reactor_spin_enter(void) {
+    i32 limit = atomic_load_explicit(&g_reactor_spin_limit, memory_order_relaxed);
+    if (limit < 0) {
+        usize cpus = mal_gc_process_cpu_capacity();
+        limit = cpus > (usize) INT32_MAX ? INT32_MAX - 1 : (i32) cpus - 1;
+        atomic_store_explicit(&g_reactor_spin_limit, limit, memory_order_relaxed);
+    }
+    if (atomic_fetch_add_explicit(&g_reactor_spinners, 1, memory_order_relaxed) < limit) return true;
+    atomic_fetch_sub_explicit(&g_reactor_spinners, 1, memory_order_relaxed);
+    return false;
+}
+
+static i64 mal_reactor_spin_until_wake(MalReactor *r, i64 timeout) {
+    i64 start = r->loop_now_ns;
+    i64 limit = timeout >= 0 && timeout < MAL_REACTOR_SPIN_NS ? timeout : MAL_REACTOR_SPIN_NS;
+    i64 elapsed = 0;
+    while (elapsed < limit) {
+        for (i32 i = 0; i < 64; i++) {
+            if (atomic_load_explicit(&r->wake_pending, memory_order_relaxed)) {
+                mal_reactor_update_time(r);
+                return 0;
+            }
+            mal_reactor_spin_hint();
+        }
+        elapsed = mal_reactor_update_time(r) - start;
+    }
+    if (timeout >= 0 && timeout <= MAL_REACTOR_SPIN_NS) return 0;
+    r->spin_before_park = false;
+    if (timeout < 0) return timeout;
+    return timeout > elapsed ? timeout - elapsed : 0;
+}
+
+/* Spins for a wake when the last park ended with one within MAL_REACTOR_SPIN_NS, as
+ * when a worker gets its next task from a busy owner: a wake caught here costs the
+ * producer no backend trigger and this thread no reschedule. A missed spin disables
+ * the next one until a park ends that quickly again. I/O readiness isn't visible
+ * while spinning, so a reactor with registered ops parks at once. Returns the
+ * remaining timeout, zero once a wake arrived. */
+static i64 mal_reactor_spin(MalReactor *r, i64 timeout) {
+    if (!r->spin_before_park || r->pending_ops > 0 || !mal_reactor_spin_enter()) return timeout;
+    timeout = mal_reactor_spin_until_wake(r, timeout);
+    atomic_fetch_sub_explicit(&g_reactor_spinners, 1, memory_order_relaxed);
+    return timeout;
+}
+
+/* Publishes `parked` before a blocking backend wait. Returns zero when a wake is
+ * already pending, so the caller polls instead of blocking. */
+static i64 mal_reactor_park(MalReactor *r, i64 timeout) {
+    timeout = mal_reactor_spin(r, timeout);
+    if (timeout == 0) return 0;
+    atomic_store_explicit(&r->parked, true, memory_order_seq_cst);
+    if (atomic_load_explicit(&r->wake_pending, memory_order_seq_cst)) return 0;
+    return timeout;
+}
+
 static void mal_reactor_pump(MalReactor *r, bool blocking) {
     mal_reactor_update_time(r);
     // A waker may defer itself again; this pump owns only the initial ready batch.
@@ -1253,11 +1338,19 @@ static void mal_reactor_pump(MalReactor *r, bool blocking) {
         return; // nothing pending
     }
 
-    if (timeout != 0 || r->pending_ops > 0 ||
-        atomic_load_explicit(&r->retained_work, memory_order_acquire) > 0 ||
-        atomic_load_explicit(&r->wake_pending, memory_order_acquire)) {
+    if (timeout != 0) timeout = mal_reactor_park(r, timeout);
+    if (timeout != 0 || r->pending_ops > 0) {
+        i64 parked_at = r->loop_now_ns;
+        r->wake_dispatched = false;
         mal_backend_wait(r, timeout);
+        if (timeout != 0) {
+            r->spin_before_park =
+                r->wake_dispatched && r->loop_now_ns - parked_at <= MAL_REACTOR_SPIN_NS;
+        }
     }
+    atomic_store_explicit(&r->parked, false, memory_order_seq_cst);
+    // A waker that found this thread running left its wake here rather than in the backend.
+    if (atomic_load_explicit(&r->wake_pending, memory_order_seq_cst)) mal_reactor_run_wake(r);
 
     // Fresh after the wait's callbacks, so a timer that came due during them fires now.
     i64 now = mal_reactor_update_time(r);

@@ -102,6 +102,12 @@ struct MalReactor {
     int wake_write_fd;
     bool wake_ready;
     _Atomic(bool) wake_pending;
+    /* True while the reactor thread may block in the backend. A waker triggers the
+     * backend only then; otherwise the thread sees wake_pending before it blocks. */
+    _Atomic(bool) parked;
+    /* Reactor-thread state for spinning before a park; see mal_reactor_spin. */
+    bool spin_before_park;
+    bool wake_dispatched;
     _Atomic(usize) retained_work;
     MalWaker wake_waker;
 
@@ -159,7 +165,8 @@ bool mal_reactor_retain_work(MalReactor *r);
 bool mal_reactor_release_work(MalReactor *r);
 
 /* Install the reactor-thread callback and signal it from any producer thread.
- * Signals coalesce; a successful call guarantees a pollable wake remains. */
+ * Signals coalesce; a successful call guarantees the reactor thread runs the
+ * callback before it next blocks, and wakes it if it already blocks. */
 void mal_reactor_set_waker(MalReactor *r, MalWaker waker);
 /* The reactor must outlive every thread that can call wake/release_work. */
 bool mal_reactor_wake(MalReactor *r);
