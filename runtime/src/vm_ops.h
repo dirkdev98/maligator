@@ -4153,11 +4153,11 @@ static inline bool mal_vm_array_push_one_try(
 }
 
 /**
- * Append one element to a contained Array (dense, extensible, with a writable length)
+ * Append to a contained Array (dense, extensible, with a writable length)
  * that has spare capacity; growth and the length boundary stay with the builtin.
  */
-static inline __attribute__((always_inline)) bool mal_vm_array_contained_push_one(
-    MalValue receiver, MalValue value
+static inline __attribute__((always_inline)) bool mal_vm_array_contained_push_reserved(
+    MalValue receiver, const MalValue *values, u32 count
 ) {
 #if MAL_PERF_STATS
     // The out-of-line push records element kinds for the perf report.
@@ -4165,11 +4165,15 @@ static inline __attribute__((always_inline)) bool mal_vm_array_contained_push_on
 #endif
     MalArrayObject *arr = mal_value_to_array_object(receiver);
     u32 index = arr->length;
-    if (arr->elements == nullptr || index >= arr->capacity) return false;
-    arr->elements[index] = value;
-    mal_array_object_card(arr, index, value);
-    arr->dense_count = index + 1;
-    arr->length = index + 1;
+    MalValue *restrict elements = arr->elements;
+    if (elements == nullptr || (u64) index + count > arr->capacity) return false;
+    for (u32 i = 0; i < count; i++) {
+        MalValue value = values[i];
+        elements[index + i] = value;
+        mal_array_object_card(arr, index + i, value);
+    }
+    arr->dense_count = index + count;
+    arr->length = index + count;
     MAL_PERF_COUNT(array_contained_pushes);
     return true;
 }
@@ -4194,7 +4198,7 @@ static inline __attribute__((always_inline)) bool mal_vm_array_private_define_in
 static inline __attribute__((always_inline)) bool mal_vm_array_private_append(
     MalValue receiver, MalValue value
 ) {
-    return mal_vm_array_contained_push_one(receiver, value) ||
+    return mal_vm_array_contained_push_reserved(receiver, &value, 1) ||
         mal_array_object_fresh_dense_append(mal_value_to_array_object(receiver), value);
 }
 

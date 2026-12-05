@@ -283,6 +283,35 @@ MalCompletion mal_builtin_array_deque_direct(
     i32 arg_count
 );
 
+MalValue mal_builtin_array_pop(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue new_target, MalValue callee
+);
+
+static inline __attribute__((always_inline)) MalCompletion mal_builtin_array_pop_direct(
+    MalVm *vm, MalValue callee, MalValue receiver,
+    const MalValue *args, i32 count
+) {
+    if (mal_value_is_array_object(receiver) &&
+        mal_value_is_native_function_object(callee) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == mal_builtin_array_pop) {
+        MalArrayObject *array = mal_value_to_array_object(receiver);
+        // An own data tail shadows every inherited index. A shifted buffer can
+        // require compaction when its last element is removed.
+        if (array->length_writable && array->dense_elements_configurable &&
+            !array->object.is_prototype && !array->dense_has_head &&
+            array->length != 0 && array->dense_count == array->length) {
+            u32 index = array->length - 1;
+            MalValue value = array->elements[index];
+            if (!mal_value_is_array_hole(value)) {
+                mal_array_object_remove_dense_tail(array, index, value);
+                MAL_PERF_COUNT(array_deque_direct_hits);
+                return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+            }
+        }
+    }
+    return mal_builtin_array_deque_direct(vm, MAL_GUARDED_BUILTIN_ARRAY_POP, callee, receiver, args, count);
+}
+
 /**
  * The `__arrayIterationEligible` guard over its four arguments: the loaded
  * method, the receiver, the method id and a callable. Side-effect free.
@@ -448,7 +477,19 @@ MalValue mal_builtin_array_push_known(
 MalValue mal_builtin_array_push_contained(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 );
-MalValue mal_builtin_array_pop_contained(MalVm *vm, MalValue this_value);
+static inline __attribute__((always_inline)) MalValue mal_builtin_array_pop_contained(MalVm *vm, MalValue this_value) {
+    (void) vm;
+    MalArrayObject *array = mal_value_to_array_object(this_value);
+    if (array->length == 0) {
+        MAL_PERF_COUNT(array_contained_empty_pops);
+        return MAL_VALUE_UNDEFINED;
+    }
+    u32 index = array->length - 1;
+    MalValue result = array->elements[index];
+    mal_array_object_remove_dense_tail(array, index, result);
+    MAL_PERF_COUNT(array_contained_pops);
+    return result;
+}
 
 /**
  * Whether an ordinary Array can execute the intrinsic push algorithm without

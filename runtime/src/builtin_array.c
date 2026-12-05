@@ -2420,7 +2420,7 @@ MalCompletion mal_builtin_array_push_direct(
         vm, callee, this_value, args, arg_count);
 }
 
-static MalValue mal_builtin_array_pop(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+MalValue mal_builtin_array_pop(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
     // Intentionally generic: read the last element, delete it, shrink length.
@@ -2466,18 +2466,6 @@ static MalValue mal_builtin_array_pop(MalVm *vm, MalValue this_value, const MalV
 done:
     mal_gc_unroot(&this_span);
     return ret;
-}
-
-MalValue mal_builtin_array_pop_contained(MalVm *vm, MalValue this_value) {
-    (void) vm;
-    MalArrayObject *array = mal_value_to_array_object(this_value);
-    MalValue result = MAL_VALUE_UNDEFINED;
-    if (mal_array_object_contained_dense_pop(array, &result)) {
-        MAL_PERF_COUNT(array_contained_pops);
-    } else {
-        MAL_PERF_COUNT(array_contained_empty_pops);
-    }
-    return result;
 }
 
 static MalValue mal_builtin_array_shift(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

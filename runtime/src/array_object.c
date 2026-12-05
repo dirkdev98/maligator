@@ -363,27 +363,17 @@ bool mal_array_object_contained_dense_push(
     return true;
 }
 
-bool mal_array_object_contained_dense_pop(
-    MalArrayObject *array, MalValue *value_out
-) {
+bool mal_array_object_contained_dense_pop(MalArrayObject *array, MalValue *value_out) {
     assert(!array->dense_deopted);
     assert(array->object.extensible);
     assert(array->length_writable);
     assert(array->dense_count == array->length);
     assert(array->length == 0 || array->elements != nullptr);
 
-    if (array->length == 0) {
-        return false;
-    }
+    if (array->length == 0) return false;
     u32 index = array->length - 1;
-    MalValue value = array->elements[index];
-    // Reducing dense_count removes the slot from the traced region.
-    mal_gc_write_barrier(value);
-    array->dense_count = index;
-    array->length = index;
-    mal_array_object_clear_spare(array->elements, index, index + 1);
-    mal_perf_collection_mutation(array, array->length);
-    *value_out = value;
+    *value_out = array->elements[index];
+    mal_array_object_remove_dense_tail(array, index, *value_out);
     return true;
 }
 

@@ -2,6 +2,7 @@
 
 #include "./defaults.h"
 #include "object.h"
+#include "perf_stats.h"
 
 typedef struct MalArrayObject {
     // The cell's dense tail also needs tagged-value alignment on 32-bit targets.
@@ -276,9 +277,17 @@ bool mal_array_object_dense_append_many(
 bool mal_array_object_contained_dense_push(
     MalArrayObject *array, const MalValue *values, u32 count
 );
-bool mal_array_object_contained_dense_pop(
-    MalArrayObject *array, MalValue *value_out
-);
+bool mal_array_object_contained_dense_pop(MalArrayObject *array, MalValue *value_out);
+
+/* The last slot is own, configurable data. A concurrent tracer can still
+ * see it as the mutator shortens the traced range. */
+static inline void mal_array_object_remove_dense_tail(MalArrayObject *array, u32 index, MalValue value) {
+    if (mal_value_is_heap(value)) mal_gc_write_barrier(value);
+    array->elements[index] = MAL_VALUE_ARRAY_HOLE;
+    array->dense_count = index;
+    array->length = index;
+    mal_perf_collection_mutation(array, index);
+}
 
 /**
  * Append values into the unpublished tail of a native-built dense Array. Unlike

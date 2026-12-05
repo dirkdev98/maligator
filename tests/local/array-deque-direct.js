@@ -161,6 +161,48 @@ check(
 );
 
 check(
+	"pop observes an own accessor and then an inherited getter on a hole",
+	(() => {
+		let reads = 0;
+		class Stack extends Array {}
+		Object.defineProperty(Stack.prototype, 0, {
+			get() {
+				reads++;
+				return this.length;
+			},
+		});
+		const stack = new Stack(2);
+		Object.defineProperty(stack, 1, {
+			configurable: true,
+			get() {
+				reads++;
+				return this.length;
+			},
+		});
+		return stack.pop() === 2 && stack.pop() === 1 && reads === 2 && stack.length === 0;
+	})(),
+);
+
+check(
+	"pop deletes exactly the properties allowed before a length write",
+	(() => {
+		const sealed = Object.seal([1]);
+		const closed = Object.preventExtensions([2]);
+		const fixed = [3];
+		Object.defineProperty(fixed, "length", { writable: false });
+		return (
+			expectTypeError(() => sealed.pop()) &&
+			sealed[0] === 1 &&
+			closed.pop() === 2 &&
+			closed.length === 0 &&
+			expectTypeError(() => fixed.pop()) &&
+			fixed.length === 1 &&
+			!(0 in fixed)
+		);
+	})(),
+);
+
+check(
 	"subclasses and own overrides keep their methods",
 	(() => {
 		class Tracked extends Array {

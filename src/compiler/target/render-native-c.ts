@@ -15770,13 +15770,14 @@ class NativeInstructionEmission {
 			: "nullptr";
 		if (instruction.operation === "Array.prototype.push") {
 			const receiver = this.boxedOperand(instruction.thisValue);
+			const values = `__push_values_${this.ip}`;
 			const pushed = this.boxedLoad(
 				instruction.dst,
-				`mal_builtin_array_push_contained(vm, ${receiver}, ${argsExpr}, ${instruction.arguments.length})`,
+				`mal_builtin_array_push_contained(vm, ${receiver}, ${values}, ${instruction.arguments.length})`,
 			);
-			if (instruction.arguments.length !== 1) return [...pushed, this.callPoll()];
 			return [
-				`if (mal_vm_array_contained_push_one(${receiver}, ${this.boxedOperand(instruction.arguments[0]!)})) {`,
+				`const MalValue *const ${values} = ${argsExpr};`,
+				`if (mal_vm_array_contained_push_reserved(${receiver}, ${values}, ${instruction.arguments.length})) {`,
 				`  ${this.storeNumber(instruction.dst, `(f64) mal_value_to_array_object(${receiver})->length`)}`,
 				"} else {",
 				...pushed.map((line) => `  ${line}`),
@@ -17282,8 +17283,13 @@ class NativeInstructionEmission {
 			vmCallProvesBuiltin(callPlan, `Array.prototype.${method}`),
 		);
 		if (dequeMethod !== undefined) {
+			const argsText = `${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}`;
+			const direct =
+				dequeMethod === "pop"
+					? `mal_builtin_array_pop_direct(vm, ${argsText})`
+					: `mal_builtin_array_deque_direct(vm, MAL_GUARDED_BUILTIN_ARRAY_${dequeMethod.toUpperCase()}, ${argsText})`;
 			return [
-				`MalCompletion ${tmp} = mal_builtin_array_deque_direct(vm, MAL_GUARDED_BUILTIN_ARRAY_${dequeMethod.toUpperCase()}, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length});`,
+				`MalCompletion ${tmp} = ${direct};`,
 				`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`r${instruction.dst} = ${tmp}.value;`,
 				this.callPoll(),
