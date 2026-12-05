@@ -10,6 +10,7 @@ import type {
 	RootCompilationControls,
 } from "./compiler/root-compilation.ts";
 import type { FrontendDependencyIdentity } from "./frontend-cache.ts";
+import { COMPILER_WORKER_RESOURCE_LIMITS } from "./worker-budget.ts";
 
 export {
 	captureRootInputs,
@@ -38,7 +39,7 @@ export function startNodeRootCompilation(
 				const worker = new Worker(
 					controls.workerUrl ??
 						new URL("./node-root-compiler-worker.ts", import.meta.url),
-					{ workerData: batch },
+					{ workerData: batch, resourceLimits: COMPILER_WORKER_RESOURCE_LIMITS },
 				);
 				worker.on("message", (value: unknown) => receiver.message(value));
 				worker.on("messageerror", (error: unknown) => receiver.fail(error));

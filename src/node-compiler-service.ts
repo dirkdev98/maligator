@@ -13,6 +13,7 @@ import type {
 import { deserializeRootFailure } from "./compiler/root-compilation.ts";
 import type { RootFailure } from "./compiler/root-compilation.ts";
 import type { DependencyFragmentWorker } from "./dependency-fragment-cache.ts";
+import { COMPILER_WORKER_RESOURCE_LIMITS } from "./worker-budget.ts";
 
 export interface NodeCompilationJob {
 	id: number;
@@ -99,6 +100,7 @@ export function createNodeCompilerService(
 		if (worker !== undefined) return;
 		const current = new Worker(
 			new URL("./node-compiler-service-worker.ts", import.meta.url),
+			{ resourceLimits: COMPILER_WORKER_RESOURCE_LIMITS },
 		);
 		worker = current;
 		let failure: unknown;

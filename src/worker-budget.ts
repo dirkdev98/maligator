@@ -1,5 +1,14 @@
 import * as os from "node:os";
 
+/**
+ * Heap limits for Node workers that run the compiler. Optimizer analyses and edits
+ * outlive several of V8's default young collections, which then copy and promote
+ * them repeatedly; a larger young generation lets most of them die before a scavenge.
+ */
+export const COMPILER_WORKER_RESOURCE_LIMITS = Object.freeze({
+	maxYoungGenerationSizeMb: 384,
+});
+
 export function workerCount(
 	configured: string | undefined,
 	name: string,
