@@ -436,7 +436,7 @@ it("reduces a surrogate pair disagreement while retaining its observation on rep
 	expect(reduced.result.observation).toBe("after.result");
 	const replay = generate(seed, reduced.program.choices);
 	expect(runNode(replay)).toContain("after.result=utf16:d83dde80\n");
-	expect(planted(replay).signature).toBe(originalVerdict.signature);
+	expect(planted(replay).signature).toBe(reduced.result.signature);
 });
 
 it("preserves the original map observations while timing both phases on the same map", () => {
@@ -487,7 +487,7 @@ it("reduces a JSON indentation disagreement to a replayable recipe", async () =>
 	expect(reduced.program.source.length).toBeLessThan(original.source.length);
 	expect(mismatch.observation).toBe("after.result");
 	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		mismatch.signature,
+		reduced.result.signature,
 	);
 });
 
@@ -547,7 +547,7 @@ it("reduces a shared Buffer write while retaining the changed backing bytes on r
 	);
 	expect(reduced.program.source.length).toBeLessThan(original.source.length);
 	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		mismatch.signature,
+		reduced.result.signature,
 	);
 });
 
@@ -602,7 +602,7 @@ it("reduces a module graph while preserving a disagreement that depends on its J
 	expect(Object.keys(replay.files!).length).toBeLessThan(
 		Object.keys(original.files!).length,
 	);
-	expect(planted(replay).signature).toBe(mismatch.signature);
+	expect(planted(replay).signature).toBe(reduced.result.signature);
 });
 
 it("replays a reduced case in which deleting a mapped argument detaches the parameter", async () => {
@@ -635,7 +635,7 @@ it("replays a reduced case in which deleting a mapped argument detaches the para
 	);
 	expect(reduced.program.choices).not.toEqual(original.choices);
 	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		mismatch.signature,
+		reduced.result.signature,
 	);
 });
 
@@ -692,7 +692,7 @@ it("reduces a delegated return while preserving the yield from its finally block
 	);
 	const replay = generate(seed, reduced.program.choices);
 	expect(replay.source.length).toBeLessThan(original.source.length);
-	expect(planted(replay).signature).toBe(mismatch.signature);
+	expect(planted(replay).signature).toBe(reduced.result.signature);
 });
 
 it("observes descriptor conversion order before any property is installed", () => {

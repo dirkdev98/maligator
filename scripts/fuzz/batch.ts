@@ -111,13 +111,14 @@ export async function batch(options: {
 		result: CaseResult,
 		context: { number: number } | { index: number; base: string },
 	) => {
-		const { family, operation, transitionKind } = program;
+		const { family, operation, transitionKind, shape } = program;
 		const row = {
 			...context,
 			seed,
 			family,
 			operation,
 			transitionKind,
+			shape,
 			digest: digest(programText(program)),
 			result,
 		};
@@ -229,6 +230,7 @@ export async function batch(options: {
 							caseParts: program.caseParts,
 							workload: `${program.family} / ${program.operation}`,
 							transition: program.transition,
+							shape: program.shape,
 							result,
 						});
 					}
@@ -249,26 +251,46 @@ export async function batch(options: {
 					const m = result.measurement;
 					for (const phase of phases) {
 						if (!screens(m.screen, phase) || confirmation(m, phase) !== "cliff") continue;
-						const signature = perfSignature(program, phase);
+						const reduceBy = Math.min(deadline, Date.now() + 90_000);
+						const { shrinkSlowdown } = await import("./shrink.ts");
+						const { program: filed, result: filedResult } = await shrinkSlowdown(
+							seed,
+							program,
+							result,
+							phase,
+							async (candidate) => {
+								if (Date.now() >= reduceBy) return;
+								try {
+									return await compare(candidate, false, reduceBy, {
+										iterations: m.iterations,
+										confirm: "always",
+									});
+								} catch (error) {
+									if (!(error instanceof FuzzDeadlineError)) throw error;
+								}
+							},
+						);
+						const signature = perfSignature(filed, phase);
 						if (seen.has(signature)) continue;
 						seen.add(signature);
 						report.findings.push({
 							workload,
-							transitionKind: program.transitionKind,
-							transition: program.transition,
+							transitionKind: filed.transitionKind,
+							transition: filed.transition,
+							shape: filed.shape,
 							repro: {
 								seed,
 								generator: tested,
-								recipe: program.choices,
-								digest: digest(programText(program)),
+								recipe: filed.choices,
+								digest: digest(programText(filed)),
 								signature,
 								phase,
 								iterations: m.iterations,
 							},
-							result,
-							source: program.source,
-							files: program.files,
-							caseParts: program.caseParts,
+							result: filedResult,
+							source: filed.source,
+							files: filed.files,
+							caseParts: filed.caseParts,
 						});
 					}
 				}
@@ -292,6 +314,9 @@ export async function batch(options: {
 						}
 					},
 				);
+				// A reduction that dropped the shape files under the plain shape's signature.
+				const signature = reducedResult.signature!;
+				seen.add(signature);
 				report.findings.push({
 					repro: {
 						seed,
@@ -299,13 +324,14 @@ export async function batch(options: {
 						recipe: reduced.choices,
 						iterations: reducedResult.iterations,
 						digest: digest(programText(reduced)),
-						signature: result.signature,
+						signature,
 					},
 					result: reducedResult,
 					source: reduced.source,
 					files: reduced.files,
 					caseParts: reduced.caseParts,
 					transition: reduced.transition,
+					shape: reduced.shape,
 					workload: `${reduced.family} / ${reduced.operation}`,
 				});
 			} catch (error) {

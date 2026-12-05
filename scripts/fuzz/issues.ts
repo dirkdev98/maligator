@@ -8,7 +8,7 @@ import {
 	screens,
 	validIterations,
 } from "./perf.ts";
-import { programText, sources } from "./program.ts";
+import { programText, signatureShape, sources } from "./program.ts";
 import { regenerate } from "./replay.ts";
 import type { Repro } from "./replay.ts";
 import { closureComment, recordFailure } from "./resolution.ts";
@@ -23,7 +23,7 @@ export interface Issue {
 }
 export interface Finding extends Pick<
 	Program,
-	"source" | "files" | "caseParts" | "transitionKind" | "transition"
+	"source" | "files" | "caseParts" | "transitionKind" | "transition" | "shape"
 > {
 	repro: Repro;
 	workload?: string;
@@ -210,10 +210,13 @@ export function listIssues(): Array<Issue> {
 	return [...issues.values()];
 }
 
-export function issueTitle({ repro, workload, transitionKind, result }: Finding): string {
+export function issueTitle(finding: Finding): string {
+	const { repro, workload, transitionKind, result } = finding;
+	const [shape] = signatureShape(finding);
+	const where = shape ? `, ${shape}` : "";
 	return repro.phase
-		? `Fuzz slowdown in ${workload} ${phaseLabel(repro.phase, transitionKind)}`
-		: `Fuzz disagreement at ${result.observation} (${repro.signature.slice(0, 12)})`;
+		? `Fuzz slowdown in ${workload} ${phaseLabel(repro.phase, transitionKind)}${where}`
+		: `Fuzz disagreement at ${result.observation}${where} (${repro.signature.slice(0, 12)})`;
 }
 
 function sourceBlock([name, code]: [string, string]): string {
@@ -279,6 +282,14 @@ export function issueBody(finding: Finding, report: Report): string {
 						? "**Transition in the left case**"
 						: "**Transition**",
 					`\`\`\`js\n${finding.transition}\n\`\`\``,
+				]
+			: []),
+		...(finding.shape
+			? [
+					"**Shape**",
+					signatureShape(finding).length
+						? `${finding.shape}. The full program below shows the read contexts, call path and interleaved work around the operation.`
+						: "plain: the measured loop calls `read()`, which returns the operation.",
 				]
 			: []),
 		...(finding.files

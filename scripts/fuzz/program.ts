@@ -23,6 +23,14 @@ export function sources(program: Sources) {
 	return { ...program.files, "case.mjs": program.source };
 }
 
+/**
+ * The shape a finding's signature names. The plain shape adds nothing, so plain findings
+ * keep the signatures recorded before generators chose a shape and closed ones stay closed.
+ */
+export function signatureShape(program: Pick<Program, "shape">): Array<string> {
+	return program.shape && program.shape !== "plain" ? [program.shape] : [];
+}
+
 // Single-file repros retain their original byte-for-byte digest.
 export function programText(program: Sources): string {
 	if (!program.files) return program.source;

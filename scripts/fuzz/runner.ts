@@ -11,7 +11,7 @@ import {
 import type { Program } from "./generator.ts";
 import { confirmationPairs, phases, screens, validIterations } from "./perf.ts";
 import type { Measurement, PhaseValues } from "./perf.ts";
-import { buildConfig, writeProgram } from "./program.ts";
+import { buildConfig, signatureShape, writeProgram } from "./program.ts";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
 export const engines = ["node", "production", "interpreted", "development"] as const;
@@ -149,6 +149,7 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 				"failure",
 				program.family,
 				program.operation,
+				...signatureShape(program),
 				failure,
 				engines.map((engine) => failureClass(outcomes[engine])),
 			]),
@@ -204,6 +205,7 @@ export function classify(program: Program, outcomes: CaseResult["outcomes"]): Ca
 		JSON.stringify([
 			program.family,
 			program.operation,
+			...signatureShape(program),
 			observation,
 			classes,
 			values.map((v) => values.indexOf(v)),

@@ -7,7 +7,7 @@ import {
 	intrinsicOwners,
 	oracleUnavailable,
 } from "../scripts/fuzz/builtins/manifest.ts";
-import { familyNames, generate } from "../scripts/fuzz/generator.ts";
+import { familyNames, generate, readContexts } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
@@ -22,6 +22,7 @@ import { buildConfig, programText } from "../scripts/fuzz/program.ts";
 import { closureComment } from "../scripts/fuzz/resolution.ts";
 import { classify, comparisonWorkload, digest } from "../scripts/fuzz/runner.ts";
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
+import { shrink, shrinkSlowdown } from "../scripts/fuzz/shrink.ts";
 
 function seedFor(matches: (p: Program) => boolean) {
 	for (let i = 1; i <= 131072; i++) {
@@ -130,6 +131,59 @@ it("replays each family's operation as its scenario choices are reduced", () => 
 		covered.add(original.family);
 	}
 	expect(covered).toEqual(new Set(familyNames));
+});
+
+const shapedSeed = seedFor(
+	(p) => p.family !== "combined" && p.shapeChoices!.every((slot) => p.choices[slot]! > 0),
+);
+
+function plainShape(seed: number) {
+	const program = generate(seed);
+	const recipe = [...program.choices];
+	for (const slot of program.shapeChoices!) recipe[slot] = 0;
+	return generate(seed, recipe);
+}
+
+function divergentResult(program: Program, diverges = true): CaseResult {
+	const output = sampleOutput(program);
+	return observations(
+		program,
+		output,
+		diverges
+			? output.replace("after.result=undefined:undefined", "after.result=boolean:true")
+			: output,
+	);
+}
+
+it("reduces a divergence that every shape shows to the plain shape", async () => {
+	const original = generate(shapedSeed);
+	const { program } = await shrink(shapedSeed, original, divergentResult(original), (p) =>
+		Promise.resolve(divergentResult(p)),
+	);
+	expect(program.shape).toBe("plain");
+});
+
+it("keeps only the read context a divergence needs", async () => {
+	const needsContext = (p: Program) => divergentResult(p, p.shape!.includes("read in "));
+	const original = generate(shapedSeed);
+	const { program } = await shrink(shapedSeed, original, needsContext(original), (p) =>
+		Promise.resolve(needsContext(p)),
+	);
+	expect(program.shape).toBe(`read in ${readContexts[1]!.name}`);
+});
+
+it("keeps the signatures of generators without shapes for plain-shape findings", () => {
+	const plain = plainShape(shapedSeed);
+	const historical = { ...plain, shape: undefined, shapeChoices: undefined };
+	expect(perfSignature(plain, "after")).toBe(perfSignature(historical, "after"));
+	expect(divergentResult(plain).signature).toBe(divergentResult(historical).signature);
+});
+
+it("files a shaped finding apart from the plain shape of the same case", () => {
+	const shaped = generate(shapedSeed);
+	const plain = plainShape(shapedSeed);
+	expect(perfSignature(shaped, "after")).not.toBe(perfSignature(plain, "after"));
+	expect(divergentResult(shaped).signature).not.toBe(divergentResult(plain).signature);
 });
 
 it("accepts UTF-16 only as complete code units in value observations", () => {
@@ -406,6 +460,41 @@ function series(...pairs: Array<Pair>): Measurement {
 	return { iterations: { before: 1024, after: 4096 }, screen: slow, pairs };
 }
 
+function slowdownResult(program: Program, confirmed = true): CaseResult {
+	const pair = confirmed ? slow : fast;
+	return {
+		...observations(program, sampleOutput(program)),
+		measurement: { ...series(pair, pair, pair, pair), screen: pair },
+	};
+}
+
+it("files a slowdown that the plain shape also shows under the plain shape", async () => {
+	const original = generate(shapedSeed);
+	const { program } = await shrinkSlowdown(
+		shapedSeed,
+		original,
+		slowdownResult(original),
+		"after",
+		(p) => Promise.resolve(slowdownResult(p)),
+	);
+	expect(program.shape).toBe("plain");
+});
+
+it("keeps only the read context a slowdown needs", async () => {
+	const needsContext = (p: Program) => slowdownResult(p, p.shape!.includes("read in "));
+	const original = generate(shapedSeed);
+	const { program } = await shrinkSlowdown(
+		shapedSeed,
+		original,
+		needsContext(original),
+		"after",
+		(p) => Promise.resolve(needsContext(p)),
+	);
+	const [context] = original.shape!.split(", ");
+	expect(context).toMatch(/^read in /);
+	expect(program.shape).toBe(context);
+});
+
 it("screens each phase at the inclusive slowdown threshold", () => {
 	expect(screens(slow, "before")).toBe(false);
 	expect(screens(slow, "after")).toBe(true);
@@ -515,6 +604,15 @@ it.each([
 	const body = issueBody(finding, report());
 	expect(body).toContain(`| ${label} | `);
 	expect(body).toContain('url.search = "?a=two+words&b=%2B";');
+});
+
+it("names a shaped slowdown's shape after its transition", () => {
+	const { shape } = generate(shapedSeed);
+	const entry = { ...slowdown(urlSeed), shape };
+	expect(issueTitle(entry)).toBe(
+		`Fuzz slowdown in url / params.toString() after replace-search, ${shape}`,
+	);
+	expect(issueBody(entry, report())).toContain(`**Shape**\n\n${shape}.`);
 });
 
 it.each([finding, slowdown])(

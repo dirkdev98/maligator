@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { maxPhaseIterations } from "./generator.ts";
 import type { Program } from "./generator.ts";
+import { signatureShape } from "./program.ts";
 
 export const phases = ["before", "after"] as const;
 export type Phase = (typeof phases)[number];
@@ -101,6 +102,7 @@ export function perfSignature(program: Program, phase: Phase): string {
 				program.operation,
 				phase,
 				program.transitionKind,
+				...signatureShape(program),
 			]),
 		)
 		.digest("hex");

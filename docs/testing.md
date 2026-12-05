@@ -879,9 +879,12 @@ measured loop to `read()`, such as helper frames, a polymorphic call site or a m
 and optional cheap work between reads that feeds an observed checksum. A shape
 evaluates the operation once and passes its value or exception through unchanged, so
 the case observes what the plain shape observes: `read()` returning the operation,
-called directly. Contexts that move the operation into another function skip
-operations that mention `this`, `arguments` or `eval`. The work stays under the
+called directly. Operations that mention `this`, `arguments` or `eval` keep the direct
+call and skip contexts that move the operation into another function. The work stays under the
 slowdown bars on its own, so a slowdown points at the operation or its shape.
+Reduction drops the shape choices a disagreement or slowdown doesn't need.
+Plain-shape findings keep the signatures of cases filed before shapes existed; any
+other shape adds its label to the signature and to the issue title.
 
 The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
 with receivers and argument roles. The same seed selects a member, its inputs and the
