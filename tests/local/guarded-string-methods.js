@@ -15,6 +15,7 @@ const cutFrom = (value, start) => value.slice(start);
 const sub = (value, start, end) => value.substring(start, end);
 const substr = (value, start, length) => value.substr(start, length);
 const codePoint = (value, position) => value.codePointAt(position);
+const codeUnit = (value, position) => String.prototype.charCodeAt.call(value, position);
 const firstCodePoint = (value) => value.codePointAt();
 const character = (value, position) => value.charAt(position);
 const firstCharacter = (value) => value.charAt();
@@ -38,6 +39,20 @@ function show(label, run) {
 }
 
 const log = [];
+show("code units", () => [
+	codeUnit("é界", NaN),
+	codeUnit("é界", 1.5),
+	codeUnit("é界", Infinity),
+]);
+show("code unit coercion order", () => {
+	const order = [];
+	const result = codeUnit(
+		{ toString: () => (order.push("receiver"), "xy") },
+		{ valueOf: () => (order.push("position"), 1) },
+	);
+	return [result, order];
+});
+show("code unit symbol position", () => codeUnit("é", Symbol("position")));
 const position = {
 	valueOf() {
 		log.push("position");

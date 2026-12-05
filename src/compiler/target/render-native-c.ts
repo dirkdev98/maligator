@@ -15310,6 +15310,23 @@ class NativeInstructionEmission {
 							this.callPoll(),
 						];
 					}
+				} else if (instruction.operation === "String.prototype.charCodeAt") {
+					const position =
+						first === undefined || decodeVmValueOperand(first).kind === "undefined"
+							? "0.0"
+							: this.nativeNumberOperand(first);
+					const guards = this.operandIsString(instruction.thisValue)
+						? []
+						: [`mal_value_is_string(${receiver})`];
+					if (position === null) guards.push(`mal_ops_is_number(${args[0]})`);
+					this.context.stringLeafCaches.add(this.ip);
+					guard = guards.length ? guards.join(" && ") : "true";
+					const number = position ?? `mal_ops_number_as_f64(${args[0]})`;
+					const result = `mal_builtin_string_char_code_at_cached_number(vm, &__string_leaf_cache_${this.ip}, ${receiver}, ${number})`;
+					direct = [
+						`r${instruction.dst} = ${this.callValue(instruction.dst, this.profileCall("string", result))};`,
+						this.callPoll(),
+					];
 				} else if (
 					["parseInt", "parseFloat"].includes(instruction.operation) &&
 					first !== undefined
