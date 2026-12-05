@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { inspectStaticValueFunction } from "./helpers/static-values.ts";
 
+it.each(["'w'+part+':'+value", "`w${part}:${value}`"])(
+	"passes primitive Numbers directly to one string construction for %s",
+	(expression) => {
+		const out = inspectStaticValueFunction(
+			`function text(left,right){const value=right|0,part=left&7;return ${expression};}globalThis.text=text;`,
+			"text",
+		);
+		const constructions = out.fn.instructions.filter(
+			(op) => op.opcode === "CONCAT_STRINGS",
+		);
+		expect(constructions.map((op) => op.arguments.length)).toEqual([4]);
+		expect(
+			out.fn.instructions.some(
+				(op) => op.opcode === "UNARY" && op.operator === "tostring",
+			),
+		).toBe(false);
+	},
+);
+
 describe("template string construction", () => {
 	it.each([false, true])("owns intrinsic construction with locked=%s", (locked) => {
 		const out = inspectStaticValueFunction(

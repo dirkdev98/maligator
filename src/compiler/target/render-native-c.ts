@@ -19296,7 +19296,7 @@ class NativeInstructionEmission {
 				const parts = instruction.arguments.map(this.boxed.bind(this));
 				const result = `concat_result_${this.ip}`;
 				return [
-					`MalValue ${result} = mal_vm_concat_strings(vm, (const MalValue[]){ ${parts.join(", ")} }, ${parts.length});`,
+					`MalValue ${result} = mal_vm_concat_strings(vm, (MalValue[]){ ${parts.join(", ")} }, ${parts.length});`,
 					this.throwCheck(),
 					`r${instruction.dst} = ${this.callValue(instruction.dst, result)};`,
 				];

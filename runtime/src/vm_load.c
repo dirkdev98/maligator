@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 118u
+#define WIRE_VERSION 119u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 

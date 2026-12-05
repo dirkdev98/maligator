@@ -1,4 +1,5 @@
 #include "vm_ops.h"
+#include "number_text.h"
 
 #include <assert.h>
 #include <stdatomic.h>
@@ -192,23 +193,68 @@ MalValue mal_vm_string_concat_length_slow(
     return mal_ops_number_value((f64) length);
 }
 
-MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *parts, i32 count) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || parts == nullptr) abort();
-    MalValue rooted_parts[MAL_STRING_CONCAT_MAX_INPUTS];
+static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 count) {
+    usize length = 0;
+    bool integers = false, converted = false;
+    // A fused chain must raise a prefix length error before converting a later part.
+    for (i32 i = 0; i < count; i++) {
+        usize part_length;
+        if (mal_value_is_int32(parts[i])) {
+            integers = true;
+            part_length = mal_number_int32_decimal_length(mal_value_to_i32(parts[i]));
+        } else {
+            if (!mal_value_is_string(parts[i])) {
+                if (mal_value_is_object(parts[i]) || mal_value_is_symbol(parts[i])) abort();
+                parts[i] = mal_value_from_string(mal_ops_to_string(&vm->heap, parts[i]));
+                converted = true;
+            }
+            part_length = mal_value_to_string(parts[i])->length;
+        }
+        if (!mal_checked_size_add(length, part_length, MAL_STRING_MAX_CODE_UNITS, &length))
+            return nullptr;
+    }
+    if (integers && converted) {
+        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count);
+        if (flat != nullptr) return flat;
+    }
+    // A rope keeps real heap strings as children, including its integer leaves.
     MalString *strings[MAL_STRING_CONCAT_MAX_INPUTS];
     for (i32 i = 0; i < count; i++) {
-        if (!mal_value_is_string(parts[i])) abort();
-        rooted_parts[i] = parts[i];
+        if (mal_value_is_int32(parts[i]))
+            parts[i] = mal_value_from_string(mal_ops_to_string(&vm->heap, parts[i]));
         strings[i] = mal_value_to_string(parts[i]);
     }
+    MalString *result;
+    return mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result) ? result : nullptr;
+}
+
+MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || parts == nullptr) abort();
     MalRootSpan span;
-    mal_gc_root(&span, rooted_parts, count);
-    MalString *string;
-    bool ok = mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &string);
-    if (!ok) mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+    mal_gc_root(&span, parts, count);
+    MalString *strings[MAL_STRING_CONCAT_MAX_INPUTS];
+    MalString *result = nullptr;
+    for (i32 i = 0; i < count; i++) {
+        if (mal_value_is_string(parts[i])) {
+            strings[i] = mal_value_to_string(parts[i]);
+            continue;
+        }
+        if (mal_value_is_int32(parts[i]))
+            result = mal_ops_try_concat_int32_parts(&vm->heap, parts, count);
+        if (result != nullptr) break;
+        result = mal_vm_concat_mixed_parts(vm, parts, count);
+        if (result == nullptr) goto overflow;
+        break;
+    }
+    if (result == nullptr && !mal_string_new_parts_checked(&vm->heap, strings, (usize) count, &result))
+        goto overflow;
     mal_gc_unroot(&span);
-    return ok ? mal_value_from_string(string) : MAL_VALUE_UNDEFINED;
+    return mal_value_from_string(result);
+overflow:
+    mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+    mal_gc_unroot(&span);
+    return MAL_VALUE_UNDEFINED;
 }
 
 static bool mal_local_string_builder_copy(MalLocalStringBuilder *builder, MalString *string) {

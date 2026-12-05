@@ -100,6 +100,7 @@ import type {
 import { guardPrimordialBindingCalls } from "./core-primordial-binding-guards.ts";
 import { CORE_TERMINATOR_CODES } from "./core-store.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
+import { fusePrimitiveStringConcatenations } from "./core-string-concatenation.ts";
 import {
 	coreWeakCollectionKey,
 	coreWeakCollectionNormalConstant,
@@ -4243,6 +4244,7 @@ export const CORE_LOCAL_CANONICALIZATION_PASSES: ReadonlyArray<CoreFunctionPass>
 	scalarizeRestArgumentReads,
 	scalarizeBoundedRestReads,
 	foldFiniteStringConstruction,
+	fusePrimitiveStringConcatenations,
 	rewriteExactBuiltinCalls,
 	guardPrimordialBindingCalls,
 	foldPrimitiveCoercions,

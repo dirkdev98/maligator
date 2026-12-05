@@ -266,32 +266,6 @@ static MalValue mal_ops_string_to_number(MalValue value) {
     return mal_ops_string_value_to_number(mal_value_to_string(value));
 }
 
-/** Write an int32's decimal digits ending at `end`, two per division, and return the start. */
-static inline byte *mal_ops_int32_digits(i32 integer, byte *end) {
-    static const char pairs[] =
-        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-        "8081828384858687888990919293949596979899";
-    byte *cursor = end;
-    u32 magnitude = integer < 0 ? (u32) -(i64) integer : (u32) integer;
-    while (magnitude >= 100) {
-        u32 pair = magnitude % 100;
-        magnitude /= 100;
-        cursor -= 2;
-        cursor[0] = (byte) pairs[pair * 2];
-        cursor[1] = (byte) pairs[pair * 2 + 1];
-    }
-    if (magnitude >= 10) {
-        cursor -= 2;
-        cursor[0] = (byte) pairs[magnitude * 2];
-        cursor[1] = (byte) pairs[magnitude * 2 + 1];
-    } else {
-        *--cursor = (byte) ('0' + magnitude);
-    }
-    if (integer < 0) *--cursor = '-';
-    return cursor;
-}
-
 // Every conversion that allocates or formats into a local buffer, out of line so the
 // buffers' stack guard and frame stay off mal_ops_to_string's string and cache hits.
 static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
@@ -310,9 +284,9 @@ static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
             }
             MAL_PERF_COUNT(string_small_uint_cache_misses);
         }
-        byte buffer[11];
-        byte *end = buffer + sizeof(buffer);
-        byte *cursor = mal_ops_int32_digits(integer, end);
+        u8 buffer[11];
+        u8 *end = buffer + sizeof(buffer);
+        u8 *cursor = mal_number_write_int32_digits(integer, end);
         // Digits fit an inline string; hashing them into the tiny-string cache costs
         // more than the cell it might share.
         MalString *string =
@@ -455,7 +429,7 @@ static i32 mal_ops_to_i32(MalValue value) {
 // The two-byte case of mal_ops_add_string_int32, out of line so the Latin-1 case keeps
 // its registers. A UTF-16 leaf can be a slice whose units all fit Latin-1; those narrow.
 static __attribute__((noinline)) bool mal_ops_add_utf16_int32(
-    MalHeap *heap, const c16 *units, usize unit_count, const byte *digits, usize digit_count,
+    MalHeap *heap, const c16 *units, usize unit_count, const u8 *digits, usize digit_count,
     bool number_first, MalValue *out
 ) {
     usize length = unit_count + digit_count;
@@ -481,6 +455,37 @@ static __attribute__((noinline)) bool mal_ops_add_utf16_int32(
     return true;
 }
 
+MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count) {
+    usize length = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (mal_value_is_int32(parts[i])) {
+            length += mal_number_int32_decimal_length(mal_value_to_i32(parts[i]));
+        } else if (mal_value_is_string(parts[i])) {
+            const MalString *string = mal_value_to_string(parts[i]);
+            if (!string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT)
+                return mal_string_try_copy_int32_parts(heap, parts, count);
+            length += string->length;
+        } else return nullptr;
+        if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS)
+            return mal_string_try_copy_int32_parts(heap, parts, count);
+    }
+    MalString *result = mal_string_new_latin1_cell(heap, length);
+    u8 *cursor = mal_string_inline_latin1(result) + length;
+    for (i32 i = count; i-- > 0;) {
+        if (mal_value_is_int32(parts[i])) {
+            cursor = mal_number_write_int32_digits(mal_value_to_i32(parts[i]), cursor);
+        } else {
+            const MalString *string = mal_value_to_string(parts[i]);
+            cursor -= string->length;
+            const u8 *units = string->storage == MAL_STRING_STORAGE_INLINE
+                ? mal_string_inline_latin1(string) : string->latin1_units;
+            if (string->length == 1) *cursor = *units;
+            else if (string->length != 0) memcpy(cursor, units, string->length);
+        }
+    }
+    return result;
+}
+
 /*
  * A flat string plus an int32, such as `"row" + i` or `i + "px"`, whose result fits
  * in its own cell. It is built in one copy, without the number's own string.
@@ -495,9 +500,9 @@ bool mal_ops_add_string_int32(
         return true;
     }
     i32 integer = mal_value_to_i32(number_first ? left : right);
-    byte digits[11];
-    byte *end = digits + sizeof(digits);
-    byte *cursor = mal_ops_int32_digits(integer, end);
+    u8 digits[11];
+    u8 *end = digits + sizeof(digits);
+    u8 *cursor = mal_number_write_int32_digits(integer, end);
     usize digit_count = (usize) (end - cursor);
     usize length = string->length + digit_count;
     MalStringSegment segment;

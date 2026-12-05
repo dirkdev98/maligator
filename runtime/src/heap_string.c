@@ -9,6 +9,7 @@
 #include "perf_stats.h"
 #include "profile.h"
 #include "utf16.h"
+#include "number_text.h"
 #include "vm.h"
 
 static void mal_string_require_valid_length(usize length) {
@@ -863,6 +864,75 @@ static void mal_string_copy_flat_part_latin1(const MalString *string, u8 *destin
     }
 }
 
+#define MAL_STRING_PARTS_ROPE_MIN_LENGTH 65536
+
+// A null string slot writes its int32 digits backwards into the fresh result.
+static MalString *mal_string_copy_numbered_parts(
+    MalHeap *heap, MalString *const *parts, const MalValue *values,
+    usize count, usize length, bool flat_latin1
+) {
+    bool latin1 = true;
+    for (usize i = 0; !flat_latin1 && i < count && latin1; i++)
+        if (parts[i] != nullptr)
+            latin1 = mal_string_range_is_latin1(parts[i], 0, parts[i]->length);
+    MalString *cell = mal_string_new_cell(heap, length, latin1);
+    void *units;
+    if (cell == nullptr) {
+        units = mal_heap_alloc_raw_profiled(heap, length * (latin1 ? 1 : sizeof(c16)),
+            MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+    } else {
+        units = latin1 ? (void *) mal_string_inline_latin1(cell) : (void *) mal_string_inline_utf16(cell);
+    }
+    u8 *bytes = units;
+    c16 *wide = units;
+    usize offset = length;
+    for (usize i = count; i-- > 0;) {
+        MalString *part = parts[i];
+        if (part != nullptr) {
+            offset -= part->length;
+            if (flat_latin1) mal_string_copy_flat_part_latin1(part, bytes + offset);
+            else if (latin1) mal_string_copy_narrow_contents(part, bytes + offset);
+            else mal_string_copy_range_to(part, 0, part->length, wide + offset);
+        } else {
+            i32 number = mal_value_to_i32(values[i]);
+            if (latin1) {
+                offset = (usize) (mal_number_write_int32_digits(number, bytes + offset) - bytes);
+            } else {
+                u8 digits[11];
+                const u8 *end = digits + sizeof(digits);
+                const u8 *start = mal_number_write_int32_digits(number, digits + sizeof(digits));
+                while (start != end) wide[--offset] = *--end;
+            }
+        }
+    }
+    if (cell != nullptr) {
+        mal_perf_string_allocation(length);
+        MAL_PERF_COUNT(string_inline_concat_results);
+        return cell;
+    }
+    return latin1 ? mal_string_new_latin1_owned(heap, bytes, length)
+        : mal_string_new_utf16_owned(heap, wide, length);
+}
+
+MalString *mal_string_try_copy_int32_parts(MalHeap *heap, const MalValue *values, i32 count) {
+    if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS) abort();
+    MalString *parts[MAL_STRING_CONCAT_MAX_INPUTS];
+    usize length = 0;
+    bool flat_latin1 = true;
+    for (i32 i = 0; i < count; i++) {
+        if (mal_value_is_string(values[i])) {
+            MalString *part = parts[i] = mal_value_to_string(values[i]);
+            length += part->length;
+            flat_latin1 = flat_latin1 && part->latin1 && part->storage < MAL_STRING_STORAGE_DEPENDENT;
+        } else if (mal_value_is_int32(values[i])) {
+            parts[i] = nullptr;
+            length += mal_number_int32_decimal_length(mal_value_to_i32(values[i]));
+        } else return nullptr;
+        if (length >= MAL_STRING_PARTS_ROPE_MIN_LENGTH) return nullptr;
+    }
+    return mal_string_copy_numbered_parts(heap, parts, values, (usize) count, length, flat_latin1);
+}
+
 bool mal_string_new_parts_checked(
     MalHeap *heap, MalString *const *parts, usize count, MalString **out
 ) {
@@ -884,7 +954,7 @@ bool mal_string_new_parts_checked(
         *out = nonempty;
         return true;
     }
-    if (length >= 65536) {
+    if (length >= MAL_STRING_PARTS_ROPE_MIN_LENGTH) {
         // Large templates can share their pieces like repeat and concatenation;
         // copying their logical length would destroy rope-based construction.
         MalValue rooted = mal_value_from_string(parts[0]);

@@ -601,7 +601,8 @@ MalValue mal_vm_concat_primitive_strings(MalVm *vm, MalValue left, MalValue righ
 MalValue mal_vm_string_concat_length_slow(
     MalVm *vm, MalValue prefix_length, MalValue part, u32 following_quasi_length
 );
-MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *parts, i32 count);
+// The caller supplies a scratch array. Converted parts stay rooted until the result is built.
+MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count);
 
 /** UTF-16 units a compiled function's string accumulator keeps outside the heap. */
 #define MAL_LOCAL_STRING_BUILDER_CAPACITY ((u32) 128)

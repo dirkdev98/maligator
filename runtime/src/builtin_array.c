@@ -25,6 +25,7 @@
 #include "rooted_collection.h"
 #include "typed_array_object.h"
 #include "text_buffer.h"
+#include "number_text.h"
 #include "value_ops.h"
 #include "vm.h"
 #include "vm_ops.h"
@@ -3146,16 +3147,6 @@ static i32 mal_builtin_array_join_dense_strings(
     return result != nullptr ? 1 : -1;
 }
 
-static usize mal_builtin_array_i32_decimal_length(i32 value) {
-    usize length = value < 0 ? 1 : 0;
-    u32 magnitude = value < 0 ? (u32) -(i64) value : (u32) value;
-    do {
-        length++;
-        magnitude /= 10;
-    } while (magnitude != 0);
-    return length;
-}
-
 static i32 mal_builtin_array_join_dense_int32s(
     MalVm *vm,
     MalArrayObject *array,
@@ -3180,7 +3171,7 @@ static i32 mal_builtin_array_join_dense_int32s(
         }
         if (!mal_checked_size_add(
                 result_length,
-                mal_builtin_array_i32_decimal_length(mal_value_to_i32(element)),
+                mal_number_int32_decimal_length(mal_value_to_i32(element)),
                 MAL_STRING_MAX_CODE_UNITS, &result_length)) {
             if (!mal_builtin_array_join_remaining_primitives(array, index + 1, false)) return 0;
             mal_builtin_array_throw_string_length(vm);
@@ -3231,7 +3222,7 @@ static i32 mal_builtin_array_join_dense_primitives(
             part_length = mal_string_length(part);
             latin1 &= part->latin1;
         } else if (mal_value_is_int32(element)) {
-            part_length = mal_builtin_array_i32_decimal_length(mal_value_to_i32(element));
+            part_length = mal_number_int32_decimal_length(mal_value_to_i32(element));
         } else if (mal_value_is_boolean(element)) {
             part_length = element == MAL_VALUE_TRUE ? 4 : 5;
         } else return 0;

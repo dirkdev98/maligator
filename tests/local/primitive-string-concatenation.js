@@ -275,3 +275,52 @@ for (const prefix of [false, true]) {
 	console.log(numericOutcome(() => addEmpty({ valueOf: () => Symbol() }, prefix)));
 }
 console.log(emptyEffects.join(","));
+
+function numericChain(prefix, left, right) {
+	return String(prefix) + +left + ":" + +right;
+}
+for (const [prefix, left, right] of [
+	["w", -2147483648, 2147483647],
+	["界", -0, 1e21],
+	["é".repeat(300), NaN, -Infinity],
+	["\ud800", 0.000001, Number.MIN_VALUE],
+]) {
+	console.log(numericChain(prefix, left, right), `${prefix}${left}:${right}`);
+}
+
+const chainCalls = [];
+const chainObject = {
+	valueOf() {
+		chainCalls.push("valueOf");
+		return this;
+	},
+	toString() {
+		chainCalls.push("toString");
+		collectGarbage();
+		return "converted";
+	},
+};
+function withEffects(value) {
+	return "first" + value + (chainCalls.push("middle"), ":") + value;
+}
+console.log(withEffects(chainObject), chainCalls.join(","));
+chainCalls.length = 0;
+console.log(
+	numericOutcome(() => withEffects(Symbol("operand"))),
+	chainCalls.length,
+);
+
+function sharedPrefix(value, flag) {
+	const prefix = "key" + (value | 0);
+	const suffix = flag ? 17n : null;
+	return [prefix + suffix + !flag, prefix];
+}
+console.log(sharedPrefix(-12, true).join(","), sharedPrefix(42, false).join(","));
+
+function numberedSuffix(prefix, number, flag) {
+	const text = `${prefix}` + (number | 0) + !!flag + ":" + (number >> 1);
+	return [text.length, text[0], text.slice(prefix.length - 1)].join("/");
+}
+for (const prefix of ["界", "é".repeat(257), "界".repeat(240), "x".repeat(65536)]) {
+	console.log(numberedSuffix(prefix, -2147483648, false));
+}

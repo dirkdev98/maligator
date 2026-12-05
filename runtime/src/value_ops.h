@@ -13,6 +13,9 @@
 
 MalString *mal_ops_to_string(MalHeap *heap, MalValue value);
 
+// Rooted string and int32 parts can write a flat result directly. A null result leaves larger ropes or other primitives to the caller.
+MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count);
+
 f64 mal_ops_to_number(MalValue value);
 // Converts nonthrowing primitives without collection or user code; false leaves coercion to the caller.
 bool mal_ops_try_primitive_to_number(MalValue value, f64 *number_out);

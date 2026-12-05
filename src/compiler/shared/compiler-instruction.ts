@@ -775,6 +775,7 @@ type CompilerOperation =
 	  }
 	| {
 			type: "concatStrings";
+			// Inputs must be non-Symbol primitives. A caller must finish any user coercion first.
 			registers: [number, number, number, ...Array<number>];
 	  }
 	| {

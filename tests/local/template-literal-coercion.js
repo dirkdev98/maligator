@@ -125,7 +125,8 @@ function assertLengthError(action, message) {
 }
 function checkLengthOrder() {
 	const maximum = constants.MAX_STRING_LENGTH;
-	const long = "x".repeat(Math.floor(maximum / 2) + 1);
+	// With mutable primordials, an explicit conversion gives the additions a proven String input.
+	const long = `${"x".repeat(Math.floor(maximum / 2) + 1)}`;
 	let later = 0;
 	assertLengthError(
 		() => `${long}${long}${++later}`,
@@ -134,9 +135,15 @@ function checkLengthOrder() {
 	assertLengthError(() => {
 		`${long}${long}${++later}`;
 	}, "discarded construction preserves overflow");
-	const almost = "x".repeat(maximum - 1);
+	const almost = `${"x".repeat(maximum - 1)}`;
 	assert(`${almost}x`.length === maximum, "exact engine length limit");
 	assertLengthError(() => `${almost}xx${++later}`, "quasi overflow precedes expression");
+	assert((almost + "" + 0).length === maximum, "addition reaches the exact length limit");
+	assertLengthError(() => almost + "x" + 10, "last addition overflows");
+	assertLengthError(
+		() => long + long + (++later, "x"),
+		"prefix addition overflows before an effect",
+	);
 	assert(later === 0, "overflow suppresses all later effects");
 }
 checkLengthOrder();

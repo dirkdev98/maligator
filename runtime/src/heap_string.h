@@ -5,6 +5,7 @@
 #include "./defaults.h"
 #include "heap.h"
 #include "perf_stats.h"
+#include "value.h"
 
 /** Tags below DEPENDENT describe flat JavaScript strings; encoding is separate. */
 typedef enum MalStringStorage : u32 {
@@ -173,6 +174,9 @@ bool mal_string_new_cons_checked(MalHeap *heap, MalString *left, MalString *righ
  * that repeated appends extend a shared buffer whose prefixes are the results.
  */
 bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right, MalString **out);
+
+// Writes rooted string and int32 parts using their required width. A rope-sized result or another operand kind returns null.
+MalString *mal_string_try_copy_int32_parts(MalHeap *heap, const MalValue *parts, i32 count);
 
 // Parts must remain rooted; overflow returns before allocation, and a sole nonempty part may be reused.
 bool mal_string_new_parts_checked(MalHeap *heap, MalString *const *parts, usize count, MalString **out);
