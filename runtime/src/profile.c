@@ -767,6 +767,13 @@ void mal_profile_finish(MalVm *vm) {
     if (state == nullptr || state->vm != vm || state->finished) return;
     state->finished = true;
     setitimer(ITIMER_PROF, &state->previous_timer, nullptr);
+    // A tick that expired before the timer stopped can still be pending on another
+    // thread. Ignoring SIGPROF discards it; restoring the default action first would
+    // let that tick terminate the process.
+    struct sigaction discard_pending = {0};
+    discard_pending.sa_handler = SIG_IGN;
+    sigemptyset(&discard_pending.sa_mask);
+    sigaction(SIGPROF, &discard_pending, nullptr);
     sigaction(SIGPROF, &state->previous_action, nullptr);
     sigaction(SIGINT, &state->previous_interrupt_action, nullptr);
     sigaction(SIGTERM, &state->previous_terminate_action, nullptr);
