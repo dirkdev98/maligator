@@ -74,6 +74,52 @@ export { answer as "module.exports", type Shape, answer as 'quoted"name' };`;
 		expect(runInNewContext(stripped)).toBe(7);
 	});
 	test.each([
+		["quoted", "'GET /x'(value: number)", 'value["GET /x"](7)'],
+		["async quoted", "async 'POST /x'(value: number)", 'value["POST /x"](7)'],
+		["computed", '["GET " + "/x"](value: number)', 'value["GET /x"](7)'],
+		["numeric", "1.25e-1(value: number)", "value[0.125](7)"],
+		["generic quoted", "'x'<T>(value: T): T", "value.x(7)"],
+		["generic computed", '["x"]<T = number>(value: T): T', "value.x(7)"],
+		["explicit receiver", "'x'(this: unknown, value?: number)", "value.x(7)"],
+		["untyped optional", '["x"](value?)', "value.x(7)"],
+	])("executes a typed %s method in objects and classes", async (_name, head, call) => {
+		const method = `${head} { return value; }`;
+		for (const declaration of [
+			`const value = { ${method} };`,
+			`class Value { ${method} } const value = new Value();`,
+		]) {
+			const stripped = strip(`${declaration} globalThis.stripResult = ${call};`);
+			expect(() => parseModule(stripped)).not.toThrow();
+			expect(await runInNewContext(stripped)).toBe(7);
+		}
+	});
+
+	test("preserves a string comparison before a block", () => {
+		const stripped = strip(`let result = 0;
+			const limit = 2;
+			{
+				"1" < limit > (result += 7)
+				{ globalThis.stripResult = result; }
+			}`);
+		expect(() => parseModule(stripped)).not.toThrow();
+		expect(runInNewContext(stripped)).toBe(7);
+	});
+
+	test("executes typed accessors with quoted and computed keys", () => {
+		const getter = `get "x"(): number { return stored; }`;
+		const setter = `set ["x"](value: number) { stored = value; }`;
+		for (const declaration of [
+			`const value = { ${getter}, ${setter} };`,
+			`class Value { ${getter} ${setter} } const value = new Value();`,
+		]) {
+			const stripped = strip(`let stored = 0; ${declaration}
+				value.x = 7; globalThis.stripResult = value.x;`);
+			expect(() => parseModule(stripped)).not.toThrow();
+			expect(runInNewContext(stripped)).toBe(7);
+		}
+	});
+
+	test.each([
 		"number | { value: number } | undefined",
 		"number & { value: number }",
 		"Value extends { value: number } ? { value: number } : { other: number }",

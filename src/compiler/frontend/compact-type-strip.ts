@@ -14,7 +14,7 @@
  * can produce different output for source that already stripped successfully;
  * frontend, fragment, and test image caches key their stripped input on it.
  */
-export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v8";
+export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v9";
 
 /**
  * Erase types in place: every type span becomes spaces, so the result has the
@@ -980,15 +980,37 @@ function blankClassMembers(
 	let brackets = 0;
 	for (let i = bodyOpen + 1; i < bodyClose; i++) {
 		if (!code[i]) continue;
-		const char = source[i]!;
-		if (braces === 0 && parentheses === 0 && brackets === 0 && char === "(") {
-			const memberStart = findClassMemberStart(source, code, bodyOpen, i);
+		let char = source[i]!;
+		const atMemberLevel = braces === 0 && parentheses === 0 && brackets === 0;
+		let genericOpen = -1;
+		let keyStart = -1;
+		if (atMemberLevel && char === "<") {
+			keyStart = methodKeyStart(source, code, i);
+			const genericClose =
+				keyStart < 0 ? -1 : matchingOrMinusOne(source, code, i, "<", ">");
+			if (genericClose >= 0) {
+				const parameters = nextCodeIndex(source, code, genericClose + 1);
+				if (source[parameters] === "(") {
+					genericOpen = i;
+					i = parameters;
+					char = "(";
+				}
+			}
+		}
+		if (atMemberLevel && char === "(") {
+			if (genericOpen < 0) keyStart = methodKeyStart(source, code, i);
+			const prefixEnd = keyStart < 0 ? i : keyStart;
+			const memberStart = findClassMemberStart(source, code, bodyOpen, prefixEnd);
 			let initializer = false;
-			for (let cursor = memberStart; cursor < i; cursor++) {
+			for (let cursor = memberStart; cursor < prefixEnd; cursor++) {
 				if (code[cursor] && source[cursor] === "=" && source[cursor + 1] !== ">") {
 					initializer = true;
 					break;
 				}
+			}
+			if (initializer && genericOpen >= 0) {
+				i = genericOpen;
+				continue;
 			}
 			if (initializer) {
 				parentheses++;
@@ -1001,15 +1023,11 @@ function blankClassMembers(
 				memberEnd = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
 			}
 			if (source[memberEnd] === ";") {
-				blank(
-					output,
-					source,
-					findClassMemberStart(source, code, bodyOpen, i),
-					memberEnd + 1,
-				);
+				blank(output, source, memberStart, memberEnd + 1);
 				i = memberEnd;
 				continue;
 			}
+			if (genericOpen >= 0) blank(output, source, genericOpen, i);
 			blankParameterAnnotations(source, code, output, i, close, filePath);
 			if (source[after] === ":") {
 				blank(output, source, after, memberEnd);
@@ -1500,8 +1518,38 @@ function parameterListHasAnnotation(
 		else if (nested === 0 && char === "=" && source[i + 1] !== ">") initialized = true;
 		else if (nested === 0 && char === ",") initialized = false;
 		else if (nested === 0 && !initialized && char === ":") return true;
+		else if (
+			nested === 0 &&
+			!initialized &&
+			char === "?" &&
+			",)".includes(source[nextCodeIndex(source, code, i + 1)]!)
+		) {
+			return true;
+		}
 	}
 	return false;
+}
+
+function methodKeyStart(source: string, code: Array<boolean>, end: number): number {
+	const last = previousCodeIndex(source, code, end - 1);
+	const char = source[last];
+	if (char === "'" || char === '"') return last;
+	if (char === "]") return matchingBackwardOrMinusOne(source, code, last, "[", "]");
+	const word = wordAtPreviousCode(source, code, end);
+	const identifier = word !== undefined && isIdentifierStart(source[word.start]);
+	if (identifier && source[word.start - 1] !== ".") return word.start;
+	if (word === undefined && char !== ".") return -1;
+
+	// Decimal points and signed exponents can split a numeric key across word boundaries.
+	let start = last;
+	while (start >= 0 && code[start] && /[\w.+-]/u.test(source[start]!)) start--;
+	const numeric = source.slice(start + 1, last + 1);
+	return /^(?:[0-9]|\.[0-9])/u.test(numeric) &&
+		!Number.isNaN(Number(numeric.replaceAll("_", "")))
+		? start + 1
+		: identifier
+			? word.start
+			: -1;
 }
 
 /**
@@ -1519,27 +1567,20 @@ function blankMethodAnnotations(
 	const methodModifiers = new Set(["async", "get", "set"]);
 	for (let open = 0; open < source.length; open++) {
 		if (!code[open] || output[open] !== "(") continue;
-		let preceding = wordAtPreviousCode(source, code, open);
 		const beforeParameters = previousCodeIndex(source, code, open - 1);
-		if (
-			preceding === undefined &&
-			source[beforeParameters] === ">" &&
-			source[beforeParameters - 1] !== "="
-		) {
-			// A relational `>` before a parenthesized operand has no opening `<`; it is
-			// an expression, not a generic method head.
-			const genericOpen = matchingBackwardOrMinusOne(
-				source,
-				code,
-				beforeParameters,
-				"<",
-				">",
-			);
+		let genericOpen = -1;
+		if (source[beforeParameters] === ">" && source[beforeParameters - 1] !== "=") {
+			genericOpen = matchingBackwardOrMinusOne(source, code, beforeParameters, "<", ">");
 			if (genericOpen < 0) continue;
-			preceding = wordAtPreviousCode(source, code, genericOpen);
 		}
-		if (preceding === undefined || controlWords.has(preceding.text)) continue;
-		let declarationStart = preceding.start;
+		let declarationStart = methodKeyStart(
+			source,
+			code,
+			genericOpen < 0 ? open : genericOpen,
+		);
+		if (declarationStart < 0) continue;
+		const name = wordAt(source, code, declarationStart);
+		if (name !== undefined && controlWords.has(name.text)) continue;
 		let beforeDeclaration = previousCodeIndex(source, code, declarationStart - 1);
 		if (source[beforeDeclaration] === "*") {
 			declarationStart = beforeDeclaration;
@@ -1570,8 +1611,16 @@ function blankMethodAnnotations(
 			continue;
 		}
 		if (returnTypeEnd < 0 && !parameterListHasAnnotation(source, code, open, close)) {
+			// A comparison expression can end at a line break before a separate block.
+			if (
+				genericOpen >= 0 &&
+				!/[\r\n\u2028\u2029]/u.test(source.slice(close + 1, after))
+			) {
+				blank(output, source, genericOpen, beforeParameters + 1);
+			}
 			continue;
 		}
+		if (genericOpen >= 0) blank(output, source, genericOpen, beforeParameters + 1);
 		blankParameterAnnotations(source, code, output, open, close, filePath);
 		if (returnTypeEnd >= 0) blank(output, source, after, returnTypeEnd);
 		open = close;
@@ -2053,7 +2102,7 @@ function blankParameterAnnotations(
 		if (nested === 0 && char === ",") initialized = false;
 		if (nested === 0 && !initialized && char === "?") {
 			const after = nextCodeIndex(source, code, i + 1);
-			if (source[after] === ":") blank(output, source, i, i + 1);
+			if (":,)".includes(source[after]!)) blank(output, source, i, i + 1);
 		}
 		if (nested === 0 && !initialized && char === ":") {
 			const end = findTypeEnd(source, code, i + 1, [",", ")", "="], filePath);
