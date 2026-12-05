@@ -156,8 +156,14 @@ static i32 ee_event_count(MalVm *vm, MalValue receiver) {
 
 static MalValue ee_listener_value(MalObject *events, MalKey event) {
     const MalShape *shape = events->shape;
-    if (shape->inline_count == 1 && shape->props[0].key == event.value) {
-        return mal_object_field_load_shaped(events, 0);
+    // Registration and emit usually share interned names. Small event tables can
+    // find those names by identity, including symbols, before a content lookup.
+    if (shape->inline_count <= EE_EVENT_TABLE_SLOTS) {
+        for (u32 i = 0; i < shape->inline_count; i++) {
+            if (mal_shape_slot_holds_data_key(shape, i, event.value)) {
+                return mal_object_field_load_shaped(events, shape->props[i].slot);
+            }
+        }
     }
     if (event.kind == MAL_KEY_STRING) {
         i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
@@ -200,6 +206,13 @@ static MalValue ee_key_value(MalVm *vm, MalKey key) {
 }
 
 static bool ee_event_key(MalVm *vm, MalValue value, MalKey *out) {
+    if (mal_value_is_string(value)) {
+        const MalString *name = mal_value_to_string(value);
+        if (name->property_atom && name->array_index_impossible) {
+            *out = (MalKey) {.kind = MAL_KEY_STRING, .value = value};
+            return true;
+        }
+    }
     return mal_vm_to_property_key(vm, value, out);
 }
 
@@ -394,38 +407,38 @@ static void ee_throw_unhandled_error(MalVm *vm, MalValue reason) {
 
 static bool ee_emit_key(
     MalVm *vm, MalValue receiver, MalKey event, MalValue type, const MalValue *args, i32 argc) {
+    // The listener snapshot can replace the converted key once lookup has finished.
+    MalValue snapshot = event.value;
+    MalRootSpan root;
+    mal_gc_root(&root, &snapshot, 1);
     MalObject *events = ee_events(vm, receiver, false);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return false;
+    bool emitted = false;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalValue listeners = events == nullptr ? MAL_VALUE_UNDEFINED : ee_listener_value(events, event);
+    if (mal_value_is_callable(listeners)) {
+        snapshot = listeners;
+        ee_call_listener(vm, snapshot, receiver, type, args, argc);
+        emitted = true;
+        goto done;
     }
-    MalValue listeners = events == nullptr
-        ? mal_value_new_undefined()
-        : ee_listener_value(events, event);
-    u32 length = ee_listener_length(listeners);
+    u32 length = mal_value_is_array_object(listeners)
+        ? mal_array_object_length(mal_value_to_array_object(listeners)) : 0;
     if (length == 0) {
         if (ee_event_is(vm, event, "error")) {
             ee_throw_unhandled_error(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
         }
-        return false;
+        goto done;
     }
-
-    MalValue snapshot = listeners;
-    MalRootSpan root;
-    mal_gc_root(&root, &snapshot, 1);
-    if (mal_value_is_callable(snapshot)) {
-        ee_call_listener(vm, snapshot, receiver, type, args, argc);
-        mal_gc_unroot(&root);
-        return true;
-    }
+    snapshot = listeners;
+    emitted = true;
     for (u32 i = 0; i < length; i++) {
         MalValue listener = ee_array_value(mal_value_to_array_object(snapshot), i);
         ee_call_listener(vm, listener, receiver, type, args, argc);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            break;
-        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
+done:
     mal_gc_unroot(&root);
-    return true;
+    return emitted;
 }
 
 static bool ee_has_listeners(MalVm *vm, MalObject *events, const char *name) {
@@ -692,17 +705,12 @@ static MalValue ee_emit(
     if (!ee_event_key(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &event)) {
         return mal_value_new_undefined();
     }
-    MalValue event_root = event.value;
-    MalRootSpan root;
-    mal_gc_root(&root, &event_root, 1);
-    // Listeners may run for as long as a program does; the call seam roots the receiver and
-    // arguments, and the emit roots its event and listener snapshot.
+    // The call seam roots receiver and arguments. The emit roots its key and listener snapshot.
     mal_gc_native_rooted_begin(vm);
     MalValue type = argc > 0 ? args[0] : mal_value_new_undefined();
     bool emitted = ee_emit_key(vm, receiver, event, type, argc > 1 ? args + 1 : nullptr,
                                argc > 1 ? argc - 1 : 0);
     mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&root);
     return mal_value_new_boolean(emitted);
 }
 
