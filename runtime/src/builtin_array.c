@@ -127,7 +127,7 @@ static bool mal_builtin_array_try_get_wide(MalVm *vm, MalValue this_value, f64 i
         u32 dense_index = (u32) index;
         if ((f64) dense_index == index) {
             MalArrayObject *array = mal_value_to_array_object(this_value);
-            if (mal_array_object_dense_get(array, dense_index, out)) {
+            if (mal_array_object_own_data_get(array, dense_index, out)) {
                 return true;
             }
             if (mal_builtin_array_clean_dense(vm, this_value) != nullptr) {
@@ -150,7 +150,7 @@ static MalValue mal_builtin_array_get_wide(MalVm *vm, MalValue this_value, f64 i
     MalValue element = mal_value_new_undefined();
     if (mal_value_is_array_object(this_value) && index >= 0 && index < (f64) UINT32_MAX &&
         (f64) (u32) index == index) {
-        if (mal_array_object_dense_get(mal_value_to_array_object(this_value), (u32) index, &element)) {
+        if (mal_array_object_own_data_get(mal_value_to_array_object(this_value), (u32) index, &element)) {
             return element;
         }
         if (mal_builtin_array_clean_dense(vm, this_value) != nullptr) {
@@ -190,7 +190,7 @@ bool mal_builtin_array_try_get(MalVm *vm, MalValue this_value, u32 index, MalVal
 
     if (mal_value_is_array_object(this_value)) {
         MalArrayObject *array = mal_value_to_array_object(this_value);
-        if (mal_array_object_dense_get(array, index, out)) {
+        if (mal_array_object_own_data_get(array, index, out)) {
             return true;
         }
         if (mal_builtin_array_clean_dense(vm, this_value) != nullptr) {

@@ -167,6 +167,20 @@ static inline bool mal_array_object_dense_get(
     return true;
 }
 
+/** An own data element wins over every inherited index. Accessors and holes
+ * leave the observable Get to the caller. */
+static inline bool mal_array_object_own_data_get(
+    const MalArrayObject *array, u32 index, MalValue *out
+) {
+    if (!array->dense_deopted) return mal_array_object_dense_get(array, index, out);
+    const MalTable *table = mal_object_overflow(&array->object);
+    if (table == nullptr) return false;
+    MalPropertyRead read = mal_property_read(table, mal_key_index(index));
+    if (read.kind != MAL_PROPERTY_READ_DATA) return false;
+    *out = read.value;
+    return true;
+}
+
 /** Exact numeric [[Get]] for a compiler-proven private dense Array. Its complete
  * lifetime permits only dense push/pop, length, and numeric reads, while locked
  * primordials prove an invalid or out-of-bounds Number key resolves to undefined. */

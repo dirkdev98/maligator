@@ -351,7 +351,7 @@ MalValue mal_builtin_array_at(
     MalValue new_target, MalValue callee
 );
 
-/** A dense own element needs no observable Get. A miss may invoke an indexed accessor. */
+/** Only the loaded intrinsic with a numeric index can bypass argument coercion. */
 static inline bool mal_builtin_array_at_try(
     MalValue callee, MalValue receiver, f64 index, MalValue *out
 ) {
@@ -365,7 +365,7 @@ static inline bool mal_builtin_array_at_try(
         *out = MAL_VALUE_UNDEFINED;
         return true;
     }
-    return mal_array_object_dense_get(array, (u32) relative, out);
+    return mal_array_object_own_data_get(array, (u32) relative, out);
 }
 
 // Families share callback argument contracts, never receiver or result semantics.

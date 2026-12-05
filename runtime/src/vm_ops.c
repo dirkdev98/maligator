@@ -8669,7 +8669,9 @@ static void mal_ic_try_record_inherited(
         return;
     }
 
-    bool fillable = mal_vm_watched_rows_fillable(vm);
+    // The watched row rejects a receiver with public overflow on every hit.
+    // An exact dictionary row also tracks mutations that could shadow the method.
+    bool fillable = mal_vm_watched_rows_fillable(vm) && !mal_object_has_public_overflow(object);
     bool stable_chain = false;
     for (MalObject *cursor = fillable ? mal_object_prototype(object) : nullptr; cursor != nullptr;
          cursor = mal_object_prototype(cursor)) {

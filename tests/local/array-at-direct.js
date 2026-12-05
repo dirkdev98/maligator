@@ -43,6 +43,28 @@ try {
 }
 ok("indexed getter throws at the call", caught === sentinel);
 
+let reads = 0;
+const mixed = [10, 20, 30];
+Object.defineProperty(mixed, 1, {
+	configurable: true,
+	get() {
+		reads++;
+		return this[0];
+	},
+});
+ok("own data beside accessor", read(mixed, -1) === 30 && reads === 0);
+ok("own accessor receiver", read(mixed, -2) === 10 && reads === 1);
+delete mixed[1];
+ok("removed accessor", read(mixed, -2) === undefined && reads === 1);
+Object.defineProperty(mixed, 2, { set(_) {} });
+ok("setter-only index", read(mixed, -1) === undefined);
+mixed.at = function () {
+	return 45;
+};
+ok("shadow after table-mode method hit", read(mixed, -1) === 45);
+delete mixed.at;
+ok("removed method shadow", read(mixed, 0) === 10);
+
 let coercions = 0;
 const coerciveIndex = {
 	valueOf() {
