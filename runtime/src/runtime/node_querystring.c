@@ -2,10 +2,10 @@
 
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "array_object.h"
 #include "builtin_members.h"
+#include "builtin_object.h"
 #include "builtin_uri.h"
 #include "function_object.h"
 #include "gc.h"
@@ -16,7 +16,6 @@
 #include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
-#include "property_iter.h"
 #include "text_buffer.h"
 #include "utf8.h"
 #include "value_ops.h"
@@ -493,71 +492,31 @@ static MalValue qs_stringify(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
+    if (mal_value_is_callable(roots[0])) {
+        mal_gc_unroot(&root);
+        return qs_empty_string(vm);
+    }
     if (!mal_value_is_callable(roots[2])) roots[2] = mal_value_new_undefined();
 
-    MalObject *object = mal_value_to_object(roots[0]);
-    // Typical query objects have a handful of keys, so one iteration fills stack
-    // storage and only larger objects move to the C heap. Collecting keys does
-    // not allocate on the GC heap, so they are rooted once the snapshot is done.
-    MalKey stack_keys[16];
-    MalValue stack_key_values[countof(stack_keys)];
-    MalKey *keys = stack_keys;
-    MalValue *key_values = stack_key_values;
-    usize key_capacity = countof(stack_keys);
-    usize key_count = 0;
-    MalPropertyIter iter;
-    MalKey key;
-    MalPropertyDesc desc;
-    mal_property_iter_init(
-        &iter, object, MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER);
-    while (mal_property_iter_next(&iter, &key, &desc)) {
-        if (key.kind == MAL_KEY_SYMBOL) continue;
-        if (key_count == key_capacity) {
-            usize capacity = key_capacity * 2;
-            MalKey *grown_keys = malloc(capacity * sizeof(*grown_keys));
-            MalValue *grown_values = malloc(capacity * sizeof(*grown_values));
-            if (grown_keys == nullptr || grown_values == nullptr) {
-                free(grown_keys);
-                free(grown_values);
-                if (keys != stack_keys) {
-                    free(keys);
-                    free(key_values);
-                }
-                mal_gc_unroot(&root);
-                mal_vm_throw_allocation_error(vm);
-                return mal_value_new_undefined();
-            }
-            memcpy(grown_keys, keys, key_count * sizeof(*keys));
-            memcpy(grown_values, key_values, key_count * sizeof(*key_values));
-            if (keys != stack_keys) {
-                free(keys);
-                free(key_values);
-            }
-            keys = grown_keys;
-            key_values = grown_values;
-            key_capacity = capacity;
-        }
-        keys[key_count] = key;
-        key_values[key_count++] = key.value;
+    // Object.keys fixes the field order before any value getter or encoder runs.
+    roots[1] = mal_builtin_object_keys_known(vm, roots, 1);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_gc_unroot(&root);
+        return mal_value_new_undefined();
     }
-    MalRootSpan key_root;
-    mal_gc_root(&key_root, key_values, (i32) key_count);
+    MalArrayObject *keys = mal_value_to_array_object(roots[1]);
     MalTextBuffer builder = {0};
     bool first = true;
     bool ok = true;
-    for (usize i = 0; i < key_count && ok; i++) {
-        MalPropertyLookup lookup = mal_object_get_own(object, keys[i]);
-        if (!lookup.present || !(lookup.desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
-        if (!mal_vm_get_property(vm, roots[0], keys[i], &roots[3])) {
+    for (u32 i = 0; i < keys->length && ok; i++) {
+        MalKey key;
+        if ((!mal_array_object_dense_get(keys, i, &roots[4]) &&
+             !mal_vm_get_property(vm, roots[1], mal_key_index(i), &roots[4])) ||
+            !mal_vm_to_property_key(vm, roots[4], &key) ||
+            !mal_vm_get_property(vm, roots[0], key, &roots[3])) {
             ok = false;
             break;
         }
-        MalString *key_string;
-        if (!mal_vm_to_string(vm, key_values[i], &key_string)) {
-            ok = false;
-            break;
-        }
-        roots[4] = mal_value_from_string(key_string);
         roots[4] = qs_encode_component(vm, roots[4], roots[2]);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             ok = false;
@@ -580,12 +539,7 @@ static MalValue qs_stringify(
                 roots[4], roots[3], roots[2]);
         }
     }
-    mal_gc_unroot(&key_root);
     mal_gc_unroot(&root);
-    if (keys != stack_keys) {
-        free(keys);
-        free(key_values);
-    }
     if (!ok) {
         if (builder.status != MAL_TEXT_BUFFER_OK
             && vm->completion.kind != MAL_COMPLETION_THROW) {

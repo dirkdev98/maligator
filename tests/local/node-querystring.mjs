@@ -106,6 +106,24 @@ const getterObject = {
 	},
 };
 check(stringify(getterObject) === "value=read" && getterCalls === 1, "getter order");
+const changing = {
+	get a() {
+		delete this.b;
+		Object.defineProperty(this, "c", { enumerable: false });
+		this.d = 4;
+		return "x";
+	},
+	b: 2,
+	c: 3,
+};
+check(
+	stringify(changing) === "a=x&b=&c=3",
+	"stringify reads each original enumerable key after a getter changes the object",
+);
+const reordered = new Proxy({ a: 1, b: 2 }, { ownKeys: () => ["b", "a"] });
+check(stringify(reordered) === "b=2&a=1", "stringify follows proxy key order");
+const callableQuery = Object.assign(() => {}, { field: 1 });
+check(stringify(callableQuery) === "", "stringify skips fields on callable inputs");
 check(stringify(null) === "" && stringify("text") === "", "non-object stringify");
 const manyKeys = {};
 for (let i = 0; i < 40; i++) {
