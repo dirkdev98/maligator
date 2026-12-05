@@ -233,7 +233,7 @@ static int check_tagged_tombstones(MalVm *vm) {
 
 static int check_gc(MalVm *vm) {
     MalSetObject *strong = mal_set_object_new(&vm->heap, nullptr);
-    MalWeakSetObject *weak = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *weak = mal_weak_set_object_new(&vm->heap, nullptr, false);
     MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
     MalValue roots[4] = {
         mal_value_from_set_object(strong), mal_value_from_weak_set_object(weak),
@@ -248,7 +248,7 @@ static int check_gc(MalVm *vm) {
         mal_weak_set_object_add(weak, next);
         last = next;
     }
-    MalWeakSetObject *late = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *late = mal_weak_set_object_new(&vm->heap, nullptr, false);
     mal_weak_set_object_add(late, last);
     mal_weak_set_object_add(late, mal_value_from_object(mal_object_new(&vm->heap, nullptr)));
     mal_weak_map_object_set(map, last, mal_value_from_weak_set_object(late));

@@ -13,7 +13,7 @@ extern const MalRuntimeImage mal_runtime_image;
 static int check_clear_during_mark(MalVm *vm) {
     MalMapObject *maps[4];
     MalMapIter cursors[4];
-    MalWeakSetObject *observed = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *observed = mal_weak_set_object_new(&vm->heap, nullptr, false);
     MalValue roots[5] = {mal_value_from_weak_set_object(observed)};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));

@@ -15,6 +15,7 @@ typedef struct MalWeakSetObject {
     MalObject object;
     MalObjectDeferredStorage object_storage;
     MalWeakStorage *entries;
+    alignas(MalValue) byte inline_entries[];
 } MalWeakSetObject;
 
 typedef struct MalWeakMapIter {
@@ -43,7 +44,8 @@ MalValue mal_weak_map_object_get_or_insert(MalWeakMapObject *map, MalValue key, 
 usize mal_weak_map_object_size(const MalWeakMapObject *map);
 bool mal_weak_map_object_reserve(MalWeakMapObject *map, usize desired_size);
 
-MalWeakSetObject *mal_weak_set_object_new(MalHeap *heap, MalObject *prototype);
+/** A set expected to receive entries keeps its small weak storage in the owner cell. */
+MalWeakSetObject *mal_weak_set_object_new(MalHeap *heap, MalObject *prototype, bool embed_entries);
 // The caller must reject keys that fail CanBeHeldWeakly before insertion.
 void mal_weak_set_object_add(MalWeakSetObject *set, MalValue key);
 bool mal_weak_set_object_has(const MalWeakSetObject *set, MalValue key);
@@ -59,7 +61,7 @@ bool mal_weak_set_iter_next(MalWeakSetIter *iter, MalValue *key);
 // Predicates must not allocate, collect, or mutate the store.
 usize mal_weak_map_storage_retain(MalWeakStorage *storage, bool (*keep)(MalValue));
 usize mal_weak_set_storage_retain(MalWeakStorage *storage, bool (*keep)(MalValue));
-// Finalization only frees RAW allocations; member cells may already be reclaimed.
+// Finalization releases separately allocated buffers. Member cells may already be reclaimed.
 void mal_weak_storage_free(MalWeakStorage *storage);
 usize mal_weak_storage_allocation_bytes(const MalWeakStorage *storage);
 usize mal_weak_storage_capacity(const MalWeakStorage *storage);

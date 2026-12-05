@@ -124,7 +124,7 @@ static int check_sparse_churn(MalVm *vm) {
     mal_gc_root(&span, roots, countof(roots));
     MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
     roots[0] = mal_value_from_object(&map->object);
-    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr, true);
     roots[1] = mal_value_from_object(&set->object);
     for (usize i = 0; i < LIVE_COUNT; ++i) {
         roots[i + 2] = new_weak_key(vm, i);

@@ -20,7 +20,7 @@ static MalValue new_key(MalVm *vm, usize index) {
 static int check_storage(MalVm *vm) {
     enum { COUNT = 64 };
     MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
-    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr, false);
     CHECK(map->entries == nullptr && set->entries == nullptr);
     CHECK(!mal_weak_map_object_has(map, MAL_VALUE_TRUE));
     CHECK(mal_weak_map_object_get(map, MAL_VALUE_NAN) == MAL_VALUE_UNDEFINED);
@@ -80,7 +80,7 @@ static int check_storage(MalVm *vm) {
 static int check_collisions(MalVm *vm) {
     enum { COUNT = 28 };
     MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
-    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr, true);
     CHECK(mal_weak_map_object_reserve(map, COUNT) && mal_weak_set_object_reserve(set, COUNT));
     MalValue roots[COUNT + 2] = {mal_value_from_object(&map->object), mal_value_from_object(&set->object)};
     MalRootSpan span;
@@ -122,7 +122,7 @@ static int check_gc(MalVm *vm) {
     }
     MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
     MalWeakMapObject *key_map = mal_weak_map_object_new(&vm->heap, nullptr);
-    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr, true);
     MalValue roots[5] = {mal_value_from_object(&map->object), mal_value_from_object(&set->object), new_key(vm, 0), MAL_VALUE_UNDEFINED, mal_value_from_object(&key_map->object)};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
@@ -164,7 +164,7 @@ static int check_gc(MalVm *vm) {
 }
 
 static int check_delete_barrier(MalVm *vm) {
-    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr);
+    MalWeakSetObject *set = mal_weak_set_object_new(&vm->heap, nullptr, false);
     MalValue root = mal_value_from_object(&set->object);
     MalRootSpan span;
     mal_gc_root(&span, &root, 1);

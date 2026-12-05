@@ -17,13 +17,20 @@ struct MalWeakStorage {
     u32 size;
     u32 capacity;
     u32 deleted;
-    u32 reserve_size;
+    // The signed capacity bound leaves one bit to distinguish a descriptor embedded in its WeakSet.
+    u32 reserve_size : 31;
+    u32 in_owner : 1;
     MalValue small[];
 };
 
 static_assert(sizeof(MalWeakStorage) + 4 * MAL_WEAK_MAP_WIDTH <= 96,
     "WeakMap descriptor outgrew its allocation class");
-static_assert(sizeof(MalWeakStorage) + 4 * MAL_WEAK_SET_WIDTH <= 64,
+enum {
+    MAL_WEAK_SET_DESCRIPTOR_BYTES = sizeof(MalWeakStorage) + MAL_WEAK_INLINE_CAPACITY * MAL_WEAK_SET_WIDTH
+};
+static_assert(offsetof(MalWeakSetObject, inline_entries) % alignof(MalWeakStorage) == 0,
+    "WeakSet trailing storage must be aligned");
+static_assert(MAL_WEAK_SET_DESCRIPTOR_BYTES <= 64,
     "WeakSet descriptor outgrew its allocation class");
 static_assert(sizeof(MalWeakMapObject) <= 32, "WeakMap owner outgrew its allocation class");
 static_assert(sizeof(MalWeakSetObject) <= 32, "WeakSet owner outgrew its allocation class");
@@ -210,9 +217,10 @@ static bool mal_weak_delete(MalWeakStorage *storage, usize width, MalValue key) 
 }
 
 static bool mal_weak_reserve(MalWeakStorage **entries, usize width, usize desired_size) {
+    if (desired_size == 0 || (*entries != nullptr &&
+        (desired_size <= MAL_WEAK_INLINE_CAPACITY || desired_size <= (*entries)->size))) return true;
     u32 capacity;
     if (!mal_weak_capacity(desired_size, width, &capacity)) return false;
-    if (desired_size == 0 || (*entries != nullptr && desired_size <= (*entries)->size)) return true;
     if (*entries == nullptr) *entries = mal_weak_storage_new(width);
     MalWeakStorage *storage = *entries;
     if (storage->buckets == nullptr) {
@@ -309,10 +317,15 @@ bool mal_weak_map_object_reserve(MalWeakMapObject *map, usize desired_size) {
     return mal_weak_reserve(&map->entries, MAL_WEAK_MAP_WIDTH, desired_size);
 }
 
-MalWeakSetObject *mal_weak_set_object_new(MalHeap *heap, MalObject *prototype) {
-    MalWeakSetObject *set = mal_heap_alloc(heap, sizeof(MalWeakSetObject), MAL_HEAP_WEAK_SET_OBJECT);
+MalWeakSetObject *mal_weak_set_object_new(MalHeap *heap, MalObject *prototype, bool embed_entries) {
+    usize cell_bytes = sizeof(MalWeakSetObject) + (embed_entries ? MAL_WEAK_SET_DESCRIPTOR_BYTES : 0);
+    MalWeakSetObject *set = mal_heap_alloc(heap, cell_bytes, MAL_HEAP_WEAK_SET_OBJECT);
     mal_object_init_deferred(heap, &set->object, prototype);
-    set->entries = nullptr;
+    if (embed_entries) {
+        set->entries = (MalWeakStorage *) set->inline_entries;
+        set->entries->in_owner = true;
+        MAL_PERF_COUNT(weak_storage_descriptors[0]);
+    }
     mal_perf_collection_new(set, MAL_PERF_COLLECTION_WEAK_SET, heap->epoch);
     return set;
 }
@@ -393,13 +406,15 @@ usize mal_weak_set_storage_retain(MalWeakStorage *storage, bool (*keep)(MalValue
 
 void mal_weak_storage_free(MalWeakStorage *storage) {
     if (storage == nullptr) return;
-    gc_free_raw(mal_gc_current_heap(), storage->buckets);
-    gc_free_raw(mal_gc_current_heap(), storage);
+    if (storage->buckets != nullptr) gc_free_raw(mal_gc_current_heap(), storage->buckets);
+    if (!storage->in_owner) gc_free_raw(mal_gc_current_heap(), storage);
 }
 
 usize mal_weak_storage_allocation_bytes(const MalWeakStorage *storage) {
     if (storage == nullptr) return 0;
-    return mal_heap_raw_capacity(mal_gc_current_heap(), storage) +
+    usize descriptor = storage->in_owner ? MAL_WEAK_SET_DESCRIPTOR_BYTES
+        : mal_heap_raw_capacity(mal_gc_current_heap(), storage);
+    return descriptor +
         (storage->buckets == nullptr ? 0 : mal_heap_raw_capacity(mal_gc_current_heap(), storage->buckets));
 }
 

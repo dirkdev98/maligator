@@ -58,9 +58,15 @@ static MalValue mal_builtin_set_construct(
         return mal_value_new_undefined();
     }
 
-    MalValue set_value = weak
-        ? mal_value_from_weak_set_object(mal_weak_set_object_new(&vm->heap, prototype))
-        : mal_value_from_set_object(mal_set_object_new(&vm->heap, prototype));
+    MalValue set_value;
+    if (weak) {
+        bool nonempty_array = arg_count > 0 && mal_value_is_array_object(args[0]) &&
+            mal_value_to_array_object(args[0])->length != 0;
+        set_value = mal_value_from_weak_set_object(
+            mal_weak_set_object_new(&vm->heap, prototype, nonempty_array));
+    } else {
+        set_value = mal_value_from_set_object(mal_set_object_new(&vm->heap, prototype));
+    }
     MalSetObject *set = weak ? nullptr : mal_value_to_set_object(set_value);
     MalWeakSetObject *weak_set = weak ? mal_value_to_weak_set_object(set_value) : nullptr;
 
