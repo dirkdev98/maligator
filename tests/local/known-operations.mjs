@@ -41,6 +41,28 @@ for (let i = 0; i < 8; i++) {
 	assert(customPrototype(i) === 81, "nonstandard prototype");
 	assert(borrowed(new Date(i)) === i, "borrowed method");
 }
+let extra = 0;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype, extra++);
+assert(
+	typedArrayPrototype === Reflect.getPrototypeOf(Int16Array.prototype) &&
+		typedArrayPrototype.findLast.call(new Int16Array([-17, 5]), (value) => value < 0) ===
+			-17 &&
+		extra === 1,
+	"borrowed shared typed-array method and evaluated extra argument",
+);
+assert(Reflect.getPrototypeOf(Object.prototype) === null, "null primordial prototype");
+assert(
+	Object.getPrototypeOf(Symbol.iterator) === Symbol.prototype,
+	"Object boxes a symbol",
+);
+let symbolRejected = false;
+try {
+	Reflect.getPrototypeOf(Symbol.iterator);
+} catch (error) {
+	symbolRejected = error instanceof TypeError;
+}
+assert(symbolRejected, "Reflect requires an object");
+
 let wrongBrand = false;
 for (let i = 0; i < 8; i++) {
 	const error = new Error(`value ${i}`, { cause: i });

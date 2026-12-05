@@ -76,6 +76,21 @@ describe("known-operation dispatch", () => {
 		},
 	);
 
+	it("resolves a borrowed shared method through a locked primordial prototype", () => {
+		const output = inspectStaticValueFunction(
+			"function probe(r, cb) { return Object.getPrototypeOf(Uint8Array.prototype).findLast.call(r, cb); } globalThis.probe = probe;",
+			"probe",
+			{ realms: false },
+		);
+		const method = resolvePrimordialProperty("Uint8Array.prototype", "findLast")?.value;
+		expect(method).toBeDefined();
+		expect(
+			output.fn.instructions.some(
+				(op) => op.opcode === "CALL_KNOWN" && op.operation === method![0],
+			),
+		).toBe(true);
+	});
+
 	it("keeps the call adapter when its receiver comes from the iterable", () => {
 		const output = inspectStaticValueFunction(
 			"function probe(tail){return WeakMap.prototype.get.call(...tail);}globalThis.probe=probe;",

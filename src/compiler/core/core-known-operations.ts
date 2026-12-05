@@ -4,6 +4,8 @@ import { knownOperationCall, knownOperationIndex } from "../shared/known-operati
 import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import {
 	provePrimordialAccess,
+	primordialNode,
+	primordialNodeAvailable,
 	primordialConstantDescription,
 } from "../shared/primordial-catalog.ts";
 import type { PrimordialKey } from "../shared/primordial-catalog.ts";
@@ -218,6 +220,20 @@ export const resolveKnownOperations: CoreFunctionPass = {
 			instruction: CoreInstructionId;
 			description: StaticDescriptionId;
 		}> = [];
+		const loadPrimordial = (instruction: CoreInstructionId, nodeIndex: number) => {
+			const node = getPrimordialCatalog().nodes[nodeIndex]!;
+			plans.push({
+				instruction,
+				opcode: "loadPrimordial",
+				args: [],
+				attributes: {
+					nodeIndex,
+					worldAssumptions: {
+						...builtinWorldAssumptions(node[0], "exact-builtin-proof", true),
+					},
+				},
+			});
+		};
 		const call = (
 			instruction: CoreInstructionId,
 			operation: string,
@@ -293,6 +309,35 @@ export const resolveKnownOperations: CoreFunctionPass = {
 					);
 					continue;
 				}
+			}
+			if (
+				(attributes?.operation === "Object.getPrototypeOf" ||
+					attributes?.operation === "Reflect.getPrototypeOf") &&
+				attributes.construct !== true &&
+				attributes.argumentMode === undefined &&
+				args[1] !== undefined
+			) {
+				const base = analysis.queryAt(args[1], instruction);
+				if (base.kind !== "known" || base.canonical === undefined) continue;
+				const node = primordialNode(base.canonical);
+				// Locking an object fixes its prototype. The global object and well-known
+				// symbols also have catalog identities, but lack this object guarantee.
+				if (node === undefined || (node[2] & 1) === 0) continue;
+				analysis.verify(base, instruction);
+				if (node[1] === -1) {
+					constants.push({
+						instruction,
+						description: program.staticDescriptions.intern({ kind: "null" }),
+					});
+				} else if (
+					primordialNodeAvailable(
+						compilationContext.facts.world,
+						getPrimordialCatalog().nodes[node[1]]![0],
+					)
+				) {
+					loadPrimordial(instruction, node[1]);
+				}
+				continue;
 			}
 			const knownAdapter =
 				attributes !== undefined &&
@@ -500,21 +545,7 @@ export const resolveKnownOperations: CoreFunctionPass = {
 					typeof resolution.descriptor[2] === "number" ? resolution.descriptor[2] : -1;
 				if (getPrimordialCatalog().nodes[nodeIndex] !== resolution.value)
 					throw new Error("Invalid primordial reference");
-				plans.push({
-					instruction,
-					opcode: "loadPrimordial",
-					args: [],
-					attributes: {
-						nodeIndex,
-						worldAssumptions: {
-							...builtinWorldAssumptions(
-								resolution.value[0],
-								"exact-builtin-proof",
-								true,
-							),
-						},
-					},
-				});
+				loadPrimordial(instruction, nodeIndex);
 			} else {
 				const description = primordialConstantDescription(resolution.descriptor[2]);
 				if (description !== undefined)
