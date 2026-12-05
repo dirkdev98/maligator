@@ -68793,6 +68793,20 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype\",\"_forward\"]",
+			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype"
+			],
+			"key": "_forward",
+			"kind": "data",
+			"operations": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
+			],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
 			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype\",\"start\"]",
 			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype",
 			"ownerPaths": [
@@ -69053,6 +69067,30 @@
 			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._discard",
 			"ownerPaths": [
 				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._discard"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward\",\"length\"]",
+			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward\",\"name\"]",
+			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
 			],
 			"key": "name",
 			"kind": "data",
@@ -181017,6 +181055,34 @@
 			"kind": "construct",
 			"operations": [
 				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._discard"
+			],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward\",\"<call>\"]",
+			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
+			],
+			"task": "N-05",
+			"decisions": []
+		},
+		{
+			"id": "[\"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward\",\"<construct>\"]",
+			"owner": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward",
+			"ownerPaths": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
 			],
 			"task": "N-05",
 			"decisions": []
@@ -316709,6 +316775,12 @@
 			"id": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._discard",
 			"identities": [
 				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._discard"
+			]
+		},
+		{
+			"id": "%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward",
+			"identities": [
+				"%mal_host_install_maligator_internal_workers:MessagePort%.prototype._forward"
 			]
 		},
 		{
