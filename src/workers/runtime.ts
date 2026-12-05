@@ -343,8 +343,7 @@ export function createPool<Module>(
 			const worker: WorkerSlot = { handle, control, sequence: 0, job: undefined };
 			workers.push(worker);
 			workerHandlesReferenced = undefined;
-			handle.port.addEventListener("message", (event) => onResponse(worker, event.data));
-			handle.port.start();
+			handle.port.on("message", (response) => onResponse(worker, response));
 			handle.addEventListener("error", (event) =>
 				failPool(
 					event.error ?? namedError("WorkerError", event.message ?? "Worker failed"),

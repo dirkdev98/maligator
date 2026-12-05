@@ -33,7 +33,8 @@ declare module "maligator:internal/workers" {
 	 * A transactional endpoint. postMessage returns the admission ticket, or undefined
 	 * when nothing was queued; _discard drops a posted message the peer has not
 	 * received; _forward hands the oldest message queued for this port to target's peer
-	 * undecoded and returns its ticket.
+	 * undecoded and returns its ticket. An on('message') listener receives each
+	 * message's data without a MessageEvent and starts the port.
 	 */
 	export type MessagePort<Send = unknown, Receive = unknown> = {
 		postMessage(value: Send, transfer?: ReadonlyArray<Transferable>): number | undefined;
@@ -46,6 +47,10 @@ declare module "maligator:internal/workers" {
 			) => void | Promise<void>,
 			options?: AddEventListenerOptions | boolean,
 		): void;
+		on(
+			type: "message",
+			listener: (value: Receive) => void | Promise<void>,
+		): MessagePort<Send, Receive>;
 		onmessage:
 			| ((event: Omit<MessageEvent, "data"> & { readonly data: Receive }) => void)
 			| null;

@@ -41,8 +41,7 @@ function watchCancellation(): void {
 }
 watchCancellation();
 
-port.addEventListener("message", async (event) => {
-	const request = event.data;
+port.on("message", async (request) => {
 	if (active) throw new Error("Task executor received overlapping work");
 	active = true;
 	sequence = nextTaskSequence(sequence);
@@ -88,4 +87,3 @@ port.addEventListener("message", async (event) => {
 		controller = undefined;
 	}
 });
-port.start();
