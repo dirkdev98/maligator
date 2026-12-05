@@ -3,8 +3,10 @@
 //! Rust's `LowerExp` formatter supplies the proven shortest round-tripping f64
 //! digit sequence. The explicit-precision methods cannot use its rounding
 //! directly because Rust rounds ties to even while ECMAScript chooses the
-//! larger decimal integer. For those methods, a small fixed-capacity bigint
-//! expands the binary f64 exactly and applies the spec's round-half-expand rule.
+//! larger decimal integer. For those methods, the f64 is scaled by a power of
+//! ten in 128-bit integers when the product fits, and otherwise a small
+//! fixed-capacity bigint expands it exactly. Both apply the spec's
+//! round-half-expand rule to the exact binary value.
 
 use core::cmp::Ordering;
 use core::fmt::{self, Write as _};
@@ -535,6 +537,129 @@ impl BigNat {
     }
 }
 
+/// Splits a finite positive binary64 into an odd significand and a binary
+/// exponent with `value == significand * 2^exponent` exactly.
+fn odd_binary_parts(value: f64) -> Option<(u64, i32)> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let bits = value.to_bits();
+    let raw_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (significand, exponent) = if raw_exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1u64 << 52), raw_exponent - 1023 - 52)
+    };
+    if significand == 0 {
+        return None;
+    }
+    let shift = significand.trailing_zeros();
+    Some((significand >> shift, exponent + shift as i32))
+}
+
+const POWERS_OF_FIVE: [u128; 56] = {
+    let mut table = [1u128; 56];
+    let mut index = 1;
+    while index < table.len() {
+        table[index] = table[index - 1] * 5;
+        index += 1;
+    }
+    table
+};
+
+// 10^38 is the largest power of ten below 2^128, which bounds the significant
+// digits the 128-bit path can produce.
+const POWERS_OF_TEN: [u128; 39] = {
+    let mut table = [1u128; 39];
+    let mut index = 1;
+    while index < table.len() {
+        table[index] = table[index - 1] * 10;
+        index += 1;
+    }
+    table
+};
+
+/// Returns `floor(significand * 2^exponent * 10^scale)` and how the discarded
+/// fraction compares with one half, or `None` when a step would leave 128-bit
+/// integers. Every accepted result is exact, so callers can apply the spec's
+/// round-half-up rule to it without a fallback check.
+fn scaled_floor(significand: u64, exponent: i32, scale: i32) -> Option<(u128, Ordering)> {
+    let significand = significand as u128;
+    if scale >= 0 {
+        // x * 10^s = significand * 5^s * 2^(exponent + s).
+        let power = *POWERS_OF_FIVE.get(scale as usize)?;
+        if significand.leading_zeros() + power.leading_zeros() < 128 {
+            return None;
+        }
+        let product = significand * power;
+        let shift = exponent + scale;
+        if shift >= 0 {
+            if shift >= 128 || product.leading_zeros() < shift as u32 {
+                return None;
+            }
+            return Some((product << shift, Ordering::Less));
+        }
+        let drop = shift.unsigned_abs();
+        if drop >= 128 {
+            return None;
+        }
+        let half = 1u128 << (drop - 1);
+        return Some((product >> drop, (product & ((half << 1) - 1)).cmp(&half)));
+    }
+
+    // x / 10^t = significand * 2^(exponent - t) / 5^t.
+    let divisor = *POWERS_OF_FIVE.get(scale.unsigned_abs() as usize)?;
+    let shift = exponent + scale;
+    let (numerator, denominator) = if shift >= 0 {
+        if shift >= 128 || significand.leading_zeros() < shift as u32 {
+            return None;
+        }
+        (significand << shift, divisor)
+    } else {
+        let shift = shift.unsigned_abs();
+        if shift >= 128 || divisor.leading_zeros() < shift {
+            return None;
+        }
+        (significand, divisor << shift)
+    };
+    let quotient = numerator / denominator;
+    let remainder = numerator - quotient * denominator;
+    Some((quotient, remainder.cmp(&(denominator - remainder))))
+}
+
+/// Writes every decimal digit of `value` and returns how many there are.
+fn write_u128_digits(mut value: u128, out: &mut [u8]) -> Option<usize> {
+    const CHUNK: u128 = 10_000_000_000_000_000_000;
+    let mut reversed = [0u8; 39];
+    let mut len = 0;
+    while value > u64::MAX as u128 {
+        let mut chunk = (value % CHUNK) as u64;
+        value /= CHUNK;
+        for _ in 0..19 {
+            reversed[len] = b'0' + (chunk % 10) as u8;
+            chunk /= 10;
+            len += 1;
+        }
+    }
+    let mut rest = value as u64;
+    loop {
+        reversed[len] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        len += 1;
+        if rest == 0 {
+            break;
+        }
+    }
+    if len > out.len() {
+        return None;
+    }
+    for (slot, digit) in out.iter_mut().zip(reversed[..len].iter().rev()) {
+        *slot = *digit;
+    }
+    Some(len)
+}
+
 struct DecimalPrefix {
     digits: [u8; ROUNDING_DIGITS],
     len: usize,
@@ -542,28 +667,67 @@ struct DecimalPrefix {
 }
 
 impl DecimalPrefix {
+    /// The first `keep` significant digits of a finite positive value, rounded
+    /// half up on its exact binary value as toExponential and toPrecision
+    /// require.
+    fn rounded(value: f64, keep: usize) -> Option<Self> {
+        Self::rounded_in_u128(value, keep).or_else(|| Self::rounded_exact(value, keep))
+    }
+
+    fn rounded_exact(value: f64, keep: usize) -> Option<Self> {
+        let mut exact = Self::from_f64(value, keep + 1)?;
+        exact.round_significant(keep)?;
+        Some(exact)
+    }
+
+    /// Scales the value so `keep` digits sit before the decimal point and rounds
+    /// that exact product, which covers common magnitudes and precisions without
+    /// expanding the whole binary fraction.
+    fn rounded_in_u128(value: f64, keep: usize) -> Option<Self> {
+        if keep == 0 || keep >= POWERS_OF_TEN.len() {
+            return None;
+        }
+        let (significand, exponent) = odd_binary_parts(value)?;
+        let lower = POWERS_OF_TEN[keep - 1];
+        let upper = POWERS_OF_TEN[keep];
+        // A normal binary64's bits, read as an integer with 52 fraction bits,
+        // are a piecewise-linear log2 that is never above the true one, so this
+        // estimate of floor(log10(x)) is almost always exact. The bounds check
+        // below corrects the remaining near-misses either way.
+        let log2_estimate = ((value.to_bits() as i64 - (1023 << 52)) >> 32) * 78_913;
+        let mut decimal_exponent = (log2_estimate >> 38) as i32;
+        for _ in 0..3 {
+            let scale = keep as i32 - 1 - decimal_exponent;
+            let (floor, fraction) = scaled_floor(significand, exponent, scale)?;
+            if floor >= upper {
+                decimal_exponent += 1;
+                continue;
+            }
+            if floor < lower {
+                decimal_exponent -= 1;
+                continue;
+            }
+            let mut rounded = floor + u128::from(fraction != Ordering::Less);
+            if rounded == upper {
+                rounded = lower;
+                decimal_exponent += 1;
+            }
+            let mut digits = [0u8; ROUNDING_DIGITS];
+            let len = write_u128_digits(rounded, &mut digits)?;
+            debug_assert_eq!(len, keep);
+            return Some(Self {
+                digits,
+                len,
+                exponent: decimal_exponent,
+            });
+        }
+        None
+    }
+
     fn from_f64(value: f64, prefix_len: usize) -> Option<Self> {
-        if !value.is_finite() || value <= 0.0 {
-            return None;
-        }
-
-        let bits = value.to_bits();
-        let raw_exponent = ((bits >> 52) & 0x7ff) as i32;
-        let fraction = bits & ((1u64 << 52) - 1);
-        let (significand, exponent2) = if raw_exponent == 0 {
-            (fraction, -1074)
-        } else {
-            (fraction | (1u64 << 52), raw_exponent - 1023 - 52)
-        };
-        if significand == 0 {
-            return None;
-        }
-
         // Removing powers of two avoids manufacturing trailing decimal zeroes;
         // the explicit-precision formatters pad them when needed.
-        let shift = significand.trailing_zeros();
-        let significand = significand >> shift;
-        let exponent2 = exponent2 + shift as i32;
+        let (significand, exponent2) = odd_binary_parts(value)?;
         let mut integer = BigNat::from_u64(significand);
         let decimal_scale;
         if exponent2 >= 0 {
@@ -890,6 +1054,56 @@ fn write_sign<const N: usize>(out: &mut ByteWriter<N>, value: f64) -> bool {
     value >= 0.0 || value == 0.0 || out.push(b'-')
 }
 
+/// The digits of the integer nearest `value * 10^fraction_digits`, the larger
+/// on a tie, when 128-bit integers hold that product exactly.
+fn fixed_digits_in_u128(value: f64, fraction_digits: i32, out: &mut [u8]) -> Option<usize> {
+    let (significand, exponent) = odd_binary_parts(value)?;
+    let (floor, fraction) = scaled_floor(significand, exponent, fraction_digits)?;
+    write_u128_digits(
+        floor.checked_add(u128::from(fraction != Ordering::Less))?,
+        out,
+    )
+}
+
+/// The digits of the integer nearest `value * 10^fraction_digits`, the larger
+/// on a tie, from the value's exact decimal expansion.
+fn fixed_digits_exact(
+    value: f64,
+    fraction_digits: i32,
+    out: &mut [u8; ROUNDING_DIGITS],
+) -> Option<usize> {
+    let exact = DecimalPrefix::from_f64(value, ROUNDING_DIGITS)?;
+    let retain = exact.exponent + 1 + fraction_digits;
+    if retain < 0 {
+        out[0] = b'0';
+        return Some(1);
+    }
+    if retain == 0 {
+        out[0] = if exact.digits[0] >= b'5' { b'1' } else { b'0' };
+        return Some(1);
+    }
+    let retain = retain as usize;
+    if retain >= out.len() {
+        return None;
+    }
+    let copied = retain.min(exact.len);
+    out[..copied].copy_from_slice(&exact.digits[..copied]);
+    out[copied..retain].fill(b'0');
+    if retain >= exact.len || exact.digits[retain] < b'5' {
+        return Some(retain);
+    }
+    for index in (0..retain).rev() {
+        if out[index] != b'9' {
+            out[index] += 1;
+            return Some(retain);
+        }
+        out[index] = b'0';
+    }
+    out.copy_within(0..retain, 1);
+    out[0] = b'1';
+    Some(retain + 1)
+}
+
 fn format_fixed(value: f64, fraction_digits: i32) -> Option<ByteWriter<RESULT_BYTES>> {
     if !value.is_finite() || !(0..=100).contains(&fraction_digits) {
         return None;
@@ -902,57 +1116,18 @@ fn format_fixed(value: f64, fraction_digits: i32) -> Option<ByteWriter<RESULT_BY
 
     let f = fraction_digits as usize;
     let mut rounded = [0u8; ROUNDING_DIGITS];
-    let rounded_len;
-    if value == 0.0 || value.abs() < 1e-101 {
+    let rounded_len = if value == 0.0 || value.abs() < 1e-101 {
         // Even at the maximum accepted 100 fraction digits, every magnitude
         // below 1e-101 is strictly below the 5e-101 half-expand threshold.
         // This covers all subnormals (and other guaranteed-zero tiny values)
         // without constructing their ~1,000-digit exact decimal expansion.
         rounded[0] = b'0';
-        rounded_len = 1;
+        1
+    } else if let Some(len) = fixed_digits_in_u128(value.abs(), fraction_digits, &mut rounded) {
+        len
     } else {
-        let exact = DecimalPrefix::from_f64(value.abs(), ROUNDING_DIGITS)?;
-        let retain = exact.exponent + 1 + fraction_digits;
-        if retain < 0 {
-            rounded[0] = b'0';
-            rounded_len = 1;
-        } else if retain == 0 {
-            if exact.digits[0] >= b'5' {
-                rounded[0] = b'1';
-            } else {
-                rounded[0] = b'0';
-            }
-            rounded_len = 1;
-        } else {
-            let retain = retain as usize;
-            if retain >= rounded.len() {
-                return None;
-            }
-            let copied = retain.min(exact.len);
-            rounded[..copied].copy_from_slice(&exact.digits[..copied]);
-            rounded[copied..retain].fill(b'0');
-            rounded_len = if retain < exact.len && exact.digits[retain] >= b'5' {
-                let mut carry_at = None;
-                for index in (0..retain).rev() {
-                    if rounded[index] != b'9' {
-                        rounded[index] += 1;
-                        carry_at = Some(index);
-                        break;
-                    }
-                    rounded[index] = b'0';
-                }
-                if carry_at.is_none() {
-                    rounded.copy_within(0..retain, 1);
-                    rounded[0] = b'1';
-                    retain + 1
-                } else {
-                    retain
-                }
-            } else {
-                retain
-            };
-        }
-    }
+        fixed_digits_exact(value.abs(), fraction_digits, &mut rounded)?
+    };
 
     if f == 0 {
         if !out.extend(&rounded[..rounded_len]) {
@@ -996,9 +1171,7 @@ fn format_exponential(value: f64, fraction_digits: i32) -> Option<ByteWriter<RES
         zero.digits[..keep].fill(b'0');
         zero
     } else {
-        let mut exact = DecimalPrefix::from_f64(value.abs(), keep + 1)?;
-        exact.round_significant(keep)?;
-        exact
+        DecimalPrefix::rounded(value.abs(), keep)?
     };
     if exact.len < keep {
         exact.digits[exact.len..keep].fill(b'0');
@@ -1032,9 +1205,7 @@ fn format_precision(value: f64, precision: i32) -> Option<ByteWriter<RESULT_BYTE
         zero.digits[..keep].fill(b'0');
         zero
     } else {
-        let mut exact = DecimalPrefix::from_f64(value.abs(), keep + 1)?;
-        exact.round_significant(keep)?;
-        exact
+        DecimalPrefix::rounded(value.abs(), keep)?
     };
     if exact.len < keep {
         exact.digits[exact.len..keep].fill(b'0');
@@ -1356,6 +1527,133 @@ mod tests {
         assert_eq!(text(format_exponential(1.25, 1).unwrap()), "1.3e+0");
         assert_eq!(text(format_exponential(0.0, 3).unwrap()), "0.000e+0");
         assert_eq!(text(format_exponential(-0.0, 0).unwrap()), "0e+0");
+    }
+
+    fn next_down(value: f64) -> f64 {
+        f64::from_bits(value.to_bits() - 1)
+    }
+
+    fn next_up(value: f64) -> f64 {
+        f64::from_bits(value.to_bits() + 1)
+    }
+
+    /// Positive finite values across every binade, decimal-looking values just
+    /// off their ties, exact ties at the last decimal digit, and the binary64
+    /// neighbours of each tie.
+    fn explicit_precision_sample() -> Vec<f64> {
+        let mut values = vec![
+            1.005,
+            9.995,
+            9.9951,
+            99.5,
+            0.5,
+            1.25,
+            12.0,
+            123.456,
+            9_007_199_254_740_992.0,
+            1e20,
+            1e21,
+            1e-7,
+            f64::MIN_POSITIVE,
+            next_down(f64::MIN_POSITIVE),
+            f64::from_bits(1),
+            f64::MAX,
+            next_down(f64::MAX),
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..1500 {
+            let value = f64::from_bits(next() >> 1);
+            if value.is_finite() && value > 0.0 {
+                values.push(value);
+            }
+        }
+        for _ in 0..1000 {
+            let integer = next() % 10u64.pow(1 + (next() % 15) as u32);
+            let value = integer as f64 / 10f64.powi((next() % 24) as i32);
+            if value > 0.0 {
+                values.push(value);
+            }
+        }
+        // An odd multiple of 2^-j ends in the decimal digit 5, so rounding away
+        // its last digit is an exact tie.
+        for _ in 0..1000 {
+            let odd = (next() % (1 << 24)) | 1;
+            let tie = odd as f64 * 2f64.powi(-1 - (next() % 70) as i32);
+            values.extend([next_down(tie), tie, next_up(tie)]);
+        }
+        // (2a + 1) * 5^r * 2^(r - 1) is an integer whose last r digits are 50...0.
+        for _ in 0..300 {
+            let odd = (next() % (1 << 16)) | 1;
+            let r = 1 + (next() % 12) as i32;
+            let tie = odd as f64 * 5f64.powi(r) * 2f64.powi(r - 1);
+            values.extend([next_down(tie), tie, next_up(tie)]);
+        }
+        values
+    }
+
+    #[test]
+    fn u128_significant_digits_match_the_exact_expansion() {
+        let mut accepted = 0;
+        let mut checked = 0;
+        for value in explicit_precision_sample() {
+            for keep in 1..=POWERS_OF_TEN.len() {
+                checked += 1;
+                let Some(fast) = DecimalPrefix::rounded_in_u128(value, keep) else {
+                    continue;
+                };
+                accepted += 1;
+                let exact = DecimalPrefix::rounded_exact(value, keep).unwrap();
+                assert_eq!(
+                    (&fast.digits[..keep], fast.exponent),
+                    (&exact.digits[..keep], exact.exponent),
+                    "{value:e} with {keep} significant digits"
+                );
+            }
+        }
+        // The comparison only proves something if the 128-bit path takes most
+        // ordinary magnitudes and precisions.
+        assert!(accepted * 3 > checked, "{accepted} of {checked}");
+    }
+
+    #[test]
+    fn u128_fixed_digits_match_the_exact_expansion() {
+        let mut accepted = 0;
+        let mut checked = 0;
+        for value in explicit_precision_sample() {
+            if value >= 1e21 {
+                continue;
+            }
+            for fraction_digits in 0..=100 {
+                checked += 1;
+                let mut fast = [0u8; ROUNDING_DIGITS];
+                let Some(fast_len) = fixed_digits_in_u128(value, fraction_digits, &mut fast) else {
+                    continue;
+                };
+                accepted += 1;
+                let mut exact = [0u8; ROUNDING_DIGITS];
+                let exact_len = fixed_digits_exact(value, fraction_digits, &mut exact).unwrap();
+                assert_eq!(
+                    &fast[..fast_len],
+                    &exact[..exact_len],
+                    "{value:e} with {fraction_digits} fraction digits"
+                );
+            }
+        }
+        assert!(accepted * 5 > checked, "{accepted} of {checked}");
+    }
+
+    #[test]
+    fn explicit_exponential_carries_into_the_exponent_after_rounding() {
+        assert_eq!(text(format_exponential(9.9951, 2).unwrap()), "1.00e+1");
+        assert_eq!(text(format_exponential(-999.5, 2).unwrap()), "-1.00e+3");
+        assert_eq!(text(format_exponential(9.995, 2).unwrap()), "9.99e+0");
+        assert_eq!(text(format_exponential(1.005, 2).unwrap()), "1.00e+0");
     }
 
     #[test]
