@@ -557,7 +557,9 @@ function loadCached(
 			return compilerWire;
 		};
 		const loadProgramImage = () =>
-			(programImage ??= deserializeCompilerArtifact(loadCompilerArtifact()));
+			(programImage ??= deserializeCompilerArtifact(loadCompilerArtifact(), {
+				trustedProducer: true,
+			}));
 		return {
 			closure: programClosureCertificate(
 				manifest.closure.scope,

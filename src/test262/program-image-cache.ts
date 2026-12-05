@@ -113,7 +113,7 @@ export function loadTest262ProgramImage(
 		) {
 			throw new Error("artifact integrity mismatch");
 		}
-		const image = deserializeCompilerArtifact(artifact);
+		const image = deserializeCompilerArtifact(artifact, { trustedProducer: true });
 		touchCacheEntry(directory);
 		return { state: "hit", image, bytes: artifact.length };
 	} catch (error) {

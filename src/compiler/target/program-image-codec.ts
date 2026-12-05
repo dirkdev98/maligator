@@ -397,8 +397,10 @@ export class Writer {
 /** Sequential buffer reader (the inverse of {@link Writer}). */
 export class Reader {
 	private view: DataView;
+	private bytes: Uint8Array;
 	private pos = 0;
 	constructor(bytes: Uint8Array) {
+		this.bytes = bytes;
 		this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	}
 	private ensure(bytes: number): void {
@@ -407,10 +409,12 @@ export class Reader {
 		}
 	}
 	u8(): number {
-		this.ensure(1);
-		const v = this.view.getUint8(this.pos);
-		this.pos += 1;
-		return v;
+		const pos = this.pos;
+		if (pos >= this.bytes.length) {
+			throw new RangeError("program-image-codec: truncated or corrupt buffer");
+		}
+		this.pos = pos + 1;
+		return this.bytes[pos]!;
 	}
 	u16(): number {
 		this.ensure(2);
@@ -425,6 +429,15 @@ export class Reader {
 		return v;
 	}
 	u32(): number {
+		// Most varints are a single byte, which is always canonical.
+		const pos = this.pos;
+		if (pos < this.bytes.length) {
+			const first = this.bytes[pos]!;
+			if (first < 0x80) {
+				this.pos = pos + 1;
+				return first;
+			}
+		}
 		let value = 0;
 		for (let shift = 0; shift <= 28; shift += 7) {
 			const byte = this.u8();

@@ -1736,7 +1736,12 @@ const certifiedNativeStorage = new WeakMap<
 	ReadonlyArray<ReadonlyArray<number>>
 >();
 
-function certifyNativeStorage(
+/**
+ * Marks a native program's storage as already checked against its string table, so
+ * emission and validation skip re-deriving it. Only for a program this compiler build
+ * lowered, validated, or serialized itself.
+ */
+export function certifyNativeStorage(
 	native: ProgramImage["native"],
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
 ): void {

@@ -402,7 +402,7 @@ function storedNativeImage(
 			if (digest(compilerWire) !== compilerArtifact.digest) {
 				throw new Error(`corrupt linked image: ${compilerArtifact.path}`);
 			}
-			programImage = deserializeCompilerArtifact(compilerWire);
+			programImage = deserializeCompilerArtifact(compilerWire, { trustedProducer: true });
 			return programImage;
 		},
 	};

@@ -105,7 +105,7 @@ export function restoreWorkerImages(
 				);
 				if (frontendDigest(bytes) !== record.compiler.digest)
 					throw new Error("worker compiler image digest mismatch");
-				return (image = deserializeCompilerArtifact(bytes));
+				return (image = deserializeCompilerArtifact(bytes, { trustedProducer: true }));
 			},
 		};
 	});

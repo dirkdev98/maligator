@@ -70,7 +70,10 @@ import type {
 } from "./lower-native-fast-paths.ts";
 import type { NativeStackObjectStoragePlan } from "./lower-native-objects.ts";
 import type { NativeStoragePlan } from "./lower-native-storage.ts";
-import { validateNativeProgramStorage } from "./lower-native-storage.ts";
+import {
+	certifyNativeStorage,
+	validateNativeProgramStorage,
+} from "./lower-native-storage.ts";
 import {
 	NATIVE_STRING_TRANSFORM_KINDS,
 	NATIVE_STRING_NORMALIZATION_FORMS,
@@ -5293,7 +5296,20 @@ function validateStringSplitCursorRegion(
 	}
 }
 
-export function deserializeCompilerArtifact(bytes: Uint8Array): ProgramImage {
+export interface CompilerArtifactReadOptions {
+	/**
+	 * The caller checked the bytes' digest under this compiler build's producer
+	 * identity, so their native storage plans are ones this build lowered. They are
+	 * certified instead of re-derived, which is most of a large artifact's decode
+	 * time. Structural checks still run.
+	 */
+	readonly trustedProducer?: boolean;
+}
+
+export function deserializeCompilerArtifact(
+	bytes: Uint8Array,
+	options: CompilerArtifactReadOptions = {},
+): ProgramImage {
 	const { reader, runtime } = readRuntimeImage(
 		bytes,
 		COMPILER_ARTIFACT_MAGIC,
@@ -5305,13 +5321,19 @@ export function deserializeCompilerArtifact(bytes: Uint8Array): ProgramImage {
 	const bodies = Array.from({ length: count }, () => readRuntimeFunction(reader));
 	validateNativeBodyAbis(runtime.functions, bodies);
 	validateRuntimeImageMetadata({ ...runtime, functions: bodies });
-	return readCompilerArtifact(reader, runtime, { ...runtime, functions: bodies });
+	return readCompilerArtifact(
+		reader,
+		runtime,
+		{ ...runtime, functions: bodies },
+		options.trustedProducer === true,
+	);
 }
 
 function readCompilerArtifact(
 	r: Reader,
 	runtimeImage: RuntimeImage,
 	nativeImage: RuntimeImage,
+	trustedProducer: boolean,
 ): ProgramImage {
 	const { functions, stringConstants } = nativeImage;
 	const profiling = readCompilerProfiling(r, runtimeImage.functions, functions);
@@ -7378,7 +7400,9 @@ function readCompilerArtifact(
 			);
 	}
 	validateVmShapeCases(runtimeImage);
-	validateNativeProgramStorage(definition.native, runtimeImage.stringConstants);
+	if (trustedProducer)
+		certifyNativeStorage(definition.native, runtimeImage.stringConstants);
+	else validateNativeProgramStorage(definition.native, runtimeImage.stringConstants);
 	return definition;
 }
 
