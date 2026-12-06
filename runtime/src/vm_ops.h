@@ -967,6 +967,39 @@ static inline bool mal_vm_try_binary_number_fast(
         return true;
     }
 
+    if (op == MAL_BIN_DIV && mal_value_is_int32(left) && mal_value_is_int32(right)) {
+        i32 l = mal_value_to_i32(left);
+        i32 r = mal_value_to_i32(right);
+        MAL_PERF_COUNT(binary_number_arithmetic_hits);
+        // An exact quotient stays int32 unless it is -0 (zero dividend, negative
+        // divisor) or 2^31 (INT32_MIN / -1); those, a zero divisor and inexact
+        // quotients take the double division. Excluding -1 keeps C `/` defined.
+        if (r > 0 || (r < -1 && l != 0)) {
+            i32 quotient = l / r;
+            if (quotient * r == l) {
+                *out = mal_value_from_i32(quotient);
+                return true;
+            }
+        }
+        *out = mal_ops_number_value((f64) l / (f64) r);
+        return true;
+    }
+
+    // C `%` truncates toward zero, so its result has the dividend's sign like
+    // Number::remainder, except that a zero result of a negative dividend is -0.
+    // A zero divisor (NaN) and -1 (INT32_MIN % -1 is undefined in C) take the
+    // double path below.
+    if (op == MAL_BIN_REM && mal_value_is_int32(left) && mal_value_is_int32(right)) {
+        i32 l = mal_value_to_i32(left);
+        i32 r = mal_value_to_i32(right);
+        if (r != 0 && r != -1) {
+            i32 result = l % r;
+            MAL_PERF_COUNT(binary_number_arithmetic_hits);
+            *out = result == 0 && l < 0 ? MAL_VALUE_NEGATIVE_ZERO : mal_value_from_i32(result);
+            return true;
+        }
+    }
+
     if (op >= MAL_BIN_LT && op <= MAL_BIN_STRICT_NEQ &&
         mal_value_is_int32(left) && mal_value_is_int32(right)) {
         i32 l = mal_value_to_i32(left);
@@ -5634,6 +5667,34 @@ static inline i32 mal_vm_has_cached(MalVm *vm, MalValue object_value, MalValue k
 
 /** The `in` operator: a TypeError for a non-object right operand, else HasProperty. */
 MalValue mal_vm_in_operator(MalVm *vm, MalValue key, MalValue object);
+
+/**
+ * `key in object` when the answer needs no user code or allocation: a present dense
+ * Array element, a key in a plain object's shape, or a cached answer. Holes, other
+ * receivers and keys that need conversion return false for `mal_vm_in_operator`.
+ */
+static inline bool mal_vm_try_binary_in_fast(
+    MalVm *vm, MalValue key, MalValue object, MalValue *out
+) {
+    if (mal_value_is_int32(key) && mal_value_to_i32(key) >= 0 && mal_value_is_array_object(object) &&
+        mal_array_object_dense_has(mal_value_to_array_object(object), (u32) mal_value_to_i32(key))) {
+        *out = MAL_VALUE_TRUE;
+        return true;
+    }
+    i32 present = mal_vm_shape_has_own_key(vm, object, key) ? 1 : mal_vm_has_cached(vm, object, key);
+    if (present < 0) return false;
+    *out = mal_value_new_boolean(present != 0);
+    return true;
+}
+
+/** The leaf checks of a quickened BINARY operator; a constant `op` folds to its own. */
+static inline bool mal_vm_try_binary_leaf(
+    MalVm *vm, MalBinaryOp op, MalValue left, MalValue right, MalValue *out
+) {
+    if (op == MAL_BIN_IN) return mal_vm_try_binary_in_fast(vm, left, right, out);
+    return mal_vm_try_binary_number_fast(op, left, right, out) ||
+        mal_vm_try_binary_equality_fast(op, left, right, out);
+}
 
 static inline MalForInSnapshot *mal_for_in_snapshot_entry(MalVm *vm, MalValue keys) {
     return &vm->for_in_snapshots[((uptr) mal_value_to_heap(keys) >> 4) % countof(vm->for_in_snapshots)];

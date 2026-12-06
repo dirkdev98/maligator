@@ -2879,6 +2879,8 @@ void mal_vm_interpret(
         MAL_VM_QUICK_BINARY_TARGET(ADD)
         MAL_VM_QUICK_BINARY_TARGET(SUB)
         MAL_VM_QUICK_BINARY_TARGET(MUL)
+        MAL_VM_QUICK_BINARY_TARGET(DIV)
+        MAL_VM_QUICK_BINARY_TARGET(REM)
         MAL_VM_QUICK_BINARY_TARGET(BIT_AND)
         MAL_VM_QUICK_BINARY_TARGET(BIT_OR)
         MAL_VM_QUICK_BINARY_TARGET(BIT_XOR)
@@ -2893,6 +2895,7 @@ void mal_vm_interpret(
         MAL_VM_QUICK_BINARY_TARGET(NEQ)
         MAL_VM_QUICK_BINARY_TARGET(STRICT_EQ)
         MAL_VM_QUICK_BINARY_TARGET(STRICT_NEQ)
+        MAL_VM_QUICK_BINARY_TARGET(IN)
         MAL_VM_QUICK_BINARY_TARGET(LT_BRANCH)
         MAL_VM_QUICK_BINARY_TARGET(LTE_BRANCH)
         MAL_VM_QUICK_BINARY_TARGET(GT_BRANCH)
@@ -2901,6 +2904,7 @@ void mal_vm_interpret(
         MAL_VM_QUICK_BINARY_TARGET(NEQ_BRANCH)
         MAL_VM_QUICK_BINARY_TARGET(STRICT_EQ_BRANCH)
         MAL_VM_QUICK_BINARY_TARGET(STRICT_NEQ_BRANCH)
+        MAL_VM_QUICK_BINARY_TARGET(IN_BRANCH)
 #undef MAL_VM_QUICK_BINARY_TARGET
         [MAL_OP_BINARY_ADD_ADD] = &&mal_vm_op_BINARY_ADD_ADD,
         [MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE] = &&mal_vm_op_LOAD_PROPERTY_STATIC_OWN_TRIPLE,
@@ -3173,11 +3177,8 @@ void mal_vm_interpret(
 #define MAL_VM_QUICK_BINARY(OPERATOR) \
             MAL_VM_CASE(BINARY_##OPERATOR) { \
                 MalValue result; \
-                if (!mal_vm_try_binary_number_fast( \
-                        MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
-                        registers[instruction->as.binary.right], &result) && \
-                    !mal_vm_try_binary_equality_fast( \
-                        MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
+                if (!mal_vm_try_binary_leaf( \
+                        vm, MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
                         registers[instruction->as.binary.right], &result)) { \
                     goto mal_vm_interpreter_binary_slow; \
                 } \
@@ -3185,15 +3186,12 @@ void mal_vm_interpret(
                 MAL_VM_INTERPRETER_DIRECT_LEAF(); \
                 continue; \
             }
-// Comparisons produce a Boolean, so the fused JUMP_IF tests it without truthiness.
+// Comparisons and `in` produce a Boolean, so the fused JUMP_IF tests it without truthiness.
 #define MAL_VM_QUICK_COMPARE_BRANCH(OPERATOR) \
             MAL_VM_CASE(BINARY_##OPERATOR##_BRANCH) { \
                 MalValue result; \
-                if (!mal_vm_try_binary_number_fast( \
-                        MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
-                        registers[instruction->as.binary.right], &result) && \
-                    !mal_vm_try_binary_equality_fast( \
-                        MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
+                if (!mal_vm_try_binary_leaf( \
+                        vm, MAL_BIN_##OPERATOR, registers[instruction->as.binary.left], \
                         registers[instruction->as.binary.right], &result)) { \
                     goto mal_vm_interpreter_binary_slow; \
                 } \
@@ -3211,6 +3209,8 @@ void mal_vm_interpret(
             MAL_VM_QUICK_BINARY(ADD)
             MAL_VM_QUICK_BINARY(SUB)
             MAL_VM_QUICK_BINARY(MUL)
+            MAL_VM_QUICK_BINARY(DIV)
+            MAL_VM_QUICK_BINARY(REM)
             MAL_VM_QUICK_BINARY(BIT_AND)
             MAL_VM_QUICK_BINARY(BIT_OR)
             MAL_VM_QUICK_BINARY(BIT_XOR)
@@ -3225,6 +3225,7 @@ void mal_vm_interpret(
             MAL_VM_QUICK_BINARY(NEQ)
             MAL_VM_QUICK_BINARY(STRICT_EQ)
             MAL_VM_QUICK_BINARY(STRICT_NEQ)
+            MAL_VM_QUICK_BINARY(IN)
             MAL_VM_QUICK_COMPARE_BRANCH(LT)
             MAL_VM_QUICK_COMPARE_BRANCH(LTE)
             MAL_VM_QUICK_COMPARE_BRANCH(GT)
@@ -3233,6 +3234,7 @@ void mal_vm_interpret(
             MAL_VM_QUICK_COMPARE_BRANCH(NEQ)
             MAL_VM_QUICK_COMPARE_BRANCH(STRICT_EQ)
             MAL_VM_QUICK_COMPARE_BRANCH(STRICT_NEQ)
+            MAL_VM_QUICK_COMPARE_BRANCH(IN)
 #undef MAL_VM_QUICK_BINARY
 #undef MAL_VM_QUICK_COMPARE_BRANCH
             MAL_VM_CASE(UNARY) {

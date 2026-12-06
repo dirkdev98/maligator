@@ -2786,6 +2786,8 @@ static MalOpcode mal_loaded_quick_binary_opcode(MalBinaryOp op, bool branch) {
         case MAL_BIN_ADD: return MAL_OP_BINARY_ADD;
         case MAL_BIN_SUB: return MAL_OP_BINARY_SUB;
         case MAL_BIN_MUL: return MAL_OP_BINARY_MUL;
+        case MAL_BIN_DIV: return MAL_OP_BINARY_DIV;
+        case MAL_BIN_REM: return MAL_OP_BINARY_REM;
         case MAL_BIN_BIT_AND: return MAL_OP_BINARY_BIT_AND;
         case MAL_BIN_BIT_OR: return MAL_OP_BINARY_BIT_OR;
         case MAL_BIN_BIT_XOR: return MAL_OP_BINARY_BIT_XOR;
@@ -2802,6 +2804,7 @@ static MalOpcode mal_loaded_quick_binary_opcode(MalBinaryOp op, bool branch) {
             return branch ? MAL_OP_BINARY_STRICT_EQ_BRANCH : MAL_OP_BINARY_STRICT_EQ;
         case MAL_BIN_STRICT_NEQ:
             return branch ? MAL_OP_BINARY_STRICT_NEQ_BRANCH : MAL_OP_BINARY_STRICT_NEQ;
+        case MAL_BIN_IN: return branch ? MAL_OP_BINARY_IN_BRANCH : MAL_OP_BINARY_IN;
         default: return MAL_OP_BINARY;
     }
 }

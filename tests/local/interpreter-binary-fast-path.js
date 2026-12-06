@@ -120,6 +120,10 @@ fallback.push(
 	repr(lessThan(objectValue("rel", 2), 3)),
 	repr(equal(objectValue("eq", 2), 2)),
 	repr(add(objectValue("string", "object"), "-value")),
+	repr(remainder(objectValue("rem", 7), 3)),
+	repr(divide(9, objectValue("div", 2))),
+	repr(remainder("-7", 7)),
+	repr(divide(7, "-0")),
 );
 
 const amount = { units: 7 };
@@ -196,6 +200,78 @@ const int32MultiplyEdges = [
 	multiply(46341, 46341),
 	multiply(2147483647, 2147483647),
 ].map(repr);
+// Operands come from an array so the division happens at run time.
+const int32DivisionOperands = [
+	[-2147483648, -1],
+	[2147483647, -1],
+	[-7, -1],
+	[0, -1],
+	[0, 5],
+	[0, -5],
+	[-6, 3],
+	[-7, 3],
+	[7, -3],
+	[7, 2],
+	[-2147483648, 2],
+	[-2147483648, 2147483647],
+	[2147483647, -2147483648],
+	[-2147483648, -2147483648],
+	[5, 0],
+	[-5, 0],
+	[0, 0],
+];
+const int32DivideEdges = int32DivisionOperands.map(([left, right]) =>
+	repr(divide(left, right)),
+);
+const int32RemainderEdges = int32DivisionOperands.map(([left, right]) =>
+	repr(remainder(left, right)),
+);
+const holey = [1, , 3];
+const inheritedHole = [1, , 3];
+Object.setPrototypeOf(
+	inheritedHole,
+	Object.assign(Object.create(Array.prototype), { 1: "inherited" }),
+);
+const deleted = [1, 2, 3];
+delete deleted[1];
+const keyObject = {
+	toString() {
+		coercions.push("in-key");
+		return "1";
+	},
+};
+const trapped = new Proxy([], {
+	has(target, key) {
+		coercions.push("has:" + String(key));
+		return key === "0";
+	},
+});
+const membershipOperands = [
+	[0, [5]],
+	[1, [5]],
+	[-1, [5]],
+	[2147483647, [5]],
+	[1, holey],
+	[2, holey],
+	[1, inheritedHole],
+	[1, deleted],
+	["0", [5]],
+	[keyObject, [5, 6]],
+	[0, trapped],
+	[1, trapped],
+	[0, { 0: "own" }],
+	["x", { x: 1 }],
+	["y", { x: 1 }],
+	["toString", { x: 1 }],
+	[0, "text"],
+];
+const membershipEdges = membershipOperands.map(([key, object]) =>
+	capture(() => inOperator(key, object)),
+);
+const holeVisits = [];
+inheritedHole.forEach((value, index) => holeVisits.push(index + ":" + value));
+holey.forEach((value, index) => holeVisits.push(index + ":" + value));
+membershipEdges.push(holeVisits.join(","));
 const int32ComparisonEdges = [
 	lessThan(-2147483648, 2147483647),
 	lessEqual(2147483647, 2147483647),
@@ -238,6 +314,9 @@ console.log(
 		int32AddEdges,
 		int32SubtractEdges,
 		int32MultiplyEdges,
+		int32DivideEdges,
+		int32RemainderEdges,
+		membershipEdges,
 		int32ComparisonEdges,
 		guardedTypeFacts,
 	}),
