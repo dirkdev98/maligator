@@ -593,11 +593,12 @@ function privateArrayUses(
 		readonly contents?: "numeric" | "unknown";
 		readonly staticElementReads?: boolean;
 		readonly allowReturn?: boolean;
+		readonly roots?: ReadonlyMap<CoreValueId, CoreValueId>;
 	} = {},
 ): ReadonlyArray<CorePrivateArrayUseSummary> {
 	if (seeds.length === 0) return [];
 	const numberValue = options.numberValue ?? ((value) => isNumberValue(fn, value));
-	const roots = coreCanonicalValueRoots(fn, cfg);
+	const roots = options.roots ?? coreCanonicalValueRoots(fn, cfg);
 	const root = (value: CoreValueId): CoreValueId => roots.get(value) ?? value;
 	const candidates = new Map<
 		CoreValueId,
@@ -850,6 +851,42 @@ export function corePrivateNumericArrayLoads(
 			(array) => array.elementLoads,
 		),
 	);
+}
+
+/**
+ * Answers `corePrivateNumericArrayLoads(...).has(load)` for one `loadProperty` at a
+ * time. Almost no load reads a private array, so the whole-function use scan runs
+ * only for a load that passes the scan's own element-load criteria: a numeric key
+ * and a receiver whose canonical root is a seed's root.
+ */
+function privateNumericArrayLoadQuery(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	cfg: CoreControlFlow,
+	context: CoreCompilationContext,
+): (load: CoreInstructionId) => boolean {
+	if (!privateArrayPolicyIsLocked(context)) return () => false;
+	const seeds = privateNumericArraySeeds(fn);
+	if (seeds.length === 0) return () => false;
+	const roots = coreCanonicalValueRoots(fn, cfg);
+	const seedRoots = new Set(seeds.map((seed) => roots.get(seed.root) ?? seed.root));
+	let loads: ReadonlySet<CoreInstructionId> | undefined;
+	return (load) => {
+		if (fn.kernel.instructionOperandCount(load) !== 2) return false;
+		const operandStart = fn.kernel.instructionOperandStart(load);
+		const receiver = fn.kernel.operandAt(operandStart);
+		if (
+			!seedRoots.has(roots.get(receiver) ?? receiver) ||
+			!isNumberValue(fn, fn.kernel.operandAt(operandStart + 1))
+		)
+			return false;
+		loads ??= new Set(
+			privateArrayUses(program, fn, cfg, seeds, { roots }).flatMap(
+				(array) => array.elementLoads,
+			),
+		);
+		return loads.has(load);
+	};
 }
 
 export function corePrivatePackedRestArrays(
@@ -2381,7 +2418,7 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 			if (request.scope !== "function") throw new Error("Expected function analysis");
 			const fn = program.function(request.function);
 			const cfg = get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, request).exceptional();
-			let numericArrayLoads: ReadonlySet<CoreInstructionId> | undefined;
+			let numericArrayLoad: ((load: CoreInstructionId) => boolean) | undefined;
 			const fields = corePrivateFieldFacts(program);
 			const elementLoadMask =
 				fields === undefined
@@ -2404,12 +2441,12 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 						scope: "program",
 					})).loadKind(fn, instruction);
 				if (opcode !== Op.loadProperty) return undefined;
-				return (numericArrayLoads ??= corePrivateNumericArrayLoads(
+				return (numericArrayLoad ??= privateNumericArrayLoadQuery(
 					program,
 					fn,
 					cfg,
 					context,
-				)).has(instruction)
+				))(instruction)
 					? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
 					: undefined;
 			};
