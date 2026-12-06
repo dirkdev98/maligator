@@ -2201,6 +2201,7 @@ static void rd_function(MalLoadedRuntimeImage *L, Rd *r, MalFunction *fn, bool d
             r->ok = false;
         }
     }
+    // `inlineInterpreterCall` in emit-program-image.ts mirrors this for static images.
     fn->inline_interp_call = fn->kind == MAL_FUNCTION_KIND_NORMAL &&
         !fn->is_class_constructor && !fn->needs_arguments &&
         fn->argument_snapshot_count == 0 && fn->captured_count == 0;
@@ -2810,7 +2811,9 @@ static MalOpcode mal_loaded_quick_binary_opcode(MalBinaryOp op, bool branch) {
 }
 
 // Quicken after validation. Leave trailing instructions at their own IPs so
-// direct branches and exception handlers can still enter them.
+// direct branches and exception handlers can still enter them. Static images
+// skip this loader: `quickenedOpcodes` in emit-program-image.ts applies the same
+// rules to their instruction arrays, so change both together.
 static void mal_loaded_quicken_instructions(MalFunction *fn) {
     MalInstruction *instructions = (MalInstruction *) fn->instructions;
     for (i32 ip = fn->argument_snapshot_count; ip < fn->instruction_count; ip++) {

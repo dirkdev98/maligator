@@ -206,9 +206,9 @@ export function cEscapeString(value: string): string {
 }
 
 const MAL_FUNCTION_ROW_MACRO = [
-	"#define MAL_FUNCTION_ROW(argument_snapshot_plan_value, mapped_argument_slots_value, closure_captures_value, closure_capture_owner_count_value, instructions_value, instruction_data_value, gc_safepoints_value, handlers_value, compiled_value, positions_value, profile_site_ids_value, name_string_index_value, kind_value, parameter_count_value, argument_snapshot_count_value, argument_snapshot_plan_count_value, mapped_argument_count_value, length_value, register_count_value, captured_count_value, argument_retention_limit_value, property_ic_count_value, literal_shape_count_value, instruction_count_value, instruction_data_count_value, gc_safepoint_count_value, handler_count_value, file_index_value, position_count_value, strict_value, needs_arguments_value, mapped_arguments_value, gc_safepoints_trusted_value, is_derived_constructor_value, is_class_constructor_value, constructor_slot_reserve_value, has_prototype_value) { ",
+	"#define MAL_FUNCTION_ROW(argument_snapshot_plan_value, mapped_argument_slots_value, closure_captures_value, closure_capture_owner_count_value, instructions_value, instruction_data_value, gc_safepoints_value, handlers_value, compiled_value, positions_value, profile_site_ids_value, name_string_index_value, kind_value, parameter_count_value, argument_snapshot_count_value, argument_snapshot_plan_count_value, mapped_argument_count_value, length_value, register_count_value, captured_count_value, argument_retention_limit_value, property_ic_count_value, literal_shape_count_value, instruction_count_value, instruction_data_count_value, gc_safepoint_count_value, handler_count_value, file_index_value, position_count_value, strict_value, needs_arguments_value, mapped_arguments_value, gc_safepoints_trusted_value, is_derived_constructor_value, is_class_constructor_value, constructor_slot_reserve_value, has_prototype_value, inline_interp_call_value) { ",
 	".argument_snapshot_plan = argument_snapshot_plan_value, .mapped_argument_slots = mapped_argument_slots_value, .closure_captures = closure_captures_value, .closure_capture_owner_count = closure_capture_owner_count_value, .instructions = instructions_value, .instruction_data = instruction_data_value, .gc_safepoints = gc_safepoints_value, .handlers = handlers_value, .compiled = compiled_value, .positions = positions_value, MAL_FUNCTION_PROFILE_SITE(profile_site_ids_value) ",
-	".name_string_index = name_string_index_value, .kind = kind_value, .parameter_count = parameter_count_value, .argument_snapshot_count = argument_snapshot_count_value, .argument_snapshot_plan_count = argument_snapshot_plan_count_value, .mapped_argument_count = mapped_argument_count_value, .length = length_value, .register_count = register_count_value, .captured_count = captured_count_value, .argument_retention_limit = argument_retention_limit_value, .property_ic_count = property_ic_count_value, .literal_shape_count = literal_shape_count_value, .instruction_count = instruction_count_value, .instruction_data_count = instruction_data_count_value, .gc_safepoint_count = gc_safepoint_count_value, .handler_count = handler_count_value, .file_index = file_index_value, .position_count = position_count_value, .strict = strict_value, .needs_arguments = needs_arguments_value, .mapped_arguments = mapped_arguments_value, .gc_safepoints_trusted = gc_safepoints_trusted_value, .is_derived_constructor = is_derived_constructor_value, .is_class_constructor = is_class_constructor_value, .constructor_slot_reserve = constructor_slot_reserve_value, .has_prototype = has_prototype_value }",
+	".name_string_index = name_string_index_value, .kind = kind_value, .parameter_count = parameter_count_value, .argument_snapshot_count = argument_snapshot_count_value, .argument_snapshot_plan_count = argument_snapshot_plan_count_value, .mapped_argument_count = mapped_argument_count_value, .length = length_value, .register_count = register_count_value, .captured_count = captured_count_value, .argument_retention_limit = argument_retention_limit_value, .property_ic_count = property_ic_count_value, .literal_shape_count = literal_shape_count_value, .instruction_count = instruction_count_value, .instruction_data_count = instruction_data_count_value, .gc_safepoint_count = gc_safepoint_count_value, .handler_count = handler_count_value, .file_index = file_index_value, .position_count = position_count_value, .strict = strict_value, .needs_arguments = needs_arguments_value, .mapped_arguments = mapped_arguments_value, .gc_safepoints_trusted = gc_safepoints_trusted_value, .is_derived_constructor = is_derived_constructor_value, .is_class_constructor = is_class_constructor_value, .constructor_slot_reserve = constructor_slot_reserve_value, .has_prototype = has_prototype_value, .inline_interp_call = inline_interp_call_value }",
 ].join("");
 
 const MAL_NATIVE_FUNCTION_ROW_MACRO =
@@ -510,8 +510,26 @@ function malFunctionRow(
 		fn.isClassConstructor,
 		fn.constructorSlotReserve,
 		fn.hasPrototype,
+		inlineInterpreterCall(fn),
 	];
 	return [`    MAL_FUNCTION_ROW(${values.join(", ")}),`];
+}
+
+/**
+ * Whether interpreted calls may adopt a value-stack window without allocating.
+ * Static rows skip the bytecode loader, so this mirrors its `inline_interp_call`
+ * rule in `rd_function` (runtime/src/vm_load.c); change both together. Call sites
+ * still require `compiled == nullptr`, so the flag is inert on compiled rows.
+ */
+function inlineInterpreterCall(fn: RuntimeImage["functions"][number]): boolean {
+	return (
+		!fn.isAsync &&
+		!fn.isGenerator &&
+		!fn.isClassConstructor &&
+		!fn.needsArguments &&
+		fn.argumentSnapshotCount === 0 &&
+		fn.capturedCount === 0
+	);
 }
 
 /** Cache rows a function's compiled accessor sites append after its own. */
@@ -633,9 +651,114 @@ function instructionArrayRows(
 	fn: RuntimeImage["functions"][number],
 	dataOffsets: Array<number | undefined>,
 ): Array<string> {
+	const quickened = quickenedOpcodes(fn);
 	return fn.instructions.map(
-		(instruction, i) => `    ${emitInstruction(instruction, dataOffsets[i])},`,
+		(instruction, i) =>
+			`    ${emitInstruction(instruction, dataOffsets[i], quickened[i])},`,
 	);
+}
+
+/**
+ * Interpreter-only opcodes for a static instruction array, indexed by IP. Static
+ * images never pass through the bytecode loader, so this must apply exactly the
+ * rules of `mal_loaded_quicken_instructions` in runtime/src/vm_load.c, which
+ * quickens wire images; change both together. Trailing instructions of a fused
+ * group keep their own IPs so branches and exception handlers can still enter them.
+ */
+function quickenedOpcodes(
+	fn: RuntimeImage["functions"][number],
+): Array<string | undefined> {
+	const instructions = fn.instructions;
+	const opcodes: Array<string | undefined> = [];
+	for (let ip = fn.argumentSnapshotCount; ip < instructions.length; ip++) {
+		const instruction = instructions[ip]!;
+		const next = instructions[ip + 1];
+		if (instruction.opcode === "BINARY") {
+			if (
+				instruction.operator === "+" &&
+				next?.opcode === "BINARY" &&
+				next.operator === "+"
+			) {
+				opcodes[ip] = "MAL_OP_BINARY_ADD_ADD";
+				opcodes[ip + 1] = "MAL_OP_BINARY_ADD";
+				ip++;
+				continue;
+			}
+			// Only the forward branch can be fused without skipping a backedge poll.
+			const branch =
+				next?.opcode === "JUMP_IF" &&
+				next.cond === instruction.dst &&
+				next.targetIp > ip + 1;
+			opcodes[ip] = quickBinaryOpcode(instruction.operator, branch);
+		} else if (instruction.opcode === "LOAD_PROPERTY_STATIC") {
+			const third = instructions[ip + 2];
+			const receiver = instruction.object;
+			if (
+				next?.opcode === "LOAD_PROPERTY_STATIC" &&
+				third?.opcode === "LOAD_PROPERTY_STATIC" &&
+				next.object === receiver &&
+				third.object === receiver &&
+				instruction.dst !== receiver &&
+				next.dst !== receiver
+			) {
+				opcodes[ip] = "MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE";
+				ip += 2;
+			}
+		}
+	}
+	return opcodes;
+}
+
+/** Mirrors `mal_loaded_quick_binary_opcode`; undefined keeps the generic BINARY. */
+function quickBinaryOpcode(
+	operator: VmBinaryOperator,
+	branch: boolean,
+): string | undefined {
+	switch (operator) {
+		case "+":
+			return "MAL_OP_BINARY_ADD";
+		case "-":
+			return "MAL_OP_BINARY_SUB";
+		case "*":
+			return "MAL_OP_BINARY_MUL";
+		case "/":
+			return "MAL_OP_BINARY_DIV";
+		case "%":
+			return "MAL_OP_BINARY_REM";
+		case "&":
+			return "MAL_OP_BINARY_BIT_AND";
+		case "|":
+			return "MAL_OP_BINARY_BIT_OR";
+		case "^":
+			return "MAL_OP_BINARY_BIT_XOR";
+		case "<<":
+			return "MAL_OP_BINARY_SHL";
+		case ">>":
+			return "MAL_OP_BINARY_SHR";
+		case ">>>":
+			return "MAL_OP_BINARY_USHR";
+		case "<":
+			return branch ? "MAL_OP_BINARY_LT_BRANCH" : "MAL_OP_BINARY_LT";
+		case "<=":
+			return branch ? "MAL_OP_BINARY_LTE_BRANCH" : "MAL_OP_BINARY_LTE";
+		case ">":
+			return branch ? "MAL_OP_BINARY_GT_BRANCH" : "MAL_OP_BINARY_GT";
+		case ">=":
+			return branch ? "MAL_OP_BINARY_GTE_BRANCH" : "MAL_OP_BINARY_GTE";
+		case "==":
+			return branch ? "MAL_OP_BINARY_EQ_BRANCH" : "MAL_OP_BINARY_EQ";
+		case "!=":
+			return branch ? "MAL_OP_BINARY_NEQ_BRANCH" : "MAL_OP_BINARY_NEQ";
+		case "===":
+			return branch ? "MAL_OP_BINARY_STRICT_EQ_BRANCH" : "MAL_OP_BINARY_STRICT_EQ";
+		case "!==":
+			return branch ? "MAL_OP_BINARY_STRICT_NEQ_BRANCH" : "MAL_OP_BINARY_STRICT_NEQ";
+		case "in":
+			return branch ? "MAL_OP_BINARY_IN_BRANCH" : "MAL_OP_BINARY_IN";
+		case "**":
+		case "instanceof":
+			return undefined;
+	}
 }
 
 function nativeNeedsMappedArgumentSlots(fn: RuntimeImage["functions"][number]): boolean {
@@ -4154,7 +4277,11 @@ function emitBatchUnits(
 	return { body: lines.join("\n"), shared: sharedLines.join("\n") };
 }
 
-function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) {
+function emitInstruction(
+	instruction: BytecodeInstruction,
+	dataOffset?: number,
+	quickenedOpcode?: string,
+) {
 	const sideDataOffset = (): number => {
 		if (dataOffset === undefined) throw new Error("missing instruction side-data offset");
 		return dataOffset;
@@ -4326,7 +4453,7 @@ function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) 
 		case "LOAD_PROPERTY":
 			return `{ .opcode = MAL_OP_LOAD_PROPERTY, .as.load_property = { .dst = ${instruction.dst}, .object = ${instruction.object}, .key = ${instruction.key}, .ic_index = ${instruction.icIndex} } }`;
 		case "LOAD_PROPERTY_STATIC":
-			return `{ .opcode = MAL_OP_LOAD_PROPERTY_STATIC, .as.load_property_static = { .dst = ${instruction.dst}, .object = ${instruction.object}, .string_index = ${instruction.stringIndex}, .ic_index = ${instruction.icIndex} } }`;
+			return `{ .opcode = ${quickenedOpcode ?? "MAL_OP_LOAD_PROPERTY_STATIC"}, .as.load_property_static = { .dst = ${instruction.dst}, .object = ${instruction.object}, .string_index = ${instruction.stringIndex}, .ic_index = ${instruction.icIndex} } }`;
 		case "LOAD_PROPERTY_STATIC_ARRAY_LENGTH":
 			return `{ .opcode = MAL_OP_LOAD_PROPERTY_STATIC_ARRAY_LENGTH, .as.load_property_static = { .dst = ${instruction.dst}, .object = ${instruction.object}, .string_index = ${instruction.stringIndex}, .ic_index = ${instruction.icIndex} } }`;
 		case "LOAD_PROPERTY_STATIC_KNOWN_OWN_SLOT":
@@ -4458,7 +4585,7 @@ function emitInstruction(instruction: BytecodeInstruction, dataOffset?: number) 
 		case "COPY_DATA_PROPERTIES":
 			return `{ .opcode = MAL_OP_COPY_DATA_PROPERTIES, .as.copy_data_properties = { .dst = ${instruction.dst}, .src = ${instruction.src}, .copy_mode = ${instruction.copyMode}, .slot_reserve = ${instruction.slotReserve}, .data_offset = ${sideDataOffset()} } }`;
 		case "BINARY":
-			return `{ .opcode = MAL_OP_BINARY, .as.binary = { .dst = ${instruction.dst}, .left = ${instruction.left}, .right = ${instruction.right}, .op = ${emitBinaryOperator(instruction.operator)} } }`;
+			return `{ .opcode = ${quickenedOpcode ?? "MAL_OP_BINARY"}, .as.binary = { .dst = ${instruction.dst}, .left = ${instruction.left}, .right = ${instruction.right}, .op = ${emitBinaryOperator(instruction.operator)} } }`;
 		case "UNARY":
 			return `{ .opcode = MAL_OP_UNARY, .as.unary = { .dst = ${instruction.dst}, .src = ${instruction.src}, .op = ${emitUnaryOperator(instruction.operator)} } }`;
 		case "TYPEOF_COMPARE":

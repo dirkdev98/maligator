@@ -36,8 +36,9 @@ typedef enum MalOpcode {
 #undef BYTECODE_OPERATION
     MAL_OP_COUNT,
     // Interpreter-only BINARY forms. The image loader substitutes them once it has
-    // validated a function, so dispatch selects the operator instead of testing it at
-    // every execution; they keep the BINARY operands and never appear on the wire.
+    // validated a function, and static images are emitted with them, so dispatch
+    // selects the operator instead of testing it at every execution; they keep the
+    // BINARY operands and never appear on the wire.
     // The _BRANCH forms also perform the forward JUMP_IF on their result that follows.
     MAL_OP_BINARY_ADD,
     MAL_OP_BINARY_SUB,
@@ -1147,7 +1148,7 @@ typedef struct MalFunction {
      */
     bool has_prototype;
 
-    /** Loaded interpreter calls that can adopt a value-stack window without allocating. */
+    /** Interpreter calls that can adopt a value-stack window without allocating. */
     bool inline_interp_call;
 } MalFunction;
 
