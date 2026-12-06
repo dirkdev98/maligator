@@ -461,6 +461,78 @@ describe("native safe-integer loop regions", () => {
 		).toThrow(/invalid or stale storage plan/);
 	});
 
+	it("enters a getter's loop through its probe and closure environment check, which serialization keeps", () => {
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`
+					(function () {
+						const record = Object.assign(Object.create({ inherited: 5 }), { a: 1, value: 3 });
+						class Reader {
+							get value() { return record.value + record.inherited + record.a; }
+						}
+						const reader = new Reader();
+						globalThis.step = function step(limit) {
+							let total = 0;
+							for (let i = 0; i < limit; i++) total += reader.value;
+							return total;
+						};
+					})();
+				`,
+				"/getter-loop-plan.js",
+			),
+			{ facts: compilerProgramFactsFromConfig(resolveBuildConfig({})) },
+		);
+		const index = image.native.functions.findIndex((fn) =>
+			fn.storage?.numericLoopRegions.some((plan) => plan.calleeGuards !== undefined),
+		);
+		const native = image.native.functions[index]!;
+		const plan = native.storage!.numericLoopRegions.find(
+			(candidate) => candidate.calleeGuards !== undefined,
+		)!;
+		const opcodes = (ips: ReadonlyArray<number> | undefined) =>
+			(ips ?? []).map((ip) => native.body.instructions[ip]!.opcode);
+		expect(opcodes(plan.calleeGuards)).toEqual([
+			"PROBE_READ",
+			"GUARD_CLOSURE_ENVIRONMENT",
+		]);
+		expect(opcodes(plan.invariantLoads)).toEqual([
+			"LOAD_PROPERTY_STATIC",
+			"LOAD_PROPERTY_STATIC",
+			"LOAD_PROPERTY_STATIC",
+		]);
+		// Neither the getter's generic call nor the probe miss's ordinary read is a member.
+		const claimed = new Set(plan.claimedIps);
+		expect(
+			native.body.instructions.some(
+				(op, ip) =>
+					claimed.has(ip) &&
+					(op.opcode === "CALL" ||
+						(op.opcode === "LOAD_PROPERTY_STATIC" && !plan.invariantLoads!.includes(ip))),
+			),
+		).toBe(false);
+		const restored = deserializeCompilerArtifact(serializeCompilerArtifact(image));
+		expect(restored.native.functions[index]!.storage!.numericLoopRegions).toEqual(
+			native.storage!.numericLoopRegions,
+		);
+		expect(() =>
+			serializeCompilerArtifact({
+				...image,
+				native: {
+					...image.native,
+					functions: image.native.functions.with(index, {
+						...native,
+						storage: {
+							...native.storage!,
+							numericLoopRegions: [
+								{ ...plan, calleeGuards: plan.calleeGuards!.slice(1) },
+							],
+						},
+					}),
+				},
+			}),
+		).toThrow(/invalid or stale storage plan/);
+	});
+
 	it("enters a dispatching loop through every candidate's callee check, which serialization keeps", () => {
 		const image = compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(

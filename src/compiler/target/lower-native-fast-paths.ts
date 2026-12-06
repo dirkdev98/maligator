@@ -1403,11 +1403,7 @@ export function numberRecordDataflow(
 			// Like a binding's, the entry loads the value, which reads inside see as an input.
 			admitted = representations[instruction.dst] === "boxed";
 			bindings.add(instruction.dst);
-		} else if (
-			(instruction.opcode === "GUARD_FUNCTION_INDEX" ||
-				instruction.opcode === "GUARD_BOUND_FUNCTION") &&
-			entry.guards.has(ip)
-		) {
+		} else if (numericLoopEntryCheck(instruction) && entry.guards.has(ip)) {
 			admitted = bindingLoads;
 		} else if (frameCopies.has(ip) && instruction.opcode === "MOVE") {
 			// Like an intrinsic, the copy holds no region value, so nothing inside may read it.
@@ -1536,9 +1532,8 @@ export function numberRecordDataflow(
 				instruction.opcode === "LOAD_BOUND_FUNCTION_SLOT") &&
 				bindings.has(instruction.dst) &&
 				!(instruction.opcode === "LOAD_GLOBAL" && slotGlobals.has(instruction.index))) ||
-			((instruction.opcode === "GUARD_FUNCTION_INDEX" ||
-				instruction.opcode === "GUARD_BOUND_FUNCTION") &&
-				checked.has(instruction.dst));
+			(numericLoopEntryCheck(instruction) &&
+				checked.has(numericLoopCheckResult(instruction)));
 		if (!entryLoad)
 			for (const register of vmInstructionWriteRegisters(instruction))
 				after.add(register);
@@ -3066,7 +3061,8 @@ export function numericLoopCallMethods(
  * into its register: a binding the loop does not store, `this`, a global name or static
  * property of an object the loop never replaces, a slot of a bound function it never
  * replaces, and an inlined call's callee or bound function check. A global slot the loop stores, or whose register the loop reuses, lives in a local
- * instead, which nothing inside can observe.
+ * instead, which nothing inside can observe. The getter a probe finds is invariant the
+ * same way, so a guarded inline of it reads its body's bindings once at the entry too.
  */
 interface NumericLoopBindings {
 	/** Registers the entry loads an unchanging value into. */
@@ -3077,7 +3073,7 @@ interface NumericLoopBindings {
 	readonly slotLoads: ReadonlySet<number>;
 	/** Static property, global name and bound function slot loads the entry performs. */
 	readonly loads: ReadonlySet<number>;
-	/** Callee and bound function checks the entry performs, whose results only select branches. */
+	/** Callee checks and getter probes the entry performs, whose results only select branches. */
 	readonly guards: ReadonlySet<number>;
 }
 
@@ -3139,6 +3135,17 @@ function numericLoopBindings(
 	const unchanged = (register: number) =>
 		representations[register] === "boxed" &&
 		(!writers.has(register) || invariant.has(register));
+	const onlySelectsBranches = (register: number) =>
+		!shape.order.some((other) => {
+			const use = fn.instructions[other]!;
+			return (
+				vmInstructionReadRegisters(use).includes(register) &&
+				!(use.opcode === "JUMP_IF" && use.cond === register)
+			);
+		});
+	// Getter probes and callee checks the entry performs, whose results only select
+	// branches; a probe's getter is invariant like a loaded value.
+	const guards = new Set<number>();
 	// A loaded object can itself be the receiver of another invariant load. A bound
 	// function's slots never change, so its target, `this` and bound arguments are
 	// invariant whenever the bound function is; read from anything else they are
@@ -3147,6 +3154,25 @@ function numericLoopBindings(
 		changed = false;
 		for (const ip of shape.order) {
 			const op = fn.instructions[ip]!;
+			if (op.opcode === "PROBE_READ") {
+				if (
+					op.readKind !== "getter" ||
+					!invariantLoadCandidates.has(ip) ||
+					guards.has(ip) ||
+					representations[op.dst] !== "boxed" ||
+					representations[op.success] !== "boolean" ||
+					!unchanged(op.object) ||
+					writesElsewhere(ip, op.dst) ||
+					writesElsewhere(ip, op.success) ||
+					!onlySelectsBranches(op.success)
+				)
+					continue;
+				guards.add(ip);
+				invariant.add(op.dst);
+				invariant.add(op.success);
+				changed = true;
+				continue;
+			}
 			const source =
 				op.opcode === "LOAD_PROPERTY_STATIC" && invariantLoadCandidates.has(ip)
 					? op.object
@@ -3169,21 +3195,20 @@ function numericLoopBindings(
 			changed = true;
 		}
 	}
-	const guards = new Set<number>();
 	for (const ip of shape.order) {
 		const op = fn.instructions[ip]!;
 		if (
-			(op.opcode !== "GUARD_FUNCTION_INDEX" && op.opcode !== "GUARD_BOUND_FUNCTION") ||
+			(op.opcode !== "GUARD_FUNCTION_INDEX" &&
+				op.opcode !== "GUARD_BOUND_FUNCTION" &&
+				// The entry resolves an outer owner's scope; this function's own
+				// environment may not exist yet where the loop starts.
+				(op.opcode !== "GUARD_CLOSURE_ENVIRONMENT" ||
+					fn.capturedCount > 0 ||
+					op.ownerFunctionIndex < 0)) ||
 			representations[op.dst] !== "boolean" ||
 			!unchanged(op.callee) ||
 			writesElsewhere(ip, op.dst) ||
-			shape.order.some((other) => {
-				const use = fn.instructions[other]!;
-				return (
-					vmInstructionReadRegisters(use).includes(op.dst) &&
-					!(use.opcode === "JUMP_IF" && use.cond === op.dst)
-				);
-			})
+			!onlySelectsBranches(op.dst)
 		)
 			continue;
 		guards.add(ip);
@@ -3202,7 +3227,7 @@ function numericLoopBindings(
  * the next test when one fails; the entry performs every test, and requires one of each
  * chain to pass, so inside the region the last test of a chain always passes when it is
  * reached and its failure branch, the generic call, is not a member. A bound function
- * check forms a chain of its own.
+ * check, a closure environment check and a getter probe each form a chain of their own.
  */
 export function numericLoopCalleeGuardChains(
 	fn: BytecodeFunction,
@@ -3218,9 +3243,8 @@ export function numericLoopCalleeGuardChains(
 	for (const ip of admitted) {
 		const op = fn.instructions[ip]!;
 		const branch = fn.instructions[ip + 1];
-		if (op.opcode !== "GUARD_FUNCTION_INDEX" && op.opcode !== "GUARD_BOUND_FUNCTION")
-			throw new Error("Invalid numeric loop callee guard");
-		if (branch?.opcode !== "JUMP_IF" || branch.cond !== op.dst) continue;
+		if (branch?.opcode !== "JUMP_IF" || branch.cond !== numericLoopCheckResult(op))
+			continue;
 		// The failure branch falls through, possibly across jumps, to the next test, which
 		// nothing else reaches: arriving there means every earlier test failed.
 		let target = ip + 2;
@@ -3256,18 +3280,37 @@ export function numericLoopCalleeGuardChains(
 		});
 }
 
+/** Whether a region's entry may perform `instruction` as a check that selects branches. */
+export function numericLoopEntryCheck(instruction: BytecodeInstruction): boolean {
+	return (
+		instruction.opcode === "GUARD_FUNCTION_INDEX" ||
+		instruction.opcode === "GUARD_BOUND_FUNCTION" ||
+		instruction.opcode === "GUARD_CLOSURE_ENVIRONMENT" ||
+		instruction.opcode === "PROBE_READ"
+	);
+}
+
+/** The register holding whether an entry check passed. */
+export function numericLoopCheckResult(instruction: BytecodeInstruction): number {
+	if (instruction.opcode === "PROBE_READ") return instruction.success;
+	if (
+		instruction.opcode === "GUARD_FUNCTION_INDEX" ||
+		instruction.opcode === "GUARD_BOUND_FUNCTION" ||
+		instruction.opcode === "GUARD_CLOSURE_ENVIRONMENT"
+	)
+		return instruction.dst;
+	throw new Error("Invalid numeric loop callee guard");
+}
+
 /** The branch conditions that hold true throughout a region: each chain's last check. */
 export function numericLoopPassedGuards(
 	fn: BytecodeFunction,
 	guards: Iterable<number>,
 ): ReadonlySet<number> {
 	return new Set(
-		numericLoopCalleeGuardChains(fn, guards).map((chain) => {
-			const op = fn.instructions[chain.at(-1)!]!;
-			if (op.opcode !== "GUARD_FUNCTION_INDEX" && op.opcode !== "GUARD_BOUND_FUNCTION")
-				throw new Error("Invalid numeric loop callee guard");
-			return op.dst;
-		}),
+		numericLoopCalleeGuardChains(fn, guards).map((chain) =>
+			numericLoopCheckResult(fn.instructions[chain.at(-1)!]!),
+		),
 	);
 }
 
@@ -3355,6 +3398,8 @@ function numericLoopBindingInstruction(
 			return bindings.loads.has(ip);
 		case "GUARD_FUNCTION_INDEX":
 		case "GUARD_BOUND_FUNCTION":
+		case "GUARD_CLOSURE_ENVIRONMENT":
+		case "PROBE_READ":
 			return bindings.guards.has(ip);
 		case "STORE_GLOBAL":
 			return bindings.slots.has(op.index);
@@ -5648,6 +5693,16 @@ export function analyzeNativeFastPaths(
 					if (units !== undefined && String.fromCharCode(...units) === "length")
 						lengthLoads.add(ip);
 					else if (units !== undefined && !stringConstantIsArrayIndex(units))
+						invariantLoadCandidates.add(ip);
+				} else if (op.opcode === "PROBE_READ" && op.readKind === "getter") {
+					// Like a value, the getter such a key resolves to stays while the region
+					// stores only elements and lengths.
+					const units = stringConstants[op.stringIndex];
+					if (
+						units !== undefined &&
+						String.fromCharCode(...units) !== "length" &&
+						!stringConstantIsArrayIndex(units)
+					)
 						invariantLoadCandidates.add(ip);
 				}
 			}

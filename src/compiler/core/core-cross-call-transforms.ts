@@ -82,6 +82,7 @@ import {
 	coreFactoryProjection,
 } from "./core-factory-projections.ts";
 import {
+	coreCapturedStoreValueKind,
 	coreCaptureOwners,
 	coreCreatesFunctions,
 	coreSingleActivationFunctions,
@@ -736,15 +737,11 @@ function mayCopyCaptureValues(
 			const writer = program.function(write.function);
 			if (writer.instructionOpcodeName(write.instruction) !== "storeCaptured")
 				return false;
-			const value = writer.kernel.operandAt(
-				writer.kernel.instructionOperandStart(write.instruction),
+			const kind = coreCapturedStoreValueKind(
+				writer,
+				writer.kernel.operandAt(writer.kernel.instructionOperandStart(write.instruction)),
 			);
-			const sentinel =
-				writer.kernel.valueDefinitionKind(value) === 1 &&
-				writer.instructionOpcodeName(
-					coreInstructionId(writer.kernel.valueDefinitionOwner(value)),
-				) === "createEmpty";
-			if (!sentinel && ++stores > 1) return false;
+			if (kind === "unknown" || (kind === "value" && ++stores > 1)) return false;
 		}
 	}
 	return true;

@@ -1,6 +1,6 @@
+import { coreCapturedStoreValueKind } from "../core/core-function-activations.ts";
 import { buildCoreControlFlow } from "../core/core-ir-control-flow.ts";
 import type { CoreControlFlow } from "../core/core-ir-control-flow.ts";
-import { coreInstructionId } from "../core/core-ir.ts";
 import type {
 	CoreBlockId,
 	CoreFunctionId,
@@ -162,35 +162,6 @@ export function planClosureCaptureValues(
 		}
 		return order[before]! < order[after]!;
 	};
-	const valueKinds = new Map<
-		CoreFunctionId,
-		Map<CoreValueId, "empty" | "value" | "unknown">
-	>();
-	const valueKind = (
-		fn: CoreFunctionStore,
-		value: CoreValueId,
-	): "empty" | "value" | "unknown" => {
-		const memo =
-			valueKinds.get(fn.id) ?? new Map<CoreValueId, "empty" | "value" | "unknown">();
-		valueKinds.set(fn.id, memo);
-		const known = memo.get(value);
-		if (known !== undefined) return known;
-		memo.set(value, "unknown");
-		let result: "empty" | "value" | "unknown" = "unknown";
-		if (fn.kernel.valueDefinitionKind(value) === 0) {
-			for (let index = 0; index < fn.parameterCount; index++)
-				if (fn.kernel.functionParameter(index) === value) result = "value";
-		} else {
-			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-			const opcode = fn.instructionOpcodeName(definition);
-			if (opcode === "move") result = valueKind(fn, firstInput(fn, definition));
-			else if (opcode === "createEmpty") result = "empty";
-			else if (opcode.startsWith("create") || opcode === "binary" || opcode === "unary")
-				result = "value";
-		}
-		memo.set(value, result);
-		return result;
-	};
 	const initializers = new Map<string, CoreInstructionId | null>();
 	const initializer = (slot: Capture): CoreInstructionId | undefined => {
 		const key = captureKey(slot);
@@ -209,7 +180,7 @@ export function planClosureCaptureValues(
 		const sentinels: Array<CoreInstructionId> = [];
 		for (const site of stores.get(key) ?? []) {
 			if (site.caller !== slot.owner) return undefined;
-			const kind = valueKind(owner, firstInput(owner, site.instruction));
+			const kind = coreCapturedStoreValueKind(owner, firstInput(owner, site.instruction));
 			if (kind === "unknown") return undefined;
 			if (kind === "empty") sentinels.push(site.instruction);
 			else if (initialized === undefined) initialized = site.instruction;

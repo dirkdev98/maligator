@@ -10,6 +10,7 @@ import type {
 	CoreFunctionId,
 	CoreInstructionId,
 	CoreOpcodeId,
+	CoreValueId,
 } from "./core-ir.ts";
 import * as Op from "./core-opcode-ids.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
@@ -218,4 +219,32 @@ export function coreCaptureOwners(fn: CoreFunctionStore): ReadonlySet<number> {
 
 export function coreCreatesFunctions(fn: CoreFunctionStore): boolean {
 	return coreCaptureScan(fn).createsFunctions;
+}
+
+/**
+ * How closure creation classifies a value stored into a captured slot: the sentinel
+ * of a binding in its dead zone, a value it may copy into a read-only leaf closure,
+ * or a value it does not classify and so never copies. The inliner's prediction of
+ * capture copying has to agree with the capture-value plan, so both classify here.
+ */
+export function coreCapturedStoreValueKind(
+	fn: CoreFunctionStore,
+	value: CoreValueId,
+): "empty" | "value" | "unknown" {
+	if (fn.kernel.valueDefinitionKind(value) === 0) {
+		for (let index = 0; index < fn.parameterCount; index++)
+			if (fn.kernel.functionParameter(index) === value) return "value";
+		return "unknown";
+	}
+	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+	const opcode = fn.instructionOpcodeName(definition);
+	if (opcode === "move")
+		return coreCapturedStoreValueKind(
+			fn,
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition)),
+		);
+	if (opcode === "createEmpty") return "empty";
+	return opcode.startsWith("create") || opcode === "binary" || opcode === "unary"
+		? "value"
+		: "unknown";
 }

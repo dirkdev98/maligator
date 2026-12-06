@@ -105,7 +105,9 @@ import {
 	numericLoopBuiltinCallView,
 	numericLoopCalleeGuardChains,
 	numericLoopCallMethods,
+	numericLoopCheckResult,
 	numericLoopElidedView,
+	numericLoopEntryCheck,
 	numericLoopFrameCopies,
 	numericLoopHasTerminalStore,
 	numericLoopPassedGuards,
@@ -2453,19 +2455,10 @@ function emitNumericLoopRegion(
 	// The last check of each dispatch chain holds throughout once the entry required one
 	// of the chain's checks, so its branch always takes the target.
 	const passed = numericLoopPassedGuards(fn, entry.guards);
-	const checkResult = (ip: number) => {
-		const guard = fn.instructions[ip]!;
-		if (
-			guard.opcode !== "GUARD_FUNCTION_INDEX" &&
-			guard.opcode !== "GUARD_BOUND_FUNCTION"
-		)
-			throw new Error("Invalid numeric loop callee guard");
-		return guard.dst;
-	};
 	const chains = new Map(
 		numericLoopCalleeGuardChains(fn, entry.guards).map((chain) => [
 			chain[0]!,
-			chain.map(checkResult),
+			chain.map((ip) => numericLoopCheckResult(fn.instructions[ip]!)),
 		]),
 	);
 	// A lone dispatch chain's checks are invariant, so each of its candidates gets its own
@@ -3030,10 +3023,7 @@ function emitNumericLoopRegion(
 	// order so that a loaded receiver precedes its own loads.
 	const entryStatements = order.flatMap((ip) => {
 		const op = fn.instructions[ip]!;
-		if (
-			(op.opcode === "GUARD_FUNCTION_INDEX" || op.opcode === "GUARD_BOUND_FUNCTION") &&
-			entry.guards.has(ip)
-		) {
+		if (numericLoopEntryCheck(op) && entry.guards.has(ip)) {
 			const chain = chains.get(ip);
 			if (chain !== undefined)
 				guards.unshift(`(${chain.map((check) => `r${check}`).join(" || ")})`);
@@ -3538,6 +3528,8 @@ function emitNumericLoopRegion(
 				return "";
 			case "GUARD_FUNCTION_INDEX":
 			case "GUARD_BOUND_FUNCTION":
+			case "GUARD_CLOSURE_ENVIRONMENT":
+			case "PROBE_READ":
 				if (!entry.guards.has(ip)) throw new Error("Invalid numeric loop callee guard");
 				return "";
 			case "CREATE_NUMBER":
@@ -10871,6 +10863,17 @@ function emitBody(
 							return `r${binding.dst} = mal_vm_callee_has_index(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)});`;
 						if (binding.opcode === "GUARD_BOUND_FUNCTION")
 							return `r${binding.dst} = mal_vm_guard_bound_function(r${binding.callee}, ${binding.boundArgumentCount});`;
+						if (binding.opcode === "GUARD_CLOSURE_ENVIRONMENT") {
+							const owner = binding.ownerFunctionIndex;
+							const scope = instructionContext.fixedCaptureOwners?.has(owner)
+								? captureOwnerName(relocation, owner)
+								: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+							return `r${binding.dst} = mal_vm_guard_closure_environment(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)}, ${relocation.ownerFunctionIndex(owner)}, ${scope});`;
+						}
+						if (binding.opcode === "PROBE_READ" && binding.readKind === "getter") {
+							const value = `__loop_probe_${bindingIp}`;
+							return `{ MalValue ${value}; r${binding.success} = mal_vm_probe_accessor_read(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}], false, &${value}); r${binding.dst} = ${value}; }`;
+						}
 						// Read from anything but a bound function, a slot is undefined, which
 						// the entry's bound function check declines.
 						if (binding.opcode === "LOAD_BOUND_FUNCTION_SLOT")

@@ -74,4 +74,17 @@ describe("class accessor calls", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
+	it("keeps a getter loop's hoisted reads exact when the getter, receiver or captured record changes", () => {
+		const fixture = "tests/local/getter-loop-invariants.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "getter-loop-invariants",
+			outDir,
+		});
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+		}
+	}, 600000);
 });

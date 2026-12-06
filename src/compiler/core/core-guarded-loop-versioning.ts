@@ -171,7 +171,12 @@ function hasOnlyInvariantBindings(
 		"guardFunctionIndex",
 		"guardBoundFunction",
 		"guardBaseConstructorLayout",
+		"guardClosureEnvironment",
 	]);
+	// The entry also probes for the getter an inlined accessor call checks.
+	const getterProbe = (instruction: CoreInstructionId) =>
+		fn.instructionOpcodeName(instruction) === "probeRead" &&
+		fn.instructionAttributes(instruction).readKind === "getter";
 	for (const block of loop.blocks) {
 		if (fallbacks.has(block)) continue;
 		for (const instruction of fn.bodyInstructionIds(block)) {
@@ -180,7 +185,8 @@ function hasOnlyInvariantBindings(
 				!bindings.has(opcode) &&
 				!scalar.has(opcode) &&
 				opcode !== "loadPropertyStatic" &&
-				opcode !== "loadBoundFunctionSlot"
+				opcode !== "loadBoundFunctionSlot" &&
+				!getterProbe(instruction)
 			)
 				return false;
 		}
@@ -196,7 +202,8 @@ function hasOnlyInvariantBindings(
 			bindings.has(opcode) ||
 			((scalar.has(opcode) ||
 				opcode === "loadPropertyStatic" ||
-				opcode === "loadBoundFunctionSlot") &&
+				opcode === "loadBoundFunctionSlot" ||
+				getterProbe(instruction)) &&
 				inputs(fn, instruction).every(invariant));
 		visited.delete(value);
 		return answer;
