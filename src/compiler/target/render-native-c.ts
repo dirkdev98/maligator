@@ -14031,13 +14031,29 @@ class NativeInstructionEmission {
 						this.reps[register] === "number"
 							? this.typedNumber(register)
 							: `(f64)(${integer(register)})`;
+					// Integers within 2^52 add and subtract exactly in doubles, and ToInt32 of
+					// an exact integer is its value modulo 2^32, so their low words wrap to the
+					// same result. A recurrence such as `h * 3 + i | 0` overflows int32 on most
+					// iterations and would otherwise take the cold side unpredictably.
+					const exact = (register: number): boolean =>
+						this.reps[register] === "number" &&
+						!instructionInputIsInt32(this.context.facts, register);
+					const low = (register: number): string =>
+						exact(register)
+							? `(u32)(u64)(i64)(${this.typedNumber(register)})`
+							: `(u32)(${integer(register)})`;
+					const guard = (register: number): string =>
+						exact(register)
+							? `(r${register} == trunc(r${register}) && fabs(r${register}) <= 0x1p52)`
+							: integerGuard(register);
 					return [
-						`__nf_${fusion.id}_ok = ${integerGuard(left)} && ${integerGuard(right)};`,
+						`__nf_${fusion.id}_ok = ${guard(left)} && ${guard(right)};`,
 						`if (__builtin_expect(__nf_${fusion.id}_ok, 1)) {`,
-						`  __nf_${fusion.id}_integer = mal_scalar_i32_from_bits((u32)(${integer(left)}) ${operator} (u32)(${integer(right)}));`,
-						`  __nf_${fusion.id}_value = (f64)(${integer(left)}) ${operator} (f64)(${integer(right)});`,
+						`  __nf_${fusion.id}_integer = mal_scalar_i32_from_bits(${low(left)} ${operator} ${low(right)});`,
+						`  __nf_${fusion.id}_value = ${number(left)} ${operator} ${number(right)};`,
 						`} else {`,
 						`  __nf_${fusion.id}_value = ${number(left)} ${operator} ${number(right)};`,
+						`  MAL_PERF_COUNT(truncating_fusion_cold_conversions);`,
 						`  __nf_${fusion.id}_integer = mal_ops_number_to_i32_cold(__nf_${fusion.id}_value);`,
 						`  __nf_${fusion.id}_ok = true;`,
 						`}`,

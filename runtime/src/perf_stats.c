@@ -1093,6 +1093,8 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.loop_builtin_call_region_admissions);
     fprintf(stderr, "[perf-loop-region-reentries] reentries=%llu\n",
         (unsigned long long) mal_perf_stats.numeric_loop_region_reentries);
+    fprintf(stderr, "[perf-truncating-fusion] cold-conversions=%llu\n",
+        (unsigned long long) mal_perf_stats.truncating_fusion_cold_conversions);
     fprintf(stderr, "[perf-semantic-guards] admissions=%llu rejections=%llu\n",
         (unsigned long long) mal_perf_stats.semantic_guard_admissions,
         (unsigned long long) mal_perf_stats.semantic_guard_rejections);
