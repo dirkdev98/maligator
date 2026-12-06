@@ -38,9 +38,14 @@ typedef enum MalShapeTransitionKind {
     MAL_SHAPE_TRANSITION_ADD,
     MAL_SHAPE_TRANSITION_SEAL,
     MAL_SHAPE_TRANSITION_FREEZE,
+    MAL_SHAPE_TRANSITION_REMOVE,
 } MalShapeTransitionKind;
 
-/** An interned layout edge: property append or uniform integrity transition. */
+/**
+ * An interned layout edge: property append, uniform integrity transition, or a
+ * remembered property removal. A removal edge points at a shape that another edge
+ * of the tree owns, so walks that own or visit children skip it.
+ */
 struct MalShapeTransition {
     MalValue key;
     MalShape *child;
@@ -242,11 +247,13 @@ static void mal_shape_free_children(MalShape *shape) {
     MalShapeTransition *transition = shape->transitions;
     while (transition != nullptr) {
         MalShapeTransition *next = transition->next;
-        mal_shape_free_children(transition->child);
-        free(transition->child->transition_index);
-        free(transition->child->find_index);
-        free(transition->child->props);
-        free(transition->child);
+        if (transition->kind != MAL_SHAPE_TRANSITION_REMOVE) {
+            mal_shape_free_children(transition->child);
+            free(transition->child->transition_index);
+            free(transition->child->find_index);
+            free(transition->child->props);
+            free(transition->child);
+        }
         free(transition);
         transition = next;
     }
@@ -353,9 +360,19 @@ MalShape *mal_shape_find_add_transition(MalShape *shape, MalKey key, u8 attrs) {
     return nullptr;
 }
 
+// Replaying the remaining keys from the tree root costs a transition lookup per
+// key, and code that deletes, such as event listener removal, deletes the same key
+// from the same shape again and again, so the result is remembered as an edge.
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index) {
     if (shape->tree_root == nullptr || shape->inline_count > MAL_SHAPE_ORDINARY_SLOTS) {
         return nullptr;
+    }
+    MalValue removed = shape->props[index].key;
+    for (MalShapeTransition *transition = shape->transitions;
+         transition != nullptr; transition = transition->next) {
+        if (transition->kind == MAL_SHAPE_TRANSITION_REMOVE && transition->key == removed) {
+            return transition->child;
+        }
     }
     MalShape *next = shape->tree_root;
     for (u32 i = 0; i < shape->inline_count; i++) {
@@ -370,6 +387,15 @@ MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index) {
         }
         next = child;
     }
+    MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));
+    *transition = (MalShapeTransition) {
+        .key = removed,
+        .child = next,
+        .next = shape->transitions,
+        .kind = MAL_SHAPE_TRANSITION_REMOVE,
+    };
+    mal_shape_publish_fence();
+    shape->transitions = transition;
     return next;
 }
 
@@ -518,6 +544,7 @@ static void mal_shape_visit_child_keys(MalShape *shape, void (*visit)(MalValue))
     }
     for (MalShapeTransition *transition = shape->transitions;
          transition != nullptr; transition = transition->next) {
+        if (transition->kind == MAL_SHAPE_TRANSITION_REMOVE) continue;
         if (transition->kind == MAL_SHAPE_TRANSITION_ADD) {
             visit(transition->key);
         }
