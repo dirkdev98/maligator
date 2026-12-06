@@ -502,6 +502,7 @@ typedef struct MalPerfStats {
 	u64 array_sort_runtime_callback_nominations;
 	u64 typed_array_sort_runtime_callback_nominations;
 	u64 string_replace_runtime_callback_nominations;
+	u64 string_replace_callback_inline_results;
 	u64 regexp_replace_runtime_callback_nominations;
 	u64 array_from_runtime_callback_nominations;
 	u64 typed_array_from_runtime_callback_nominations;

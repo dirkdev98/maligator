@@ -21,6 +21,8 @@ typedef struct MalTextBuffer {
     usize capacity;
     MalTextBufferStatus status;
     bool utf16;
+    // Caller-owned c16 storage fits capacity units in either encoding until the buffer grows.
+    bool borrowed;
 } MalTextBuffer;
 
 /** Reserve code units in the current encoding without changing length. */

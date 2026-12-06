@@ -1578,9 +1578,10 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.array_sort_runtime_callback_nominations,
         (unsigned long long) mal_perf_stats.typed_array_sort_runtime_callback_nominations);
     fprintf(stderr,
-        "[perf-replace-callback-stats] string_nominations=%llu regexp_nominations=%llu\n",
+        "[perf-replace-callback-stats] string_nominations=%llu regexp_nominations=%llu inline_results=%llu\n",
         (unsigned long long) mal_perf_stats.string_replace_runtime_callback_nominations,
-        (unsigned long long) mal_perf_stats.regexp_replace_runtime_callback_nominations);
+        (unsigned long long) mal_perf_stats.regexp_replace_runtime_callback_nominations,
+        (unsigned long long) mal_perf_stats.string_replace_callback_inline_results);
     fprintf(stderr, "[perf-from-callback-stats] array_nominations=%llu typed_nominations=%llu\n",
         (unsigned long long) mal_perf_stats.array_from_runtime_callback_nominations,
         (unsigned long long) mal_perf_stats.typed_array_from_runtime_callback_nominations);

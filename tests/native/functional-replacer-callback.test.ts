@@ -78,7 +78,7 @@ describe("functional replacer callback nomination", () => {
 				expect(measured.status, measured.stderr).toBe(0);
 				expect(measured.stdout).toBe(expected);
 				const counters = measured.stderr.match(
-					/\[perf-replace-callback-stats\] string_nominations=(\d+) regexp_nominations=(\d+)/,
+					/\[perf-replace-callback-stats\] string_nominations=(\d+) regexp_nominations=(\d+) inline_results=(\d+)/,
 				);
 				expect(counters, measured.stderr).not.toBeNull();
 				const string = Number(counters![1]);
@@ -88,6 +88,7 @@ describe("functional replacer callback nomination", () => {
 					if (kind === "string") {
 						expect(string).toBeGreaterThan(0);
 						expect(regexp).toBe(0);
+						expect(Number(counters![3])).toBeGreaterThan(0);
 					}
 					if (kind === "regexp" || kind === "custom" || kind === "overlap") {
 						expect(regexp).toBeGreaterThan(0);

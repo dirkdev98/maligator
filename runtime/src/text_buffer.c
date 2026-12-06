@@ -46,12 +46,21 @@ static MalTextBufferStatus mal_text_buffer_grow(
 
     MalHeap *heap = buffer->heap;
     if (heap == nullptr) buffer->heap = heap = mal_gc_current_heap();
-    void *grown = mal_heap_try_realloc_raw_profiled(
-        heap, buffer->data, bytes, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
-    if (grown == nullptr) return buffer->status = MAL_TEXT_BUFFER_ALLOCATION_FAILURE;
+    void *grown = buffer->data;
+    if (buffer->borrowed) {
+        if (capacity > buffer->capacity) {
+            grown = mal_heap_try_alloc_raw_profiled(heap, bytes, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+            if (grown == nullptr) return buffer->status = MAL_TEXT_BUFFER_ALLOCATION_FAILURE;
+            memcpy(grown, buffer->data, buffer->length * (buffer->utf16 ? sizeof(c16) : sizeof(u8)));
+            buffer->borrowed = false;
+        }
+    } else {
+        grown = mal_heap_try_realloc_raw_profiled(heap, buffer->data, bytes, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+        if (grown == nullptr) return buffer->status = MAL_TEXT_BUFFER_ALLOCATION_FAILURE;
+    }
 
     if (promote) {
-        // Realloc can retain the address; widen backwards to preserve unread bytes.
+        // Widen backwards because the narrow and wide ranges share storage.
         for (usize i = buffer->length; i > 0; --i) {
             ((c16 *) grown)[i - 1] = ((const u8 *) grown)[i - 1];
         }
@@ -258,6 +267,11 @@ MalString *mal_text_buffer_finish(MalHeap *heap, MalTextBuffer *buffer) {
         return nullptr;
     }
     if (buffer->heap != nullptr && buffer->heap != heap) abort();
+    if (buffer->borrowed) {
+        MalString *result = mal_text_buffer_copy(heap, buffer);
+        *buffer = (MalTextBuffer) {0};
+        return result;
+    }
     void *data = buffer->data;
     usize length = buffer->length;
     bool utf16 = buffer->utf16;
@@ -282,7 +296,7 @@ MalString *mal_text_buffer_finish(MalHeap *heap, MalTextBuffer *buffer) {
 }
 
 void mal_text_buffer_dispose(MalTextBuffer *buffer) {
-    if (buffer->data != nullptr) {
+    if (!buffer->borrowed && buffer->data != nullptr) {
         if (buffer->heap == nullptr) abort();
         gc_free_raw(buffer->heap, buffer->data);
     }

@@ -71,6 +71,13 @@ function runString() {
 	);
 	const subjects = ["x-x-x", "" + "wide😀x".repeat(4), "x\ud800x\udc00", ""];
 	const output = [];
+	for (const suffix of ["", "q".repeat(300), "λ".repeat(300)]) {
+		output.push(
+			"x\ud800x".replaceAll("x", (match, offset) =>
+				offset === 0 ? offset + match : suffix + match,
+			),
+		);
+	}
 	for (const subject of subjects) {
 		const log = [];
 		const callbacks = makeReplacers(subject, log);

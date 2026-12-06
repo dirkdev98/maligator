@@ -4731,15 +4731,29 @@ static MalValue mal_builtin_string_replace_range_known(
     }
 
     if (search_length != 0 && all) {
-        mal_builtin_string_search_cursor_init(
-            &match_cursor, string, search, source_start + (usize) first_match + search_length, false, 0, source_start + length);
-        match_cursor_active = true;
+        usize from = (usize) first_match + search_length;
+        MalStringSegment subject_units, search_units;
+        bool flat_matches = functional && search_length <= MAL_STRING_SEARCH_INLINE_UNITS &&
+            mal_string_try_get_segment(string, source_start, length, &subject_units) &&
+            mal_string_try_get_segment(search, 0, search_length, &search_units);
+        if (!flat_matches) {
+            mal_builtin_string_search_cursor_init(
+                &match_cursor, string, search, source_start + from, false, 0, source_start + length);
+            match_cursor_active = true;
+        }
         if (functional) {
-            // The spec collects positions before calling the replacer. Keeping
-            // only offsets also allows callbacks to materialize/collect ropes.
+            // Callbacks can materialize or collect ropes. Only offsets may survive JS reentry.
             for (;;) {
-                i64 match = mal_builtin_string_search_cursor_next(&match_cursor);
-                if (match < 0) break;
+                usize match;
+                if (flat_matches) {
+                    match = mal_builtin_string_segment_find(&subject_units, from, &search_units);
+                    if (match == length) break;
+                    from = match + search_length;
+                } else {
+                    i64 offset = mal_builtin_string_search_cursor_next(&match_cursor);
+                    if (offset < 0) break;
+                    match = (usize) offset - source_start;
+                }
                 if (match_count == match_capacity) {
                     usize capacity = match_capacity * 2;
                     u32 *grown = matches == inline_matches
@@ -4753,13 +4767,19 @@ static MalValue mal_builtin_string_replace_range_known(
                     matches = grown;
                     match_capacity = capacity;
                 }
-                matches[match_count++] = (u32) ((usize) match - source_start);
+                matches[match_count++] = (u32) match;
             }
-            mal_builtin_string_search_cursor_dispose(&match_cursor);
+            if (match_cursor_active) mal_builtin_string_search_cursor_dispose(&match_cursor);
             match_cursor_active = false;
         }
     }
 
+    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    if (functional) {
+        out = (MalTextBuffer) {
+            .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
+        };
+    }
     nominated = functional && (vm->exact_script_call == nullptr ||
         vm->exact_script_call->callee != roots[2]) &&
         mal_vm_prepare_builtin_callback(vm, roots[2], &runtime_callback);
@@ -4794,7 +4814,7 @@ static MalValue mal_builtin_string_replace_range_known(
         }
         if (functional) {
             MalValue call_args[3] = {
-                roots[1], mal_value_from_f64((f64) position), roots[0]
+                roots[1], mal_value_from_i32((i32) position), roots[0]
             };
             MalCompletion completion = mal_vm_call_builtin_callback(
                 vm, roots[2], mal_value_new_undefined(), call_args, 3);
@@ -4847,6 +4867,7 @@ static MalValue mal_builtin_string_replace_range_known(
         }
     }
 
+    if (out.borrowed) MAL_PERF_COUNT(string_replace_callback_inline_results);
     result = mal_builtin_string_finish_text(vm, &out);
 
 done:
