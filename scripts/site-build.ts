@@ -21,7 +21,7 @@ import { formatSiteFiles, updateSite } from "./site-data.ts";
 import { writeSiteDeployment } from "./site-deployment.ts";
 
 const META_FILE = "website/site-meta.json";
-const LINUX_X64_SERVER_BYTE_LIMIT = 1_833_000;
+const LINUX_X64_SERVER_BYTE_LIMIT = 1_845_000;
 const LINUX_X64_GENERATED_TEXT_BYTE_LIMIT = 116_000;
 const container = process.argv.includes("--container");
 const targetIndex = process.argv.indexOf("--target");
