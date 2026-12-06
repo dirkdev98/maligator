@@ -5452,8 +5452,18 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
         *out = ic->value;
         return true;
     }
-    // The site's own load fills own getter rows; re-resolving them here would only decline.
-    return ic->mode != MAL_IC_MODE_ACCESSOR_DECLINED && ic->mode != MAL_IC_MODE_OWN_GETTER &&
+    if (!setter && ic->mode == MAL_IC_MODE_OWN_GETTER) {
+        const MalObject *object = mal_vm_as_object(receiver);
+        MalValue getter;
+        // The shape excludes a shadowing slot. The live table entry supplies this object's closure.
+        if (object != nullptr && object->shape == ic->shape && mal_object_overflow(object) != nullptr &&
+            mal_property_read_getter_hint(mal_object_overflow(object), ic->entry, ic->key, &getter) &&
+            mal_value_is_callable(getter)) {
+            *out = getter;
+            return true;
+        }
+    }
+    return ic->mode != MAL_IC_MODE_ACCESSOR_DECLINED &&
         mal_vm_probe_accessor_read_miss(vm, receiver, string_index, ic, setter, out);
 }
 

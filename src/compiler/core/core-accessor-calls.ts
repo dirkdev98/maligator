@@ -1,5 +1,5 @@
 import { CoreEditor } from "./core-editor.ts";
-import { coreAccessorHints } from "./core-instance-method-hints.ts";
+import { coreAccessorHints, directStringIndex } from "./core-instance-method-hints.ts";
 import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
 import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flow.ts";
 import type {
@@ -15,6 +15,7 @@ interface AccessorSite {
 	readonly instruction: CoreInstructionId;
 	readonly target: CoreFunctionId;
 	readonly kind: "getter" | "setter" | "has-instance";
+	readonly stringIndex?: number;
 }
 
 function accessorSites(
@@ -38,6 +39,7 @@ function accessorSites(
 		if (
 			(opcode !== "binary" || hints.hasInstanceTarget === undefined) &&
 			opcode !== "loadPropertyStatic" &&
+			opcode !== "loadSuperProperty" &&
 			opcode !== "storePropertyStatic"
 		)
 			continue;
@@ -58,20 +60,21 @@ function accessorSites(
 			continue;
 		}
 		const setter = opcode === "storePropertyStatic";
-		const stringIndex = attributes.stringIndex;
+		const start = fn.kernel.instructionOperandStart(instruction);
+		const superRead = opcode === "loadSuperProperty";
+		const stringIndex = superRead
+			? directStringIndex(fn, fn.kernel.operandAt(start + 1))
+			: attributes.stringIndex;
 		if (typeof stringIndex !== "number") continue;
 		let target = setter
 			? undefined
-			: hints.siblingGetter(
-					fn,
-					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
-					stringIndex,
-				);
+			: hints.receiverGetter(fn, fn.kernel.operandAt(start), stringIndex);
 		if (target === undefined) {
 			// Every Array, String and TypedArray reads `length` as its own value, and the
 			// native loop planners bound their regions by those loads, so a class getter of
 			// that name rarely repays a probe on a receiver nothing else identifies.
 			if (
+				superRead ||
 				!inLoop(instruction) ||
 				hints.ordinary.has(stringIndex) ||
 				program.stringConstantText(stringIndex) === "length"
@@ -89,7 +92,7 @@ function accessorSites(
 				) !== "boxed")
 		)
 			continue;
-		sites.push({ instruction, target, kind: setter ? "setter" : "getter" });
+		sites.push({ instruction, target, stringIndex, kind: setter ? "setter" : "getter" });
 	}
 	return sites;
 }
@@ -110,8 +113,14 @@ function exposeAccessorSite(
 		(_, i) => fn.kernel.operandAt(operandStart + i),
 	);
 	const instance = site.kind === "has-instance";
-	const receiver = operands[instance ? 1 : 0]!;
-	const argument = instance ? operands[0] : operands[1];
+	const lookup = operands[instance ? 1 : 0]!;
+	const receiver =
+		fn.instructionOpcodeName(instruction) === "loadSuperProperty" ? operands[2]! : lookup;
+	const argument = instance
+		? operands[0]
+		: site.kind === "setter"
+			? operands[1]
+			: undefined;
 	const result =
 		site.kind === "setter"
 			? undefined
@@ -169,22 +178,15 @@ function exposeAccessorSite(
 	});
 	const key = editor.appendInstruction(block, "createUndefined", [], { sourcePosition })
 		.outputs[0]!;
-	const [accessor, found] = editor.appendInstruction(
-		block,
-		"probeRead",
-		[receiver, key],
-		{
-			attributes: {
-				readKind: site.kind,
-				...(instance
-					? {}
-					: { stringIndex: fn.instructionAttributes(instruction).stringIndex as number }),
-				functionIndex: site.target,
-			},
-			outputRepresentations: ["boxed", "boolean"],
-			sourcePosition,
+	const [accessor, found] = editor.appendInstruction(block, "probeRead", [lookup, key], {
+		attributes: {
+			readKind: site.kind,
+			...(site.stringIndex === undefined ? {} : { stringIndex: site.stringIndex }),
+			functionIndex: site.target,
 		},
-	).outputs;
+		outputRepresentations: ["boxed", "boolean"],
+		sourcePosition,
+	}).outputs;
 	editor.setTerminator(block, {
 		kind: "branch",
 		condition: found!,
@@ -219,8 +221,9 @@ function exposeAccessorSite(
 
 /**
  * Class accessors run through each access site's rooted miss path and a generic
- * call. A method's defining prototype hints at the getter for a read on this.
- * Other receivers need an unambiguous name in a loop to repay the probe.
+ * call. Receiver origins nominate getters on constructed and literal objects,
+ * including a super lookup on the current prototype of a captured home object.
+ * Without a receiver hint only an unambiguous name in a loop repays the probe.
  *
  * Class definitions also nominate an own @@hasInstance method for a loop test.
  * Exposing again after inlining reaches sites a callee carried into a caller's loop.

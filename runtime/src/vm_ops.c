@@ -7615,6 +7615,8 @@ static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
     if ((ic->mode == MAL_IC_MODE_INHERITED_VALUE && ic->poly_count > 0) ||
 		ic->mode == MAL_IC_MODE_INHERITED_SLOT ||
 		ic->mode == MAL_IC_MODE_INHERITED_TABLE ||
+		ic->mode == MAL_IC_MODE_INHERITED_GETTER ||
+		ic->mode == MAL_IC_MODE_INHERITED_SETTER ||
 		(ic->mode == MAL_IC_MODE_TRANSITION && ic->obj != nullptr) ||
 		ic->mode == MAL_IC_MODE_CONSTRUCTOR_LAYOUT ||
 		ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER ||
@@ -8764,7 +8766,8 @@ bool mal_vm_probe_accessor_read_miss(
 ) {
     u8 mode = setter ? MAL_IC_MODE_INHERITED_SETTER : MAL_IC_MODE_INHERITED_GETTER;
     // prim_kind is unused by accessor rows; a probe's row counts its refills there.
-    u8 refills = ic->mode == mode ? (u8) (ic->prim_kind + 1) : 0;
+    u8 refills = ic->mode == mode || ic->mode == MAL_IC_MODE_OWN_GETTER
+        ? (u8) (ic->prim_kind + 1) : 0;
     MalValue key_value = mal_value_from_string(vm->string_constant_atoms[string_index]);
     MalKey key = mal_key_from_value(key_value);
     bool recorded = false;
@@ -8774,14 +8777,25 @@ bool mal_vm_probe_accessor_read_miss(
         if (setter) {
             recorded = mal_ic_try_record_inherited_setter(object, key, key_value, ic);
         } else {
-            MalPropertyResolution resolution = mal_object_resolve_property(object, key);
-            recorded = resolution.found && !resolution.own &&
-                (resolution.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-                mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic);
+            void *entry;
+            MalPropertyResolution resolution = mal_object_resolve_property_with_entry(object, key, &entry);
+            if (resolution.found && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+                if (resolution.own && object->header.type == MAL_HEAP_OBJECT && entry != nullptr &&
+                    mal_value_is_callable(resolution.desc.getter)) {
+                    mal_ic_record_own_entry(ic, MAL_IC_MODE_OWN_GETTER, key_value, entry);
+                    ic->shape = object->shape;
+                    ic->prim_kind = refills;
+                    *out = resolution.desc.getter;
+                    return true;
+                }
+                recorded = !resolution.own &&
+                    mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic);
+            }
         }
     }
     if (!recorded) {
         mal_perf_ic_note_replacement(ic, MAL_IC_MODE_ACCESSOR_DECLINED);
+        mal_ic_detach_prototype_cache(ic);
         ic->mode = MAL_IC_MODE_ACCESSOR_DECLINED;
         return false;
     }

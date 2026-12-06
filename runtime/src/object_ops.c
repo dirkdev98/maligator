@@ -809,7 +809,7 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
     return (MalPropertyLookup){.present = false, .entry = nullptr};
 }
 
-static MalPropertyResolution mal_object_resolve_property_with_entry(
+MalPropertyResolution mal_object_resolve_property_with_entry(
     const MalObject *object, MalKey key, void **entry_out
 ) {
     if (entry_out != nullptr) {

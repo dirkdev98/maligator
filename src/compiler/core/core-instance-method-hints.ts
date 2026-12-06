@@ -33,7 +33,7 @@ function materializeInstructionOperands(
 	return values;
 }
 
-function directStringIndex(
+export function directStringIndex(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
 	seen = new Set<CoreValueId>(),
@@ -744,7 +744,7 @@ export interface CoreAccessorHints {
 	readonly setters: ReadonlyMap<number, ReadonlyArray<CoreFunctionId>>;
 	/** Names some object literal, store, or definition also gives an ordinary property. */
 	readonly ordinary: ReadonlySet<number>;
-	siblingGetter(
+	receiverGetter(
 		fn: CoreFunctionStore,
 		receiver: CoreValueId,
 		name: number,
@@ -810,6 +810,100 @@ function isHasInstanceKey(
 	return typeof name === "number" && stringConstantEquals(program, name, "Symbol");
 }
 
+interface GetterOwner {
+	readonly getters: Map<number, CoreFunctionId>;
+	prototype?: GetterOwner;
+}
+
+/** Receiver provenance only nominates a callee. Unknown writes may change it before the guarded call. */
+function accessorReceiverHints(
+	program: CoreProgram,
+	objects: Map<string, GetterOwner>,
+	classes: Map<CoreFunctionId, GetterOwner>,
+	constructors: ReadonlyMap<string, CoreFunctionId>,
+) {
+	const cells = new Map<string, GetterOwner | null>();
+	const setPrototype = [coreOpcodeId(Op.setPrototype)];
+	const storeCell = [coreOpcodeId(Op.storeCaptured), coreOpcodeId(Op.storeGlobal)];
+	const classOf = (fn: CoreFunctionStore, value: CoreValueId) => {
+		const direct = coreDirectCreatedFunction(fn, value);
+		if (direct !== undefined) return direct;
+		const def = movedDefinition(fn, value);
+		return def === undefined ? undefined : constructors.get(cellKey(fn, def) ?? "");
+	};
+	const ownerOf = (
+		fn: CoreFunctionStore,
+		value: CoreValueId,
+	): GetterOwner | undefined => {
+		const def = movedDefinition(fn, value);
+		if (def === undefined) return undefined;
+		const code = fn.instructionCode(def);
+		if (code === Op.loadCaptured || code === Op.loadGlobal)
+			return cells.get(cellKey(fn, def)!) ?? undefined;
+		const own = objects.get(`${fn.id}:${def}`);
+		if (own !== undefined) return own;
+		if (code === Op.loadPropertyStatic) {
+			const name = fn.instructionAttributes(def).stringIndex;
+			if (typeof name !== "number" || !stringConstantEquals(program, name, "prototype"))
+				return undefined;
+		} else if (code !== Op.construct && code !== Op.createBaseConstructReceiver)
+			return undefined;
+		const constructor = classOf(
+			fn,
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(def)),
+		);
+		return constructor === undefined ? undefined : classes.get(constructor);
+	};
+	for (const id of program.functionIds()) {
+		const fn = program.function(id);
+		for (const set of fn.opcodeSites().instructions(setPrototype)) {
+			const start = fn.kernel.instructionOperandStart(set);
+			const object = fn.kernel.operandAt(start);
+			const def = movedDefinition(fn, object);
+			if (def === undefined || fn.instructionCode(def) !== Op.createObject) continue;
+			const parent = ownerOf(fn, fn.kernel.operandAt(start + 1));
+			if (parent === undefined) continue;
+			const objectKey = `${id}:${def}`;
+			let owner = objects.get(objectKey);
+			if (owner === undefined) {
+				owner = { getters: new Map() };
+				objects.set(objectKey, owner);
+				const ctor = installedPrototypeOwner(program, fn, object);
+				if (ctor !== undefined) classes.set(ctor, owner);
+			}
+			owner.prototype = parent;
+		}
+	}
+	for (const id of program.functionIds()) {
+		const fn = program.function(id);
+		for (const store of fn.opcodeSites().instructions(storeCell)) {
+			const cell = cellKey(fn, store);
+			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(store));
+			const owner = ownerOf(fn, value);
+			if (cell === undefined || owner === undefined) continue;
+			cells.set(cell, !cells.has(cell) || cells.get(cell) === owner ? owner : null);
+		}
+	}
+	return (fn: CoreFunctionStore, receiver: CoreValueId, name: number) => {
+		const def = movedDefinition(fn, receiver);
+		let owner =
+			def !== undefined && fn.instructionCode(def) === Op.loadPrototype
+				? ownerOf(fn, fn.kernel.operandAt(fn.kernel.instructionOperandStart(def)))
+						?.prototype
+				: ownerOf(fn, receiver);
+		let visited: Set<GetterOwner> | undefined;
+		while (owner !== undefined) {
+			const target = owner.getters.get(name);
+			if (target !== undefined || owner.prototype === undefined) return target;
+			visited ??= new Set();
+			if (visited.has(owner)) return undefined;
+			visited.add(owner);
+			owner = owner.prototype;
+		}
+		return undefined;
+	};
+}
+
 /** Class definitions nominate callable targets. The runtime probe and call guard establish their identities. */
 export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	const hasInstance = new Map<CoreFunctionId, CoreFunctionId>();
@@ -817,6 +911,9 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	const getters = new Map<number, Array<CoreFunctionId>>();
 	const setters = new Map<number, Array<CoreFunctionId>>();
 	const ordinary = new Set<number>();
+	const objects = new Map<string, GetterOwner>();
+	const classes = new Map<CoreFunctionId, GetterOwner>();
+	const constructors = new Map<string, CoreFunctionId>();
 	const siblingGetters = new Map<CoreFunctionId, ReadonlyMap<number, CoreFunctionId>>();
 	// A store of a name with a class setter is usually that setter's call.
 	const stored = new Set<number>();
@@ -827,6 +924,20 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 			const opcode = fn.instructionCode(instruction) | 0;
 			if (opcode < 0) continue;
 			const attributes = fn.kernel.instructionAttributes(instruction);
+			if (opcode === Op.storeCaptured || opcode === Op.storeGlobal) {
+				const target = coreDirectCreatedFunction(
+					fn,
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
+				);
+				if (
+					target !== undefined &&
+					program.function(target).metadata.isClassConstructor
+				) {
+					const key = cellKey(fn, instruction);
+					if (key !== undefined) constructors.set(key, target);
+				}
+				continue;
+			}
 			if (
 				opcode === Op.storePropertyStatic &&
 				typeof attributes.stringIndex === "number"
@@ -905,26 +1016,25 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 					: attributes.kind === "set"
 						? setters
 						: undefined;
-			if (
-				owner === undefined ||
-				!program.function(owner).metadata.isClassConstructor ||
-				target === undefined ||
-				hints === undefined
-			) {
+			const classOwner =
+				owner !== undefined && program.function(owner).metadata.isClassConstructor;
+			if (!classOwner || target === undefined || hints === undefined)
 				ordinary.add(stringIndex);
-				continue;
-			}
+			if (target === undefined || hints === undefined) continue;
 			if (hints === getters) {
 				let entries = prototypeGetters.get(receiver);
 				if (!entries) {
 					entries = new Map<number, CoreFunctionId>();
 					prototypeGetters.set(receiver, entries);
+					const def = movedDefinition(fn, receiver);
+					const origin = { getters: entries };
+					if (def !== undefined) objects.set(`${fn.id}:${def}`, origin);
+					if (classOwner) classes.set(owner, origin);
 				}
 				entries.set(stringIndex, target);
 			}
-			const targets = hints.get(stringIndex) ?? [];
-			if (!targets.includes(target)) targets.push(target);
-			hints.set(stringIndex, targets);
+			if (!classOwner && hints !== getters) continue;
+			addHint(hints, stringIndex, target);
 		}
 		for (const [prototype, entries] of prototypeGetters) {
 			for (
@@ -946,6 +1056,10 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	}
 	for (const stringIndex of stored)
 		if (!setters.has(stringIndex)) ordinary.add(stringIndex);
+	const receiverHint =
+		getters.size === 0
+			? undefined
+			: accessorReceiverHints(program, objects, classes, constructors);
 	return {
 		hasInstanceTarget:
 			hasInstance.size === 0
@@ -960,34 +1074,31 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 		getters,
 		setters,
 		ordinary,
-		siblingGetter(fn, receiver, name) {
-			const target = siblingGetters.get(fn.id)?.get(name);
-			if (target === undefined) return undefined;
+		receiverGetter(fn, receiver, name) {
+			if (!getters.has(name)) return undefined;
 			const definition = movedDefinition(fn, receiver);
 			return definition !== undefined && fn.instructionCode(definition) === Op.loadThis
-				? target
-				: undefined;
+				? siblingGetters.get(fn.id)?.get(name)
+				: receiverHint?.(fn, receiver, name);
 		},
 	};
 }
 
-/** The receiver and script function a probe nominates for guarded dispatch. */
-function methodProbe(
+/** The getter lookup base can differ from the call receiver for a super reference. */
+function methodProbeTarget(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
-): { readonly receiver: CoreValueId; readonly target: CoreFunctionId } | undefined {
+): CoreFunctionId | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 	if (fn.instructionOpcode(definition) !== Op.probeRead) return undefined;
 	const { readKind, functionIndex } = fn.instructionAttributes(definition);
-	const receiver = materializeInstructionOperands(fn, definition)[0];
 	return (readKind === "getter" ||
 		readKind === "setter" ||
 		readKind === "has-instance") &&
 		typeof functionIndex === "number" &&
-		receiver !== undefined &&
 		fn.kernel.resultAt(fn.kernel.instructionResultStart(definition)) === value
-		? { receiver, target: coreFunctionId(functionIndex) }
+		? coreFunctionId(functionIndex)
 		: undefined;
 }
 
@@ -1092,12 +1203,8 @@ export function coreInstanceMethodTargets(
 	hints: CoreInstanceMethodHints,
 	literalFunctions = false,
 ): ReadonlyArray<CoreFunctionId> | undefined {
-	const probe = methodProbe(fn, callee);
-	if (probe !== undefined)
-		return receiver !== undefined &&
-			canonicalMoveRoot(fn, probe.receiver) === canonicalMoveRoot(fn, receiver)
-			? [probe.target]
-			: undefined;
+	const probe = methodProbeTarget(fn, callee);
+	if (probe !== undefined) return [probe];
 	const calleeCell = movedDefinition(fn, callee);
 	const cellFunction =
 		calleeCell === undefined

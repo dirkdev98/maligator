@@ -48,4 +48,30 @@ describe("class accessor calls", () => {
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	}, 600000);
+	it("resolves same-name getters from constructed, literal and super receivers", () => {
+		const fixture = "tests/local/receiver-getters.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "receiver-getters",
+			outDir,
+		});
+		const { runtime, native } = pair.programImage;
+		for (const name of ["readView", "readCounter", "parentAmount"]) {
+			const fn = native.functions.find(
+				({ body }) =>
+					String.fromCharCode(
+						...(runtime.stringConstants[body.nameStringIndex] ?? []),
+					) === name,
+			);
+			expect(
+				fn?.body.instructions.some(
+					(op) => op.opcode === "PROBE_READ" && op.readKind === "getter",
+				),
+				name,
+			).toBe(true);
+		}
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+	}, 600000);
 });

@@ -67,10 +67,12 @@ bool mal_object_set_prototype(MalObject *object, MalObject *prototype);
  */
 MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key);
 
-/**
- * Resolve a property by walking the ordinary prototype chain.
- */
+/** Resolve a property by walking the ordinary prototype chain. */
 MalPropertyResolution mal_object_resolve_property(const MalObject *object, MalKey key);
+/** Also return the holder's table entry when the descriptor came from overflow storage. */
+MalPropertyResolution mal_object_resolve_property_with_entry(
+    const MalObject *object, MalKey key, void **entry_out
+);
 
 /**
  * Apply ordinary-object flavored define-own-property semantics.
