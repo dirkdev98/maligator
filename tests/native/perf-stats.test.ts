@@ -297,9 +297,10 @@ describe("opt-in performance statistics", () => {
 		const interpreter = reportLine(result.stderr, "[perf-interpreter-stats]");
 		expect(field(interpreter, "direct_leaf_executions")).toBeGreaterThan(0);
 		expect(field(interpreter, "boundary_dispatches")).toBeGreaterThan(0);
-		expect(field(interpreter, "state_syncs")).toBeGreaterThanOrEqual(
-			field(interpreter, "boundary_dispatches"),
-		);
+		// An inline call's return discards the returning frame instead of publishing it.
+		expect(
+			field(interpreter, "state_syncs") + field(interpreter, "inline_call_returns"),
+		).toBeGreaterThanOrEqual(field(interpreter, "boundary_dispatches"));
 		expect(field(interpreter, "state_reloads")).toBeGreaterThan(0);
 		expect(field(interpreter, "normal_helper_continuations")).toBeGreaterThan(0);
 		expect(field(interpreter, "strict_direct_hits")).toBeGreaterThan(0);
