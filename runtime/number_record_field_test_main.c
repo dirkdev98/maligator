@@ -112,22 +112,22 @@ int main(void) {
         .value = mal_ops_number_value(8.25), .proto_object = {&prototype.object},
         .poly_count = 1, .receiver_type = MAL_HEAP_OBJECT};
     snapshot = (MalShapeSnapshot) {0};
-    CHECK(mal_vm_number_record_read_field(&record, &cache, &snapshot, &field, &value));
+    CHECK(mal_vm_number_record_read_field(&vm, &record, &cache, &snapshot, &field, &value));
     CHECK(value == 8.25 && snapshot.shape == nullptr);
     CHECK(!mal_vm_number_record_field(&record, &cache, FRESH, &field, &value));
     cache.value = MAL_VALUE_UNDEFINED;
-    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    CHECK(!mal_vm_number_record_read_field(&vm, &record, &cache, FRESH, &field, &value));
     cache.value = mal_ops_number_value(8.25);
     cache.proto_object[0] = &other_prototype.object;
-    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    CHECK(!mal_vm_number_record_read_field(&vm, &record, &cache, FRESH, &field, &value));
     cache.proto_object[0] = &prototype.object;
     cache.poly_count = 0;
-    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    CHECK(!mal_vm_number_record_read_field(&vm, &record, &cache, FRESH, &field, &value));
     cache.poly_count = 1;
     CHECK(mal_vm_number_record_begin(callable, false, &record));
     cache.shape = record.shape;
     cache.proto_object[0] = mal_object_prototype(record.object);
-    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    CHECK(!mal_vm_number_record_read_field(&vm, &record, &cache, FRESH, &field, &value));
     mal_gc_unroot(&callable_root);
     mal_vm_free(&vm);
     puts("number-record-field PASS");

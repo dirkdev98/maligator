@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	buildNativeBinaryResult,
 	runToStdout,
 	HOST_MAIN,
@@ -94,4 +95,34 @@ describe("numeric record storage across alternate shapes", () => {
 		});
 		expect(runToStdout(result.binaryPath).trim()).toBe("number-record-field PASS");
 	}, 600000);
+});
+
+it("admits numeric reads through a shared prototype row after the receiver grows", () => {
+	const entry = "tests/local/number-record-read-cache.mjs";
+	const env = {
+		...process.env,
+		NUMBER_LAYOUT_TAIL: "11",
+		MAL_PERF_STATS: "1",
+		MAL_PERF_CONTROL: "1",
+	};
+	const expected = execFileSync(process.execPath, [entry], { encoding: "utf8", env });
+	const binary = buildNativeBinary({
+		fixture: entry,
+		name: "number-record-read-cache",
+		outDir,
+		mainFile: HOST_MAIN,
+		production: true,
+		config: resolveBuildConfig({
+			engine: { primordials: "locked", eval: false, realms: false },
+		}),
+		environment: env,
+	});
+	const invocation = resolveHarnessExecutionInvocation(binary);
+	const result = spawnSync(invocation.executable, invocation.args, {
+		encoding: "utf8",
+		env,
+	});
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toBe(expected);
+	expect(result.stderr).toMatch(/\[perf-number-record\] attempts=\d+ admissions=[1-9]/);
 });

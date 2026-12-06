@@ -3096,19 +3096,25 @@ static inline __attribute__((always_inline)) bool mal_vm_number_record_field(
 }
 
 /**
- * A field the region only reads may also be an ordinary receiver's dependency-registered
- * prototype data value. That answer has no slot, so a stored field must not take it, and
- * it leaves the snapshot alone: the receiver's shape alone does not prove the value.
+ * A read-only field can reuse a proven data slot on another shape or an
+ * inherited data row. Only the own slot survives in the shape snapshot:
+ * prototype answers must check the live cache row on each read.
  */
 static inline __attribute__((always_inline)) bool mal_vm_number_record_read_field(
-    const MalNumberRecord *record, const MalInlineCache *ic, MalShapeSnapshot *snapshot,
-    MalNumberRecordField *field, f64 *value
+    const MalVm *vm, const MalNumberRecord *record, const MalInlineCache *ic,
+    MalShapeSnapshot *snapshot, MalNumberRecordField *field, f64 *value
 ) {
     MalValue boxed;
-    if (!mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed) &&
-        ((u8) record->object->header.type != MAL_HEAP_OBJECT ||
-         !mal_vm_local_inherited_value_try_load_static(record->object, ic, &boxed))) {
-        return false;
+    if (!mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed)) {
+        if (record->object->header.type != MAL_HEAP_OBJECT) return false;
+        if (mal_vm_object_try_load_slot_key(record->object, ic, &boxed)) {
+            *snapshot = (MalShapeSnapshot) {.shape = record->shape, .slot = ic->slot};
+            field->slot = ic->slot;
+        } else if (!mal_vm_local_inherited_value_try_load_static(record->object, ic, &boxed) &&
+                   !mal_vm_inherited_stub_try_load_static(vm, mal_value_from_object(record->object),
+                       record->object, ic, &boxed)) {
+            return false;
+        }
     }
     return mal_ops_try_number_as_f64(boxed, value);
 }
