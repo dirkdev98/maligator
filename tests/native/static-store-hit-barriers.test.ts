@@ -58,8 +58,11 @@ describe("static store hits under incremental collection", () => {
 			expect(result.status, result.stderr || result.stdout).toBe(0);
 			assertExactLines(result.stdout, ["static-store-hit-barriers PASS"]);
 			const counter = statistics(result.stderr);
+			// No SATB count is asserted: a store logs only an old value that marking has
+			// not reached yet, and how far helper threads have marked when each major
+			// starts varies between runs. The fixture's checks and MAL_GC_VERIFY catch a
+			// missing record.
 			expect(counter("cycles"), result.stderr).toBeGreaterThan(0);
-			expect(counter("satb_high_water"), result.stderr).toBeGreaterThan(0);
 			expect(counter("remembered_owners"), result.stderr).toBeGreaterThan(0);
 			expect(counter("store_mono_hits"), result.stderr).toBeGreaterThan(
 				100 * counter("store_fallbacks"),
