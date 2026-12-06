@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -27,6 +28,32 @@ describe("literal string switch dispatch", () => {
 				"string-switch-dispatch PASS\n",
 			);
 	}, 600_000);
+
+	it("dispatches a typeof selector with operand type tests and evaluates it once", () => {
+		const fixture = "tests/local/typeof-switch.js";
+		const outDir = mkdtempSync(join(tmpdir(), "mal-typeof-switch-"));
+		try {
+			const { compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage(
+				{
+					fixture,
+					name: "typeof-switch",
+					outDir,
+					evalEnabled: false,
+					production: true,
+				},
+			);
+			expect(
+				programImage.runtime.functions.some((fn) =>
+					fn.instructions.some((op) => op.opcode === "TYPEOF_COMPARE"),
+				),
+			).toBe(true);
+			const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+			for (const binary of [compiled, interpreted])
+				expect(runToStdout(binary)).toBe(expected);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	});
 
 	it("records the executed strict comparisons when profiling retains generic dispatch", () => {
 		const outDir = mkdtempSync(join(tmpdir(), "mal-string-switch-profile-"));

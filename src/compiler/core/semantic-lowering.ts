@@ -8955,6 +8955,11 @@ function compileSwitchStatement(
 
 	const cursor: CoreFrontendCursor = { block };
 	const discriminant = compileExpression(program, fn, cursor, statement.discriminant);
+	const producer = cursor.block.emitter.last();
+	const typeQuery =
+		producer?.type === "unary" &&
+		producer.operator === "typeof" &&
+		producer.registers[0] === discriminant;
 	resetEvalCompletion(fn, cursor.block);
 	const scope = fn.semanticFile.nodeToScope.get(statement);
 	if (scope) emitTdzHoleInits(program, fn, cursor.block, scope.bindings);
@@ -9036,7 +9041,8 @@ function compileSwitchStatement(
 		else numericCases.push({ value: value === 0 ? 0 : value, block: bodyStarts[i]! });
 	}
 	const nativeNumeric = allNumeric && numericCases.length >= 4;
-	const nativeStrings = allStrings && stringCases.length >= 2;
+	// Strict equality lets Core test the operand directly when typeof produced the selector.
+	const nativeStrings = allStrings && stringCases.length >= 2 && !typeQuery;
 	let defaultCase = -1;
 	for (let i = 0; i < statement.cases.length; i++) {
 		const switchCase = statement.cases[i]!;
