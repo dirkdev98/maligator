@@ -35,7 +35,7 @@ import {
 	runEnv,
 	selectNativeBuildPlan,
 } from "./build-flags.ts";
-import type { NativeBuildPlan } from "./build-flags.ts";
+import type { NativeBuildPlan, NativeBuildPurpose } from "./build-flags.ts";
 import {
 	compileBuildFrontend,
 	compileBuildFrontendAsync,
@@ -455,9 +455,14 @@ function selectToolchain(
 	context: CommandContext,
 ): { toolchain?: Toolchain; plan?: NativeBuildPlan } {
 	if (command.kind === "build" && command.internal.serializePath !== undefined) return {};
+	const purpose: NativeBuildPurpose = command.profile
+		? "profile"
+		: command.kind === "build" && command.production
+			? "production"
+			: "development";
 	const selectionKey = JSON.stringify({
 		target: command.kind === "build" ? command.target : undefined,
-		production: command.profile || (command.kind === "build" && command.production),
+		purpose,
 	});
 	const retained = context.developmentCache?.toolchains.get(selectionKey);
 	if (retained !== undefined) return retained;
@@ -470,10 +475,7 @@ function selectToolchain(
 				command.kind === "build" && command.production ? "install" : undefined,
 			),
 		);
-		const plan = selectNativeBuildPlan(
-			toolchain,
-			command.profile || (command.kind === "build" && command.production),
-		);
+		const plan = selectNativeBuildPlan(toolchain, purpose);
 		const selection = { toolchain, plan };
 		context.developmentCache?.toolchains.set(selectionKey, selection);
 		return selection;
@@ -2302,7 +2304,7 @@ function buildIsolatedTestRunner(
 	const nativeContext = resolveNativeBuildContext({
 		toolchain,
 		environment,
-		plan: selectNativeBuildPlan(toolchain, false),
+		plan: selectNativeBuildPlan(toolchain, "development"),
 		runtimeDirectory,
 		features,
 		compilerBake: features.evalEnabled ? compilerBakeInput(context) : undefined,
@@ -2579,7 +2581,7 @@ async function executeProfiledTests(
 		resolveNativeBuildContext({
 			environment: compilerProfileBuildEnvironment(command),
 			toolchain,
-			plan: selectNativeBuildPlan(toolchain, true),
+			plan: selectNativeBuildPlan(toolchain, "profile"),
 			runtimeDirectory: context.installation.runtimeDirectory,
 			features: derivation.features,
 			compilerBake: derivation.features.evalEnabled

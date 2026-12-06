@@ -194,12 +194,19 @@ export function normalizeNativeFeatures(
 	};
 }
 
-/** Select optional production capabilities once, before any native build step. */
+/** What a native build is for, which decides its optimization and symbol stripping. */
+export type NativeBuildPurpose = "development" | "production" | "profile";
+
+/**
+ * Select optional production capabilities once, before any native build step. A
+ * profile build is optimized like production but keeps its local symbols, so native
+ * profilers such as `sample` and `perf` can name the runtime's internal functions.
+ */
 export function selectNativeBuildPlan(
 	toolchain: Toolchain,
-	production: boolean,
+	purpose: NativeBuildPurpose,
 ): NativeBuildPlan {
-	if (!production) {
+	if (purpose === "development") {
 		return {
 			mode: "development",
 			lto: false,
@@ -215,7 +222,8 @@ export function selectNativeBuildPlan(
 			"production LTO is unsupported; continuing at -O2 (run 'maligator doctor --verbose' to inspect the probe)",
 		);
 	}
-	if (!toolchain.probes.strip || toolchain.tools.strip === undefined) {
+	const strip = toolchain.probes.strip && toolchain.tools.strip !== undefined;
+	if (purpose === "production" && !strip) {
 		warnings.push(
 			"production symbol stripping is unsupported; leaving the binary unstripped (run 'maligator doctor --verbose' to inspect the probe)",
 		);
@@ -225,7 +233,7 @@ export function selectNativeBuildPlan(
 		lto: toolchain.probes.lto,
 		ltoFlags: toolchain.probes.ltoFlags,
 		thinLtoCache: toolchain.probes.thinLtoCache,
-		strip: toolchain.probes.strip && toolchain.tools.strip !== undefined,
+		strip: purpose === "production" && strip,
 		warnings,
 	};
 }

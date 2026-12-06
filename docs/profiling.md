@@ -6,7 +6,9 @@ work: site executions, guarded fallbacks, allocator-charged allocation count/byt
 boxing, safepoints, GC starts, and native dispatch/string/RegExp/host entries. Both
 are separately compiled production images;
 ordinary development images and production binaries contain neither profile metadata
-nor counter increments.
+nor counter increments. Profile images also keep the local symbols production binaries
+strip, so a native profiler such as `sample`, `perf` or Instruments attached to one
+names the runtime's internal functions.
 
 ```sh
 maligator run src/index.ts --profile -- workload-argument

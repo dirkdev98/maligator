@@ -295,7 +295,9 @@ export function resolveNativeBuildContext(
 		...baseEnvironment,
 		...(toolchain.environmentOverrides ?? {}),
 	});
-	const selectedPlan = options.plan ?? selectNativeBuildPlan(toolchain, production);
+	const selectedPlan =
+		options.plan ??
+		selectNativeBuildPlan(toolchain, production ? "production" : "development");
 	const plan = Object.freeze({
 		...selectedPlan,
 		ltoFlags: Object.freeze([...selectedPlan.ltoFlags]),

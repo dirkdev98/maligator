@@ -1284,7 +1284,7 @@ printf '!<arch>\\n' > "$2"
 			});
 			expect(report.toolchain).toBeDefined();
 			const toolchain = report.toolchain!;
-			const production = selectNativeBuildPlan(toolchain, true);
+			const production = selectNativeBuildPlan(toolchain, "production");
 			const ccInvocations: Array<ReadonlyArray<string>> = [];
 			const context = resolveNativeBuildContext({
 				toolchain,
@@ -1348,6 +1348,48 @@ printf '!<arch>\\n' > "$2"
 		}
 	});
 
+	it("optimizes profile builds like production but keeps their symbols", () => {
+		const fake = createFakeToolchain();
+		try {
+			const runtimeDirectory = createMinimalRuntime(fake);
+			const { toolchain } = inspectToolchain({
+				rootDir: fake.root,
+				rustDir: fake.rustDir,
+				env: fake.env,
+				needsCxx: false,
+				platform: "linux",
+			});
+			expect(toolchain?.probes.strip).toBe(true);
+			const ccInvocations: Array<ReadonlyArray<string>> = [];
+			const context = resolveNativeBuildContext({
+				toolchain: toolchain!,
+				runtimeDirectory,
+				plan: selectNativeBuildPlan(toolchain!, "profile"),
+				cacheDirectory: path.join(fake.root, "cache"),
+				features: { evalEnabled: false, usesHost: false },
+				onCommand: ({ tool, args }) => {
+					if (tool === toolchain!.tools.cc.path) ccInvocations.push(args);
+				},
+			});
+			writeFileSync(fake.logPath, "");
+			const { binaryPath: binary } = buildLocalBinary({
+				context,
+				name: "profile-output",
+				cSource: "int value;",
+				verbose: false,
+				outDir: fake.root,
+			});
+
+			const link = ccInvocations.find((args) => args.at(-1) === binary);
+			expect(link).toEqual(expect.arrayContaining(["-O2", "-g0", "-flto=thin"]));
+			expect(readFileSync(fake.logPath, "utf-8")).not.toContain(
+				`strip --strip-all ${binary}`,
+			);
+		} finally {
+			rmSync(fake.root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps the binary but never caches a failed post-link strip", () => {
 		const fake = createFakeToolchain();
 		const { toolchain } = inspectToolchain({
@@ -1401,8 +1443,8 @@ printf '!<arch>\\n' > "$2"
 		});
 		expect(report.toolchain).toBeDefined();
 		const toolchain = report.toolchain!;
-		const development = selectNativeBuildPlan(toolchain, false);
-		const production = selectNativeBuildPlan(toolchain, true);
+		const development = selectNativeBuildPlan(toolchain, "development");
+		const production = selectNativeBuildPlan(toolchain, "production");
 		expect(development).toMatchObject({ lto: false, strip: false, warnings: [] });
 		expect(production).toMatchObject({ lto: false, strip: false });
 		expect(production.warnings.join("\n")).toMatch(/LTO.*unsupported/);
@@ -1464,7 +1506,7 @@ printf '!<arch>\\n' > "$2"
 		});
 		const context = resolveNativeBuildContext({
 			toolchain: report.toolchain!,
-			plan: selectNativeBuildPlan(report.toolchain!, true),
+			plan: selectNativeBuildPlan(report.toolchain!, "production"),
 			cacheDirectory: path.join(fake.root, "cache"),
 			features: { evalEnabled: false, usesHost: false },
 		});
@@ -1537,7 +1579,7 @@ printf '!<arch>\\n' > "$2"
 			platform: "linux",
 		});
 		expect(report.probes).toMatchObject({ lto: true, ltoFlags: ["-flto"] });
-		expect(selectNativeBuildPlan(report.toolchain!, true)).toMatchObject({
+		expect(selectNativeBuildPlan(report.toolchain!, "production")).toMatchObject({
 			lto: true,
 			ltoFlags: ["-flto"],
 		});
@@ -1801,7 +1843,7 @@ printf '!<arch>\\n' > "$2"
 					runtimeDirectory,
 					cacheDirectory,
 					toolchain: selected,
-					plan: selectNativeBuildPlan(selected, false),
+					plan: selectNativeBuildPlan(selected, "development"),
 					features,
 				}),
 			);

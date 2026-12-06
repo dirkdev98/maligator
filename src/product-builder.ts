@@ -100,7 +100,14 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 		rustDir: path.join(runtimeDirectory, "rust"),
 		target: options.target,
 	});
-	const plan = selectNativeBuildPlan(toolchain, production);
+	const plan = selectNativeBuildPlan(
+		toolchain,
+		!production
+			? "development"
+			: options.profile === undefined
+				? "production"
+				: "profile",
+	);
 	const compilerBake = { kind: "prebuilt" as const, path: compilerWirePath };
 	const { units: cSource, definition } = emitProductCliTranslationUnits(
 		repositoryRoot,
