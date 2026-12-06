@@ -191,16 +191,29 @@ static void util_append_slice(
     }
 }
 
+// Every name passed to util_key, util_get and util_own_named is a string literal or a
+// static table entry, so the VM's address-keyed caches can identify it without hashing.
+// util.inspect reads its default options on every call, which made these lookups most of
+// the cost of formatting a primitive.
 static MalKey util_key(MalVm *vm, const char *name) {
-    return mal_intrinsic_string_key(vm, (const byte *) name);
+    return mal_intrinsic_static_string_key(vm, (const byte *) name);
+}
+
+static bool util_own_lookup(MalPropertyLookup lookup, MalValue *out) {
+    if (!lookup.present || (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) != 0) return false;
+    *out = lookup.desc.value;
+    return true;
 }
 
 static bool util_own_data(MalValue object, MalKey key, MalValue *out) {
     if (!mal_value_is_object(object) || mal_value_is_proxy_object(object)) return false;
-    MalPropertyLookup lookup = mal_object_get_own(mal_value_to_object(object), key);
-    if (!lookup.present || (lookup.desc.flags & MAL_PROPERTY_ACCESSOR) != 0) return false;
-    *out = lookup.desc.value;
-    return true;
+    return util_own_lookup(mal_object_get_own(mal_value_to_object(object), key), out);
+}
+
+static bool util_own_named(MalVm *vm, MalValue object, const char *name, MalValue *out) {
+    if (!mal_value_is_object(object) || mal_value_is_proxy_object(object)) return false;
+    return util_own_lookup(
+        mal_object_get_own_static(vm, mal_value_to_object(object), (const byte *) name), out);
 }
 
 static bool util_color_pair(UtilCtx *ctx, UtilStyle style, u32 *open, u32 *close) {
@@ -209,7 +222,7 @@ static bool util_color_pair(UtilCtx *ctx, UtilStyle style, u32 *open, u32 *close
     MalValue styles = ctx->roots[UTIL_ROOT_STYLES];
     if (mal_value_is_object(styles)) {
         MalValue name;
-        if (!util_own_data(styles, util_key(vm, util_style_names[style]), &name)
+        if (!util_own_named(vm, styles, util_style_names[style], &name)
             || !mal_value_is_string(name)) {
             return false;
         }
@@ -318,8 +331,25 @@ static const char *util_meta(c16 unit, char *scratch) {
     }
 }
 
+static c16 util_segment_unit(MalStringSegment segment, usize index) {
+    return segment.latin1 ? segment.latin1_units[index] : segment.utf16_units[index];
+}
+
+static MalStringSegment util_segment_slice(MalStringSegment segment, usize offset, usize length) {
+    if (segment.latin1) segment.latin1_units += offset;
+    else segment.utf16_units += offset;
+    segment.length = length;
+    return segment;
+}
+
 // Node's strEscape: quote selection prefers ' then " then ` so the chosen quote never needs escaping.
-static void util_escape_units(MalTextBuffer *out, const c16 *units, usize length) {
+static c16 util_quote(bool single, bool dbl, bool back, bool template_start) {
+    if (!single) return '\'';
+    if (!dbl) return '"';
+    return !back && !template_start ? '`' : '\'';
+}
+
+static void util_escape_utf16(MalTextBuffer *out, const c16 *units, usize length) {
     bool single = false, dbl = false, back = false, template_start = false;
     for (usize i = 0; i < length; i++) {
         c16 unit = units[i];
@@ -328,11 +358,7 @@ static void util_escape_units(MalTextBuffer *out, const c16 *units, usize length
         else if (unit == '`') back = true;
         else if (unit == '$' && i + 1 < length && units[i + 1] == '{') template_start = true;
     }
-    c16 quote = '\'';
-    if (single) {
-        if (!dbl) quote = '"';
-        else if (!back && !template_start) quote = '`';
-    }
+    c16 quote = util_quote(single, dbl, back, template_start);
     mal_text_buffer_push(out, quote);
     usize last = 0;
     char scratch[16];
@@ -359,31 +385,70 @@ static void util_escape_units(MalTextBuffer *out, const c16 *units, usize length
     mal_text_buffer_push(out, quote);
 }
 
+static bool util_latin1_has_template_start(const u8 *units, usize length) {
+    for (const u8 *dollar = memchr(units, '$', length); dollar != nullptr;
+         dollar = memchr(dollar + 1, '$', (usize) (units + length - dollar - 1))) {
+        if (dollar + 1 < units + length && dollar[1] == '{') return true;
+    }
+    return false;
+}
+
+// Latin-1 text holds no surrogates, and the later quote scans only matter once a single
+// quote rules out the default.
+static void util_escape_latin1(MalTextBuffer *out, const u8 *units, usize length) {
+    bool single = length != 0 && memchr(units, '\'', length) != nullptr;
+    bool dbl = single && memchr(units, '"', length) != nullptr;
+    bool back = dbl && memchr(units, '`', length) != nullptr;
+    bool template_start = dbl && !back && util_latin1_has_template_start(units, length);
+    c16 quote = util_quote(single, dbl, back, template_start);
+    mal_text_buffer_push(out, quote);
+    usize last = 0;
+    char scratch[16];
+    for (usize i = 0; i < length; i++) {
+        u8 unit = units[i];
+        if ((unit == '\'' && quote == '\'') || unit == '\\' || unit < 32
+            || (unit > 126 && unit < 160)) {
+            mal_text_buffer_append_latin1(out, units + last, i - last);
+            mal_text_buffer_append_ascii(out, (const byte *) util_meta(unit, scratch));
+            last = i + 1;
+        }
+    }
+    mal_text_buffer_append_latin1(out, units + last, length - last);
+    mal_text_buffer_push(out, quote);
+}
+
+// Reading the text in its own encoding matters: widening a Latin-1 string to UTF-16 would
+// rewrite the caller's string and allocate for every one longer than its inline storage.
+static void util_escape_segment(MalTextBuffer *out, MalStringSegment text) {
+    if (text.latin1) util_escape_latin1(out, text.latin1_units, text.length);
+    else util_escape_utf16(out, text.utf16_units, text.length);
+}
+
 static void util_fmt_string(UtilCtx *ctx, MalString *string, bool styled) {
     usize length = mal_string_length(string);
     usize shown = length;
     if ((f64) length > ctx->max_string_length) {
         shown = ctx->max_string_length < 0 ? 0 : (usize) ctx->max_string_length;
     }
-    const c16 *units = mal_string_code_units(string);
+    MalStringSegment text = mal_string_flat_segment(string);
     UtilStyle style = styled ? UTIL_STYLE_STRING : UTIL_STYLE_NONE;
     if (ctx->compact != UTIL_COMPACT_TRUE && shown > 16
         && (f64) shown > ctx->break_length - ctx->indentation - 4) {
         usize start = 0;
         for (usize i = 0; i < shown; i++) {
-            if (units[i] != '\n' && i + 1 != shown) continue;
+            if (util_segment_unit(text, i) != '\n' && i + 1 != shown) continue;
             if (start != 0) {
                 util_ascii(ctx, " +\n");
                 util_spaces(ctx->out, ctx->indentation + 2);
             }
             i32 close = util_style_begin(ctx, style);
-            util_escape_units(ctx->out, units + start, i + 1 - start);
+            util_escape_segment(ctx->out, util_segment_slice(text, start, i + 1 - start));
             util_style_end(ctx, close);
             start = i + 1;
         }
     } else {
         i32 close = util_style_begin(ctx, style);
-        util_escape_units(ctx->out, units, shown);
+        util_escape_segment(ctx->out, util_segment_slice(text, 0, shown));
         util_style_end(ctx, close);
     }
     if (shown < length) {
@@ -453,12 +518,11 @@ static bool util_fmt_primitive(UtilCtx *ctx, MalValue value, bool styled) {
     return ok;
 }
 
-static bool util_string_is_identifier(const MalString *string) {
-    usize length = mal_string_length(string);
-    if (length == 0) return false;
-    const c16 *units = mal_string_code_units(string);
-    for (usize i = 0; i < length; i++) {
-        c16 unit = units[i];
+static bool util_string_is_identifier(MalString *string) {
+    MalStringSegment text = mal_string_flat_segment(string);
+    if (text.length == 0) return false;
+    for (usize i = 0; i < text.length; i++) {
+        c16 unit = util_segment_unit(text, i);
         bool alpha = (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || unit == '_';
         if (!alpha && !(i > 0 && unit >= '0' && unit <= '9')) return false;
     }
@@ -470,9 +534,13 @@ static bool util_throwing(UtilCtx *ctx) {
 }
 
 static bool util_get(UtilCtx *ctx, MalValue object, const char *name, MalValue *out) {
-    if (!mal_vm_get_property(ctx->vm, object, util_key(ctx->vm, name), out)) {
-        return false;
+    // A plain object's own data property is its [[Get]] result. The shape-cached probe
+    // answers the default options, which every call reads, without an inline cache row.
+    if (mal_value_is_object(object) && mal_value_heap_type(object) == MAL_HEAP_OBJECT
+        && util_own_named(ctx->vm, object, name, out)) {
+        return true;
     }
+    if (!mal_vm_get_static(ctx->vm, object, (const byte *) name, out)) return false;
     return !util_throwing(ctx);
 }
 
@@ -962,8 +1030,7 @@ static bool util_fmt_property(
             util_style_end(ctx, close);
         } else {
             i32 close = util_style_begin(ctx, UTIL_STYLE_STRING);
-            MalString *string = mal_value_to_string(key);
-            util_escape_units(ctx->out, mal_string_code_units(string), mal_string_length(string));
+            util_escape_segment(ctx->out, mal_string_flat_segment(mal_value_to_string(key)));
             util_style_end(ctx, close);
         }
         util_ascii(ctx, ": ");
@@ -1706,12 +1773,12 @@ done:
 
 static bool util_is_prototype_object(UtilCtx *ctx, MalValue value) {
     MalValue constructor;
-    if (!util_own_data(value, util_key(ctx->vm, "constructor"), &constructor)
+    if (!util_own_named(ctx->vm, value, "constructor", &constructor)
         || !mal_value_is_callable(constructor)) {
         return false;
     }
     MalValue prototype;
-    return util_own_data(constructor, util_key(ctx->vm, "prototype"), &prototype) && prototype == value;
+    return util_own_named(ctx->vm, constructor, "prototype", &prototype) && prototype == value;
 }
 
 static MalValue util_options_object(UtilCtx *ctx);
@@ -1842,18 +1909,18 @@ static void util_ctx_init(UtilCtx *ctx, MalVm *vm, MalTextBuffer *out) {
     mal_gc_root(&ctx->root, ctx->roots, UTIL_ROOT_COUNT);
     MalValue module = mal_node_module_get_cached(vm, "node:util");
     MalValue inspect;
-    if (!util_own_data(module, util_key(vm, MAL_NODE_MODULE_EXPORT_KEY(util, "inspect")), &inspect)
+    if (!util_own_named(vm, module, MAL_NODE_MODULE_EXPORT_KEY(util, "inspect"), &inspect)
         || !mal_value_is_callable(inspect)) return;
     ctx->roots[UTIL_ROOT_INSPECT] = inspect;
     MalValue defaults;
-    if (util_own_data(inspect, util_key(vm, "defaultOptions"), &defaults)) util_ctx_apply(ctx, defaults);
+    if (util_own_named(vm, inspect, "defaultOptions", &defaults)) util_ctx_apply(ctx, defaults);
 }
 
 static void util_ctx_finish_options(UtilCtx *ctx) {
     if (!ctx->colors || !mal_value_is_object(ctx->roots[UTIL_ROOT_INSPECT])) return;
     MalValue styles, colors;
-    if (util_own_data(ctx->roots[UTIL_ROOT_INSPECT], util_key(ctx->vm, "styles"), &styles)
-        && util_own_data(ctx->roots[UTIL_ROOT_INSPECT], util_key(ctx->vm, "colors"), &colors)
+    if (util_own_named(ctx->vm, ctx->roots[UTIL_ROOT_INSPECT], "styles", &styles)
+        && util_own_named(ctx->vm, ctx->roots[UTIL_ROOT_INSPECT], "colors", &colors)
         && mal_value_is_object(styles) && mal_value_is_object(colors)) {
         ctx->roots[UTIL_ROOT_STYLES] = styles;
         ctx->roots[UTIL_ROOT_COLORS] = colors;
@@ -2175,7 +2242,12 @@ MalValue mal_node_util_inspect(
     (void) receiver;
     (void) new_target;
     (void) callee;
-    MalTextBuffer out = {0};
+    // Most results are short, so they build in stack storage that finishing copies into
+    // the string cell instead of growing a heap buffer and freeing it after the copy.
+    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    MalTextBuffer out = {
+        .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
+    };
     UtilCtx ctx;
     util_ctx_init(&ctx, vm, &out);
     if (argc > 1) {

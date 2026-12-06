@@ -186,3 +186,20 @@ console.log(
 	util.inspect({ a: { b: { c: { d: { e: 1 } } } } }, { depth: Infinity }),
 	util.inspect({ a: { b: {} } }, { depth: null }),
 );
+const latin1Texts = [
+	"${x}`'\"",
+	"back\\slash",
+	"c1\x7f\x85\x9f",
+	"caf\xe9 \xa0nbsp",
+	'it\'s "${a}"',
+	'it\'s "$a" `b`',
+	"line one\nline two\nline three is long enough to split",
+];
+console.log(latin1Texts.map((text) => util.inspect(text)).join("|"));
+console.log(latin1Texts.map((text) => util.inspect(text + "\u2603\ud800")).join("|"));
+console.log(util.inspect({ "caf\xe9": 1, "it's": 2, "a\\b": 3, "${t}": 4 }));
+console.log(util.inspect("x".repeat(30) + "\n" + "y".repeat(70), { breakLength: 40 }));
+util.inspect.defaultOptions.maxStringLength = 4;
+console.log(util.inspect("abcdefgh"), util.inspect(["abcdefgh"]));
+util.inspect.defaultOptions.maxStringLength = 10000;
+console.log(util.inspect("abcdefgh"));

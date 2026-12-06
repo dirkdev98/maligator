@@ -71,6 +71,7 @@ tests/native/native-shape-snapshots.test.ts
 tests/native/node-events.test.ts
 tests/native/node-http-ready-queues.test.ts
 tests/native/node-http-request.test.ts
+tests/native/node-inspect-option-names.test.ts
 tests/native/numeric-sort-callback.test.ts
 tests/native/object-rest-shaped.test.ts
 tests/native/object-slot-coallocation.test.ts
