@@ -47,9 +47,14 @@ static bool mal_ta_default_species(
         mal_object_prototype(&array->object) != mal_ta_kind_prototype(vm, array->kind)) {
         return false;
     }
-    return !mal_object_get_own(
-        &array->object,
-        mal_intrinsic_string_key(vm, "constructor")).present;
+    // The watched methods keep the prototype's `constructor` and species getter, so only
+    // an own `constructor` can redirect. Own string keys live in the shape or the public
+    // overflow table, and a view with neither skips the keyed lookup.
+    return (array->object.shape->inline_count == 0 &&
+               !mal_object_has_public_overflow(&array->object)) ||
+        !mal_object_get_own(
+            &array->object,
+            mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR)).present;
 }
 
 static MalValue mal_ta_create_impl(
@@ -87,7 +92,7 @@ static bool mal_ta_species_constructor(MalVm *vm, MalTypedArrayObject *exemplar,
     MalValue species = vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE + exemplar->kind];
 
     MalValue constructor;
-    if (!mal_vm_get_property(vm, mal_value_from_typed_array_object(exemplar), mal_intrinsic_string_key(vm, "constructor"), &constructor)) {
+    if (!mal_vm_get_property(vm, mal_value_from_typed_array_object(exemplar), mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR), &constructor)) {
         return false;
     }
     if (!mal_value_is_undefined(constructor)) {
@@ -226,6 +231,10 @@ static bool mal_ta_to_integer(MalVm *vm, MalValue value, f64 *out) {
     f64 number;
     if (mal_ops_is_number(value)) {
         number = mal_ops_number_as_f64(value);
+    } else if (mal_value_is_undefined(value)) {
+        // The usual omitted argument: ToNumber(undefined) is NaN, which truncates to 0.
+        *out = 0;
+        return true;
     } else if (!mal_vm_to_number(vm, value, &number)) {
         return false;
     }

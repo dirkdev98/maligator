@@ -45,6 +45,33 @@ check(
 	bigintTarget[0] === 1n && bigintTarget[1] === 2n,
 );
 
+const offsets = new BigInt64Array([9n, 8n, 7n, 6n]);
+offsets.set([1n]);
+offsets.set([2n], undefined);
+let coerced = 0;
+offsets.set([3n], { valueOf: () => ++coerced + 1 });
+check(
+	"set treats an omitted or undefined offset as zero and coerces others once",
+	offsets.join() === "2,8,3,6" && coerced === 1,
+);
+
+const tagged = new BigInt64Array([1n, 2n, 3n, 4n]);
+tagged.label = "own";
+const taggedView = tagged.subarray(1, 3);
+check(
+	"subarray of a view with other own properties uses the default constructor",
+	taggedView.constructor === BigInt64Array && taggedView.join() === "2,3",
+);
+
+class Tracked extends BigInt64Array {}
+const overridden = new BigInt64Array([1n, 2n, 3n, 4n]);
+overridden.constructor = Tracked;
+const overriddenView = overridden.subarray(1);
+check(
+	"subarray honors an own constructor's species",
+	overriddenView instanceof Tracked && overriddenView.join() === "2,3,4",
+);
+
 for (const [name, passed] of results) {
 	if (!passed) console.log("FAIL: " + name);
 }
