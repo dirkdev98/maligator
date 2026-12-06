@@ -897,6 +897,9 @@ like an application than a benchmark:
 - the call path from the measured loop to `read()`, such as helper frames, a
   polymorphic call site, a method, a template tag, an optional or spread call, a
   destructured binding or a closure created per iteration;
+- for asynchronous operations, a call through an await loop, a `try` with an awaited
+  `finally`, two async frames, or a promise chain that calls `read()`. The phase
+  records how often execution resumes on the chosen path;
 - optional cheap work between reads that feeds an observed checksum;
 - a consumer that folds every successful result into another observed checksum, the
   way callers branch on a value's type, truthiness or identity;
@@ -916,8 +919,8 @@ them back to an operation, so the case observes what the plain shape observes: a
 `for` loop that calls `read()` directly, which returns the operation. Operations that
 mention `this`, `arguments` or `eval` skip contexts that move the operation into
 another function and call paths that call `read()` with another receiver. Each shape
-choice keeps its plain option half the time, and the expressions and carried state
-three quarters of the time, so a case usually wraps its operation in a few kinds of
+choice keeps its plain option half the time, and the async path, expressions and carried
+state three quarters of the time, so a case usually wraps its operation in a few kinds of
 code, and plain or near-plain cases, where a slow operation shows its full ratio, keep
 a share. A read that draws a context can nest up to two more around it, each less
 likely than the last, unless its operation depends on its receiver or frame. A shape

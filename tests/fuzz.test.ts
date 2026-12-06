@@ -8,6 +8,7 @@ import {
 	oracleUnavailable,
 } from "../scripts/fuzz/builtins/manifest.ts";
 import {
+	asyncCallPaths,
 	callPaths,
 	familyNames,
 	generate,
@@ -243,6 +244,16 @@ it("replays the recorded source and phase signature of an expression and state r
 	);
 	expect(perfSignature(program, "after")).toBe(
 		"8f0d0249727459008df95425e11299e41fbbcbf7d0a0db78bb3d7029935c6705",
+	);
+});
+
+it("replays an async recipe recorded before async paths with its source and signature", () => {
+	const program = generate(3491202083, [17, 0, 1, 1, 0, 5, 0, 0, 0, 2, 1, 0, 0]);
+	expect(digest(programText(program))).toBe(
+		"c5989f972003e18e9e1052a0349b13640c6c396e975043405a5e9da9101e4f1a",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"cce465f4ad71406f125c883154c9c9862ce13733c80432fef0501c9cd251b7dc",
 	);
 });
 
@@ -570,8 +581,6 @@ it.each(shapeKinds.map(([kind, prefix]) => ({ kind, prefix })))(
 	},
 );
 
-// Expressions and carried state draw after every older choice, so a newly generated case
-// records them as its last two shape choices.
 const carriedKinds = [
 	["expression form", " expressions"],
 	["carried state", " state"],
@@ -579,9 +588,9 @@ const carriedKinds = [
 
 const carriedSeed = seedFor(
 	(p) =>
-		p.family !== "combined" &&
+		p.family === "integer" &&
 		p.shape!.includes(" work") &&
-		p.shapeChoices!.slice(-carriedKinds.length).every((slot) => p.choices[slot]! > 0),
+		carriedKinds.every(([, suffix]) => showsCarried(p, suffix)),
 );
 
 function showsCarried(program: Program, suffix: string) {
@@ -616,6 +625,22 @@ it.each(carriedKinds.map(([kind, suffix]) => ({ kind, suffix })))(
 			(p) => Promise.resolve(needsForm(p)),
 		);
 		expect(program.shape).toBe(showsCarried(original, suffix));
+	},
+);
+
+it.each(asyncCallPaths.slice(1).map(({ name }) => name))(
+	"drops the %s async path when the slowdown also occurs on the direct read",
+	async (name) => {
+		const seed = seedFor((p) => p.shape!.includes(`async read via ${name}`));
+		const original = generate(seed);
+		const { program } = await shrinkSlowdown(
+			seed,
+			original,
+			slowdownResult(original),
+			"after",
+			(p) => Promise.resolve(slowdownResult(p)),
+		);
+		expect(program.shape).toBe("plain");
 	},
 );
 

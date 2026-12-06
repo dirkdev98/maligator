@@ -4397,6 +4397,52 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	},
 ];
 
+interface AsyncCallPath {
+	name: string;
+	render?: (name: string, call: string) => string;
+}
+
+export const asyncCallPaths: ReadonlyArray<AsyncCallPath> = [
+	{ name: "direct" },
+	{
+		name: "await loop",
+		render: (name, call) => `async function ${name}(i) {
+    let value;
+    for (let turn = 0; turn < 2; turn++) {
+      if (turn === 0) value = await ${call};
+      else ctxResumes += await turn;
+    }
+    return value;
+  }`,
+	},
+	{
+		name: "await in finally",
+		render: (name, call) => `async function ${name}(i) {
+    try { return await ${call}; }
+    finally { ctxResumes += await 1; }
+  }`,
+	},
+	{
+		name: "two async frames",
+		render: (name, call) => `async function ${name}Inner(i) {
+    const value = await ${call};
+    ctxResumes++;
+    return value;
+  }
+  async function ${name}(i) {
+    const value = await ${name}Inner(i);
+    ctxResumes++;
+    return value;
+  }`,
+	},
+	{
+		name: "promise chain",
+		render: (name, call) => `function ${name}(i) {
+    return Promise.resolve(i).then(turn => { ctxResumes++; return turn; }).then(i => ${call});
+  }`,
+	},
+];
+
 interface InterleavedWork {
 	name: string;
 	setup?: string;
@@ -4846,6 +4892,14 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		{ form: expressionForm, label: "expression" },
 		{ form: stateForm, label: "state" },
 	].filter(({ form }) => form.observe);
+	const asynchronous = scenarios.some((s) => s.async);
+	// Historical recipes end after the carried forms. Async eligibility depends only on
+	// the fixed operations, so reducing a scenario keeps this choice at the same slot.
+	let asyncPath = asyncCallPaths[0]!;
+	if (asynchronous && recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length);
+		asyncPath = chooseShape(asyncCallPaths, 0.75);
+	}
 	const sides = ["left", "right"] as const;
 	const shape =
 		[
@@ -4866,6 +4920,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 				? []
 				: [`with ${expressionForm.name} expressions`]),
 			...(stateForm === stateForms[0] ? [] : [`carrying ${stateForm.name} state`]),
+			...(asyncPath.render ? [`async read via ${asyncPath.name}`] : []),
 		].join(", ") || "plain";
 	const parts = scenarios.map((scenario, i) => {
 		const part = component(
@@ -4874,10 +4929,14 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			contexts[i]!,
 			combined ? sides[i] : undefined,
 		);
-		const read = `${scenario.async ? "await " : ""}${callPath.call(part.target, i)}`;
+		const call = callPath.call(part.target, i);
+		const name = `ctxAsyncRead${i}`;
+		const asyncSetup = scenario.async ? asyncPath.render?.(name, call) : undefined;
+		const read = `${scenario.async ? "await " : ""}${asyncSetup ? `${name}(i)` : call}`;
 		const fold = consumer.fold(part.result, `ctxPrevious${i}`);
 		return {
 			...part,
+			asyncSetup,
 			read,
 			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
 		};
@@ -4894,6 +4953,8 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(tracksWork ? ["let ctxWork = 0;"] : []),
 		...(work.setup ? [work.setup] : []),
 		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
+		...(asyncPath.render ? ["let ctxResumes = 0;"] : []),
+		...parts.flatMap((p) => (p.asyncSetup ? [p.asyncSetup] : [])),
 		...tracked.map(({ form }) => form.setup),
 	];
 	const carriedSteps = tracked.map(({ form }) => form.step(parts.map((p) => p.result)));
@@ -4905,8 +4966,8 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(tracksWork ? [`${phase}.work`] : []),
 		...(consumes ? [`${phase}.consumed`] : []),
 		...tracked.map(({ label }) => `${phase}.${label}`),
+		...(asyncPath.render ? [`${phase}.resumes`] : []),
 	]);
-	const asynchronous = scenarios.some((s) => s.async);
 	const asyncFn = asynchronous ? "async " : "";
 	const wait = asynchronous ? "await " : "";
 	const changing = scenarios[0]!;
@@ -4967,6 +5028,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
 				...tracked.map(
 					({ form, label }) => `observe(phase + ".${label}", ${form.observe}, timed);`,
 				),
+				...(asyncPath.render ? ['observe(phase + ".resumes", ctxResumes, timed);'] : []),
 			].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
     }

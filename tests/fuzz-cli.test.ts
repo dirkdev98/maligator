@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { batch, batchSucceeded, discoveryCase } from "../scripts/fuzz/batch.ts";
 import {
+	asyncCallPaths,
 	callPaths,
 	expressionForms,
 	familyNames,
@@ -419,15 +420,14 @@ it.each(scenarioKinds)(
 	},
 );
 
-// Expressions and carried state draw after every older choice, so a newly generated case
-// records them as its last two shape choices.
 const carriedTables = [
 	["expression", expressionForms],
 	["state", stateForms],
 ] as const;
 
 function carriedSlot(program: Program, dimension: number) {
-	return program.shapeChoices!.at(dimension - carriedTables.length)!;
+	const asyncChoices = program.source.includes("async function scenario(") ? 1 : 0;
+	return program.shapeChoices!.at(dimension - carriedTables.length - asyncChoices)!;
 }
 
 function caseDrawingLastCarried(dimension: number, kind: (program: Program) => boolean) {
@@ -471,6 +471,45 @@ it.each(scenarioKinds)(
 				expect(rows, shaped.shape).toEqual(expected);
 				expect(own, shaped.shape).toEqual([expect.stringMatching(/=number:-?\d/)]);
 			}
+		}
+	},
+);
+
+it.each([
+	{ seed: 1794745296, operation: "collect(false)", rejects: false },
+	{ seed: 1522723371, operation: "Promise.reject", rejects: true },
+])(
+	"preserves $operation through each async call path",
+	({ seed, operation, rejects }) => {
+		const program = generate(seed);
+		expect(program.operation).toBe(operation);
+		const slots = program.shapeChoices!;
+		const recipe = [...program.choices];
+		for (const slot of slots) recipe[slot] = 0;
+		const plain = generate(seed, recipe);
+		const args = ["measure", "4", "4"];
+		const rows = (p: Program) =>
+			execute(p, args)
+				.stderr.split("\n")
+				.filter((row) => row.includes("="));
+		const expected = rows(plain);
+		for (const [index, path] of asyncCallPaths.entries()) {
+			if (!path.render) continue;
+			const shaped = generate(seed, recipe.with(slots.at(-1)!, index));
+			const output = rows(shaped);
+			expect(
+				output.filter((row) => !row.includes(".resumes=")),
+				path.name,
+			).toEqual(expected);
+			const resumes = output
+				.filter((row) => row.includes(".resumes="))
+				.map((row) => Number(row.split("number:")[1]));
+			const perRead = path.name === "two async frames" ? 2 : 1;
+			const onRejection =
+				path.name === "await in finally" || path.name === "promise chain";
+			expect(resumes[1]! - resumes[0]!, path.name).toBe(
+				rejects && !onRejection ? 0 : 4 * perRead,
+			);
 		}
 	},
 );
