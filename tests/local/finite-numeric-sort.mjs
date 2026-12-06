@@ -12,7 +12,22 @@ function show(values) {
 	).join(",");
 }
 
-if (process.env.FINITE_SORT_CASE === "fallback") {
+if (process.env.FINITE_SORT_CASE === "default-window") {
+	for (const Type of [BigInt64Array, BigUint64Array]) {
+		for (const Buffer of [ArrayBuffer, SharedArrayBuffer]) {
+			for (const length of [3, 16, 17]) {
+				const backing = new Type(new Buffer((length + 2) * Type.BYTES_PER_ELEMENT));
+				backing[0] = 91n;
+				backing[length + 1] = 92n;
+				const view = backing.subarray(1, length + 1);
+				const values = [-1n, 0x7fffffffffffffffn, -0x8000000000000000n, 0n];
+				for (let i = 0; i < length; i++) view[i] = values[i % values.length];
+				view.sort();
+				console.log(Type.name, Buffer.name, backing.join());
+			}
+		}
+	}
+} else if (process.env.FINITE_SORT_CASE === "fallback") {
 	const nan = new Float64Array([NaN, -0, 3, 0, -2]);
 	console.log("nan-ties", show(nan.toSorted((a, b) => (a - a) / (b - b))));
 	console.log(

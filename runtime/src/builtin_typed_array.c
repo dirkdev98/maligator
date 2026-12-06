@@ -1848,6 +1848,26 @@ static void mal_ta_sort_default(MalTypedArrayObject *array) {
         return;
     }
 
+    if (target.length <= MAL_SORT_LINEAR_INSERTION_BLOCK) {
+        // Keep the original bits for stable NaN payloads. Complete the snapshot
+        // before writing back to a potentially shared view.
+        u64 sorted[MAL_SORT_LINEAR_INSERTION_BLOCK];
+        for (u32 i = 0; i < target.length; i++) {
+            u64 value = mal_typed_array_span_load_bits(&target, i);
+            u32 j = i;
+            while (j > 0 && mal_ta_compare_raw(target.kind, sorted[j - 1], value) > 0) {
+                sorted[j] = sorted[j - 1];
+                j--;
+            }
+            sorted[j] = value;
+        }
+        for (u32 i = 0; i < target.length; i++) {
+            mal_typed_array_span_store_bits(&target, i, sorted[i]);
+        }
+        MAL_PERF_COUNT(typed_array_sort_inline_snapshots);
+        return;
+    }
+
     usize byte_length = (usize) target.length * target.element_size;
     byte *source_data = malloc(byte_length);
     byte *scratch_data = malloc(byte_length);

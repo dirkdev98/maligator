@@ -1576,6 +1576,8 @@ static void mal_perf_stats_print(void) {
         "[perf-radix-sort-stats] runs=%llu passes=%llu\n",
         (unsigned long long) mal_perf_stats.numeric_sort_radix_runs,
         (unsigned long long) mal_perf_stats.numeric_sort_radix_passes);
+    fprintf(stderr, "[perf-typed-array-sort-stats] inline_snapshots=%llu\n",
+        (unsigned long long) mal_perf_stats.typed_array_sort_inline_snapshots);
     fprintf(stderr,
         "[perf-sort-callback-stats] array_nominations=%llu typed_nominations=%llu\n",
         (unsigned long long) mal_perf_stats.array_sort_runtime_callback_nominations,

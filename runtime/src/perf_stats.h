@@ -503,6 +503,7 @@ typedef struct MalPerfStats {
 	u64 numeric_sort_radix_passes;
 	u64 array_sort_runtime_callback_nominations;
 	u64 typed_array_sort_runtime_callback_nominations;
+    u64 typed_array_sort_inline_snapshots;
 	u64 string_replace_runtime_callback_nominations;
 	u64 string_replace_callback_inline_results;
 	u64 regexp_replace_runtime_callback_nominations;

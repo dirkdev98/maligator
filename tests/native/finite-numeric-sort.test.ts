@@ -50,6 +50,20 @@ describe.each([false, true])("finite numeric sorts (realms=%s)", (realms) => {
 		}
 	});
 
+	it("sorts short BigInt subarrays with an inline snapshot", () => {
+		const env = { ...process.env, FINITE_SORT_CASE: "default-window" };
+		const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+		const run = spawnSync(pair.compiled, [], {
+			env: { ...env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(run.status, run.stderr).toBe(0);
+		expect(run.stdout).toBe(expected);
+		expect(Number(run.stderr.match(/inline_snapshots=(\d+)/)?.[1] ?? 0)).toBeGreaterThan(
+			0,
+		);
+	});
+
 	it("retains NaN, BigInt, replacement and throwing comparator behavior", () => {
 		const env = { ...STRESS_ENV, FINITE_SORT_CASE: "fallback" };
 		const expected = execFileSync(process.execPath, [fixture], {
