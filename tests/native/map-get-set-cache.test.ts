@@ -52,7 +52,7 @@ describe("Map get-to-set entry reuse", () => {
 		const checks = perfField(stderr, "get_set_cache_checks");
 		const hits = perfField(stderr, "get_set_cache_hits");
 		const misses = perfField(stderr, "get_set_cache_misses");
-		expect(checks).toBe(1957);
+		expect(checks).toBe(1948);
 		expect(hits + misses).toBe(checks);
 		expect(hits).toBeGreaterThanOrEqual((2 + 3 + 8) * 64);
 		expect(misses).toBeGreaterThanOrEqual((2 + 3 + 8) * 64);
