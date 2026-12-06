@@ -59,29 +59,23 @@ function compileEntrypointCore<Product>(
 	options: CompileEntrypointOptions,
 	runPhase: <T>(phase: CompileEntrypointPhase, run: () => T) => T,
 	compile: (
-		core: ConstructedCoreCompilation,
+		constructCore: () => ConstructedCoreCompilation,
 		options: CompileCoreOptions,
 		runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 	) => Product,
 ): Product {
-	let analysis: ReturnType<typeof analyzeEntrypoint> | undefined = analyzeEntrypoint(
-		entrypointPath,
-		options,
-		runPhase,
-	);
-	const facts = analysis.facts;
-	const core = lowerSemanticProgramToCore(analysis.semantic, {
-		intrinsicGlobalReads: options.intrinsicGlobalReads,
-		entryResultExport: options.entryResultExport,
-		facts,
-		runPhase,
-	});
-	// The module graph and AST must not share the Core optimizer's peak lifetime.
-	analysis = undefined;
 	return compile(
-		core,
+		// The module graph and AST die with this frame, before the Core optimizer's peak.
+		() => {
+			const { semantic, facts } = analyzeEntrypoint(entrypointPath, options, runPhase);
+			return lowerSemanticProgramToCore(semantic, {
+				intrinsicGlobalReads: options.intrinsicGlobalReads,
+				entryResultExport: options.entryResultExport,
+				facts,
+				runPhase,
+			});
+		},
 		{
-			facts,
 			optimization: options.optimization,
 			coreVerification: options.coreVerification,
 			coreInstrumentation: options.coreInstrumentation,

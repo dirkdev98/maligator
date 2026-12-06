@@ -190,6 +190,7 @@ export interface CompiledBuildFrontend {
 	diagnostics: Array<CompilerDiagnostic>;
 	optimizationReport?: CoreOptimizationReport;
 	optimizationDetails?: ReturnType<typeof formatCoreOptimizationReport>;
+	/** Profiled builds only, since the plan's certificate retains the Core program. */
 	optimizationPlan?: CoreOptimizationPlan;
 	/** Graph closure evidence, retained with the validated frontend inputs. */
 	closure: ProgramClosureCertificate;
@@ -1076,7 +1077,9 @@ function prepareBuildFrontend(
 			phases,
 			(report, plan) => {
 				optimizationReport = report;
-				optimizationPlan = plan;
+				// The plan's certificate keeps the whole Core program alive through
+				// emission and the native build; only compiler profiles read it.
+				if (options.profile === true) optimizationPlan = plan;
 			},
 		);
 		loadProgramImage = () => programImage;
@@ -1330,7 +1333,7 @@ function compileProgramImage(
 	};
 	const runPhase = coreOptions.runPhase!;
 	return compileConstructedCoreToProgramImage(
-		constructSemanticProgramCore(takeSemantic(), coreOptions, runPhase),
+		() => constructSemanticProgramCore(takeSemantic(), coreOptions, runPhase),
 		coreOptions,
 		runPhase,
 	);

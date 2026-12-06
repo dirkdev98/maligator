@@ -133,7 +133,7 @@ test("origin-only Core metadata edits survive runtime lowering and publication",
 		updated++;
 	}
 	expect(updated).toBe(1);
-	const image = compileConstructedCoreToProgramImage(constructed, {
+	const image = compileConstructedCoreToProgramImage(() => constructed, {
 		profile: true,
 		optimization: "development",
 	});

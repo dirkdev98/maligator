@@ -3,7 +3,10 @@ import { CoreFunctionBuilder } from "../src/compiler/core/core-builder.ts";
 import { verifyCoreProgram } from "../src/compiler/core/core-ir-verifier.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
-import { analyzeClosureCaptureValues } from "../src/compiler/target/analyze-closure-capture-values.ts";
+import {
+	applyClosureCaptureValues,
+	planClosureCaptureValues,
+} from "../src/compiler/target/analyze-closure-capture-values.ts";
 import { analyzeClosureCaptures } from "../src/compiler/target/analyze-closure-captures.ts";
 import { compactCaptureStorage } from "../src/compiler/target/compact-capture-storage.ts";
 import { createConservativeNativePlan } from "../src/compiler/target/program-image.ts";
@@ -33,6 +36,13 @@ const base = compileSemanticProgramToProgramImage(
 	analyzeSourceAndRunSemanticAnalysis("globalThis.result = 1;", "/capture-values.js"),
 );
 
+function analyzeClosureCaptureValues(
+	image: ProgramImage,
+	execution: Parameters<typeof planClosureCaptureValues>[0],
+): ProgramImage {
+	return applyClosureCaptureValues(image, planClosureCaptureValues(execution));
+}
+
 function proof(
 	shape: Shape,
 	options: {
@@ -41,6 +51,8 @@ function proof(
 		relocated?: boolean;
 		strict?: boolean;
 		unrelatedDynamic?: boolean;
+		/** Dynamic scope that only the bytecode of this function shows. */
+		bytecodeDynamic?: "owner" | "unrelated";
 	} = {},
 ) {
 	const program = analysisProgram();
@@ -140,6 +152,19 @@ function proof(
 		unrelated.setTerminator(body, { kind: "return", value });
 		unrelated.finish(body);
 	}
+	let unrelatedBytecode: number | undefined;
+	if (options.bytecodeDynamic === "unrelated") {
+		const unrelated = new CoreFunctionBuilder(program, { parameterCount: 1 });
+		const body = unrelated.createBlock([{}]);
+		unrelated.setTerminator(body, {
+			kind: "return",
+			value: unrelated.blockParameterValue(body, 0),
+		});
+		unrelated.finish(body);
+		unrelatedBytecode = unrelated.functionId;
+	}
+	const dynamicBytecode =
+		options.bytecodeDynamic === "owner" ? owner.functionId : unrelatedBytecode;
 	if (shape === "sibling-write" || shape === "other-creator") {
 		const sibling = new CoreFunctionBuilder(program);
 		const body = sibling.createBlock();
@@ -165,8 +190,9 @@ function proof(
 		strict: options.strict ?? true,
 		capturedCount: id === owner.functionId ? 3 : 0,
 		registerCount: 1,
-		instructions:
-			id === leaf.functionId
+		instructions: [
+			...(id === dynamicBytecode ? [{ opcode: "WITH_EXIT" as const }] : []),
+			...(id === leaf.functionId
 				? [
 						{
 							opcode: "LOAD_CAPTURED" as const,
@@ -179,7 +205,8 @@ function proof(
 				: [
 						{ opcode: "CREATE_FUNCTION" as const, dst: 0, functionIndex: leafIndex },
 						{ opcode: "RETURN" as const, value: 0 },
-					],
+					]),
+		],
 	}));
 	const image: ProgramImage = {
 		...base,
@@ -301,6 +328,29 @@ describe("persistent immutable closure capture proof", () => {
 			fact: false,
 			unrelatedDynamic: true,
 		});
+		expect(analyzeClosureCaptureValues(image, execution)).toBe(image);
+	});
+
+	it("keeps mutable bindings when only the bytecode shows dynamic scope", () => {
+		const { image, execution } = proof("valid", {
+			fact: false,
+			bytecodeDynamic: "unrelated",
+		});
+		expect(analyzeClosureCaptureValues(image, execution)).toBe(image);
+	});
+
+	it("copies source-immutable bindings past unrelated dynamic bytecode", () => {
+		const { image, execution, leafIndex } = proof("valid", {
+			bytecodeDynamic: "unrelated",
+		});
+		expect(
+			analyzeClosureCaptureValues(image, execution).runtime.functions[leafIndex]!
+				.closureCaptureValues,
+		).toBeDefined();
+	});
+
+	it("keeps owning cells when the owner bytecode has dynamic scope", () => {
+		const { image, execution } = proof("valid", { bytecodeDynamic: "owner" });
 		expect(analyzeClosureCaptureValues(image, execution)).toBe(image);
 	});
 

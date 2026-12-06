@@ -1,5 +1,11 @@
+import type { CoreCompilationContext } from "../core/core-compilation.ts";
+import type { SealedCoreProgram } from "../core/core-ir.ts";
 import { verificationEnabled } from "../shared/debug-env.ts";
-import { analyzeClosureCaptureValues } from "./analyze-closure-capture-values.ts";
+import type { ClosureCaptureValuePlan } from "./analyze-closure-capture-values.ts";
+import {
+	applyClosureCaptureValues,
+	planClosureCaptureValues,
+} from "./analyze-closure-capture-values.ts";
 import { analyzeClosureCaptures } from "./analyze-closure-captures.ts";
 import { compactCaptureStorage } from "./compact-capture-storage.ts";
 import type { ExecutionProgram } from "./execution-ir.ts";
@@ -10,12 +16,36 @@ import { lowerVerifiedExecutionToProgramImage } from "./program-image.ts";
 import type { RuntimeImageSource } from "./runtime-image.ts";
 import { verifyNativeExecutionProgram } from "./verify-native-execution.ts";
 
+/** Verified targets with every Core-derived input image lowering needs, and no Core program. */
+export interface ProgramImageTargets {
+	readonly execution: RuntimeImageSource;
+	readonly native: RuntimeImageSource;
+	readonly closureCaptureValues: ClosureCaptureValuePlan;
+	/** Profiled images resolve source origins on Core; only they keep it alive. */
+	readonly profileCore?: SealedCoreProgram;
+}
+
 /** Lower a structurally mutable execution target to the complete native product contract. */
 export function lowerExecutionToProgramImage(
 	program: ExecutionProgram,
 	nativeProgram: NativeProgram,
 	profile = false,
 ): ProgramImage {
+	return lowerProgramImageTargets(() =>
+		prepareProgramImageTargets(program, nativeProgram, profile),
+	);
+}
+
+/**
+ * Finish every Core analysis image lowering needs, then detach both targets from
+ * Core. Callers that drop the Core program afterwards keep it out of image
+ * lowering and emission, the compiler's largest live heap.
+ */
+export function prepareProgramImageTargets(
+	program: ExecutionProgram,
+	nativeProgram: NativeProgram,
+	profile = false,
+): ProgramImageTargets {
 	if (nativeProgram.kind !== "native" || nativeProgram.core !== program.core)
 		throw new Error(
 			"Native image requires independent lowering of the same Core program",
@@ -24,19 +54,81 @@ export function lowerExecutionToProgramImage(
 		verifyNativeExecutionProgram(program);
 		verifyNativeExecutionProgram(nativeProgram);
 	}
-	const image = lowerVerifiedExecutionToProgramImage(
-		program,
-		nativeProgram,
-		profile ? program.core : undefined,
+	return {
+		...detachCoreTargets(program, nativeProgram),
+		closureCaptureValues: planClosureCaptureValues(program),
+		...(profile ? { profileCore: program.core } : {}),
+	};
+}
+
+/**
+ * Replace both targets' Core program with the tables image lowering reads. Target
+ * verification consumes the unreachable-copy certificates; their entry plans are
+ * keys of proofs that otherwise keep the entire Core program alive.
+ */
+export function detachCoreTargets(
+	execution: ExecutionProgram,
+	native: NativeProgram,
+): { execution: RuntimeImageSource; native: RuntimeImageSource } {
+	const {
+		stringConstants,
+		bigintConstants,
+		literalTemplateData,
+		sourcePositions,
+		globalCount,
+	} = execution.core;
+	const core = {
+		stringConstants,
+		bigintConstants,
+		literalTemplateData,
+		sourcePositions,
+		globalCount,
+	};
+	const functions = native.functions.map((fn) =>
+		fn.directEntries.some((entry) => entry.unreachableCopies !== undefined)
+			? {
+					...fn,
+					directEntries: fn.directEntries.map(
+						({ unreachableCopies: _proof, ...entry }) => entry,
+					),
+				}
+			: fn,
 	);
-	return lowerNativeStorage(
-		analyzeClosureCaptures(
-			compactCaptureStorage(analyzeClosureCaptureValues(image, program), program.context),
-			program.context,
+	return {
+		execution: { ...execution, core },
+		native: { ...native, core, functions },
+	};
+}
+
+/**
+ * Lower prepared targets to the complete native product contract. Verified
+ * lowering is their last reader, so a caller that hands them over through
+ * `takeTargets` and keeps no reference spares native storage planning their heap.
+ */
+export function lowerProgramImageTargets(
+	takeTargets: () => ProgramImageTargets,
+): ProgramImage {
+	const { image, context } = lowerVerifiedTargets(takeTargets);
+	return withModuleInterfaces(
+		lowerNativeStorage(
+			analyzeClosureCaptures(compactCaptureStorage(image, context), context),
+			// The native runtime scans its C stacks; Wasm emission relowers with precise roots.
+			"conservative",
 		),
-		// The native runtime scans its C stacks; Wasm emission relowers with precise roots.
-		"conservative",
+		context,
 	);
+}
+
+function lowerVerifiedTargets(takeTargets: () => ProgramImageTargets): {
+	image: ProgramImage;
+	context: CoreCompilationContext;
+} {
+	const { execution, native, closureCaptureValues, profileCore } = takeTargets();
+	const image = lowerVerifiedExecutionToProgramImage(execution, native, profileCore);
+	return {
+		image: applyClosureCaptureValues(image, closureCaptureValues),
+		context: execution.context,
+	};
 }
 
 /** Materialize verified overlay targets with the lexical storage available after wire decoding. */
@@ -45,10 +137,19 @@ export function lowerPortableOverlayToProgramImage(
 	native: RuntimeImageSource,
 ): ProgramImage {
 	// Copied captures come from bytecode loads, which already keep those physical slots live.
-	const image = compactCaptureStorage(
-		lowerVerifiedExecutionToProgramImage(program, native),
+	return withModuleInterfaces(
+		compactCaptureStorage(
+			lowerVerifiedExecutionToProgramImage(program, native),
+			program.context,
+		),
 		program.context,
 	);
-	const interfaces = program.context.data.moduleLinks?.interfaces;
+}
+
+function withModuleInterfaces(
+	image: ProgramImage,
+	context: CoreCompilationContext,
+): ProgramImage {
+	const interfaces = context.data.moduleLinks?.interfaces;
 	return interfaces === undefined ? image : { ...image, moduleInterfaces: interfaces };
 }

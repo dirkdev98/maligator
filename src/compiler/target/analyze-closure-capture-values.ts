@@ -37,19 +37,35 @@ function firstInput(fn: CoreFunctionStore, instruction: CoreInstructionId): Core
 }
 
 /**
+ * Read-only leaf closures proven on sealed Core, by execution function index.
+ * `applyClosureCaptureValues` completes each proof against the bytecode, so
+ * image lowering runs after the Core program is gone.
+ */
+export interface ClosureCaptureValuePlan {
+	readonly leaves: ReadonlyMap<number, ClosureCaptureLeaf>;
+}
+
+interface ClosureCaptureLeaf {
+	readonly ownerFunctionIndex: number;
+	readonly capturedIndices: ReadonlySet<number>;
+	/** Some slot is not source-immutable, so the proof needs every writer visible. */
+	readonly needsCompleteWriters: boolean;
+}
+
+/**
  * Prove immutable snapshots on sealed Core, before physical capture-slot removal.
  * A source const fact alone is insufficient: initialization must precede every
  * creation of this particular closure, and no later execution can reset its cell.
  * The bytecode retains its original loads and owner layout as the generic fallback.
  */
-export function analyzeClosureCaptureValues(
-	image: ProgramImage,
+export function planClosureCaptureValues(
 	program: Pick<ExecutionProgram, "core" | "context" | "functionMap">,
-): ProgramImage {
+): ClosureCaptureValuePlan {
 	const { core, context, functionMap } = program;
+	const leaves = new Map<number, ClosureCaptureLeaf>();
 	const sourceClosed = context.facts.closure.sourceClosure.kind === "known";
 	const immutable = new Set(context.data.sourceImmutableCapturedSlots.map(captureKey));
-	if (!sourceClosed && immutable.size === 0) return image;
+	if (!sourceClosed && immutable.size === 0) return { leaves };
 	const live = functionMap.executionToCore;
 	const creations = new Map<number, Array<Site>>();
 	const stores = new Map<string, Array<Site>>();
@@ -80,11 +96,9 @@ export function analyzeClosureCaptureValues(
 			}
 		}
 	}
-	for (const [index, fn] of image.runtime.functions.entries())
-		if (fn.instructions.some((instruction) => instruction.opcode.startsWith("WITH_")))
-			dynamic.add(live[index]!);
 	// Dynamic scope can hide writes from the ordinary store scan. Source const and
 	// self bindings remain immutable even when unrelated runtime code is unknown.
+	// Dynamic bytecode the Core scan cannot see is rejected when the plan applies.
 	const completeWriters = sourceClosed && dynamic.size === 0;
 	const flows = new Map<CoreFunctionId, CoreControlFlow>();
 	const flow = (functionId: CoreFunctionId) => {
@@ -218,9 +232,7 @@ export function analyzeClosureCaptureValues(
 		initializers.set(key, initialized);
 		return initialized;
 	};
-	let changed = false;
-	const functions = image.runtime.functions.map((runtime, executionIndex) => {
-		const id = functionMap.executionToCore[executionIndex]!;
+	const leafOf = (id: CoreFunctionId): ClosureCaptureLeaf | undefined => {
 		const fn = core.function(id);
 		const sites = creations.get(id);
 		if (
@@ -233,7 +245,7 @@ export function analyzeClosureCaptureValues(
 			fn.metadata.capturedCount !== 0 ||
 			fn.metadata.mappedArgumentSlots.length > 0
 		)
-			return runtime;
+			return undefined;
 		const captured = new Map<string, Capture>();
 		for (const instruction of fn.instructionIds()) {
 			if (fn.instructionKind(instruction) !== "operation") continue;
@@ -245,13 +257,13 @@ export function analyzeClosureCaptureValues(
 				opcode.startsWith("env") ||
 				opcode.startsWith("with")
 			)
-				return runtime;
+				return undefined;
 			if (opcode === "loadCaptured") {
 				const slot = capture(fn, instruction);
 				captured.set(captureKey(slot), slot);
 			}
 		}
-		if (captured.size === 0 || captured.size > 16) return runtime;
+		if (captured.size === 0 || captured.size > 16) return undefined;
 		const ownerId = captured.values().next().value!.owner;
 		if (
 			ownerId < 0 ||
@@ -259,7 +271,7 @@ export function analyzeClosureCaptureValues(
 			[...captured.values()].some((slot) => slot.owner !== ownerId) ||
 			sites.some((site) => site.caller !== ownerId)
 		)
-			return runtime;
+			return undefined;
 		const owner = core.function(ownerId as CoreFunctionId);
 		if (
 			[...captured.values()].some((slot) => {
@@ -270,9 +282,47 @@ export function analyzeClosureCaptureValues(
 				);
 			})
 		)
-			return runtime;
+			return undefined;
 		const ownerFunctionIndex = functionMap.coreToExecution[ownerId];
-		if (ownerFunctionIndex === undefined || ownerFunctionIndex < 0) return runtime;
+		if (ownerFunctionIndex === undefined || ownerFunctionIndex < 0) return undefined;
+		return {
+			ownerFunctionIndex,
+			capturedIndices: new Set([...captured.values()].map((slot) => slot.index)),
+			needsCompleteWriters: [...captured.keys()].some((key) => !immutable.has(key)),
+		};
+	};
+	for (const [executionIndex, id] of functionMap.executionToCore.entries()) {
+		const leaf = leafOf(id);
+		if (leaf !== undefined) leaves.set(executionIndex, leaf);
+	}
+	return { leaves };
+}
+
+/**
+ * Attach planned capture values to leaves whose bytecode still meets the plan.
+ * Bytecode with dynamic scope invalidates the same proofs it would have refuted
+ * on Core: its own function, the slot owner, and proofs relying on every writer.
+ */
+export function applyClosureCaptureValues(
+	image: ProgramImage,
+	plan: ClosureCaptureValuePlan,
+): ProgramImage {
+	if (plan.leaves.size === 0) return image;
+	const dynamic = new Set<number>();
+	for (const [index, fn] of image.runtime.functions.entries())
+		if (fn.instructions.some((instruction) => instruction.opcode.startsWith("WITH_")))
+			dynamic.add(index);
+	let changed = false;
+	const functions = image.runtime.functions.map((runtime, executionIndex) => {
+		const leaf = plan.leaves.get(executionIndex);
+		if (
+			leaf === undefined ||
+			dynamic.has(executionIndex) ||
+			dynamic.has(leaf.ownerFunctionIndex) ||
+			(leaf.needsCompleteWriters && dynamic.size > 0)
+		)
+			return runtime;
+		const { ownerFunctionIndex, capturedIndices } = leaf;
 		// Lowering must preserve the complete read-only leaf contract. Keep only
 		// slots actually read by emitted instructions after unreachable blocks vanish.
 		const values = new Map<number, ClosureCaptureValue>();
@@ -288,7 +338,7 @@ export function analyzeClosureCaptureValues(
 			if (instruction.opcode !== "LOAD_CAPTURED") continue;
 			if (
 				instruction.ownerFunctionIndex !== ownerFunctionIndex ||
-				!captured.has(captureKey({ owner: ownerId, index: instruction.index }))
+				!capturedIndices.has(instruction.index)
 			)
 				return runtime;
 			values.set(instruction.index, {

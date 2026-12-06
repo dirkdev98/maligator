@@ -10,11 +10,17 @@ import { ensureCompilerWire } from "./compiler-bake.ts";
 import { compilerProducerDigestsForRoot } from "./compiler-cache-identity.ts";
 import { stripCompactTypes } from "./compiler/frontend/compact-type-strip.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "./compiler/frontend/semantic-program.ts";
-import { compileSemanticProgramToProgramImage } from "./compiler/pipeline/compile-core.ts";
+import type {
+	CompileCoreOptions,
+	CompileCorePhase,
+} from "./compiler/pipeline/compile-core-common.ts";
+import { constructSemanticProgramCore } from "./compiler/pipeline/compile-core-common.ts";
+import { compileConstructedCoreToProgramImage } from "./compiler/pipeline/compile-core.ts";
 import { workerRootEntries } from "./compiler/pipeline/compile-worker-images.ts";
 import { compilerProgramFactsFromConfig } from "./compiler/shared/compiler-facts.ts";
 import { emitProgramTranslationUnits } from "./compiler/target/emit-program-image.ts";
 import { emitWorkerRegistryTranslationUnit } from "./compiler/target/emit-worker-images.ts";
+import type { ProgramImage } from "./compiler/target/program-image.ts";
 import { buildLocalBinary } from "./local-build.ts";
 import { resolveNativeBuildContext } from "./native-build-context.ts";
 import { nativeSourcePath } from "./native-source-path.ts";
@@ -166,23 +172,34 @@ function emitProductCliTranslationUnits(
 	progress: (message: string) => void,
 ): {
 	units: ReturnType<typeof emitProgramTranslationUnits>;
-	definition: ReturnType<typeof compileSemanticProgramToProgramImage>;
+	definition: ProgramImage;
 } {
 	progress("analyzing and compiling the product CLI");
-	const semanticProgram = loadEntrypointAndRunSemanticAnalysis(
-		path.join(repositoryRoot, "src/product-cli-entry.mts"),
-		{ buildConfig: config, stripTypes: stripCompactTypes },
-	);
-	const definition = compileSemanticProgramToProgramImage(semanticProgram, {
+	const runPhase = <T>(phase: CompileCorePhase, run: () => T): T => {
+		progress(`product CLI ${phase}`);
+		const result = run();
+		progress(`product CLI ${phase} complete`);
+		return result;
+	};
+	const coreOptions: CompileCoreOptions = {
 		facts: compilerProgramFactsFromConfig(config),
 		profile,
-		runPhase: (phase, run) => {
-			progress(`product CLI ${phase}`);
-			const result = run();
-			progress(`product CLI ${phase} complete`);
-			return result;
+		runPhase,
+	};
+	let workerEntries: ReturnType<typeof workerRootEntries> = [];
+	const definition = compileConstructedCoreToProgramImage(
+		// The semantic program dies with this frame, before Core optimization.
+		() => {
+			const semantic = loadEntrypointAndRunSemanticAnalysis(
+				path.join(repositoryRoot, "src/product-cli-entry.mts"),
+				{ buildConfig: config, stripTypes: stripCompactTypes },
+			);
+			workerEntries = workerRootEntries(semantic.graph ?? {});
+			return constructSemanticProgramCore(semantic, coreOptions, runPhase);
 		},
-	});
+		coreOptions,
+		runPhase,
+	);
 	progress("embedding product CLI assets");
 	const declarations = embedDeclarationsOf([definition.runtime]);
 	const assets = collectEmbeddedAssets(declarations);
@@ -196,7 +213,6 @@ function emitProductCliTranslationUnits(
 	// The baked eval compiler already links these bytes; the asset reuses that symbol.
 	compilerWire.files[0]!.embeddedSymbol = "mal_compiler_wire_data";
 	progress("emitting the product CLI translation units");
-	const graph = semanticProgram.graph;
 	return {
 		units: [
 			...emitProgramTranslationUnits(definition, {
@@ -206,7 +222,7 @@ function emitProductCliTranslationUnits(
 				toolchainBridge: true,
 			}),
 			emitWorkerRegistryTranslationUnit(
-				workerRootEntries(graph ?? {}).map((entry) => ({
+				workerEntries.map((entry) => ({
 					entry,
 					imageSymbol: "mal_runtime_image",
 				})),

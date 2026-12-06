@@ -1,12 +1,22 @@
-import type { ConstructedCoreCompilation } from "../core/core-compilation.ts";
+import type {
+	ConstructedCoreCompilation,
+	CoreCompilation,
+} from "../core/core-compilation.ts";
 import { lowerPrivateRestIteration } from "../core/core-rest-iteration.ts";
 import type { SemanticProgram } from "../frontend/semantic-analysis.ts";
+import type { ExecutionProgram } from "../target/execution-ir.ts";
 import type { CoreTargetPreparation } from "../target/lower-core-target.ts";
 import { prepareCoreCompilationToTargets } from "../target/lower-core-target.ts";
 import { lowerCoreCompilationToExecution } from "../target/lower-native-execution.ts";
-import { lowerExecutionToProgramImage } from "../target/lower-native-program-image.ts";
+import type { ProgramImageTargets } from "../target/lower-native-program-image.ts";
+import {
+	detachCoreTargets,
+	lowerProgramImageTargets,
+	prepareProgramImageTargets,
+} from "../target/lower-native-program-image.ts";
 import { lowerCoreCompilationToNativeProgram } from "../target/lower-native.ts";
 import { mappedFunctionArrayCallHints } from "../target/mapped-function-array-hints.ts";
+import type { NativeProgram } from "../target/native-ir.ts";
 import type { ProgramImage } from "../target/program-image.ts";
 import type { RuntimeImageSource } from "../target/runtime-image.ts";
 import type { CompileCoreOptions, CompileCorePhase } from "./compile-core-common.ts";
@@ -24,93 +34,95 @@ export function compileSemanticProgramToProgramImage(
 ): ProgramImage {
 	const runPhase =
 		options.runPhase ?? (<T>(_phase: CompileCorePhase, run: () => T): T => run());
-	const optimized = optimizeSemanticProgramToCore(
-		semantic,
+	return compileCoreToProgramImage(
+		() =>
+			optimizeSemanticProgramToCore(
+				semantic,
+				options,
+				runPhase,
+				options.privateRestIteration ?? lowerPrivateRestIteration,
+			),
 		options,
 		runPhase,
-		options.privateRestIteration ?? lowerPrivateRestIteration,
 	);
-	return lowerOptimizedCoreToProgramImage(optimized, options, runPhase);
 }
 
+/**
+ * Compile the Core that `constructCore` returns. The pipeline calls it so that
+ * only its own frames hold the Core program, which dies before image lowering.
+ */
 export function compileConstructedCoreToProgramImage(
-	core: ConstructedCoreCompilation,
+	constructCore: () => ConstructedCoreCompilation,
 	options: CompileCoreOptions = {},
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T = options.runPhase ??
 		(<T>(_phase: CompileCorePhase, run: () => T): T => run()),
 ): ProgramImage {
-	const optimized = optimizeConstructedCore(
-		core,
+	return compileCoreToProgramImage(
+		() =>
+			optimizeConstructedCore(
+				constructCore(),
+				options,
+				runPhase,
+				options.privateRestIteration ?? lowerPrivateRestIteration,
+			),
 		options,
 		runPhase,
-		options.privateRestIteration ?? lowerPrivateRestIteration,
 	);
-	return lowerOptimizedCoreToProgramImage(optimized, options, runPhase);
 }
 
 /** Verify both targets and carry only the Core tables their wire overlay uses. */
 export function compileConstructedCoreToOverlayTargets(
-	core: ConstructedCoreCompilation,
+	constructCore: () => ConstructedCoreCompilation,
 	options: CompileCoreOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 ): { execution: RuntimeImageSource; native: RuntimeImageSource } {
-	const optimized = optimizeConstructedCore(
-		core,
+	return lowerCoreToTargets(
+		() =>
+			optimizeConstructedCore(
+				constructCore(),
+				options,
+				runPhase,
+				options.privateRestIteration ?? lowerPrivateRestIteration,
+			),
 		options,
 		runPhase,
-		options.privateRestIteration ?? lowerPrivateRestIteration,
+		detachCoreTargets,
 	);
-	const { execution, native } = lowerOptimizedCoreToTargets(optimized, options, runPhase);
-	const {
-		stringConstants,
-		bigintConstants,
-		literalTemplateData,
-		sourcePositions,
-		globalCount,
-	} = optimized.program;
-	const tables = {
-		stringConstants,
-		bigintConstants,
-		literalTemplateData,
-		sourcePositions,
-		globalCount,
-	};
-	// These certificates are consumed by target verification. Their entry plans
-	// are keys of proofs that otherwise keep the entire Core program alive.
-	const functions = native.functions.map((fn) =>
-		fn.directEntries.some((entry) => entry.unreachableCopies !== undefined)
-			? {
-					...fn,
-					directEntries: fn.directEntries.map(
-						({ unreachableCopies: _proof, ...entry }) => entry,
-					),
-				}
-			: fn,
-	);
-	return {
-		execution: { ...execution, core: tables },
-		native: { ...native, core: tables, functions },
-	};
 }
 
-function lowerOptimizedCoreToProgramImage(
-	optimized: ReturnType<typeof optimizeConstructedCore>,
+function compileCoreToProgramImage(
+	optimize: () => CoreCompilation,
 	options: CompileCoreOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
 ): ProgramImage {
-	const { execution, native } = lowerOptimizedCoreToTargets(optimized, options, runPhase);
-	const image = runPhase("execution to image", () =>
-		lowerExecutionToProgramImage(execution, native, options.profile === true),
+	let targets: ProgramImageTargets | undefined = lowerCoreToTargets(
+		optimize,
+		options,
+		runPhase,
+		(execution, native) =>
+			prepareProgramImageTargets(execution, native, options.profile === true),
 	);
-	const interfaces = optimized.context.data.moduleLinks?.interfaces;
-	return interfaces === undefined ? image : { ...image, moduleInterfaces: interfaces };
+	return runPhase("execution to image", () =>
+		lowerProgramImageTargets(() => {
+			const prepared = targets!;
+			// Verified lowering is their last reader; native storage planning must not carry them.
+			targets = undefined;
+			return prepared;
+		}),
+	);
 }
 
-function lowerOptimizedCoreToTargets(
-	optimized: ReturnType<typeof optimizeConstructedCore>,
+/**
+ * Lower the Core that `optimize` returns to targets that `detach` separates from
+ * it. Only this frame holds the Core program, so it dies when the targets return.
+ */
+function lowerCoreToTargets<Targets>(
+	optimize: () => CoreCompilation,
 	options: CompileCoreOptions,
 	runPhase: <T>(phase: CompileCorePhase, run: () => T) => T,
-) {
+	detach: (execution: ExecutionProgram, native: NativeProgram) => Targets,
+): Targets {
+	const optimized = optimize();
 	const excludeGuardedDirectCalls =
 		options.coreOptimizationBenchmarkAblation?.family === "guarded-direct-call";
 	let preparation: CoreTargetPreparation | undefined;
@@ -127,11 +139,13 @@ function lowerOptimizedCoreToTargets(
 			excludeGuardedDirectCalls,
 		});
 	});
-	const native = runPhase("core to native", () =>
-		lowerCoreCompilationToNativeProgram(optimized, {
-			preparation,
-			excludeGuardedDirectCalls,
-		}),
+	return runPhase("core to native", () =>
+		detach(
+			execution,
+			lowerCoreCompilationToNativeProgram(optimized, {
+				preparation,
+				excludeGuardedDirectCalls,
+			}),
+		),
 	);
-	return { execution, native };
 }

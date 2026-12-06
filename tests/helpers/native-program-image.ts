@@ -1,4 +1,7 @@
-import { analyzeClosureCaptureValues } from "../../src/compiler/target/analyze-closure-capture-values.ts";
+import {
+	applyClosureCaptureValues,
+	planClosureCaptureValues,
+} from "../../src/compiler/target/analyze-closure-capture-values.ts";
 import { analyzeClosureCaptures } from "../../src/compiler/target/analyze-closure-captures.ts";
 import { compactCaptureStorage } from "../../src/compiler/target/compact-capture-storage.ts";
 import type { ExecutionProgram } from "../../src/compiler/target/execution-ir.ts";
@@ -15,13 +18,13 @@ export function lowerExecutionFixtureToProgramImage(
 	return lowerNativeStorage(
 		analyzeClosureCaptures(
 			compactCaptureStorage(
-				analyzeClosureCaptureValues(
+				applyClosureCaptureValues(
 					lowerVerifiedExecutionToProgramImage(
 						program,
 						program,
 						profile ? program.core : undefined,
 					),
-					program,
+					planClosureCaptureValues(program),
 				),
 				program.context,
 			),
