@@ -921,6 +921,38 @@ static __attribute__((noinline)) void mal_map_object_set_hinted_general(
     mal_map_storage_remember_entry(storage, entry);
 }
 
+/*
+ * set on small storage without dead entries, which would need compaction first. A key
+ * other than a string or BigInt is equal only to a key with its canonical bits, so one
+ * scan either finds its entry or proves it absent, without the general upsert's hint,
+ * compaction and domain planning. Insertion still joins the domain on the way in.
+ */
+static inline __attribute__((always_inline)) bool mal_map_object_set_small(
+    MalMapObject *map, MalValue key, MalValue value
+) {
+    MalMapStorage *storage = map->entries;
+    if ((storage != nullptr && (storage->payload != nullptr || storage->count != storage->size)) ||
+        mal_value_is_string(key) || mal_value_is_bigint(key)) {
+        return false;
+    }
+    u32 index = storage == nullptr ? 0
+        : mal_collection_small_find_bits(storage->small, storage->count, key);
+    if (storage == nullptr || index == storage->count) {
+        if (index == MAL_MAP_SMALL_CAPACITY) return false;
+        storage = mal_map_object_storage(map);
+        index = mal_map_insert_canonical(map, storage, key, mal_map_key_domain(key), false, 0, 0) - 1;
+        storage->small_values[index] = value;
+    } else {
+        mal_gc_write_barrier(storage->small_values[index]);
+        storage->small_values[index] = value;
+    }
+    storage->hint_key = key;
+    storage->entry_hint = index + 1;
+    mal_perf_collection_mutation(map, storage->size);
+    mal_gc_card(&map->object.header, value);
+    return true;
+}
+
 // Like the lookups, set takes any key; an int32 key on the storage set_probed takes skips
 // set_probed's canonical domain test.
 __attribute__((noinline)) void mal_map_object_set_hinted(
@@ -939,7 +971,9 @@ __attribute__((noinline)) void mal_map_object_set_hinted(
     } else if (key == MAL_VALUE_NEGATIVE_ZERO) {
         key = mal_value_from_f64(0.0);
     }
-    if (!mal_map_object_set_probed(map, key, value)) mal_map_object_set_hinted_general(map, key, value);
+    if (!mal_map_object_set_probed(map, key, value) && !mal_map_object_set_small(map, key, value)) {
+        mal_map_object_set_hinted_general(map, key, value);
+    }
 }
 
 void mal_map_object_set_canonical(MalMapObject *map, MalValue key, MalValue value) {

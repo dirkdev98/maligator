@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -75,4 +75,18 @@ describe("guarded direct Map and Set dispatch", () => {
 		expect(icLine).toBeDefined();
 		expect(field(icLine ?? "", "load_collection_size_hits")).toBeGreaterThan(0);
 	});
+
+	it("keeps small Map sets exact for canonical, identity and mixed keys", () => {
+		const smallFixture = "tests/local/map-small-set.js";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture: smallFixture,
+			name: "map-small-set",
+			outDir,
+		});
+		const expected = execFileSync(process.execPath, [smallFixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+		}
+	}, 600_000);
 });
