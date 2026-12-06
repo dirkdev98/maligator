@@ -7,6 +7,7 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
+	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -138,3 +139,36 @@ describe.each([fixture, commonjsFixture])("private record columns in %s", (fixtu
 		}
 	});
 });
+
+it("scalar-replaces private record arrays while preserving observed record identity", () => {
+	const fixture = "tests/local/private-record-array.mjs";
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "private-record-array",
+		outDir,
+		mainFile: HOST_MAIN,
+		production: true,
+		toolchainBridge: false,
+		config: resolveBuildConfig({}),
+	});
+	for (const name of ["mutate", "replace"]) {
+		const fn = pair.programImage.native.functions.find(
+			(fn) =>
+				String.fromCharCode(
+					...(pair.programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
+				) === name,
+		);
+		expect(fn, name).toBeDefined();
+		expect(
+			fn!.body.instructions.some((op) => op.opcode === "CREATE_OBJECT_SHAPED"),
+			name,
+		).toBe(false);
+	}
+	const env = { ...STRESS_ENV, RECORD_ARRAY_ITERATIONS: "23" };
+	const expected = execFileSync(process.execPath, [fixture], {
+		encoding: "utf8",
+		env: { ...process.env, ...env },
+	});
+	for (const binary of [pair.compiled, pair.interpreted])
+		expect(runToStdout(binary, { env })).toBe(expected);
+}, 600000);

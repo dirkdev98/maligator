@@ -96,6 +96,7 @@ import {
 } from "./core-primitive-operations.ts";
 import { coreModulePrivateNames } from "./core-private-names.ts";
 import type { CoreModulePrivateNameIndex } from "./core-private-names.ts";
+import { splitPrivateRecordArrays } from "./core-record-arrays.ts";
 import {
 	selectStaticPropertyReads,
 	foldStaticBindingConstants,
@@ -2938,6 +2939,7 @@ export const CORE_PROVENANCE_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineExactCollectionAccesses,
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
+	splitPrivateRecordArrays,
 	scalarReplaceContainedAggregates,
 	eliminateUnusedMemoryBlockParameters,
 	sinkConditionalObjectAllocations,
@@ -2973,6 +2975,7 @@ export const CORE_MEMORY_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineExactCollectionAccesses,
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
+	splitPrivateRecordArrays,
 	scalarReplaceContainedAggregates,
 	eliminateUnusedMemoryBlockParameters,
 	sinkConditionalObjectAllocations,
