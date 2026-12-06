@@ -18,6 +18,9 @@ interface Scenario {
 	result?: string;
 	observations: Array<Observation>;
 	async?: boolean;
+	// The raw result differs between runs, such as a clock or random number, so
+	// consumers and carried forms see only its type.
+	volatile?: boolean;
 	imports?: string;
 	files?: Record<string, string>;
 }
@@ -4946,9 +4949,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		const name = `ctxAsyncRead${i}`;
 		const asyncSetup = scenario.async ? asyncPath.render?.(name, call) : undefined;
 		const read = `${scenario.async ? "await " : ""}${asyncSetup ? `${name}(i)` : call}`;
-		const fold = consumer.fold(part.result, `ctxPrevious${i}`);
+		const value = scenario.volatile ? `typeof ${part.result}` : part.result;
+		const fold = consumer.fold(value, `ctxPrevious${i}`);
 		return {
 			...part,
+			value,
 			asyncSetup,
 			read,
 			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
@@ -4970,7 +4975,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...parts.flatMap((p) => (p.asyncSetup ? [p.asyncSetup] : [])),
 		...tracked.map(({ form }) => form.setup),
 	];
-	const carriedSteps = tracked.map(({ form }) => form.step(parts.map((p) => p.result)));
+	const carriedSteps = tracked.map(({ form }) => form.step(parts.map((p) => p.value)));
 	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
 	if (recipe && recipe.length !== choices.length)
 		throw new Error("Invalid reduction recipe for seed");

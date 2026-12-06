@@ -18,6 +18,8 @@ interface Behavior {
 	fresh?: boolean;
 	async?: boolean;
 	consume?: boolean;
+	// The raw result differs between runs, so `result` must project it to a stable value.
+	volatile?: boolean;
 }
 interface Member extends Behavior {
 	section: Section;
@@ -253,11 +255,14 @@ math("asin asinh atan atanh cbrt cos cosh exp expm1 log1p sin sinh sqrt tan tanh
 math("atan2", ["exactZero", "exactOne"]);
 math("pow", ["number", "exactZero"]);
 math("hypot", ["exactZero", "exactZero"]);
-math("random", [], { result: 'typeof result === "number" && result >= 0 && result < 1' });
+math("random", [], {
+	result: 'typeof result === "number" && result >= 0 && result < 1',
+	volatile: true,
+});
 math.exclude("sumPrecise", oracleUnavailable);
 constructor("numeric", "Date", ["iso"], times);
 const date = owner("numeric", "Date");
-date("now", [], { result: "Number.isSafeInteger(result)" });
+date("now", [], { result: "Number.isSafeInteger(result)", volatile: true });
 date("parse", ["iso"]);
 date("UTC", ["length", "index", "index"]);
 const datePrototype = owner("numeric", "Date.prototype", "date");

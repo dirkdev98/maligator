@@ -475,6 +475,40 @@ it.each(scenarioKinds)(
 	},
 );
 
+it("repeats a clock read's consumed and carried checksums across runs", () => {
+	const consumerDimension = shapeTables.indexOf(resultConsumers);
+	const valueReaders = [
+		{
+			slot: (p: Program) => p.shapeChoices![consumerDimension]!,
+			index: resultConsumers.findIndex((c) => c.name === "typeof-dispatch"),
+		},
+		{
+			slot: (p: Program) => carriedSlot(p, 0),
+			index: expressionForms.findIndex((f) => f.name === "ternary-logic"),
+		},
+		{
+			slot: (p: Program) => carriedSlot(p, 1),
+			index: stateForms.findIndex((f) => f.name === "threaded-result"),
+		},
+	];
+	for (const { slot, index } of valueReaders) {
+		const entry = generatedCases(131_072).find(
+			({ program }) =>
+				program.operation === "Date.now" && program.choices[slot(program)]! >= index,
+		);
+		if (!entry) throw new Error("No generated Date.now case reaches the value reader");
+		const recipe = [...entry.program.choices];
+		for (const shapeSlot of entry.program.shapeChoices!) recipe[shapeSlot] = 0;
+		recipe[slot(entry.program)] = index;
+		const program = generate(entry.seed, recipe);
+		const run = () => {
+			const { stdout, stderr } = execute(program, ["measure", "64", "128"]);
+			return [stdout, stderr.replaceAll(/^fuzz-time .*$/gm, "")];
+		};
+		expect(run(), program.shape).toEqual(run());
+	}
+});
+
 it.each([
 	{ seed: 1794745296, operation: "collect(false)", rejects: false },
 	{ seed: 1522723371, operation: "Promise.reject", rejects: true },

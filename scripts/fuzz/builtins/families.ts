@@ -107,6 +107,7 @@ for (const section of new Set(builtinMembers.map((m) => m.section))) {
 			);
 			return {
 				async: member.async,
+				volatile: member.volatile,
 				operation: call,
 				beforeRead: member.fresh ? 'trace = ""; prepare();' : 'trace = "";',
 				harness: snapshot,

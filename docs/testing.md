@@ -918,7 +918,9 @@ like an application than a benchmark:
 A shape evaluates the operation once and passes its value or exception through
 unchanged. Consumers, expressions and carried state inspect results only in ways
 that never run user code, such as `typeof` and a primitive's value, and never feed
-them back to an operation, so the case observes what the plain shape observes: a
+them back to an operation. A result that differs between runs, such as a clock or a
+random number, reaches them only through its `typeof`, so every observed checksum
+stays deterministic. The case observes what the plain shape observes: a
 `for` loop that calls `read()` directly, which returns the operation. Operations that
 mention `this`, `arguments` or `eval` skip contexts that move the operation into
 another function and call paths that call `read()` with another receiver. Each shape
