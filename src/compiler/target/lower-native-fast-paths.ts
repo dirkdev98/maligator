@@ -991,6 +991,29 @@ function propertyReadRegionPureInstruction(
 
 const PROPERTY_READ_REGION_WINDOW = 128;
 
+/** Opcodes after which a property read region's scan never falls through. */
+const PROPERTY_READ_REGION_STOPS: ReadonlySet<BytecodeInstruction["opcode"]> = new Set([
+	"JUMP",
+	"RETURN",
+	"THROW",
+	"LOAD_UNDECLARED",
+]);
+
+const furthestBranchTargetCache = new WeakMap<NativeBodyFacts, Int32Array>();
+
+/** Each instruction's furthest branch target in the body's branch sources, or -1. */
+function furthestBranchTargets(fn: BytecodeFunction, body: NativeBodyFacts): Int32Array {
+	const cached = furthestBranchTargetCache.get(body);
+	if (cached !== undefined) return cached;
+	const furthest = new Int32Array(fn.instructions.length).fill(-1);
+	for (const [target, sources] of body.branchSources)
+		for (const source of sources)
+			if (source >= 0 && source < furthest.length && target > furthest[source]!)
+				furthest[source] = target;
+	furthestBranchTargetCache.set(body, furthest);
+	return furthest;
+}
+
 function lowerPropertyReadRegion(
 	fn: BytecodeFunction,
 	firstIp: number,
@@ -1013,12 +1036,16 @@ function lowerPropertyReadRegion(
 	const loads = [{ ip: firstIp, instruction: first }];
 	const admitted = new Map([[firstIp, new Set([first.object])]]);
 	const claimed = [firstIp];
+	const branchReach = furthestBranchTargets(fn, body);
+	// The furthest instruction an admitted branch reaches.
+	let reach = branchReach[firstIp]!;
 	for (let ip = firstIp + 1; ip < limit; ip++) {
+		// Admission needs an admitted predecessor, so once neither the previous
+		// instruction nor an admitted branch reaches this far, nothing later qualifies.
+		if (reach < ip && !admitted.has(ip - 1)) break;
 		const sources = body.branchSources.get(ip) ?? [];
 		const previous = fn.instructions[ip - 1]!;
-		const fallsThrough = !["JUMP", "RETURN", "THROW", "LOAD_UNDECLARED"].includes(
-			previous.opcode,
-		);
+		const fallsThrough = !PROPERTY_READ_REGION_STOPS.has(previous.opcode);
 		// Every incoming edge must retain the admission; an unsafe arm poisons its join.
 		if (
 			body.externalEntries.has(ip) ||
@@ -1045,7 +1072,10 @@ function lowerPropertyReadRegion(
 			claimed.push(ip);
 			if (loads.length === 32) break;
 			aliases.delete(instruction.dst);
-			if (aliases.size > 0) admitted.set(ip, aliases);
+			if (aliases.size > 0) {
+				admitted.set(ip, aliases);
+				reach = Math.max(reach, branchReach[ip]!);
+			}
 			continue;
 		}
 		const forwardBranch =
@@ -1062,6 +1092,7 @@ function lowerPropertyReadRegion(
 		if (copiesReceiver && instruction.opcode === "MOVE") aliases.add(instruction.dst);
 		if (aliases.size === 0) continue;
 		admitted.set(ip, aliases);
+		reach = Math.max(reach, branchReach[ip]!);
 		claimed.push(ip);
 	}
 	if (loads.length < 2 || (loads.length === 2 && loads[1]!.ip === firstIp + 1)) {
@@ -1864,6 +1895,129 @@ export function numericLoopSupportsCheckedIntegers(
 	);
 }
 
+/** Whether some path from an entry reaches `target` without running `avoided`. */
+type NumericLoopBypass = (avoided: number, target: number) => boolean;
+
+const numericLoopBypassCache = new WeakMap<
+	NativeBodyFacts,
+	WeakMap<ReadonlyArray<BytecodeInstruction>, Array<NumericLoopBypass | undefined>>
+>();
+
+/**
+ * Reachability around a would-be loop header along the edges a loop's members follow,
+ * from function entry and every external entry. A handler is entered from the
+ * instructions it protects, so with `handled` the edges include those and a handler
+ * entry is not an entry of its own.
+ *
+ * Loop shapes ask it about each predecessor of each header. Rather than walk the
+ * function per header, each body records the lowest bound under which an entry reaches
+ * each instruction through lower instructions only, which answers for most
+ * predecessors before the header. Any other target searches backward, stopping at
+ * the header, until it meets an entry or an instruction the bound reaches; behind a
+ * back edge that search stays within the loop.
+ */
+function numericLoopBypass(
+	fn: BytecodeFunction,
+	body: NativeBodyFacts,
+	handled: boolean,
+): NumericLoopBypass {
+	let byInstructions = numericLoopBypassCache.get(body);
+	if (byInstructions === undefined) {
+		byInstructions = new WeakMap();
+		numericLoopBypassCache.set(body, byInstructions);
+	}
+	let cached = byInstructions.get(fn.instructions);
+	if (cached === undefined) {
+		cached = [];
+		byInstructions.set(fn.instructions, cached);
+	}
+	const slot = handled ? 1 : 0;
+	return (cached[slot] ??= computeNumericLoopBypass(fn, body, handled));
+}
+
+function computeNumericLoopBypass(
+	fn: BytecodeFunction,
+	body: NativeBodyFacts,
+	handled: boolean,
+): NumericLoopBypass {
+	const count = fn.instructions.length;
+	// Up to three successors per instruction: its handler, its jump target, the next one.
+	const successors = new Int32Array(3 * count).fill(-1);
+	const predecessorStart = new Int32Array(count + 1);
+	for (let ip = 0; ip < count; ip++) {
+		const instruction = fn.instructions[ip]!;
+		const handler = handled ? body.handlerTargets[ip] : undefined;
+		if (handler !== undefined && handler >= 0 && handler < count)
+			successors[3 * ip] = handler;
+		if (instruction.opcode !== "RETURN" && instruction.opcode !== "THROW") {
+			if (
+				(instruction.opcode === "JUMP" || instruction.opcode === "JUMP_IF") &&
+				instruction.targetIp >= 0 &&
+				instruction.targetIp < count
+			)
+				successors[3 * ip + 1] = instruction.targetIp;
+			if (instruction.opcode !== "JUMP" && ip + 1 < count)
+				successors[3 * ip + 2] = ip + 1;
+		}
+		for (let edge = 3 * ip; edge < 3 * ip + 3; edge++)
+			if (successors[edge] !== -1) predecessorStart[successors[edge]! + 1]!++;
+	}
+	for (let ip = 0; ip < count; ip++) predecessorStart[ip + 1]! += predecessorStart[ip]!;
+	const predecessors = new Int32Array(predecessorStart[count]!);
+	const fill = predecessorStart.slice(0, count);
+	for (let edge = 0; edge < successors.length; edge++)
+		if (successors[edge] !== -1)
+			predecessors[fill[successors[edge]!]!++] = Math.floor(edge / 3);
+	const entry = new Uint8Array(count);
+	if (count > 0) entry[0] = 1;
+	for (const ip of body.externalEntries)
+		if (ip < count && (!handled || !body.handlerEntries.has(ip))) entry[ip] = 1;
+	// The smallest bound such that an entry reaches the instruction through instructions
+	// no greater than it, so a path under any header above it avoids that header. An
+	// edge into a lower instruction keeps the current bound, and one into a higher
+	// instruction raises the bound to that instruction, so each instruction is settled
+	// once, in bound order.
+	const bound = new Int32Array(count).fill(count);
+	for (let ip = 0; ip < count; ip++) if (entry[ip] === 1) bound[ip] = ip;
+	const settle: Array<number> = [];
+	for (let level = 0; level < count; level++) {
+		if (bound[level] !== level) continue;
+		settle.push(level);
+		while (settle.length > 0) {
+			const ip = settle.pop()!;
+			for (let edge = 3 * ip; edge < 3 * ip + 3; edge++) {
+				const next = successors[edge]!;
+				if (next === -1) continue;
+				const raised = Math.max(level, next);
+				if (raised >= bound[next]!) continue;
+				bound[next] = raised;
+				if (raised === level) settle.push(next);
+			}
+		}
+	}
+	const seen = new Int32Array(count);
+	let stamp = 0;
+	return (avoided, target) => {
+		if (target === avoided || target >= count) return false;
+		if (bound[target]! < avoided) return true;
+		if (stamp === 0x7fffffff) {
+			seen.fill(0);
+			stamp = 0;
+		}
+		const search = ++stamp;
+		const pending = [target];
+		while (pending.length > 0) {
+			const ip = pending.pop()!;
+			if (ip === avoided || seen[ip] === search) continue;
+			if (entry[ip] === 1 || bound[ip]! < avoided) return true;
+			seen[ip] = search;
+			for (let edge = predecessorStart[ip]!; edge < predecessorStart[ip + 1]!; edge++)
+				pending.push(predecessors[edge]!);
+		}
+		return false;
+	};
+}
+
 export interface NativeNumericLoopShape {
 	readonly members: ReadonlySet<number>;
 	/** Members in an order that visits each after its forward predecessors within one iteration. */
@@ -1895,30 +2049,10 @@ export function numericLoopShape(
 	const predecessors = bytecodePredecessors(fn, body, header);
 	if (!predecessors.some((source) => source >= header)) return undefined;
 	// A back edge leaves an instruction that every path from an entry reaches through the
-	// header. A handler is entered from the instructions it protects, so with `handled`
-	// one whose protected code lies past the header is not an entry of its own.
-	const outside = new Uint8Array(fn.instructions.length);
-	const pending = [
-		0,
-		...[...body.externalEntries].filter((ip) => !handled || !body.handlerEntries.has(ip)),
-	];
-	while (pending.length > 0) {
-		let ip = pending.pop()!;
-		while (ip !== header && ip < fn.instructions.length && outside[ip] !== 1) {
-			outside[ip] = 1;
-			const instruction = fn.instructions[ip]!;
-			const handler = body.handlerTargets[ip];
-			if (handled && handler !== undefined) pending.push(handler);
-			if (instruction.opcode === "RETURN" || instruction.opcode === "THROW") break;
-			if (instruction.opcode === "JUMP") ip = instruction.targetIp;
-			else {
-				if (instruction.opcode === "JUMP_IF") pending.push(instruction.targetIp);
-				ip++;
-			}
-		}
-	}
+	// header.
+	const outside = numericLoopBypass(fn, body, handled);
 	const reach = new Set([header]);
-	const backward = predecessors.filter((source) => outside[source] === 0);
+	const backward = predecessors.filter((source) => !outside(header, source));
 	if (backward.length === 0) return undefined;
 	while (backward.length > 0) {
 		const ip = backward.pop()!;

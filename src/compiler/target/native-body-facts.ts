@@ -312,31 +312,152 @@ const NON_THROWING_OPCODES: ReadonlySet<BytecodeInstruction["opcode"]> = new Set
 	"CREATE_BOOLEAN",
 ]);
 
+/** The reverse of the edges `registerLiveAt` follows, with each register's readers. */
+interface RegisterFlow {
+	readonly readers: ReadonlyMap<number, ReadonlyArray<number>>;
+	/** Jump and fallthrough predecessors, whose edge a write of the register cuts. */
+	readonly flowStart: Int32Array;
+	readonly flow: Int32Array;
+	/** Throwing instructions a handler protects, whose edge a write does not cut. */
+	readonly throwStart: Int32Array;
+	readonly throws: Int32Array;
+	/** Per-search visit stamps, so a search costs what it visits rather than the body size. */
+	readonly forwardSeen: Int32Array;
+	readonly backwardSeen: Int32Array;
+	stamp: number;
+}
+
+const registerFlowCache = new WeakMap<
+	NativeBodyFacts,
+	WeakMap<ReadonlyArray<BytecodeInstruction>, RegisterFlow>
+>();
+
+function registerFlow(fn: BytecodeFunction, body: NativeBodyFacts): RegisterFlow {
+	let byInstructions = registerFlowCache.get(body);
+	if (byInstructions === undefined) {
+		byInstructions = new WeakMap();
+		registerFlowCache.set(body, byInstructions);
+	}
+	const cached = byInstructions.get(fn.instructions);
+	if (cached !== undefined) return cached;
+	const count = fn.instructions.length;
+	const readers = new Map<number, Array<number>>();
+	for (let ip = 0; ip < count; ip++)
+		for (const register of body.reads[ip]!) {
+			const list = readers.get(register);
+			if (list === undefined) readers.set(register, [ip]);
+			else if (list.at(-1) !== ip) list.push(ip);
+		}
+	const flowEdges: Array<number> = [];
+	const throwEdges: Array<number> = [];
+	for (let ip = 0; ip < count; ip++) {
+		const instruction = fn.instructions[ip]!;
+		const handler = body.handlerTargets[ip];
+		if (handler !== undefined && !NON_THROWING_OPCODES.has(instruction.opcode))
+			throwEdges.push(ip, handler);
+		if (instruction.opcode === "JUMP" || instruction.opcode === "JUMP_IF")
+			flowEdges.push(ip, instruction.targetIp);
+		if (
+			instruction.opcode !== "JUMP" &&
+			instruction.opcode !== "RETURN" &&
+			instruction.opcode !== "THROW"
+		)
+			flowEdges.push(ip, ip + 1);
+	}
+	const reverse = (edges: ReadonlyArray<number>) => {
+		const start = new Int32Array(count + 1);
+		const inside = (edge: number) => edges[edge + 1]! >= 0 && edges[edge + 1]! < count;
+		for (let edge = 0; edge < edges.length; edge += 2)
+			if (inside(edge)) start[edges[edge + 1]! + 1]!++;
+		for (let ip = 0; ip < count; ip++) start[ip + 1]! += start[ip]!;
+		const sources = new Int32Array(start[count]!);
+		const fill = start.slice(0, count);
+		for (let edge = 0; edge < edges.length; edge += 2)
+			if (inside(edge)) sources[fill[edges[edge + 1]!]!++] = edges[edge]!;
+		return { start, sources };
+	};
+	const flow = reverse(flowEdges);
+	const throws = reverse(throwEdges);
+	const result: RegisterFlow = {
+		readers,
+		flowStart: flow.start,
+		flow: flow.sources,
+		throwStart: throws.start,
+		throws: throws.sources,
+		forwardSeen: new Int32Array(count),
+		backwardSeen: new Int32Array(count),
+		stamp: 0,
+	};
+	byInstructions.set(fn.instructions, result);
+	return result;
+}
+
+/**
+ * Whether some path from `entryIp` reads `register` before writing it. The search runs
+ * forward from the entry and backward from the register's readers in alternation and
+ * stops when either side settles the answer: a forward search is quick to find a read,
+ * while a value read only right after its writes, as most temporaries are, leaves the
+ * backward search almost nothing to visit.
+ */
 export function registerLiveAt(
 	fn: BytecodeFunction,
 	body: NativeBodyFacts,
 	entryIp: number,
 	register: number,
 ): boolean {
-	const visited = new Uint8Array(fn.instructions.length);
-	const pending = [entryIp];
-	while (pending.length > 0) {
-		const ip = pending.pop()!;
-		if (ip >= fn.instructions.length || visited[ip] === 1) continue;
-		visited[ip] = 1;
-		if (body.reads[ip]!.includes(register)) return true;
-		// A throwing instruction may not have written its outputs before the handler runs.
-		const instruction = fn.instructions[ip]!;
-		const handler = body.handlerTargets[ip];
-		if (handler !== undefined && !NON_THROWING_OPCODES.has(instruction.opcode))
-			pending.push(handler);
-		if (body.writes[ip]!.includes(register)) continue;
-		if (instruction.opcode === "JUMP") pending.push(instruction.targetIp);
-		else {
-			if (instruction.opcode === "JUMP_IF") pending.push(instruction.targetIp);
-			if (instruction.opcode !== "RETURN" && instruction.opcode !== "THROW")
-				pending.push(ip + 1);
+	const count = fn.instructions.length;
+	if (entryIp >= count) return false;
+	const flow = registerFlow(fn, body);
+	const readers = flow.readers.get(register);
+	if (readers === undefined) return false;
+	if (flow.stamp === 0x7fffffff) {
+		flow.forwardSeen.fill(0);
+		flow.backwardSeen.fill(0);
+		flow.stamp = 0;
+	}
+	const stamp = ++flow.stamp;
+	const { forwardSeen, backwardSeen } = flow;
+	const forward = [entryIp];
+	const backward = [...readers];
+	for (;;) {
+		const ip = forward.pop();
+		if (ip === undefined) return false;
+		if (ip < count && forwardSeen[ip] !== stamp) {
+			forwardSeen[ip] = stamp;
+			if (body.reads[ip]!.includes(register)) return true;
+			// A throwing instruction may not have written its outputs before the handler runs.
+			const instruction = fn.instructions[ip]!;
+			const handler = body.handlerTargets[ip];
+			if (handler !== undefined && !NON_THROWING_OPCODES.has(instruction.opcode))
+				forward.push(handler);
+			if (!body.writes[ip]!.includes(register)) {
+				if (instruction.opcode === "JUMP") forward.push(instruction.targetIp);
+				else {
+					if (instruction.opcode === "JUMP_IF") forward.push(instruction.targetIp);
+					if (instruction.opcode !== "RETURN" && instruction.opcode !== "THROW")
+						forward.push(ip + 1);
+				}
+			}
+		}
+		const reader = backward.pop();
+		if (reader === undefined) return false;
+		if (backwardSeen[reader] !== stamp) {
+			backwardSeen[reader] = stamp;
+			if (reader === entryIp) return true;
+			for (
+				let edge = flow.flowStart[reader]!;
+				edge < flow.flowStart[reader + 1]!;
+				edge++
+			) {
+				const source = flow.flow[edge]!;
+				if (!body.writes[source]!.includes(register)) backward.push(source);
+			}
+			for (
+				let edge = flow.throwStart[reader]!;
+				edge < flow.throwStart[reader + 1]!;
+				edge++
+			)
+				backward.push(flow.throws[edge]!);
 		}
 	}
-	return false;
 }
