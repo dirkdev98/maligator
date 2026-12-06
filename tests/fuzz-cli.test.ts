@@ -6,12 +6,14 @@ import { expect, it } from "vitest";
 import { batch, batchSucceeded, discoveryCase } from "../scripts/fuzz/batch.ts";
 import {
 	callPaths,
+	expressionForms,
 	familyNames,
 	generate,
 	interleavedWork,
 	loopShapes,
 	readContexts,
 	resultConsumers,
+	stateForms,
 } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { writeProgram } from "../scripts/fuzz/program.ts";
@@ -382,14 +384,16 @@ function onlyShape(dimension: number, index: number) {
 	return shapeTables.map((_, i) => (i === dimension ? index : 0));
 }
 
-it.each([
+const scenarioKinds = [
 	[
 		"synchronous",
 		(p: Program) => !p.files && !p.source.includes("async function scenario("),
 	],
 	["async", (p: Program) => p.source.includes("async function scenario(")],
 	["module", (p: Program) => Object.keys(p.files ?? {}).some((f) => f.endsWith(".mjs"))],
-] as const)(
+] as const;
+
+it.each(scenarioKinds)(
 	"keeps the %s scenario's observations under every read context, call path, interleaved work, result consumer and loop form",
 	(_, kind) => {
 		for (const [dimension, table] of shapeTables.entries()) {
@@ -415,12 +419,68 @@ it.each([
 	},
 );
 
+// Expressions and carried state draw after every older choice, so a newly generated case
+// records them as its last two shape choices.
+const carriedTables = [
+	["expression", expressionForms],
+	["state", stateForms],
+] as const;
+
+function carriedSlot(program: Program, dimension: number) {
+	return program.shapeChoices!.at(dimension - carriedTables.length)!;
+}
+
+function caseDrawingLastCarried(dimension: number, kind: (program: Program) => boolean) {
+	const last = carriedTables[dimension]![1].length - 1;
+	for (const entry of generatedCases(131_072)) {
+		const { program } = entry;
+		if (
+			program.family !== "combined" &&
+			kind(program) &&
+			program.choices[carriedSlot(program, dimension)] === last
+		)
+			return entry;
+	}
+	throw new Error(`No generated case draws the last carried form ${dimension}`);
+}
+
+it.each(scenarioKinds)(
+	"keeps the %s scenario's observations under every expression form and carried state",
+	(_, kind) => {
+		for (const [dimension, [label, table]] of carriedTables.entries()) {
+			const { seed, program } = caseDrawingLastCarried(dimension, kind);
+			const withForm = (index: number) => {
+				const recipe = [...program.choices];
+				for (const slot of program.shapeChoices!) recipe[slot] = 0;
+				recipe[carriedSlot(program, dimension)] = index;
+				return generate(seed, recipe);
+			};
+			const plain = withForm(0);
+			const observed = (p: Program) => {
+				const { stdout, stderr } = measure(p);
+				const rows = [stdout, stderr].map((text) =>
+					text.split("\n").filter((row) => plain.labels.includes(row.split("=")[0]!)),
+				);
+				const own = stderr.split("\n").filter((row) => row.startsWith(`after.${label}=`));
+				return { rows, own };
+			};
+			const expected = observed(plain).rows;
+			for (let index = 1; index < table.length; index++) {
+				const shaped = withForm(index);
+				const { rows, own } = observed(shaped);
+				expect(rows, shaped.shape).toEqual(expected);
+				expect(own, shaped.shape).toEqual([expect.stringMatching(/=number:-?\d/)]);
+			}
+		}
+	},
+);
+
 it("keeps independent counters and evaluates the operation once through three nested reads", () => {
 	const names = ["return-or-throw", "try-finally", "try-finally"];
 	const [inner, middle, outer] = names.map((name) =>
 		readContexts.findIndex((c) => c.name === name),
 	);
-	const shape = [inner!, 0, 0, 0, 0, middle!, outer!];
+	const shape = [inner!, 0, 0, 0, 0, middle!, outer!, 0, 0];
 	const entry = cases.find(
 		({ program }) =>
 			program.family === "closure-map" &&

@@ -202,6 +202,16 @@ it("replays a saved single-context recipe with its recorded source digest", () =
 	);
 });
 
+it("replays a saved nested-context recipe from before expression and state forms", () => {
+	const program = generate(2719180108, [8, 1, 0, 22, 2, 0, 0, 0, 0, 0, 23, 15]);
+	expect(program.shape).toBe(
+		"read in default-parameter inside object-getter inside class-private, called via helpers-2",
+	);
+	expect(digest(programText(program))).toBe(
+		"118d9d1b42f68b1dfe577a8bf6d2f196ca2a57a82199bbc2b4bd2a50e546d19d",
+	);
+});
+
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
 	const plain = plainShape(shapedSeed);
 	const historical = { ...plain, shape: undefined, shapeChoices: undefined };
@@ -523,6 +533,55 @@ it.each(shapeKinds.map(([kind, prefix]) => ({ kind, prefix })))(
 			(p) => Promise.resolve(needsShape(p)),
 		);
 		expect(program.shape).toBe(showsShape(original, prefix));
+	},
+);
+
+// Expressions and carried state draw after every older choice, so a newly generated case
+// records them as its last two shape choices.
+const carriedKinds = [
+	["expression form", " expressions"],
+	["carried state", " state"],
+] as const;
+
+const carriedSeed = seedFor(
+	(p) =>
+		p.family !== "combined" &&
+		p.shape!.includes(" work") &&
+		p.shapeChoices!.slice(-carriedKinds.length).every((slot) => p.choices[slot]! > 0),
+);
+
+function showsCarried(program: Program, suffix: string) {
+	return program.shape!.split(", ").find((part) => part.endsWith(suffix));
+}
+
+it.each(carriedKinds.map(([kind, suffix], i) => ({ kind, suffix, i })))(
+	"keeps only the $kind a divergence needs",
+	async ({ suffix, i }) => {
+		const needsForm = (p: Program) => divergentResult(p, !!showsCarried(p, suffix));
+		const original = generate(carriedSeed);
+		const { program } = await shrink(carriedSeed, original, needsForm(original), (p) =>
+			Promise.resolve(needsForm(p)),
+		);
+		const recipe = [...original.choices];
+		for (const slot of original.shapeChoices!) recipe[slot] = 0;
+		recipe[original.shapeChoices!.at(i - carriedKinds.length)!] = 1;
+		expect(program.shape).toBe(generate(carriedSeed, recipe).shape);
+	},
+);
+
+it.each(carriedKinds.map(([kind, suffix]) => ({ kind, suffix })))(
+	"keeps only the $kind a slowdown needs",
+	async ({ suffix }) => {
+		const needsForm = (p: Program) => slowdownResult(p, !!showsCarried(p, suffix));
+		const original = generate(carriedSeed);
+		const { program } = await shrinkSlowdown(
+			carriedSeed,
+			original,
+			needsForm(original),
+			"after",
+			(p) => Promise.resolve(needsForm(p)),
+		);
+		expect(program.shape).toBe(showsCarried(original, suffix));
 	},
 );
 

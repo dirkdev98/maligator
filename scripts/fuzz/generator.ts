@@ -4457,6 +4457,117 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
 	},
 ];
 
+interface CarriedForm {
+	name: string;
+	// Declares the form's variables once per scenario, so both phases continue them.
+	setup: string;
+	// Runs after the iteration's reads. `results` names each part's latest result.
+	step: (results: ReadonlyArray<string>) => string;
+	// The value observed after each phase.
+	observe: string;
+}
+
+// A primitive view of a read's latest result that never runs user code: results can be
+// proxies or objects with getters and conversion methods.
+function primitiveOf(result: string) {
+	return `(typeof ${result} === "number" ? ${result} : typeof ${result} === "string" ? ${result}.length : typeof ${result} === "boolean" ? +${result} : -1)`;
+}
+
+// Expressions the measured loop evaluates after its reads, on their own variables and a
+// primitive view of the results, which they never pass back to an operation. They call
+// no built-in methods, which a scenario may replace, and integer powers and IEEE
+// arithmetic keep both engines exact. Index 0 adds nothing.
+export const expressionForms: ReadonlyArray<CarriedForm> = [
+	{ name: "none", setup: "", step: () => "", observe: "" },
+	{
+		name: "compound-assignment",
+		setup:
+			"let ctxExpr = 0, ctxBits = -1, ctxPower = 1, ctxHalf = 0.5, ctxFlag = 0, ctxMaybe = null;",
+		step: () => `ctxBits >>>= i & 3; ctxBits ^= i << 9; ctxBits &= 0xfffff;
+        ctxPower = (i & 3) + 1; ctxPower **= (i & 1) + 1; ctxHalf *= 1.5; ctxHalf %= 7;
+        ctxFlag &&= i % 3; ctxFlag ||= i & 6; ctxMaybe ??= i & 15; if ((i & 7) === 7) ctxMaybe = null;
+        ctxExpr += ctxBits % 251 + ctxPower + ctxFlag + ctxMaybe + (ctxHalf * 4 | 0); ctxExpr |= 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		name: "mixed-chain",
+		setup: "let ctxExpr = 0;",
+		step: () => `const ctxDouble = i / 4 + 0.125, ctxDigits = "" + (i % 10) + ctxDouble;
+        ctxExpr = (((ctxExpr ^ i << 3) + (ctxDouble * 3 | 0) - ctxDigits.length * 2 + (+ctxDigits[0] >>> 0)
+          + (~i & 0xff) % 7 + (ctxDigits > "5" ? ctxDigits.length : -ctxDouble * 2)
+          + (ctxExpr + "|" + ctxDouble).length) | 0);`,
+		observe: "ctxExpr",
+	},
+	{
+		name: "ternary-logic",
+		setup: "let ctxExpr = 0, ctxMaybe = null;",
+		step: (results) => `ctxMaybe = i & 4 ? ${primitiveOf(results[0]!)} : null;
+        ctxExpr = (i & 1 ? ctxExpr + 3 : i % 3 ? ctxExpr - 1 : ctxExpr ^ 0x55) | 0;
+        ctxExpr = (ctxExpr > 0 && (i > 5 || !(ctxExpr & 2)) ? ctxExpr >> 1 : (ctxExpr || i) + (ctxMaybe ?? i & 3)) | 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		name: "comma-sequence",
+		setup: "let ctxExpr = 0, ctxTemp = 0;",
+		step: () =>
+			"ctxExpr = ((ctxTemp = i * 3 + 1, ctxTemp ^= ctxExpr, ctxTemp -= i >> 1, ctxTemp & 0xffff) + (ctxTemp++, i % 5)) | 0;",
+		observe: "ctxExpr",
+	},
+	{
+		name: "optional-template",
+		setup:
+			"let ctxExpr = 0; const ctxNodes = [null, { v: 1, next: null }, { v: 3, next: { v: 2, at: (n) => n + 1 } }];",
+		step: (results) => `const ctxNode = ctxNodes[i % 3];
+        ctxExpr = (ctxExpr + (ctxNode?.next?.v ?? -1) + (ctxNode?.next?.at?.(i) ?? 0)
+          + \`\${i}:\${ctxNode?.next?.v}:\${typeof ${results[0]!}}\`.length) | 0;`,
+		observe: "ctxExpr",
+	},
+];
+
+// State the measured loop carries from one iteration to later ones. Index 0 carries none.
+export const stateForms: ReadonlyArray<CarriedForm> = [
+	{ name: "none", setup: "", step: () => "", observe: "" },
+	{
+		name: "accumulator",
+		setup: "let ctxState = 0, ctxCarry = 1;",
+		step: () =>
+			"ctxState = (ctxState * 31 + ctxCarry) | 0; ctxCarry = (ctxState >>> 27) + (i & 3);",
+		observe: "ctxState",
+	},
+	{
+		// Mixes small integers and strings in one array that reads two iterations back.
+		name: "ring-buffer",
+		setup: "let ctxState = 0; const ctxRing = [0, 1, 2, 3];",
+		step: () => `const ctxOld = ctxRing[(i + 2) & 3];
+        ctxState = (ctxState + (typeof ctxOld === "string" ? ctxOld.length * 5 : ctxOld)) | 0;
+        ctxRing[i & 3] = i & 1 ? ctxState & 255 : "r" + (i & 7);`,
+		observe: "ctxState",
+	},
+	{
+		// Each read's primitive view reaches the fold after the next read.
+		name: "threaded-result",
+		setup: "let ctxState = 0, ctxThread = 0;",
+		step: (results) =>
+			results
+				.map(
+					(result) =>
+						`ctxState = (ctxState * 3 + ctxThread) | 0; ctxThread = ${primitiveOf(result)} | 0;`,
+				)
+				.join("\n        "),
+		observe: "ctxState",
+	},
+	{
+		// Switches the state's representation at the middle of every phase.
+		name: "mode-switch",
+		setup: "let ctxState = 0, ctxMode = 0;",
+		step: () => `if (i === iterations >> 1) ctxMode++;
+        if (ctxMode === 0) ctxState = (ctxState + i) | 0;
+        else if (ctxMode === 1) ctxState = ctxState / 2 + 0.25;
+        else ctxState = \`\${ctxState}\`.length + i;`,
+		observe: "ctxState",
+	},
+];
+
 // Text that reads differently when the operation moves to another function or `read`
 // is called with another receiver.
 const receiverSensitive = /\b(?:this|arguments|eval)\b|\bnew\.target\b/;
@@ -4661,6 +4772,18 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		const active = layers.filter((context) => context !== readContexts[0]);
 		return active.length ? active : [readContexts[0]!];
 	});
+	// Stored recipes from generators without expression and state forms end here.
+	const drawForms = recipe?.length !== choices.length;
+	const carried = [expressionForms, stateForms].map((forms) => {
+		if (!drawForms) return forms[0]!;
+		shapeChoices.push(choices.length);
+		return chooseShape(forms, 0.75);
+	});
+	const [expressionForm, stateForm] = carried as [CarriedForm, CarriedForm];
+	const tracked = [
+		{ form: expressionForm, label: "expression" },
+		{ form: stateForm, label: "state" },
+	].filter(({ form }) => form.observe);
 	const sides = ["left", "right"] as const;
 	const shape =
 		[
@@ -4677,6 +4800,10 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			...(loop === loopShapes[0]
 				? []
 				: [`in ${/^[aeiou]/.test(loop.name) ? "an" : "a"} ${loop.name} loop`]),
+			...(expressionForm === expressionForms[0]
+				? []
+				: [`with ${expressionForm.name} expressions`]),
+			...(stateForm === stateForms[0] ? [] : [`carrying ${stateForm.name} state`]),
 		].join(", ") || "plain";
 	const parts = scenarios.map((scenario, i) => {
 		const part = component(
@@ -4705,7 +4832,9 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(tracksWork ? ["let ctxWork = 0;"] : []),
 		...(work.setup ? [work.setup] : []),
 		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
+		...tracked.map(({ form }) => form.setup),
 	];
+	const carriedSteps = tracked.map(({ form }) => form.step(parts.map((p) => p.result)));
 	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
 	if (recipe && recipe.length !== choices.length)
 		throw new Error("Invalid reduction recipe for seed");
@@ -4713,6 +4842,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...parts.flatMap((part) => part.labels.map((field) => `${phase}.${field}`)),
 		...(tracksWork ? [`${phase}.work`] : []),
 		...(consumes ? [`${phase}.consumed`] : []),
+		...tracked.map(({ label }) => `${phase}.${label}`),
 	]);
 	const asynchronous = scenarios.some((s) => s.async);
 	const asyncFn = asynchronous ? "async " : "";
@@ -4762,7 +4892,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
     let elapsed;
     while (true) {
       const start = timed ? performance.now() : 0;
-      ${loop.render([...(between ? [between] : []), ...parts.map((p) => p.step)].join("\n        "))}
+      ${loop.render([...(between ? [between] : []), ...parts.map((p) => p.step), ...carriedSteps].join("\n        "))}
       elapsed = timed ? performance.now() - start : 0;
       if (!calibrate || elapsed >= 3 || iterations >= ${maxPhaseIterations}) break;
       iterations *= 4;
@@ -4772,6 +4902,9 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
 				...parts.map((p) => p.emit),
 				...(tracksWork ? ['observe(phase + ".work", ctxWork, timed);'] : []),
 				...(consumes ? ['observe(phase + ".consumed", ctxSum, timed);'] : []),
+				...tracked.map(
+					({ form, label }) => `observe(phase + ".${label}", ${form.observe}, timed);`,
+				),
 			].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
     }

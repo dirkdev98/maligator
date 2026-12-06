@@ -889,21 +889,29 @@ like an application than a benchmark:
 - a consumer that folds every successful result into another observed checksum, the
   way callers branch on a value's type, truthiness or identity;
 - the form of the measured loop, such as a `while`, a guarded `do`-`while`, a
-  countdown or a loop unrolled by two, each running the same reads in the same order.
+  countdown or a loop unrolled by two, each running the same reads in the same order;
+- expressions evaluated after the reads, such as compound and logical assignments,
+  chains that mix integers, doubles and strings, ternaries with short circuits, comma
+  sequences, optional chaining or template literals, feeding another observed value;
+- state carried from one iteration to later ones, such as an accumulator, a ring
+  buffer read two iterations later, each read's value threaded into the fold after the
+  next read, or a value whose representation switches halfway through each phase.
 
 A shape evaluates the operation once and passes its value or exception through
-unchanged, and a consumer inspects results only in ways that never run user code, so
-the case observes what the plain shape observes: a `for` loop that calls `read()`
-directly, which returns the operation. Operations that mention `this`, `arguments` or
-`eval` skip contexts that move the operation into another function and call paths
-that call `read()` with another receiver. Each shape choice keeps its plain option
-half the time, so a case usually wraps its operation in a few kinds of code, and plain
-or near-plain cases, where a slow operation shows its full ratio, keep a share. A read
-that draws a context can nest up to two more around it, each less likely than the
-last, unless its operation depends on its receiver or frame. A shape such as
-`read in try-finally inside class-method` names the layers from the operation outward.
-The work stays under the slowdown bars on its own, so a slowdown points at the
-operation or its shape. Reduction drops the shape choices and nesting layers a
+unchanged. Consumers, expressions and carried state inspect results only in ways
+that never run user code, such as `typeof` and a primitive's value, and never feed
+them back to an operation, so the case observes what the plain shape observes: a
+`for` loop that calls `read()` directly, which returns the operation. Operations that
+mention `this`, `arguments` or `eval` skip contexts that move the operation into
+another function and call paths that call `read()` with another receiver. Each shape
+choice keeps its plain option half the time, and the expressions and carried state
+three quarters of the time, so a case usually wraps its operation in a few kinds of
+code, and plain or near-plain cases, where a slow operation shows its full ratio, keep
+a share. A read that draws a context can nest up to two more around it, each less
+likely than the last, unless its operation depends on its receiver or frame. A shape
+such as `read in try-finally inside class-method` names the layers from the operation
+outward. The work stays under the slowdown bars on its own, so a slowdown points at
+the operation or its shape. Reduction drops the shape choices and nesting layers a
 disagreement or slowdown doesn't need. Plain-shape findings keep the signatures of
 cases filed before shapes existed; any other shape adds its label to the signature
 and to the issue title.
