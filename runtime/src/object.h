@@ -195,12 +195,18 @@ static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *obje
     };
 }
 
-static inline MalTable *mal_object_overflow(const MalObject *object) {
+// Cache-row guards test these on every hit. In large translation units clang
+// otherwise outlines them, and the call costs more than the storage-kind test.
+static inline __attribute__((always_inline)) MalTable *mal_object_overflow(
+    const MalObject *object
+) {
     return object->storage_kind == MAL_OBJECT_COMPACT || object->storage_kind == MAL_OBJECT_DEFERRED
         ? nullptr : mal_object_storage_const(object)->overflow;
 }
 
-static inline bool mal_object_has_public_overflow(const MalObject *object) {
+static inline __attribute__((always_inline)) bool mal_object_has_public_overflow(
+    const MalObject *object
+) {
     return mal_object_overflow(object) != nullptr && !object->overflow_private_only;
 }
 

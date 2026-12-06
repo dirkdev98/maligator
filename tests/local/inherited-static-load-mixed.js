@@ -48,5 +48,44 @@ ok("dictionary invalidated", loadMethod(dictionary) === replacement);
 ok("proxy invalidated", loadMethod(proxy) === replacement);
 ok("proxy trap after invalidation", proxyGets === 101);
 
-ok("checks ran", passed === 605);
+// One closure family keeps the called site's target a single function, so these
+// receivers reach the ordinary method-load probe rather than finite dispatch.
+function adder(amount) {
+	return (value) => value + amount;
+}
+
+function callMethods(receivers, value) {
+	let results = "";
+	for (let index = 0; index < receivers.length; index++) {
+		results += receivers[index].method(value) + ",";
+	}
+	return results;
+}
+
+const calledHolder = { method: adder(1) };
+const calledOrdinary = Object.create(calledHolder);
+const calledReparented = Object.create(calledHolder);
+const calledShadowed = Object.create(calledHolder);
+const calledDictionary = Object.create(calledHolder);
+for (let index = 0; index < 48; index++) calledDictionary["field" + index] = index;
+
+for (let index = 0; index < 50; index++) {
+	const expected = `${index + 1},${index + 1},${index + 1},`;
+	ok(
+		"called warm",
+		callMethods([calledOrdinary, calledReparented, calledShadowed], index) === expected,
+	);
+}
+Object.setPrototypeOf(calledReparented, { method: adder(2) });
+ok("called reparented", callMethods([calledOrdinary, calledReparented], 1) === "2,3,");
+calledShadowed.method = adder(3);
+ok("called shadowed", callMethods([calledOrdinary, calledShadowed], 1) === "2,4,");
+ok(
+	"called dictionary mixed",
+	callMethods([calledDictionary, calledOrdinary, calledDictionary], 1) === "2,2,2,",
+);
+calledHolder.method = adder(2);
+ok("called invalidated", callMethods([calledOrdinary, calledDictionary], 1) === "3,3,");
+
+ok("checks ran", passed === 659);
 console.log("inherited-static-load-mixed PASS");

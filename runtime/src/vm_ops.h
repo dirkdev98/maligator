@@ -2558,6 +2558,27 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     return true;
 }
 
+/**
+ * The compact probe for a load whose value is called, which usually finds a
+ * prototype method. A compact receiver's ordinary inherited row answers inline:
+ * its prototype sits in the cell and it has no overflow table that could shadow
+ * the method. Other receivers and rows take the compact probe's call.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_method(
+    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
+) {
+    const MalObject *object = mal_vm_as_object(receiver);
+    if (object != nullptr && ic->mode == MAL_IC_MODE_INHERITED_VALUE &&
+        object->shape == ic->shape && object->storage_kind == MAL_OBJECT_COMPACT &&
+        ic->poly_count > 0 && ic->receiver_type == MAL_HEAP_OBJECT &&
+        mal_object_prototype(object) == ic->proto_object[0]) {
+        mal_perf_ic_load_inherited_hit();
+        *out = ic->value;
+        return true;
+    }
+    return mal_vm_property_try_load_static_compact(vm, receiver, ic, out);
+}
+
 MalValue mal_vm_loop_invariant_load_miss(
     MalVm *vm, MalValue receiver, i32 atom, MalInlineCache *ic
 );

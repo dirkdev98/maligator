@@ -10041,11 +10041,22 @@ function emitBody(
 			details: { registers: stringBuilderPlan.enums.registers.size },
 		});
 	// Finite dispatch compares one loaded callee against each candidate class's method,
-	// through separate guards or a call plan's guarded targets.
+	// through separate guards or a call plan's guarded targets. Any other called load
+	// inside a loop body usually finds a prototype method on every iteration, so it
+	// checks that row inline; elsewhere the extra code measured larger than its win.
 	const polymorphicMethodLoads = new Set<number>();
+	const methodLoads = new Set<number>();
+	const loopBodies: Array<readonly [start: number, end: number]> = [];
+	for (const [ip, instruction] of fn.instructions.entries())
+		if (
+			(instruction.opcode === "JUMP" || instruction.opcode === "JUMP_IF") &&
+			instruction.targetIp <= ip
+		)
+			loopBodies.push([instruction.targetIp, ip]);
 	for (const [ip, instruction] of fn.instructions.entries()) {
 		if (instruction.opcode !== "LOAD_PROPERTY_STATIC") continue;
 		let guards = 0;
+		let called = false;
 		for (let next = ip + 1; next < Math.min(fn.instructions.length, ip + 24); next++) {
 			const candidate = fn.instructions[next]!;
 			if (
@@ -10054,12 +10065,15 @@ function emitBody(
 			)
 				guards++;
 			if (candidate.opcode === "CALL" && candidate.callee === instruction.dst) {
+				called = true;
 				const plan = nativeInstructions[next];
 				guards += plan?.kind === "call" ? (plan.guardedFunctionIndices?.length ?? 0) : 0;
 			}
 			if (vmInstructionWriteRegisters(candidate).includes(instruction.dst)) break;
 		}
 		if (guards >= 2) polymorphicMethodLoads.add(ip);
+		else if (called && loopBodies.some(([start, end]) => start <= ip && ip <= end))
+			methodLoads.add(ip);
 	}
 	// Instruction emission consumes the context synchronously; fallbacks copy it.
 	const instructionContext: {
@@ -11088,6 +11102,7 @@ function emitBody(
 				compactInstructions?.[ip] === 1 &&
 				(instruction.opcode !== "LOAD_PROPERTY_STATIC" ||
 					seededPropertySites?.has(instruction.icIndex) !== true);
+			instructionContext.methodLoad = methodLoads.has(ip);
 			instructionContext.arrayMethodLoad =
 				instruction.opcode === "LOAD_PROPERTY_STATIC" &&
 				arrayMethodRegisters.has(instruction.dst);
@@ -11699,6 +11714,8 @@ interface NativeInstructionContext extends NativeInstructionActions {
 	readonly recordForwarded?: Set<number>;
 	/** The load reads a callee that a guarded Math call checks, so its row is a watched intrinsic. */
 	readonly watchedMathCallee?: boolean;
+	/** The loaded value is called in a loop without polymorphic dispatch. */
+	readonly methodLoad?: boolean;
 	readonly arrayMethodLoad?: boolean;
 	readonly numberFormatMethodLoad?: boolean;
 	readonly stringComparisons?: ReadonlyMap<number, NativeStringComparisonPlan>;
@@ -13474,9 +13491,11 @@ class NativeInstructionEmission {
 			? "mal_vm_property_try_load_length_static"
 			: this.context.polymorphicMethodLoad === true
 				? "mal_vm_property_try_load_static_polymorphic"
-				: this.context.compactStaticLoads === true
-					? "mal_vm_property_try_load_static_compact"
-					: "mal_vm_property_try_load_static";
+				: this.context.compactStaticLoads !== true
+					? "mal_vm_property_try_load_static"
+					: this.context.methodLoad === true
+						? "mal_vm_property_try_load_static_method"
+						: "mal_vm_property_try_load_static_compact";
 		const probe = (): string => {
 			const receiver = this.boxed(instruction.object);
 			const row = `${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
