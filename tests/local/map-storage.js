@@ -259,4 +259,58 @@ for (let trial = 0; trial < 64; trial++) {
 		"emptied scratch Map",
 	);
 }
+// Hashed keys of the Map's own domain insert where their single probe ends: across
+// deletions, updates and growth the Map keeps insertion order and each inserted value is
+// readable at once, and re-setting during iteration moves the entry to the tail.
+function probedMapOrder(label, key) {
+	const probed = new Map();
+	const expected = [];
+	for (let i = 0; i < 300; i++) {
+		const k = key(i);
+		probed.set(k, i);
+		check(probed.get(k) === i, label + " probed get after insert " + i);
+		expected.push([k, i]);
+		if (i % 4 === 3) {
+			const [victim] = expected.splice((i * 13) % expected.length, 1)[0];
+			check(probed.delete(victim) && !probed.has(victim), label + " probed delete " + i);
+		}
+		if (i % 5 === 4) {
+			const entry = expected[(i * 7) % expected.length];
+			entry[1] = -i;
+			probed.set(entry[0], -i);
+		}
+	}
+	const seen = [];
+	for (const [k, value] of probed) {
+		if (seen.length === 0) {
+			probed.delete(k);
+			probed.set(k, value);
+			expected.push(expected.shift());
+		}
+		seen.push(k);
+	}
+	check(
+		seen.length === expected.length + 1 &&
+			seen[0] === seen[seen.length - 1] &&
+			seen.slice(1).every((k, index) => k === expected[index][0]) &&
+			Array.from(probed).every(
+				([k, value], index) => k === expected[index][0] && value === expected[index][1],
+			) &&
+			probed.size === expected.length &&
+			expected.every(([k, value]) => probed.get(k) === value),
+		label + " probed insertion order",
+	);
+	return probed;
+}
+const probedObjects = [];
+const probedIntegers = probedMapOrder("int32", (i) => i * 7 - 300);
+probedMapOrder("identity", (i) => (probedObjects[i] ??= { i }));
+probedMapOrder("string", (i) => "probe-" + i);
+probedIntegers.delete(0);
+probedIntegers.set(-0, "zero");
+check(
+	probedIntegers.get(0) === "zero" &&
+		Object.is(Array.from(probedIntegers.keys()).at(-1), 0),
+	"probed insert canonicalizes -0",
+);
 console.log("map-storage PASS " + checks + "/" + checks);

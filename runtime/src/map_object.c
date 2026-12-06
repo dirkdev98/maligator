@@ -808,16 +808,46 @@ void mal_map_object_update_entry(MalMapObject *map, u32 entry, MalValue key, Mal
     mal_perf_collection_mutation(map, storage->size);
 }
 
+/*
+ * Insert a key absent from hashed storage of its own domain at `slot`, where its probe
+ * ended. Most inserts need no payload growth or index rebuild, so the entry appends
+ * without insert_canonical's domain and capacity planning, which would reach the same
+ * layout. The entry stores exactly `key`, so the hint mirrors it without reading it back.
+ */
 static __attribute__((noinline)) void mal_map_object_insert_probed(
     MalMapObject *map, MalMapStorage *storage, MalValue key, MalMapKeyDomain domain, u32 slot,
     u64 hash, MalValue value
 ) {
-    u32 entry = mal_map_insert_canonical(map, storage, key, domain, true, slot, hash);
-    storage = map->entries;
-    *mal_map_value_slot(storage, entry - 1) = value;
+    bool reuses_deleted =
+        mal_hash_controls(storage->slots, storage->slot_capacity)[slot] == MAL_HASH_DELETED;
+    u32 entry;
+    if (storage->reserve_size > storage->size + 1 || storage->count == storage->capacity ||
+        !mal_hash_index_fits(
+            storage->size + 1 + storage->deleted_slots - reuses_deleted, storage->slot_capacity)) {
+        entry = mal_map_insert_canonical(map, storage, key, domain, true, slot, hash);
+        storage = map->entries;
+        *mal_map_value_slot(storage, entry - 1) = value;
+    } else {
+        MAL_PERF_COUNT(map_storage_hashed_inserts);
+#if MAL_PERF_STATS
+        mal_perf_collection_key_value(map, domain == MAL_MAP_KEYS_INT32
+            ? mal_value_from_i32((i32) mal_value_to_f64(key)) : key);
+#endif
+        u32 index = storage->count;
+        mal_map_store_key(storage->payload, domain, index, key);
+        *mal_map_value_slot(storage, index) = value;
+        storage->count = index + 1;
+        storage->deleted_slots -= reuses_deleted;
+        mal_hash_index_insert(storage->slots, storage->slot_capacity, slot, index, hash);
+        storage->reserve_size = 0;
+        storage->size++;
+        mal_gc_card(&map->object.header, key);
+        entry = index + 1;
+    }
+    storage->hint_key = key;
+    storage->entry_hint = entry;
     mal_gc_card(&map->object.header, value);
     mal_perf_collection_mutation(map, storage->size);
-    mal_map_storage_remember_entry(storage, entry);
 }
 
 /*

@@ -520,22 +520,15 @@ __attribute__((noinline)) bool mal_set_object_has(const MalSetObject *set, MalVa
     return mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) != UINT32_MAX;
 }
 
-static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *set, MalValue key) {
-    MalSetStorage *storage = mal_set_object_storage(set);
-    if (mal_set_should_compact(storage)) mal_set_compact(storage);
-    MalSetKeyDomain key_domain = storage->domain == MAL_SET_KEYS_GENERIC
-        ? MAL_SET_KEYS_GENERIC : mal_set_key_domain(key);
-    bool accepts = mal_set_accepts_domain(storage, key_domain);
-    u64 hash = 0;
-    u32 missing_slot = 0;
-    bool known_slot = storage->payload != nullptr && accepts;
-    if (known_slot) {
-        hash = mal_key_hash_value(key);
-        missing_slot = mal_set_find_slot(storage, key, hash);
-        if (mal_hash_slot_live(storage->slots, storage->slot_capacity, missing_slot)) return;
-    } else if (accepts && mal_set_small_has(storage, key)) {
-        return;
-    }
+/*
+ * Append `key`, absent from the storage, with `key_domain` joined into the storage's. A
+ * known slot is where the absent key's probe ended, with its hash; growth that rehashes
+ * drops it.
+ */
+static void mal_set_insert_absent(
+    MalSetObject *set, MalSetStorage *storage, MalValue key, MalSetKeyDomain key_domain,
+    bool known_slot, u32 missing_slot, u64 hash
+) {
     MalSetKeyDomain domain = mal_set_join_domain(storage->domain, key_domain);
     if (storage->domain == MAL_SET_KEYS_EMPTY) {
         MAL_PERF_COUNT(set_storage_domain_selections[domain]);
@@ -592,30 +585,102 @@ static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *s
     mal_perf_collection_mutation(set, storage->size);
 }
 
-// Adding a present int32, identity or string member changes nothing, so finding it is the
-// leaf probe of has; every other add tail-calls the general path.
+static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *set, MalValue key) {
+    MalSetStorage *storage = mal_set_object_storage(set);
+    if (mal_set_should_compact(storage)) mal_set_compact(storage);
+    MalSetKeyDomain key_domain = storage->domain == MAL_SET_KEYS_GENERIC
+        ? MAL_SET_KEYS_GENERIC : mal_set_key_domain(key);
+    bool accepts = mal_set_accepts_domain(storage, key_domain);
+    u64 hash = 0;
+    u32 missing_slot = 0;
+    bool known_slot = storage->payload != nullptr && accepts;
+    if (known_slot) {
+        hash = mal_key_hash_value(key);
+        missing_slot = mal_set_find_slot(storage, key, hash);
+        if (mal_hash_slot_live(storage->slots, storage->slot_capacity, missing_slot)) return;
+    } else if (accepts && mal_set_small_has(storage, key)) {
+        return;
+    }
+    mal_set_insert_absent(set, storage, key, key_domain, known_slot, missing_slot, hash);
+}
+
+/*
+ * Insert a member absent from hashed storage of its own domain at `slot`, where its
+ * probe ended. Most inserts need no compaction, payload growth or index rebuild, so the
+ * member appends without the general path's second probe and its domain and capacity
+ * planning, which would reach the same layout.
+ */
+static __attribute__((noinline)) void mal_set_object_insert_probed(
+    MalSetObject *set, MalSetStorage *storage, MalValue key, u32 slot, u64 hash
+) {
+    if (mal_set_should_compact(storage)) {
+        mal_set_object_add_general(set, key);
+        return;
+    }
+    bool reuses_deleted =
+        mal_hash_controls(storage->slots, storage->slot_capacity)[slot] == MAL_HASH_DELETED;
+    if (storage->reserve_size > storage->size + 1 || storage->count == storage->capacity ||
+        !mal_hash_index_fits(
+            storage->size + 1 + storage->deleted_slots - reuses_deleted, storage->slot_capacity)) {
+        mal_set_insert_absent(set, storage, key, storage->domain, true, slot, hash);
+        return;
+    }
+    MAL_PERF_COUNT(set_storage_hashed_inserts);
+#if MAL_PERF_STATS
+    mal_perf_collection_key_value(set, storage->domain == MAL_SET_KEYS_INT32
+        ? mal_value_from_i32((i32) mal_value_to_f64(key)) : key);
+#endif
+    u32 index = storage->count;
+    mal_set_store_key(storage->payload, storage->domain, index, key);
+    if (storage->domain == MAL_SET_KEYS_INT32) mal_set_int32_controls(storage)[index] = MAL_SET_LIVE;
+    storage->count = index + 1;
+    storage->deleted_slots -= reuses_deleted;
+    mal_hash_index_insert(storage->slots, storage->slot_capacity, slot, index, hash);
+    storage->reserve_size = 0;
+    storage->size++;
+    mal_gc_card(&set->object.header, key);
+    mal_perf_collection_mutation(set, storage->size);
+}
+
+// The string probe calls the string comparison, which would give every add a frame.
+static __attribute__((noinline)) void mal_set_object_add_string(
+    MalSetObject *set, MalSetStorage *storage, MalValue key
+) {
+    u64 hash = mal_key_hash_value(key);
+    u32 slot = mal_set_probe_in(storage, MAL_SET_KEYS_STRING, key, 0, hash, true);
+    if (mal_hash_slot_live(storage->slots, storage->slot_capacity, slot)) return;
+    mal_set_object_insert_probed(set, storage, key, slot, hash);
+}
+
+// An int32, identity or string member of hashed storage in its domain takes one probe that
+// either finds it or ends where it is inserted; every other add tail-calls the general path.
 static inline __attribute__((always_inline)) void mal_set_storage_add_canonical(
     MalSetObject *set, MalValue key
 ) {
-    const MalSetStorage *storage = set->entries;
-    if (storage != nullptr && storage->payload != nullptr) {
-        u32 slot = UINT32_MAX;
-        i32 int_key;
-        if (storage->domain == MAL_SET_KEYS_INT32) {
-            if (mal_set_int32_query(key, &int_key)) {
-                slot = mal_set_probe_in(
-                    storage, MAL_SET_KEYS_INT32, key, int_key, mal_key_hash_mix(key), false);
-            }
-        } else if (storage->domain == MAL_SET_KEYS_IDENTITY &&
-            mal_set_key_domain(key) == MAL_SET_KEYS_IDENTITY) {
-            slot = mal_set_probe_in(
-                storage, MAL_SET_KEYS_IDENTITY, key, 0, mal_key_hash_mix(key), false);
-        } else if (storage->domain == MAL_SET_KEYS_STRING) {
-            if (mal_set_storage_has_string(storage, key)) return;
-        }
-        if (slot != UINT32_MAX) return;
+    MalSetStorage *storage = set->entries;
+    if (storage == nullptr || storage->payload == nullptr) {
+        mal_set_object_add_general(set, key);
+        return;
     }
-    mal_set_object_add_general(set, key);
+    u64 hash;
+    u32 slot;
+    i32 int_key;
+    if (storage->domain == MAL_SET_KEYS_INT32 && mal_set_int32_query(key, &int_key)) {
+        hash = mal_key_hash_mix(key);
+        slot = mal_set_probe_in(storage, MAL_SET_KEYS_INT32, key, int_key, hash, true);
+    } else if (storage->domain == MAL_SET_KEYS_IDENTITY &&
+        mal_set_key_domain(key) == MAL_SET_KEYS_IDENTITY) {
+        hash = mal_key_hash_mix(key);
+        slot = mal_set_probe_in(storage, MAL_SET_KEYS_IDENTITY, key, 0, hash, true);
+    } else if (storage->domain == MAL_SET_KEYS_STRING && mal_value_is_string(key)) {
+        mal_set_object_add_string(set, storage, key);
+        return;
+    } else {
+        mal_set_object_add_general(set, key);
+        return;
+    }
+    if (mal_hash_slot_live(storage->slots, storage->slot_capacity, slot)) return;
+    mal_set_object_insert_probed(set, storage, key, slot, hash);
 }
 
 void mal_set_object_add_canonical(MalSetObject *set, MalValue key) {
@@ -654,9 +719,9 @@ __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue va
         return;
     }
     u64 hash = mal_key_hash_mix(canonical);
-    if (mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) == UINT32_MAX) {
-        mal_set_object_add_general(set, canonical);
-    }
+    u32 slot = mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, true);
+    if (mal_hash_slot_live(storage->slots, storage->slot_capacity, slot)) return;
+    mal_set_object_insert_probed(set, storage, canonical, slot, hash);
 }
 
 bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {

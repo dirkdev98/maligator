@@ -296,4 +296,50 @@ for (let i = 0; i < 64; i++) {
 		"emptied guard Set",
 	);
 }
+// Hashed members of the Set's own domain insert where their single probe ends: across
+// deletions and growth the Set keeps insertion order, and re-adding during iteration
+// moves the member to the tail, where the cursor still visits it.
+function probedSetOrder(label, member) {
+	const probed = new Set();
+	const expected = [];
+	for (let i = 0; i < 300; i++) {
+		const value = member(i);
+		probed.add(value);
+		probed.add(value);
+		expected.push(value);
+		if (i % 4 === 3) {
+			const victim = expected.splice((i * 13) % expected.length, 1)[0];
+			check(probed.delete(victim) && !probed.has(victim), label + " probed delete " + i);
+		}
+	}
+	const seen = [];
+	for (const value of probed) {
+		if (seen.length === 0) {
+			probed.delete(value);
+			probed.add(value);
+			expected.push(expected.shift());
+		}
+		seen.push(value);
+	}
+	check(
+		seen.length === expected.length + 1 &&
+			seen[0] === seen[seen.length - 1] &&
+			seen.slice(1).every((value, index) => value === expected[index]) &&
+			Array.from(probed).every((value, index) => value === expected[index]) &&
+			probed.size === expected.length &&
+			expected.every((value) => probed.has(value)),
+		label + " probed insertion order",
+	);
+	return probed;
+}
+const probedObjects = [];
+const probedIntegers = probedSetOrder("int32", (i) => i * 7 - 300);
+probedSetOrder("identity", (i) => (probedObjects[i] ??= { i }));
+probedSetOrder("string", (i) => "probe-" + i);
+probedIntegers.delete(0);
+probedIntegers.add(-0);
+check(
+	probedIntegers.has(0) && Object.is(Array.from(probedIntegers).at(-1), 0),
+	"probed insert canonicalizes -0",
+);
 console.log("set-storage PASS " + checks + "/" + checks);
