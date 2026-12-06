@@ -2208,6 +2208,10 @@ static void rd_function(MalLoadedRuntimeImage *L, Rd *r, MalFunction *fn, bool d
 
     u32 gc_safepoint_count = rd_count(r, 2);
     I32Builder gc_safepoints = {0};
+    // The [ip, offset] index leads the rows, as MalFunction.gc_safepoints describes.
+    if (i32_builder_reserve(&gc_safepoints, r, (usize) gc_safepoint_count * 2)) {
+        gc_safepoints.count = (usize) gc_safepoint_count * 2;
+    }
     i32 previous_ip = -1;
     for (u32 i = 0; r->ok && i < gc_safepoint_count; i++) {
         i32 instruction_ip = rd_i32(r);
@@ -2215,12 +2219,13 @@ static void rd_function(MalLoadedRuntimeImage *L, Rd *r, MalFunction *fn, bool d
         if (instruction_ip <= previous_ip || instruction_ip < 0 ||
             instruction_ip >= fn->instruction_count ||
             root_count > (u32) fn->register_count ||
-            !i32_builder_reserve(&gc_safepoints, r, (usize) root_count + 2)) {
+            !i32_builder_reserve(&gc_safepoints, r, (usize) root_count + 1)) {
             r->ok = false;
             break;
         }
         previous_ip = instruction_ip;
-        gc_safepoints.data[gc_safepoints.count++] = instruction_ip;
+        gc_safepoints.data[2 * (usize) i] = instruction_ip;
+        gc_safepoints.data[2 * (usize) i + 1] = (i32) gc_safepoints.count;
         gc_safepoints.data[gc_safepoints.count++] = (i32) root_count;
         usize root_base = gc_safepoints.count;
         i32 previous_register = -1;
@@ -2756,22 +2761,15 @@ static bool mal_loaded_compact_jumps(MalFunction *fn) {
     for (i32 p = 0; p < fn->position_count; p++) {
         positions[p].start_ip = remap[positions[p].start_ip];
     }
-    i32 *rows = (i32 *) fn->gc_safepoints;
-    i32 *write = rows;
-    const i32 *read = rows;
+    // Dropped safepoints leave their rows unreferenced rather than moving the rest.
+    i32 *safepoint_index = (i32 *) fn->gc_safepoints;
     i32 rows_kept = 0;
-    for (i32 index = 0; index < fn->gc_safepoint_count; index++) {
-        i32 ip = read[0];
-        i32 root_count = read[1];
-        i32 clear_count = read[2 + root_count];
-        i32 length = 3 + root_count + clear_count;
-        if (!removed[ip]) {
-            memmove(write, read, sizeof(i32) * (usize) length);
-            write[0] = remap[ip];
-            write += length;
-            rows_kept++;
-        }
-        read += length;
+    for (i32 row = 0; row < fn->gc_safepoint_count; row++) {
+        i32 ip = safepoint_index[2 * row];
+        if (removed[ip]) continue;
+        safepoint_index[2 * rows_kept] = remap[ip];
+        safepoint_index[2 * rows_kept + 1] = safepoint_index[2 * row + 1];
+        rows_kept++;
     }
     fn->gc_safepoint_count = rows_kept;
     fn->argument_snapshot_count = remap[prefix];

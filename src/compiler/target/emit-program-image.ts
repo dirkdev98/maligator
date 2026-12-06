@@ -627,14 +627,22 @@ function selectFunctionRows(
 	};
 }
 
+/** The indexed row layout that `MalFunction.gc_safepoints` in runtime/src/vm.h describes. */
 function safepointRootData(fn: BytecodeFunction): Array<number> {
-	return (fn.gcSafepoints ?? []).flatMap((safepoint) => [
-		safepoint.instructionIp,
-		safepoint.rootRegisters.length,
-		...safepoint.rootRegisters,
-		safepoint.clearRegisters?.length ?? 0,
-		...(safepoint.clearRegisters ?? []),
-	]);
+	const safepoints = fn.gcSafepoints ?? [];
+	const index: Array<number> = [];
+	const rows: Array<number> = [];
+	for (const safepoint of safepoints) {
+		index.push(safepoint.instructionIp, safepoints.length * 2 + rows.length);
+		const clears = safepoint.clearRegisters ?? [];
+		rows.push(
+			safepoint.rootRegisters.length,
+			...safepoint.rootRegisters,
+			clears.length,
+			...clears,
+		);
+	}
+	return [...index, ...rows];
 }
 
 function argumentSnapshotPlanRows(fn: BytecodeFunction): Array<string> {

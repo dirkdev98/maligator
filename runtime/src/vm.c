@@ -2730,24 +2730,16 @@ static bool mal_vm_prepare_interpreter_safepoint_except(
 ) {
     const MalFunction *function = frame->function;
     if (!function->gc_safepoints_trusted) return true;
-    const i32 *row = function->gc_safepoints;
-    for (i32 index = 0; index < function->gc_safepoint_count; index++) {
-        i32 row_ip = *row++;
-        i32 root_count = *row++;
-        row += root_count;
-        i32 clear_count = *row++;
-        if (row_ip == instruction_ip) {
-            for (i32 clear = 0; clear < clear_count; clear++) {
-                if (row[clear] != preserved_register) {
-                    frame->registers[row[clear]] = mal_value_new_undefined();
-                }
-            }
-            return true;
+    const i32 *row = mal_function_gc_safepoint_row(function, instruction_ip);
+    if (row == nullptr) return false;
+    row += 1 + row[0];
+    i32 clear_count = *row++;
+    for (i32 clear = 0; clear < clear_count; clear++) {
+        if (row[clear] != preserved_register) {
+            frame->registers[row[clear]] = mal_value_new_undefined();
         }
-        row += clear_count;
-        if (row_ip > instruction_ip) break;
     }
-    return false;
+    return true;
 }
 
 static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruction_ip) {

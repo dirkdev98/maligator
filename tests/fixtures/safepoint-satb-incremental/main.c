@@ -23,34 +23,25 @@ static i32 dead_register_slot(const MalVmFrame *frame) {
     const MalFunction *function = frame->function;
     if (function == nullptr || !function->gc_safepoints_trusted ||
         frame->gc_safepoint_ip < 0) return -1;
-    const i32 *row = function->gc_safepoints;
-    for (i32 index = 0; index < function->gc_safepoint_count; index++) {
-        i32 ip = *row++;
-        i32 root_count = *row++;
-        const i32 *roots = row;
-        row += root_count;
-        i32 clear_count = *row++;
-        if (ip == frame->gc_safepoint_ip) {
-            for (i32 candidate_ip = ip - 1; candidate_ip >= 0; candidate_ip--) {
-                const MalInstruction *instruction = &function->instructions[candidate_ip];
-                i32 candidate;
-                if (instruction->opcode == MAL_OP_CREATE_OBJECT) {
-                    candidate = instruction->as.create_object.dst;
-                } else if (instruction->opcode == MAL_OP_CREATE_OBJECT_SHAPED) {
-                    candidate = instruction->as.create_object_shaped.dst;
-                } else {
-                    continue;
-                }
-                bool live = false;
-                for (i32 root = 0; root < root_count; root++) {
-                    if (candidate == roots[root]) live = true;
-                }
-                if (!live) return candidate;
-            }
-            return -1;
+    const i32 *row = mal_function_gc_safepoint_row(function, frame->gc_safepoint_ip);
+    if (row == nullptr) return -1;
+    i32 root_count = row[0];
+    const i32 *roots = row + 1;
+    for (i32 candidate_ip = frame->gc_safepoint_ip - 1; candidate_ip >= 0; candidate_ip--) {
+        const MalInstruction *instruction = &function->instructions[candidate_ip];
+        i32 candidate;
+        if (instruction->opcode == MAL_OP_CREATE_OBJECT) {
+            candidate = instruction->as.create_object.dst;
+        } else if (instruction->opcode == MAL_OP_CREATE_OBJECT_SHAPED) {
+            candidate = instruction->as.create_object_shaped.dst;
+        } else {
+            continue;
         }
-        row += clear_count;
-        if (ip > frame->gc_safepoint_ip) break;
+        bool live = false;
+        for (i32 root = 0; root < root_count; root++) {
+            if (candidate == roots[root]) live = true;
+        }
+        if (!live) return candidate;
     }
     return -1;
 }

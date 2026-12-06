@@ -1056,7 +1056,13 @@ typedef struct MalFunction {
     const MalClosureCaptureLayout *closure_captures;
     const MalInstruction *instructions;
     const i32 *instruction_data;
-    /** Flat [ip, root_count, roots..., clear_count, clears...] sorted by IP. */
+    /**
+     * gc_safepoint_count [ip, offset] pairs sorted by IP, then one row
+     * [root_count, roots..., clear_count, clears...] per pair at its offset from
+     * the start of the array. Interpreted frames find their row at every helper
+     * and call boundary, so the index keeps that lookup logarithmic. Rows of
+     * jumps the loader removes stay in place, unreferenced.
+     */
     const i32 *gc_safepoints;
     const MalExceptionHandler *handlers;
     MalCompiledFunction compiled;
@@ -1154,6 +1160,25 @@ typedef struct MalFunction {
 
 static_assert(sizeof(MalFunction) <= (MAL_PROFILE ? 168 : 160),
               "function metadata outgrew its packed layout");
+
+/* The [root_count, roots..., clear_count, clears...] row for an exact safepoint at
+ * `ip`, or nullptr when the function records none there. */
+static inline const i32 *mal_function_gc_safepoint_row(const MalFunction *function, i32 ip) {
+    const i32 *index = function->gc_safepoints;
+    i32 low = 0;
+    i32 high = function->gc_safepoint_count;
+    while (low < high) {
+        i32 middle = (i32) (((u32) low + (u32) high) >> 1);
+        i32 middle_ip = index[2 * middle];
+        if (middle_ip == ip) return index + index[2 * middle + 1];
+        if (middle_ip < ip) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return nullptr;
+}
 
 /* Static native rows omit bytecode fields. The VM expands them before execution. */
 typedef struct MalNativeFunction {

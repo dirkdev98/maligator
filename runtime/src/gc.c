@@ -1891,22 +1891,13 @@ static bool mal_gc_visit_exact_frame_registers(
         frame->gc_safepoint_ip < 0 || frame->registers == nullptr) {
         return false;
     }
-    const i32 *row = function->gc_safepoints;
-    for (i32 index = 0; index < function->gc_safepoint_count; index++) {
-        i32 instruction_ip = *row++;
-        i32 root_count = *row++;
-        if (instruction_ip == frame->gc_safepoint_ip) {
-            for (i32 root = 0; root < root_count; root++) {
-                visit(frame->registers[row[root]]);
-            }
-            return true;
-        }
-        row += root_count;
-        i32 clear_count = *row++;
-        row += clear_count;
-        if (instruction_ip > frame->gc_safepoint_ip) break;
+    const i32 *row = mal_function_gc_safepoint_row(function, frame->gc_safepoint_ip);
+    if (row == nullptr) return false;
+    i32 root_count = *row++;
+    for (i32 root = 0; root < root_count; root++) {
+        visit(frame->registers[row[root]]);
     }
-    return false;
+    return true;
 }
 
 static void mal_gc_visit_frame_registers(
