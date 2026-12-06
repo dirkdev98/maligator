@@ -4245,6 +4245,54 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     return ctxChosen();
   }`,
 	},
+	{
+		name: "super-getter",
+		moves: true,
+		render: (before, operation) => `let ctxReader;
+  class CtxBase {
+    #evaluate() { ${before}return (${operation}); }
+    get value() { return this.#evaluate(); }
+  }
+  class CtxMiddle extends CtxBase { get value() { return super.value; } }
+  class CtxLeaf extends CtxMiddle {
+    static { ctxReader = new this(); }
+    get value() { return super.value; }
+  }
+  function read() { return ctxReader.value; }`,
+	},
+	{
+		// Only catch the synthetic throw. An exception from the operation must reach the caller.
+		name: "unwind-finally",
+		observe: "ctxSettled",
+		render: (before, operation) => `let ctxTurn = 0, ctxSettled = 0;
+  function ctxFinish(value) {
+    if ((ctxTurn++ & 3) === 0) throw value;
+    return value;
+  }
+  function ctxForward(value) {
+    try { return ctxFinish(value); } finally { ctxSettled++; }
+  }
+  function read() {
+    ${before}const ctxOut = (${operation});
+    try { return ctxForward(ctxOut); }
+    catch (ctxThrown) { ctxSettled += 4; return ctxThrown; }
+  }`,
+	},
+	{
+		name: "sibling-closures",
+		observe: "ctxSumTurns",
+		render: (before, operation) => `function ctxMakePair() {
+    let turn = 0;
+    return { advance: () => { turn = (turn + 1) & 3; }, current: () => turn };
+  }
+  const ctxPair = ctxMakePair();
+  let ctxSumTurns = 0;
+  function read() {
+    ctxPair.advance();
+    ctxSumTurns += ctxPair.current();
+    ${before}return (${operation});
+  }`,
+	},
 ];
 
 interface CallPath {
@@ -4332,6 +4380,20 @@ export const callPaths: ReadonlyArray<CallPath> = [
 		name: "per-iteration-closure",
 		work: true,
 		call: (target) => `(() => (ctxWork = (ctxWork + i) | 0, ${target}()))()`,
+	},
+	{
+		// An unrolled loop duplicates the call expression. Each component needs one template site.
+		name: "template-tag",
+		detaches: true,
+		work: true,
+		setup: (targets) => `let ctxTagSite;
+  function ctxTag(strings, target) {
+    if (strings === ctxTagSite) ctxWork++;
+    ctxTagSite = strings;
+    return target();
+  }
+  ${targets.map((target, i) => `function ctxTagged${i}() { return ctxTag\`read \${${target}}\`; }`).join("\n  ")}`,
+		call: (_, part) => `ctxTagged${part}()`,
 	},
 ];
 

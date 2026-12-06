@@ -7,7 +7,12 @@ import {
 	intrinsicOwners,
 	oracleUnavailable,
 } from "../scripts/fuzz/builtins/manifest.ts";
-import { familyNames, generate } from "../scripts/fuzz/generator.ts";
+import {
+	callPaths,
+	familyNames,
+	generate,
+	readContexts,
+} from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
@@ -209,6 +214,35 @@ it("replays a saved nested-context recipe from before expression and state forms
 	);
 	expect(digest(programText(program))).toBe(
 		"118d9d1b42f68b1dfe577a8bf6d2f196ca2a57a82199bbc2b4bd2a50e546d19d",
+	);
+});
+
+it("keeps the original receiver and arguments in contexts allowed for frame-sensitive operations", () => {
+	for (const context of readContexts.filter((context) => !context.moves)) {
+		const read = context.render("", "this === holder && arguments[0] === holder");
+		const result: unknown = runInNewContext(`"use strict"; const holder = {}; ${read}
+			holder.read = read; holder.read(holder);`);
+		expect(result, context.name).toBe(true);
+	}
+});
+
+it("keeps a component's receiver on call paths allowed for receiver-sensitive operations", () => {
+	for (const path of callPaths.filter((path) => !path.detaches)) {
+		const target = "holder.read";
+		const result: unknown = runInNewContext(`"use strict"; let ctxWork = 0, i = 0;
+			const holder = { read() { return this === holder && arguments.length === 0; } };
+			${path.setup?.([target]) ?? ""} ${path.call(target, 0)};`);
+		expect(result, path.name).toBe(true);
+	}
+});
+
+it("replays the recorded source and phase signature of an expression and state recipe", () => {
+	const program = generate(147926525, [43, 2, 2, 5, 10, 11, 4, 0, 2, 2, 1, 0, 0, 2, 1]);
+	expect(digest(programText(program))).toBe(
+		"e20c7a367183c4d1c9daf3a2038d0b19771610396ef3fe4dccf635782238ef9c",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"8f0d0249727459008df95425e11299e41fbbcbf7d0a0db78bb3d7029935c6705",
 	);
 });
 

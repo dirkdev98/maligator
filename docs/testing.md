@@ -881,10 +881,12 @@ like an application than a benchmark:
 
 - the statement or expression context `read()` evaluates the operation in, such as
   control flow, exception handling, object literals, destructuring, a default
-  parameter, a class or object member, a closure or a generator;
+  parameter, an inherited getter reached through `super`, or closures that share a
+  mutable binding. A read can also pass its result through two calls, with a
+  `finally` block on both the return and throw paths;
 - the call path from the measured loop to `read()`, such as helper frames, a
-  polymorphic call site, a method, an optional or spread call, a destructured binding
-  or a closure created per iteration;
+  polymorphic call site, a method, a template tag, an optional or spread call, a
+  destructured binding or a closure created per iteration;
 - optional cheap work between reads that feeds an observed checksum;
 - a consumer that folds every successful result into another observed checksum, the
   way callers branch on a value's type, truthiness or identity;

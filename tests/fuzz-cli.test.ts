@@ -475,6 +475,46 @@ it.each(scenarioKinds)(
 	},
 );
 
+it.each([
+	["unwind-finally", 16],
+	["sibling-closures", 12],
+] as const)("observes the effects of %s across reads", (name, increase) => {
+	const { seed, program } = caseDrawingLastOf(0, (p) => p.family === "integer");
+	const index = readContexts.findIndex((context) => context.name === name);
+	const shaped = reshaped(seed, program, onlyShape(0, index));
+	const rows = execute(shaped, ["measure", "8", "8"]).stderr;
+	const count = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
+	expect(count("after") - count("before")).toBe(increase);
+});
+
+it("reuses a tagged call's template only at the same site", () => {
+	const tag = callPaths.findIndex((path) => path.name === "template-tag");
+	const single = caseDrawingLastOf(1, (p) => p.family === "integer");
+	const combined = generatedCases(131_072).find(
+		({ program }) =>
+			program.family === "combined" &&
+			!program.files &&
+			!program.source.includes("async function scenario(") &&
+			program.shape!.includes("called via template-tag"),
+	);
+	expect(combined).toBeDefined();
+	for (const [entry, slot, expected] of [
+		[single, 1, 6],
+		[combined!, 2, 0],
+	] as const) {
+		const shape = onlyShape(slot, tag);
+		const rows = execute(reshaped(entry.seed, entry.program, shape), [
+			"measure",
+			"6",
+			"6",
+		]).stderr;
+		const hits = (phase: string) =>
+			Number(new RegExp(`^${phase}\\.work=number:(\\d+)$`, "m").exec(rows)?.[1]);
+		expect(hits("after") - hits("before")).toBe(expected);
+	}
+});
+
 it("keeps independent counters and evaluates the operation once through three nested reads", () => {
 	const names = ["return-or-throw", "try-finally", "try-finally"];
 	const [inner, middle, outer] = names.map((name) =>
