@@ -662,16 +662,7 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
     if (size > MAL_GC_LARGE_THRESHOLD) {
         MalHeapHeader *cell = mal_gc_alloc_large(heap, size, MAL_GC_BLOCK_CELL);
         if (cell == nullptr) return nullptr;
-        cell->type = type;
-        cell->storage = MAL_HEAP_STORAGE_DYNAMIC;
-#if defined(__wasi__)
-        cell->mark = heap->alloc_mark;
-#else
-        atomic_store_explicit(&cell->mark, heap->alloc_mark, memory_order_relaxed);
-        // See mal_heap_cell_init: concurrent helpers read only a young cell's mark.
-        if (heap->concurrent_objects) atomic_thread_fence(memory_order_release);
-#endif
-        cell->dirty = MAL_REMEMBERED_CLEAN;
+        mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC, heap->alloc_mark, heap->layout_readers);
         return cell;
     }
     u32 size_class = mal_heap_size_class(size);
@@ -1013,17 +1004,6 @@ void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes) {
 void mal_heap_array_buffer_release(MalHeap *heap, usize bytes) {
     if (bytes > heap->current_usage.array_buffer_bytes) abort();
     heap->current_usage.array_buffer_bytes -= bytes;
-}
-
-void mal_heap_header_init_detached(MalHeapHeader *header, MalHeapType type) {
-    header->type = type;
-    header->storage = MAL_HEAP_STORAGE_DYNAMIC;
-#if defined(__wasi__)
-    header->mark = 0;
-#else
-    atomic_store_explicit(&header->mark, 0, memory_order_relaxed);
-#endif
-    header->dirty = 0;
 }
 
 static void mal_heap_update_alloc_mark(MalHeap *heap) {

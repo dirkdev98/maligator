@@ -474,12 +474,12 @@ static void mal_string_init_external_units(MalString *string, const c16 *code_un
 }
 
 void mal_string_init_external(MalString *string, const c16 *code_units, usize length) {
-    mal_heap_header_init_detached(&string->header, MAL_HEAP_STRING);
+    mal_heap_header_init(&string->header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_DYNAMIC, 0, false);
     mal_string_init_external_units(string, code_units, length);
 }
 
 void mal_string_init_external_latin1(MalString *string, const u8 *units, usize length) {
-    mal_heap_header_init_detached(&string->header, MAL_HEAP_STRING);
+    mal_heap_header_init(&string->header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_DYNAMIC, 0, false);
     mal_string_require_valid_length(length);
     mal_string_init_flat(string, MAL_STRING_STORAGE_EXTERNAL, true, length);
     string->latin1_units = units;

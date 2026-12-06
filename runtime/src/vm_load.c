@@ -2920,8 +2920,7 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         for (u32 u = 0; latin1 && u < length; u++) {
             latin1 = mal_load_u16_le(r.buf + r.pos + (usize) u * sizeof(c16)) <= 0xFF;
         }
-        strings[s].header.type = MAL_HEAP_STRING;
-        strings[s].header.storage = MAL_HEAP_STORAGE_IMMORTAL;
+        mal_heap_header_init(&strings[s].header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_IMMORTAL, 0, false);
         strings[s].storage = MAL_STRING_STORAGE_EXTERNAL;
         strings[s].hash_valid = false;
         strings[s].array_index_impossible = false;
@@ -2961,8 +2960,7 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         }
         u32 limbs = (count + 1) / 2;
         MalBigInt *bigint = &bigints[b];
-        bigint->header.type = MAL_HEAP_BIGINT;
-        bigint->header.storage = MAL_HEAP_STORAGE_IMMORTAL;
+        mal_heap_header_init(&bigint->header, MAL_HEAP_BIGINT, MAL_HEAP_STORAGE_IMMORTAL, 0, false);
         bigint->sign = count == 0 ? 0 : negative != 0 ? -1 : 1;
         bigint->digit_count = limbs;
         memset(bigint->data.inline_digits, 0, sizeof bigint->data.inline_digits);
@@ -3500,6 +3498,12 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         }
         mal_loaded_quicken_instructions(&functions[f]);
     }
+#if !defined(__wasi__)
+    // Code stores constants into heap cells only after the image is returned, and a
+    // concurrent helper that reads one acquires its mark, so this one fence orders
+    // every constant header before that publication.
+    atomic_thread_fence(memory_order_release);
+#endif
     return L;
 
 fail:

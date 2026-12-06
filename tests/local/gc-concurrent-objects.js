@@ -99,15 +99,23 @@ function churnRecord(record, step) {
 	}
 }
 
+const recent = [];
+const windowSize = 64;
 const steps = 12000;
 let checksum = 0;
 for (let step = 0; step < steps; step++) {
 	const garbage = [];
 	for (let g = 0; g < 48; g++) garbage.push({ step, g, label: "garbage-" + g });
+	recent[step % windowSize] = garbage[0];
 	checksum += garbage.length;
 	churnArray(arrays[step % arrays.length], step);
 	churnRecord(records[(step * 7) % records.length], step);
 	column.push(step);
+}
+
+for (let step = steps - windowSize; step < steps; step++) {
+	if (recent[step % windowSize].step !== step)
+		throw new Error("lost recent child " + step);
 }
 
 const seen = new Uint8Array(total);

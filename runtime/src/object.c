@@ -412,13 +412,11 @@ static void mal_object_init_payload(
     MalHeap *heap, MalObject *object, MalObject *prototype,
     MalObjectStorageKind storage_kind, MalShape *shape
 ) {
-    MalHeapHeader header = object->header;
-    *object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(object, &(MalObject) {
         .extensible = true,
         .storage_kind = storage_kind,
         .shape = shape == nullptr ? mal_shape_root(heap) : shape,
-    };
+    }, sizeof(MalObject));
     if (storage_kind == MAL_OBJECT_COMPACT || storage_kind == MAL_OBJECT_DEFERRED) {
         memcpy(object + 1, &prototype, sizeof(prototype));
     } else {
@@ -440,8 +438,7 @@ void mal_object_init_embedded_stack(
     MalHeap *heap, MalEmbeddedObject *wrapper, MalObject *prototype,
     MalShape *shape, MalValue *slots
 ) {
-    mal_heap_header_init_detached(&wrapper->object.header, MAL_HEAP_OBJECT);
-    wrapper->object.header.storage = MAL_HEAP_STORAGE_IMMORTAL;
+    mal_heap_header_init(&wrapper->object.header, MAL_HEAP_OBJECT, MAL_HEAP_STORAGE_IMMORTAL, 0, heap->layout_readers);
     mal_object_init_payload(heap, &wrapper->object, prototype, MAL_OBJECT_EMBEDDED, nullptr);
     wrapper->object.shape = shape;
     wrapper->storage.fields = slots;

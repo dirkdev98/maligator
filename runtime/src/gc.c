@@ -2059,17 +2059,14 @@ MAL_GC_RACY_READER static inline MalValue mal_gc_racy_value(const MalValue *addr
     return *(const volatile MalValue *) address;
 }
 
-/* A racily read value can name a cell the mutator allocated during this batch. It is
- * born with the current colour, and its header is visible before the store that
- * published it (mal_heap_cell_init), so only its mark is ever read. */
+/* A child allocated during the batch is born marked. Acquire the allocator's mark
+ * before inspecting any other header bytes, including an immortal cell's storage. */
 MAL_GC_RACY_READER static void mal_gc_shade_racy(MalGcThreadContext *ctx, MalValue value) {
     if (!mal_value_is_heap(value)) return;
     MalHeapHeader *cell = mal_value_to_heap(value);
-    if (*(const volatile u8 *) &cell->storage == MAL_HEAP_STORAGE_IMMORTAL) {
-        return;
-    }
-    u8 mark = atomic_load_explicit(&cell->mark, memory_order_relaxed);
-    if (mal_heap_mark_is_current(mark, ctx->vm->heap.mark_color)) return;
+    u8 mark = atomic_load_explicit(&cell->mark, memory_order_acquire);
+    if (mal_heap_mark_is_current(mark, ctx->vm->heap.mark_color) ||
+        cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return;
     mal_gc_shade_slow(ctx, cell);
 }
 

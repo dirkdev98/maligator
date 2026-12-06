@@ -62,15 +62,13 @@ static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_f
         heap,
         sizeof(MalBoundFunctionObject) + (usize) bound_count * sizeof(MalValue),
         MAL_HEAP_BOUND_FUNCTION_OBJECT);
-    MalHeapHeader header = bound->object.header;
-    bound->object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(&bound->object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
         // The metadata fields follow; bound state after them must never be grown into.
         .inline_payload_eights = 2,
         .shape = mal_shape_root(heap),
-    };
+    }, sizeof(MalObject));
     bound->prototype = prototype;
     mal_object_mark_as_prototype(prototype);
     // Concurrent helpers may read spare slots, which must not hold stale heap bytes.

@@ -1193,13 +1193,11 @@ MalValue mal_vm_materialize_stack_object_fields(
         mal_vm_throw_allocation_error(vm);
         return MAL_VALUE_UNDEFINED;
     }
-    MalHeapHeader header = object->header;
     MalShape *shape = object->shape;
     u8 slot_capacity = object->slot_capacity;
     u8 inline_payload_eights = object->inline_payload_eights;
     u8 storage_kind = object->storage_kind;
-    *object = *source;
-    object->header = header;
+    mal_heap_copy_payload(object, source, sizeof(*object));
     object->shape = shape;
     object->slots_owned = false;
     object->storage_kind = storage_kind;

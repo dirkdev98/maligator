@@ -374,14 +374,12 @@ static inline __attribute__((always_inline)) void mal_object_init_shaped_cell(
 ) {
     assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
     assert(shape->inline_count == count);
-    MalHeapHeader header = object->header;
-    *object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
         .slot_capacity = (u8) count,
         .shape = shape,
-    };
+    }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
     mal_object_mark_as_prototype(prototype);
     mal_object_copy_initial_fields(

@@ -418,12 +418,10 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
 ) {
     MalArrayObject *array = mal_heap_alloc_uninitialized(
         heap, sizeof(MalArrayObject) + sizeof(MalValue) * inline_capacity, MAL_HEAP_ARRAY_OBJECT);
-    MalHeapHeader header = array->object.header;
     MalValue *elements = mal_array_object_inline_elements(array);
     u32 count = values == nullptr ? 0 : length;
-    *array = (MalArrayObject) {
+    mal_heap_copy_payload(array, &(MalArrayObject) {
         .object = {
-            .header = header,
             .extensible = true,
             .storage_kind = MAL_OBJECT_DEFERRED,
             .shape = mal_shape_root(heap),
@@ -438,7 +436,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         .dense_elements_configurable = true,
         .inline_capacity = inline_capacity,
         .dense_pointer_free = true,
-    };
+    }, sizeof(MalArrayObject));
     mal_object_mark_as_prototype(prototype);
     bool pointer_free = true;
     for (u32 index = 0; index < count; index++) {
@@ -450,7 +448,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
     if (count < inline_capacity && heap->concurrent_objects) {
         memset(elements + count, 0, sizeof(MalValue) * (inline_capacity - count));
     }
-    if (!pointer_free && mal_heap_mark_is_old(header.mark)) {
+    if (!pointer_free && mal_heap_mark_is_old(mal_heap_mark_load(&array->object.header))) {
         for (u32 index = 0; index < count; index++) mal_gc_card(&array->object.header, values[index]);
     }
     return array;
@@ -486,12 +484,10 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         heap, sizeof(*array) + sizeof(MalValue) * count +
             sizeof(MalObjectFieldStorage) + sizeof(MalValue) * named_count,
         MAL_HEAP_ARRAY_OBJECT);
-    MalHeapHeader header = array->object.header;
     MalValue *dense = mal_array_object_inline_elements(array);
     MalObjectFieldStorage *storage = (MalObjectFieldStorage *) (dense + count);
-    *array = (MalArrayObject) {
+    mal_heap_copy_payload(array, &(MalArrayObject) {
         .object = {
-            .header = header,
             .extensible = true,
             .storage_kind = MAL_OBJECT_EXTERNAL,
             .slot_capacity = (u8) named_count,
@@ -504,7 +500,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         .dense_elements_writable = true,
         .dense_elements_configurable = true,
         .inline_capacity = count,
-    };
+    }, sizeof(MalArrayObject));
     storage->storage = (MalObjectStorage) {.prototype = prototype, .fields = storage->fields};
     mal_object_mark_as_prototype(prototype);
     return array;

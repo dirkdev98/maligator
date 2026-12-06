@@ -691,8 +691,23 @@ MalHeapCurrentUsage mal_heap_current_usage(const MalHeap *heap);
 void mal_heap_array_buffer_acquire(MalHeap *heap, usize bytes);
 void mal_heap_array_buffer_release(MalHeap *heap, usize bytes);
 
-/** Initialize the header of a cell that no collector manages, such as a stack probe. */
-void mal_heap_header_init_detached(MalHeapHeader *header, MalHeapType type);
+/* A helper can obtain a newborn cell through a plain slot store during a concurrent
+ * batch. Its acquire of the birth mark orders the allocator's earlier clear. The
+ * release fence orders the mark itself before publication of the pointer. */
+static inline void mal_heap_header_init(
+    MalHeapHeader *cell, MalHeapType type, MalHeapStorage storage, u8 mark, bool readers
+) {
+    cell->type = type;
+    cell->storage = storage;
+    cell->dirty = MAL_REMEMBERED_CLEAN;
+#if defined(__wasi__)
+    (void) readers;
+    cell->mark = mark;
+#else
+    atomic_store_explicit(&cell->mark, mark, memory_order_release);
+    if (__builtin_expect(readers, 0)) atomic_thread_fence(memory_order_release);
+#endif
+}
 
 /** Return every cursor's unclaimed cells to their blocks. Anything that reads the
  * cell bitmaps or changes how fresh cells are marked runs this first. */
@@ -1084,27 +1099,21 @@ static inline __attribute__((always_inline)) void mal_heap_clear_cell(u8 *cell, 
     }
 }
 
+/* The birth mark belongs to the allocator. An aggregate assignment that copies a
+ * saved header back would write the atomic byte again after its release store. */
+static inline void mal_heap_copy_payload(void *cell, const void *value, usize cell_size) {
+    memcpy((u8 *) cell + sizeof(MalHeapHeader), (const u8 *) value + sizeof(MalHeapHeader),
+        cell_size - sizeof(MalHeapHeader));
+}
+
 /* Constructors that can collect before finishing need a cleared payload: a
  * conservative root can otherwise expose the previous occupant's dead edges. */
 static inline __attribute__((always_inline)) void mal_heap_cell_init(
     const MalHeap *heap, MalHeapHeader *cell, MalHeapType type, u32 cell_size, bool clear_payload
 ) {
     if (clear_payload) mal_heap_clear_cell((u8 *) cell, cell_size);
-    cell->type = type;
-    cell->storage = MAL_HEAP_STORAGE_DYNAMIC;
-    cell->dirty = MAL_REMEMBERED_CLEAN;
-#if defined(__wasi__)
-    cell->mark = heap->alloc_mark | MAL_MARK_BLOCK;
-#else
-    // The constructor publishes the cell only after its header and payload are initialized.
-    atomic_store_explicit(&cell->mark, heap->alloc_mark | MAL_MARK_BLOCK, memory_order_relaxed);
-#if defined(__aarch64__)
-    // A concurrent helper can reach this cell through a plain store into an old object.
-    // It reads only the mark, which says the cell is born marked; on a weakly ordered
-    // CPU the mark must become visible before that store. x86-64 keeps store order.
-    if (__builtin_expect(heap->concurrent_objects, 0)) atomic_thread_fence(memory_order_release);
-#endif
-#endif
+    mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC,
+        heap->alloc_mark | MAL_MARK_BLOCK, heap->layout_readers);
     if (mal_heap_type_finalizes_at_birth(type)) {
         usize unit = mal_heap_cell_unit(cell);
         mal_heap_cell_block(cell)->finalizable[unit / 64] |= UINT64_C(1) << (unit % 64);

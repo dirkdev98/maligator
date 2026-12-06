@@ -57,16 +57,14 @@ static MalNativeFunctionObject *mal_native_function_alloc(
     MalNativeFunctionObject *function = mal_heap_alloc_uninitialized(
         heap, sizeof(MalNativeFunctionObject) + inline_slots * sizeof(MalValue),
         MAL_HEAP_NATIVE_FUNCTION_OBJECT);
-    MalHeapHeader header = function->object.header;
-    function->object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(&function->object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
         .slot_capacity = name == nullptr ? 1 : 2,
         // Property growth past the in-cell metadata must preserve the callable state.
         .inline_payload_eights = countof(function->metadata),
         .shape = shape,
-    };
+    }, sizeof(MalObject));
     function->property_storage = prototype;
     mal_object_mark_as_prototype(prototype);
     function->metadata[0] = mal_value_from_i32(length);

@@ -176,15 +176,13 @@ static inline __attribute__((always_inline)) MalFunctionObject *mal_function_obj
 ) {
     // Closures are created per call, so the fresh cell is initialized in place rather
     // than through the generic object and shaped-value constructors.
-    MalHeapHeader header = function->object.header;
-    function->object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(&function->object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_EXTERNAL,
         .slot_capacity = 2,
         .inline_payload_eights = MAL_OBJECT_BORROWED_FUNCTION_STORAGE,
         .shape = metadata_shape,
-    };
+    }, sizeof(MalObject));
     function->property_storage = &metadata->storage;
     function->function_index = function_index;
     function->initial_own_keys = MAL_FUNCTION_OWN_LENGTH | MAL_FUNCTION_OWN_NAME;

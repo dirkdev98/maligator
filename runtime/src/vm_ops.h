@@ -4735,14 +4735,12 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
         return mal_value_from_object(mal_object_new_reserved(&vm->heap, prototype, capacity));
     }
     MalObject *object = (MalObject *) cell;
-    MalHeapHeader header = object->header;
-    *object = (MalObject) {
-        .header = header,
+    mal_heap_copy_payload(object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
         .slot_capacity = capacity,
         .shape = mal_shape_root(&vm->heap),
-    };
+    }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
     mal_object_mark_as_prototype(prototype);
     mal_object_slot_coallocations++;
