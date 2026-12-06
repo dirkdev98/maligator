@@ -260,8 +260,10 @@ function instructionIntegerRanges(
 		const value = fn.kernel.operandAt(start + index);
 		const scalar = kinds.exactScalar(value);
 		if (scalar !== "number" && scalar !== "int32") return undefined;
-		if (scalar === "int32" && !bounds) return COMPILER_INT32_RANGE;
-		const range = integer ? query?.(value, block) : undefined;
+		const indexedKey =
+			index === 1 && (opcode === "loadProperty" || opcode === "storeProperty");
+		if (scalar === "int32" && !bounds && !indexedKey) return COMPILER_INT32_RANGE;
+		const range = integer || indexedKey ? query?.(value, block) : undefined;
 		if (range === undefined) return scalar === "int32" ? COMPILER_INT32_RANGE : undefined;
 		if (compilerIntegerRangesEqual(range, COMPILER_INT32_RANGE))
 			return COMPILER_INT32_RANGE;

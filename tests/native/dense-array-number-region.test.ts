@@ -30,6 +30,36 @@ function regionPlans(
 }
 
 describe("dense Array number loop regions", () => {
+	it("updates a bounded int32 window and preserves observable fallbacks", () => {
+		const fixture = "tests/local/int32-array-window.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "int32-array-window",
+			outDir,
+			mainFile: HOST_MAIN,
+			production: true,
+			toolchainBridge: false,
+			config: resolveBuildConfig({}),
+		});
+		for (const name of ["exchange", "transfer"])
+			expect(
+				regionPlans(pair, name).some(
+					(plan) => plan.kind === "fixed-numeric" && plan.int32PrefixLength === 4,
+				),
+				name,
+			).toBe(true);
+		const expected = execFileSync(process.execPath, [fixture, "13"], {
+			encoding: "utf8",
+		});
+		const result = spawnSync(pair.compiled, ["13"], {
+			env: { ...process.env, ...STRESS_ENV },
+			encoding: "utf8",
+			timeout: 60000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(expected);
+	}, 600000);
+
 	it.each(["mutable", "locked"] as const)(
 		"sums reloaded and hoisted Array lengths unboxed and declines other elements with %s primordials",
 		(primordials) => {

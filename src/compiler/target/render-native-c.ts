@@ -2572,6 +2572,7 @@ function emitNumericLoopRegion(
 		`mal_ops_number_value(${floating ? value : `(f64) ${value}`})`;
 	// The header keeps the index within its guarded range, and the final step leaves it by one stride.
 	const counter = plan.kind === "fixed-numeric" ? plan.counter : undefined;
+	const int32Prefix = plan.kind === "fixed-numeric" ? plan.int32PrefixLength : undefined;
 	const loopWrites = new Set(
 		order.flatMap((ip) => vmInstructionWriteRegisters(fn.instructions[ip]!)),
 	);
@@ -2605,7 +2606,8 @@ function emitNumericLoopRegion(
 		const high = UINT32_RANGE.high + Math.max(0, counter.stride);
 		if (Number.isSafeInteger(low) && Number.isSafeInteger(high))
 			pinned.set(counter.index, { low, high });
-		if (counter.boundObject !== undefined) pinned.set(counter.bound, UINT32_RANGE);
+		if (counter.boundObject !== undefined || int32Prefix !== undefined)
+			pinned.set(counter.bound, UINT32_RANGE);
 	}
 	const loadRanges = (expected: boolean) =>
 		new Map(
@@ -2639,7 +2641,7 @@ function emitNumericLoopRegion(
 				flow,
 				plan.inputs,
 				pinned,
-				undefined,
+				int32Prefix === undefined ? undefined : INT32_RANGE,
 				undefined,
 				callRanges,
 			)
@@ -2876,7 +2878,8 @@ function emitNumericLoopRegion(
 	const arrayAlternative =
 		plan.kind === "fixed-numeric" &&
 		plan.views.every((view) => view.byteScale === undefined && view.lend === undefined) &&
-		(plan.views.every((view) => !view.writable) ||
+		(int32Prefix !== undefined ||
+			plan.views.every((view) => !view.writable) ||
 			numericLoopHasTerminalStore(fn, plan.id, order));
 	const records = new Set(plan.kind !== "integer" ? (plan.records ?? []) : []);
 	// The class cells a record field read's layout plan guards on.
@@ -2914,6 +2917,7 @@ function emitNumericLoopRegion(
 	// Integer-heavy Array bodies first try safe-integer locals; an iteration that leaves
 	// them restarts in the doubles copy that follows.
 	if (
+		int32Prefix === undefined &&
 		arrayArithmetic === undefined &&
 		globals.length === 0 &&
 		(plan.kind === "array-iteration" ||
@@ -2962,7 +2966,9 @@ function emitNumericLoopRegion(
 	// Records exist only for Array views.
 	const arrayOnly =
 		plan.kind === "fixed-numeric" &&
-		(records.size > 0 || arrayArithmetic === "checked-integer");
+		(int32Prefix !== undefined ||
+			records.size > 0 ||
+			arrayArithmetic === "checked-integer");
 	const views = plan.kind === "fixed-numeric" ? plan.views : [];
 	const expectedKinds = new Map(
 		views.flatMap((view) =>
@@ -3180,7 +3186,18 @@ function emitNumericLoopRegion(
 		);
 		guards.length = 0;
 		guards.push(range);
+		// Amortize the entry scan across the remaining iterations.
+		if (int32Prefix !== undefined)
+			arrayViewGuards.push(
+				`fabs(${last} - ${index}) >= ${cF64Literal((int32Prefix * views.length - 1) * stride)}`,
+			);
 		for (const view of views) {
+			if (int32Prefix !== undefined) {
+				arrayViewGuards.push(
+					`mal_vm_dense_int32_prefix(&${id}_a${view.object}, ${int32Prefix})`,
+				);
+				continue;
+			}
 			if ((view.checked === true && !view.writable) || view.lentOnly === true) continue;
 			// A byte scale stays small enough that each bound is an exact double.
 			const scaled = (value: string) =>
@@ -3454,6 +3471,8 @@ function emitNumericLoopRegion(
 					: integerKey
 						? `if (__builtin_expect(!(${key} >= 0 && ${key} < (i64) ${length}), 0)) ${restart} `
 						: `if (__builtin_expect(!(${key} >= 0.0 && ${key} < (f64) ${length}) || ${key} != trunc(${key}), 0)) ${restart} `;
+				if (int32Prefix !== undefined)
+					return `${local(op.dst)} = mal_value_to_i32(${id}_a${op.object}.elements[(u32) ${key}]);`;
 				if (mode === "array" && records.has(op.dst))
 					return `{ ${bound}MalValue ${id}_e = ${id}_a${op.object}.elements[(u32) ${key}]; if (__builtin_expect(!mal_value_is_heap_type(${id}_e, MAL_HEAP_OBJECT), 0)) ${restart} ${local(op.dst)} = ${id}_e; }`;
 				if (mode === "array")
@@ -3480,6 +3499,8 @@ function emitNumericLoopRegion(
 					: integerKey
 						? `if (__builtin_expect(!(${key} >= 0 && ${key} < (i64) ${length}), 0)) ${restart} `
 						: `if (__builtin_expect(!(${key} >= 0.0 && ${key} < (f64) ${length}) || ${key} != trunc(${key}), 0)) ${restart} `;
+				if (int32Prefix !== undefined)
+					return `${id}_a${op.object}.elements[(u32) ${key}] = mal_value_from_i32((i32) ${local(op.value)}); MAL_PERF_COUNT(dense_array_number_region_stores);`;
 				if (mode === "array")
 					return `{ ${bound}if (__builtin_expect(!mal_vm_dense_number_store(&${id}_a${op.object}, (u32) ${key}, ${num(op.value)}), 0)) ${restart} }`;
 				const elementKind =

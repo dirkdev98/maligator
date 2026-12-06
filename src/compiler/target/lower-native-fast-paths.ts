@@ -283,6 +283,8 @@ export type NativeNumericLoopRegionPlan = NativeNumericLoopRegionBase &
 				readonly kind: "fixed-numeric";
 				/** Absent when every view access is a read that checks its own key. */
 				readonly counter?: NativeNumericLoopCounter;
+				/** Every access stays in an admitted int32 prefix and every store preserves it. */
+				readonly int32PrefixLength?: number;
 				/** Registers holding an Array view's object element, used only to read its fields. */
 				readonly records?: ReadonlyArray<number>;
 				readonly views: ReadonlyArray<{
@@ -3482,6 +3484,54 @@ function numericLoopEntryFields(
 	};
 }
 
+// A read after a committed store cannot restart the iteration. The entry scan
+// proves every accessible slot is int32, and these operations preserve that fact.
+function int32LoopPrefix(
+	fn: BytecodeFunction,
+	shape: NativeNumericLoopShape,
+	memory: ReadonlyArray<NumericLoopAccess>,
+	body: NativeBodyFacts,
+	facts: NativeFunctionPlan["facts"],
+): number | undefined {
+	if (
+		shape.inner.size !== 0 ||
+		!shape.order.every((ip) => {
+			const op = fn.instructions[ip]!;
+			return (
+				op.opcode === "LOAD_PROPERTY" ||
+				op.opcode === "STORE_PROPERTY" ||
+				integerLoopInstruction(op)
+			);
+		})
+	)
+		return undefined;
+	const loads = new Set(
+		memory.filter(({ op }) => op.opcode === "LOAD_PROPERTY").map(({ ip }) => ip),
+	);
+	const writers = singleWriters(body);
+	const fromPrefix = (register: number, store: number): boolean => {
+		const load = writers.get(register);
+		return (
+			load !== undefined && loads.has(load) && bytecodeDominates(fn, body, load, store)
+		);
+	};
+	let length = 0;
+	for (const { ip, op } of memory) {
+		const range = instructionInputIntegerRange(facts?.[ip], op.key);
+		if (
+			range === undefined ||
+			range.minimum < 0 ||
+			range.maximum >= 8192 ||
+			(op.opcode === "STORE_PROPERTY" &&
+				!instructionInputIsInt32(facts?.[ip], op.value) &&
+				!fromPrefix(op.value, ip))
+		)
+			return undefined;
+		length = Math.max(length, range.maximum + 1);
+	}
+	return length;
+}
+
 function fixedNumericLoopStorage(
 	fn: BytecodeFunction,
 	shape: NativeNumericLoopShape,
@@ -3491,10 +3541,16 @@ function fixedNumericLoopStorage(
 	dataViewCalls: ReadonlyMap<number, NativeDataViewCall>,
 	foreignCalls: ReadonlyMap<number, FfiScalarEntry>,
 	bindings: NumericLoopBindings,
+	facts: NativeFunctionPlan["facts"],
 ):
 	| Pick<
 			Extract<NativeNumericLoopRegionPlan, { kind: "fixed-numeric" }>,
-			"counter" | "records" | "views" | "dataViewCalls" | "foreignCalls"
+			| "counter"
+			| "int32PrefixLength"
+			| "records"
+			| "views"
+			| "dataViewCalls"
+			| "foreignCalls"
 	  >
 	| undefined {
 	const memory = shape.order.flatMap((ip): Array<NumericLoopAccess> => {
@@ -3564,8 +3620,14 @@ function fixedNumericLoopStorage(
 				: provenCounter?.windows.has(ip)),
 	);
 	const terminalStore = numericLoopHasTerminalStore(fn, shape.order[0]!, shape.order);
-	if (checkedStore && !terminalStore) return undefined;
-	const counted = checkedStore ? undefined : provenCounter;
+	const int32PrefixLength =
+		checkedStore && !terminalStore && provenCounter !== undefined
+			? int32LoopPrefix(fn, shape, memory, body, facts)
+			: undefined;
+
+	if (checkedStore && !terminalStore && int32PrefixLength === undefined) return undefined;
+	const counted =
+		checkedStore && int32PrefixLength === undefined ? undefined : provenCounter;
 	const offsets = counted?.offsets ?? new Map<number, number>();
 	const windows =
 		counted?.windows ?? new Map<number, { scale: number; offset: number }>();
@@ -3627,7 +3689,7 @@ function fixedNumericLoopStorage(
 				writable: previous?.writable === true || op.opcode === "STORE_PROPERTY",
 				minOffset: previous?.minOffset ?? 0,
 				maxOffset: previous?.maxOffset ?? 0,
-				checked: true,
+				...(int32PrefixLength === undefined ? { checked: true as const } : {}),
 				...(text === true ? { text: true as const } : {}),
 			});
 			continue;
@@ -3673,6 +3735,7 @@ function fixedNumericLoopStorage(
 			({ ip, op, data }) =>
 				op.opcode === "LOAD_PROPERTY" &&
 				data === undefined &&
+				int32PrefixLength === undefined &&
 				!offsets.has(ip) &&
 				afterStores.has(ip),
 		)
@@ -3819,6 +3882,7 @@ function fixedNumericLoopStorage(
 	const calls = memory.flatMap(({ data }) => (data === undefined ? [] : [data]));
 	return {
 		...(counted === undefined ? {} : { counter: counted.counter }),
+		...(int32PrefixLength === undefined ? {} : { int32PrefixLength }),
 		...(records.size === 0 ? {} : { records: [...records].sort((a, b) => a - b) }),
 		views: [...views].map(([object, window]) => ({ object, ...window })),
 		...(calls.length === 0 ? {} : { dataViewCalls: calls }),
@@ -3827,10 +3891,10 @@ function fixedNumericLoopStorage(
 }
 
 /**
- * How a region performs a static load: once at its entry, or as a field read of an
- * element it admitted as an object. Either may replace a layout proof's lowering.
+ * A region may replace an existing property specialization only when its own
+ * entry or element guards cover that operation.
  */
-type NumericLoopLoadUse = "entry-load" | "record-field" | undefined;
+type NumericLoopLoadUse = "entry-load" | "record-field" | "int32-element" | undefined;
 
 function numericLoopLoadUse(
 	fn: BytecodeFunction,
@@ -4261,6 +4325,7 @@ function lowerNumericLoopRegion(
 	invariantLoadCandidates: ReadonlySet<number>,
 	// Guarded calls `fn` presents as known calls, by their callee registers.
 	builtinCallCandidates: ReadonlyMap<number, { readonly callee: number }>,
+	facts: NativeFunctionPlan["facts"],
 ): NativeNumericLoopRegionPlan | undefined {
 	const first = fn.instructions[header];
 	// A for-of nested in another's body first copies the outer close handler's state.
@@ -4334,12 +4399,19 @@ function lowerNumericLoopRegion(
 		dataViewCalls,
 		foreignCalls,
 		bindings,
+		facts,
 	);
 	const records = new Set(storage?.records ?? []);
 	if (
-		shape.order.some((ip) =>
-			conflicts(ip, numericLoopLoadUse(fn, ip, bindings.loads, records)),
-		) ||
+		shape.order.some((ip) => {
+			const opcode = fn.instructions[ip]!.opcode;
+			const use =
+				storage?.int32PrefixLength !== undefined &&
+				(opcode === "LOAD_PROPERTY" || opcode === "STORE_PROPERTY")
+					? "int32-element"
+					: numericLoopLoadUse(fn, ip, bindings.loads, records);
+			return conflicts(ip, use);
+		}) ||
 		(storage === undefined &&
 			!integerLoopInstruction(first) &&
 			!numericLoopBindingInstruction(fn, header, bindings))
@@ -5779,6 +5851,7 @@ export function analyzeNativeFastPaths(
 							// Operand kind proofs refine the double lowering; the region replaces it.
 							(!nativePlanKeepsOrdinaryLowering(native.instructions[candidate]) &&
 								kind !== "unsigned-arithmetic" &&
+								!(use === "int32-element" && kind === "exact-contained-array-element") &&
 								!typedArrayElementPlan(kind) &&
 								kind !== "contained-fixed-typed-array-length" &&
 								!(
@@ -5812,6 +5885,7 @@ export function analyzeNativeFastPaths(
 					functions,
 					invariantLoadCandidates,
 					builtinCalls,
+					native.facts,
 				);
 				// numericLoopShape treats resume and handler labels as independent entries.
 				// Coroutine frames do not allocate record-column storage for the loop.

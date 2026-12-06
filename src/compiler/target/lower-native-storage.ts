@@ -1995,6 +1995,7 @@ export function validateNativeStorage(
 						(plan.records ?? []).join() === (expected.records ?? []).join())) &&
 				(plan.kind !== "fixed-numeric" ||
 					(expected.kind === "fixed-numeric" &&
+						plan.int32PrefixLength === expected.int32PrefixLength &&
 						plan.counter?.index === expected.counter?.index &&
 						plan.counter?.bound === expected.counter?.bound &&
 						plan.counter?.boundObject === expected.counter?.boundObject &&

@@ -147,7 +147,7 @@ import type {
 /** Host-compiler cache format. This metadata never reaches the VM loader. */
 export const COMPILER_ARTIFACT_MAGIC = 0x434c414d; // "MALC" little-endian
 // Internal artifacts are hard cut-overs: stale cache entries rebuild.
-export const COMPILER_ARTIFACT_VERSION = 508;
+export const COMPILER_ARTIFACT_VERSION = 509;
 
 /** Direct entries of C library bindings, as `binding-unit.ts` names them. */
 const FOREIGN_CALL_SYMBOL = /^mal_ffi_direct\d+_\w+$/;
@@ -1077,6 +1077,7 @@ function writeNativeStorage(w: Writer, storage: NativeStoragePlan | undefined): 
 			}
 		}
 		if (plan.kind === "fixed-numeric") {
+			w.u32(plan.int32PrefixLength ?? 0);
 			const counter = plan.counter;
 			w.u8(counter === undefined ? 0 : 1);
 			if (counter !== undefined) {
@@ -1747,6 +1748,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 							};
 						})()
 					: (() => {
+							const int32PrefixLength = r.u32();
 							const counted = r.u8();
 							if (counted > 1) throw new RangeError("Invalid numeric loop counter");
 							const counter =
@@ -1768,6 +1770,7 @@ function readNativeStorage(r: Reader): NativeStoragePlan {
 							const records = r.i32Array();
 							const storage = {
 								kind: "fixed-numeric" as const,
+								...(int32PrefixLength === 0 ? {} : { int32PrefixLength }),
 								...(counter === undefined ? {} : { counter }),
 								...(records.length === 0 ? {} : { records }),
 								views: Array.from({ length: r.count(10) }, () => {

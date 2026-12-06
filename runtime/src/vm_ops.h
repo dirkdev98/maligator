@@ -3455,8 +3455,8 @@ static inline bool mal_vm_fixed_numeric_storage(
 }
 
 /**
- * Dense Array storage borrowed until a poll. Reads establish their own value kind;
- * writable borrows overwrite only present elements and preserve the deletion barrier.
+ * Dense Array storage borrowed until a poll. Callers establish each loaded value's
+ * kind before unboxing and preserve the deletion barrier when overwriting a slot.
  */
 typedef struct MalDenseNumberSpan {
     MalValue *elements;
@@ -3476,6 +3476,16 @@ static inline bool mal_vm_dense_number_storage(
         .count = array->elements == nullptr ? 0
             : array->dense_count < array->length ? array->dense_count : array->length,
     };
+    return true;
+}
+
+// Until the next poll, an int32-only region can overwrite these immediates
+// without either side of the GC write barrier.
+static inline bool mal_vm_dense_int32_prefix(const MalDenseNumberSpan *span, u32 length) {
+    if (length > span->count) return false;
+    for (u32 i = 0; i < length; i++) {
+        if (!mal_value_is_int32(span->elements[i])) return false;
+    }
     return true;
 }
 
