@@ -126,12 +126,36 @@ f64 mal_number_parse_decimal(const byte *text, usize length) {
 }
 
 #define MAL_NUMBER_PLAIN_FRACTION_DIGITS 8u
+#define MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS 20u
+
+static const u64 powers_of_five[] = {
+    1ull, 5ull, 25ull, 125ull, 625ull, 3125ull, 15625ull, 78125ull, 390625ull,
+    1953125ull, 9765625ull, 48828125ull, 244140625ull, 1220703125ull,
+    6103515625ull, 30517578125ull, 152587890625ull, 762939453125ull,
+    3814697265625ull, 19073486328125ull, 95367431640625ull,
+};
+
+static usize mal_number_write_plain(f64 value, u64 digits, u32 fraction, byte *out) {
+    byte reversed[MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS + 1];
+    usize count = 0;
+    do {
+        reversed[count++] = (byte) ('0' + digits % 10);
+        digits /= 10;
+    } while (digits != 0);
+    while (count <= fraction) reversed[count++] = '0';
+    usize length = 0;
+    if (value < 0) out[length++] = '-';
+    for (usize i = count; i > 0; i--) {
+        if (i == fraction) out[length++] = '.';
+        out[length++] = reversed[i - 1];
+    }
+    return length;
+}
 
 usize mal_number_format_shortest_plain(f64 value, byte out[32]) {
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
-    static const u64 powers_of_five[] = {1, 5, 25, 125, 625, 3125, 15625, 78125, 390625};
     static const f64 powers_of_ten[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8};
-    static_assert(countof(powers_of_five) == MAL_NUMBER_PLAIN_FRACTION_DIGITS + 1);
+    static_assert(countof(powers_of_ten) == MAL_NUMBER_PLAIN_FRACTION_DIGITS + 1);
     const u64 exact_limit = (u64) 1 << 53;
     f64 magnitude = fabs(value);
     // Below 2^53 every integer is exact, so integer-part rounding never
@@ -141,6 +165,20 @@ usize mal_number_format_shortest_plain(f64 value, byte out[32]) {
     memcpy(&bits, &magnitude, sizeof(bits));
     u64 significand = (bits & ((exact_limit >> 1) - 1)) | (exact_limit >> 1);
     i32 binary_exponent = (i32) ((bits >> 52) & 0x7ff) - 1075;
+
+    // In lowest terms an odd numerator over 2^k has exactly k decimal places.
+    // When the scaled integer is at most 2^53, half an ulp spans at most one
+    // unit in the last decimal place. Dropping the final 5 would move five units.
+    i32 trailing = __builtin_ctzll(significand);
+    i32 places = -binary_exponent - trailing;
+    if (places <= 0) return mal_number_write_plain(value, (u64) magnitude, 0, out);
+    if ((u32) places < countof(powers_of_five)) {
+        unsigned __int128 exact = (unsigned __int128) (significand >> trailing) *
+            powers_of_five[places];
+        if (exact <= exact_limit) {
+            return mal_number_write_plain(value, (u64) exact, (u32) places, out);
+        }
+    }
 
     // The first fraction length whose nearest decimal rounds back is the
     // shortest representation, and nearest-even selects the closest digits
@@ -166,24 +204,7 @@ usize mal_number_format_shortest_plain(f64 value, byte out[32]) {
             }
         }
 
-        byte reversed[20];
-        usize count = 0;
-        do {
-            reversed[count++] = (byte) ('0' + digits % 10);
-            digits /= 10;
-        } while (digits != 0);
-        usize length = 0;
-        if (value < 0) out[length++] = '-';
-        if (count <= fraction) {
-            out[length++] = '0';
-            out[length++] = '.';
-            for (usize i = count; i < fraction; i++) out[length++] = '0';
-        }
-        for (usize i = count; i > 0; i--) {
-            if (i == fraction && count > fraction) out[length++] = '.';
-            out[length++] = reversed[i - 1];
-        }
-        return length;
+        return mal_number_write_plain(value, digits, fraction, out);
     }
 #else
     (void) value;
@@ -192,15 +213,7 @@ usize mal_number_format_shortest_plain(f64 value, byte out[32]) {
     return 0;
 }
 
-#define MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS 20u
-
 usize mal_number_format_fixed_plain(f64 value, u32 fraction_digits, byte out[48]) {
-    static const u64 powers_of_five[] = {
-        1ull, 5ull, 25ull, 125ull, 625ull, 3125ull, 15625ull, 78125ull, 390625ull,
-        1953125ull, 9765625ull, 48828125ull, 244140625ull, 1220703125ull,
-        6103515625ull, 30517578125ull, 152587890625ull, 762939453125ull,
-        3814697265625ull, 19073486328125ull, 95367431640625ull,
-    };
     static_assert(countof(powers_of_five) == MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS + 1);
     f64 magnitude = fabs(value);
     if (fraction_digits > MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS ||
@@ -229,18 +242,5 @@ usize mal_number_format_fixed_plain(f64 value, u32 fraction_digits, byte out[48]
         digits = (u64) scaled;
     }
 
-    byte reversed[MAL_NUMBER_FIXED_PLAIN_MAX_FRACTION_DIGITS + 1];
-    usize count = 0;
-    do {
-        reversed[count++] = (byte) ('0' + digits % 10);
-        digits /= 10;
-    } while (digits != 0);
-    while (count <= fraction_digits) reversed[count++] = '0';
-    usize length = 0;
-    if (value < 0) out[length++] = '-';
-    for (usize i = count; i > 0; i--) {
-        if (i == fraction_digits) out[length++] = '.';
-        out[length++] = reversed[i - 1];
-    }
-    return length;
+    return mal_number_write_plain(value, digits, fraction_digits, out);
 }

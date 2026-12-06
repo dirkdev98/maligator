@@ -173,6 +173,7 @@ static bool plain_formatting_handles_common_values(void) {
         {0.1, "0.1"}, {19.99, "19.99"}, {-42.5, "-42.5"}, {0.000123, "0.000123"},
         {0.125, "0.125"}, {1e-6, "0.000001"}, {1790978131258.0, "1790978131258"},
         {9007199254740991.0, "9007199254740991"}, {4294967296.5, "4294967296.5"},
+        {0x1p-10, "0.0009765625"}, {-3.0 / 524288.0, "-0.0000057220458984375"},
         {123000.0, "123000"}, {3.14159265, "3.14159265"},
     };
     for (usize i = 0; i < countof(accepted); i++) {
@@ -184,8 +185,6 @@ static bool plain_formatting_handles_common_values(void) {
             return false;
         }
     }
-    // Long fractions, exponent notation and inexact integers stay with the
-    // general formatter.
     static const f64 declined[] = {
         0.30000000000000004, 1.0 / 3.0, 9.999999e-7, 1e21, 9007199254740992.0, 0.0, NAN, INFINITY,
     };
