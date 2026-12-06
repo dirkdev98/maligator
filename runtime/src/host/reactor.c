@@ -466,7 +466,12 @@ static_assert(MAL_REACTOR_CHANGE_CAPACITY <= MAL_REACTOR_MAX_EVENTS,
 
 /* Registrations ride along with the next wait instead of costing a syscall each.
  * A rejected one, such as for a closed descriptor, comes back as an EV_ERROR event
- * and wakes its op like readiness, so the op's own I/O call reports the error. */
+ * and wakes its op like readiness, so the op's own I/O call reports the error.
+ * EV_DISPATCH disables a filter once it fires instead of deleting it as EV_ONESHOT
+ * would, so re-arming a busy socket updates its knote rather than allocating a new
+ * one. EV_ADD alone does not re-enable a disabled knote on Darwin, hence EV_ENABLE.
+ * A disabled knote still carries a retired token, but it cannot fire until EV_ADD
+ * replaces the token, and closing the descriptor removes it. */
 static bool mal_backend_add_interest(MalReactor *r, MalReactorFd *state, MalIoInterest interest) {
     MalReactorToken *token = mal_reactor_token(r, state);
     if (token == nullptr) {
@@ -478,7 +483,8 @@ static bool mal_backend_add_interest(MalReactor *r, MalReactorFd *state, MalIoIn
             (MalReactorChange) {.fd = state->fd, .filter = filter, .token = token};
     } else {
         struct kevent kev;
-        EV_SET(&kev, (uintptr_t) state->fd, filter, EV_ADD | EV_ONESHOT, 0, 0, token);
+        EV_SET(&kev, (uintptr_t) state->fd, filter, EV_ADD | EV_ENABLE | EV_DISPATCH, 0, 0,
+            token);
         if (kevent(r->backend_fd, &kev, 1, nullptr, 0, nullptr) < 0) {
             free(token);
             return false;
@@ -604,7 +610,7 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
     i32 change_count = r->change_count;
     for (i32 i = 0; i < change_count; i++) {
         EV_SET(&changes[i], (uintptr_t) r->changes[i].fd, r->changes[i].filter,
-            EV_ADD | EV_ONESHOT, 0, 0, r->changes[i].token);
+            EV_ADD | EV_ENABLE | EV_DISPATCH, 0, 0, r->changes[i].token);
     }
     // The kernel applies a change list before it waits, even when the wait is interrupted.
     r->change_count = 0;
