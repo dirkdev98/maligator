@@ -219,4 +219,34 @@ deleteAndReadd(int32Map(16), int32Set(16));
 	check("updated during iteration", map.get(7) === "SEVEN" && keysOf(map) === "7,8");
 }
 
+const marker = {};
+const smallKeys = [-0, NaN, "0", marker];
+const mixedSet = new Set(smallKeys);
+const mixedMap = new Map(smallKeys.map((key) => [key, true]));
+const mixedBigInt = BigInt("9876543210123456789");
+for (const table of [mixedMap, mixedSet]) {
+	check("canonical zero", table.has(0) && table.delete(0) && !table.has(-0));
+	check("numeric string remains", table.has(String.fromCharCode(48)));
+	check(
+		"NaN and object identity",
+		table.has(0 / 0) && table.has(marker) && !table.has({}),
+	);
+}
+const bigKeys = [mixedBigInt, "big"];
+check(
+	"equal BigInts in a mixed table",
+	new Set(bigKeys).has(mixedBigInt + 0n) &&
+		new Map(bigKeys.map((key) => [key, true])).has(mixedBigInt + 0n),
+);
+
+if (typeof globalThis.__mal_reset_perf_stats === "function")
+	globalThis.__mal_reset_perf_stats();
+for (let i = 0; i < LOOKUPS; i++) {
+	const key = i & 1 ? 0 : INT32_MAX;
+	check(
+		"numeric misses in a mixed table",
+		!mixedSet.has(key) && !mixedMap.delete(key) && !mixedSet.delete(key),
+	);
+}
+
 console.log("collection-int32-keys PASS " + passed + "/" + passed);

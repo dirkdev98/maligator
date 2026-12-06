@@ -69,17 +69,6 @@ static inline MalValue mal_collection_member_value(MalValue canonical) {
         ? mal_value_from_i32((i32) number) : canonical;
 }
 
-static inline MalKey mal_collection_key_from_value(MalValue value) {
-    value = mal_collection_canonical_value(value);
-    MalKeyKind kind = MAL_KEY_STATIC;
-    if (mal_value_is_string(value)) kind = MAL_KEY_STRING;
-    else if (mal_value_is_symbol(value)) kind = MAL_KEY_SYMBOL;
-    else if (mal_value_is_object(value)) kind = MAL_KEY_OBJECT;
-    else if (mal_value_is_f64(value) || mal_value_is_bigint(value)) kind = MAL_KEY_NUMBER;
-    return (MalKey) {.kind = kind, .value = value};
-}
-
-
 static inline MalKey mal_key_from_value(MalValue value) {
     return (MalKey) {.kind = mal_key_kind_of(value), .value = value};
 }
@@ -143,6 +132,24 @@ static inline bool mal_key_value_equals(MalValue left, MalValue right) {
     }
     MAL_PERF_COUNT(key_non_string_misses);
     return false;
+}
+
+// Inline Map and Set entries store canonical keys, with EMPTY marking a deletion.
+static inline u32 mal_collection_small_find_bits(const MalValue *keys, u32 count, MalValue key) {
+    for (u32 i = 0; i < count; i++) {
+        if (keys[i] == key) return i;
+    }
+    return count;
+}
+
+u32 mal_collection_small_find_content(const MalValue *keys, u32 count, MalValue key);
+
+// Only strings and BigInts can match a key with different canonical bits.
+static inline u32 mal_collection_small_find(const MalValue *keys, u32 count, MalValue key) {
+    if (mal_value_is_string(key) || mal_value_is_bigint(key)) {
+        return mal_collection_small_find_content(keys, count, key);
+    }
+    return mal_collection_small_find_bits(keys, count, key);
 }
 
 // Every lookup waits on this: one folded 64x64->128 multiply reaches both the group bits

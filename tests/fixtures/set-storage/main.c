@@ -77,7 +77,7 @@ static int check_clusters(MalVm *vm) {
         i32 values[48];
         i32 count = 0;
         for (i32 i = 0; count < 48; i++) {
-            MalValue key = mal_collection_key_from_value(mal_value_from_i32(i)).value;
+            MalValue key = mal_collection_canonical_value(mal_value_from_i32(i));
             if ((mal_key_hash_value(key) & 127) != 127) continue;
             values[count++] = i;
             mal_set_object_add(set, mal_value_from_i32(i));

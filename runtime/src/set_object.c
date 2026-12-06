@@ -97,18 +97,6 @@ static bool mal_set_accepts_query(const MalSetStorage *storage, MalValue key) {
         mal_set_accepts_domain(storage, mal_set_key_domain(key));
 }
 
-static bool mal_set_key_equals_slow(MalSetKeyDomain domain, MalValue candidate, MalValue key) {
-    if (domain == MAL_SET_KEYS_STRING) {
-        return mal_string_equals(mal_value_to_string(candidate), mal_value_to_string(key));
-    }
-    return domain == MAL_SET_KEYS_GENERIC && mal_key_value_equals(candidate, key);
-}
-
-static inline bool mal_set_small_key_equals(const MalSetStorage *storage, u32 index, MalValue key) {
-    MalValue candidate = storage->small[index];
-    return candidate == key || mal_set_key_equals_slow(storage->domain, candidate, key);
-}
-
 /*
  * Hashed-storage probe specialized by the constant `domain`. A hit returns the
  * index bucket holding an equal live member. A miss returns UINT32_MAX for
@@ -406,6 +394,7 @@ MalSetObject *mal_set_object_new(MalHeap *heap, MalObject *prototype) {
 
 static bool mal_set_small_has(const MalSetStorage *storage, MalValue key) {
     if (storage->domain == MAL_SET_KEYS_STRING) {
+        if (!mal_value_is_string(key)) return false;
         const MalString *query = mal_value_to_string(key);
         u32 length = query->length;
         for (u32 i = 0; i < storage->count; i++) {
@@ -417,20 +406,7 @@ static bool mal_set_small_has(const MalSetStorage *storage, MalValue key) {
         }
         return false;
     }
-    for (u32 i = 0; i < storage->count; i++) {
-        if (mal_set_is_live(storage, i) && mal_set_small_key_equals(storage, i, key)) return true;
-    }
-    return false;
-}
-
-static inline __attribute__((always_inline)) bool mal_set_storage_has(
-    const MalSetStorage *storage, MalValue key
-) {
-    if (storage == nullptr || storage->size == 0) return false;
-    if (storage->payload == nullptr) {
-        return mal_set_accepts_query(storage, key) && mal_set_small_has(storage, key);
-    }
-    return mal_set_lookup_slot(storage, key) != UINT32_MAX;
+    return mal_collection_small_find(storage->small, storage->count, key) != storage->count;
 }
 
 static void mal_set_perf_query(MalValue key) {
@@ -448,7 +424,7 @@ static void mal_set_perf_query(MalValue key) {
 static __attribute__((noinline)) bool mal_set_storage_has_general(
     const MalSetStorage *storage, MalValue key
 ) {
-    return mal_set_storage_has(storage, key);
+    return storage->size != 0 && mal_set_lookup_slot(storage, key) != UINT32_MAX;
 }
 
 // Out of line so the string probe stays apart from the int32 and identity leaf paths.
@@ -461,14 +437,13 @@ static __attribute__((noinline)) bool mal_set_storage_has_string(
 }
 
 // Hashed int32 and identity members compare by their bits and strings by their cached hash,
-// so their lookup calls little; small storage and other domains take the general path.
+// so their lookup needs only the matching domain probe.
 static inline __attribute__((always_inline)) bool mal_set_storage_has_canonical(
     const MalSetStorage *storage, MalValue key
 ) {
     mal_set_perf_query(key);
-    if (storage == nullptr || storage->payload == nullptr) {
-        return mal_set_storage_has_general(storage, key);
-    }
+    if (storage == nullptr) return false;
+    if (storage->payload == nullptr) return mal_set_small_has(storage, key);
     u32 slot;
     if (storage->domain == MAL_SET_KEYS_INT32) {
         i32 int_key;
@@ -500,22 +475,20 @@ bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
 __attribute__((noinline)) bool mal_set_object_has(const MalSetObject *set, MalValue value) {
     const MalSetStorage *storage = set->entries;
     if (!mal_value_is_int32(value)) {
-        if (value == MAL_VALUE_NEGATIVE_ZERO) value = mal_value_from_f64(0.0);
-        return mal_set_storage_has_canonical(storage, value);
+        return mal_set_storage_has_canonical(storage, mal_collection_canonical_value(value));
     }
     i32 key = mal_value_to_i32(value);
     MalValue canonical = mal_value_from_f64((f64) key);
+    if (storage != nullptr && storage->payload == nullptr) {
+        mal_set_perf_query(canonical);
+        MAL_PERF_ADD(set_storage_int32_lookups, storage->domain == MAL_SET_KEYS_INT32);
+        return mal_collection_small_find_bits(storage->small, storage->count, canonical) != storage->count;
+    }
     if (storage == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
         return mal_set_object_has_canonical(set, canonical);
     }
     mal_set_perf_query(canonical);
     MAL_PERF_COUNT(set_storage_int32_lookups);
-    if (storage->payload == nullptr) {
-        for (u32 i = 0; i < storage->count; i++) {
-            if (storage->small[i] == canonical) return true;
-        }
-        return false;
-    }
     u64 hash = mal_key_hash_mix(canonical);
     return mal_set_probe_in(storage, MAL_SET_KEYS_INT32, canonical, key, hash, false) != UINT32_MAX;
 }
@@ -703,9 +676,7 @@ __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue va
     }
     MAL_PERF_COUNT(set_storage_int32_lookups);
     if (storage->payload == nullptr) {
-        for (u32 i = 0; i < storage->count; i++) {
-            if (storage->small[i] == canonical) return;
-        }
+        if (mal_collection_small_find_bits(storage->small, storage->count, canonical) != storage->count) return;
         if (storage->count < MAL_SET_SMALL_CAPACITY) {
             // Pinned cursors must encounter a reinserted member at the tail.
             storage->small[storage->count++] = canonical;
@@ -728,22 +699,16 @@ bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
     mal_set_perf_query(key);
     MalSetStorage *storage = set->entries;
     if (storage == nullptr || storage->size == 0) return false;
-    u32 index = storage->count;
+    u32 index;
     if (storage->payload == nullptr) {
-        if (!mal_set_accepts_query(storage, key)) return false;
-        for (u32 i = 0; i < storage->count; i++) {
-            if (mal_set_is_live(storage, i) && mal_set_small_key_equals(storage, i, key)) {
-                index = i;
-                break;
-            }
-        }
+        index = mal_collection_small_find(storage->small, storage->count, key);
+        if (index == storage->count) return false;
     } else {
         u32 slot = mal_set_lookup_slot(storage, key);
         if (slot == UINT32_MAX) return false;
         index = (u32) storage->slots[slot];
         storage->deleted_slots += mal_hash_index_erase(storage->slots, storage->slot_capacity, slot);
     }
-    if (index == storage->count) return false;
     mal_gc_write_barrier(mal_set_key_at(storage, index));
     mal_set_mark_deleted(storage, index);
     storage->size--;
@@ -753,7 +718,7 @@ bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
 }
 
 bool mal_set_object_delete(MalSetObject *set, MalValue value) {
-    return mal_set_object_delete_canonical(set, mal_collection_key_from_value(value).value);
+    return mal_set_object_delete_canonical(set, mal_collection_canonical_value(value));
 }
 
 usize mal_set_object_size(const MalSetObject *set) {

@@ -416,12 +416,8 @@ MalMapObject *mal_map_object_new(MalHeap *heap, MalObject *prototype) {
 }
 
 static u32 mal_map_small_find(const MalMapStorage *storage, MalValue key) {
-    for (u32 i = 0; i < storage->count; i++) {
-        MalValue candidate = storage->small[i];
-        if (candidate != MAL_VALUE_EMPTY &&
-            (candidate == key || mal_map_key_equals_slow(storage->domain, candidate, key))) return i + 1;
-    }
-    return 0;
+    u32 index = mal_collection_small_find(storage->small, storage->count, key);
+    return index == storage->count ? 0 : index + 1;
 }
 
 static inline __attribute__((always_inline)) u32 mal_map_storage_find(
@@ -581,12 +577,8 @@ static inline __attribute__((always_inline)) u32 mal_map_storage_find_int32(
     MAL_PERF_COUNT(map_get_set_cache_misses);
     u32 entry = 0;
     if (storage->payload == nullptr) {
-        for (u32 i = 0; i < storage->count; i++) {
-            if (storage->small[i] == canonical) {
-                entry = i + 1;
-                break;
-            }
-        }
+        u32 index = mal_collection_small_find_bits(storage->small, storage->count, canonical);
+        if (index != storage->count) entry = index + 1;
     } else {
         u32 slot = mal_map_probe_in(
             storage, MAL_MAP_KEYS_INT32, canonical, key, mal_key_hash_mix(canonical), false);

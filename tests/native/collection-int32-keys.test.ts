@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -44,6 +44,20 @@ describe("Map and Set lookups of int32 keys", () => {
 	it("survive GC stress", () => {
 		for (const binary of [compiled, interpreted])
 			assertPassLine(runToStdout(binary, { env: STRESS_ENV }), tag);
+	});
+
+	it("compare numeric queries in mixed inline tables by their canonical bits", () => {
+		const result = spawnSync(compiled, [], {
+			env: { ...process.env, MAL_PERF_STATS: "1", MAL_PERF_CONTROL: "1" },
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(
+			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+		);
+		const misses = result.stderr.match(/\bkey_non_string_misses=(\d+)/);
+		expect(misses).not.toBeNull();
+		expect(Number(misses![1])).toBeLessThan(lookupsPerTable);
 	});
 
 	it("probe int32 storage directly for int32 keys", () => {
