@@ -5508,6 +5508,22 @@ MalCompletion mal_vm_op_call_spread(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue arguments_array
 );
 
+/**
+ * True when spreading `iterable` contributes no arguments and observes nothing: an
+ * empty Array on this realm's intrinsic prototype without own properties iterates
+ * through the intact ArrayIterator protocol, which finishes at once. Generated spread
+ * calls then dispatch their prefix directly instead of marshalling a window.
+ */
+static inline bool mal_vm_spread_is_empty_intrinsic_array(const MalVm *vm, MalValue iterable) {
+    if (!mal_value_is_array_object(iterable)) return false;
+    const MalArrayObject *array = mal_value_to_array_object(iterable);
+    // An empty own-property layout cannot hold an @@iterator override.
+    return array->length == 0 && mal_vm_array_iteration_intact(vm) &&
+        array->object.shape->inline_count == 0 && mal_object_overflow(&array->object) == nullptr &&
+        mal_object_prototype(&array->object) ==
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+}
+
 /** Prefix values precede iterable expansion; iterator access may re-enter JS before dispatch. */
 MalCompletion mal_vm_op_call_spread_iterable(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue iterable,

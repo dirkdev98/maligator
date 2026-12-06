@@ -20052,7 +20052,12 @@ class NativeInstructionEmission {
 						: [
 								`MalValue ${prefixName}[${prefix.length}] = { ${prefix.map(this.boxed.bind(this)).join(", ")} };`,
 							]),
-					`MalCompletion ${tmp} = mal_vm_op_call_spread_iterable(vm, ${this.boxed(instruction.callee)}, ${this.boxed(instruction.thisValue)}, ${this.boxed(instruction.iterable)}, ${prefixName}, ${prefix.length});`,
+					`MalCompletion ${tmp};`,
+					`if (mal_vm_spread_is_empty_intrinsic_array(vm, ${this.boxed(instruction.iterable)})) {`,
+					`  ${tmp} = mal_vm_call_cached(vm, ${this.boxed(instruction.callee)}, ${this.boxed(instruction.thisValue)}, ${prefixName}, ${prefix.length});`,
+					`} else {`,
+					`  ${tmp} = mal_vm_op_call_spread_iterable(vm, ${this.boxed(instruction.callee)}, ${this.boxed(instruction.thisValue)}, ${this.boxed(instruction.iterable)}, ${prefixName}, ${prefix.length});`,
+					`}`,
 					`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 					`r${instruction.dst} = ${this.callValue(instruction.dst, `${tmp}.value`)};`,
 					this.callPoll(),
