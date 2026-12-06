@@ -61,6 +61,49 @@ function exitCollectionLoop(iterable, exit) {
 	return "break";
 }
 
+const keyObject = {};
+const valueObject = {};
+const orderedMap = new Map([
+	[-0, "zero"],
+	["last", "deleted"],
+	[keyObject, valueObject],
+]);
+const keysToDrain = orderedMap.keys();
+orderedMap.delete("last");
+orderedMap.set("last", "reinserted");
+const drainedKeys = Array.from(keysToDrain);
+const valuesToDrain = orderedMap.values();
+const drainedValues = Array.from(valuesToDrain);
+orderedMap.set("later", "later");
+check(
+	"Array.from exhausts Map keys and values in insertion order",
+	drainedKeys.length === 3 &&
+		Object.is(drainedKeys[0], 0) &&
+		drainedKeys[1] === keyObject &&
+		drainedKeys[2] === "last" &&
+		drainedValues.length === 3 &&
+		drainedValues[0] === "zero" &&
+		drainedValues[1] === valueObject &&
+		drainedValues[2] === "reinserted" &&
+		keysToDrain.next().done &&
+		valuesToDrain.next().done,
+);
+const partiallyRead = orderedMap.keys();
+partiallyRead.next();
+check(
+	"Array.from starts at the current Map cursor",
+	Array.from(partiallyRead)[0] === keyObject,
+);
+const customKeys = orderedMap.keys();
+let customSteps = 0;
+Object.defineProperty(customKeys, "next", {
+	value: () => (++customSteps === 1 ? { done: false, value: 42 } : { done: true }),
+});
+check(
+	"Array.from honors a Map iterator's own next",
+	Array.from(customKeys).join() === "42" && customSteps === 2,
+);
+
 const cursorMap = new Map([
 	[1, 10],
 	[2, 20],

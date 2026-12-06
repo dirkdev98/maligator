@@ -1305,29 +1305,41 @@ bool mal_vm_builtin_iterator_size_hint(
     return false;
 }
 
-bool mal_vm_iterator_drain_set_values_to_fresh_dense_array(
+bool mal_vm_iterator_drain_collection_scalars(
     const MalIteratorRecord *record, MalArrayObject *array
 ) {
-    MalIteratorObject *cursor = mal_vm_iterator_protocol_cursor(
-        record, MAL_ITERATOR_CURSOR_SET);
-    if (cursor == nullptr || cursor->kind != MAL_ITERATOR_SET_VALUES ||
-        cursor->done || cursor->index != 0) {
-        return false;
-    }
+    MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
+    if (cursor == nullptr || cursor->done || cursor->index != 0) return false;
 
-    MalSetObject *set = mal_value_to_set_object(cursor->target);
-    usize size = mal_set_object_size(set);
-    if (size > UINT32_MAX ||
-        !mal_array_object_fresh_dense_reserve_exact(array, (u32) size)) {
+    bool keys = cursor->kind == MAL_ITERATOR_MAP_KEYS;
+    if ((keys || cursor->kind == MAL_ITERATOR_MAP_VALUES) && mal_value_is_map_object(cursor->target)) {
+        MalMapObject *map = mal_value_to_map_object(cursor->target);
+        usize size = mal_map_object_size(map);
+        if (size > UINT32_MAX || !mal_array_object_fresh_dense_reserve_exact(array, (u32) size)) {
+            return false;
+        }
+        MalMapIter iter;
+        mal_map_iter_init(&iter, map->entries);
+        MalValue key, value;
+        while (mal_map_iter_next(&iter, &key, &value)) {
+            mal_array_object_fresh_dense_append_reserved(array, keys ? mal_collection_member_value(key) : value);
+            mal_perf_collection_iteration_step(map);
+        }
+        MAL_PERF_COUNT(iterator_map_scalar_drains);
+    } else if (cursor->kind == MAL_ITERATOR_SET_VALUES && mal_value_is_set_object(cursor->target)) {
+        MalSetObject *set = mal_value_to_set_object(cursor->target);
+        usize size = mal_set_object_size(set);
+        if (size > UINT32_MAX || !mal_array_object_fresh_dense_reserve_exact(array, (u32) size)) {
+            return false;
+        }
+        MalSetIter iter;
+        mal_set_iter_init(&iter, set->entries);
+        MalValue key;
+        while (mal_set_iter_next(&iter, &key)) {
+            mal_array_object_fresh_dense_append_reserved(array, mal_collection_member_value(key));
+        }
+    } else {
         return false;
-    }
-
-    MalSetIter iter;
-    mal_set_iter_init(&iter, set->entries);
-    MalValue key;
-    while (mal_set_iter_next(&iter, &key)) {
-        mal_array_object_fresh_dense_append_reserved(array, mal_collection_member_value(key));
-        cursor->index = (u64) iter.index;
     }
     cursor->done = true;
     mal_iterator_object_release_collection_pin(cursor);

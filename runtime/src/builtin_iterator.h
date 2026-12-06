@@ -206,7 +206,9 @@ bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_ou
 bool mal_vm_builtin_iterator_size_hint(
     const MalIteratorRecord *record, usize *size_out);
 
-bool mal_vm_iterator_drain_set_values_to_fresh_dense_array(
+// With no mapper or custom output, no user code can observe the cursor between
+// elements. Mark it exhausted before releasing the storage pin.
+bool mal_vm_iterator_drain_collection_scalars(
     const MalIteratorRecord *record, MalArrayObject *array);
 
 /**

@@ -64,6 +64,7 @@ describe("Object Map and Set builtins", () => {
 		expect(result.stdout).toBe(expected);
 		for (const counter of [
 			"retained_map_cursors",
+			"map_scalar_drains",
 			"retained_set_cursors",
 			"entry_pair_hits",
 		]) {

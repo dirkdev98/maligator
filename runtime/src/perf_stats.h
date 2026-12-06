@@ -418,6 +418,7 @@ typedef struct MalPerfStats {
     /** Built-in Map, Set, Array and String iterator objects allocated. */
     u64 iterator_objects;
     u64 iterator_retained_map_cursors;
+    u64 iterator_map_scalar_drains;
     u64 iterator_retained_set_cursors;
     u64 object_empty_creations;
     u64 object_shaped_creations;

@@ -1058,7 +1058,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         mal_gc_native_rooted_begin(vm);
 
         if (plain_mode && mal_value_is_undefined(map_fn) &&
-            mal_vm_iterator_drain_set_values_to_fresh_dense_array(
+            mal_vm_iterator_drain_collection_scalars(
                 &record, mal_value_to_array_object(roots[0]))) {
             mal_gc_native_rooted_end(vm);
             mal_gc_unroot(&span);
