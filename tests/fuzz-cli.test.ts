@@ -616,6 +616,29 @@ it("runs the same reads in the same order in every loop form for even and odd co
 	}
 });
 
+it("folds a work checksum that depends only on the iteration counts", () => {
+	const work = shapeTables.indexOf(interleavedWork);
+	const operations = ["integer", "string"].map((family) =>
+		caseDrawingLastOf(work, (p) => p.family === family),
+	);
+	for (let index = 1; index < interleavedWork.length; index++) {
+		const [first, second] = operations.map(({ seed, program }) => {
+			const rows = execute(reshaped(seed, program, onlyShape(work, index)), [
+				"measure",
+				"8",
+				"40",
+			]).stderr;
+			return ["before", "after"].map(
+				(phase) => new RegExp(`^${phase}\\.work=(.+)$`, "m").exec(rows)?.[1],
+			);
+		});
+		const name = interleavedWork[index]!.name;
+		expect(first, name).toEqual(second);
+		expect(first![0], name).toBeDefined();
+		expect(first![1], name).not.toBe(first![0]);
+	}
+});
+
 it("retains successful RegExp tests when the final global match misses", () => {
 	const output = runNode(
 		findCase("regexp", "matched(pattern.test(text))", "unmatched-capture").program,

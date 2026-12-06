@@ -900,7 +900,10 @@ like an application than a benchmark:
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
-- optional cheap work between reads that feeds an observed checksum;
+- optional cheap work between reads that feeds an observed checksum, such as object
+  and array literals, string concatenation, a stack, or a small object allocated per
+  read and stored into long-lived holders, which keeps both garbage collectors and
+  their write barriers busy while the operation runs;
 - a consumer that folds every successful result into another observed checksum, the
   way callers branch on a value's type, truthiness or identity;
 - the form of the measured loop, such as a `while`, a guarded `do`-`while`, a

@@ -4450,7 +4450,8 @@ interface InterleavedWork {
 }
 
 // Cheap, deterministic work between reads. It feeds `ctxWork`, which the program
-// observes, so it stays live. Work above the slowdown bars on its own would
+// observes, so it stays live, and never reads the operation's values, so the checksum
+// depends only on the iteration counts. Work above the slowdown bars on its own would
 // produce findings for every cheap operation it accompanies.
 export const interleavedWork: ReadonlyArray<InterleavedWork> = [
 	{ name: "none", step: "" },
@@ -4470,6 +4471,18 @@ export const interleavedWork: ReadonlyArray<InterleavedWork> = [
 		name: "push-pop",
 		setup: "const ctxStack = [];",
 		step: "ctxStack.push(i & 15); ctxWork = (ctxWork + ctxStack.pop()) | 0;",
+	},
+	{
+		// Allocates a small object on every read and stores it into long-lived holders
+		// through a field and an element, so both collectors run during the phase and
+		// each store crosses the generational write barrier. The objects escape into
+		// scenario state, so neither engine can scalar-replace them, and the checksum
+		// reads objects stored up to 16 reads earlier, which may have crossed a
+		// collection since.
+		name: "young-into-old",
+		setup:
+			"const ctxLongLived = { latest: { value: 0 }, slots: [] }; for (let s = 0; s < 32; s++) ctxLongLived.slots[s] = { value: s & 7 };",
+		step: "const ctxYoung = { value: (i + ctxWork) & 7 }; ctxLongLived.slots[i & 31] = ctxYoung; ctxWork = (ctxWork + ctxLongLived.slots[(i + 16) & 31].value + ctxLongLived.latest.value) | 0; ctxLongLived.latest = ctxYoung;",
 	},
 ];
 

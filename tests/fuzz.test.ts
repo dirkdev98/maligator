@@ -257,6 +257,19 @@ it("replays an async recipe recorded before async paths with its source and sign
 	);
 });
 
+it("replays a work recipe recorded before allocating work with its source and signature", () => {
+	const program = generate(2644178003, [54, 0, 0, 2, 0, 2, 4, 1, 0, 1, 1, 0, 0]);
+	expect(program.shape).toBe(
+		"called via helpers-2, with push-pop work, consumed by typeof-dispatch",
+	);
+	expect(digest(programText(program))).toBe(
+		"6ea3edb59a185732cc7260347621c4d38b2e1035f396df1b4bbf1127d568b9c4",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"230a53de5e90a20b6e7c0ccf4265b7d0db3822e33f296b083e257395fbe27ab8",
+	);
+});
+
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
 	const plain = plainShape(shapedSeed);
 	const historical = { ...plain, shape: undefined, shapeChoices: undefined };
