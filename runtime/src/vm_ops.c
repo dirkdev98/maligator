@@ -5276,6 +5276,7 @@ MalCompletion mal_vm_op_call_spread(
 MalCompletion mal_vm_op_call_spread_iterable(
     MalVm *vm, MalValue callee, MalValue this_value,
     MalValue iterable, const MalValue *prefix, i32 prefix_count) {
+    MAL_PERF_COUNT(native_spread_call_marshals);
     i32 base = vm->value_stack_size;
     if (prefix_count > vm->value_stack_capacity - base) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,

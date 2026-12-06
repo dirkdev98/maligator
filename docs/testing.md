@@ -64,6 +64,16 @@ the `$262` test host, exact embedded-interpreter/link behavior, and other native
 boundary tests keep explicit binaries. Script-goal, profiled, and custom-type-stripper
 fixtures retain their explicit frontend behavior.
 
+For native production dispatch, use `buildNativeBinary` with `production: true`
+and the CLI's resolved build config (`resolveBuildConfig({})` for product defaults).
+Use `mainFile: HOST_MAIN` and `toolchainBridge: false` for the product host surface.
+An ordinary fixture uses compiled output and the same full Core optimization as
+a production CLI build. The harness skips build-policy checks so reduced-engine
+fixtures can exercise runtime behavior. Choose runtime inputs to test dynamic
+dispatch. For example, Core can expand a known array literal into positional
+arguments before native spread dispatch. A fallback input at the same site
+checks that the fixture reaches it.
+
 Native tests in `tests/test-suite-native-loopback.txt` require permission to bind
 an ephemeral loopback port. The Vitest wrapper probes `127.0.0.1:0` before those
 selections and reports a sandbox error early when `listen(0)` is denied.

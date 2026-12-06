@@ -485,6 +485,7 @@ typedef struct MalPerfStats {
     u64 rest_forward_calls;
     u64 rest_forward_values;
     u64 rest_forward_copies;
+    u64 native_spread_call_marshals;
     u64 argument_snapshot_logical_values;
     u64 argument_snapshot_destination_writes;
     u64 argument_snapshot_temporary_copies;
