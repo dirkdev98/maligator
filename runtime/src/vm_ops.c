@@ -4429,7 +4429,7 @@ static bool mal_vm_try_marshal_dense_array(
     MalValue *destination = &vm->value_stack[base];
     if (array->elements != nullptr && array->dense_count >= length && !array->dense_maybe_holey) {
         memcpy(destination, array->elements, (usize) length * sizeof(MalValue));
-    } else {
+    } else if (length != 0) {
         MalValue absent;
         if (!mal_vm_array_try_get_absent_index(array, &absent)) return false;
         for (u32 i = 0; i < length; i++) {
@@ -5268,7 +5268,7 @@ MalCompletion mal_vm_op_call_spread(
         return vm->completion;
     }
     MalCompletion completion =
-        mal_vm_call_value(vm, callee, this_value, &vm->value_stack[base], argument_count);
+        mal_vm_call_cached_checked(vm, callee, this_value, &vm->value_stack[base], argument_count);
     vm->value_stack_size = base;
     return completion;
 }
@@ -5288,7 +5288,7 @@ MalCompletion mal_vm_op_call_spread_iterable(
     vm->value_stack_size = base + prefix_count;
     i32 argument_count =
         mal_vm_marshal_spread_iterable(vm, iterable);
-    MalCompletion completion = argument_count < 0 ? vm->completion : mal_vm_call_value(
+    MalCompletion completion = argument_count < 0 ? vm->completion : mal_vm_call_cached_checked(
         vm, callee, this_value, &vm->value_stack[base], prefix_count + argument_count);
     vm->value_stack_size = base;
     mal_gc_callee_roots_end(&roots);

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -37,3 +39,36 @@ it.each(["mutable", "locked"] as const)(
 	},
 	600_000,
 );
+
+it("spreads empty arrays with inherited indices without allocating an iterator", () => {
+	const fixture = "tests/local/empty-spread-suffix.mjs";
+	const outDir = mkdtempSync(join(tmpdir(), "mal-empty-spread-"));
+	try {
+		const binary = buildNativeBinary({
+			fixture,
+			outDir,
+			name: "empty-spread",
+			compiled: true,
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable", eval: false } }),
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		const { executable, args } = resolveHarnessExecutionInvocation(binary);
+		const counts = ["1", "32"].map((repeats) => {
+			const measured = spawnSync(executable, [...args, repeats], {
+				encoding: "utf8",
+				env: { ...process.env, MAL_PERF_STATS: "1" },
+			});
+			expect(measured.status, measured.stderr).toBe(0);
+			expect(measured.stdout).toBe(
+				execFileSync(process.execPath, [fixture, repeats], { encoding: "utf8" }),
+			);
+			const match = /\biterator_objects=(\d+)/.exec(measured.stderr);
+			expect(match).not.toBeNull();
+			return Number(match![1]);
+		});
+		expect(counts[1]).toBe(counts[0]);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+});
