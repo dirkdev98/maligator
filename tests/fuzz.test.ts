@@ -133,8 +133,21 @@ it("replays each family's operation as its scenario choices are reduced", () => 
 	expect(covered).toEqual(new Set(familyNames));
 });
 
+// The label prefix that names each shape choice, in recipe order.
+const shapeKinds = [
+	["read context", "read in "],
+	["call path", "called via "],
+	["interleaved work", "with "],
+	["result consumer", "consumed by "],
+	["loop form", "in a"],
+] as const;
+
 const shapedSeed = seedFor(
-	(p) => p.family !== "combined" && p.shapeChoices!.every((slot) => p.choices[slot]! > 0),
+	(p) =>
+		p.family !== "combined" &&
+		p.shapeChoices!.every((slot, i) =>
+			i < shapeKinds.length ? p.choices[slot]! > 0 : p.choices[slot] === 0,
+		),
 );
 
 function plainShape(seed: number) {
@@ -163,15 +176,6 @@ it("reduces a divergence that every shape shows to the plain shape", async () =>
 	expect(program.shape).toBe("plain");
 });
 
-// The label prefix that names each shape choice, in recipe order.
-const shapeKinds = [
-	["read context", "read in "],
-	["call path", "called via "],
-	["interleaved work", "with "],
-	["result consumer", "consumed by "],
-	["loop form", "in a"],
-] as const;
-
 function showsShape(program: Program, prefix: string) {
 	return program.shape!.split(", ").find((part) => part.startsWith(prefix));
 }
@@ -190,6 +194,13 @@ it.each(shapeKinds.map(([kind, prefix], dimension) => ({ kind, prefix, dimension
 		expect(program.shape).toBe(generate(shapedSeed, recipe).shape);
 	},
 );
+
+it("replays a saved single-context recipe with its recorded source digest", () => {
+	const program = generate(2060778819, [25, 0, 1, 1, 14, 8, 0, 3, 0, 0, 2]);
+	expect(digest(programText(program))).toBe(
+		"316035da7ae555697294c5eaa4168f6772838eb5c054b705a694410214902e14",
+	);
+});
 
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
 	const plain = plainShape(shapedSeed);
@@ -514,6 +525,25 @@ it.each(shapeKinds.map(([kind, prefix]) => ({ kind, prefix })))(
 		expect(program.shape).toBe(showsShape(original, prefix));
 	},
 );
+
+it("keeps the order of the nested contexts a slowdown needs", async () => {
+	const seed = seedFor(
+		(p) => p.family !== "combined" && p.shape!.split(" inside ").length === 3,
+	);
+	const original = generate(seed);
+	const read = showsShape(original, "read in ")!;
+	const required = read.split(" inside ").slice(1).join(" inside ");
+	const compare = (p: Program) => slowdownResult(p, !!p.shape?.includes(required));
+	const { program } = await shrinkSlowdown(
+		seed,
+		original,
+		compare(original),
+		"after",
+		(p) => Promise.resolve(compare(p)),
+	);
+	expect(program.shape).toBe(`read in ${required}`);
+	expect(generate(seed, program.choices).shape).toBe(program.shape);
+});
 
 it("screens each phase at the inclusive slowdown threshold", () => {
 	expect(screens(slow, "before")).toBe(false);

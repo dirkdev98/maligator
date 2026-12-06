@@ -374,7 +374,7 @@ function caseDrawingLastOf(dimension: number, kind: (program: Program) => boolea
 
 function reshaped(seed: number, program: Program, shape: ReadonlyArray<number>) {
 	const recipe = [...program.choices];
-	for (const [i, slot] of program.shapeChoices!.entries()) recipe[slot] = shape[i]!;
+	for (const [i, slot] of program.shapeChoices!.entries()) recipe[slot] = shape[i] ?? 0;
 	return generate(seed, recipe);
 }
 
@@ -414,6 +414,38 @@ it.each([
 		}
 	},
 );
+
+it("keeps independent counters and evaluates the operation once through three nested reads", () => {
+	const names = ["return-or-throw", "try-finally", "try-finally"];
+	const [inner, middle, outer] = names.map((name) =>
+		readContexts.findIndex((c) => c.name === name),
+	);
+	const shape = [inner!, 0, 0, 0, 0, middle!, outer!];
+	const entry = cases.find(
+		({ program }) =>
+			program.family === "closure-map" &&
+			program.shapeChoices!.length === shape.length &&
+			shape.every((choice, i) => program.choices[program.shapeChoices![i]!]! >= choice),
+	);
+	expect(entry).toBeDefined();
+	const { seed, program } = entry!;
+	const plain = generate(seed, [...program.choices].fill(0, program.shapeChoices![0]));
+	const nested = reshaped(seed, plain, shape);
+	expect(nested.shape).toBe(`read in ${names.join(" inside ")}`);
+	const args = ["measure", "8", "12"];
+	const rows = execute(nested, args).stderr.split("\n");
+	for (const row of execute(plain, args).stderr.split("\n")) {
+		if (plain.labels.includes(row.split("=")[0]!)) expect(rows).toContain(row);
+	}
+	for (const [phase, count] of [
+		["before", 8],
+		["after", 20],
+	] as const) {
+		expect(rows).toContain(`${phase}.context=number:${count / 4}`);
+		expect(rows).toContain(`${phase}.context2=number:${count}`);
+		expect(rows).toContain(`${phase}.context3=number:${count}`);
+	}
+});
 
 it("runs the same reads in the same order in every loop form for even and odd counts", () => {
 	const loop = shapeTables.indexOf(loopShapes);
@@ -487,7 +519,10 @@ it("preserves the original map observations while timing both phases on the same
 		"insert()",
 		"signed-zero-key",
 	);
-	const program = generate(seed, [...original.choices.slice(0, -2), 0, 0]);
+	const program = generate(
+		seed,
+		[...original.choices].fill(0, original.shapeChoices![0]),
+	);
 	const measured = measure(program);
 	expect(measured.stdout).toBe(runNode(program));
 	expect(measured.stdout).toContain("after.mapped=number:9\n");
@@ -512,7 +547,7 @@ it("reduces a JSON indentation disagreement to a replayable recipe", async () =>
 		"json",
 		"JSON.stringify(value, replacer, space)",
 		"indent",
-		(p) => p.choices.at(-1)! > 0,
+		(p) => p.shape !== "plain",
 	);
 	const planted = (program: Program) => {
 		const output = runNode(program);
@@ -679,6 +714,16 @@ it("replays a reduced case in which deleting a mapped argument detaches the para
 	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
 		reduced.result.signature,
 	);
+});
+
+it("reads the new with-object binding from a sloppy closure after the transition", () => {
+	const { program } = findCase("sloppy-script", "scoped()", "shadow-outer-binding");
+	const { stdout, stderr } = measure(program);
+	for (const output of [stdout, stderr]) {
+		const before = /^before\.result=number:(\d+)$/m.exec(output);
+		expect(before).not.toBeNull();
+		expect(output).toContain(`after.result=number:${Number(before![1]) + 1}\n`);
+	}
 });
 
 it("loads both CommonJS helpers while changing the left mapped argument", () => {

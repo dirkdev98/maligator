@@ -898,11 +898,15 @@ directly, which returns the operation. Operations that mention `this`, `argument
 `eval` skip contexts that move the operation into another function and call paths
 that call `read()` with another receiver. Each shape choice keeps its plain option
 half the time, so a case usually wraps its operation in a few kinds of code, and plain
-or near-plain cases, where a slow operation shows its full ratio, keep a share. The
-work stays under the slowdown bars on its own, so a slowdown points at the operation
-or its shape. Reduction drops the shape choices a disagreement or slowdown doesn't
-need. Plain-shape findings keep the signatures of cases filed before shapes existed;
-any other shape adds its label to the signature and to the issue title.
+or near-plain cases, where a slow operation shows its full ratio, keep a share. A read
+that draws a context can nest up to two more around it, each less likely than the
+last, unless its operation depends on its receiver or frame. A shape such as
+`read in try-finally inside class-method` names the layers from the operation outward.
+The work stays under the slowdown bars on its own, so a slowdown points at the
+operation or its shape. Reduction drops the shape choices and nesting layers a
+disagreement or slowdown doesn't need. Plain-shape findings keep the signatures of
+cases filed before shapes existed; any other shape adds its label to the signature
+and to the issue title.
 
 The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
 with receivers and argument roles. The same seed selects a member, its inputs and the

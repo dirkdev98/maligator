@@ -2202,9 +2202,24 @@ function ${operation} {
 	},
 	{
 		name: "sloppy-script",
-		operations: ["receiver()", "block()", "loop()", "implicit()", "assign()"],
+		operations: ["receiver()", "block()", "loop()", "implicit()", "assign()", "scoped()"],
 		scenario(choose, operation) {
 			const n = choose([2, 4, 7]);
+			if (operation === "scoped()")
+				return {
+					...commonJS(
+						"readScope",
+						`function(scope) {
+  const local = ${n};
+  with (scope) { return () => local; }
+}`,
+					),
+					setup:
+						"const scope = { __proto__: null }; function scoped() { return readScope(scope)(); }",
+					transitionKind: "shadow-outer-binding",
+					transition: `scope.local = ${n + 1};`,
+					observations: [],
+				};
 			if (operation === "receiver()")
 				return {
 					...commonJS(
@@ -4166,6 +4181,70 @@ export const readContexts: ReadonlyArray<ReadContext> = [
 		) => `const ctxSource = { get value() { ${before}return (${operation}); } };
   function read() { return ctxSource.value; }`,
 	},
+	{
+		name: "switch-middle-default",
+		observe: "ctxPath",
+		render: (before, operation) => `let ctxTurn = 0, ctxPath = 0;
+  function read() {
+    ${before}switch (ctxTurn++ % 3) {
+      case 0: ctxPath += 1;
+      default: ctxPath += 2;
+      case 1: ctxPath += 4;
+    }
+    return (${operation});
+  }`,
+	},
+	{
+		name: "return-or-throw",
+		observe: "ctxCaught",
+		render: (before, operation) => `let ctxTurn = 0, ctxCaught = 0;
+  function read() {
+    ${before}const ctxOut = (${operation});
+    if (ctxTurn++ % 4) return ctxOut;
+    try { throw ctxOut; } catch (ctxThrown) { ctxCaught++; return ctxThrown; }
+  }`,
+	},
+	{
+		name: "getter-setter",
+		render: (before, operation) => `let ctxSlot;
+  const ctxPair = {
+    set value(v) { ctxSlot = v; },
+    get value() { const v = ctxSlot; ctxSlot = undefined; return v; }
+  };
+  function read() { ${before}ctxPair.value = (${operation}); return ctxPair.value; }`,
+	},
+	{
+		name: "recursive-call",
+		moves: true,
+		render: (before, operation) => `let ctxTurn = 0;
+  function ctxRecur(depth) {
+    if (depth > 0) return ctxRecur(depth - 1);
+    ${before}return (${operation});
+  }
+  function read() { return ctxRecur(1 + (ctxTurn++ & 1)); }`,
+	},
+	{
+		name: "arguments-rest",
+		render: (before, operation) => `let ctxTurn = 0;
+  function ctxForward(choice, ...rest) {
+    if (choice) return rest[0];
+    return arguments[1];
+  }
+  function read() { ${before}return ctxForward(ctxTurn++ & 1, (${operation})); }`,
+	},
+	{
+		name: "iteration-closure",
+		observe: "ctxCaptured",
+		render: (before, operation) => `let ctxTurn = 0, ctxCaptured = 0;
+  function read() {
+    ${before}let ctxChosen;
+    const ctxPick = ctxTurn++ & 1;
+    for (let ctxI = 0; ctxI < 2; ctxI++) {
+      if (ctxPick === ctxI) ctxChosen = () => { ctxCaptured += ctxI; return (${operation}); };
+    }
+    return ctxChosen();
+  }`,
+	},
 ];
 
 interface CallPath {
@@ -4411,17 +4490,59 @@ export interface Program {
 	labels: Array<string>;
 }
 
+// Each block owns its read function and counters for the lifetime of the scenario.
+// Outer readers call the inner function directly, even when two layers use the same names.
+function renderRead(
+	contexts: ReadonlyArray<ReadContext>,
+	before: string,
+	operation: string,
+) {
+	const code: Array<string> = [];
+	const observations: Array<Observation> = [];
+	for (const [i, context] of contexts.entries()) {
+		const last = i === contexts.length - 1;
+		const layer = `ctxLayer${i + 1}`;
+		const observed = `${layer}Observed`;
+		const body = context.render(before, operation);
+		if (last) code.push(body);
+		else {
+			const capture = context.observe
+				? `\n    ${observed} = () => ${context.observe};`
+				: "";
+			code.push(`let ${layer}${context.observe ? `, ${observed}` : ""};
+  {
+    ${body}
+    ${layer} = read;${capture}
+  }`);
+		}
+		if (context.observe) {
+			observations.push([
+				i ? `context${i + 1}` : "context",
+				last ? context.observe : `${observed}()`,
+			]);
+		}
+		before = "";
+		operation = `${layer}()`;
+	}
+	return { code: code.join("\n  "), observations };
+}
+
 function component(
 	scenario: Scenario,
 	operation: string,
-	context: ReadContext,
+	contexts: ReadonlyArray<ReadContext>,
 	side?: "left" | "right",
 ) {
+	const read = renderRead(
+		contexts,
+		scenario.beforeRead ? `${scenario.beforeRead} ` : "",
+		operation,
+	);
 	const fields: Array<Observation> = [
 		["result", scenario.result ?? "result"],
 		["error", "error"],
 		...scenario.observations,
-		...(context.observe ? [["context", context.observe] as Observation] : []),
+		...read.observations,
 	];
 	const labels = fields.map(([field]) => (side ? `${side}.${field}` : field));
 	const observe = fields
@@ -4429,7 +4550,7 @@ function component(
 		.join("\n      ");
 	const setup = `let calls = 0;
   ${scenario.setup}
-  ${context.render(scenario.beforeRead ? `${scenario.beforeRead} ` : "", operation)}`;
+  ${read.code}`;
 	const change = side === "left" ? `change() { ${scenario.transition} },` : "";
 	const cleanup =
 		side === "left" && scenario.cleanup ? `cleanup() { ${scenario.cleanup} },` : "";
@@ -4456,11 +4577,13 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		throw new Error("Invalid uint32 seed");
 	let state = seed || 0x9e3779b9;
 	const choices: Array<number> = [];
+	const originalChoices: Array<number> = [];
 	const draw = <T>(options: ReadonlyArray<T>, index: (unit: number) => number) => {
 		state ^= state << 13;
 		state ^= state >>> 17;
 		state ^= state << 5;
 		const original = index((state >>> 0) / 4294967296);
+		originalChoices.push(original);
 		const choice = recipe ? recipe[choices.length] : original;
 		if (
 			choice === undefined ||
@@ -4474,13 +4597,15 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	};
 	const choose: Choose = (options) =>
 		draw(options, (unit) => Math.floor(unit * options.length));
-	// Each shape choice keeps its plain option half the time and spreads the other half
-	// evenly. A case then wraps its operation in a few kinds of language code rather than
-	// all of them, and plain or near-plain cases keep a share: shapes add the same work to
-	// both engines, which dilutes the ratio of a slow operation they surround.
-	const chooseShape: Choose = (options) =>
+	// Each shape choice keeps its plain option with probability `plain` and spreads the
+	// rest evenly. A case then wraps its operation in a few kinds of language code rather
+	// than all of them, and plain or near-plain cases keep a share: shapes add the same
+	// work to both engines, which dilutes the ratio of a slow operation they surround.
+	const chooseShape = <T>(options: ReadonlyArray<T>, plain = 0.5) =>
 		draw(options, (unit) =>
-			unit < 0.5 ? 0 : 1 + Math.floor((unit - 0.5) * 2 * (options.length - 1)),
+			unit < plain
+				? 0
+				: 1 + Math.floor(((unit - plain) / (1 - plain)) * (options.length - 1)),
 		);
 	const selection = choose([...families, "combined"] as const);
 	const combined = selection === "combined";
@@ -4507,7 +4632,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const sensitive = scenarios.map((scenario, i) =>
 		receiverSensitive.test(`${scenario.beforeRead ?? ""} ${measured[i]!}`),
 	);
-	const contexts = sensitive.map((s) =>
+	const innerContexts = sensitive.map((s) =>
 		chooseShape(s ? readContexts.filter((context) => !context.moves) : readContexts),
 	);
 	const callPath = chooseShape(
@@ -4517,13 +4642,34 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const consumer = chooseShape(resultConsumers);
 	const loop = chooseShape(loopShapes);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
+	const rounds = choose([4, 8, 16, 48]);
+	const warmup = choose([0, 8, 16]);
+	// Stored recipes end here if they predate nesting. Keeping the original draws in
+	// place also gives each seed the same warmup and loop counts as before.
+	const drawLayers = recipe?.length !== choices.length;
+	const contexts = innerContexts.map((first, i) => {
+		const layers = [first];
+		// A seed that drew a plain read stays plain. Use its original draw so reducing
+		// the innermost layer can still leave the outer ones in place.
+		// A sensitive read needs its original receiver and frame.
+		if (!sensitive[i] && originalChoices[shapeStart + i] !== 0 && drawLayers) {
+			for (const plain of [0.75, 0.875]) {
+				shapeChoices.push(choices.length);
+				layers.push(chooseShape(readContexts, plain));
+			}
+		}
+		const active = layers.filter((context) => context !== readContexts[0]);
+		return active.length ? active : [readContexts[0]!];
+	});
 	const sides = ["left", "right"] as const;
 	const shape =
 		[
-			...contexts.flatMap((context, i) =>
-				context === readContexts[0]
+			...contexts.flatMap((layers, i) =>
+				layers[0] === readContexts[0]
 					? []
-					: [`${combined ? `${sides[i]} ` : ""}read in ${context.name}`],
+					: [
+							`${combined ? `${sides[i]} ` : ""}read in ${layers.map((layer) => layer.name).join(" inside ")}`,
+						],
 			),
 			...(callPath === callPaths[0] ? [] : [`called via ${callPath.name}`]),
 			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
@@ -4561,8 +4707,6 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
 	];
 	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
-	const rounds = choose([4, 8, 16, 48]);
-	const warmup = choose([0, 8, 16]);
 	if (recipe && recipe.length !== choices.length)
 		throw new Error("Invalid reduction recipe for seed");
 	const labels = ["before", "after"].flatMap((phase) => [
