@@ -282,26 +282,6 @@ bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value) 
     return true;
 }
 
-void mal_array_object_fresh_dense_append_reserved(
-    MalArrayObject *array, MalValue value
-) {
-    u32 index = array->dense_count;
-    assert(!array->dense_deopted);
-    assert(array->object.extensible);
-    assert(array->length_writable);
-    assert(array->length == index);
-    assert(index < array->capacity);
-    assert(array->elements != nullptr);
-
-    array->elements[index] = value;
-    mal_array_object_perf_observe_value(array, value);
-    array->dense_count = index + 1;
-    array->length = index + 1;
-    mal_array_object_card(array, index, value);
-    mal_perf_collection_mutation(array, array->length);
-    MAL_PERF_COUNT(array_fresh_dense_stores);
-}
-
 bool mal_array_object_dense_append_many(
     MalArrayObject *array, const MalValue *values, u32 count
 ) {

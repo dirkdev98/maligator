@@ -95,11 +95,15 @@ static inline void mal_array_object_note_element(MalArrayObject *array, MalValue
  * included, because it also ends the vector's pointer-free state. Primitive elements,
  * young arrays and stores at or above a remembered array's scan frontier never reach
  * the out-of-line update. */
-static inline void mal_array_object_card(MalArrayObject *array, u32 index, MalValue value) {
+static inline __attribute__((always_inline)) void mal_array_object_card(
+    MalArrayObject *array, u32 index, MalValue value
+) {
     MalHeapHeader *owner = &array->object.header;
     if (!mal_value_is_heap(value)) return;
     if (array->dense_pointer_free) array->dense_pointer_free = false;
-    if (!mal_heap_mark_is_old(owner->mark)) return;
+    // The decision depends only on the bits read, so it needs no ordering with the
+    // element store before it or the loads after it.
+    if (!mal_heap_mark_is_old(mal_heap_mark_load(owner))) return;
     if (owner->dirty == MAL_REMEMBERED_FULL ||
         (owner->dirty == MAL_REMEMBERED_ARRAY_RANGE && index >= array->minor_scan_start)) {
         return;
@@ -252,9 +256,6 @@ bool mal_array_object_try_fresh_dense_reserve_exact(
  */
 bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value);
 
-/** Append after an exact reserve proved the fresh dense capacity. */
-void mal_array_object_fresh_dense_append_reserved(
-    MalArrayObject *array, MalValue value);
 
 /**
  * Atomically append `count` values to a contiguous ordinary dense Array. This
@@ -360,7 +361,9 @@ MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u
 
 /** Publish one default-data element in a reserved tail. The preceding gap has
  * never been traced, so its hole sentinels need no deletion barrier. */
-static inline void mal_array_object_define_reserved_tail(MalArrayObject *array, u32 index, MalValue value) {
+static inline __attribute__((always_inline)) void mal_array_object_define_reserved_tail(
+    MalArrayObject *array, u32 index, MalValue value
+) {
     u32 start = array->dense_count;
     assert(start <= index && index < array->capacity);
     if (start < index) {
@@ -372,8 +375,10 @@ static inline void mal_array_object_define_reserved_tail(MalArrayObject *array, 
     mal_array_object_card(array, index, value);
 }
 
-/* Default-data writes into reserved capacity need neither allocation nor a descriptor lookup. */
-static inline MalArrayDenseStore mal_array_object_dense_store(
+/* Default-data writes into reserved capacity need neither allocation nor a descriptor lookup.
+ * Compiled code stores through this at every proven Array index, where -O2 otherwise
+ * keeps it out of line and pays a call per element write. */
+static inline __attribute__((always_inline)) MalArrayDenseStore mal_array_object_dense_store(
     MalArrayObject *array, u32 index, MalValue value
 ) {
 #if !MAL_PERF_STATS
@@ -390,6 +395,30 @@ static inline MalArrayDenseStore mal_array_object_dense_store(
     }
 #endif
     return mal_array_object_dense_store_general(array, index, value);
+}
+
+/** Append after an exact reserve proved the fresh dense capacity. Inline because
+ * compiled Array literals append each element through it. */
+static inline __attribute__((always_inline)) void mal_array_object_fresh_dense_append_reserved(
+    MalArrayObject *array, MalValue value
+) {
+    u32 index = array->dense_count;
+    assert(!array->dense_deopted);
+    assert(array->object.extensible);
+    assert(array->length_writable);
+    assert(array->length == index);
+    assert(index < array->capacity);
+    assert(array->elements != nullptr);
+
+    array->elements[index] = value;
+#if MAL_PERF_STATS
+    if (!mal_value_is_array_hole(value)) mal_perf_array_element_write(array, value);
+#endif
+    array->dense_count = index + 1;
+    array->length = index + 1;
+    mal_array_object_card(array, index, value);
+    mal_perf_collection_mutation(array, array->length);
+    MAL_PERF_COUNT(array_fresh_dense_stores);
 }
 
 /** Delete a dense element (mark it a hole). No-op if `index` is out of the region. */
