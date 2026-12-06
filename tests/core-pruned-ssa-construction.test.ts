@@ -15,6 +15,7 @@ import { coreInstructionId } from "../src/compiler/core/core-ir.ts";
 import { CoreProgram } from "../src/compiler/core/core-store.ts";
 import { optimizeCore } from "../src/compiler/core/optimize.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
+import type { CompilerInstruction } from "../src/compiler/shared/compiler-instruction.ts";
 import {
 	inspectCoreBlockHandler,
 	inspectCoreBlockParameters,
@@ -231,6 +232,53 @@ describe("pruned SSA construction", () => {
 		expect(
 			compilation.program.constructionStatistics.definitionSnapshotEntriesCopied,
 		).toBe(0);
+	});
+
+	it("shares a handler block between throws until the handler arguments change", () => {
+		const { program, fn, blocks } = directConstruction(3);
+		const region: CompilerInstruction = { type: "tryBegin", blocks: [1, 2] };
+		const call = (destination: number): CompilerInstruction => ({
+			type: "call",
+			registers: [destination, 0, 0],
+		});
+		blocks[0]!.emitter.emit(
+			{ type: "createNumber", registers: [1], value: 1 },
+			region,
+			call(2),
+			call(3),
+			{ type: "createNumber", registers: [1], value: 2 },
+			call(4),
+			{ type: "tryEnd" },
+			{ type: "jump", blocks: [2] },
+		);
+		blocks[1]!.emitter.emit(
+			{ type: "catch", registers: [5] },
+			{ type: "return", registers: [1] },
+		);
+		blocks[2]!.emitter.emit({ type: "return", registers: [1] });
+		const id = finishDirectCoreFunction(fn);
+		verifyCoreFunction(program, id);
+		const stored = program.function(id);
+		const calls = [...stored.blockIds()].flatMap((block) =>
+			[...stored.bodyInstructionIds(block)]
+				.filter((instruction) => stored.instructionOpcodeName(instruction) === "call")
+				.map(() => {
+					const handler = inspectCoreBlockHandler(stored, block)!;
+					const carried = handler.arguments.map((value) =>
+						stored.instructionAttributes(
+							coreInstructionId(stored.kernel.valueDefinitionOwner(value)),
+						),
+					);
+					return { block, carried };
+				}),
+		);
+
+		expect(calls.map(({ carried }) => carried)).toEqual([
+			[{ value: 1 }],
+			[{ value: 1 }],
+			[{ value: 2 }],
+		]);
+		expect(calls[1]!.block).toBe(calls[0]!.block);
 	});
 
 	it("handles nested finally, suspension, eval, and captured iteration environments", () => {

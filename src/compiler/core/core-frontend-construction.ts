@@ -13,6 +13,7 @@ import type {
 	CoreFunctionMetadata,
 	CoreInstructionId,
 	CoreInstructionAttributes,
+	CoreInstructionEffects,
 	CoreImmediate,
 	CoreTerminatorInput,
 	CoreValueId,
@@ -99,6 +100,7 @@ interface ConstructionState {
 	readonly entryValues: Map<number, ConstructionValue>;
 	readonly materializedPhis: Array<VirtualPhiId>;
 	entryReadEpoch: number;
+	bodyLength: number;
 	terminator?: TerminatorDraft;
 	handler?: HandlerDraft;
 	exceptionValue?: CoreValueId;
@@ -161,9 +163,24 @@ type TerminatorDraft =
 	  }
 	| { readonly kind: "unreachable" };
 
-interface HandlerDraft {
-	readonly target: TargetReference;
+type TryRegion = Extract<CompilerInstruction, { type: "tryBegin" }>;
+
+interface ThrowSite {
 	readonly environment: ValueEnvironment;
+	/** Body length before the throwing instruction and its immediates. */
+	readonly position: number;
+}
+
+/**
+ * An open handler block collects later throws of the same region, each recording the
+ * definitions its exceptional edge observes, plus pure instructions and a final jump
+ * or branch. Anything else closes it, which keeps the shape linear block merging
+ * would build from one block per throw. `finish` splits the block where consecutive
+ * throw sites pass different handler arguments.
+ */
+interface HandlerDraft {
+	readonly region: TryRegion;
+	readonly sites: Array<ThrowSite>;
 }
 
 interface PendingConditional {
@@ -185,6 +202,29 @@ function destinationCount(instruction: CompilerInstruction): number {
 		return 0;
 	}
 	throw new Error(`Unknown Core construction instruction ${String(instruction.type)}`);
+}
+
+/** Effects linear block merging lets an instruction carry into a handler block. */
+function stableUnderHandler(effects: CoreInstructionEffects): boolean {
+	return (
+		!effects.mayThrow &&
+		!effects.maySuspend &&
+		!effects.mayGc &&
+		!effects.callsUserCode &&
+		effects.reads.length === 0 &&
+		effects.writes.length === 0
+	);
+}
+
+function sameValues(
+	left: ReadonlyArray<CoreValueId>,
+	right: ReadonlyArray<CoreValueId>,
+): boolean {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index++) {
+		if (left[index] !== right[index]) return false;
+	}
+	return true;
 }
 
 function definedVariables(instruction: CompilerInstruction): Array<number> {
@@ -338,8 +378,7 @@ export class DirectCoreFunctionConstruction {
 	readonly #virtualPhis: Array<VirtualPhi> = [];
 	readonly #phiAliases: Array<ConstructionValue | undefined> = [];
 	readonly #deferredOperands: Array<DeferredOperands> = [];
-	readonly #activeHandlers: Array<Extract<CompilerInstruction, { type: "tryBegin" }>> =
-		[];
+	readonly #activeHandlers: Array<TryRegion> = [];
 	readonly #prelude: ConstructionState;
 	readonly #entry: CoreBlockId;
 	#placeholderValue: CoreValueId | undefined;
@@ -416,6 +455,7 @@ export class DirectCoreFunctionConstruction {
 		if (emitter.tail.terminator !== undefined && emitter.pendingConditional === undefined)
 			return;
 		if (emitter.pendingConditional !== undefined) this.#flushConditional(emitter);
+		if (emitter.tail.handler !== undefined) this.#continueInNewState(emitter);
 		emitter.tail.terminator = {
 			kind: "switch",
 			selector: this.#read(emitter.tail, input.selector),
@@ -510,8 +550,16 @@ export class DirectCoreFunctionConstruction {
 			return;
 		}
 		if (instruction.type === "return" || instruction.type === "throw") {
-			const state = this.#isolateThrowingState(emitter, instruction.type === "throw");
-			const environment = valueEnvironment(state);
+			const region =
+				instruction.type === "throw" ? this.#activeHandlers.at(-1) : undefined;
+			let state = emitter.tail;
+			if (state.handler !== undefined && state.handler.region !== region) {
+				state = this.#continueInNewState(emitter);
+			}
+			if (region !== undefined) {
+				if (state.handler === undefined) state = this.#openHandlerState(emitter, region);
+				this.#addThrowSite(state);
+			}
 			state.terminator = {
 				kind: instruction.type,
 				value: this.#read(state, instruction.registers[0]),
@@ -519,7 +567,6 @@ export class DirectCoreFunctionConstruction {
 					? {}
 					: { sourcePosition: this.#sourcePosition }),
 			};
-			if (instruction.type === "throw") this.#attachHandler(state, environment);
 			return;
 		}
 		this.#emitOrdinary(emitter, instruction);
@@ -537,14 +584,16 @@ export class DirectCoreFunctionConstruction {
 			if (emitter.pendingConditional !== undefined) this.#flushConditional(emitter, true);
 			if (emitter.tail.terminator === undefined) {
 				const next = emitter.logicalBlock + 1;
-				emitter.tail.terminator =
-					next < this.#blocks.length
-						? {
-								kind: "jump",
-								target: { kind: "fallthrough", block: next },
-								environment: valueEnvironment(emitter.tail),
-							}
-						: { kind: "unreachable" };
+				if (next < this.#blocks.length) {
+					emitter.tail.terminator = {
+						kind: "jump",
+						target: { kind: "fallthrough", block: next },
+						environment: valueEnvironment(emitter.tail),
+					};
+				} else {
+					if (emitter.tail.handler !== undefined) this.#continueInNewState(emitter);
+					emitter.tail.terminator = { kind: "unreachable" };
+				}
 			}
 		}
 		if (this.#blocks.length === 0) throw new Error("Core function has no body blocks");
@@ -615,6 +664,7 @@ export class DirectCoreFunctionConstruction {
 			entryValues: new Map(),
 			materializedPhis: [],
 			entryReadEpoch: 0,
+			bodyLength: 0,
 		};
 		this.#states.push(state);
 		return state;
@@ -645,47 +695,55 @@ export class DirectCoreFunctionConstruction {
 	}
 
 	#emitOrdinary(emitter: BlockEmitter, instruction: CompilerInstruction): void {
-		const mayThrow =
-			isCoreOpcode(instruction.type) && coreOpcode(instruction.type).effects.mayThrow;
+		if (!isCoreOpcode(instruction.type)) {
+			throw new Error(`Cannot emit structural ${instruction.type} as a Core instruction`);
+		}
+		const effects = coreOpcode(instruction.type).effects;
+		const region = effects.mayThrow ? this.#activeHandlers.at(-1) : undefined;
 		let state = emitter.tail;
-		if (mayThrow && this.#activeHandlers.length > 0) {
-			state = this.#isolateThrowingState(emitter, true);
+		if (state.handler !== undefined) {
+			if (region === state.handler.region) {
+				this.#addThrowSite(state);
+				this.#emitInstruction(state, instruction);
+				return;
+			}
+			if (stableUnderHandler(effects)) {
+				this.#emitInstruction(state, instruction);
+				return;
+			}
+			state = this.#continueInNewState(emitter);
 		}
-		const environment = valueEnvironment(state);
+		if (region !== undefined) {
+			state = this.#openHandlerState(emitter, region);
+			this.#addThrowSite(state);
+		}
 		this.#emitInstruction(state, instruction);
-		if (mayThrow && this.#activeHandlers.length > 0) {
-			this.#attachHandler(state, environment);
-			const continuation = this.#newInternalState();
-			state.terminator = {
-				kind: "jump",
-				target: { kind: "state", state: continuation },
-				environment: valueEnvironment(state),
-			};
-			emitter.tail = continuation;
-		}
 	}
 
-	#isolateThrowingState(emitter: BlockEmitter, active: boolean): ConstructionState {
-		if (!active || this.#builder.bodyInstructionIds(emitter.tail.core).length === 0) {
-			return emitter.tail;
-		}
-		const isolated = this.#newInternalState();
+	#continueInNewState(emitter: BlockEmitter): ConstructionState {
+		const next = this.#newInternalState();
 		emitter.tail.terminator = {
 			kind: "jump",
-			target: { kind: "state", state: isolated },
+			target: { kind: "state", state: next },
 			environment: valueEnvironment(emitter.tail),
 		};
-		emitter.tail = isolated;
-		return isolated;
+		emitter.tail = next;
+		return next;
 	}
 
-	#attachHandler(state: ConstructionState, environment: ValueEnvironment): void {
-		const active = this.#activeHandlers.at(-1);
-		if (active === undefined) return;
-		state.handler = {
-			target: { kind: "instruction", instruction: active, slot: 0 },
-			environment,
-		};
+	/** Handler arguments must exist before any instruction of the block can throw. */
+	#openHandlerState(emitter: BlockEmitter, region: TryRegion): ConstructionState {
+		const state =
+			emitter.tail.bodyLength === 0 ? emitter.tail : this.#continueInNewState(emitter);
+		state.handler = { region, sites: [] };
+		return state;
+	}
+
+	#addThrowSite(state: ConstructionState): void {
+		state.handler!.sites.push({
+			environment: valueEnvironment(state),
+			position: state.bodyLength,
+		});
 	}
 
 	#emitInstruction(state: ConstructionState, instruction: CompilerInstruction): void {
@@ -713,6 +771,7 @@ export class DirectCoreFunctionConstruction {
 			}
 		}
 		const hasVirtualInputs = inputs.some(isVirtualPhi);
+		state.bodyLength++;
 		const inserted = this.#builder.editor.appendInstruction(
 			state.core,
 			instruction.type,
@@ -756,6 +815,7 @@ export class DirectCoreFunctionConstruction {
 					} as const;
 			}
 		})();
+		state.bodyLength++;
 		const [output] = this.#builder.appendInstruction(
 			state.core,
 			specification.opcode,
@@ -772,6 +832,7 @@ export class DirectCoreFunctionConstruction {
 
 	#ensurePlaceholderValue(): CoreValueId {
 		if (this.#placeholderValue !== undefined) return this.#placeholderValue;
+		this.#prelude.bodyLength++;
 		const [value] = this.#builder.appendInstruction(
 			this.#prelude.core,
 			"createUndefined",
@@ -789,6 +850,7 @@ export class DirectCoreFunctionConstruction {
 		const existing = state.entryValues.get(variable);
 		if (existing !== undefined) return existing;
 		if (state.isEntry) {
+			state.bodyLength++;
 			const [undefinedValue] = this.#builder.appendInstruction(
 				state.core,
 				"createUndefined",
@@ -826,24 +888,26 @@ export class DirectCoreFunctionConstruction {
 						`Core fallthrough targets missing logical block ${reference.block}`,
 					);
 				}
-				return this.#entryState(emitter);
+				return emitter.entry;
 			}
-			case "instruction": {
-				const logicalBlock = reference.instruction.blocks[reference.slot];
-				if (logicalBlock === undefined || logicalBlock < 0) {
-					throw new Error(`Unresolved Core construction block target ${logicalBlock}`);
-				}
-				const emitter = this.#blocks[logicalBlock];
-				if (emitter === undefined) {
-					throw new Error(`Unknown Core construction block ${logicalBlock}`);
-				}
-				return this.#entryState(emitter);
-			}
+			case "instruction":
+				return this.#instructionTarget(reference.instruction.blocks[reference.slot]);
 		}
 	}
 
-	#entryState(emitter: BlockEmitter): ConstructionState {
+	#instructionTarget(logicalBlock: number | undefined): ConstructionState {
+		if (logicalBlock === undefined || logicalBlock < 0) {
+			throw new Error(`Unresolved Core construction block target ${logicalBlock}`);
+		}
+		const emitter = this.#blocks[logicalBlock];
+		if (emitter === undefined) {
+			throw new Error(`Unknown Core construction block ${logicalBlock}`);
+		}
 		return emitter.entry;
+	}
+
+	#handlerTarget(handler: HandlerDraft): ConstructionState {
+		return this.#instructionTarget(handler.region.blocks[0]);
 	}
 
 	#resolveEnvironment(
@@ -919,9 +983,9 @@ export class DirectCoreFunctionConstruction {
 				add(this.#resolveTarget(terminator.defaultTarget), terminator.environment);
 			}
 			if (state.handler !== undefined) {
-				const target = this.#resolveTarget(state.handler.target);
+				const target = this.#handlerTarget(state.handler);
 				this.#ensureExceptionParameter(target);
-				add(target, state.handler.environment);
+				for (const site of state.handler.sites) add(target, site.environment);
 			}
 		}
 		return incoming;
@@ -931,7 +995,7 @@ export class DirectCoreFunctionConstruction {
 		if (this.#virtualPhis.length === 0) {
 			for (const state of this.#states)
 				if (state.handler !== undefined)
-					this.#ensureExceptionParameter(this.#resolveTarget(state.handler.target));
+					this.#ensureExceptionParameter(this.#handlerTarget(state.handler));
 			return;
 		}
 		const incoming = this.#incomingEnvironments();
@@ -1158,31 +1222,72 @@ export class DirectCoreFunctionConstruction {
 		}
 	}
 
+	#edgeArguments(
+		target: ConstructionState,
+		environment: ValueEnvironment,
+	): ReadonlyArray<CoreValueId> {
+		return target.materializedPhis.map((phi) => {
+			const variable = this.#virtualPhis[virtualPhiIndex(phi)]!.variable;
+			return this.#coreValue(this.#resolveEnvironment(environment, variable));
+		});
+	}
+
+	/**
+	 * Attaches the handler to `state` and splits it before each throw site whose
+	 * handler arguments differ from the previous site's. Returns the block that
+	 * receives the state's terminator.
+	 */
+	#materializeHandlerBlocks(
+		state: ConstructionState,
+		handler: HandlerDraft,
+	): CoreBlockId {
+		const target = this.#handlerTarget(handler);
+		this.#ensureExceptionParameter(target);
+		const sites = handler.sites;
+		let arguments_ = this.#edgeArguments(target, sites[0]!.environment);
+		const pieces = [{ position: 0, arguments: arguments_ }];
+		for (let index = 1; index < sites.length; index++) {
+			const siteArguments = this.#edgeArguments(target, sites[index]!.environment);
+			if (sameValues(arguments_, siteArguments)) continue;
+			pieces.push({ position: sites[index]!.position, arguments: siteArguments });
+			arguments_ = siteArguments;
+		}
+		const body = pieces.length === 1 ? [] : this.#builder.bodyInstructionIds(state.core);
+		let block = state.core;
+		for (let index = 0; ; index++) {
+			this.#builder.setHandler(block, target.core, pieces[index]!.arguments);
+			this.#edgeArgumentsEmitted += pieces[index]!.arguments.length;
+			const next = pieces[index + 1];
+			if (next === undefined) return block;
+			const piece = this.#builder.createBlock();
+			const end = pieces[index + 2]?.position ?? body.length;
+			for (let position = next.position; position < end; position++) {
+				this.#builder.editor.moveInstruction(body[position]!, piece);
+			}
+			this.#builder.setTerminator(block, {
+				kind: "jump",
+				edge: { block: piece, arguments: [] },
+			});
+			block = piece;
+		}
+	}
+
 	#materializeControlFlow(): void {
 		const edge = (
 			reference: TargetReference,
 			environment: ValueEnvironment,
 		): CoreEdge => {
 			const target = this.#resolveTarget(reference);
-			const arguments_ = target.materializedPhis.map((phi) => {
-				const variable = this.#virtualPhis[virtualPhiIndex(phi)]!.variable;
-				return this.#coreValue(this.#resolveEnvironment(environment, variable));
-			});
+			const arguments_ = this.#edgeArguments(target, environment);
 			this.#edgeArgumentsEmitted += arguments_.length;
-			const result: CoreEdge = {
-				block: target.core,
-				arguments: arguments_,
-			};
-			return result;
+			return { block: target.core, arguments: arguments_ };
 		};
 
 		for (const state of this.#states) {
-			if (state.handler !== undefined) {
-				const target = this.#resolveTarget(state.handler.target);
-				this.#ensureExceptionParameter(target);
-				const handlerEdge = edge(state.handler.target, state.handler.environment);
-				this.#builder.setHandler(state.core, target.core, handlerEdge.arguments);
-			}
+			const block =
+				state.handler === undefined
+					? state.core
+					: this.#materializeHandlerBlocks(state, state.handler);
 			const draft = state.terminator;
 			if (draft === undefined)
 				throw new Error(`Core construction block ${state.core} is open`);
@@ -1236,7 +1341,7 @@ export class DirectCoreFunctionConstruction {
 					terminator = { kind: "unreachable" };
 					break;
 			}
-			this.#builder.setTerminator(state.core, terminator);
+			this.#builder.setTerminator(block, terminator);
 		}
 	}
 }
