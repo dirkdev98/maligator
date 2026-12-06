@@ -35,6 +35,9 @@ typedef enum MalIteratorCursorProtocol : u8 {
     MAL_ITERATOR_CURSOR_MAP_OR_SET,
 } MalIteratorCursorProtocol;
 
+/** A built-in iterator whose captured next method still names its own protocol. */
+MalIteratorObject *mal_vm_iterator_exact_cursor(const MalIteratorRecord *record);
+
 MalIteratorObject *mal_vm_iterator_protocol_cursor(
     const MalIteratorRecord *record, MalIteratorCursorProtocol protocol);
 

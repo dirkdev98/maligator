@@ -489,8 +489,7 @@ static MalNativeFunctionCallback mal_builtin_iterator_expected_next(MalIteratorK
     return nullptr;
 }
 
-// A builtin iterator still driven by its intrinsic next method.
-static inline __attribute__((always_inline)) MalIteratorObject *mal_vm_iterator_exact_cursor(
+MalIteratorObject *mal_vm_iterator_exact_cursor(
     const MalIteratorRecord *record
 ) {
     if (!mal_value_is_iterator_object(record->iterator) ||
@@ -1426,16 +1425,10 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
     *value_out = mal_value_new_undefined();
     *done_out = false;
 
-    if (mal_value_is_iterator_object(record->iterator) &&
-        mal_value_is_native_function_object(record->next_method)) {
-        MalIteratorObject *iterator = mal_value_to_iterator_object(record->iterator);
-        MalNativeFunctionCallback next_callback =
-            mal_native_function_object_callback(mal_value_to_native_function_object(record->next_method));
-        if (next_callback == mal_builtin_iterator_expected_next(iterator->kind)) {
-            if (mal_vm_iterator_try_step_in_place(iterator, value_out, done_out)) return true;
-            return mal_vm_iterator_step_protocol_cursor(
-                vm, iterator, record, value_out, done_out);
-        }
+    MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(record);
+    if (cursor != nullptr) {
+        if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return true;
+        return mal_vm_iterator_step_protocol_cursor(vm, cursor, record, value_out, done_out);
     }
 
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {

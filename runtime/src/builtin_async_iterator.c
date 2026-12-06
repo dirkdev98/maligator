@@ -52,43 +52,27 @@ static MalValue mal_afs_reject_pending(MalVm *vm, MalValue cap_promise, MalValue
     return cap_promise;
 }
 
-static MalValue mal_async_from_sync_continuation(
+static MalValue mal_afs_await_value(
     MalVm *vm,
-    MalValue result,
+    MalValue value,
+    bool done,
     MalValue sync_iterator,
     bool close_on_rejection,
     MalValue cap_promise,
     MalValue cap_reject
 ) {
     MalValue roots[3] = {
-        result,
+        value,
         sync_iterator,
         mal_value_new_undefined(),
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
 
-    if (!mal_value_is_object(roots[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
-        MalValue rejected = mal_afs_reject_pending(vm, cap_promise, cap_reject);
-        mal_gc_unroot(&span);
-        return rejected;
-    }
-
-    MalValue done_value;
-    MalValue value_value;
-    if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_DONE), &done_value) ||
-        !mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), &value_value)) {
-        MalValue rejected = mal_afs_reject_pending(vm, cap_promise, cap_reject);
-        mal_gc_unroot(&span);
-        return rejected;
-    }
-    bool done = mal_value_is_truthy(done_value);
-
     // PromiseResolve(%Promise%, primitive) produces an inaccessible fulfilled
     // Promise here. Queue the typed continuation directly while preserving the
     // required asynchronous turn and iterator-close policy.
-    if (!mal_value_is_object(value_value)) {
+    if (!mal_value_is_object(roots[0])) {
         mal_vm_enqueue_async_from_sync_job(
             vm,
             roots[1],
@@ -97,12 +81,12 @@ static MalValue mal_async_from_sync_continuation(
             done,
             close_on_rejection,
             false,
-            value_value);
+            roots[0]);
         mal_gc_unroot(&span);
         return cap_promise;
     }
 
-    if (!mal_promise_resolve_value(vm, value_value, &roots[2])) {
+    if (!mal_promise_resolve_value(vm, roots[0], &roots[2])) {
         if (!done && close_on_rejection) {
             MalIteratorRecord record = {.iterator = roots[1], .next_method = mal_value_new_undefined()};
             mal_vm_iterator_close(vm, &record);
@@ -124,6 +108,32 @@ static MalValue mal_async_from_sync_continuation(
     return cap_promise;
 }
 
+static MalValue mal_async_from_sync_continuation(
+    MalVm *vm,
+    MalValue result,
+    MalValue sync_iterator,
+    bool close_on_rejection,
+    MalValue cap_promise,
+    MalValue cap_reject
+) {
+    if (!mal_value_is_object(result)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        return mal_afs_reject_pending(vm, cap_promise, cap_reject);
+    }
+    MalValue roots[2] = {result, sync_iterator};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
+    MalValue done_value, value;
+    bool ok = mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_DONE), &done_value);
+    bool done = ok && mal_value_is_truthy(done_value);
+    if (ok) ok = mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), &value);
+    MalValue continued = ok
+        ? mal_afs_await_value(vm, value, done, roots[1], close_on_rejection, cap_promise, cap_reject)
+        : mal_afs_reject_pending(vm, cap_promise, cap_reject);
+    mal_gc_unroot(&span);
+    return continued;
+}
+
 /** AsyncFromSyncIterator next: run the sync step, await its value, repackage. */
 static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
@@ -138,11 +148,21 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
         return mal_value_new_undefined();
     }
 
-    // Forward the received value to the sync iterator's next: spec
-    // %AsyncFromSyncIteratorPrototype%.next(value) does IteratorNext with the
-    // value present, so `next` is invoked with the value as its sole argument
-    // (when absent it is invoked with none). `args` points into the rooted
-    // caller arg array, so it stays alive across the call.
+    // Intrinsic next ignores the sent value and creates a fresh own-data result.
+    // The adapter alone reads it, so it can await the cursor's value directly.
+    MalIteratorRecord record = {.iterator = sync_iterator, .next_method = sync_next};
+    MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(&record);
+    if (cursor != nullptr) {
+        MalValue value;
+        bool done;
+        bool ok = mal_vm_iterator_try_step_in_place(cursor, &value, &done) ||
+            mal_vm_iterator_step_protocol_cursor(vm, cursor, &record, &value, &done);
+        MalValue result = ok
+            ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)
+            : mal_afs_reject_pending(vm, capability.promise, capability.reject);
+        return mal_afs_finish(&capability, result);
+    }
+
     MalCompletion step = arg_count >= 1
         ? mal_vm_call_value(vm, sync_next, sync_iterator, args, 1)
         : mal_vm_call_value(vm, sync_next, sync_iterator, nullptr, 0);

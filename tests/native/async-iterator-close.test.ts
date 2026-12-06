@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertPassLine,
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -45,4 +47,32 @@ describe("AsyncIteratorClose", () => {
 	] as const)("retains close state under %s GC stress", (_name, binary) => {
 		expect(runToStdout(binary(), { env: STRESS_ENV })).toBe(expected);
 	});
+});
+
+it("adapts intrinsic synchronous steps without allocating an intermediate result per element", () => {
+	const fixture = "tests/local/async-from-sync-steps.mjs";
+	const env = { ...process.env, MAL_PERF_STATS: "1" };
+	const binary = buildNativeBinary({
+		fixture,
+		name: "async-from-sync-steps",
+		outDir,
+		production: true,
+		config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+		environment: env,
+	});
+	const count = 32;
+	const allocations = (mode: string) => {
+		const args = [mode, String(count)];
+		const result = spawnSync(binary, args, { encoding: "utf8", env });
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(
+			execFileSync(process.execPath, [fixture, ...args], { encoding: "utf8" }),
+		);
+		const match = /\bshaped_objects=(\d+)/.exec(result.stderr);
+		expect(match).not.toBeNull();
+		return Number(match![1]);
+	};
+	expect(allocations("forwarded") - allocations("intrinsic")).toBeGreaterThanOrEqual(
+		count,
+	);
 });
