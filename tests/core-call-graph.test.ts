@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	CORE_ANY_SCRIPT_AGGREGATE,
 	CoreCallerCursor,
+	patchCoreCallGraph,
 	updateCoreCallGraph,
 } from "../src/compiler/core/core-call-graph.ts";
 import type { CoreCallGraphRow } from "../src/compiler/core/core-call-graph.ts";
@@ -141,6 +142,44 @@ describe("symbolic Core call graph", () => {
 			for (const entry of functions) {
 				expect(symbolicReachability(functions, rows, entry)).toEqual(
 					reachability(functions, rows, entry),
+				);
+			}
+		}
+	});
+
+	it("patches edited rows into the graph that a rebuild produces", () => {
+		for (let seed = 1; seed <= 100; seed++) {
+			const next = random(seed);
+			const functions = functionIds(2 + Math.floor(next() * 10));
+			const randomRow = (caller: CoreFunctionId): CoreCallGraphRow => ({
+				caller,
+				exactTargets: functions.filter(() => next() < 0.2),
+				wildcard: next() < 0.25,
+			});
+			const rows = functions.map(randomRow);
+			const previous = updateCoreCallGraph(undefined, functions, rows);
+			const grown = next() < 0.3 ? functionIds(functions.length + 1) : functions;
+			const edited = grown
+				.filter((caller) => caller >= functions.length || next() < 0.3)
+				.map(randomRow);
+			const patched = patchCoreCallGraph(previous, grown, edited)!;
+			const rebuilt = updateCoreCallGraph(
+				previous,
+				grown,
+				grown.map(
+					(caller) => edited.find((row) => row.caller === caller) ?? rows[caller]!,
+				),
+			);
+
+			expect([...patched.changedNodes]).toEqual([...rebuilt.changedNodes]);
+			expect(patched.wildcardCallers).toEqual(rebuilt.wildcardCallers);
+			expect(patched.statistics).toEqual(rebuilt.statistics);
+			for (const functionId of grown) {
+				expect(patched.exactOutgoing(functionId)).toEqual(
+					rebuilt.exactOutgoing(functionId),
+				);
+				expect(patched.exactCallers(functionId)).toEqual(
+					rebuilt.exactCallers(functionId),
 				);
 			}
 		}

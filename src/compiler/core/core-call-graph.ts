@@ -129,6 +129,14 @@ export class CoreCallGraph {
 		return this.#wildcardCallerMarks[functionId] === 1;
 	}
 
+	outgoingRows(): ReadonlyMap<CoreFunctionId, ReadonlyArray<CoreFunctionId>> {
+		return this.#exactOutgoing;
+	}
+
+	callerRows(): ReadonlyMap<CoreFunctionId, ReadonlyArray<CoreFunctionId>> {
+		return this.#exactCallers;
+	}
+
 	visitSuccessors(
 		node: CoreCallGraphNode,
 		visit: (node: CoreCallGraphNode) => void,
@@ -225,6 +233,128 @@ export function updateCoreCallGraph(
 		functions,
 		outgoing,
 		exactCallers,
+		wildcardCallers,
+		Object.freeze(changed),
+	);
+}
+
+function sortedInsert(row: Array<CoreFunctionId>, value: CoreFunctionId): void {
+	let low = 0;
+	let high = row.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		if (row[middle]! < value) low = middle + 1;
+		else high = middle;
+	}
+	row.splice(low, 0, value);
+}
+
+function sortedRemove(row: Array<CoreFunctionId>, value: CoreFunctionId): void {
+	let low = 0;
+	let high = row.length;
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+		if (row[middle]! < value) low = middle + 1;
+		else high = middle;
+	}
+	if (row[low] === value) row.splice(low, 1);
+}
+
+/**
+ * Applies `rows` to `previous` and returns the graph that `updateCoreCallGraph` would build
+ * from the complete row list, including the order of `changedNodes`. Every caller without a
+ * row in `rows` must keep its previous row. Returns `undefined` when a caller disappeared or
+ * `functions` is not ascending, where the patch cannot tell which rows the rebuild drops.
+ */
+export function patchCoreCallGraph(
+	previous: CoreCallGraph,
+	functions: ReadonlyArray<CoreFunctionId>,
+	rows: ReadonlyArray<CoreCallGraphRow>,
+): CoreCallGraph | undefined {
+	let capacity = 0;
+	for (const functionId of functions) capacity = Math.max(capacity, functionId + 1);
+	for (const functionId of previous.functions)
+		capacity = Math.max(capacity, functionId + 1);
+	for (const row of rows) capacity = Math.max(capacity, row.caller + 1);
+	const members = new Uint8Array(capacity);
+	for (let index = 0; index < functions.length; index++) {
+		if (index > 0 && functions[index - 1]! >= functions[index]!) return undefined;
+		members[functions[index]!] = 1;
+	}
+	for (const functionId of previous.functions)
+		if (members[functionId] === 0) return undefined;
+	const sameFunctions = sameNumbers(previous.functions, functions);
+	let outgoing: Map<CoreFunctionId, ReadonlyArray<CoreFunctionId>> | undefined;
+	let callers: Map<CoreFunctionId, ReadonlyArray<CoreFunctionId>> | undefined;
+	const editedCallers = new Map<CoreFunctionId, Array<CoreFunctionId>>();
+	const candidates: Array<CoreFunctionId> = [];
+	let wildcardChanged = false;
+	for (const row of rows) {
+		const prior = previous.exactOutgoing(row.caller);
+		if (row.wildcard !== previous.isWildcardCaller(row.caller)) wildcardChanged = true;
+		const targets = normalizedTargets(row.exactTargets, prior);
+		if (targets === prior) continue;
+		outgoing ??= new Map(previous.outgoingRows());
+		if (targets.length > 0) outgoing.set(row.caller, targets);
+		else outgoing.delete(row.caller);
+		candidates.push(row.caller);
+		let priorIndex = 0;
+		let nextIndex = 0;
+		while (priorIndex < prior.length || nextIndex < targets.length) {
+			const removed = prior[priorIndex];
+			const added = targets[nextIndex];
+			if (removed !== undefined && (added === undefined || removed < added)) {
+				priorIndex++;
+				let edited = editedCallers.get(removed);
+				if (edited === undefined) {
+					edited = [...previous.exactCallers(removed)];
+					editedCallers.set(removed, edited);
+				}
+				sortedRemove(edited, row.caller);
+			} else if (added !== undefined && (removed === undefined || added < removed)) {
+				nextIndex++;
+				let edited = editedCallers.get(added);
+				if (edited === undefined) {
+					edited = [...previous.exactCallers(added)];
+					editedCallers.set(added, edited);
+				}
+				sortedInsert(edited, row.caller);
+			} else {
+				priorIndex++;
+				nextIndex++;
+			}
+		}
+	}
+	for (const [target, edited] of editedCallers) {
+		const prior = previous.exactCallers(target);
+		if (sameNumbers(prior, edited)) continue;
+		callers ??= new Map(previous.callerRows());
+		if (edited.length > 0) callers.set(target, Object.freeze(edited));
+		else callers.delete(target);
+		candidates.push(target);
+	}
+	let wildcardCallers = previous.wildcardCallers;
+	if (wildcardChanged) {
+		const marks = new Uint8Array(capacity);
+		for (const caller of previous.wildcardCallers) marks[caller] = 1;
+		for (const row of rows) marks[row.caller] = row.wildcard ? 1 : 0;
+		const next: Array<CoreFunctionId> = [];
+		for (let caller = 0; caller < marks.length; caller++)
+			if (marks[caller] !== 0) next.push(caller as CoreFunctionId);
+		wildcardCallers = next;
+	}
+	candidates.sort((left, right) => left - right);
+	const changed = new Set<CoreCallGraphNode>();
+	for (const node of candidates) if (members[node] === 1) changed.add(node);
+	if (!sameNumbers(previous.wildcardCallers, wildcardCallers) || !sameFunctions) {
+		changed.add(CORE_ANY_SCRIPT_AGGREGATE);
+		for (const caller of previous.wildcardCallers) changed.add(caller);
+		for (const caller of wildcardCallers) changed.add(caller);
+	}
+	return new CoreCallGraph(
+		sameFunctions ? previous.functions : functions,
+		outgoing ?? previous.outgoingRows(),
+		callers ?? previous.callerRows(),
 		wildcardCallers,
 		Object.freeze(changed),
 	);

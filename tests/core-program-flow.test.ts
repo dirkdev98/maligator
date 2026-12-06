@@ -10,6 +10,7 @@ import {
 	CORE_PROGRAM_VALUE_KIND_ANALYSIS,
 } from "../src/compiler/core/core-program-flow-analysis.ts";
 import {
+	buildCoreProgramFlowTopology,
 	CORE_PROGRAM_FLOW_ALL_DIMENSIONS,
 	CORE_PROGRAM_FLOW_EFFECTS,
 	CORE_PROGRAM_FLOW_INLINE_SOURCE,
@@ -188,7 +189,7 @@ describe("Core program flow", () => {
 		const first = appendLeaf(program);
 		const second = appendLeaf(program);
 		const engine = new CoreProgramFlowEngine(program);
-		const topology = engine.topology(
+		const topology = buildCoreProgramFlowTopology(
 			updateCoreCallGraph(undefined, [first.function, second.function], []),
 		);
 		const scc = topology.owner.get(first.function);

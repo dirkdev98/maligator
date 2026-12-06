@@ -3,7 +3,11 @@ import type {
 	ModuleEffectSummary,
 	SummaryRootReason,
 } from "../shared/effect-summary.ts";
-import { CORE_ANY_SCRIPT_AGGREGATE, updateCoreCallGraph } from "./core-call-graph.ts";
+import {
+	CORE_ANY_SCRIPT_AGGREGATE,
+	patchCoreCallGraph,
+	updateCoreCallGraph,
+} from "./core-call-graph.ts";
 import type { CoreCallGraph, CoreCallGraphNode } from "./core-call-graph.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { joinCoreHeapBrands } from "./core-heap-brands.ts";
@@ -1021,13 +1025,24 @@ export function extractCoreProgramFlowLocalTransfers(
 	);
 }
 
+// Reason sets are never mutated after construction, and every refresh reads the mask of
+// each executable function's set.
+const reachabilityReasonMasks = new WeakMap<
+	ReadonlySet<CoreProgramFlowReachabilityReason>,
+	number
+>();
+
 function reachabilityReasonMask(
 	reasons: ReadonlySet<CoreProgramFlowReachabilityReason> | undefined,
 ): number {
+	if (reasons === undefined) return 0;
+	const cached = reachabilityReasonMasks.get(reasons);
+	if (cached !== undefined) return cached;
 	let mask = 0;
 	for (const [bit, reason] of REACHABILITY_REASON_BITS) {
-		if (reasons?.has(reason)) mask |= bit;
+		if (reasons.has(reason)) mask |= bit;
 	}
+	reachabilityReasonMasks.set(reasons, mask);
 	return mask;
 }
 
@@ -1041,6 +1056,7 @@ function reachabilityReasonSet(
 	for (const [bit, reason] of REACHABILITY_REASON_BITS) {
 		if ((mask & bit) !== 0) reasons.add(reason);
 	}
+	reachabilityReasonMasks.set(reasons, mask);
 	return reasons;
 }
 
@@ -1051,6 +1067,15 @@ function sameFunctionIds(
 	return (
 		left.size === right.size && [...left].every((functionId) => right.has(functionId))
 	);
+}
+
+function deadFunctions(
+	functions: ReadonlyArray<CoreFunctionId>,
+	executable: ReadonlySet<CoreFunctionId>,
+	previous: ReadonlySet<CoreFunctionId> | undefined,
+): ReadonlySet<CoreFunctionId> {
+	const dead = new Set(functions.filter((functionId) => !executable.has(functionId)));
+	return previous !== undefined && sameFunctionIds(previous, dead) ? previous : dead;
 }
 
 function sameNumericRows(
@@ -1317,10 +1342,32 @@ export function buildCoreProgramFlowTopology(
 			sccsReused: previous.sccs.length,
 		});
 	}
-	const all: Array<CoreCallGraphNode> = [
-		...graph.functions,
-		...(graph.hasAggregate() ? [CORE_ANY_SCRIPT_AGGREGATE] : []),
-	];
+	// Slot zero belongs to the aggregate. Function IDs can be sparse after pruning, and the
+	// closure can reach functions of the previous graph.
+	let slots = 1;
+	for (const functionId of graph.functions) slots = Math.max(slots, functionId + 2);
+	for (const functionId of previous?.graph.functions ?? [])
+		slots = Math.max(slots, functionId + 2);
+	let affectedMarks = new Uint8Array(slots);
+	const affected: Array<CoreCallGraphNode> = [];
+	const isAffected = (node: CoreCallGraphNode): boolean => affectedMarks[node + 1] === 1;
+	const markAffected = (node: CoreCallGraphNode): void => {
+		const slot = node + 1;
+		if (slot >= affectedMarks.length) {
+			const grown = new Uint8Array(Math.max(slot + 1, affectedMarks.length * 2));
+			grown.set(affectedMarks);
+			affectedMarks = grown;
+		}
+		if (affectedMarks[slot] === 1) return;
+		affectedMarks[slot] = 1;
+		affected.push(node);
+	};
+	const markAll = (): void => {
+		affectedMarks.fill(0);
+		affected.length = 0;
+		for (const functionId of graph.functions) markAffected(functionId);
+		if (graph.hasAggregate()) markAffected(CORE_ANY_SCRIPT_AGGREGATE);
+	};
 	let edgeVisits = 0;
 	let fullRebuild =
 		previous === undefined ||
@@ -1330,38 +1377,32 @@ export function buildCoreProgramFlowTopology(
 		graph.functions.some(
 			(functionId, index) => functionId !== previous.graph.functions[index],
 		);
-	const affected = new Set<CoreCallGraphNode>();
 	if (fullRebuild) {
-		for (const node of all) affected.add(node);
+		markAll();
 	} else {
-		for (const node of graph.changedNodes) affected.add(node);
-		const queue = [...affected];
-		for (let cursor = 0; cursor < queue.length; cursor++) {
-			const node = queue[cursor]!;
+		// The affected region is the weakly connected closure of the changed nodes over the
+		// old and new edges; its visiting order fixes the order of the rebuilt components.
+		for (const node of graph.changedNodes) markAffected(node);
+		const previousGraph = previous!.graph;
+		for (let cursor = 0; cursor < affected.length; cursor++) {
+			const node = affected[cursor]!;
 			if (node === CORE_ANY_SCRIPT_AGGREGATE) {
 				fullRebuild = true;
 				break;
 			}
-			const functionId = node;
-			const neighbors = [
-				...graph.exactCallers(functionId),
-				...previous!.graph.exactCallers(functionId),
-				...graph.exactOutgoing(functionId),
-				...previous!.graph.exactOutgoing(functionId),
-			];
-			edgeVisits += neighbors.length;
-			for (const neighbor of neighbors) {
-				if (affected.has(neighbor)) continue;
-				affected.add(neighbor);
-				queue.push(neighbor);
+			for (const rows of [
+				graph.exactCallers(node),
+				previousGraph.exactCallers(node),
+				graph.exactOutgoing(node),
+				previousGraph.exactOutgoing(node),
+			]) {
+				edgeVisits += rows.length;
+				for (const neighbor of rows) markAffected(neighbor);
 			}
 		}
-		if (fullRebuild) {
-			affected.clear();
-			for (const node of all) affected.add(node);
-		}
+		if (fullRebuild) markAll();
 	}
-	if (previous !== undefined && affected.size === 0) {
+	if (previous !== undefined && affected.length === 0) {
 		return Object.freeze({
 			graph,
 			sccs: previous.sccs,
@@ -1372,7 +1413,6 @@ export function buildCoreProgramFlowTopology(
 		});
 	}
 
-	// Index zero belongs to the aggregate. Function IDs can be sparse after pruning.
 	const capacity = graph.functions.reduce((count, id) => Math.max(count, id + 2), 1);
 	const indices = new Uint32Array(capacity);
 	const lowlinks = new Uint32Array(capacity);
@@ -1380,6 +1420,7 @@ export function buildCoreProgramFlowTopology(
 	let nextIndex = 1;
 	const stack: Array<CoreCallGraphNode> = [];
 	const pending: Array<CoreCallGraphNode> = [];
+	const pendingSuccessors: Array<ReadonlyArray<CoreCallGraphNode>> = [];
 	const nextEdge: Array<number> = [];
 	const components: Array<Array<CoreCallGraphNode>> = [];
 	const visit = (node: CoreCallGraphNode): void => {
@@ -1389,6 +1430,9 @@ export function buildCoreProgramFlowTopology(
 		stack.push(node);
 		onStack[slot] = 1;
 		pending.push(node);
+		pendingSuccessors.push(
+			node === CORE_ANY_SCRIPT_AGGREGATE ? graph.functions : graph.exactOutgoing(node),
+		);
 		nextEdge.push(0);
 	};
 	for (const root of affected) {
@@ -1398,8 +1442,7 @@ export function buildCoreProgramFlowTopology(
 			const depth = pending.length - 1;
 			const node = pending[depth]!;
 			const slot = node + 1;
-			const successors =
-				node === CORE_ANY_SCRIPT_AGGREGATE ? graph.functions : graph.exactOutgoing(node);
+			const successors = pendingSuccessors[depth]!;
 			const edge = nextEdge[depth]!;
 			const successor =
 				edge < successors.length
@@ -1412,7 +1455,7 @@ export function buildCoreProgramFlowTopology(
 			if (successor !== undefined) {
 				nextEdge[depth] = edge + 1;
 				edgeVisits++;
-				if (!affected.has(successor)) continue;
+				if (!isAffected(successor)) continue;
 				const index = indices[successor + 1]!;
 				if (index === 0) visit(successor);
 				else if (onStack[successor + 1] !== 0)
@@ -1420,6 +1463,7 @@ export function buildCoreProgramFlowTopology(
 				continue;
 			}
 			pending.pop();
+			pendingSuccessors.pop();
 			nextEdge.pop();
 			const parent = pending[depth - 1];
 			if (parent !== undefined)
@@ -1439,10 +1483,20 @@ export function buildCoreProgramFlowTopology(
 		? []
 		: (previous?.sccs.filter(
 				(scc) =>
-					scc.functions.every((functionId) => !affected.has(functionId)) &&
+					scc.functions.every((functionId) => !isAffected(functionId)) &&
 					!scc.hasAnyScriptAggregate,
 			) ?? []);
 	const rebuilt = components.map((nodes) => {
+		const prior =
+			previous === undefined ? undefined : previous.sccs[previous.owner.get(nodes[0]!)!];
+		if (
+			prior !== undefined &&
+			!prior.hasAnyScriptAggregate &&
+			nodes[0] !== CORE_ANY_SCRIPT_AGGREGATE &&
+			prior.functions.length === nodes.length &&
+			prior.functions.every((functionId, index) => functionId === nodes[index])
+		)
+			return prior;
 		const functions = nodes.filter(
 			(node): node is CoreFunctionId => node !== CORE_ANY_SCRIPT_AGGREGATE,
 		);
@@ -1462,7 +1516,7 @@ export function buildCoreProgramFlowTopology(
 		graph,
 		sccs,
 		owner,
-		nodesAnalyzed: affected.size,
+		nodesAnalyzed: affected.length,
 		edgeVisits,
 		sccsReused: preserved.length,
 	});
@@ -1639,7 +1693,6 @@ export class CoreProgramFlowEngine {
 	readonly #localTransfers: LocalTransferStore;
 	readonly #functionWorklist = new CoreProgramFlowFunctionWorklist();
 	readonly #sccWorklist = new CoreProgramFlowSccWorklist();
-	#topology: CoreProgramFlowTopology | undefined;
 	#reportedRevision = 0;
 
 	constructor(program: CoreProgram, report?: CoreOptimizationReportBuilder) {
@@ -1729,15 +1782,6 @@ export class CoreProgramFlowEngine {
 		this.#report?.increment("programFlowLocalScans");
 		this.#report?.increment("programFlowLocalInstructionVisits", next.instructionVisits);
 		this.#report?.increment("programFlowTransferRecords", next.recordCount);
-		return next;
-	}
-
-	topology(graph: CoreCallGraph): CoreProgramFlowTopology {
-		if (this.#topology?.graph === graph) return this.#topology;
-		const next = buildCoreProgramFlowTopology(graph, this.#topology);
-		this.#topology = next;
-		this.#report?.increment("sccNodes", next.nodesAnalyzed);
-		this.#report?.increment("sccEdges", next.edgeVisits);
 		return next;
 	}
 
@@ -2019,6 +2063,8 @@ export class CoreProgramFlowEngine {
 		for (const slot of globalSlots) recomputeGlobalStore(slot);
 
 		const analyzed = new Set<CoreFunctionId>();
+		// Return-graph rows that may differ from the last graph update.
+		const returnRowCallers = new Set<CoreFunctionId>();
 		const transferFunction: CoreProgramFlowFunctionTransfer = (functionId, enqueue) => {
 			const currentLocal = local.get(functionId);
 			const repeated = analyzed.has(functionId);
@@ -2082,6 +2128,7 @@ export class CoreProgramFlowEngine {
 				readers.add(functionId);
 			}
 			local.set(functionId, next);
+			returnRowCallers.add(functionId);
 			for (const target of previousLocal?.returnInputs.keys() ?? [])
 				if (!next.returnInputs.has(target))
 					mutableReturnReaders(target).delete(functionId);
@@ -2118,22 +2165,40 @@ export class CoreProgramFlowEngine {
 		let seeds = [...affectedFunctions].sort((left, right) => left - right);
 		for (;;) {
 			this.solveFunctions(seeds, transferFunction);
-			returnGraph = updateCoreCallGraph(
-				returnGraph,
-				functionIds,
-				[...local].map(([caller, entry]) => ({
-					caller,
-					exactTargets: [...entry.returnInputs.keys()],
-					wildcard: false,
-				})),
-			);
+			const returnRow = (caller: CoreFunctionId, entry: Local) => ({
+				caller,
+				exactTargets: [...entry.returnInputs.keys()],
+				wildcard: false,
+			});
+			returnGraph =
+				(returnGraph === undefined
+					? undefined
+					: patchCoreCallGraph(
+							returnGraph,
+							functionIds,
+							[...returnRowCallers].map((caller) =>
+								returnRow(caller, local.get(caller)!),
+							),
+						)) ??
+				updateCoreCallGraph(
+					returnGraph,
+					functionIds,
+					[...local].map(([caller, entry]) => returnRow(caller, entry)),
+				);
+			returnRowCallers.clear();
 			returnTopology = buildCoreProgramFlowTopology(returnGraph, returnTopology);
 			if (previous === undefined) break;
 			const restart = new Set<CoreFunctionId>();
-			for (const component of returnTopology.sccs) {
+			// Components restart in topology order, so visit the analyzed ones by index.
+			const analyzedComponents = new Set<number>();
+			for (const functionId of analyzed) {
+				const owner = returnTopology.owner.get(functionId);
+				if (owner !== undefined) analyzedComponents.add(owner);
+			}
+			for (const index of [...analyzedComponents].sort((left, right) => left - right)) {
+				const component = returnTopology.sccs[index]!;
 				if (
 					resetReturnComponents.has(component.id) ||
-					!component.functions.some((member) => analyzed.has(member)) ||
 					(component.functions.length === 1 &&
 						!returnGraph
 							.exactOutgoing(component.functions[0]!)
@@ -2237,20 +2302,30 @@ export class CoreProgramFlowEngine {
 				stableOutgoing ? priorOutgoing : Object.freeze(nextOutgoing),
 			);
 		}
-		const graph = updateCoreCallGraph(
-			previous?.graph,
-			functionIds,
-			[...outgoing].map(([caller, callSites]) => ({
-				caller,
-				exactTargets: [
-					...callSites.flatMap((site) => site.targets.functions),
-					...local
-						.get(caller)!
-						.invocationDependencies.flatMap((target) => target.functions),
-				],
-				wildcard: callSites.some((site) => site.targets.anyScript),
-			})),
-		);
+		const callGraphRow = (caller: CoreFunctionId, callSites: ReadonlyArray<Site>) => ({
+			caller,
+			exactTargets: [
+				...callSites.flatMap((site) => site.targets.functions),
+				...local
+					.get(caller)!
+					.invocationDependencies.flatMap((target) => target.functions),
+			],
+			wildcard: callSites.some((site) => site.targets.anyScript),
+		});
+		// Only analyzed functions changed their call sites or invocation dependencies.
+		const graph =
+			(previous === undefined
+				? undefined
+				: patchCoreCallGraph(
+						previous.graph,
+						functionIds,
+						[...analyzed].map((caller) => callGraphRow(caller, outgoing.get(caller)!)),
+					)) ??
+			updateCoreCallGraph(
+				previous?.graph,
+				functionIds,
+				[...outgoing].map(([caller, callSites]) => callGraphRow(caller, callSites)),
+			);
 		const updatedCallSites = changedCallSites.length;
 		let callSites = 0;
 		for (const indexed of sites.values()) callSites += indexed.size;
@@ -2456,17 +2531,35 @@ export class CoreProgramFlowEngine {
 		const sameGraph =
 			previous?.targets === targets &&
 			previous.anyScriptSummaryFixed === (fixedAggregate !== undefined);
+		const summaryRow = (caller: CoreFunctionId) => ({
+			caller,
+			exactTargets: targets.graph.exactOutgoing(caller),
+			wildcard: fixedAggregate === undefined && wildcardReaders.has(caller),
+		});
+		const changedSummaryRows = (priorGraph: CoreCallGraph) => {
+			const rows = [];
+			for (const caller of functions) {
+				const { exactTargets, wildcard } = summaryRow(caller);
+				const prior = priorGraph.exactOutgoing(caller);
+				if (
+					wildcard !== priorGraph.isWildcardCaller(caller) ||
+					exactTargets.length !== prior.length ||
+					exactTargets.some((target, index) => target !== prior[index])
+				)
+					rows.push({ caller, exactTargets, wildcard });
+			}
+			return rows;
+		};
 		const graph = sameGraph
 			? priorTopology!.graph
-			: updateCoreCallGraph(
-					priorTopology?.graph,
-					functions,
-					functions.map((caller) => ({
-						caller,
-						exactTargets: targets.graph.exactOutgoing(caller),
-						wildcard: fixedAggregate === undefined && wildcardReaders.has(caller),
-					})),
-				);
+			: ((priorTopology === undefined
+					? undefined
+					: patchCoreCallGraph(
+							priorTopology.graph,
+							functions,
+							changedSummaryRows(priorTopology.graph),
+						)) ??
+				updateCoreCallGraph(priorTopology?.graph, functions, functions.map(summaryRow)));
 		const topology = sameGraph
 			? {
 					...priorTopology!,
@@ -2475,6 +2568,8 @@ export class CoreProgramFlowEngine {
 					sccsReused: priorTopology!.sccs.length,
 				}
 			: buildCoreProgramFlowTopology(graph, priorTopology);
+		this.#report?.increment("sccNodes", topology.nodesAnalyzed);
+		this.#report?.increment("sccEdges", topology.edgeVisits);
 		const {
 			sccs,
 			owner,
@@ -3837,20 +3932,15 @@ export class CoreProgramFlowEngine {
 				);
 			}
 		}
-		const topology = this.topology(targets.graph);
-		const pendingFunctions = new Uint8Array(this.#program.functionCapacity);
-		const seedSccMembership = new Uint8Array(topology.sccs.length);
-		const seedSccs: Array<CoreProgramFlowSccSeed> = [];
+		// Executability is a closure and each reason mask joins the edges of every executable
+		// caller, so the result is independent of visiting order and needs no SCC schedule.
+		const seeds: Array<CoreFunctionId> = [];
 		const seed = (functionId: CoreFunctionId, reasons: number): void => {
 			if (affected[functionId] === 0 || reasons === 0) return;
 			reasonMasks[functionId] = reasonMasks[functionId]! | reasons;
 			if (executableMarks[functionId] !== 0) return;
 			executableMarks[functionId] = 1;
-			pendingFunctions[functionId] = 1;
-			const scc = topology.owner.get(functionId);
-			if (scc === undefined || seedSccMembership[scc] !== 0) return;
-			seedSccMembership[scc] = 1;
-			seedSccs.push({ scc, dimensions: CORE_PROGRAM_FLOW_REACHABILITY });
+			seeds.push(functionId);
 		};
 		let outsideWildcardReached = false;
 		for (const caller of targets.graph.wildcardCallers) {
@@ -3882,61 +3972,46 @@ export class CoreProgramFlowEngine {
 		let wildcardCallerVisits = 0;
 		let aggregateDependencyVisits = 0;
 		let structuralEdgesFollowed = 0;
-		this.solveSccs(topology, seedSccs, (sccIndex, dimensions, enqueueScc) => {
-			if ((dimensions & CORE_PROGRAM_FLOW_REACHABILITY) === 0) return;
-			const queue: Array<CoreFunctionId> = [];
-			for (const functionId of topology.sccs[sccIndex]!.functions) {
-				if (pendingFunctions[functionId] === 0) continue;
-				pendingFunctions[functionId] = 0;
-				queue.push(functionId);
-			}
-			const enter = (functionId: CoreFunctionId, reasons: number): void => {
-				if (affected[functionId] === 0) return;
-				reasonMasks[functionId] = reasonMasks[functionId]! | reasons;
-				if (executableMarks[functionId] !== 0) return;
-				executableMarks[functionId] = 1;
-				const targetScc = topology.owner.get(functionId);
-				if (targetScc === undefined) return;
-				if (targetScc === sccIndex) queue.push(functionId);
-				else {
-					pendingFunctions[functionId] = 1;
-					enqueueScc(targetScc, CORE_PROGRAM_FLOW_REACHABILITY);
-				}
+		this.solveFunctions(seeds, (functionId, enqueue) => {
+			const enter = (callee: CoreFunctionId, reasons: number): void => {
+				if (affected[callee] === 0) return;
+				reasonMasks[callee] = reasonMasks[callee]! | reasons;
+				if (executableMarks[callee] !== 0) return;
+				executableMarks[callee] = 1;
+				enqueue(callee);
 			};
-			for (let cursor = 0; cursor < queue.length; cursor++) {
-				const functionId = queue[cursor]!;
-				functionsScanned++;
-				for (const callee of targets.graph.exactOutgoing(functionId)) {
-					exactCallEdgesFollowed++;
-					enter(callee, REACHABILITY_FINITE_CALL);
-				}
-				if (targets.graph.isWildcardCaller(functionId)) {
-					wildcardCallerVisits++;
-					if (!aggregateReached) {
-						aggregateReached = true;
-						for (const callee of functions) {
-							aggregateDependencyVisits++;
-							enter(callee, REACHABILITY_ANY_SCRIPT);
-						}
+			functionsScanned++;
+			for (const callee of targets.graph.exactOutgoing(functionId)) {
+				exactCallEdgesFollowed++;
+				enter(callee, REACHABILITY_FINITE_CALL);
+			}
+			if (targets.graph.isWildcardCaller(functionId)) {
+				wildcardCallerVisits++;
+				if (!aggregateReached) {
+					aggregateReached = true;
+					for (const callee of functions) {
+						aggregateDependencyVisits++;
+						enter(callee, REACHABILITY_ANY_SCRIPT);
 					}
 				}
-				for (const [target, edgeReasons] of structuralMasks.get(functionId) ?? []) {
-					structuralEdgesFollowed +=
-						((edgeReasons & REACHABILITY_RUNTIME_IDENTITY) !== 0 ? 1 : 0) +
-						((edgeReasons & REACHABILITY_INLINE_SOURCE) !== 0 ? 1 : 0);
-					enter(target, edgeReasons);
-				}
+			}
+			for (const [target, edgeReasons] of structuralMasks.get(functionId) ?? []) {
+				structuralEdgesFollowed +=
+					((edgeReasons & REACHABILITY_RUNTIME_IDENTITY) !== 0 ? 1 : 0) +
+					((edgeReasons & REACHABILITY_INLINE_SOURCE) !== 0 ? 1 : 0);
+				enter(target, edgeReasons);
 			}
 		});
 
-		const executable = new Set<CoreFunctionId>();
 		const reasons = new Map<
 			CoreFunctionId,
 			ReadonlySet<CoreProgramFlowReachabilityReason>
 		>();
+		let resultSetUpdates = 0;
 		for (const functionId of functions) {
-			if (executableMarks[functionId] === 0) continue;
-			executable.add(functionId);
+			const reached = executableMarks[functionId] !== 0;
+			if ((previous?.executable.has(functionId) ?? false) !== reached) resultSetUpdates++;
+			if (!reached) continue;
 			reasons.set(
 				functionId,
 				reachabilityReasonSet(
@@ -3945,33 +4020,27 @@ export class CoreProgramFlowEngine {
 				),
 			);
 		}
-		let resultSetUpdates = 0;
-		for (const functionId of functions) {
-			if (
-				(previous?.executable.has(functionId) ?? false) !== executable.has(functionId)
-			) {
-				resultSetUpdates++;
-			}
-		}
 		for (const functionId of previous?.executable ?? []) {
 			if (functionMembership[functionId] === 0) resultSetUpdates++;
 		}
-		const stableExecutable =
-			previous !== undefined && sameFunctionIds(previous.executable, executable);
-		const finalExecutable = stableExecutable ? previous.executable : executable;
-		const computedDead = new Set(
-			functions.filter((functionId) => !executable.has(functionId)),
-		);
+		// No membership change means the previous set holds exactly the reached functions.
+		const stableExecutable = previous !== undefined && resultSetUpdates === 0;
+		const executable = stableExecutable
+			? previous.executable
+			: new Set(functions.filter((functionId) => executableMarks[functionId] !== 0));
+		const previousFunctions = previous?.targets.graph.functions;
 		const dead =
-			previous !== undefined && sameFunctionIds(previous.dead, computedDead)
+			stableExecutable &&
+			previousFunctions!.length === functions.length &&
+			previousFunctions!.every((functionId, index) => functionId === functions[index])
 				? previous.dead
-				: computedDead;
+				: deadFunctions(functions, executable, previous?.dead);
 		const liveFunctions = stableExecutable
 			? previous.liveFunctions
 			: Object.freeze([...executable].sort((left, right) => left - right));
 		return Object.freeze({
-			executable: finalExecutable,
-			retained: finalExecutable,
+			executable,
+			retained: executable,
 			dead,
 			liveFunctions,
 			reasons,
