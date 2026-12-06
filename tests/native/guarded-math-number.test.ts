@@ -65,6 +65,25 @@ it("runs patched and unpatched mutable Math callees through the callee guard", (
 	}
 }, 300_000);
 
+it("keeps a mutable Math result feeding one operator exact", () => {
+	const fixture = "tests/local/fused-math-result.mjs";
+	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fused-math-"));
+	try {
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "fused-math-result",
+			outDir,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+		});
+		expect(runToStdout(interpreted)).toBe(expected);
+		expect(runToStdout(compiled)).toBe(expected);
+		expect(runToStdout(compiled, { env: STRESS_ENV })).toBe(expected);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 300_000);
+
 it.each(["locked", "mutable"] as const)(
 	"keeps console dispatch mutable without a Math guess with %s primordials",
 	(primordials) => {

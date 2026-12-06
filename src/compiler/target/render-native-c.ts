@@ -4,6 +4,7 @@ import type {
 	FfiScalarEntry,
 	FfiScalarValue,
 } from "../../build-config-values.ts";
+import { coreTargetSupportsNumericFusionOperator } from "../core/core-ir-region-strategies.ts";
 import {
 	CORE_STRING_SPAN_CHARACTER_METHODS,
 	CORE_STRING_SPAN_METHODS,
@@ -113,6 +114,7 @@ import {
 	numericLoopOrder,
 	nativeNumericBuiltinInstruction,
 	lowerNativeFastPaths,
+	nativeFastPathWindows,
 	numberRecordDataflow,
 	numberRecordOrder,
 	numberRecordSuccessors,
@@ -142,6 +144,8 @@ import {
 import type { NativeStringTransformPlan } from "./lower-native-string-transforms.ts";
 import { nativeSuspensionIps } from "./lower-native-suspension.ts";
 import type { NativeSuspensionPlan } from "./lower-native-suspension.ts";
+import { analyzeNativeBodyFacts, registerLiveAt } from "./native-body-facts.ts";
+import type { NativeBodyFacts } from "./native-body-facts.ts";
 import { nativeControlFlowContract } from "./native-control-flow.ts";
 import type { NativeControlFlowPlan } from "./native-control-flow.ts";
 import { NATIVE_ENUMERATION_SNAPSHOT_CAPACITY } from "./native-object-enumeration-snapshot.ts";
@@ -8361,7 +8365,8 @@ interface NativeNumericFusionAction {
 	/** The chain computes modulo 2^64 for its final width or Number conversion. */
 	readonly wrapping: boolean;
 	readonly id: number;
-	readonly first: Extract<BytecodeInstruction, { opcode: "BINARY" }>;
+	/** The start, whose result the chain carries unboxed in its temporaries. */
+	readonly first: Extract<BytecodeInstruction, { opcode: "BINARY" | "CALL" }>;
 }
 
 interface IndexedLengthLoopAction {
@@ -8910,6 +8915,97 @@ function analyzeNativeRegionTopology(
 	};
 }
 
+/**
+ * A guarded Math call whose boxed result feeds exactly one numeric operator later in
+ * its block starts a numeric fusion with that operator: the builtin arm leaves its
+ * Number in the fusion's temporaries, and only the fallback call writes the register.
+ * The unwritten register is therefore dead after the operator, nothing between the
+ * two can collect or observe it, and it is no private root, whose publication before
+ * the operator would copy the stale value into its shadow slot.
+ */
+function mathCallFusionCandidates(
+	fn: BytecodeFunction,
+	mathCalls: ReadonlyArray<NativeMathCallPlan>,
+	reps: ReadonlyArray<RegisterRep>,
+	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
+	nativeFacts: NativeFunctionPlan["facts"],
+	jumpTargets: ReadonlySet<number>,
+	handlerTargets: ReadonlyArray<number | undefined>,
+	safepoints: ReadonlyMap<number, unknown>,
+	privateRoots: ReadonlyMap<number, number> | undefined,
+	unavailable: (ip: number) => boolean,
+	pairActions: ReadonlyMap<number, ReadonlyArray<NativeNumericFusionAction>>,
+): Array<NativeNumericFusionCandidate> {
+	const candidates: Array<NativeNumericFusionCandidate> = [];
+	const finishes = new Set<number>();
+	let body: NativeBodyFacts | undefined;
+	for (const { instructionIp: ip } of mathCalls) {
+		const call = fn.instructions[ip];
+		if (
+			call?.opcode !== "CALL" ||
+			reps[call.dst] !== "boxed" ||
+			privateRoots?.has(call.dst) === true ||
+			unavailable(ip) ||
+			pairActions.has(ip)
+		)
+			continue;
+		let consumerIp = ip + 1;
+		for (; consumerIp < fn.instructions.length; consumerIp++) {
+			const op = fn.instructions[consumerIp]!;
+			if (jumpTargets.has(consumerIp)) break;
+			if (vmInstructionReadRegisters(op).includes(call.dst)) break;
+			if (
+				vmInstructionWriteRegisters(op).includes(call.dst) ||
+				op.opcode === "JUMP" ||
+				op.opcode === "JUMP_IF" ||
+				op.opcode === "RETURN" ||
+				op.opcode === "THROW" ||
+				safepoints.has(consumerIp) ||
+				handlerTargets[consumerIp] !== undefined
+			)
+				break;
+		}
+		const consumer = fn.instructions[consumerIp];
+		const masks = nativeFacts?.[consumerIp]?.inputKindMasks;
+		if (
+			consumer?.opcode !== "BINARY" ||
+			jumpTargets.has(consumerIp) ||
+			(consumer.left === call.dst) === (consumer.right === call.dst) ||
+			!coreTargetSupportsNumericFusionOperator(consumer.operator, "finish") ||
+			nativeInstructions[consumerIp] !== undefined ||
+			unavailable(consumerIp) ||
+			finishes.has(consumerIp) ||
+			pairActions
+				.get(consumerIp)
+				?.some(
+					(action) => action.role !== "start" || action.truncating || action.wrapping,
+				) ||
+			masks?.some(
+				(mask) => compilerNumberFastPathInputKind(consumer.operator, mask) === 0,
+			) === true ||
+			// Operator lowerings for a proven Number read the register itself.
+			instructionInputKind(nativeFacts?.[consumerIp], call.dst) ===
+				COMPILER_VALUE_KIND_NUMBER
+		)
+			continue;
+		if (consumer.dst !== call.dst) {
+			body ??= analyzeNativeBodyFacts(fn);
+			if (registerLiveAt(fn, body, consumerIp + 1, call.dst)) continue;
+		}
+		finishes.add(consumerIp);
+		const action = { id: ip, first: call, truncating: false, wrapping: false };
+		candidates.push(
+			{ instructionIp: ip, finishIp: consumerIp, action: { ...action, role: "start" } },
+			{
+				instructionIp: consumerIp,
+				finishIp: consumerIp,
+				action: { ...action, role: "finish" },
+			},
+		);
+	}
+	return candidates;
+}
+
 function runOnceInstructionMask(
 	fn: BytecodeFunction,
 	projectedBranches: ReadonlyMap<number, number>,
@@ -9151,6 +9247,19 @@ function emitBody(
 			([, action]) => !snapshotLengthIps.has(action.loadIp),
 		),
 	);
+	const { handlerTargets } = analysis;
+	// An admitted region continues at its exit labels.
+	const jumpTargets =
+		fastPathPlans.numberRecordRegions.length === 0 &&
+		fastPathPlans.numericLoopRegions.length === 0
+			? analysis.jumpTargets
+			: new Set([
+					...analysis.jumpTargets,
+					...fastPathPlans.numberRecordRegions.map((plan) => plan.exitIp),
+					...fastPathPlans.numericLoopRegions.flatMap((plan) =>
+						plan.exits.map((exit) => exit.targetIp),
+					),
+				]);
 	const numericFusionActionByIp = new Map<number, NativeNumericFusionAction>();
 	const fusionCandidatesByIp = new Map<number, Array<NativeNumericFusionAction>>();
 	for (const candidate of topology.numericFusionCandidates) {
@@ -9175,6 +9284,40 @@ function emitBody(
 		const actions = fusionCandidatesByIp.get(candidate.instructionIp) ?? [];
 		actions.push(candidate.action);
 		fusionCandidatesByIp.set(candidate.instructionIp, actions);
+	}
+	if (compactInstructions === undefined && fastPathPlans.mathCalls.length > 0) {
+		// Another lowering of either instruction would skip the start or the finish.
+		const claimed = new Set([
+			...elided,
+			...unreachable,
+			...expressionIps,
+			...rematerializedConstantIps,
+		]);
+		for (const region of specializations)
+			if (region.kind !== "numeric-fusion")
+				for (const ip of region.claimedIps) claimed.add(ip);
+		for (const action of regionActions)
+			if (specializations[action.regionIndex]?.kind !== "numeric-fusion")
+				claimed.add(action.ip);
+		for (const window of nativeFastPathWindows(fastPathPlans))
+			for (const ip of window.claimedIps) claimed.add(ip);
+		for (const candidate of mathCallFusionCandidates(
+			fn,
+			fastPathPlans.mathCalls,
+			reps,
+			nativeInstructions,
+			nativeFacts,
+			jumpTargets,
+			handlerTargets,
+			gcSafepointKinds,
+			rootPublication?.slots,
+			(ip) => claimed.has(ip),
+			fusionCandidatesByIp,
+		)) {
+			const actions = fusionCandidatesByIp.get(candidate.instructionIp) ?? [];
+			actions.push(candidate.action);
+			fusionCandidatesByIp.set(candidate.instructionIp, actions);
+		}
 	}
 	// A chain keeps its head's temporaries: each link continues the value it consumes in place.
 	const chainHeads = new Map<number, number>();
@@ -9275,19 +9418,6 @@ function emitBody(
 			continue;
 		deferredIteratorCursors.add(cursor.initializeIp);
 	}
-	const { handlerTargets } = analysis;
-	// An admitted region continues at its exit labels.
-	const jumpTargets =
-		fastPathPlans.numberRecordRegions.length === 0 &&
-		fastPathPlans.numericLoopRegions.length === 0
-			? analysis.jumpTargets
-			: new Set([
-					...analysis.jumpTargets,
-					...fastPathPlans.numberRecordRegions.map((plan) => plan.exitIp),
-					...fastPathPlans.numericLoopRegions.flatMap((plan) =>
-						plan.exits.map((exit) => exit.targetIp),
-					),
-				]);
 	// A boxed arithmetic finish also leaves its Number in the chain's temporaries, which
 	// later numeric reads in its block use instead of unboxing the register again. The
 	// temporaries change only within the chain, which precedes the finish in its block.
@@ -9834,7 +9964,7 @@ function emitBody(
 		const instruction = fn.instructions[ip]!;
 		const fusion = numericFusionActionByIp.get(ip);
 		if (
-			instruction.opcode === "BINARY" &&
+			(instruction.opcode === "BINARY" || instruction.opcode === "CALL") &&
 			fusion?.role === "start" &&
 			(fusion.truncating || reps[instruction.dst] === "boxed")
 		) {
@@ -16322,6 +16452,11 @@ class NativeInstructionEmission {
 	): Array<string> | null {
 		if (this.context.regexpLiteralAction !== undefined)
 			return this.emitRegExpLiteral(this.context.regexpLiteralAction);
+		if (
+			this.context.numericFusionAction !== undefined &&
+			this.context.mathCall === undefined
+		)
+			throw new Error("Numeric-fusion call start lacks its Math plan");
 		const callPlan =
 			this.context.nativePlan?.kind === "call" ? this.context.nativePlan : undefined;
 		const args = instruction.arguments;
@@ -17846,14 +17981,33 @@ class NativeInstructionEmission {
 						: [],
 				),
 			];
-			return [
-				`if (${guards.join(" && ")}) {`,
-				`  ${this.storeMathNumber(instruction.dst, operation, expression)}`,
-				`} else {`,
+			const fallback = [
 				...this.guardedCallFallbackRootPublication(),
 				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+			];
+			const fusion = this.context.numericFusionAction;
+			if (fusion !== undefined) {
+				if (fusion.role !== "start" || fusion.id !== this.ip)
+					throw new Error("Invalid Math numeric-fusion start");
+				// The builtin arm neither allocates nor reenters, so only the fallback polls.
+				return [
+					`if (${guards.join(" && ")}) {`,
+					`  __nf_${fusion.id}_ok = true;`,
+					`  __nf_${fusion.id}_value = ${builtinResultIsInt32(operation) ? `(f64)(${expression})` : expression};`,
+					`} else {`,
+					`  __nf_${fusion.id}_ok = false;`,
+					...fallback,
+					`  ${this.guardedCallPoll()}`,
+					`}`,
+				];
+			}
+			return [
+				`if (${guards.join(" && ")}) {`,
+				`  ${this.storeMathNumber(instruction.dst, operation, expression)}`,
+				`} else {`,
+				...fallback,
 				`}`,
 				this.guardedCallPoll(),
 			];
