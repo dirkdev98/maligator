@@ -82,7 +82,6 @@ import {
 	coreFactoryProjection,
 } from "./core-factory-projections.ts";
 import {
-	coreCapturedStoreValueKind,
 	coreCaptureOwners,
 	coreCreatesFunctions,
 	coreSingleActivationFunctions,
@@ -672,6 +671,8 @@ function guardedClosureCallee(
  * The environment guard for a closure of `target` called from `caller`, whichever
  * analysis nominated the template. A hit on the template and on the scope of each owner
  * the template captures means a copy of its body reads and writes the caller's bindings.
+ * The capture-value plan keeps every guarded template linked to its owners, so copied
+ * capture values never make the guard miss.
  */
 function guardedClosureTemplate(
 	program: CoreProgram,
@@ -702,49 +703,10 @@ function guardedClosureTemplate(
 	)
 		return undefined;
 	if (
-		owners.some(
-			(owner) => owner < 0 || (owner !== caller.id && !callerOwners.has(owner)),
-		) ||
-		mayCopyCaptureValues(program, cells, fn, owners)
+		owners.some((owner) => owner < 0 || (owner !== caller.id && !callerOwners.has(owner)))
 	)
 		return undefined;
 	return { target, owners };
-}
-
-/**
- * Whether creation may copy the closure's captures instead of linking their scope: a
- * read-only leaf whose single owner stores each cell it reads once. Such a closure names
- * no scope, so an environment guard would never pass.
- */
-function mayCopyCaptureValues(
-	program: CoreProgram,
-	cells: CapturedCellWrites,
-	fn: CoreFunctionStore,
-	owners: ReadonlyArray<number>,
-): boolean {
-	if (owners.length !== 1) return false;
-	for (const instruction of fn.instructionIds()) {
-		if (fn.instructionKind(instruction) !== "operation") continue;
-		const opcode = fn.instructionOpcodeName(instruction);
-		if (opcode === "storeCaptured" || CAPTURE_ENVIRONMENT_REBINDS.has(opcode))
-			return false;
-		if (opcode !== "loadCaptured") continue;
-		const { functionIndex: owner, index } = fn.instructionAttributes(instruction);
-		if (typeof owner !== "number" || typeof index !== "number") return true;
-		let stores = 0;
-		for (const write of cells.writes.get(`${owner}:${index}`) ?? []) {
-			if (write.function !== owner) return false;
-			const writer = program.function(write.function);
-			if (writer.instructionOpcodeName(write.instruction) !== "storeCaptured")
-				return false;
-			const kind = coreCapturedStoreValueKind(
-				writer,
-				writer.kernel.operandAt(writer.kernel.instructionOperandStart(write.instruction)),
-			);
-			if (kind === "unknown" || (kind === "value" && ++stores > 1)) return false;
-		}
-	}
-	return true;
 }
 
 // Each discovery resets this; a wave's inlines never add captured-cell writers.

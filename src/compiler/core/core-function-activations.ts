@@ -224,8 +224,7 @@ export function coreCreatesFunctions(fn: CoreFunctionStore): boolean {
 /**
  * How closure creation classifies a value stored into a captured slot: the sentinel
  * of a binding in its dead zone, a value it may copy into a read-only leaf closure,
- * or a value it does not classify and so never copies. The inliner's prediction of
- * capture copying has to agree with the capture-value plan, so both classify here.
+ * or a value it does not classify and so never copies.
  */
 export function coreCapturedStoreValueKind(
 	fn: CoreFunctionStore,

@@ -87,4 +87,17 @@ describe("class accessor calls", () => {
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	}, 600000);
+	it("keeps a getter loop exact when its helper's object-literal record or activation changes", () => {
+		const fixture = "tests/local/getter-helper-literal-record.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "getter-helper-literal-record",
+			outDir,
+		});
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+		}
+	}, 600000);
 });

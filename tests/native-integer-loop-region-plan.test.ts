@@ -533,6 +533,46 @@ describe("native safe-integer loop regions", () => {
 		).toThrow(/invalid or stale storage plan/);
 	});
 
+	it("enters a getter's loop through the closure check of a helper that reads an object literal", () => {
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`
+					(function () {
+						const record = { a: 1, value: 3, inherited: 5 };
+						function read() { return record.value + record.inherited + record.a; }
+						class Reader {
+							get value() { return read(); }
+						}
+						const reader = new Reader();
+						globalThis.update = (value) => { record.value = value; };
+						globalThis.step = function step(limit) {
+							let total = 0;
+							for (let i = 0; i < limit; i++) total += reader.value;
+							return total;
+						};
+					})();
+				`,
+				"/getter-literal-record-plan.js",
+			),
+			{ facts: compilerProgramFactsFromConfig(resolveBuildConfig({})) },
+		);
+		const native = image.native.functions.find((fn) =>
+			fn.storage?.numericLoopRegions.some((plan) => plan.calleeGuards !== undefined),
+		);
+		const plan = native?.storage!.numericLoopRegions.find(
+			(candidate) => candidate.calleeGuards !== undefined,
+		);
+		const guards = (plan?.calleeGuards ?? []).map((ip) => native!.body.instructions[ip]!);
+		expect(guards.map((op) => op.opcode)).toContain("GUARD_CLOSURE_ENVIRONMENT");
+		expect(plan!.invariantLoads).toHaveLength(3);
+		// The guard finds the owner's scope only in a closure that links it.
+		for (const guard of guards)
+			if (guard.opcode === "GUARD_CLOSURE_ENVIRONMENT")
+				expect(
+					image.runtime.functions[guard.functionIndex]!.closureCaptureValues,
+				).toBeUndefined();
+	});
+
 	it("enters a dispatching loop through every candidate's callee check, which serialization keeps", () => {
 		const image = compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(

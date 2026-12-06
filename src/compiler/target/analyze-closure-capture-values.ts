@@ -71,6 +71,10 @@ export function planClosureCaptureValues(
 	const stores = new Map<string, Array<Site>>();
 	const aliases = new Set<string>();
 	const dynamic = new Set<CoreFunctionId>();
+	// An inlined body behind a closure-environment guard reads the caller's scope, so
+	// that guard has to find the scope in each closure of its target. Copied values
+	// name no scope; such targets keep linking their owner.
+	const environmentGuarded = new Set<number>();
 	for (const functionId of live) {
 		const fn = core.function(functionId);
 		for (const index of fn.metadata.mappedArgumentSlots)
@@ -93,6 +97,8 @@ export function planClosureCaptureValues(
 			} else if (opcode === "createPrivateNames") {
 				for (const index of attributes.capturedIndices as ReadonlyArray<number>)
 					aliases.add(captureKey({ owner: attributes.functionIndex as number, index }));
+			} else if (opcode === "guardClosureEnvironment") {
+				environmentGuarded.add(attributes.functionIndex as number);
 			}
 		}
 	}
@@ -209,6 +215,7 @@ export function planClosureCaptureValues(
 		if (
 			sites === undefined ||
 			dynamic.has(id) ||
+			environmentGuarded.has(id) ||
 			fn.isAsync ||
 			fn.isGenerator ||
 			fn.metadata.isClassConstructor ||
