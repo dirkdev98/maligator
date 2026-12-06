@@ -4017,14 +4017,14 @@ function emitNumberRecordRegion(
 	const guards = [
 		`mal_vm_number_record_begin(r${plan.object}, ${stored.length > 0}, &${id})`,
 	];
-	for (const [index, { icIndex }] of plan.fields.entries()) {
+	for (const [index, { icIndex, stored: written }] of plan.fields.entries()) {
 		shapeSnapshots?.add(icIndex);
 		const snapshot =
 			shapeSnapshots === undefined
 				? "&(MalShapeSnapshot) {0}"
 				: `&${shapeSnapshotName(icIndex)}`;
 		guards.push(
-			`mal_vm_number_record_field(&${id}, &${propertyCache}[${icIndex}], ${snapshot}, &${id}_f${index}, &${id}_v${index})`,
+			`${written ? "mal_vm_number_record_field" : "mal_vm_number_record_read_field"}(&${id}, &${propertyCache}[${icIndex}], ${snapshot}, &${id}_f${index}, &${id}_v${index})`,
 		);
 	}
 	const initial = new Map<number, string>();

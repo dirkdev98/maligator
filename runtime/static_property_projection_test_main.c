@@ -150,6 +150,56 @@ int main(void) {
             CHECK(shared == 13.5);
         }
     }
+    // An ordinary receiver's dependency-registered prototype value shares the own rows'
+    // shape guard, so a projection mixing both kinds of row still hits.
+    MalEmbeddedObject prototype = {
+        .object = {.header = MAL_HEAP_HEADER_IMMORTAL(MAL_HEAP_OBJECT),
+                   .storage_kind = MAL_OBJECT_EMBEDDED},
+    };
+    MalEmbeddedObject other_prototype = prototype;
+    object.object.header.type = MAL_HEAP_OBJECT;
+    object.storage.prototype = &prototype.object;
+    MalValue ordinary = mal_value_from_object(&object.object);
+    for (int count = 2; count <= 4; count++) {
+        for (int inherited = 0; inherited < count; inherited++) {
+            for (int i = 0; i < 4; i++) {
+                values[i] = MAL_VALUE_INT32 | (i + 1);
+                expected[i] = i + 1;
+            }
+            values[inherited] = MAL_VALUE_UNDEFINED;
+            expected[inherited] = 40.5;
+            MalInlineCache own_row = ic[inherited];
+            ic[inherited] = (MalInlineCache) {
+                .shape = &shape,
+                .value = mal_ops_number_value(40.5),
+                .proto_object = {&prototype.object},
+                .poly_count = 1,
+                .mode = MAL_IC_MODE_INHERITED_VALUE,
+                .receiver_type = MAL_HEAP_OBJECT,
+            };
+            CHECK(check_projection(count, ordinary, ic, expected, true));
+            MalValue first = MAL_VALUE_TRUE, second = MAL_VALUE_FALSE;
+            CHECK(mal_vm_property_try_load_static_pair(ordinary, &ic[0], &ic[1], &first, &second));
+            CHECK(first == (inherited == 0 ? ic[0].value : values[0]) &&
+                  second == (inherited == 1 ? ic[1].value : values[1]));
+            object.storage.prototype = &other_prototype.object;
+            CHECK(check_projection(count, ordinary, ic, expected, false));
+            object.storage.prototype = &prototype.object;
+            object.storage.overflow = (MalTable *) &other_prototype;
+            CHECK(check_projection(count, ordinary, ic, expected, false));
+            object.storage.overflow = nullptr;
+            object.object.header.type = MAL_HEAP_ARRAY_OBJECT;
+            CHECK(check_projection(count, mal_value_from_object(&object.object), ic, expected, false));
+            object.object.header.type = MAL_HEAP_OBJECT;
+            ic[inherited].shape = &other;
+            CHECK(check_projection(count, ordinary, ic, expected, false));
+            ic[inherited].shape = &shape;
+            ic[inherited].poly_count = 0;
+            CHECK(check_projection(count, ordinary, ic, expected, false));
+            ic[inherited] = own_row;
+        }
+    }
+    object.storage.prototype = nullptr;
     object.object.header.type = MAL_HEAP_PROXY_OBJECT;
     MalValue proxy = mal_value_from_object(&object.object);
     for (int count = 2; count <= 4; count++) {

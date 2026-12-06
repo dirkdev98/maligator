@@ -107,8 +107,14 @@ if (mode === "fallback") {
 		events.slice(),
 	);
 } else {
+	const tails = [{ tail: 5 }, { tail: 6 }, { tail: 7 }];
 	for (let index = 0; index < 18; index++) {
 		let record = make(index % 3, index % 4);
+		if (mode === "inherited") {
+			const { tail, ...own } = record;
+			record = Object.assign(Object.create(tails[index % 3]), own);
+			if (index === 12) tails[0].tail = tail * 10;
+		}
 		if (mode === "grown") {
 			const grown = {};
 			Object.assign(grown, record);

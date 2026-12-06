@@ -99,6 +99,35 @@ int main(void) {
     CHECK(tagged_fields[0] == mal_ops_number_value(7.0));
     tagged_fields[0] = MAL_VALUE_UNDEFINED;
     CHECK(!mal_vm_number_record_field(&record, &cache, FRESH, &field, &value));
+
+    // Only a field the region never stores may read an ordinary receiver's prototype value.
+    MalEmbeddedObject prototype, other_prototype;
+    mal_object_init_embedded_stack(&vm.heap, &prototype, nullptr, &primary, tagged_fields);
+    mal_object_init_embedded_stack(&vm.heap, &other_prototype, nullptr, &primary, tagged_fields);
+    MalEmbeddedObject receiver;
+    mal_object_init_embedded_stack(&vm.heap, &receiver, &prototype.object, &alternate, values);
+    CHECK(mal_vm_number_record_begin(mal_value_from_object(&receiver.object), false, &record));
+    cache = (MalInlineCache) {
+        .mode = MAL_IC_MODE_INHERITED_VALUE, .shape = &alternate,
+        .value = mal_ops_number_value(8.25), .proto_object = {&prototype.object},
+        .poly_count = 1, .receiver_type = MAL_HEAP_OBJECT};
+    snapshot = (MalShapeSnapshot) {0};
+    CHECK(mal_vm_number_record_read_field(&record, &cache, &snapshot, &field, &value));
+    CHECK(value == 8.25 && snapshot.shape == nullptr);
+    CHECK(!mal_vm_number_record_field(&record, &cache, FRESH, &field, &value));
+    cache.value = MAL_VALUE_UNDEFINED;
+    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    cache.value = mal_ops_number_value(8.25);
+    cache.proto_object[0] = &other_prototype.object;
+    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    cache.proto_object[0] = &prototype.object;
+    cache.poly_count = 0;
+    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
+    cache.poly_count = 1;
+    CHECK(mal_vm_number_record_begin(callable, false, &record));
+    cache.shape = record.shape;
+    cache.proto_object[0] = mal_object_prototype(record.object);
+    CHECK(!mal_vm_number_record_read_field(&record, &cache, FRESH, &field, &value));
     mal_gc_unroot(&callable_root);
     mal_vm_free(&vm);
     puts("number-record-field PASS");

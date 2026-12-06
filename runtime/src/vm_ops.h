@@ -2780,7 +2780,41 @@ static inline __attribute__((always_inline)) bool mal_vm_property_read_region_tr
     return false;
 }
 
-/** Two adjacent fixed-name own-slot reads can share one receiver and shape guard. */
+/**
+ * One field of a static projection whose receiver already matched the row's shape: an
+ * own slot, or an ordinary receiver's dependency-registered prototype data value. Both
+ * row kinds key on the receiver's shape, so one shape guard covers a mix of them.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_static_projection_field(
+    const MalObject *object, const MalValue *slots, const MalInlineCache *ic, MalValue *out
+) {
+    if (__builtin_expect(ic->mode == MAL_IC_MODE_SHAPE, 1)) {
+        *out = slots[ic->slot];
+        mal_perf_ic_load_mono_hit();
+        return true;
+    }
+    return (u8) object->header.type == MAL_HEAP_OBJECT &&
+        mal_vm_local_inherited_value_try_load_static(object, ic, out);
+}
+
+/** Fixed-name reads of one receiver share its shape guard and field storage. */
+static inline __attribute__((always_inline)) bool mal_vm_static_projection_load(
+    MalValue receiver, const MalInlineCache *const *ics, u32 count, MalValue *out
+) {
+    MalObject *object = mal_vm_as_own_slot_object(receiver);
+    if (object == nullptr) return false;
+    for (u32 i = 0; i < count; i++) {
+        if (object->shape != ics[i]->shape) return false;
+    }
+    const MalValue *slots = mal_object_fields_nonempty(object);
+    if (slots == nullptr) return false;
+    for (u32 i = 0; i < count; i++) {
+        if (!mal_vm_static_projection_field(object, slots, ics[i], &out[i])) return false;
+    }
+    return true;
+}
+
+/** Two adjacent fixed-name reads can share one receiver and shape guard. */
 static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_pair(
     MalValue receiver,
     const MalInlineCache *first,
@@ -2788,20 +2822,12 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     MalValue *first_out,
     MalValue *second_out
 ) {
-    MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr ||
-        first->mode != MAL_IC_MODE_SHAPE ||
-        second->mode != MAL_IC_MODE_SHAPE ||
-        object->shape != first->shape ||
-        first->shape != second->shape) {
+    MalValue values[2];
+    if (!mal_vm_static_projection_load(receiver, (const MalInlineCache *[]) {first, second}, 2, values)) {
         return false;
     }
-    const void *fields = mal_object_fields_nonempty(object);
-    if (fields == nullptr) return false;
-    *first_out = ((const MalValue *) fields)[first->slot];
-    *second_out = ((const MalValue *) fields)[second->slot];
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
+    *first_out = values[0];
+    *second_out = values[1];
     return true;
 }
 
@@ -2863,7 +2889,15 @@ static inline __attribute__((always_inline)) bool mal_vm_try_load_number_fields(
     return true;
 }
 
-/** Share one monomorphic shape guard and keep numeric slot values unboxed. */
+/** Share one shape guard and keep numeric field values unboxed. */
+static inline __attribute__((always_inline)) bool mal_vm_static_projection_load_numbers(
+    MalValue receiver, const MalInlineCache *const *ics, u32 count, f64 *out
+) {
+    MalValue boxed[4];
+    return mal_vm_static_projection_load(receiver, ics, count, boxed) &&
+        mal_vm_try_load_number_fields(boxed, count, out);
+}
+
 static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_number_pair(
     MalValue receiver,
     const MalInlineCache *first,
@@ -2871,26 +2905,13 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     f64 *first_out,
     f64 *second_out
 ) {
-    MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr ||
-        first->mode != MAL_IC_MODE_SHAPE ||
-        second->mode != MAL_IC_MODE_SHAPE ||
-        object->shape != first->shape ||
-        first->shape != second->shape) {
-        return false;
-    }
-    const void *fields = mal_object_fields_nonempty(object);
-    if (fields == nullptr) return false;
-    const MalValue *slots = fields;
     f64 values[2];
-    if (!mal_vm_try_load_number_fields(
-            (MalValue[]) {slots[first->slot], slots[second->slot]}, 2, values)) {
+    if (!mal_vm_static_projection_load_numbers(
+            receiver, (const MalInlineCache *[]) {first, second}, 2, values)) {
         return false;
     }
     *first_out = values[0];
     *second_out = values[1];
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
     return true;
 }
 
@@ -2903,30 +2924,14 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     f64 *second_out,
     f64 *third_out
 ) {
-    MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr ||
-        first->mode != MAL_IC_MODE_SHAPE ||
-        second->mode != MAL_IC_MODE_SHAPE ||
-        third->mode != MAL_IC_MODE_SHAPE ||
-        object->shape != first->shape ||
-        first->shape != second->shape ||
-        first->shape != third->shape) {
-        return false;
-    }
-    const void *fields = mal_object_fields_nonempty(object);
-    if (fields == nullptr) return false;
-    const MalValue *slots = fields;
     f64 values[3];
-    if (!mal_vm_try_load_number_fields(
-            (MalValue[]) {slots[first->slot], slots[second->slot], slots[third->slot]}, 3, values)) {
+    if (!mal_vm_static_projection_load_numbers(
+            receiver, (const MalInlineCache *[]) {first, second, third}, 3, values)) {
         return false;
     }
     *first_out = values[0];
     *second_out = values[1];
     *third_out = values[2];
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
     return true;
 }
 
@@ -2941,36 +2946,15 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
     f64 *third_out,
     f64 *fourth_out
 ) {
-    MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr ||
-        first->mode != MAL_IC_MODE_SHAPE ||
-        second->mode != MAL_IC_MODE_SHAPE ||
-        third->mode != MAL_IC_MODE_SHAPE ||
-        fourth->mode != MAL_IC_MODE_SHAPE ||
-        object->shape != first->shape ||
-        first->shape != second->shape ||
-        first->shape != third->shape ||
-        first->shape != fourth->shape) {
-        return false;
-    }
-    const void *fields = mal_object_fields_nonempty(object);
-    if (fields == nullptr) return false;
-    const MalValue *slots = fields;
     f64 values[4];
-    if (!mal_vm_try_load_number_fields(
-            (MalValue[]) {slots[first->slot], slots[second->slot], slots[third->slot],
-                          slots[fourth->slot]},
-            4, values)) {
+    if (!mal_vm_static_projection_load_numbers(
+            receiver, (const MalInlineCache *[]) {first, second, third, fourth}, 4, values)) {
         return false;
     }
     *first_out = values[0];
     *second_out = values[1];
     *third_out = values[2];
     *fourth_out = values[3];
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_load_mono_hit();
     return true;
 }
 
@@ -3109,6 +3093,24 @@ static inline __attribute__((always_inline)) bool mal_vm_number_record_field(
     MalValue boxed;
     return mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed) &&
         mal_ops_try_number_as_f64(boxed, value);
+}
+
+/**
+ * A field the region only reads may also be an ordinary receiver's dependency-registered
+ * prototype data value. That answer has no slot, so a stored field must not take it, and
+ * it leaves the snapshot alone: the receiver's shape alone does not prove the value.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_number_record_read_field(
+    const MalNumberRecord *record, const MalInlineCache *ic, MalShapeSnapshot *snapshot,
+    MalNumberRecordField *field, f64 *value
+) {
+    MalValue boxed;
+    if (!mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed) &&
+        ((u8) record->object->header.type != MAL_HEAP_OBJECT ||
+         !mal_vm_local_inherited_value_try_load_static(record->object, ic, &boxed))) {
+        return false;
+    }
+    return mal_ops_try_number_as_f64(boxed, value);
 }
 
 static inline void mal_vm_number_record_admitted(const MalNumberRecord *record) {

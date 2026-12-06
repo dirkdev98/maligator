@@ -209,4 +209,28 @@ for (const receiver of builtinReceivers) {
 		throw new Error("builtin accessor order changed");
 }
 
+// A projected name the receiver inherits follows its prototype's value and a later own
+// property, the shapes an `Object.assign(Object.create(base), ...)` record takes.
+globalThis.projectInheritedFour = function projectInheritedFour(receiver) {
+	return receiver.left + receiver.right + receiver.kind + receiver.tag;
+};
+const inheritedBase = { tag: 5 };
+const inheritedRecord = Object.assign(Object.create(inheritedBase), {
+	left: 1,
+	right: 2,
+	kind: 3,
+});
+const inheritedTotals = [];
+for (let visit = 0; visit < 40; visit++) {
+	if (visit === 10) inheritedBase.tag = 50;
+	if (visit === 20) Object.setPrototypeOf(inheritedRecord, { tag: 500 });
+	if (visit === 30) inheritedRecord.tag = 0.5;
+	inheritedTotals.push(globalThis.projectInheritedFour(inheritedRecord));
+}
+if (
+	[...new Set(inheritedTotals)].join() !== "11,56,506,6.5" ||
+	inheritedTotals.filter((total) => total === 56).length !== 10
+)
+	throw new Error(`inherited projection ${inheritedTotals.join()}`);
+
 console.log("static-property-projection PASS");

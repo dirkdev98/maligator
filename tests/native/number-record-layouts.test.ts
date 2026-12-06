@@ -38,7 +38,14 @@ describe("numeric record storage across alternate shapes", () => {
 				)
 				.sort();
 			expect(selected).toEqual(["total", "update"]);
-			for (const mode of ["update", "grown", "readonly", "callable", "fallback"]) {
+			for (const mode of [
+				"update",
+				"grown",
+				"readonly",
+				"callable",
+				"inherited",
+				"fallback",
+			]) {
 				const env = {
 					NUMBER_LAYOUT_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
