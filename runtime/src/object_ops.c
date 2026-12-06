@@ -1187,7 +1187,19 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
         }
     }
 
-    MalPropertyLookup lookup = mal_object_get_own(object, key);
+    // A shaped key has no table entry, so its shape slot is the whole own lookup;
+    // searching once serves both the descriptor checks and the removal.
+    i32 shaped = -1;
+    if (key.kind == MAL_KEY_STRING ||
+        (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
+        shaped = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DELETE_OWN);
+    }
+    MalPropertyLookup lookup = shaped >= 0
+        ? (MalPropertyLookup) {
+              .present = true,
+              .desc = mal_object_shaped_descriptor(object, &object->shape->props[shaped]),
+          }
+        : mal_object_get_own(object, key);
 
     if (!lookup.present) {
         return true;
@@ -1217,13 +1229,9 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
     mal_gc_write_barrier(lookup.desc.getter);
     mal_gc_write_barrier(lookup.desc.setter);
 
-    if (key.kind == MAL_KEY_STRING ||
-        (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
-        i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DELETE_OWN);
-        if (index >= 0) {
-            if (mal_object_remove_shaped(object, (u32) index)) return true;
-            mal_object_dictionarize(object);
-        }
+    if (shaped >= 0) {
+        if (mal_object_remove_shaped(object, (u32) shaped)) return true;
+        mal_object_dictionarize(object);
     }
     if (mal_object_overflow(object) != nullptr) {
         return mal_table_delete(mal_object_overflow(object), key);
