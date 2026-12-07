@@ -230,10 +230,10 @@ static generated-code size and helper counts do not establish runtime cost.
       block, and loads with several uses).
 
 - [ ] Rank specialization discovery by how often code runs. The limit is the program's
-      generated-code budget, which the cross-call phase draws on first; it runs out after
-      about half the opportunities on self-compile and Express, before compiler work
-      does. Function scans weigh their static score by the call-frequency estimate, at
-      most one more loop level, but a uniform weight for every scan measured about the
+      generated-code budget, which the cross-call phase draws on first; it runs out
+      before compiler work does, after about 70% of the opportunities on Express.
+      Function scans weigh their static score by the call-frequency estimate, at most
+      one more loop level, but a uniform weight for every scan measured about the
       same on self-compile: the gain comes from ranking loop plans above direct entries
       more than from the estimate. Ranking by score times estimated entries outright
       moved Array cursors out of drivers entered once with long loops and ran 2.5% more
