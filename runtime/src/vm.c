@@ -3675,7 +3675,7 @@ void mal_vm_interpret(
                 MalGeneratorObject *generator = start_is_async_generator
                     ? mal_generator_object_new_async(
                         &vm->heap, generator_prototype)
-                    : mal_generator_object_new(&vm->heap, generator_prototype);
+                    : mal_generator_object_new(&vm->heap, generator_prototype, 0);
 
                 i32 return_register = frame->return_register;
                 i32 caller_frame_index = frame->caller_frame_index;

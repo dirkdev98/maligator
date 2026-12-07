@@ -4,7 +4,7 @@ if (typeof gc !== "function") {
 }
 
 function* smallFrame() {
-	yield arguments[0];
+	yield arguments;
 }
 
 function abandonBatch(count) {
@@ -16,7 +16,7 @@ const live = smallFrame({ value: 42 });
 abandonBatch(5000);
 gc();
 gc();
-if (live.next().value.value !== 42) throw new Error("suspended argument");
+if (live.next().value[0].value !== 42) throw new Error("suspended argument");
 abandonBatch(5000);
 
 console.log("coroutine-pool-retention PASS");

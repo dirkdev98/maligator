@@ -5869,19 +5869,15 @@ void mal_op_merge_data_properties(MalCallable *callable, const MalInstruction *i
 // C function that suspends by returning and resumes by re-entry.
 // ---------------------------------------------------------------------------
 
-// The native plan sizes this boxed suspension buffer independently of computational locals.
-MalValue *mal_coroutine_alloc_registers(MalVm *vm, i32 slot_count);
-
 // Replacing suspended heap edges must retain the marker's previous snapshot.
 void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count);
 
 // GENERATOR_START: build the generator instance (prototype from callee.prototype,
-// else the intrinsic generator/async-generator prototype), adopt `registers` as
-// its suspended frame at `resume_ip`, and leave it SUSPENDED_START. Returns the
-// generator; the compiled body hands it back to the caller.
+// else the intrinsic generator/async-generator prototype) and allocate its snapshot.
+// The caller publishes the live locals before returning the suspended generator.
 MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    MalValue *registers, i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, i32 resume_ip, bool is_async_generator);
 
 /** Resolve the instance prototype used when a generator activation starts. */
@@ -5928,13 +5924,9 @@ void mal_vm_op_await_compiled(
     MalVm *vm, MalHeapHeader *state, MalValue awaited, i32 value_dst, i32 mode_dst,
     i32 resume_ip, i32 suspend_position_entry, MalEnv *env);
 
-// Coroutine uncaught throw (compiled): the body threw past its own handlers. Mark
-// COMPLETED and free the register buffer; a plain generator leaves the THROW
-// completion for its .next() caller, while an async generator rejects its request.
-// vm->completion.value is the pending exception. `generator` is null when its
-// parameter prologue throws before GENERATOR_START; the throw then propagates
-// synchronously and `registers` (the orphaned buffer) is released here.
-void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator, MalValue *registers);
+// A throw during parameter initialization propagates before a generator exists.
+// A resumed generator releases its frame and an async generator rejects its request.
+void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator);
 
 typedef enum MalNumericSortComparison {
     MAL_NUMERIC_SORT_FALLBACK,

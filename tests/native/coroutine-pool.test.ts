@@ -1,17 +1,19 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertExactLines,
 	buildNativeBinary,
+	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-pool-"));
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const expected = ["coroutine-pool PASS"];
 const retentionExpected = ["coroutine-pool-retention PASS"];
 const fairnessExpected = ["coroutine-pool-fairness PASS"];
@@ -226,6 +228,26 @@ describe("pooled suspendable-frame support", () => {
 			encoding: "utf8",
 		}).trim();
 		expect(runWithStats(binary, [expected]).requests).toBe(0);
+	});
+
+	it("keeps compact delegated generator snapshots in their owners through early close", () => {
+		const fixture = "tests/local/generator-delegated-snapshot.mjs";
+		const binary = buildNativeBinary({
+			fixture,
+			name: "generator-delegated-snapshot",
+			mainFile: HOST_MAIN,
+			toolchainBridge: false,
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			outDir,
+		});
+		const expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+		}).trim();
+		expect(runWithStats(binary, [expected]).requests).toBe(0);
+		assertExactLines(runToStdout(binary, { env: { ...hostGc, ...STRESS_ENV } }), [
+			expected,
+		]);
 	});
 
 	it.each([

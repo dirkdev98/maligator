@@ -456,9 +456,7 @@ static bool mal_heap_dead_cell_finalizes(const MalHeap *heap, const MalHeapHeade
             const MalGeneratorObject *generator = (const MalGeneratorObject *) cell;
             bool suspended = generator->activation.state == MAL_GENERATOR_SUSPENDED_START ||
                 generator->activation.state == MAL_GENERATOR_SUSPENDED_YIELD;
-            return (suspended &&
-                    (generator->activation.frame.registers != nullptr ||
-                     generator->activation.frame.arguments != nullptr)) ||
+            return (suspended && mal_generator_owns_frame_buffers(generator)) ||
                 (generator->activation.is_async_generator && generator->activation.async_data->queue_head != nullptr) ||
                 mal_object_finalizes(&generator->object);
         }

@@ -1,14 +1,13 @@
 const retained = [];
 
 function* terminalWithArguments() {
-	const captured = arguments;
-	yield { first: captured[0], length: captured.length };
+	yield arguments;
 }
 
 for (let i = 0; i < 4000; i++) {
 	const generator = terminalWithArguments(i, i + 1, i + 2);
 	const first = generator.next();
-	if (first.done || first.value.first !== i || first.value.length !== 3) {
+	if (first.done || first.value[0] !== i || first.value.length !== 3) {
 		throw new Error("terminal yield result " + i);
 	}
 	retained.push(generator);

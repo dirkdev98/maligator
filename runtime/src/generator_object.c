@@ -6,9 +6,9 @@
 #include "heap.h"
 
 static MalGeneratorObject *mal_generator_object_alloc(
-    MalHeap *heap, MalObject *prototype, bool with_async_data) {
+    MalHeap *heap, MalObject *prototype, bool with_async_data, i32 inline_register_count) {
     usize alloc_size = sizeof(MalGeneratorObject) +
-        (with_async_data ? sizeof(MalGeneratorAsyncData) : 0);
+        (with_async_data ? sizeof(MalGeneratorAsyncData) : (usize) inline_register_count * sizeof(MalValue));
     // Every traced field is initialized before publication or another allocation.
     MalGeneratorObject *generator = mal_heap_alloc_uninitialized(
         heap, alloc_size, MAL_HEAP_GENERATOR_OBJECT);
@@ -49,13 +49,19 @@ static MalGeneratorObject *mal_generator_object_alloc(
     return generator;
 }
 
-MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype) {
-    return mal_generator_object_alloc(heap, prototype, false);
+MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 inline_register_count) {
+    MalGeneratorObject *generator = mal_generator_object_alloc(heap, prototype, false, inline_register_count);
+    if (inline_register_count > 0) {
+        MalValue *registers = (MalValue *) (generator + 1);
+        for (i32 i = 0; i < inline_register_count; i++) registers[i] = MAL_VALUE_UNDEFINED;
+        generator->activation.frame.registers = registers;
+    }
+    return generator;
 }
 
 MalGeneratorObject *mal_generator_object_new_async(
     MalHeap *heap, MalObject *prototype) {
-    MalGeneratorObject *generator = mal_generator_object_alloc(heap, prototype, true);
+    MalGeneratorObject *generator = mal_generator_object_alloc(heap, prototype, true, 0);
     generator->activation.is_async_generator = true;
     return generator;
 }
@@ -69,7 +75,9 @@ void mal_generator_release_frame(MalVm *vm, MalGeneratorObject *generator) {
         frame->function = &vm->live_runtime_image.functions[frame->function_index];
         mal_gc_satb_shade_frame(frame);
     }
-    mal_vm_release_shaded_coroutine_buffer(vm, frame->registers);
+    if (frame->registers != (MalValue *) (generator + 1)) {
+        mal_vm_release_shaded_coroutine_buffer(vm, frame->registers);
+    }
     mal_vm_release_shaded_coroutine_buffer(vm, frame->arguments);
     frame->registers = nullptr;
     frame->arguments = nullptr;

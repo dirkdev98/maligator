@@ -127,19 +127,24 @@ struct MalAsyncGeneratorRequest {
 };
 
 /**
- * Allocate a generator instance in the suspended-start state. The caller fills
- * in `frame` (typically by suspending the current activation into it).
+ * Allocate a suspended synchronous generator. A nonempty inline snapshot
+ * starts immediately after the object and lives until its cell is collected.
  */
-MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype);
+MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype, i32 inline_register_count);
 
 /** Allocate a generator object with coallocated async-only state. */
 MalGeneratorObject *mal_generator_object_new_async(
     MalHeap *heap, MalObject *prototype);
 
+static inline bool mal_generator_owns_frame_buffers(const MalGeneratorObject *generator) {
+    const MalVmFrame *frame = &generator->activation.frame;
+    return (frame->registers != nullptr && frame->registers != (const MalValue *) (generator + 1)) ||
+        frame->arguments != nullptr;
+}
+
 /** A suspended frame or a queued request now holds storage the finalizer releases. */
 static inline void mal_generator_note_owned_storage(MalGeneratorObject *generator) {
-    if (generator->activation.frame.registers != nullptr ||
-        generator->activation.frame.arguments != nullptr || generator->activation.is_async_generator) {
+    if (mal_generator_owns_frame_buffers(generator) || generator->activation.is_async_generator) {
         mal_heap_cell_needs_finalizer(&generator->object.header);
     }
 }
@@ -155,5 +160,5 @@ static inline void mal_generator_note_released_storage(MalGeneratorObject *gener
     }
 }
 
-/** Shade, release, and null all malloc-owned storage in a coroutine frame. */
+/** Shade the snapshot, return external buffers to the pool, and detach the frame. */
 void mal_generator_release_frame(MalVm *vm, MalGeneratorObject *generator);

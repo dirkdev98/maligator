@@ -12106,14 +12106,9 @@ void mal_op_set_prototype(MalCallable *callable, const MalInstruction *instructi
 // Compiled coroutines (native-backend generators & async).
 // ---------------------------------------------------------------------------
 
-MalValue *mal_coroutine_alloc_registers(MalVm *vm, i32 slot_count) {
-    return mal_vm_alloc_coroutine_buffer(vm, slot_count);
-}
-
 void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count) {
-    // Every suspension and resume clears the whole snapshot; reading the isolate's
-    // marking flag once leaves a plain fill outside marking. Nothing between the two
-    // loops can reach a safepoint.
+    // The restored values have moved to native locals. Shade the old heap edges
+    // before clearing them; there is no safepoint between the two loops.
     if (mal_gc_marking_active) {
         for (i32 slot = 0; slot < slot_count; slot++) mal_gc_satb_record(registers[slot]);
     }
@@ -12166,7 +12161,7 @@ MalObject *mal_vm_generator_instance_prototype(
 
 MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    MalValue *registers, i32 register_count, const MalValue *arguments, i32 argument_count,
+    i32 register_count, const MalValue *arguments, i32 argument_count,
     bool retain_arguments, i32 resume_ip, bool is_async_generator) {
     MalValue *owned_arguments = mal_compiled_coroutine_arguments(
         vm, arguments, argument_count, retain_arguments
@@ -12178,15 +12173,20 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     MalObject *generator_prototype = mal_vm_generator_instance_prototype(
         vm, callee, is_async_generator);
 
+    // A compact snapshot can die with the generator without keeping a separate
+    // pooled allocation and its finalizer live. Bound the extra cell space.
+    i32 inline_count = !is_async_generator && (usize) register_count <=
+        (256 - sizeof(MalGeneratorObject)) / sizeof(MalValue) ? register_count : 0;
     MalGeneratorObject *generator = is_async_generator
         ? mal_generator_object_new_async(&vm->heap, generator_prototype)
-        : mal_generator_object_new(&vm->heap, generator_prototype);
+        : mal_generator_object_new(&vm->heap, generator_prototype, inline_count);
 
-    // Adopt the register buffer and any argument slice needed after suspension.
+    if (register_count > 0 && inline_count == 0) {
+        generator->activation.frame.registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
+    }
     generator->activation.frame.vm = vm;
     generator->activation.frame.function_index = function_index;
     generator->activation.frame.function = &vm->live_runtime_image.functions[function_index];
-    generator->activation.frame.registers = registers;
     generator->activation.frame.compiled_register_count = register_count;
     generator->activation.frame.compiled_suspend_position_entry = 0;
     generator->activation.frame.is_compiled = true;
@@ -12281,15 +12281,9 @@ void mal_vm_op_coroutine_return_compiled(MalVm *vm, MalGeneratorObject *generato
     mal_gc_unroot(&root_span);
 }
 
-void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator, MalValue *registers) {
-    if (generator == nullptr) {
-        // A generator's parameter prologue threw before GENERATOR_START adopted the
-        // buffer: no coroutine object exists, so release the orphaned buffer and let
-        // the throw propagate synchronously to the caller (params are evaluated
-        // eagerly at call time, before the generator is created).
-        mal_vm_release_coroutine_buffer(vm, registers);
-        return;
-    }
+void mal_vm_op_coroutine_throw_compiled(MalVm *vm, MalGeneratorObject *generator) {
+    // Parameter initialization can throw synchronously before the generator exists.
+    if (generator == nullptr) return;
 
     // Capture the pending exception, then reset the completion to NORMAL *before*
     // settling: settle_* / throw_done re-enter the VM via mal_vm_call_value, which
@@ -12369,7 +12363,7 @@ MalAsyncFunctionState *mal_vm_op_async_suspend_compiled(
         registers = state->registers;
         for (i32 i = 0; i < register_count; i++) registers[i] = mal_value_new_undefined();
     } else {
-        registers = mal_coroutine_alloc_registers(vm, register_count);
+        registers = mal_vm_alloc_coroutine_buffer(vm, register_count);
     }
 
     state->activation.frame.vm = vm;

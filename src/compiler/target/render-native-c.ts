@@ -7551,7 +7551,7 @@ function emitResumableFunction(
 		`    if (__frame_row == nullptr) {`,
 		isAsyncFunction
 			? `        if (entry_state != nullptr) mal_vm_op_async_complete_compiled(vm, (MalAsyncFunctionState *) entry_state, MAL_VALUE_UNDEFINED, true, vm->completion.value);`
-			: `        if (entry_state != nullptr) mal_vm_op_coroutine_throw_compiled(vm, (MalGeneratorObject *) entry_state, ((MalGeneratorObject *) entry_state)->activation.frame.registers);`,
+			: `        if (entry_state != nullptr) mal_vm_op_coroutine_throw_compiled(vm, (MalGeneratorObject *) entry_state);`,
 		`        return MAL_VALUE_UNDEFINED;`,
 		`    }`,
 		...COMPILED_ENTRY_SCOPE,
@@ -7639,7 +7639,7 @@ function emitResumableFunction(
 			lines.push(`            ${restore(op.valueDst, suspension.valueSlot)}`);
 			lines.push(`            ${restore(op.modeDst, suspension.modeSlot)}`);
 		}
-		if (suspension.slotCount > 0)
+		if (op.opcode !== "GENERATOR_START" || point.registers.length > 0)
 			lines.push(
 				`            mal_coroutine_clear_snapshot(__suspend_slots, ${suspension.slotCount});`,
 			);
@@ -7664,10 +7664,6 @@ function emitResumableFunction(
 	for (let i = 0; i < fn.parameterCount; i++) {
 		lines.push(`        r${i} = arg_count > ${i} ? args[${i}] : MAL_VALUE_UNDEFINED;`);
 	}
-	if (!isAsyncFunction && suspension.slotCount > 0)
-		lines.push(
-			`        __suspend_slots = mal_coroutine_alloc_registers(vm, ${suspension.slotCount});`,
-		);
 	if (fn.argumentSnapshotCount > 0) {
 		lines.push(
 			`        MAL_PERF_ADD(argument_snapshot_logical_values, ${fn.argumentSnapshotCount});`,
@@ -7700,7 +7696,7 @@ function emitResumableFunction(
 	if (body.resources.has("throwExit")) {
 		lines.push(
 			`__throw_exit:;`,
-			`    ${gcUnlink}${isAsyncFunction ? "mal_vm_op_async_complete_compiled(vm, __coro, __async_result_promise, true, vm->completion.value)" : "mal_vm_op_coroutine_throw_compiled(vm, __coro, __suspend_slots)"}; return ${fallReturn};`,
+			`    ${gcUnlink}${isAsyncFunction ? "mal_vm_op_async_complete_compiled(vm, __coro, __async_result_promise, true, vm->completion.value)" : "mal_vm_op_coroutine_throw_compiled(vm, __coro)"}; return ${fallReturn};`,
 		);
 	}
 	lines.push("}");
@@ -13019,12 +13015,10 @@ class NativeInstructionEmission {
 		);
 		if (point === undefined) throw new Error("Native suspension lacks a spill plan");
 		if (this.coro.suspension.slotCount === 0) return [];
-		return [
-			`mal_coroutine_clear_snapshot(__suspend_slots, ${this.coro.suspension.slotCount});`,
-			...point.registers.map(
-				(register, slot) => `__suspend_slots[${slot}] = ${this.boxed(register)};`,
-			),
-		];
+		// Fresh snapshots and snapshots cleared on resume have no old edges to shade.
+		return point.registers.map(
+			(register, slot) => `__suspend_slots[${slot}] = ${this.boxed(register)};`,
+		);
 	}
 
 	// Handler jumps keep the frame live; uncaught throws share its unlink epilogue.
@@ -20473,15 +20467,13 @@ class NativeInstructionEmission {
 				if (this.thisSlot < 0) return null;
 				return [`${this.thisRef} = ${this.boxed(instruction.value)};`];
 			case "GENERATOR_START": {
-				// Resumable functions only. Build the generator/async-generator instance
-				// adopting this activation's buffer, then suspend at the next instruction
-				// and hand the generator back to the caller (the first .next() resumes it).
 				if (this.coro === null) {
 					return null;
 				}
 				return [
+					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, this_value, env, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
+					`__suspend_slots = __coro->activation.frame.registers;`,
 					...this.suspendSnapshot(),
-					`__coro = mal_vm_op_generator_start_compiled(vm, callee, ${this.coro.functionIndex}, this_value, env, __suspend_slots, ${this.coro.suspension.slotCount}, args, arg_count, ${this.coro.retainArguments}, ${this.ip + 1}, ${this.coro.isAsyncGenerator});`,
 					`__gc_slots[${this.coro.selfSlot}] = mal_value_from_object((MalObject *) __coro);`,
 					`${this.gcUnlink}return mal_value_from_object((MalObject *) __coro);`,
 				];
