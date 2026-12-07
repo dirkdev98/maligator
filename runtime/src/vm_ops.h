@@ -31,6 +31,10 @@
 #define MAL_PRESERVE_MOST
 #endif
 
+/* A primitive bitwise operand projected to a tagged int32, or EMPTY when conversion
+ * can call JavaScript or throw. String parsing stays outside the numeric leaf. */
+MAL_PRESERVE_MOST MalValue mal_leaf_non_number_i32(MalValue value);
+
 static inline MalValue mal_op_value_operand(MalCallable *callable, i32 operand) {
     if (operand >= 0) return callable->registers[operand];
     switch (operand) {

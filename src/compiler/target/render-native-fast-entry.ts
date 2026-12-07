@@ -316,6 +316,7 @@ export function renderNativeFastEntry(
 		registers,
 	);
 	const initialized = initializedFastRegisters(graph, accesses, registers);
+	const bitwiseParameters = new Set<number>();
 	const tryParameters =
 		exported &&
 		!instructions.some(
@@ -330,6 +331,7 @@ export function renderNativeFastEntry(
 					accesses,
 					rejected,
 					input.prologue.length === 0 ? registers : undefined,
+					bitwiseParameters,
 				)
 			: undefined;
 	const returnedParameter = instructions.find((op) => op.opcode === "RETURN")?.value;
@@ -383,6 +385,20 @@ export function renderNativeFastEntry(
 		if (!initialized.has(register)) integers.delete(register);
 	for (const register of cachedNumbers)
 		if (!initialized.has(register)) cachedNumbers.delete(register);
+	// Direct entries receive these Numbers in native registers. Keep that value available
+	// while the parameter remains unchanged.
+	const scalarParameters =
+		result?.argumentRepresentations ?? result?.parameterRepresentations;
+	for (const [register, representation] of scalarParameters?.entries() ?? []) {
+		if (
+			(representation === "number" || representation === "int32") &&
+			register < fn.parameterCount &&
+			registers.has(register) &&
+			![...accesses.values()].some((access) => access.writes.includes(register))
+		)
+			cachedNumbers.add(register);
+	}
+	for (const parameter of bitwiseParameters) integers.add(parameter);
 	for (const [ip, op] of fn.instructions.entries()) {
 		if (!graph.has(ip)) continue;
 		if (rejected.has(ip)) {
@@ -477,10 +493,16 @@ export function renderNativeFastEntry(
 			register < fn.parameterCount
 				? [
 						`    __fast_r${register} = ${fastParameter(register, directEntry, tryParameters)};`,
+						...(cachedNumbers.has(register)
+							? [`    __fast_n${register} = p${register};`]
+							: []),
 					]
 				: initialized.has(register)
 					? []
 					: [`    __fast_r${register} = MAL_VALUE_UNDEFINED;`],
+		),
+		...[...bitwiseParameters].map(
+			(r) => `    if (!mal_leaf_project_i32(&__fast_r${r})) goto __full;`,
 		),
 		...lines,
 	];
@@ -695,6 +717,7 @@ function scalarTryParameters(
 	>,
 	rejected: ReadonlySet<number>,
 	registers: ReadonlySet<number> | undefined,
+	bitwiseParameters: Set<number>,
 ): NativeFastTryParameters | undefined {
 	if (fn.parameterCount > 4) return undefined;
 	const parameters = Array.from(
@@ -708,10 +731,20 @@ function scalarTryParameters(
 		}
 		if ([...accesses.values()].some((access) => access.writes.includes(parameter)))
 			continue;
-		// The stricter ABI must not penalize successful paths that bypass the index.
+		// A bitwise-only parameter can keep its ToInt32 projection. A primitive
+		// projection or a stricter index ABI must be needed on every successful path.
+		const uses = [...accesses].filter(([, access]) => access.reads.includes(parameter));
+		const bitwise =
+			uses.length > 1 &&
+			uses.every(([ip]) => {
+				const op = fn.instructions[ip]!;
+				return (
+					producesBitwiseInt32(op) || (op.opcode === "BINARY" && op.operator === ">>>")
+				);
+			});
 		const pending = [0],
 			visited = new Set<number>();
-		let indexed = false,
+		let used = false,
 			required = true;
 		while (pending.length > 0) {
 			const ip = pending.pop()!;
@@ -724,16 +757,18 @@ function scalarTryParameters(
 			}
 			if (!graph.has(ip)) continue;
 			if (
-				op.opcode === "LOAD_PROPERTY" &&
-				op.key === parameter &&
+				(bitwise || (op.opcode === "LOAD_PROPERTY" && op.key === parameter)) &&
 				accesses.get(ip)?.reads.includes(parameter)
 			) {
-				indexed = true;
+				used = true;
 				continue;
 			}
 			pending.push(...graph.get(ip)!);
 		}
-		if (required && indexed) parameters[parameter] = "i32";
+		if (required && used) {
+			if (bitwise) bitwiseParameters.add(parameter);
+			else parameters[parameter] = "i32";
+		}
 	}
 	return parameters.includes("i32") || parameters.length <= 2 ? parameters : undefined;
 }
@@ -823,6 +858,16 @@ function numberConstantRegisters(
 	return constants;
 }
 
+function producesBitwiseInt32(op: BytecodeInstruction): boolean {
+	return (
+		(op.opcode === "BINARY" &&
+			(INT32_OPERATORS.has(op.operator) ||
+				op.operator === "<<" ||
+				op.operator === ">>")) ||
+		(op.opcode === "UNARY" && op.operator === "~")
+	);
+}
+
 /** Registers only int32 operators define, so a branch can test the integer itself. */
 function int32ResultRegisters(
 	instructions: ReadonlyArray<BytecodeInstruction>,
@@ -833,13 +878,7 @@ function int32ResultRegisters(
 	const varying = new Set<number>();
 	for (const op of instructions) {
 		if (!("dst" in op) || !registers.has(op.dst)) continue;
-		const integer =
-			(op.opcode === "BINARY" &&
-				(INT32_OPERATORS.has(op.operator) ||
-					op.operator === "<<" ||
-					op.operator === ">>")) ||
-			(op.opcode === "UNARY" && op.operator === "~");
-		if (integer && op.dst >= parameterCount && !varying.has(op.dst)) {
+		if (producesBitwiseInt32(op) && op.dst >= parameterCount && !varying.has(op.dst)) {
 			integers.add(op.dst);
 			continue;
 		}
@@ -889,6 +928,7 @@ function cachedNumberResultRegisters(
 
 interface FastNumbers {
 	readonly parameters: NativeFastTryParameters | undefined;
+	readonly taggedIntegers: ReadonlySet<number>;
 	readonly cachedNumbers: ReadonlySet<number>;
 	readonly kind: (register: number) => number;
 	readonly isInt32: (register: number) => boolean;
@@ -917,6 +957,8 @@ function numbers(values: FastNumbers, ...registers: ReadonlyArray<number>): stri
 }
 
 function number(values: FastNumbers, register: number): string {
+	if (values.taggedIntegers.has(register))
+		return `((f64) mal_value_to_i32(__fast_r${register}))`;
 	if (values.parameters?.[register] === "i32") return `((f64) __fast_p${register})`;
 	const constant = values.constants.get(register);
 	return constant === undefined
@@ -947,6 +989,7 @@ function equalityScalar(
 }
 
 function int32(values: FastNumbers, register: number): string {
+	if (values.taggedIntegers.has(register)) return `mal_value_to_i32(__fast_r${register})`;
 	if (values.parameters?.[register] === "i32") return `__fast_p${register}`;
 	const constant = values.constants.get(register);
 	return constant === undefined
@@ -1323,16 +1366,19 @@ function fastInstruction(
 	const masks = input.facts?.[ip]?.inputKindMasks;
 	const values: FastNumbers = {
 		parameters: tryParameters,
+		taggedIntegers: integers,
 		cachedNumbers,
 		resultIsInt32: (register) =>
 			compilerIntegerRangeIsInt32(
 				instructionResultIntegerRange(input.facts?.[ip], register),
 			),
 		range: (register) =>
-			tryParameters?.[register] === "i32"
+			tryParameters?.[register] === "i32" ||
+			(register < input.fn.parameterCount && integers.has(register))
 				? COMPILER_INT32_RANGE
 				: instructionInputIntegerRange(input.facts?.[ip], register),
 		isInt32: (register) =>
+			integers.has(register) ||
 			tryParameters?.[register] === "i32" ||
 			instructionInputIsInt32(input.facts?.[ip], register),
 		kind(register) {

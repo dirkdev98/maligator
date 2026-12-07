@@ -113,6 +113,7 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_leaf_instanceof",
 	"mal_leaf_in",
 	"mal_leaf_to_number",
+	"mal_leaf_project_i32",
 	"mal_leaf_string_char_code_at",
 ]);
 
@@ -143,6 +144,26 @@ const OWN_TRY = "mal_compiled_0_try";
 const LENGTH_STRING_INDEX = 7;
 
 describe("pure prefixes with a retained framed body", () => {
+	it("projects a bitwise-only parameter once across successful fast returns", () => {
+		const ops: Array<BytecodeInstruction> = [
+			{ opcode: "BINARY", operator: "&", left: 0, right: 1, dst: 2 },
+			{ opcode: "BINARY", operator: "^", left: 0, right: 2, dst: 3 },
+			{ opcode: "RETURN", value: 3 },
+		];
+		const project = (instructions: Array<BytecodeInstruction>) =>
+			fastEntry(body(instructions))!
+				.join("\n")
+				.match(/mal_leaf_project_i32\(&__fast_r0\)/g) ?? [];
+		expect(project(ops)).toHaveLength(1);
+		expect(
+			project([
+				{ opcode: "JUMP_IF", cond: 1, targetIp: 4 },
+				...ops,
+				{ opcode: "RETURN", value: 0 },
+			]),
+		).toHaveLength(0);
+	});
+
 	it("returns undefined from an empty body", () => {
 		const lines = fastEntry(body([]));
 		expect(lines).toBeDefined();

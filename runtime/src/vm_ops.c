@@ -52,6 +52,16 @@
 #include "value_ops.h"
 #include "weak_collection.h"
 
+__attribute__((noinline)) MAL_PRESERVE_MOST MalValue mal_leaf_non_number_i32(MalValue value) {
+    if (mal_value_is_string(value)) {
+        MalValue number = mal_ops_string_value_to_number(mal_value_to_string(value));
+        return mal_value_from_i32(mal_ops_number_value_to_i32(number));
+    }
+    if (mal_value_is_boolean(value)) return mal_value_from_i32(mal_value_to_boolean(value));
+    if (mal_value_is_nil(value)) return mal_value_from_i32(0);
+    return MAL_VALUE_EMPTY;
+}
+
 MalValue mal_vm_function_prototype(MalVm *vm, MalValue function_value);
 
 static bool mal_vm_resolve_synthetic_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *value_out);

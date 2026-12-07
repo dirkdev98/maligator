@@ -91,6 +91,17 @@ static inline bool mal_leaf_to_number(MalValue value, f64 *out) {
     return true;
 }
 
+// Keep string parsing off the native register save path for integer callers.
+static inline bool mal_leaf_project_i32(MalValue *value) {
+    if (mal_value_is_int32(*value)) return true;
+    MalValue projected = mal_ops_is_number(*value)
+        ? mal_value_from_i32(mal_ops_number_value_to_i32(*value))
+        : mal_leaf_non_number_i32(*value);
+    if (mal_value_is_empty(projected)) return false;
+    *value = projected;
+    return true;
+}
+
 /**
  * `String.prototype.charCodeAt` on a primitive String with an absent, undefined or
  * Number position. Ropes are read by walking them, which allocates nothing. Other
