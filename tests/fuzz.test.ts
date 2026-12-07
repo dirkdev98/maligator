@@ -13,6 +13,9 @@ import {
 	expressionForms,
 	familyNames,
 	generate,
+	laterCallPaths,
+	laterConsumers,
+	laterReadContexts,
 	loopShapes,
 	programSize,
 	programSizeCeiling,
@@ -244,7 +247,9 @@ it("replays a saved nested-context recipe from before expression and state forms
 });
 
 it("keeps the original receiver and arguments in contexts allowed for frame-sensitive operations", () => {
-	for (const context of readContexts.filter((context) => !context.moves)) {
+	for (const context of [...readContexts, ...laterReadContexts].filter(
+		(context) => !context.moves,
+	)) {
 		const read = context.render("", "this === holder && arguments[0] === holder");
 		const result: unknown = runInNewContext(`"use strict"; const holder = {}; ${read}
 			holder.read = read; holder.read(holder);`);
@@ -253,7 +258,7 @@ it("keeps the original receiver and arguments in contexts allowed for frame-sens
 });
 
 it("keeps a component's receiver on call paths allowed for receiver-sensitive operations", () => {
-	for (const path of callPaths.filter((path) => !path.detaches)) {
+	for (const path of [...callPaths, ...laterCallPaths].filter((path) => !path.detaches)) {
 		const target = "holder.read";
 		const result: unknown = runInNewContext(`"use strict"; let ctxWork = 0, i = 0;
 			const holder = { read() { return this === holder && arguments.length === 0; } };
@@ -483,6 +488,25 @@ it("replays a helper-calling scaffolded read, seven-receiver, three-operation re
 	);
 });
 
+it("replays a mixed helper-calling scaffolded read, two-helper, two-operation recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		2192218355,
+		[
+			77, 44, 0, 0, 24, 29, 0, 2, 4, 3, 1, 0, 0, 0, 0, 0, 1, 3, 47, 1, 0, 0, 2, 42, 0, 0,
+			0, 1, 1, 1, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in switch-middle-default, right read in scaffolded-10-calls-mixed, called via two-helpers, consumed by compare-previous, in an unrolled loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"43e599e77fd8207a30e5dc290cd70dd952120d72241296130a923eed507ffb3d",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"d9bab5e36b6c7f01e154b355381d663919b006eb3bad6177022552af9a417c6d",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(
@@ -490,7 +514,7 @@ it("keeps every program size step within its ceiling", () => {
 		);
 });
 
-const sampledPrograms = Array.from({ length: 600 }, (_, i) =>
+const sampledPrograms = Array.from({ length: 800 }, (_, i) =>
 	generate(Math.imul(i + 1, 2654435761) >>> 0),
 );
 
@@ -711,11 +735,38 @@ it.each([
 	},
 );
 
+// The later choices close the recipe in this order, each replacing the option of an
+// earlier shape choice of a single-operation case.
+const laterKinds = [
+	{ kind: "read context", table: laterReadContexts, earlier: 0, label: "read in " },
+	{ kind: "call path", table: laterCallPaths, earlier: 1, label: "called via " },
+	{ kind: "result consumer", table: laterConsumers, earlier: 3, label: "consumed by " },
+] as const;
+
+function laterSlot(program: Program, later: number) {
+	return program.shapeChoices!.at(later - laterKinds.length)!;
+}
+
+// A seed's program as drawn before the later forms existed.
+function withoutLaterForms(seed: number) {
+	const program = generate(seed);
+	const later = new Set(program.shapeChoices!.slice(-laterKinds.length));
+	return generate(
+		seed,
+		program.choices.map((choice, slot) => (later.has(slot) ? 0 : choice)),
+	);
+}
+
+// The helper-calling and mixed-representation choices come right before the later ones.
+function scaffoldingKindSlot(program: Program, kind: "calls" | "mixed") {
+	return program.shapeChoices!.at((kind === "calls" ? -2 : -1) - laterKinds.length)!;
+}
+
 const callingSeed = 1576117052;
 
 it("names helper-calling scaffolding in the shape until its choice is zeroed", () => {
-	const program = generate(callingSeed);
-	const recipe = program.choices.with(program.shapeChoices!.at(-2)!, 0);
+	const program = withoutLaterForms(callingSeed);
+	const recipe = program.choices.with(scaffoldingKindSlot(program, "calls"), 0);
 	expect(program.shape).toContain("scaffolded-35-calls");
 	expect(generate(callingSeed, recipe).shape).toBe(
 		program.shape!.replaceAll("-35-calls", "-35"),
@@ -725,8 +776,8 @@ it("names helper-calling scaffolding in the shape until its choice is zeroed", (
 const mixedSeed = seedFor((p) => /scaffolded(?:-helper)?-\d+-mixed/.test(p.shape!));
 
 it("restores int32-only scaffolding when the mixed-representation choice is zeroed", () => {
-	const program = generate(mixedSeed);
-	const slot = program.shapeChoices!.at(-1)!;
+	const program = withoutLaterForms(mixedSeed);
+	const slot = scaffoldingKindSlot(program, "mixed");
 	const zeroed = generate(mixedSeed, program.choices.with(slot, 0));
 	expect(program.shape).toContain("-mixed");
 	expect(zeroed.shape).toBe(program.shape!.replaceAll("-mixed", ""));
@@ -734,6 +785,64 @@ it("restores int32-only scaffolding when the mixed-representation choice is zero
 		programText(generate(mixedSeed, program.choices.slice(0, slot))),
 	);
 });
+
+function laterForm(program: Program, later: number) {
+	const { label, table } = laterKinds[later]!;
+	return table.slice(1).find((form) => program.shape!.includes(`${label}${form.name}`));
+}
+
+// A single-operation case whose only nonzero later choice is `later`, with the earlier
+// choice it replaces plain or not.
+function seedDrawingLater(later: number, replaces: boolean) {
+	return seedFor(
+		(p) =>
+			p.family !== "combined" &&
+			laterKinds.every((_, k) => p.choices[laterSlot(p, k)]! > 0 === (k === later)) &&
+			p.choices[p.shapeChoices![laterKinds[later]!.earlier]!]! > 0 === replaces,
+	);
+}
+
+const laterCases = laterKinds.map(({ kind }, later) => ({ kind, later }));
+
+it.each(laterCases)(
+	"names a later $kind in place of the earlier one until its choice is zeroed",
+	({ later }) => {
+		const seed = seedDrawingLater(later, true);
+		const program = generate(seed);
+		const form = laterForm(program, later);
+		const zeroed = generate(seed, program.choices.with(laterSlot(program, later), 0));
+		expect(form).toBeDefined();
+		expect(laterForm(zeroed, later)).toBeUndefined();
+		expect(programText(zeroed)).toBe(
+			programText(generate(seed, program.choices.slice(0, laterSlot(program, 0)))),
+		);
+	},
+);
+
+it.each(laterCases)(
+	"keeps a plain $kind plain whatever its later choice draws",
+	({ later }) => {
+		const seed = seedDrawingLater(later, false);
+		const program = generate(seed);
+		expect(programText(program)).toBe(
+			programText(generate(seed, program.choices.slice(0, laterSlot(program, 0)))),
+		);
+	},
+);
+
+it.each(laterCases)(
+	"reduces a divergence that needs a later $kind to that form alone",
+	async ({ later }) => {
+		const seed = seedDrawingLater(later, true);
+		const original = generate(seed);
+		const label = `${laterKinds[later]!.label}${laterForm(original, later)!.name}`;
+		const needsForm = (p: Program) => divergentResult(p, p.shape!.includes(label));
+		const { program } = await shrink(seed, original, needsForm(original), (p) =>
+			Promise.resolve(needsForm(p)),
+		);
+		expect(program.shape).toBe(label);
+	},
+);
 
 it.each([
 	{ name: "switch-true", view: 2, i: 0, added: 1 },
@@ -1231,7 +1340,7 @@ it("shrinks a slowdown's scaffolding to the smallest size that still shows it", 
 			p,
 			statements(p).some((n) => n >= 30),
 		);
-	const original = generate(callingSeed);
+	const original = withoutLaterForms(callingSeed);
 	const { program } = await shrinkSlowdown(
 		callingSeed,
 		original,

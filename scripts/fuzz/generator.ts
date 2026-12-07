@@ -4647,6 +4647,61 @@ export const readContexts: ReadonlyArray<ReadContext> = [
 	},
 ];
 
+// Contexts a choice drawn after all others puts in place of the first operation's innermost
+// non-plain context, so earlier recipes keep their draws and plain reads keep their share.
+// Index 0 keeps the earlier context.
+export const laterReadContexts: ReadonlyArray<ReadContext> = [
+	readContexts[0]!,
+	{
+		// `ctxSeen` is assigned before its declaration, and the loop's `var` bindings belong
+		// to the whole function, so the closure made after the loop reads their last values.
+		name: "var-hoisted",
+		observe: "ctxHoisted",
+		render: (before, operation) => `let ctxTurn = 0, ctxHoisted = 0;
+  function read() {
+    ${before}ctxSeen = ctxTurn++ & 3;
+    for (var ctxI = 0; ctxI < 2; ctxI++) var ctxLast = ctxI + ctxSeen;
+    var ctxSeen;
+    const ctxLater = () => ctxI * 4 + ctxLast;
+    ctxHoisted = (ctxHoisted + ctxLater()) | 0;
+    var ctxOut = (${operation});
+    return ctxOut;
+  }`,
+	},
+	{
+		// A strict-mode function declared in a block is bound when the block starts, so the
+		// block calls it before its declaration, through a binding each read creates anew.
+		name: "block-function",
+		moves: true,
+		observe: "ctxDescents",
+		render: (before, operation) => `let ctxTurn = 0, ctxDescents = 0;
+  function read() {
+    ${before}{
+      return ctxDescend(ctxTurn++ & 1);
+      function ctxDescend(depth) {
+        if (depth === 0) return (${operation});
+        ctxDescents++;
+        return ctxDescend(depth - 1);
+      }
+    }
+  }`,
+	},
+	{
+		// The expression's own name is bound only inside it, so the recursion goes through
+		// that binding rather than the `const` the expression initializes.
+		name: "named-function-expression",
+		moves: true,
+		observe: "ctxStepped",
+		render: (before, operation) => `let ctxTurn = 0, ctxStepped = 0;
+  const ctxWalk = function ctxStep(depth) {
+    if (depth === 0) return (${operation});
+    ctxStepped += depth;
+    return ctxStep(depth - 1);
+  };
+  function read() { ${before}return ctxWalk(1 + (ctxTurn++ & 1)); }`,
+	},
+];
+
 interface CallPath {
 	name: string;
 	// Names the path's size in the shape label.
@@ -5113,6 +5168,32 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	},
 ];
 
+// Call paths a choice drawn after all others puts in place of a non-plain call path, like
+// `laterReadContexts`. Index 0 keeps the earlier path. A constructor function called with
+// and without `new`, a derived constructor, `super` in an object literal method and a
+// generator delegating through `yield*` stay out: each passed the warm slowdown bar on
+// its own, because Maligator constructs and calls them several times slower than Node.
+export const laterCallPaths: ReadonlyArray<CallPath> = [
+	callPaths[0]!,
+	{
+		// The helper never mentions `arguments`, so the rest array is the only copy of its
+		// extra arguments, and odd indices pass two of them.
+		name: "rest-parameters",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxGathered${i}(index, ...ctxExtra) {
+    ctxWork = (ctxWork + ctxExtra.length * 4 + (ctxExtra.length > 1 ? ctxExtra[1] : index & 3)) | 0;
+    return ${target}();
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) =>
+			`(i & 1 ? ctxGathered${part}(i, 1, i & 7) : ctxGathered${part}(i))`,
+	},
+];
+
 interface AsyncCallPath {
 	name: string;
 	render?: (name: string, call: string) => string;
@@ -5208,6 +5289,8 @@ interface ResultConsumer {
 	// variable the fold may keep the last value in.
 	fold: (value: string, previous: string) => string;
 	previous?: true;
+	// Declares sample-local state the folds share.
+	locals?: string;
 }
 
 // How the measured loop uses each read's result, beyond keeping the last one for the
@@ -5241,6 +5324,27 @@ export const resultConsumers: ReadonlyArray<ResultConsumer> = [
 	{
 		name: "nullish-check",
 		fold: (value) => `ctxSum = (ctxSum + (${value} == null ? 5 : 1)) | 0;`,
+	},
+];
+
+// Consumers a choice drawn after all others puts in place of a non-plain consumer, like
+// `laterReadContexts`. Index 0 keeps the earlier consumer.
+export const laterConsumers: ReadonlyArray<ResultConsumer> = [
+	resultConsumers[0]!,
+	{
+		// Each result's type gains a key the first time it appears and loses it once its
+		// count grows large, so the tally's keys keep the order they were last added in,
+		// which `for`-`in` follows in every engine. The record has no prototype, so neither
+		// `in` nor `for`-`in` sees keys a scenario adds to `Object.prototype`.
+		name: "keyed-tally",
+		locals: "const ctxTally = { __proto__: null };",
+		fold: (value) => `const ctxKind = typeof ${value};
+        if (ctxKind in ctxTally) ctxTally[ctxKind]++;
+        else ctxTally[ctxKind] = 1;
+        if ((ctxTally[ctxKind] & 7) === 0) {
+          for (const ctxSeen in ctxTally) ctxSum = (ctxSum * 3 + ctxTally[ctxSeen]) | 0;
+          if (ctxTally[ctxKind] > 31) delete ctxTally[ctxKind];
+        }`,
 	},
 ];
 
@@ -5876,11 +5980,12 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			sensitiveRead ? readContexts.filter((context) => !context.moves) : readContexts,
 		);
 	const innerContexts = sensitive.map(chooseInner);
-	const callPath = chooseShape(
-		sensitive.some(Boolean) ? callPaths.filter((path) => !path.detaches) : callPaths,
-	);
+	const keepsReceiver = sensitive.some(Boolean);
+	const allowedPaths = (paths: ReadonlyArray<CallPath>) =>
+		keepsReceiver ? paths.filter((path) => !path.detaches) : paths;
+	let callPath = chooseShape(allowedPaths(callPaths));
 	const work = chooseShape(interleavedWork);
-	const consumer = chooseShape(resultConsumers);
+	let consumer = chooseShape(resultConsumers);
 	const loop = chooseShape(loopShapes);
 	const shapeChoices = choices.slice(shapeStart).map((_, i) => shapeStart + i);
 	const rounds = choose([4, 8, 16, 48]);
@@ -5987,6 +6092,24 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		shapeChoices.push(choices.length);
 		size = { ...size, mixed: chooseShape([false, true]) };
 	}
+	// Stored recipes from generators without the later forms end here. Each replaces only
+	// an option that is already non-plain, so every plain share stays as it was, and
+	// zeroing the choice restores the earlier option.
+	let laterContext = laterReadContexts[0]!;
+	if (recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length, choices.length + 1, choices.length + 2);
+		laterContext = chooseShape(
+			sensitive[0]
+				? laterReadContexts.filter((context) => !context.moves)
+				: laterReadContexts,
+		);
+		const laterPath = chooseShape(allowedPaths(laterCallPaths));
+		if (callPath !== callPaths[0] && laterPath !== laterCallPaths[0])
+			callPath = laterPath;
+		const laterConsumer = chooseShape(laterConsumers);
+		if (consumer !== resultConsumers[0] && laterConsumer !== laterConsumers[0])
+			consumer = laterConsumer;
+	}
 	// An added operation never brings dynamically compiled code, another realm, a
 	// resource, modules or an import binding another operation declares differently:
 	// they would turn off the case's timing or clash in its shared scope. Its draws still
@@ -6027,6 +6150,8 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		const nested = layers.filter((context) => context !== readContexts[0]);
 		return nested.length ? nested : [readContexts[0]!];
 	});
+	if (contexts[0]![0] !== readContexts[0] && laterContext !== laterReadContexts[0])
+		contexts[0] = [laterContext, ...contexts[0]!.slice(1)];
 	const parts = active.map((p, i) => {
 		const scenario = scenarios[p]!;
 		const part = component(
@@ -6087,6 +6212,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const consumerLocals = consumes
 		? [
 				`let ctxSum = 0${consumer.previous ? parts.map((_, i) => `, ctxPrevious${i}`).join("") : ""};`,
+				...(consumer.locals ? [consumer.locals] : []),
 			]
 		: [];
 	const shapeSetup = [

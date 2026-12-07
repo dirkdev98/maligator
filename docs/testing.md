@@ -905,21 +905,24 @@ like an application than a benchmark:
   early `return` from nested loops of a helper, closures that share a mutable binding,
   nested blocks whose closures capture the bindings an inner block shadows, a
   `for (;;)` loop left through a labeled `break` from a `switch` inside it, an
-  `if`/`else if` chain over a counter, or a block that declares a new class whose
-  method evaluates the operation, or a read function that first runs deterministic
-  scaffolding: branches over a counter, local records, a short bounded loop and a
-  nested helper call, enough to cross Core's inline limit. Half the time some of these
-  statements instead call distinct small helpers that Core inlines one by one, and at
-  the largest sizes their inlines pass Core's per-caller budget for generated code.
-  Independently, half the time the scaffolding moves values between representations
-  the way application code does: a double accumulator with fractional steps folded
-  back into the integer checksum, a value that is an integer on some passes and a
-  fraction or `-0` on others, a local record whose shape depends on the counter, a
-  closure created and called inside the loop, a template literal compared to a string
-  and a record thrown and caught on some passes. A read can also pass its result
-  through two calls, with a `finally` block on both the return and throw paths,
-  through nested `catch` blocks whose inner one rethrows on some passes to an outer
-  one that counts them, or through a thrown record that a `catch` clause destructures;
+  `if`/`else if` chain over a counter, `var` bindings assigned before their
+  declaration and read after a loop by a closure, a function that a block calls before
+  declaring it, a named function expression that recurses through its own name, or a
+  block that declares a new class whose method evaluates the operation, or a read
+  function that first runs deterministic scaffolding: branches over a counter, local
+  records, a short bounded loop and a nested helper call, enough to cross Core's
+  inline limit. Half the time some of these statements instead call distinct small
+  helpers that Core inlines one by one, and at the largest sizes their inlines pass
+  Core's per-caller budget for generated code. Independently, half the time the
+  scaffolding moves values between representations the way application code does: a
+  double accumulator with fractional steps folded back into the integer checksum, a
+  value that is an integer on some passes and a fraction or `-0` on others, a local
+  record whose shape depends on the counter, a closure created and called inside the
+  loop, a template literal compared to a string and a record thrown and caught on some
+  passes. A read can also pass its result through two calls, with a `finally` block on
+  both the return and throw paths, through nested `catch` blocks whose inner one
+  rethrows on some passes to an outer one that counts them, or through a thrown record
+  that a `catch` clause destructures;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
@@ -928,8 +931,9 @@ like an application than a benchmark:
   computed key, a getter that the middle class of a three-level hierarchy overrides, a
   class field initializer of an object constructed per read, a default parameter
   initializer, including one in a destructured parameter, a template tag, an optional
-  or spread call, a closure created per read, including one whose captured binding
-  changes before it runs and one kept in a small ring and called two reads later, an
+  or spread call, a helper that gathers extra arguments into a rest parameter, a
+  closure created per read, including one whose captured binding changes before it
+  runs and one kept in a small ring and called two reads later, an
   arrow from a table that calls such a closure, so one read passes two closure paths, a
   private method reached through a `#field in` brand check, a site that alternates
   between two helpers that read in different statement contexts, a call site picked
@@ -944,7 +948,8 @@ like an application than a benchmark:
   read and stored into long-lived holders, which keeps both garbage collectors and
   their write barriers busy while the operation runs;
 - a consumer that folds every successful result into another observed checksum, the
-  way callers branch on a value's type, truthiness or identity;
+  way callers branch on a value's type, truthiness or identity, or tally the types in a
+  record that gains and deletes keys and that `for`-`in` walks;
 - the form of the measured loop, such as a countdown, a loop unrolled by two, a
   `do`-`while` that groups consecutive reads at two call sites and skips the second
   with `continue` on some passes, nested loops left through labeled `break` and
@@ -983,9 +988,12 @@ another function and call paths that call `read()` with another receiver. Each s
 choice keeps its plain option half the time, and the async path, expressions and carried
 state three quarters of the time, so a case usually wraps its operation in a few kinds of
 code, and plain or near-plain cases, where a slow operation shows its full ratio, keep
-a share. About a third of cases keep a single operation for the same reason. A read
-that draws a context can nest up to three more around it, each less likely than the
-last, unless its operation depends on its receiver or frame. A shape
+a share. About a third of cases keep a single operation for the same reason. Newer
+forms come from choices drawn after all others: half the time they replace the first
+operation's innermost read context, the call path or the consumer, but only when that
+isn't plain, so the plain shares stay as they were. A read that draws a context can
+nest up to three more around it, each less likely than the last, unless its operation
+depends on its receiver or frame. A shape
 such as `read in try-finally inside class-method` names the layers from the operation
 outward. The work stays under the slowdown bars on its own, so a slowdown points at
 the operation or its shape. Reduction drops the operations, shape choices, nesting

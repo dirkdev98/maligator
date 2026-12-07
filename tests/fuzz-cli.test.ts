@@ -11,6 +11,9 @@ import {
 	familyNames,
 	generate,
 	interleavedWork,
+	laterCallPaths,
+	laterConsumers,
+	laterReadContexts,
 	loopShapes,
 	readContexts,
 	resultConsumers,
@@ -783,6 +786,109 @@ it.each([
 	const context = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
 	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
+});
+
+// The later choices close the recipe, each replacing the option of an earlier shape choice.
+const laterTables = [
+	{ table: laterReadContexts, earlier: 0 },
+	{ table: laterCallPaths, earlier: 1 },
+	{ table: laterConsumers, earlier: 3 },
+] as const;
+
+// A single-operation case that draws a non-plain earlier option and the last option of
+// the later table, reshaped so the named form replaces the earlier option and every other
+// shape choice is plain.
+function laterShaped(later: number, name: string, kind: (program: Program) => boolean) {
+	const { table, earlier } = laterTables[later]!;
+	const index = table.findIndex((form) => form.name === name);
+	for (const { seed, program } of generatedCases(131_072)) {
+		const slots = program.shapeChoices!;
+		const slot = slots.at(later - laterTables.length)!;
+		if (
+			program.family === "combined" ||
+			!kind(program) ||
+			program.choices[slots[earlier]!]! < 1 ||
+			program.choices[slot] !== table.length - 1
+		)
+			continue;
+		const recipe = [...program.choices];
+		for (const shapeSlot of slots) recipe[shapeSlot] = 0;
+		recipe[slots[earlier]!] = 1;
+		recipe[slot] = index;
+		return generate(seed, recipe);
+	}
+	throw new Error(`No generated case draws the last option of later choice ${later}`);
+}
+
+it.each([
+	{
+		name: "var-hoisted",
+		behavior: "reads the hoisted bindings the loop left through a later closure",
+		count: (reads: number) => {
+			let hoisted = 0;
+			for (let turn = 0; turn < reads; turn++) hoisted += 9 + (turn & 3);
+			return hoisted;
+		},
+	},
+	{
+		name: "block-function",
+		behavior: "recurses through the block's function before its declaration",
+		count: (reads: number) => reads >> 1,
+	},
+	{
+		name: "named-function-expression",
+		behavior: "recurses through the function expression's own name",
+		count: (reads: number) => {
+			let stepped = 0;
+			for (let turn = 0; turn < reads; turn++) stepped += turn & 1 ? 3 : 1;
+			return stepped;
+		},
+	},
+])("$behavior across both phases of a later $name context", ({ name, count }) => {
+	const program = laterShaped(0, name, (p) => completesEveryRead(p) && !warmsUp(p));
+	const rows = execute(program, ["measure", "8", "5"]).stderr;
+	const context = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
+	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
+});
+
+it.each([
+	{
+		name: "rest-parameters",
+		behavior: "counts the extra arguments gathered into the rest array",
+		next: (work: number, i: number) => (work + (i & 1 ? 8 + (i & 7) : i & 3)) | 0,
+	},
+])("$behavior on every read called via a later $name path", ({ name, next }) => {
+	const rows = execute(laterShaped(1, name, completesEveryRead), [
+		"measure",
+		"8",
+		"5",
+	]).stderr;
+	const work = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
+	let expected = work("before");
+	for (let i = 0; i < 5; i++) expected = next(expected, i);
+	expect(work("after")).toBe(expected);
+});
+
+it("folds the tally of each result type through its keys and restarts a large count", () => {
+	const program = laterShaped(2, "keyed-tally", completesEveryRead);
+	const rows = execute(program, ["measure", "40", "17"]).stderr;
+	const consumed = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.consumed=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
+	// Integer reads return numbers, so the tally keeps one key whose count restarts past 31.
+	const tallied = (reads: number) => {
+		let sum = 0;
+		let count = 0;
+		for (let read = 0; read < reads; read++) {
+			count++;
+			if ((count & 7) !== 0) continue;
+			sum = (sum * 3 + count) | 0;
+			if (count > 31) count = 0;
+		}
+		return sum;
+	};
+	expect([consumed("before"), consumed("after")]).toEqual([tallied(40), tallied(17)]);
 });
 
 it("records in the finally block how far each phase's try-wrapped loop got", () => {
