@@ -4389,6 +4389,85 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     }
   }`,
 	},
+	{
+		// Odd passes carry the result out of the `try` block in a thrown record that the
+		// `catch` clause destructures. The operation runs before the `try`, so its own
+		// exception never reaches the pattern, and the record has no prototype, so the
+		// pattern reads only own data properties.
+		name: "catch-destructure",
+		observe: "ctxCaught",
+		render: (before, operation) => `let ctxTurn = 0, ctxCaught = 0;
+  function read() {
+    ${before}const ctxOut = (${operation});
+    try {
+      if (ctxTurn++ & 1) throw { __proto__: null, value: ctxOut, turn: ctxTurn };
+      return ctxOut;
+    } catch ({ value, turn }) {
+      ctxCaught = (ctxCaught + (turn & 3) + 1) | 0;
+      return value;
+    }
+  }`,
+	},
+	{
+		// A plain `break` leaves only the `switch`, so the loop passes through the other
+		// cases before the read's case leaves the loop through its label.
+		name: "switch-break",
+		observe: "ctxScanned",
+		render: (before, operation) => `let ctxTurn = 0, ctxScanned = 0;
+  function read() {
+    ${before}let ctxOut, ctxLeft = ctxTurn++ % 3;
+    ctxScan: for (;;) {
+      switch (ctxLeft--) {
+        case 0:
+          ctxOut = (${operation});
+          break ctxScan;
+        case 1:
+          ctxScanned += 2;
+          break;
+        default:
+          ctxScanned++;
+      }
+    }
+    return ctxOut;
+  }`,
+	},
+	{
+		// The counter cycles through five steps, and each takes a different branch.
+		name: "else-if-chain",
+		observe: "ctxBranch",
+		render: (before, operation) => `let ctxTurn = 0, ctxBranch = 0;
+  function read() {
+    ${before}const ctxStep = ctxTurn++ % 5;
+    const ctxOut = (${operation});
+    if (ctxStep === 0) {
+      ctxBranch += 1;
+      return ctxOut;
+    } else if (ctxStep < 2) ctxBranch += 3;
+    else if (ctxStep <= 3 && ctxStep !== 2) ctxBranch += 5;
+    else if (ctxStep > 3) {
+      ctxBranch += 7;
+      return ctxOut;
+    } else ctxBranch += 11;
+    return ctxOut;
+  }`,
+	},
+	{
+		// Every read declares a new class in a block, so its constructor, prototype and
+		// method are fresh objects on each pass, and its static block runs each time.
+		name: "block-class",
+		moves: true,
+		observe: "ctxDeclared",
+		render: (before, operation) => `let ctxDeclared = 0;
+  function read() {
+    ${before}{
+      class CtxLocal {
+        static { ctxDeclared++; }
+        take() { return (${operation}); }
+      }
+      return new CtxLocal().take();
+    }
+  }`,
+	},
 ];
 
 interface CallPath {
@@ -4737,6 +4816,76 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `ctxTier${part}.value`,
+	},
+	{
+		// Odd indices pass an instance, which carries the private field, to the private
+		// method, and even ones a bare record, which reads directly.
+		name: "brand-check",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxBrand${i} {
+    #weight = 3;
+    #read(index) { ctxWork = (ctxWork + this.#weight + (index & 3)) | 0; return ${target}(); }
+    static run(ctxHolder, index) {
+      if (#weight in ctxHolder) return ctxHolder.#read(index);
+      ctxWork = (ctxWork * 3 + 1) | 0;
+      return ${target}();
+    }
+  }
+  const ctxBranded${i} = new CtxBrand${i}(), ctxUnbranded${i} = { __proto__: null };`,
+				)
+				.join("\n  "),
+		call: (_, part) =>
+			`CtxBrand${part}.run(i & 1 ? ctxBranded${part} : ctxUnbranded${part}, i)`,
+	},
+	{
+		// An arrow picked from a table calls a closure that a factory made over a binding
+		// changed after the closure exists, so each read passes through two closure paths.
+		name: "relayed-closure",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxInner${i}(index) {
+    let ctxSeen = index & 7;
+    const ctxLater = () => (ctxWork = (ctxWork + ctxSeen) | 0, ${target}());
+    ctxSeen ^= 1;
+    return ctxLater;
+  }
+  const ctxRelays${i} = [
+    (index) => ctxInner${i}(index)(),
+    (index) => (ctxWork = (ctxWork * 3) | 0, ctxInner${i}(index + 1)())
+  ];`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxRelays${part}[i & 1](i)`,
+	},
+	{
+		// One site calls two helpers that read in different statement contexts: even
+		// indices in a `try` whose `finally` adds to the work, odd ones in a labeled loop.
+		name: "two-helpers",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxGuarded${i}(index) {
+    try { return ${target}(); } finally { ctxWork = (ctxWork + (index & 3)) | 0; }
+  }
+  function ctxScanned${i}(index) {
+    let ctxOut;
+    ctxFound: for (let ctxK = 0; ; ctxK++) {
+      if (ctxK < (index & 2)) continue;
+      ctxOut = ${target}();
+      break ctxFound;
+    }
+    ctxWork = (ctxWork + 5) | 0;
+    return ctxOut;
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `(i & 1 ? ctxScanned${part}(i) : ctxGuarded${part}(i))`,
 	},
 ];
 
@@ -5180,6 +5329,40 @@ export const expressionForms: ReadonlyArray<CarriedForm> = [
         const ctxMerged = { ...ctxDefaults, ...(i & 1 ? { low: ctxView } : null), high: i & 7 };
         const { low: ctxLow, ...ctxRest } = ctxMerged;
         ctxExpr = (ctxExpr + ctxMix(ctxLow, ctxRest.high) + ctxRest.tag) | 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		// `switch (true)` takes the first case whose comparison of the view holds, and the
+		// third case falls through into the default's nested conditionals.
+		name: "switch-true",
+		setup: "let ctxExpr = 0;",
+		step: (results) => `const ctxView = ${primitiveOf(results[0]!)} & 31;
+        switch (true) {
+          case ctxView < 4: ctxExpr = (ctxExpr + 1) | 0; break;
+          case (ctxView & 3) === (i & 3): ctxExpr = (ctxExpr * 3 + 2) | 0; break;
+          case ctxView > i % 29: ctxExpr ^= ctxView;
+          default:
+            ctxExpr = (ctxExpr + (i & 1 ? ctxView > 16 ? 5 : ctxView > 8 ? 6 : 7 : i & 2 ? 8 : ctxView & 1 ? 9 : 10)) | 0;
+        }`,
+		observe: "ctxExpr",
+	},
+	{
+		// Walks a chain of the form's own records, whose links go missing at different
+		// depths, through optional member, element and call steps. The records have no
+		// prototype, so a missing key never reaches an accessor a scenario adds.
+		name: "optional-links",
+		setup: `let ctxExpr = 0;
+  const ctxLast = { __proto__: null, depth: 3, weigh: (n) => n * 2 };
+  const ctxLinked = { __proto__: null, depth: 2, next: ctxLast, kids: [ctxLast, null] };
+  const ctxHeads = [
+    { __proto__: null, depth: 1, next: ctxLinked },
+    { __proto__: null, depth: 1, next: null },
+    { __proto__: null, depth: 1, next: { __proto__: null, depth: 2 } },
+    null
+  ];`,
+		step: (results) => `const ctxHead = ctxHeads[(${primitiveOf(results[0]!)} + i) & 3];
+        ctxExpr = (ctxExpr + (ctxHead?.next?.next?.depth ?? 0) + (ctxHead?.next?.kids?.[i & 1]?.weigh?.(i & 7) ?? -1)
+          + (ctxHead?.depth ?? 4)) | 0;`,
 		observe: "ctxExpr",
 	},
 ];

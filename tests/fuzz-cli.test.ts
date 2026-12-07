@@ -617,6 +617,23 @@ it.each([
 		behavior: "reads the leaf's step through the inherited middle getter",
 		next: (work: number) => (work + 2) | 0,
 	},
+	{
+		name: "brand-check",
+		behavior: "reaches the private method only for branded holders",
+		next: (work: number, i: number) =>
+			i & 1 ? (work + 3 + (i & 3)) | 0 : (work * 3 + 1) | 0,
+	},
+	{
+		name: "relayed-closure",
+		behavior: "reads the changed capture through the relayed closure",
+		next: (work: number, i: number) =>
+			i & 1 ? (((work * 3) | 0) + (((i + 1) & 7) ^ 1)) | 0 : (work + ((i & 7) ^ 1)) | 0,
+	},
+	{
+		name: "two-helpers",
+		behavior: "alternates the guarded and the scanning helper",
+		next: (work: number, i: number) => (work + (i & 1 ? 5 : i & 3)) | 0,
+	},
 ])("$behavior on every read called via $name", ({ name, next }) => {
 	const { seed, program } = caseDrawingLastOf(1, completesEveryRead);
 	const index = callPaths.findIndex((path) => path.name === name);
@@ -692,6 +709,38 @@ it.each([
 			for (let turn = 0; turn < reads; turn++) shadowed += ((turn & 3) ^ 1) * 8 + 5;
 			return shadowed;
 		},
+	},
+	{
+		name: "catch-destructure",
+		behavior: "counts the turns destructured from the thrown records",
+		count: (reads: number) => {
+			let caught = 0;
+			for (let turn = 1; turn < reads; turn += 2) caught += ((turn + 1) & 3) + 1;
+			return caught;
+		},
+	},
+	{
+		name: "switch-break",
+		behavior: "counts the switch cases passed before the labeled break",
+		count: (reads: number) => {
+			let scanned = 0;
+			for (let turn = 0; turn < reads; turn++) scanned += [0, 2, 3][turn % 3]!;
+			return scanned;
+		},
+	},
+	{
+		name: "else-if-chain",
+		behavior: "takes each branch of the else-if chain in turn",
+		count: (reads: number) => {
+			let branch = 0;
+			for (let turn = 0; turn < reads; turn++) branch += [1, 3, 11, 5, 7][turn % 5]!;
+			return branch;
+		},
+	},
+	{
+		name: "block-class",
+		behavior: "declares a new class on every read",
+		count: (reads: number) => reads,
 	},
 ])("$behavior across both phases of a $name context", ({ name, count }) => {
 	const { seed, program } = caseDrawingLastOf(

@@ -901,10 +901,13 @@ like an application than a benchmark:
   through `break` from a nested `if`, exception handling, object literals,
   destructuring, a default parameter, an inherited getter reached through `super`, an
   early `return` from nested loops of a helper, closures that share a mutable binding,
-  or nested blocks whose closures capture the bindings an inner block shadows. A read
-  can also pass its result through two calls, with a `finally` block on both the return
-  and throw paths, or through nested `catch` blocks whose inner one rethrows on some
-  passes to an outer one that counts them;
+  nested blocks whose closures capture the bindings an inner block shadows, a
+  `for (;;)` loop left through a labeled `break` from a `switch` inside it, an
+  `if`/`else if` chain over a counter, or a block that declares a new class whose
+  method evaluates the operation. A read can also pass its result through two calls,
+  with a `finally` block on both the return and throw paths, through nested `catch`
+  blocks whose inner one rethrows on some passes to an outer one that counts them, or
+  through a thrown record that a `catch` clause destructures;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
@@ -914,8 +917,11 @@ like an application than a benchmark:
   class field initializer of an object constructed per read, a default parameter
   initializer, including one in a destructured parameter, a template tag, an optional
   or spread call, a closure created per read, including one whose captured binding
-  changes before it runs and one kept in a small ring and called two reads later, or a
-  call site picked by the previous read's result;
+  changes before it runs and one kept in a small ring and called two reads later, an
+  arrow from a table that calls such a closure, so one read passes two closure paths, a
+  private method reached through a `#field in` brand check, a site that alternates
+  between two helpers that read in different statement contexts, or a call site picked
+  by the previous read's result;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -940,7 +946,10 @@ like an application than a benchmark:
   whether a later operand saw an earlier operand's side effect, the length of a
   string carried through template literals, logical, bitwise and exponent assignments
   on numbers derived from the result, object spread and rest over the form's own
-  records, and `in` and `instanceof` checks against the form's own records and class;
+  records, `in` and `instanceof` checks against the form's own records and class, a
+  `switch (true)` over the result's view that falls through into nested conditionals,
+  and optional member, element and call steps through a chain of the form's own
+  records whose links go missing at different depths;
 - state carried from one iteration to later ones, such as an accumulator, a ring
   buffer, a value whose representation switches, a record that gains or loses an own
   property midway through each phase, a record whose fields take logical assignments,

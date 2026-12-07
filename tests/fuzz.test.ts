@@ -10,6 +10,7 @@ import {
 import {
 	asyncCallPaths,
 	callPaths,
+	expressionForms,
 	familyNames,
 	generate,
 	loopShapes,
@@ -375,6 +376,42 @@ it("replays a default-initializer, catch-bound recipe with its recorded source a
 		"dc97d9aa0bd60ea979cfd5a5b270104fc41ecd191ee1fffdef576345c80f3e57",
 	);
 });
+
+it("replays a shadowed-capture, middle-getter, op-dispatch recipe with its recorded source and phase signature", () => {
+	const program = generate(8047, [42, 2, 0, 3, 8, 26, 1, 2, 14, 3, 1, 0, 37, 0, 7]);
+	expect(program.shape).toBe(
+		"read in comma-conditional inside shadowed-capture, called via middle-getter, with object-literal work, consumed by compare-previous, in an op-dispatch loop, carrying optional-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"e6766cf16e6e0b74bfe02d4175e92ef1d60beceb73995575b813777b4c6f2c77",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"4bac758a8bf180515eb5be1d325fc1fc6fceecbcb147f56d65884d37c911ca80",
+	);
+});
+
+it.each([
+	{ name: "switch-true", view: 2, i: 0, added: 1 },
+	{ name: "switch-true", view: 5, i: 1, added: 2 },
+	{ name: "switch-true", view: 21, i: 0, added: 30 },
+	{ name: "switch-true", view: 6, i: 7, added: 7 },
+	{ name: "switch-true", view: 20, i: 2, added: 28 },
+	{ name: "optional-links", view: 0, i: 4, added: 12 },
+	{ name: "optional-links", view: 3, i: 1, added: 3 },
+	{ name: "optional-links", view: 0, i: 1, added: 0 },
+	{ name: "optional-links", view: 0, i: 2, added: 0 },
+	{ name: "optional-links", view: 0, i: 3, added: 3 },
+])(
+	"adds $added in a $name step for view $view at index $i",
+	({ name, view, i, added }) => {
+		const form = expressionForms.find((f) => f.name === name)!;
+		const folded: unknown = runInNewContext(
+			`"use strict"; ${form.setup} ${form.step(["view"])} ${form.observe}`,
+			{ view, i },
+		);
+		expect(folded).toBe(added);
+	},
+);
 
 it("runs every loop form's reads once in index order", () => {
 	for (const loop of loopShapes) {
