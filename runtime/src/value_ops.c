@@ -518,6 +518,30 @@ MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, 
     return result;
 }
 
+MalString *mal_ops_try_concat_number_parts(MalHeap *heap, const MalValue *parts, i32 count) {
+    // Formatting forward into the stack sizes the result before its single allocation.
+    u8 text[MAL_STRING_CELL_LATIN1_CODE_UNITS + MAL_NUMBER_ASCII_CAPACITY];
+    usize length = 0;
+    for (i32 i = 0; i < count; i++) {
+        if (mal_ops_is_number(parts[i])) {
+            length += mal_ops_number_to_ascii(parts[i], (byte *) text + length);
+        } else if (mal_value_is_string(parts[i])) {
+            const MalString *string = mal_value_to_string(parts[i]);
+            if (!string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT ||
+                string->length > MAL_STRING_CELL_LATIN1_CODE_UNITS - length)
+                return nullptr;
+            const u8 *units = string->storage == MAL_STRING_STORAGE_INLINE
+                ? mal_string_inline_latin1(string) : string->latin1_units;
+            memcpy(text + length, units, string->length);
+            length += string->length;
+        } else return nullptr;
+        if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+    }
+    MalString *result = mal_string_new_latin1_cell(heap, length);
+    memcpy(mal_string_inline_latin1(result), text, length);
+    return result;
+}
+
 /*
  * A flat string plus an int32, such as `"row" + i` or `i + "px"`, whose result fits
  * in its own cell. It is built in one copy, without the number's own string.

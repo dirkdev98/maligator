@@ -42,6 +42,10 @@ function framed(a, b) {
 	return `w${+a}${+b}tail`.length;
 }
 
+function text(a, b) {
+	return `w${+a}:${+b}tail`;
+}
+
 const lines = [];
 for (const value of numbers) {
 	for (const other of [3, -0.5, 1e300]) {
@@ -50,7 +54,8 @@ for (const value of numbers) {
 		if (
 			lone(value) !== spelled.length ||
 			pair(value, other) !== spelled.length + 1 + otherSpelled.length ||
-			framed(value, other) !== spelled.length + otherSpelled.length + 5
+			framed(value, other) !== spelled.length + otherSpelled.length + 5 ||
+			text(value, other) !== "w" + spelled + ":" + otherSpelled + "tail"
 		)
 			lines.push(`mismatch ${spelled} ${otherSpelled}`);
 	}

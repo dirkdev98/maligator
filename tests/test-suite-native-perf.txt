@@ -104,6 +104,7 @@ tests/native/super-getter-probe.test.ts
 tests/native/symbol-key-property-cache.test.ts
 tests/native/symbol-shape-keys.test.ts
 tests/native/symbol-tagged-receiver.test.ts
+tests/native/template-number-length.test.ts
 tests/native/text-buffer.test.ts
 tests/native/tiny-string-cache.test.ts
 tests/native/watched-method-rows.test.ts

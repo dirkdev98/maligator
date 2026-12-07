@@ -255,6 +255,8 @@ MalValue mal_vm_concat_strings(MalVm *vm, MalValue *parts, i32 count) {
         }
         if (mal_value_is_int32(parts[i]))
             result = mal_ops_try_concat_int32_parts(&vm->heap, parts, count);
+        if (result == nullptr && mal_ops_is_number(parts[i]))
+            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count);
         if (result != nullptr) break;
         result = mal_vm_concat_mixed_parts(vm, parts, count);
         if (result == nullptr) goto overflow;
