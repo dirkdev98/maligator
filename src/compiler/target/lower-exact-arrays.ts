@@ -44,6 +44,7 @@ function mayBeExactArray(
 		fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition) + index);
 	switch (fn.instructionOpcodeName(definition)) {
 		case "createArray":
+		case "forInKeys":
 			return true;
 		case "loadPrivate":
 			return corePrivateFieldFacts(program)?.field(fn, operand(1))?.brand === "Array";

@@ -315,6 +315,7 @@ export function analyzeCoreValueClasses(
 		const operandStart = fn.kernel.instructionOperandStart(instruction);
 		const brand =
 			opcode === Op.createArray ||
+			opcode === Op.forInKeys ||
 			(context !== undefined &&
 				((opcode === Op.call &&
 					fn.kernel.instructionOperandCount(instruction) > 1 &&

@@ -30,6 +30,26 @@ const cases = [
 ] as const;
 
 describe("Array-only receiver admission", () => {
+	it("uses exact Array accesses for the private for-in key snapshot", () => {
+		const { native } = inspectStaticValueFunction(
+			"globalThis.read = function read(record, visit) { for (const key in record) visit(record[key]); };",
+			"read",
+			{ locked: false },
+		);
+		const snapshot = native.body.instructions.find((op) => op.opcode === "FOR_IN_KEYS");
+		expect(snapshot).toBeDefined();
+		const accesses = native.body.instructions.flatMap((op, ip) =>
+			(op.opcode === "LOAD_PROPERTY_STATIC_ARRAY_LENGTH" ||
+				op.opcode === "LOAD_PROPERTY_STATIC" ||
+				op.opcode === "LOAD_PROPERTY") &&
+			op.object === snapshot?.dst
+				? [native.instructions[ip]?.kind]
+				: [],
+		);
+		expect(accesses).toContain("exact-array-length");
+		expect(accesses).toContain("exact-array-element");
+	});
+
 	it.each(cases)(
 		"prunes impossible %s paths and retains protocol handling",
 		(kind, body) => {
