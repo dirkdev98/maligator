@@ -8759,13 +8759,17 @@ static void mal_ic_try_record_inherited(
 // Receivers alternating between classes would otherwise re-register the row on every miss.
 #define MAL_ACCESSOR_PROBE_REFILL_LIMIT 4
 
+static bool mal_vm_record_super_property(
+    MalObject *base, MalKey key, MalValue site_key, MalInlineCache *ic, MalPropertyDesc *resolved);
+
 bool mal_vm_probe_accessor_read_miss(
     MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, bool setter,
     MalValue *out
 ) {
     u8 mode = setter ? MAL_IC_MODE_INHERITED_SETTER : MAL_IC_MODE_INHERITED_GETTER;
     // prim_kind is unused by accessor rows; a probe's row counts its refills there.
-    u8 refills = ic->mode == mode || ic->mode == MAL_IC_MODE_OWN_GETTER
+    u8 refills = ic->mode == mode || ic->mode == MAL_IC_MODE_OWN_GETTER ||
+            ic->mode == MAL_IC_MODE_SUPER_GETTER
         ? (u8) (ic->prim_kind + 1) : 0;
     MalValue key_value = mal_value_from_string(vm->string_constant_atoms[string_index]);
     MalKey key = mal_key_from_value(key_value);
@@ -8779,6 +8783,22 @@ bool mal_vm_probe_accessor_read_miss(
             void *entry;
             MalPropertyResolution resolution = mal_object_resolve_property_with_entry(object, key, &entry);
             if (resolution.found && (resolution.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+                // A super base, or any object serving as a prototype, is usually the one
+                // receiver its site sees. Its row keeps the getter itself, valid while the
+                // registration from that object through the holder sees no mutation, so
+                // a hit compares identity instead of reading the holder's table. Like an
+                // inherited row it refills for a new object up to the limit; the last
+                // refill leaves alternating receivers to the shape-keyed rows below.
+                MalPropertyDesc resolved;
+                if (refills < MAL_ACCESSOR_PROBE_REFILL_LIMIT && object->is_prototype &&
+                    object->header.type == MAL_HEAP_OBJECT &&
+                    mal_value_is_callable(resolution.desc.getter) &&
+                    mal_vm_record_super_property(object, key, key_value, ic, &resolved)) {
+                    MAL_PERF_COUNT(ic_accessor_probe_exact_fills);
+                    ic->prim_kind = refills;
+                    *out = ic->value;
+                    return true;
+                }
                 if (resolution.own && object->header.type == MAL_HEAP_OBJECT && entry != nullptr &&
                     mal_value_is_callable(resolution.desc.getter)) {
                     mal_ic_record_own_entry(ic, MAL_IC_MODE_OWN_GETTER, key_value, entry);

@@ -97,6 +97,7 @@ tests/native/string-flat-transforms.test.ts
 tests/native/string-rope-followups.test.ts
 tests/native/string-search-followups.test.ts
 tests/native/string-split-fresh-array.test.ts
+tests/native/super-getter-probe.test.ts
 tests/native/symbol-key-property-cache.test.ts
 tests/native/symbol-shape-keys.test.ts
 tests/native/symbol-tagged-receiver.test.ts

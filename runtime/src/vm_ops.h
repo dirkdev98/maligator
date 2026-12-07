@@ -1655,6 +1655,9 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH 20u
 #define MAL_IC_MODE_FUNCTION_METADATA 21u
 #define MAL_IC_MODE_PROTOTYPE_MEMBER 22u
+// `value` is the getter a lookup starting at the exact object `proto_object[0]` finds on
+// `proto_object[1]`; the registration covers that span, the starting object included. A
+// super load uses it for its base, an accessor probe for a receiver serving as a prototype.
 #define MAL_IC_MODE_SUPER_GETTER 23u
 #define MAL_IC_MODE_SUPER_SLOT 24u
 #define MAL_IC_MODE_SUPER_TABLE 25u
@@ -5465,6 +5468,14 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
         mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic)) {
         *out = ic->value;
         return true;
+    }
+    if (!setter && ic->mode == MAL_IC_MODE_SUPER_GETTER) {
+        const MalObject *object = mal_value_is_object(receiver) ? mal_value_to_object(receiver) : nullptr;
+        if (object != nullptr && object == ic->proto_object[0] && object->shape == ic->shape) {
+            MAL_PERF_COUNT(ic_accessor_probe_exact_hits);
+            *out = ic->value;
+            return true;
+        }
     }
     if (!setter && ic->mode == MAL_IC_MODE_OWN_GETTER) {
         const MalObject *object = mal_vm_as_object(receiver);

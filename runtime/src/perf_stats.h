@@ -756,6 +756,8 @@ typedef struct MalPerfStats {
     u64 ic_load_inherited_getter_hits;
     u64 ic_load_constant_getter_reads;
     u64 ic_own_getter_fills;
+    u64 ic_accessor_probe_exact_fills;
+    u64 ic_accessor_probe_exact_hits;
     u64 object_set_cache_hits;
     u64 object_set_cache_misses;
     u64 object_set_cache_fills;
