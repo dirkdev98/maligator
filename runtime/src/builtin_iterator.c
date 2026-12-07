@@ -552,6 +552,32 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
     return nullptr;
 }
 
+static inline bool mal_vm_may_have_own_iterator_properties(const MalObject *object) {
+    return object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr;
+}
+
+// A row hint names a position, not a receiver or a value. Validate the symbol
+// on every use so replacements, accessors and a different receiver stay observable.
+static MalPropertyReadKind mal_vm_own_iterator_method(
+    MalVm *vm, const MalObject *object, MalValue *method_out
+) {
+    const MalTable *table = mal_object_overflow(object);
+    MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
+    MalValue value;
+    u8 flags;
+    if (table == nullptr || !mal_table_identity_hint_read(table, vm->iterator_symbol_entry_hint,
+            MAL_TABLE_SYMBOL | (key.value & MAKS_PTR), &value, &flags)) {
+        MalPropertyLookup own = mal_object_get_own(object, key);
+        if (!own.present) return MAL_PROPERTY_READ_MISSING;
+        vm->iterator_symbol_entry_hint = own.entry;
+        flags = own.desc.flags;
+        value = own.desc.value;
+    }
+    if (flags & MAL_PROPERTY_ACCESSOR) return MAL_PROPERTY_READ_ACCESSOR;
+    if (method_out != nullptr) *method_out = value;
+    return MAL_PROPERTY_READ_DATA;
+}
+
 bool mal_vm_deferred_array_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
@@ -562,9 +588,8 @@ bool mal_vm_deferred_array_values_begin(
     if (!mal_vm_array_iteration_intact(vm) ||
         mal_object_prototype(object) !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]) ||
-        ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
-         mal_object_get_own(
-             object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR)).present)) {
+        (mal_vm_may_have_own_iterator_properties(object) &&
+         mal_vm_own_iterator_method(vm, object, nullptr) != MAL_PROPERTY_READ_MISSING)) {
         return false;
     }
     cursor->index = 0;
@@ -598,14 +623,15 @@ bool mal_vm_deferred_values_begin(
     return true;
 }
 
-static bool mal_vm_default_iterator_kind(MalVm *vm, MalValue value, MalIteratorKind *kind_out);
+static bool mal_vm_default_iterator_kind(
+    MalVm *vm, MalValue value, MalIteratorKind *kind_out, MalValue *own_method);
 
 bool mal_vm_deferred_iterable_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
     MalIteratorKind kind;
     if ((!mal_value_is_set_object(source) && !mal_value_is_map_object(source)) ||
-        !mal_vm_default_iterator_kind(vm, source, &kind)) {
+        !mal_vm_default_iterator_kind(vm, source, &kind, nullptr)) {
         return mal_vm_deferred_values_begin(vm, source, cursor);
     }
     cursor->index = 0;
@@ -1052,25 +1078,17 @@ static bool mal_vm_try_get_iterator_method(
             return false;
         }
         MalObject *object = mal_value_to_object(receiver);
-        if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) {
-            MalPropertyLookup own;
+        if (mal_vm_may_have_own_iterator_properties(object)) {
             if (static_name == nullptr) {
-                // Well-known symbols live in overflow. Row handles can survive a
-                // replacement or refer to a different key on another receiver.
-                const MalTable *table = mal_object_overflow(object);
-                u8 flags;
-                if (table != nullptr && mal_table_identity_hint_read(table,
-                        vm->iterator_symbol_entry_hint, MAL_TABLE_SYMBOL | (key.value & MAKS_PTR),
-                        value_out, &flags) && !(flags & MAL_PROPERTY_ACCESSOR)) return true;
-                own = mal_object_get_own(object, key);
-                vm->iterator_symbol_entry_hint = own.entry;
+                MalPropertyReadKind own = mal_vm_own_iterator_method(vm, object, value_out);
+                if (own != MAL_PROPERTY_READ_MISSING) return own == MAL_PROPERTY_READ_DATA;
             } else {
-                own = mal_object_get_own_static(vm, object, static_name);
-            }
-            if (own.present) {
-                if (own.desc.flags & MAL_PROPERTY_ACCESSOR) return false;
-                *value_out = own.desc.value;
-                return true;
+                MalPropertyLookup own = mal_object_get_own_static(vm, object, static_name);
+                if (own.present) {
+                    if (own.desc.flags & MAL_PROPERTY_ACCESSOR) return false;
+                    *value_out = own.desc.value;
+                    return true;
+                }
             }
         }
         prototype = mal_object_prototype(object);
@@ -1078,8 +1096,7 @@ static bool mal_vm_try_get_iterator_method(
         // which nothing watches, so that one object is checked on every lookup.
         if (generator && prototype != nullptr && !prototype->watched_method_proto) {
             if (prototype->header.type != MAL_HEAP_OBJECT ||
-                ((prototype->shape->inline_count != 0 || mal_object_overflow(prototype) != nullptr) &&
-                 mal_object_get_own(prototype, key).present)) {
+                (mal_vm_may_have_own_iterator_properties(prototype) && mal_object_get_own(prototype, key).present)) {
                 return false;
             }
             prototype = mal_object_prototype(prototype);
@@ -1129,7 +1146,7 @@ static bool mal_vm_try_get_iterator_method(
  * without an own @@iterator still has the default method.
  */
 static bool mal_vm_default_iterator_kind(
-    MalVm *vm, MalValue value, MalIteratorKind *kind_out
+    MalVm *vm, MalValue value, MalIteratorKind *kind_out, MalValue *own_method
 ) {
     MalIntrinsic prototype_slot;
     MalIteratorKind kind;
@@ -1155,9 +1172,8 @@ static bool mal_vm_default_iterator_kind(
         prototype != mal_value_to_object(vm->intrinsics[prototype_slot])) {
         return false;
     }
-    if ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
-        mal_object_get_own(
-            object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR)).present) {
+    if (mal_vm_may_have_own_iterator_properties(object) &&
+        mal_vm_own_iterator_method(vm, object, own_method) != MAL_PROPERTY_READ_MISSING) {
         return false;
     }
     *kind_out = kind;
@@ -1188,16 +1204,19 @@ static bool mal_vm_iterator_record_from(
 bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
     // The default method only creates the builtin iterator, so skip its lookup and call.
     MalIteratorKind kind;
-    if (mal_vm_default_iterator_kind(vm, value, &kind)) {
+    MalValue method = MAL_VALUE_EMPTY;
+    if (mal_vm_default_iterator_kind(vm, value, &kind, &method)) {
         MalRootSpan value_span;
         mal_gc_root(&value_span, &value, 1);
         MalValue iterator = mal_vm_new_builtin_iterator(vm, kind, value);
         mal_gc_unroot(&value_span);
         return mal_vm_iterator_record_from(vm, iterator, record_out);
     }
-    MalValue method;
-    if (!mal_vm_get_iterator_method(vm, value, &method)) return false;
-
+    if (method == MAL_VALUE_EMPTY) {
+        if (!mal_vm_get_iterator_method(vm, value, &method)) return false;
+    } else {
+        MAL_PERF_COUNT(iterator_method_cached_lookups);
+    }
     return mal_vm_get_iterator_from_method(vm, value, method, record_out);
 }
 
