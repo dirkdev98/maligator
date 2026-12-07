@@ -4956,9 +4956,13 @@ static inline bool mal_vm_try_define_property_static_cached(
         !mal_object_has_public_overflow(object) &&
         (plan->source->inline_count > 0 || !object->slots_owned)) {
         u32 slot = plan->source->inline_count;
-        ((MalValue *) mal_object_fields(object))[slot] = value;
-        mal_gc_card(&object->header, value);
-        mal_gc_card(&object->header, plan->final->props[slot].key);
+        ((MalValue *) mal_object_fields_nonempty(object))[slot] = value;
+        // Large generated functions call these helpers out of line. A receiver this fresh
+        // is nearly always young, and a young owner needs no card for either edge.
+        if (__builtin_expect(mal_heap_mark_is_old(mal_heap_mark_load(&object->header)), 0)) {
+            mal_gc_card(&object->header, value);
+            mal_gc_card(&object->header, plan->final->props[slot].key);
+        }
         object->shape = plan->final;
         MAL_PERF_COUNT(define_property_transition_hits);
         return true;
