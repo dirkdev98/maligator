@@ -17780,11 +17780,11 @@ class NativeInstructionEmission {
 				`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`r${instruction.dst} = ${tmp}.value;`,
 			];
-			if (args.length !== 1) return [...direct, this.callPoll()];
+			if (args.length === 0) return [...direct, this.callPoll()];
 			const pushed = `__pushed_${this.ip}`;
 			return [
 				`MalValue ${pushed};`,
-				`if (mal_vm_array_push_one_try(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${this.boxedOperand(args[0]!)}, &${pushed})) {`,
+				`if (mal_vm_array_push_try(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}, &${pushed})) {`,
 				`  r${instruction.dst} = ${pushed};`,
 				"} else {",
 				...direct.map((line) => `  ${line}`),

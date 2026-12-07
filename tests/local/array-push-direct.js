@@ -147,5 +147,28 @@ ok(
 		inheritedSetter.length === 1,
 );
 
-ok("check count", checks === 18);
+let laterSetterValue = 0;
+// Two pops leave room for both pushed values in the literal's own slots.
+const spare = [1, 2, 3, 4, 5];
+spare.pop();
+spare.pop();
+Object.defineProperty(Array.prototype, "4", {
+	configurable: true,
+	set(value) {
+		laterSetterValue = value;
+	},
+});
+const laterSetterResult = spare.push(7, 8);
+const laterSetterOwn = Object.prototype.hasOwnProperty.call(spare, "4");
+delete Array.prototype[4];
+ok(
+	"inherited setter after the first pushed index",
+	laterSetterResult === 5 &&
+		laterSetterValue === 8 &&
+		!laterSetterOwn &&
+		spare[3] === 7 &&
+		spare.length === 5,
+);
+
+ok("check count", checks === 19);
 console.log("array-push-direct PASS");

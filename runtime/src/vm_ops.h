@@ -4237,12 +4237,13 @@ static inline bool mal_vm_array_try_store_value_index(
 }
 
 /**
- * `receiver.push(value)` where `callee` was loaded from the receiver: the builtin
- * appends in place when the dense vector has room. With no indexed property on
- * Array.prototype or Object.prototype the append's Set finds no setter.
+ * `receiver.push(...values)` where `callee` was loaded from the receiver: the builtin
+ * appends in place when the dense vector has room for every value. With no indexed
+ * property on Array.prototype or Object.prototype the appends' Sets find no setter.
  */
-static inline bool mal_vm_array_push_one_try(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue value, MalValue *out
+static inline __attribute__((always_inline)) bool mal_vm_array_push_try(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *values, u32 count,
+    MalValue *out
 ) {
 #if MAL_PERF_STATS
     // The out-of-line push records element kinds for the perf report.
@@ -4252,15 +4253,17 @@ static inline bool mal_vm_array_push_one_try(
     if (arr == nullptr || callee != vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH] ||
         !mal_array_elements_protector || arr->dense_deopted || !arr->object.extensible ||
         !arr->length_writable || arr->elements == nullptr || arr->dense_count != arr->length ||
-        arr->length >= arr->capacity ||
+        count > arr->capacity - arr->length ||
         mal_object_prototype(&arr->object) != mal_array_prototype_object) {
         return false;
     }
-    u32 index = arr->length;
-    arr->elements[index] = value;
-    mal_array_object_card(arr, index, value);
-    arr->dense_count = index + 1;
-    arr->length = index + 1;
+    u32 start = arr->length;
+    for (u32 i = 0; i < count; i++) {
+        arr->elements[start + i] = values[i];
+        mal_array_object_card(arr, start + i, values[i]);
+    }
+    arr->dense_count = start + count;
+    arr->length = start + count;
     MAL_PERF_COUNT(array_push_direct_hits);
     *out = mal_ops_number_value((f64) arr->length);
     return true;

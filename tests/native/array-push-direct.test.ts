@@ -43,10 +43,10 @@ describe("guarded direct Array.prototype.push", () => {
 		});
 	}, 600_000);
 
-	it("appends single values in place before calling the builtin", () => {
-		expect(emitProgramImage(image, { compiled: true })).toContain(
-			"mal_vm_array_push_one_try(",
-		);
+	it("appends in place before calling the builtin, with one or several values", () => {
+		const source = emitProgramImage(image, { compiled: true });
+		expect(source).toMatch(/mal_vm_array_push_try\([^;]*, 1, &/);
+		expect(source).toMatch(/mal_vm_array_push_try\([^;]*, 2, &/);
 	});
 
 	it("preserves overrides, mutation, exceptional fallbacks, and return values", () => {
