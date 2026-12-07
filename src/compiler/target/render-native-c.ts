@@ -18493,8 +18493,11 @@ class NativeInstructionEmission {
 			"mal_vm_object_try_store_static",
 			instruction.value,
 		);
-		const probe = (): string =>
-			`${receiverName} && ${storeProbe}(vm, ${receiverName}, ${this.boxed(instruction.value)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}])`;
+		const probe = (): string => {
+			const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+			const value = this.boxed(instruction.value);
+			return `(${receiverName} ? ${storeProbe}(vm, ${receiverName}, ${value}, ${cache}) : mal_vm_callable_try_store_static(${this.boxed(instruction.object)}, ${value}, ${cache}))`;
+		};
 		const slowStore = [
 			...this.slowPathFramePosition(),
 			...(this.context.incomingRootPublication ?? []).map((line) => `  ${line}`),

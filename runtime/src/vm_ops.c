@@ -9859,6 +9859,88 @@ static void mal_vm_op_store_object_property_ic(
     mal_vm_op_store_property_keyed(vm, object_value, key, value, strict);
 }
 
+/*
+ * A callable's own slot under its site row, for receivers that rows of the static store
+ * probe may serve. A function that still borrows its definition's storage never
+ * qualifies: a write there would reach every closure of that definition.
+ */
+static bool mal_vm_callable_store_row_slot(
+    const MalObject *object, const MalInlineCache *ic, u32 *slot_out
+) {
+    if (ic->mode != MAL_IC_MODE_SHAPE || object->primordial_locked ||
+        mal_object_storage_is_borrowed(object)) {
+        return false;
+    }
+    if (object->shape == ic->shape) {
+        *slot_out = ic->slot;
+        return true;
+    }
+    for (u8 i = 0; i < ic->poly_count; i++) {
+        if (object->shape == ic->poly_shape[i]) {
+            *slot_out = mal_ic_poly_slot(ic, i);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void mal_vm_callable_store_slot(MalObject *object, u32 slot, MalValue value) {
+    if (mal_object_note_prototype_mutation(object)) {
+        MAL_PERF_COUNT(prototype_epoch_define_invalidations);
+    }
+    mal_object_field_store_shaped(object, slot, value);
+}
+
+MAL_PRESERVE_MOST bool mal_vm_callable_try_store_static(
+    MalValue receiver, MalValue value, MalInlineCache *ic
+) {
+    if ((receiver & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE) return false;
+    MalObject *object = (MalObject *) mal_value_to_heap(receiver);
+    u32 slot;
+    if (!mal_vm_callable_store_row_slot(object, ic, &slot)) return false;
+    mal_perf_ic_store_mono_hit();
+    mal_vm_callable_store_slot(object, slot, value);
+    return true;
+}
+
+/*
+ * A callable keeps its named own properties in shaped MalObject storage like a plain
+ * object, so overwriting a writable data slot its shape lists is the whole [[Set]], and
+ * the site's shape row then serves later stores. Additions and inherited setter rows
+ * stay with the general path: a key the shape doesn't list may still be an own property
+ * installed lazily, such as an ordinary function's `prototype`.
+ */
+static bool mal_vm_callable_try_store_own_slot(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
+) {
+    if ((object_value & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE ||
+        !mal_ic_key_is_stable_string(key_value)) {
+        return false;
+    }
+    MalObject *object = (MalObject *) mal_value_to_heap(object_value);
+    u32 slot;
+    if (key_value == ic->key && mal_vm_callable_store_row_slot(object, ic, &slot)) {
+        MAL_PERF_COUNT(ic_store_slow_mono_hits);
+        mal_vm_callable_store_slot(object, slot, value);
+        return true;
+    }
+    if (object->primordial_locked || object->watched_method_proto ||
+        mal_object_storage_is_borrowed(object)) {
+        return false;
+    }
+    MalKey key;
+    if (!mal_vm_string_to_property_key(vm, key_value, &key) || key.kind != MAL_KEY_STRING) {
+        return false;
+    }
+    i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_STORE_IC);
+    if (idx < 0 || !mal_vm_can_overwrite_data(object->shape->props[idx].attrs)) return false;
+    slot = object->shape->props[idx].slot;
+    mal_vm_record_own_slot(ic, object->shape, key_value, slot);
+    MAL_PERF_COUNT(ic_store_shape_fills);
+    mal_vm_callable_store_slot(object, slot, value);
+    return true;
+}
+
 static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
@@ -9887,6 +9969,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, ic)) return;
     MAL_PERF_COUNT(ic_store_fallbacks);
     if (!mal_vm_store_ic_receiver(object_value)) {
+        if (mal_vm_callable_try_store_own_slot(vm, object_value, key_value, value, ic)) return;
         MAL_PERF_COUNT(ic_store_other_generic);
         mal_vm_op_store_property(vm, object_value, key_value, value, strict);
         return;

@@ -3307,6 +3307,16 @@ static inline __attribute__((always_inline)) bool mal_vm_object_try_store_static
     return mal_vm_object_try_store_static_remaining(object, value, ic);
 }
 
+/**
+ * The static store probe's tier for a callable receiver, such as a class constructor
+ * whose static field is updated. Functions keep named own properties under their shape
+ * like plain objects, so a shape row's writable slot is overwritten the same way. Only
+ * overwrite rows answer; the plain-object probe's transition rows could add a key the
+ * function holds lazily. Out of line, so plain-object store sites don't grow.
+ */
+__attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_callable_try_store_static(
+    MalValue receiver, MalValue value, MalInlineCache *ic);
+
 /** Apply only a proven writable-slot overwrite or fresh-property transition. */
 static inline bool mal_vm_property_try_store(MalValue receiver, MalValue key, MalValue value,
                                              MalInlineCache *ic) {
