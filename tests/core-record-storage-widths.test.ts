@@ -120,6 +120,11 @@ describe("record storage widths", () => {
 		["'initial'", "if(flag)record.n=value&255;else record.n=value&15;", "i32"],
 		["'initial'", "if(flag)record.n=value&255;", "boxed"],
 		["value|0", "for(let i=0;i<3;i++)record.n=(record.n+1)|0;", "i32"],
+		[
+			"value&255",
+			"try{record.n=globalThis.replacement()&15;}catch(error){globalThis.gate(error);}",
+			"i32",
+		],
 	] as const)(
 		"promotes producer fields from %s through %s into %s return storage",
 		(initial, writes, representation) => {
@@ -163,16 +168,12 @@ describe("record storage widths", () => {
 	it.each([
 		"globalThis.observe(record);",
 		"Object.defineProperty(record,'n',{get(){return value;}});",
-		"try{record.n=globalThis.replacement();}catch(error){globalThis.gate(error);}",
-	])(
-		"keeps producer observations and protected writes outside SSA promotion (%s)",
-		(observe) => {
-			const out = compile(
-				`function make(value){for(let i=0;i<3;i++)globalThis.gate(i);const record={n:value};record.n=1;${observe}return record;}function run(value){let sum=0;for(let i=0;i<4;i++)sum+=make(value).n;return sum;}console.log(run(globalThis.input));`,
-			);
-			expect(out.result("make")).toBeUndefined();
-		},
-	);
+	])("keeps producer observations outside SSA promotion (%s)", (observe) => {
+		const out = compile(
+			`function make(value){for(let i=0;i<3;i++)globalThis.gate(i);const record={n:value};record.n=1;${observe}return record;}function run(value){let sum=0;for(let i=0;i<4;i++)sum+=make(value).n;return sum;}console.log(run(globalThis.input));`,
+		);
+		expect(out.result("make")).toBeUndefined();
+	});
 	it("keeps numeric, Boolean and String fields independent of producer effects", () => {
 		const out = compile(run("total+=record.n+record.s.length+(record.b?1:0);"));
 		expect(out.resultWidths("make")).toEqual({ n: "f64", s: "string", b: "boolean" });

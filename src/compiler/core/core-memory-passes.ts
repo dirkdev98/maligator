@@ -31,6 +31,7 @@ import {
 } from "./core-internal-attributes.ts";
 import {
 	CORE_CONTROL_FLOW_BUNDLE_ANALYSIS,
+	coreTerminatorInput,
 	coreValueControlFlowUseMask,
 } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
@@ -1896,7 +1897,6 @@ function scalarizeRootedLayout(
 		if (
 			key === undefined ||
 			accessValue === undefined ||
-			fn.kernel.blockHandlerBlock(block) !== undefined ||
 			(block === allocationBlock
 				? locationIndex <= allocationIndex
 				: !control.instructionDominatesBlock(allocationBlock, block))
@@ -2011,10 +2011,14 @@ function scalarizeRootedLayout(
 	for (const block of blocks) {
 		if (block === allocationBlock) continue;
 		const predecessors = control.predecessors[block] ?? [];
+		const handler = fn.kernel.blockHandlerBlock(block);
+		// An exception edge cannot convert a representation, so a block that hands the
+		// fields to its handler takes them as parameters of the fields' representations.
 		if (
 			predecessors.length === 1 &&
 			control.edges.kind(predecessors[0]!) === "ordinary" &&
-			!handlerTargets.has(block)
+			!handlerTargets.has(block) &&
+			(handler === undefined || !blocks.has(handler))
 		)
 			continue;
 		const fields = new Map<number, CoreValueId>();
@@ -2029,6 +2033,36 @@ function scalarizeRootedLayout(
 		fieldParameters.set(block, fields);
 	}
 
+	// A block's exception edge hands its handler the fields as they were on entry. A
+	// store that a throw or code able to throw follows in a handled block therefore ends
+	// the block, and the rest continues in a block whose edge carries the fields after
+	// the store. The record's own accesses become plain values and cannot throw, so a
+	// later store of the record takes over the split.
+	const storeInstructions = new Set(stores.map(({ instruction }) => instruction));
+	const loadInstructions = new Set(loads.map(({ instruction }) => instruction));
+	const splitStores = new Set<CoreInstructionId>();
+	for (const store of stores) {
+		const handler = fn.kernel.blockHandlerBlock(store.block);
+		if (handler === undefined || !fieldParameters.has(handler)) continue;
+		let split =
+			fn.instructionCode(fn.blockTerminator(store.block)) === CORE_TERMINATOR_CODES.throw;
+		const later = [...fn.bodyInstructionIds(store.block)].slice(store.index + 1);
+		for (const instruction of later) {
+			if (storeInstructions.has(instruction)) {
+				split = false;
+				break;
+			}
+			if (
+				!loadInstructions.has(instruction) &&
+				coreInstructionEffects(fn, instruction).mayThrow
+			) {
+				split = true;
+				break;
+			}
+		}
+		if (split) splitStores.add(store.instruction);
+	}
+	const splitFields = new Map<CoreInstructionId, Map<number, CoreValueId>>();
 	const storesByInstruction = new Map(stores.map((store) => [store.instruction, store]));
 	const loadsByInstruction = new Map(loads.map((load) => [load.instruction, load]));
 	const replacements = new Map<CoreValueId, CoreValueId>();
@@ -2088,6 +2122,7 @@ function scalarizeRootedLayout(
 				// An elided store still holds its old occupant and RHS through RHS evaluation.
 				retainBefore(instruction, [current.get(store.key)!, store.value]);
 				current.set(store.key, resolve(store.value));
+				if (splitStores.has(instruction)) splitFields.set(instruction, new Map(current));
 				continue;
 			}
 			const load = loadsByInstruction.get(instruction);
@@ -2174,6 +2209,40 @@ function scalarizeRootedLayout(
 				arguments_.push(fn.kernel.handlerArgumentAt(argumentStart + index));
 			for (const key of layout.keys) arguments_.push(resolve(entry.get(key)!));
 			editor.setHandler(block, handlerBlock, arguments_);
+		}
+		if (handlerBlock === undefined) continue;
+		const instructions = [...fn.bodyInstructionIds(block)];
+		let segment = block;
+		for (const [index, instruction] of instructions.entries()) {
+			const fields = splitFields.get(instruction);
+			if (fields === undefined) continue;
+			const next = editor.createBlock();
+			const argumentStart = fn.kernel.blockHandlerArgumentStart(block);
+			const argumentCount = fn.kernel.blockHandlerArgumentCount(block);
+			const arguments_: Array<CoreValueId> = [];
+			for (let offset = 0; offset < argumentCount - layout.keys.length; offset++)
+				arguments_.push(fn.kernel.handlerArgumentAt(argumentStart + offset));
+			for (const moved of instructions.slice(index + 1))
+				if (fn.instructionBlock(moved) === segment) editor.moveInstruction(moved, next);
+			for (const key of layout.keys) {
+				const value = resolve(fields.get(key)!);
+				const representation = representationByKey.get(key)!;
+				arguments_.push(
+					fn.valueRepresentation(value) === representation
+						? value
+						: editor.appendInstruction(segment, "move", [value], {
+								outputRepresentations: [representation],
+							}).outputs[0]!,
+				);
+			}
+			editor.setHandler(next, handlerBlock, arguments_);
+			editor.setTerminator(next, coreTerminatorInput(fn, fn.blockTerminator(segment)));
+			editor.replaceTerminator(segment, {
+				kind: "jump",
+				edge: { block: next, arguments: [] },
+				sourcePosition: fn.instructionSourcePosition(instruction),
+			});
+			segment = next;
 		}
 	}
 

@@ -689,12 +689,17 @@ describe("Core memory and escape parity", () => {
 		builder.setTerminator(handler, { kind: "return", value: rescued! });
 		const finished = builder.finish(entry);
 
-		expect(
-			operationCount(
-				optimize(program).function(finished.function),
-				"storePropertyStatic",
-			),
-		).toBe(2);
+		const fn = optimize(program).function(finished.function);
+		const throwing = coreOperations(fn).find(
+			(instruction) => instruction.opcode === "requireCoercible",
+		)!;
+		const edge = inspectCoreBlockHandler(fn, throwing.block)!;
+		const returned = inspectCoreTerminatorPayload(fn, fn.blockTerminator(edge.block));
+		if (returned.kind !== "return") throw new Error("Missing handler return");
+		const parameters = inspectCoreBlockParameters(fn, edge.block)
+			.filter(({ role }) => role === "value")
+			.map(({ value }) => value);
+		expect(edge.arguments[parameters.indexOf(returned.value)]).toBe(first);
 	});
 
 	it("forwards a fresh own-slot load before a later escape", () => {

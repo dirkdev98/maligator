@@ -164,6 +164,7 @@ describe("record result entries", () => {
 			"updatedBundle",
 			"updatedPair",
 			"updatedFromInitializer",
+			"protectedUpdated",
 		])
 			expect(
 				functionNamed(producer).directEntries.some((entry) => entry.resultFields),
@@ -181,10 +182,9 @@ describe("record result entries", () => {
 			functionNamed("updatedPair").directEntries.find((entry) => entry.resultFields)!
 				.resultFields!.allocationIps,
 		).toHaveLength(2);
-		for (const name of ["observedUpdated", "protectedUpdated"])
-			expect(functionNamed(name).directEntries.some((entry) => entry.resultFields)).toBe(
-				false,
-			);
+		expect(
+			functionNamed("observedUpdated").directEntries.some((entry) => entry.resultFields),
+		).toBe(false);
 		const words = functionNamed("wordRecord").directEntries.find(
 			(entry) => entry.resultFields,
 		)!.resultFields!;
