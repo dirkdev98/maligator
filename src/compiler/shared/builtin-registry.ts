@@ -595,6 +595,42 @@ export const DATA_VIEW_ACCESSOR_TYPES = [
 	"Float64",
 ] as const;
 
+/**
+ * Node Buffer fixed-width number accessor suffixes whose calls compiled code performs
+ * directly, including the aliases Node installs as the same function objects.
+ * BigInt and variable-width accessors stay generic.
+ */
+export const BUFFER_NUMBER_ACCESSOR_TYPES = [
+	"UInt8",
+	"Uint8",
+	"Int8",
+	"UInt16LE",
+	"Uint16LE",
+	"UInt16BE",
+	"Uint16BE",
+	"Int16LE",
+	"Int16BE",
+	"UInt32LE",
+	"Uint32LE",
+	"UInt32BE",
+	"Uint32BE",
+	"Int32LE",
+	"Int32BE",
+	"FloatLE",
+	"FloatBE",
+	"DoubleLE",
+	"DoubleBE",
+] as const;
+
+export type BufferNumberAccessorOperation =
+	`Buffer.prototype.${"read" | "write"}${(typeof BUFFER_NUMBER_ACCESSOR_TYPES)[number]}`;
+
+export const BUFFER_NUMBER_ACCESSOR_OPERATIONS: ReadonlyArray<BufferNumberAccessorOperation> =
+	BUFFER_NUMBER_ACCESSOR_TYPES.flatMap((type) => [
+		`Buffer.prototype.read${type}` as const,
+		`Buffer.prototype.write${type}` as const,
+	]);
+
 const collectionIterationEffects: EffectSummary = Object.freeze({
 	...NO_EFFECT_SUMMARY,
 	reads: Object.freeze(["object-property"] as const),
@@ -1135,6 +1171,25 @@ export const builtinOperations: ReadonlyArray<BuiltinOperationDescriptor> = [
 			lowerings: ["generic", "guarded-data-view-access"],
 		},
 	]),
+	...BUFFER_NUMBER_ACCESSOR_OPERATIONS.map((id): BuiltinOperationDescriptor => {
+		const key = id.slice("Buffer.prototype.".length);
+		const write = key.startsWith("write");
+		return {
+			id,
+			owner: "Buffer.prototype",
+			key,
+			receiver: "any",
+			arity: { minimum: write ? 1 : 0 },
+			evaluationOrder: "receiver-then-arguments",
+			coercionOrder: write
+				? ["value-number", "byte-offset-index"]
+				: ["byte-offset-index"],
+			effects: ["coerce", "call-user-code", "throw", "safepoint"],
+			result: "number",
+			realm: "semantic-identity",
+			lowerings: ["generic", "guarded-buffer-number-access"],
+		};
+	}),
 	...(["slice", "substring", "substr"] as const).map(
 		(key): BuiltinOperationDescriptor => ({
 			id: `String.prototype.${key}`,

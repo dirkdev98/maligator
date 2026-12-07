@@ -15,6 +15,7 @@ import type {
 	CoreStringSpanRangeOperation,
 } from "../core/core-ir-regions.ts";
 import {
+	builtinOperationDescriptor,
 	builtinResultIsInt32,
 	primordialGlobalBindings,
 } from "../shared/builtin-registry.ts";
@@ -7860,6 +7861,18 @@ function dataViewAccessor(
 				size: DATA_VIEW_ELEMENT_SIZES[call.type],
 				set: call.set,
 			};
+}
+
+/** The direct Buffer number access a guarded accessor call performs, if it is one. */
+function bufferNumberAccessor(
+	operation: string,
+): { readonly access: string; readonly write: boolean } | undefined {
+	const descriptor = builtinOperationDescriptor(operation);
+	if (descriptor?.lowerings.includes("guarded-buffer-number-access") !== true)
+		return undefined;
+	const write = descriptor.key.startsWith("write");
+	const type = descriptor.key.slice(write ? "write".length : "read".length);
+	return { access: `MAL_BUFFER_ACCESS_${type.toUpperCase()}`, write };
 }
 
 /**
@@ -17193,6 +17206,41 @@ class NativeInstructionEmission {
 				`} else {`,
 				...this.guardedCallFallbackRootPublication(),
 				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
+				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
+				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+				`}`,
+				this.callPoll(),
+			];
+		}
+		const bufferAccess =
+			guardedBuiltinOperation === undefined
+				? undefined
+				: bufferNumberAccessor(guardedBuiltinOperation);
+		if (bufferAccess !== undefined) {
+			const operand = (index: number | undefined): string => {
+				const register = index === undefined ? undefined : args[index];
+				return register === undefined
+					? "MAL_VALUE_UNDEFINED"
+					: this.boxedOperand(register);
+			};
+			const receiver = this.boxedOperand(instruction.thisValue);
+			const result = `__buffer_${this.ip}`;
+			// Each try performs no coercion and cannot throw; any value it declines takes
+			// the ordinary call, which repeats every step in Node's order.
+			const direct = bufferAccess.write
+				? `mal_node_buffer_try_write(${receiver}, ${operand(0)}, ${operand(1)}, ${bufferAccess.access}, &${result})`
+				: `mal_node_buffer_try_read(${receiver}, ${operand(0)}, ${bufferAccess.access}, &${result})`;
+			const callback = bufferAccess.write
+				? "mal_node_buffer_write_number"
+				: "mal_node_buffer_read_number";
+			return [
+				`MalValue ${result};`,
+				`if (mal_node_buffer_accessor_is(${this.boxedOperand(instruction.callee)}, ${callback}, ${bufferAccess.access}) && ${direct}) {`,
+				`  MAL_PERF_COUNT(buffer_number_direct_accesses);`,
+				`  r${instruction.dst} = ${callResult(result)};`,
+				`} else {`,
+				...this.guardedCallFallbackRootPublication(),
+				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 				`}`,

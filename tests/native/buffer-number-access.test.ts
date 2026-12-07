@@ -24,9 +24,11 @@ it("performs fixed-width numeric accessors directly for every way of making a Bu
 		outDir,
 		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
-	for (const [backend, binary] of [
-		["compiled", pair.compiled],
-		["interpreted", pair.interpreted],
+	// Compiled call sites perform the access themselves; the interpreter reaches the
+	// method's own direct path. Either way only the declined calls are checked.
+	for (const [backend, binary, counts] of [
+		["compiled", pair.compiled, [fast, "0", checked]],
+		["interpreted", pair.interpreted, ["0", fast, checked]],
 	] as const) {
 		const invocation = resolveHarnessExecutionInvocation(binary);
 		const run = spawnSync(invocation.executable, [...invocation.args], {
@@ -37,8 +39,8 @@ it("performs fixed-width numeric accessors directly for every way of making a Bu
 		expect(run.status, `${backend}: ${run.stderr}`).toBe(0);
 		expect(run.stdout, backend).toBe(expected);
 		const observed = run.stderr.match(
-			/\[perf-buffer-number-access-stats\] fast=(\d+) checked=(\d+)/,
+			/\[perf-buffer-number-access-stats\] direct=(\d+) fast=(\d+) checked=(\d+)/,
 		);
-		expect(observed?.slice(1), backend).toEqual([fast, checked]);
+		expect(observed?.slice(1), backend).toEqual(counts);
 	}
 });

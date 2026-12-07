@@ -232,6 +232,7 @@ export const NATIVE_C_HEADER_LINES = [
 	'#include "builtin_object.h"',
 	'#include "builtin_json.h"',
 	'#include "builtin_members.h"',
+	'#include "runtime/node_buffer.h"',
 	'#include "runtime/node_module.h"',
 	'#include "builtin_map.h"',
 	'#include "builtin_set.h"',

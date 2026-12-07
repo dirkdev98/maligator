@@ -16,7 +16,10 @@ import type {
 	SourceCallSite,
 } from "../frontend/source-function-origins.ts";
 import { scalarBuiltinInvocationEffects } from "../shared/builtin-invocation-effects.ts";
-import { builtinOperationDescriptor } from "../shared/builtin-registry.ts";
+import {
+	BUFFER_NUMBER_ACCESSOR_OPERATIONS,
+	builtinOperationDescriptor,
+} from "../shared/builtin-registry.ts";
 import type { CompilerFactFlowReport } from "../shared/compiler-diagnostics.ts";
 import { compilerGuardPlan, knownBuiltinCallProves } from "../shared/compiler-facts.ts";
 import type { CompilerGuardPlan, EffectKind } from "../shared/compiler-facts.ts";
@@ -235,6 +238,7 @@ export const VM_GUARDED_BUILTIN_OPERATIONS = [
 	"String.prototype.charAt",
 	"String.prototype.padStart",
 	"String.prototype.padEnd",
+	...BUFFER_NUMBER_ACCESSOR_OPERATIONS,
 ] as const;
 
 export type VmGuardedBuiltinOperation = (typeof VM_GUARDED_BUILTIN_OPERATIONS)[number];
@@ -1444,6 +1448,10 @@ export function nativeGuardedBuiltinEffects(
 			: nativeStaticPropertyEffects.probe;
 	if (descriptor?.lowerings.includes("guarded-data-view-access"))
 		return descriptor.key.startsWith("set")
+			? NATIVE_BUFFER_WRITE_EFFECTS
+			: nativeStaticPropertyEffects.probe;
+	if (descriptor?.lowerings.includes("guarded-buffer-number-access"))
+		return descriptor.key.startsWith("write")
 			? NATIVE_BUFFER_WRITE_EFFECTS
 			: nativeStaticPropertyEffects.probe;
 	return undefined;
