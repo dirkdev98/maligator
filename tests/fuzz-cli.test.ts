@@ -602,6 +602,21 @@ it.each([
 		next: (work: number, i: number) =>
 			i & 1 ? (((work + 2) | 0) * 3 + 1) | 0 : (work + 1) | 0,
 	},
+	{
+		name: "destructured-default",
+		behavior: "adds the index destructured beside the defaulted value",
+		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+	},
+	{
+		name: "computed-method",
+		behavior: "reaches the even computed method from the odd one",
+		next: (work: number, i: number) => (work + (i & 1 ? 5 : 0) + (i & 3)) | 0,
+	},
+	{
+		name: "middle-getter",
+		behavior: "reads the leaf's step through the inherited middle getter",
+		next: (work: number) => (work + 2) | 0,
+	},
 ])("$behavior on every read called via $name", ({ name, next }) => {
 	const { seed, program } = caseDrawingLastOf(1, completesEveryRead);
 	const index = callPaths.findIndex((path) => path.name === name);
@@ -667,6 +682,15 @@ it.each([
 			let spun = 0;
 			for (let turn = 0; turn < reads; turn++) spun += turn % 3;
 			return spun;
+		},
+	},
+	{
+		name: "shadowed-capture",
+		behavior: "reads the changed outer and middle bindings through their closures",
+		count: (reads: number) => {
+			let shadowed = 0;
+			for (let turn = 0; turn < reads; turn++) shadowed += ((turn & 3) ^ 1) * 8 + 5;
+			return shadowed;
 		},
 	},
 ])("$behavior across both phases of a $name context", ({ name, count }) => {

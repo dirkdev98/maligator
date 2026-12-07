@@ -900,19 +900,22 @@ like an application than a benchmark:
   control flow, a labeled block left early through `break`, a `while (true)` loop left
   through `break` from a nested `if`, exception handling, object literals,
   destructuring, a default parameter, an inherited getter reached through `super`, an
-  early `return` from nested loops of a helper, or closures that share a mutable
-  binding. A read can also pass its result through two calls, with a `finally` block on
-  both the return and throw paths, or through nested `catch` blocks whose inner one
-  rethrows on some passes to an outer one that counts them;
+  early `return` from nested loops of a helper, closures that share a mutable binding,
+  or nested blocks whose closures capture the bindings an inner block shadows. A read
+  can also pass its result through two calls, with a `finally` block on both the return
+  and throw paths, or through nested `catch` blocks whose inner one rethrows on some
+  passes to an outer one that counts them;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
   a static method that calls a private one, a getter on a long-lived object, an arrow
-  picked from an object of handlers by a computed key, a class field initializer of an
-  object constructed per read, a default parameter initializer, a template tag, an
-  optional or spread call, a closure created per read, including one whose captured
-  binding changes before it runs and one kept in a small ring and called two reads
-  later, or a call site picked by the previous read's result;
+  picked from an object of handlers by a computed key, an object literal method with a
+  computed key, a getter that the middle class of a three-level hierarchy overrides, a
+  class field initializer of an object constructed per read, a default parameter
+  initializer, including one in a destructured parameter, a template tag, an optional
+  or spread call, a closure created per read, including one whose captured binding
+  changes before it runs and one kept in a small ring and called two reads later, or a
+  call site picked by the previous read's result;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -929,7 +932,8 @@ like an application than a benchmark:
   from a generator, a `for` loop whose update uses the comma operator, pairs of reads
   whose second site sits in a `try` whose `finally` advances the index or in a
   `catch` clause whose parameter binds the index, a state machine whose last site
-  picks the next of two read sites, or a loop inside a `try` whose `finally` records
+  picks the next of two read sites, a dispatch loop that interprets a fixed op list to
+  pick the next of three read sites, or a loop inside a `try` whose `finally` records
   how far it got, each running the same reads in the same order;
 - expressions evaluated after the reads, feeding another observed value whose
   checksum records which branches, short circuits and destructuring defaults ran,

@@ -239,13 +239,14 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 });
 
 it.each([
-	{ name: "paired-do-while", firstSiteReads: 6 },
-	{ name: "try-paired", firstSiteReads: 4 },
-	{ name: "state-machine", firstSiteReads: 5 },
-	{ name: "catch-bound", firstSiteReads: 4 },
+	{ name: "paired-do-while", sites: 2, firstSiteReads: 6 },
+	{ name: "try-paired", sites: 2, firstSiteReads: 4 },
+	{ name: "state-machine", sites: 2, firstSiteReads: 5 },
+	{ name: "catch-bound", sites: 2, firstSiteReads: 4 },
+	{ name: "op-dispatch", sites: 3, firstSiteReads: 3 },
 ])(
-	"visits both read sites of a $name loop in index order",
-	({ name, firstSiteReads }) => {
+	"visits each of the $sites read sites of a $name loop in index order",
+	({ name, sites: siteCount, firstSiteReads }) => {
 		const loop = loopShapes.find((shape) => shape.name === name)!;
 		const body = loop.render("record(i, site`read`);");
 		const run = (iterations: number) => {
@@ -262,7 +263,7 @@ it.each([
 		const reads = run(8);
 		expect(reads.map(([i]) => i)).toEqual(Array.from({ length: 8 }, (_, i) => i));
 		const sites = reads.map(([, site]) => site);
-		expect(new Set(sites).size).toBe(2);
+		expect(new Set(sites).size).toBe(siteCount);
 		expect(sites.filter((site) => site === sites[0]).length).toBe(firstSiteReads);
 	},
 );
@@ -359,6 +360,19 @@ it("replays a nested-return, try-wrapped recipe with its recorded source and pha
 	);
 	expect(perfSignature(program, "after")).toBe(
 		"1c4671129593d7c97e77517dd656836db93723888aa634767080166d4a1010d3",
+	);
+});
+
+it("replays a default-initializer, catch-bound recipe with its recorded source and phase signature", () => {
+	const program = generate(4100, [22, 4, 0, 3, 21, 21, 0, 0, 13, 2, 2, 31, 0, 10, 0]);
+	expect(program.shape).toBe(
+		"read in immediate-closure inside unwind-finally, called via default-initializer, in a catch-bound loop, with view-assignment expressions",
+	);
+	expect(digest(programText(program))).toBe(
+		"9ffd17a03c3b78cb4d3a903c732c5067bd23dda858df43140768da23057ae978",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"dc97d9aa0bd60ea979cfd5a5b270104fc41ecd191ee1fffdef576345c80f3e57",
 	);
 });
 

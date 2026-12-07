@@ -4367,6 +4367,28 @@ export const readContexts: ReadonlyArray<ReadContext> = [
   }
   function read() { ${before}return ctxFirstAt(ctxTurn++ & 3); }`,
 	},
+	{
+		// Each closure captures the binding of its own block, which an inner block shadows,
+		// and the outer binding changes after its closure exists.
+		name: "shadowed-capture",
+		observe: "ctxShadowed",
+		render: (before, operation) => `let ctxTurn = 0, ctxShadowed = 0;
+  function read() {
+    ${before}let ctxLevel = ctxTurn++ & 3;
+    const ctxSeenOuter = () => ctxLevel;
+    ctxLevel ^= 1;
+    {
+      let ctxLevel = 4;
+      const ctxSeenMiddle = () => ctxLevel;
+      ctxLevel += 1;
+      {
+        const ctxLevel = (${operation});
+        ctxShadowed = (ctxShadowed + ctxSeenOuter() * 8 + ctxSeenMiddle()) | 0;
+        return ctxLevel;
+      }
+    }
+  }`,
+	},
 ];
 
 interface CallPath {
@@ -4660,6 +4682,62 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) => `ctxRouted${part}(i)`,
 	},
+	{
+		// Even indices omit `value` and odd ones pass an explicit `undefined`, so both take
+		// the default. The records have no prototype, so the missing key never reaches an
+		// accessor a scenario adds to `Object.prototype`.
+		name: "destructured-default",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxUnpacked${i}({ index, value = ${target}() }) {
+    ctxWork = (ctxWork + (index & 3) + 1) | 0;
+    return value;
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) =>
+			`ctxUnpacked${part}(i & 1 ? { __proto__: null, index: i, value: undefined } : { __proto__: null, index: i })`,
+	},
+	{
+		// Both methods are defined under computed keys, and the odd one calls the even one
+		// through a computed member of `this`.
+		name: "computed-method",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `const ctxMethodKeys${i} = ["even${i}", "odd${i}"];
+  const ctxComputed${i} = {
+    [ctxMethodKeys${i}[0]](index) { ctxWork = (ctxWork + (index & 3)) | 0; return ${target}(); },
+    [ctxMethodKeys${i}[1]](index) { ctxWork = (ctxWork + 5) | 0; return this[ctxMethodKeys${i}[0]](index); }
+  };`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxComputed${part}[ctxMethodKeys${part}[i & 1]](i)`,
+	},
+	{
+		// The middle class overrides the root's getter, and the leaf inherits it while
+		// overriding the getter it reads through `this`.
+		name: "middle-getter",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxTier${i} {
+    get value() { return undefined; }
+    get step() { return 1; }
+  }
+  class CtxMiddleTier${i} extends CtxTier${i} {
+    get value() { ctxWork = (ctxWork + this.step) | 0; return ${target}(); }
+  }
+  class CtxLeafTier${i} extends CtxMiddleTier${i} { get step() { return 2; } }
+  const ctxTier${i} = new CtxLeafTier${i}();`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxTier${part}.value`,
+	},
 ];
 
 interface AsyncCallPath {
@@ -4948,6 +5026,21 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
         { const i = ctxNext++; ${body} }
         if (ctxNext === iterations) break;
         try { throw ctxNext++; } catch (i) { ${body} }
+      }`,
+	},
+	{
+		// Interprets a fixed op list: ops 0 to 2 read at their own site, and op 3 jumps to
+		// the address in the next slot without reading.
+		name: "op-dispatch",
+		render: (body) => `const ctxOps = [0, 1, 3, 4, 2, 1, 0, 3, 0];
+      let ctxNext = 0, ctxPc = 0;
+      while (ctxNext < iterations) {
+        switch (ctxOps[ctxPc++]) {
+          case 0: { const i = ctxNext++; ${body} break; }
+          case 1: { const i = ctxNext++; ${body} break; }
+          case 2: { const i = ctxNext++; ${body} break; }
+          default: ctxPc = ctxOps[ctxPc];
+        }
       }`,
 	},
 ];
