@@ -1265,6 +1265,36 @@ function buildCoreLocalOptimizationPlanInput(
 	});
 }
 
+/**
+ * Moves each function's local scan ahead of its first direct entry. A direct entry
+ * lowers a second copy of the function's body that carries the body's local
+ * specializations, so it competes only for the budget those leave: on a large body the
+ * specializations save on every pass through it, while the copy saves only call overhead.
+ */
+function scansBeforeBodyCopies<Opportunity extends CorePlanningOpportunity>(
+	ordered: ReadonlyArray<Opportunity>,
+): ReadonlyArray<Opportunity> {
+	const scans = new Map<CoreFunctionId, Opportunity>();
+	for (const opportunity of ordered)
+		if (opportunity.kind === "local") scans.set(opportunity.caller, opportunity);
+	const placed = new Set<Opportunity>();
+	const result: Array<Opportunity> = [];
+	for (const opportunity of ordered) {
+		const scan =
+			opportunity.kind === "local"
+				? opportunity
+				: opportunity.kind === "direct-entry"
+					? scans.get(opportunity.caller)
+					: undefined;
+		if (scan !== undefined && !placed.has(scan)) {
+			placed.add(scan);
+			result.push(scan);
+		}
+		if (opportunity.kind !== "local") result.push(opportunity);
+	}
+	return result;
+}
+
 function callSiteLoopDepth(
 	program: CoreProgram,
 	analyses: CoreAnalysisManager,
@@ -3116,7 +3146,9 @@ export function buildCoreOptimizationPlan(
 			options.onMaterialize?.();
 		}
 	};
-	for (const opportunity of service.orderDiscovery(opportunities)) {
+	for (const opportunity of scansBeforeBodyCopies(
+		service.orderDiscovery(opportunities),
+	)) {
 		// A proven single target only replaces dispatch, so it neither grows code nor
 		// competes with speculative specializations for the program budget. A guess that
 		// enters body entries adds only a compare and a direct call beside the dispatch
@@ -3140,26 +3172,27 @@ export function buildCoreOptimizationPlan(
 			}
 			continue;
 		}
+		const scan = opportunity.kind === "local";
 		const cost =
-			opportunity.kind === "local" && provenLocal.has(opportunity.caller)
+			scan && provenLocal.has(opportunity.caller)
 				? { ...opportunity, compilerWorkCost: 0 }
 				: opportunity;
 		// Admission must leave enough work for applying a successful proof.
-		const applicationWork =
-			opportunity.kind === "local" ? 1 : opportunity.compilerWorkCost;
+		const admission = {
+			...cost,
+			compilerWorkCost: cost.compilerWorkCost + (scan ? 1 : opportunity.compilerWorkCost),
+		};
 		const reason =
 			service.programBudgetExhaustionReason() ??
-			service.admitDiscovery({
-				...cost,
-				compilerWorkCost: cost.compilerWorkCost + applicationWork,
-			});
+			(scan ? service.admitScan(admission) : service.admitDiscovery(admission));
 		if (reason !== undefined) {
 			discovery.skipped++;
 			increment(discovery.skippedByReason, reason);
-			if (opportunity.kind === "local") selectUnbudgetedChains(opportunity.caller);
+			if (scan) selectUnbudgetedChains(opportunity.caller);
 			continue;
 		}
-		service.recordDiscovery(cost);
+		if (scan) service.recordScan(cost);
+		else service.recordDiscovery(cost);
 		discovery.attempted++;
 		discovery.compilerWork += cost.compilerWorkCost;
 		for (const candidate of opportunity.resolve()) {

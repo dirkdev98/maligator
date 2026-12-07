@@ -35,13 +35,18 @@ import { parseScript } from "../src/compiler/frontend/parser.ts";
 import { analyzeSourceAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-analysis.ts";
 import { optimizeSemanticProgramToCore } from "../src/compiler/pipeline/compile-core-common.ts";
 import { compileSemanticProgramToProgramImage } from "../src/compiler/pipeline/compile-core.ts";
-import { compilerProgramFactsFromConfig } from "../src/compiler/shared/compiler-facts.ts";
+import {
+	compilerProgramFactsFromConfig,
+	programClosureCertificate,
+	withProgramClosure,
+} from "../src/compiler/shared/compiler-facts.ts";
 import {
 	deserializeCompilerArtifact,
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
 import { lowerCoreCompilationToExecution } from "../src/compiler/target/lower-native-execution.ts";
 import { emitCompiledFunction } from "../src/compiler/target/render-native-c.ts";
+import { coreFunctionNamed } from "./helpers/core-inspection.ts";
 import { programAnalysisContext } from "./helpers/core-program-analysis.ts";
 import { lowerExecutionFixtureToProgramImage as lowerExecutionToProgramImage } from "./helpers/native-program-image.ts";
 
@@ -1153,6 +1158,41 @@ describe("late Core specialization plan", () => {
 		expect(plan.statistics.selectedByKind["guarded-direct-call"]).toBe(4);
 		expect(plan.statistics.discovery.attempted).toBe(5);
 		verifyCoreOptimizationPlan(program.seal(), plan, context);
+	});
+
+	it("plans a large body's own fusions before a direct-entry copy of the body", () => {
+		const path = "tests/local/numeric-fusion-large-body.js";
+		const source = readFileSync(path, "utf8");
+		const { program, plan } = optimizeSemanticProgramToCore(
+			analyzeSourceAndRunSemanticAnalysis(
+				source,
+				path,
+				parseScript(source, { strict: false }),
+			),
+			{
+				facts: withProgramClosure(
+					compilerProgramFactsFromConfig(resolveBuildConfig({})),
+					programClosureCertificate(
+						{ kind: "whole-program", entry: path },
+						[{ kind: "entry-module", module: path }],
+						[],
+					),
+				),
+			},
+			(_phase, run) => run(),
+		);
+		const read = coreFunctionNamed(program, "read")!.id;
+		const fused = planSpecializations(plan).filter(
+			(selection) => selection.kind === "numeric-fusion" && selection.function === read,
+		);
+		const declinedForBudget =
+			(plan.statistics.declinedByPlanReason["compiler-work-cost"] ?? 0) +
+			(plan.statistics.declinedByPlanReason["generated-code-cost"] ?? 0);
+		const copyDisplacedFusions =
+			plan.directEntries.some((entry) => entry.function === read) &&
+			declinedForBudget > 0;
+		expect(fused.length).toBeGreaterThan(0);
+		expect(copyDisplacedFusions).toBe(false);
 	});
 
 	it("binds native-body omission to the proved calls and preserves it through verification", () => {

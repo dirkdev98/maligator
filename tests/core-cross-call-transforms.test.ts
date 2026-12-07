@@ -502,6 +502,55 @@ describe("bounded Core cross-call transforms", () => {
 		expect(service.statistics().generatedCodeConsumed).toBe(0);
 		expect(service.statistics().compilerWorkConsumed).toBe(8);
 	});
+	describe("function scans", () => {
+		const caller = 0 as CoreTransformCandidate["caller"];
+		const scanService = () =>
+			new CoreTransformCandidateService({
+				perSiteExpansions: 1,
+				perCallerExpansions: 4,
+				perCallerGeneratedCode: 20,
+				perCallerCompilerWork: 10,
+				programGeneratedCode: 40,
+				programCompilerWork: 40,
+			});
+		const specialization = (compilerWorkCost: number): CoreTransformCandidate => ({
+			kind: "numeric-fusion",
+			caller,
+			site: 0 as CoreTransformCandidate["site"],
+			revision: 0,
+			priorityClass: 0,
+			priorityScore: 0,
+			targets: [],
+			generatedCodeCost: 1,
+			compilerWorkCost,
+			expansive: false,
+		});
+
+		it("leaves the work a caller has left to the specializations its scan finds", () => {
+			const service = scanService();
+			service.recordDiscovery({ caller, generatedCodeCost: 0, compilerWorkCost: 6 });
+			const scan = { caller, generatedCodeCost: 1, compilerWorkCost: 8 };
+			expect(service.admitScan(scan)).toBeUndefined();
+			service.recordScan(scan);
+			expect(service.statistics().compilerWorkConsumed).toBe(14);
+			expect(service.admit(specialization(5))).toBe("compiler-work-cost");
+			expect(service.admit(specialization(4))).toBeUndefined();
+		});
+
+		it("skips a function larger than an unspent caller budget", () => {
+			expect(
+				scanService().admitScan({ caller, generatedCodeCost: 1, compilerWorkCost: 11 }),
+			).toBe("compiler-work-cost");
+		});
+
+		it("skips a caller with no work left to apply", () => {
+			const service = scanService();
+			service.recordDiscovery({ caller, generatedCodeCost: 0, compilerWorkCost: 10 });
+			expect(
+				service.admitScan({ caller, generatedCodeCost: 1, compilerWorkCost: 2 }),
+			).toBe("compiler-work-cost");
+		});
+	});
 	it("keeps a direct entry's call site out of its target's site limits", () => {
 		const service = new CoreTransformCandidateService({
 			perSiteExpansions: 1,

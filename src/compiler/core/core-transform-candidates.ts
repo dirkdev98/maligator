@@ -664,6 +664,23 @@ export class CoreTransformCandidateService {
 	admitDiscovery(
 		cost: CoreTransformDiscoveryCost,
 	): CoreTransformDeclineReason | undefined {
+		return this.#admitDiscovery(cost, true);
+	}
+
+	/**
+	 * Admits a scan of `cost.caller` for local specializations. The scan is charged to the
+	 * program alone, so the caller's own budgets pay only for what the scan finds: a caller
+	 * that earlier transforms partly spent still gets the specializations that fit, in
+	 * priority order, instead of none.
+	 */
+	admitScan(cost: CoreTransformDiscoveryCost): CoreTransformDeclineReason | undefined {
+		return this.#admitDiscovery(cost, false);
+	}
+
+	#admitDiscovery(
+		cost: CoreTransformDiscoveryCost,
+		chargesCaller: boolean,
+	): CoreTransformDeclineReason | undefined {
 		const active = this.#limits;
 		const caller = this.#caller.get(cost.caller);
 		const features = this.#readCallerFeatures(cost.caller);
@@ -677,17 +694,27 @@ export class CoreTransformCandidateService {
 			this.#generatedCode + cost.generatedCodeCost > active.programGeneratedCode
 		)
 			return "generated-code-cost";
+		const spent = caller?.compilerWork ?? 0;
+		const callerLimit = this.#callerLimit(
+			features,
+			"perCallerCompilerWork",
+			active.perCallerCompilerWork,
+		);
+		// An uncharged scan still skips a function too large for an unspent caller budget,
+		// and a caller with no work left to apply what it would find.
+		const callerFits = chargesCaller
+			? spent + cost.compilerWorkCost <= callerLimit
+			: cost.compilerWorkCost <= callerLimit && spent < callerLimit;
 		if (
-			(caller?.compilerWork ?? 0) + cost.compilerWorkCost >
-				this.#callerLimit(
-					features,
-					"perCallerCompilerWork",
-					active.perCallerCompilerWork,
-				) ||
+			!callerFits ||
 			this.#compilerWork + cost.compilerWorkCost > active.programCompilerWork
 		)
 			return "compiler-work-cost";
 		return undefined;
+	}
+
+	recordScan(cost: CoreTransformDiscoveryCost): void {
+		this.#compilerWork += cost.compilerWorkCost;
 	}
 
 	recordDiscovery(cost: CoreTransformDiscoveryCost): void {
