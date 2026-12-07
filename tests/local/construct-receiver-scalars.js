@@ -225,8 +225,36 @@ function receiverEscapesBeforeStore(n) {
 	return [total, watched];
 }
 
-if (process.env.CONSTRUCT_RECEIVER_CASE === "assigned") {
-	console.log("assigned", assignedFields(count), count);
+function nestedAssignedScenario(n) {
+	let local = 0;
+	class Job {
+		constructor(index) {
+			this.index = index;
+			this.weight = (index & 3) + 1;
+			local = (local + this.weight) | 0;
+		}
+	}
+	function nestedAssigned(m) {
+		let total = 0;
+		for (let i = 0; i < m; i++) {
+			try {
+				total = (total + new Job(i).weight) | 0;
+			} catch {
+				total = -1;
+			}
+		}
+		return total;
+	}
+	return [nestedAssigned(n), local];
+}
+
+const allocationCases = {
+	assigned: assignedFields,
+	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
+};
+const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
+if (allocationCase !== undefined) {
+	console.log(process.env.CONSTRUCT_RECEIVER_CASE, allocationCase(count), count);
 } else {
 	console.log("pairs", moduleLevelPairs(count), work);
 	console.log("nested", nestedScenario(count).join());
@@ -240,4 +268,5 @@ if (process.env.CONSTRUCT_RECEIVER_CASE === "assigned") {
 	console.log("setter", setterInstalledMidConstructor(count).join());
 	console.log("read-only", readOnlyInstalledMidConstructor(count).join());
 	console.log("escapes-before-store", receiverEscapesBeforeStore(count).join());
+	console.log("nested-assigned", nestedAssignedScenario(count).join());
 }

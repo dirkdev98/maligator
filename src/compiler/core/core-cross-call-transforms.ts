@@ -2044,6 +2044,18 @@ function constructorReceiverStores(
 	return stores.size === 0 ? undefined : stores;
 }
 
+/** Whether `guardBaseConstructorLayout` would let a guarded inline of this constructor
+ * run stores as definitions or replace its receiver with scalars. */
+function constructorLayoutGuardConverts(
+	program: CoreProgram,
+	inline: InlineTarget,
+): boolean {
+	return (
+		scalarConstructorLayout(program, inline) !== undefined ||
+		constructorReceiverStores(program, inline) !== undefined
+	);
+}
+
 function appendConstructReceiver(
 	editor: CoreEditor,
 	block: CoreBlockId,
@@ -2898,10 +2910,10 @@ function offerFunctionCandidates(
 			(environmentGuard === undefined
 				? undefined
 				: { caller: fn, callee: site.callee, site: site.instruction });
-		const guarded = open || environmentGuard !== undefined;
+		const guardedTarget = open || environmentGuard !== undefined;
 		if (environmentGuard !== undefined) readAccessor = false;
 		const consumerProof =
-			exactTarget === undefined || guarded || invocation !== "call"
+			exactTarget === undefined || guardedTarget || invocation !== "call"
 				? undefined
 				: coreSynchronousCallbackConsumer(
 						program,
@@ -2948,6 +2960,25 @@ function offerFunctionCandidates(
 						synchronousCallback,
 						positionalArgumentCount(fn, site.instruction),
 					);
+		const constructorConsumers =
+			guardedTarget || inline?.construction === true
+				? guardedConstructorConsumerDuplication(
+						program,
+						fn,
+						inline,
+						site.instruction,
+						result,
+						instanceMethodHints,
+					)
+				: 0;
+		// An exact class still has a mutable prototype chain, so its receiver can be
+		// scalar-replaced only behind the layout guard of a guarded inline. One that its
+		// consumers let escape keeps the unguarded inline.
+		const guarded =
+			guardedTarget ||
+			(inline?.construction === true &&
+				constructorConsumers > 0 &&
+				constructorLayoutGuardConverts(program, inline));
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
 			(globalTargetUses.get(target) ?? 0) < 2;
@@ -2960,16 +2991,7 @@ function offerFunctionCandidates(
 		) {
 			continue;
 		}
-		const consumerDuplication = guarded
-			? guardedConstructorConsumerDuplication(
-					program,
-					fn,
-					inline,
-					site.instruction,
-					result,
-					instanceMethodHints,
-				)
-			: 0;
+		const consumerDuplication = guarded ? constructorConsumers : 0;
 		const bridgesResult =
 			inline !== undefined &&
 			result !== undefined &&

@@ -56,12 +56,12 @@ describe("class instances that only their own fields observe", () => {
 		expect(allocating).toEqual([]);
 	});
 
-	it("allocates no receiver for constructor-body assignments read only as fields", () => {
+	function expectFewReceivers(allocationCase: string): void {
 		const invocation = resolveHarnessExecutionInvocation(compiled);
 		const result = spawnSync(invocation.executable, invocation.args, {
 			env: {
 				...process.env,
-				CONSTRUCT_RECEIVER_CASE: "assigned",
+				CONSTRUCT_RECEIVER_CASE: allocationCase,
 				MAL_GC_STATS: "1",
 				MAL_GC_AT_EXIT: "1",
 			},
@@ -69,10 +69,20 @@ describe("class instances that only their own fields observe", () => {
 			timeout: 20_000,
 		});
 		expect(result.status, result.stderr).toBe(0);
-		const constructed = Number(result.stdout.match(/^assigned \d+ (\d+)$/m)?.[1]);
+		const constructed = Number(
+			result.stdout.match(new RegExp(`^${allocationCase} -?\\d+ (\\d+)$`, "m"))?.[1],
+		);
 		const receivers = Number(result.stderr.match(/object_slot_coallocations=(\d+)/)?.[1]);
 		expect(constructed).toBeGreaterThan(1000);
 		expect(receivers).toBeLessThan(constructed / 8);
+	}
+
+	it("allocates no receiver for constructor-body assignments read only as fields", () => {
+		expectFewReceivers("assigned");
+	});
+
+	it("allocates no receiver for a class declared per call", () => {
+		expectFewReceivers("nested-assigned");
 	});
 
 	it("matches Node on both backends, including escaping and early-read instances", () => {
