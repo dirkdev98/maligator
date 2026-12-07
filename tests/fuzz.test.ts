@@ -589,6 +589,25 @@ it("replays a constructor-method, compare-previous, paired-do-while recipe with 
 	);
 });
 
+it("replays a catch-destructure, initialized-fields, mode-switch recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		961172695,
+		[
+			3, 3, 1, 0, 18, 1, 2, 7, 0, 1, 0, 4, 0, 2, 4, 79, 84, 0, 0, 1, 38, 0, 0, 0, 1, 1, 1,
+			1, 3, 6, 0, 0,
+		],
+	);
+	expect(program.shape).toBe(
+		"right read in catch-destructure, called via initialized-fields, with object-literal work, consumed by compare-previous, in a switch-fallthrough loop, carrying mode-switch state",
+	);
+	expect(digest(programText(program))).toBe(
+		"7a2db446bb205a99f6680143465540b684f8c49d27edda1813421bec6f4114bf",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"67b741b80a5f50d9ecb5e69d3f45dd822be12319e6033d0109e3aaab0d70471d",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

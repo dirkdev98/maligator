@@ -931,18 +931,19 @@ like an application than a benchmark:
   a getter that the middle class of a three-level hierarchy overrides, a class field
   initializer of an object constructed per read, an instance constructed per read whose
   constructor body assigns the read's value and other fields, which the caller reads
-  back directly or through a prototype method, a default parameter initializer,
-  including one in a destructured parameter, a template tag, an optional or spread call,
-  a helper that gathers extra arguments into a rest parameter, a helper whose block
-  calls a function it declares further down, a named function expression that recurses
-  through its own name, a closure created per read, including one whose captured binding
-  changes before it runs and one kept in a small ring and called two reads later, an
-  arrow from a table that calls such a closure, so one read passes two closure paths, a
-  private method reached through a `#field in` brand check, a site that alternates
-  between two helpers that read in different statement contexts, a call site picked by
-  the previous read's result, a helper that runs the same kind of scaffolding before it
-  reads, or a method call site that cycles through more classes and object literal
-  shapes than Core inlines candidates for or a cache row keeps layouts of;
+  back directly or through a prototype method, including one whose field initializers
+  first give those fields defaults, a default parameter initializer, including one in a
+  destructured parameter, a template tag, an optional or spread call, a helper that
+  gathers extra arguments into a rest parameter, a helper whose block calls a function
+  it declares further down, a named function expression that recurses through its own
+  name, a closure created per read, including one whose captured binding changes before
+  it runs and one kept in a small ring and called two reads later, an arrow from a table
+  that calls such a closure, so one read passes two closure paths, a private method
+  reached through a `#field in` brand check, a site that alternates between two helpers
+  that read in different statement contexts, a call site picked by the previous read's
+  result, a helper that runs the same kind of scaffolding before it reads, or a method
+  call site that cycles through more classes and object literal shapes than Core inlines
+  candidates for or a cache row keeps layouts of;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;

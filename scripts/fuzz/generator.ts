@@ -5277,6 +5277,30 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) => `new CtxJob${part}(i).settle()`,
 	},
+	{
+		// Field initializers define every key with a default before the constructor body
+		// assigns it, and the weight adds to its default, so a read that throws leaves
+		// `ctxWork` unchanged.
+		name: "initialized-fields",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxEntry${i} {
+    index = 0;
+    value = null;
+    weight = 1;
+    constructor(index) {
+      this.index = index;
+      this.value = ${target}();
+      this.weight += index & 3;
+      ctxWork = (ctxWork + this.weight) | 0;
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxEntry${part}(i).value`,
+	},
 ];
 
 interface AsyncCallPath {

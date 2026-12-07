@@ -882,6 +882,11 @@ it.each([
 		behavior: "adds the index each constructed job's method reads back",
 		next: (work: number, i: number) => (work + (i & 7)) | 0,
 	},
+	{
+		name: "initialized-fields",
+		behavior: "adds the index to the weight its field initializer defaults",
+		next: (work: number, i: number) => (work + 1 + (i & 3)) | 0,
+	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [
 		"measure",
