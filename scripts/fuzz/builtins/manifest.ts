@@ -18,7 +18,8 @@ interface Behavior {
 	fresh?: boolean;
 	async?: boolean;
 	consume?: boolean;
-	// The raw result differs between runs, so `result` must project it to a stable value.
+	// The raw result differs between runs or engines, so `result` must project it to a
+	// stable value.
 	volatile?: boolean;
 }
 interface Member extends Behavior {
@@ -186,8 +187,10 @@ const functionPrototype = owner("fundamental", "Function.prototype", "callable")
 functionPrototype("apply", ["object", "array"]);
 functionPrototype("call", ["object", "value"]);
 functionPrototype("bind", ["object", "value"], { result: "result()" });
+// Builds without retained source text return the NativeFunction form.
 functionPrototype("toString", [], {
 	result: 'result.includes("return") || result.includes("[native code]")',
+	volatile: true,
 });
 functionPrototype("@hasInstance", ["object"]);
 functionPrototype.exclude(

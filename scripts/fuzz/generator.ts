@@ -18,8 +18,9 @@ interface Scenario {
 	result?: string;
 	observations: Array<Observation>;
 	async?: boolean;
-	// The raw result differs between runs, such as a clock or random number, so
-	// consumers and carried forms see only its type.
+	// The raw result differs between runs or engines, such as a clock, a random number
+	// or implementation-defined source text, so consumers and carried forms see only
+	// its type.
 	volatile?: boolean;
 	imports?: string;
 	files?: Record<string, string>;

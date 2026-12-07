@@ -1,4 +1,4 @@
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext, runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { discoveryCase, discoveryShards } from "../scripts/fuzz/batch.ts";
 import { builtinFamilies } from "../scripts/fuzz/builtins/families.ts";
@@ -361,6 +361,27 @@ it("runs every loop form's reads once in index order", () => {
 			);
 		}
 	}
+});
+
+it("keeps a consumed function's observations independent of its retained source text", () => {
+	const program = generate(3138503142, [77, 55, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+	expect(program.operation).toBe("Function.prototype.toString");
+	const observe = (nativeForm: boolean) => {
+		let output = "";
+		const context = createContext({
+			console: { log: (line: string) => (output += `${line}\n`), error: () => {} },
+			performance,
+			process: { argv: [] },
+		});
+		if (nativeForm)
+			runInContext(
+				"Function.prototype.toString = function () { return `function ${this.name}() { [native code] }`; };",
+				context,
+			);
+		runInContext(programText(program), context);
+		return output;
+	};
+	expect(observe(true)).toBe(observe(false));
 });
 
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
