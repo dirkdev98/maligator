@@ -238,28 +238,32 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 	}
 });
 
-it("visits both read sites of a paired do-while in index order", () => {
-	const loop = loopShapes.find(({ name }) => name === "paired-do-while")!;
-	const body = loop.render("record(i, site`read`);");
-	const run = (iterations: number) => {
-		const reads: Array<[number, TemplateStringsArray]> = [];
-		runInNewContext(body, {
-			iterations,
-			site: (strings: TemplateStringsArray) => strings,
-			record: (index: number, strings: TemplateStringsArray) =>
-				reads.push([index, strings]),
-		});
-		return reads;
-	};
-	expect(run(0)).toEqual([]);
-	const reads = run(8);
-	expect(reads.map(([i]) => i)).toEqual(Array.from({ length: 8 }, (_, i) => i));
-	const sites = reads.map(([, site]) => site);
-	expect(new Set(sites).size).toBe(2);
-	expect(sites.filter((site) => site === sites[0]).length).toBeGreaterThan(
-		reads.length / 2,
-	);
-});
+it.each([
+	{ name: "paired-do-while", firstSiteReads: 6 },
+	{ name: "try-paired", firstSiteReads: 4 },
+])(
+	"visits both read sites of a $name loop in index order",
+	({ name, firstSiteReads }) => {
+		const loop = loopShapes.find((shape) => shape.name === name)!;
+		const body = loop.render("record(i, site`read`);");
+		const run = (iterations: number) => {
+			const reads: Array<[number, TemplateStringsArray]> = [];
+			runInNewContext(body, {
+				iterations,
+				site: (strings: TemplateStringsArray) => strings,
+				record: (index: number, strings: TemplateStringsArray) =>
+					reads.push([index, strings]),
+			});
+			return reads;
+		};
+		expect(run(0)).toEqual([]);
+		const reads = run(8);
+		expect(reads.map(([i]) => i)).toEqual(Array.from({ length: 8 }, (_, i) => i));
+		const sites = reads.map(([, site]) => site);
+		expect(new Set(sites).size).toBe(2);
+		expect(sites.filter((site) => site === sites[0]).length).toBe(firstSiteReads);
+	},
+);
 
 it("replays the recorded source and phase signature of an expression and state recipe", () => {
 	const program = generate(147926525, [43, 2, 2, 5, 10, 11, 4, 0, 2, 2, 1, 0, 0, 2, 1]);
@@ -314,6 +318,19 @@ it("replays an overridden-method, paired do-while recipe with its recorded sourc
 	);
 	expect(perfSignature(program, "after")).toBe(
 		"0aab19c4dcfbf432f0373cab31eb38765acfe623ab4998cc72e17cb5be90f581",
+	);
+});
+
+it("replays a deferred-closure, switch-fallthrough recipe with its recorded source and phase signature", () => {
+	const program = generate(8047, [42, 2, 0, 3, 7, 15, 1, 2, 7, 3, 1, 0, 32, 0, 5]);
+	expect(program.shape).toBe(
+		"read in nested-blocks inside sibling-closures, called via deferred-closure, with object-literal work, consumed by compare-previous, in a switch-fallthrough loop, carrying changing-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"c6419b5ef4e45640f93444a6d7ae02625972423a876b5bec43bb187d995670c0",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"f725fea08ec66c190e508262884b1bae699a3d2cbd1b6ab097b17053aa8c6f2c",
 	);
 });
 

@@ -554,6 +554,23 @@ it.each([
 		behavior: "reads the captured binding after it changed",
 		next: (work: number, i: number) => (((work * 3) | 0) + (i & 7) + 2) | 0,
 	},
+	{
+		name: "static-private",
+		behavior: "passes the index through the private static method",
+		next: (work: number, i: number) => (work + (i & 3)) | 0,
+	},
+	{
+		// Warmups and the before phase run multiples of four reads, so the after phase's
+		// i-th read is the getter's (i + 1)-th modulo four.
+		name: "carried-getter",
+		behavior: "continues the getter's own read count across phases",
+		next: (work: number, i: number) => (work + ((i + 1) & 3)) | 0,
+	},
+	{
+		name: "handler-table",
+		behavior: "picks the odd handler for odd indices",
+		next: (work: number, i: number) => (i & 1 ? (work + 5) | 0 : work),
+	},
 ])("$behavior on every read called via $name", ({ name, next }) => {
 	const { seed, program } = caseDrawingLastOf(1, (p) => p.family === "integer");
 	const index = callPaths.findIndex((path) => path.name === name);
@@ -567,6 +584,45 @@ it.each([
 	let expected = work("before");
 	for (let i = 0; i < 5; i++) expected = next(expected, i);
 	expect(work("after")).toBe(expected);
+});
+
+// The warmup loop is the only counted loop with a literal bound.
+const warmsUp = (program: Program) =>
+	/for \(let i = 0; i < \d+; i\+\+\)/.test(program.source);
+// Integer operations throw only after a BigInt transition, and a throwing read leaves the
+// context before its counter moves.
+const completesEveryRead = (program: Program) =>
+	program.family === "integer" && program.transitionKind !== "bigint";
+
+it.each([
+	{
+		name: "labeled-block",
+		behavior: "counts the reads that stay in the labeled block",
+		count: (reads: number) => Math.ceil(reads / 2),
+	},
+	{
+		name: "counted-rethrow",
+		behavior: "counts the signals the inner handler swallows or rethrows",
+		count: (reads: number) => {
+			let counted = 0;
+			for (let turn = 0; turn < reads; turn += 3) counted += turn & 1 ? 4 : 1;
+			return counted;
+		},
+	},
+])("$behavior across both phases of a $name context", ({ name, count }) => {
+	const { seed, program } = caseDrawingLastOf(
+		0,
+		(p) => completesEveryRead(p) && !warmsUp(p),
+	);
+	const index = readContexts.findIndex((context) => context.name === name);
+	const rows = execute(reshaped(seed, program, onlyShape(0, index)), [
+		"measure",
+		"8",
+		"5",
+	]).stderr;
+	const context = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
+	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
 });
 
 it.each([

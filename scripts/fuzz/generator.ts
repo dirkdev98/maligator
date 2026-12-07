@@ -4296,6 +4296,44 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     ${before}return (${operation});
   }`,
 	},
+	{
+		name: "labeled-block",
+		observe: "ctxStayed",
+		render: (before, operation) => `let ctxTurn = 0, ctxStayed = 0;
+  function read() {
+    ${before}let ctxOut;
+    ctxBlock: {
+      ctxOut = (${operation});
+      if (ctxTurn++ & 1) break ctxBlock;
+      ctxStayed++;
+    }
+    return ctxOut;
+  }`,
+	},
+	{
+		// Both handlers rethrow anything but the private signal, so an exception from the
+		// operation reaches the caller unchanged.
+		name: "counted-rethrow",
+		observe: "ctxRethrown",
+		render: (before, operation) => `const ctxSignal = {};
+  let ctxTurn = 0, ctxRethrown = 0;
+  function read() {
+    ${before}let ctxOut;
+    try {
+      try {
+        ctxOut = (${operation});
+        if (ctxTurn++ % 3 === 0) throw ctxSignal;
+      } catch (ctxError) {
+        if (ctxError !== ctxSignal || ctxTurn & 1) throw ctxError;
+        ctxRethrown += 4;
+      }
+    } catch (ctxOuter) {
+      if (ctxOuter !== ctxSignal) throw ctxOuter;
+      ctxRethrown++;
+    }
+    return ctxOut;
+  }`,
+	},
 ];
 
 interface CallPath {
@@ -4444,6 +4482,49 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `ctxDeferred${part}(i)`,
+	},
+	{
+		name: "static-private",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxGate${i} {
+    static #enter(turn) { ctxWork = (ctxWork + turn) | 0; return ${target}(); }
+    static run(index) { return this.#enter(index & 3); }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `CtxGate${part}.run(i)`,
+	},
+	{
+		// The object outlives the phase, so its own counter carries across iterations.
+		name: "carried-getter",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `const ctxCarrier${i} = {
+    reads: 0,
+    get value() { this.reads++; ctxWork = (ctxWork + (this.reads & 3)) | 0; return ${target}(); }
+  };`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxCarrier${part}.value`,
+	},
+	{
+		name: "handler-table",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `const ctxHandlers${i} = {
+    even: () => ${target}(),
+    odd: () => (ctxWork = (ctxWork + 5) | 0, ${target}())
+  };`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxHandlers${part}[i & 1 ? "odd" : "even"]()`,
 	},
 ];
 
@@ -4670,6 +4751,25 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
         ${body}
       }`,
 	},
+	{
+		name: "comma-update",
+		render: (
+			body,
+		) => `for (let i = 0, ctxLeft = iterations; ctxLeft > 0; i++, ctxLeft--) {
+        ${body}
+      }`,
+	},
+	{
+		// Each pass reads at a plain site and then inside a `try` whose `finally` advances
+		// the index.
+		name: "try-paired",
+		render: (body) => `let ctxNext = 0;
+      while (ctxNext < iterations) {
+        { const i = ctxNext++; ${body} }
+        if (ctxNext === iterations) break;
+        try { const i = ctxNext; ${body} } finally { ctxNext++; }
+      }`,
+	},
 ];
 
 interface CarriedForm {
@@ -4745,6 +4845,20 @@ export const expressionForms: ReadonlyArray<CarriedForm> = [
         ctxExpr = (ctxExpr + ctxTerm) | 0;`,
 		observe: "ctxExpr",
 	},
+	{
+		// The patterns destructure fresh literals holding the primitive view, never the
+		// result, which could run getters or iterators. Like the destructuring and spread
+		// contexts, the array pattern relies on the original array iterator. The object
+		// literals have no prototype, so a missing key reaches its default without a
+		// lookup that a scenario could intercept.
+		name: "destructuring-defaults",
+		setup: "let ctxExpr = 0, ctxHead = 0, ctxTail = 0, ctxLow = 0, ctxHigh = 0;",
+		step: (results) => `const ctxView = ${primitiveOf(results[0]!)} | 0;
+        [ctxHead = -1, ctxTail = ctxHead + 2] = i & 1 ? [ctxView] : [];
+        ({ low: ctxLow = i & 7, high: ctxHigh = ctxLow * 2 } = i & 2 ? { __proto__: null, low: ctxView & 15 } : { __proto__: null });
+        ctxExpr = (ctxExpr + ctxHead * 3 + ctxTail + ctxLow + ctxHigh) | 0;`,
+		observe: "ctxExpr",
+	},
 ];
 
 // State the measured loop carries from one iteration to later ones. Index 0 carries none.
@@ -4798,6 +4912,30 @@ export const stateForms: ReadonlyArray<CarriedForm> = [
         }
         ctxState = (ctxState + ctxRecord.value + (ctxRecord.offset ?? 0)) | 0;
         ctxRecord.value = i & 15;`,
+		observe: "ctxState",
+	},
+	{
+		// `&&=` and `||=` take both branches as the mask cycles through zero.
+		name: "logical-record",
+		setup:
+			"let ctxState = 0; const ctxSlots = { __proto__: null, first: null, flag: 0, mask: 1 };",
+		step: (results) => `ctxSlots.first ??= ${primitiveOf(results[0]!)} | 0;
+        ctxSlots.flag ||= i & 3;
+        ctxSlots.mask &&= (ctxSlots.mask + i) & 7;
+        ctxSlots.mask ||= 1 + (i & 1);
+        ctxState = (ctxState * 5 + ctxSlots.first + ctxSlots.flag + ctxSlots.mask) | 0;
+        if ((i & 7) === 7) { ctxSlots.first = null; ctxSlots.flag = 0; }`,
+		observe: "ctxState",
+	},
+	{
+		// Reads the record the previous iteration left, which is `undefined` on every
+		// third iteration and before the first.
+		name: "optional-record",
+		setup: "let ctxState = 0, ctxLatest;",
+		step: (
+			results,
+		) => `ctxState = (ctxState + (ctxLatest?.view ?? 3) + (ctxLatest?.inner?.depth ?? -1)) | 0;
+        ctxLatest = i % 3 === 2 ? undefined : { view: ${primitiveOf(results[0]!)} | 0, inner: i & 1 ? { depth: i & 7 } : undefined };`,
 		observe: "ctxState",
 	},
 ];

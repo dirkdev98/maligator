@@ -890,15 +890,18 @@ Each case also draws a shape around its operations, so the measured code reads m
 like an application than a benchmark:
 
 - the statement or expression context `read()` evaluates the operation in, such as
-  control flow, exception handling, object literals, destructuring, a default
-  parameter, an inherited getter reached through `super`, or closures that share a
-  mutable binding. A read can also pass its result through two calls, with a
-  `finally` block on both the return and throw paths;
+  control flow, a labeled block left early through `break`, exception handling, object
+  literals, destructuring, a default parameter, an inherited getter reached through
+  `super`, or closures that share a mutable binding. A read can also pass its result
+  through two calls, with a `finally` block on both the return and throw paths, or
+  through nested `catch` blocks whose inner one rethrows on some passes to an outer one
+  that counts them;
 - the call path from the measured loop to `read()`, such as helper frames or a
   recursive helper, a call site that varies its receiver or alternates between a
-  base method and its override, a template tag, an optional or spread call, or a
-  closure created per read, including one whose captured binding changes before it
-  runs;
+  base method and its override, a static method that calls a private one, a getter on
+  a long-lived object, an arrow picked from an object of handlers by a computed key, a
+  template tag, an optional or spread call, or a closure created per read, including
+  one whose captured binding changes before it runs;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -911,14 +914,18 @@ like an application than a benchmark:
 - the form of the measured loop, such as a countdown, a loop unrolled by two, a
   `do`-`while` that groups consecutive reads at two call sites and skips the second
   with `continue` on some passes, nested loops left through labeled `break` and
-  `continue`, a `switch` that falls through into a second read site, or indices
-  drained from a generator, each running the same reads in the same order;
+  `continue`, a `switch` that falls through into a second read site, indices drained
+  from a generator, a `for` loop whose update uses the comma operator, or pairs of
+  reads whose second site sits in a `try` whose `finally` advances the index, each
+  running the same reads in the same order;
 - expressions evaluated after the reads, feeding another observed value whose
-  checksum records which branches and short circuits ran and whether a later operand
-  saw an earlier operand's side effect;
+  checksum records which branches, short circuits and destructuring defaults ran and
+  whether a later operand saw an earlier operand's side effect;
 - state carried from one iteration to later ones, such as an accumulator, a ring
-  buffer, a value whose representation switches, or a record that gains or loses an
-  own property midway through each phase.
+  buffer, a value whose representation switches, a record that gains or loses an own
+  property midway through each phase, a record whose fields take logical assignments,
+  or the previous iteration's record, sometimes `undefined`, read through optional
+  chaining.
 
 A shape evaluates the operation once and passes its value or exception through
 unchanged. Consumers, expressions and carried state inspect results only in ways
