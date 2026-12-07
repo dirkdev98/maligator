@@ -132,6 +132,17 @@ describe("static data templates", () => {
 		expect(opcodes).not.toContain("DEFINE_PROPERTY");
 	});
 
+	it("leaves a record of named primitive fields to scalar replacement", () => {
+		const image = compile(
+			"const totals = { number: 0, string: 0, boolean: 0, undefined: 0, object: 0, function: 0, bigint: 0, symbol: 0 }; totals.number += x; totals.string += from; return totals.number + totals.string;",
+		);
+		const opcodes = image.runtime.functions.flatMap((fn) =>
+			fn.instructions.map((instruction) => instruction.opcode),
+		);
+		expect(opcodes).not.toContain("INSTANTIATE_LITERAL_TEMPLATE");
+		expect(opcodes).not.toContain("CREATE_OBJECT_SHAPED");
+	});
+
 	it("rebases index-keyed templates when Test262 batches programs into one image", () => {
 		const image = compile(
 			'return { "200": "OK", "404": "Not Found", name: "codes", "500": "Server Error", rows: { "1": [1], "2": [2] } };',

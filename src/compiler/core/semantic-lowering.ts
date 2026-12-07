@@ -14252,6 +14252,29 @@ function isStaticLiteralTemplate(
 	return true;
 }
 
+/** The most named primitive fields an object literal keeps as a shaped allocation
+ * rather than a template. */
+const MAX_SHAPED_RECORD_LITERAL_FIELDS = 16;
+
+function isShapedRecordLiteral(
+	root: ESTree.ArrayExpression | ESTree.ObjectExpression,
+): boolean {
+	return (
+		root.type === "ObjectExpression" &&
+		root.properties.length <= MAX_SHAPED_RECORD_LITERAL_FIELDS &&
+		root.properties.every((property) => {
+			if (property.type !== "Property") return false;
+			const name = staticPropertyName(property);
+			return (
+				name !== undefined &&
+				!compilerPropertyKeyIsArrayIndex(name) &&
+				property.value.type !== "ObjectExpression" &&
+				property.value.type !== "ArrayExpression"
+			);
+		})
+	);
+}
+
 function appendTemplateNumber(out: Array<number>, value: number): void {
 	if (
 		Number.isInteger(value) &&
@@ -14349,8 +14372,10 @@ function compileLiteralTemplate(
 	}
 
 	// Small literals are cheaper on the ordinary Core path and remain visible to
-	// scalar replacement. Templates target data large enough to reduce code size.
-	if (encoded.length < MIN_LITERAL_TEMPLATE_WORDS) return null;
+	// scalar replacement. Templates target data large enough to reduce code size,
+	// which a record of a few primitive fields is not, whatever its word count.
+	if (encoded.length < MIN_LITERAL_TEMPLATE_WORDS || isShapedRecordLiteral(root))
+		return null;
 
 	const templateOffset = program.literalTemplateData.length;
 	for (let index = 0; index < encoded.length; index++) {
