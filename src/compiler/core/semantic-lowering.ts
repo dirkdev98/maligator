@@ -1707,18 +1707,34 @@ function coreImportedModuleBindings(
 			directImporters.set(dependency.resolvedPath, importers);
 		}
 	}
+	const entry = program.filesByPath.get(graph.entry);
+	const exceptionalOwners = new Set(
+		entry === undefined
+			? []
+			: moduleEvaluationDependencies(program, entry)
+					.filter(
+						(file) =>
+							cyclic.has(file.path) ||
+							(program.cjsImports.get(file.path)?.length ?? 0) > 0,
+					)
+					.map((file) => file.path),
+	);
+	const entryReaders =
+		entry !== undefined && exceptionalOwners.size > 0
+			? completedDependencyReaders(program, graph, entry)
+			: [];
 	const result: Array<CoreImportedModuleBindings> = [];
 	for (const file of program.semantic.files) {
 		if (
 			file.type !== "module" ||
 			file.commonjs ||
-			cyclic.has(file.path) ||
-			graph.modules.get(file.path)?.platform?.evaluation === "side-effect-free" ||
-			(program.cjsImports.get(file.path)?.length ?? 0) > 0
+			graph.modules.get(file.path)?.platform?.evaluation === "side-effect-free"
 		)
 			continue;
 		const importers = new Set<string>();
-		const work = [file.path];
+		const ordered =
+			!cyclic.has(file.path) && (program.cjsImports.get(file.path)?.length ?? 0) === 0;
+		const work = ordered ? [file.path] : [];
 		for (let path = work.pop(); path !== undefined; path = work.pop()) {
 			for (const importer of directImporters.get(path) ?? []) {
 				if (importer === file.path || importers.has(importer)) continue;
@@ -1726,11 +1742,16 @@ function coreImportedModuleBindings(
 				work.push(importer);
 			}
 		}
-		if (importers.size === 0) continue;
+		const readerFunctions = exceptionalOwners.has(file.path) ? entryReaders : [];
+		if (importers.size === 0 && readerFunctions.length === 0) continue;
+		const exported = ordered
+			? undefined
+			: new Set(program.moduleNamespaces.get(file.path)?.map((entry) => entry.exporter));
 		const slots = new Set<number>();
 		for (const [node, binding] of file.nodeToBinding) {
 			if (
 				binding.declarationNode !== node ||
+				(exported !== undefined && !exported.has(binding)) ||
 				binding.imported === true ||
 				binding.kind === "var"
 			)
@@ -1742,9 +1763,38 @@ function coreImportedModuleBindings(
 			result.push({
 				slots: [...slots].sort((left, right) => left - right),
 				importers: [...importers].sort(),
+				...(readerFunctions.length > 0 ? { readerFunctions } : {}),
 			});
 	}
 	return result;
+}
+
+/** Entry functions reachable only after their eager synchronous dependencies returned. */
+function completedDependencyReaders(
+	program: CoreFrontendContext,
+	graph: ModuleGraph,
+	entry: SemanticFile,
+): Array<number> {
+	const evaluator = program.moduleEvaluationBodies.get(entry.path);
+	if (
+		evaluator === undefined ||
+		program.facts.closure.sourceClosure.kind !== "known" ||
+		(program.moduleNamespaces.get(entry.path)?.length ?? 0) > 0 ||
+		program.moduleEvaluationPlan.asynchronous.has(entry.path) ||
+		graph.dynamicImportCandidates?.includes(entry.path) ||
+		[...graph.modules.values()].some((record) =>
+			record.dependencies.some((edge) => edge.resolvedPath === entry.path),
+		)
+	)
+		return [];
+	// Without an incoming edge the entry cannot reenter an evaluating dependency.
+	// Its instantiation wrapper executes earlier and must retain the TDZ checks.
+	const readers = [evaluator];
+	traverseEstree(entry.ast, (node) => {
+		const fn = program.nodeToFunctionCache.get(node);
+		if (fn !== undefined) readers.push(fn.fnIndex);
+	});
+	return readers;
 }
 
 /**

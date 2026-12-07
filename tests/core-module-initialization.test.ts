@@ -154,6 +154,29 @@ describe("module bindings initialized before user code", () => {
 		expect(opcodes).not.toContain("throwIfTdz");
 	});
 
+	it.each([
+		["import", false],
+		["import defer", true],
+	] as const)(
+		"uses the entry's %s evaluation order for a cyclic export",
+		(kind, checked) => {
+			const opcodes = readerOpcodes(
+				{
+					"entry.mjs": `${kind} * as state from "./state.mjs"; function reader() { return state.value; } globalThis.reader = reader;`,
+					"state.mjs": `import "./peer.mjs"; export let value = globalThis.initial;`,
+					"peer.mjs": `import { value } from "./state.mjs"; try { globalThis.early = value; } catch (e) { globalThis.early = e.name; }`,
+				},
+				"locked",
+				"closed",
+			);
+			if (checked) expect(opcodes).toContain("loadPropertyStatic");
+			else {
+				expect(opcodes).toContain("loadGlobal");
+				expect(opcodes).not.toContain("throwIfTdz");
+			}
+		},
+	);
+
 	it("keeps the check in an importer that shares an import cycle with the owner", () => {
 		const opcodes = readerOpcodes({
 			"entry.mjs": entry,

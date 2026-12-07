@@ -31,8 +31,7 @@ import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
 import {
 	coreInitializedCapturedReadMembership,
 	coreInitializedGlobalSlotMembership,
-	coreReadsImportedBindingInitialized,
-	coreReadsModuleBindingInitialized,
+	coreReadsGlobalBindingInitialized,
 } from "./core-compilation.ts";
 import {
 	CORE_CONDITIONAL_VALUE_KIND_ANALYSIS,
@@ -1996,13 +1995,9 @@ const foldRedundantTdzChecks: CoreFunctionPass = {
 			if (cell !== undefined && coreModuleGlobalLoadInitialized(fn, control, cell, load))
 				return true;
 			if (
-				coreReadsModuleBindingInitialized(
+				coreReadsGlobalBindingInitialized(
 					context.compilationContext,
 					item.function,
-					index,
-				) ||
-				coreReadsImportedBindingInitialized(
-					context.compilationContext,
 					fn.metadata.sourcePath,
 					index,
 				)

@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { expect, test } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertResultPass,
+	buildNativeBinary,
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
 	runToStdout,
@@ -53,4 +56,21 @@ test("a rejecting async dependency propagates while an earlier sibling remains p
 		assertResultPass(result);
 		expect(result).toContain("RESULT 1/1");
 	}
+}, 300_000);
+
+test("an entry reads a live cyclic export after an early read throws in its owner graph", () => {
+	const fixture = "tests/local/module-evaluation/cyclic-entry-reader.mjs";
+	const executable = buildNativeBinary({
+		fixture,
+		name: "cyclic-entry-reader",
+		production: true,
+		toolchainBridge: false,
+		config: resolveBuildConfig({
+			engine: { eval: false, realms: false, primordials: "locked" },
+		}),
+		mainFile: HOST_MAIN,
+	});
+	expect(runToStdout(executable)).toBe(
+		execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+	);
 }, 300_000);

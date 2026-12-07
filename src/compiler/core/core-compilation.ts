@@ -167,6 +167,7 @@ export interface CoreInitializedModuleBindingReads {
 export interface CoreImportedModuleBindings {
 	readonly slots: ReadonlyArray<number>;
 	readonly importers: ReadonlyArray<string>;
+	readonly readerFunctions?: ReadonlyArray<number>;
 }
 
 /** Analysis and diagnostics that accompany, but are not part of, canonical SSA. */
@@ -220,28 +221,30 @@ export function coreInitializedGlobalSlotMembership(
 
 const importedModuleBindingReadersBySource = new WeakMap<
 	ReadonlyArray<CoreImportedModuleBindings>,
-	ReadonlyMap<number, ReadonlySet<string>>
+	ReadonlyMap<number, ReadonlySet<string | number>>
 >();
 
 /** Whether a function from the module at `readerPath` always reads `slot` initialized. */
-export function coreReadsImportedBindingInitialized(
+function coreReadsImportedBindingInitialized(
 	context: CoreCompilationContext,
 	readerPath: string,
+	functionIndex: number,
 	slot: number,
 ): boolean {
 	const bindings = context.data.importedModuleBindings;
 	if (bindings === undefined) return false;
 	let readers = importedModuleBindingReadersBySource.get(bindings);
 	if (readers === undefined) {
-		const map = new Map<number, ReadonlySet<string>>();
-		for (const { slots, importers } of bindings) {
-			const set = new Set(importers);
+		const map = new Map<number, ReadonlySet<string | number>>();
+		for (const { slots, importers, readerFunctions } of bindings) {
+			const set = new Set<string | number>([...importers, ...(readerFunctions ?? [])]);
 			for (const bindingSlot of slots) map.set(bindingSlot, set);
 		}
 		readers = map;
 		importedModuleBindingReadersBySource.set(bindings, readers);
 	}
-	return readers.get(slot)?.has(readerPath) === true;
+	const proven = readers.get(slot);
+	return proven !== undefined && (proven.has(readerPath) || proven.has(functionIndex));
 }
 
 const initializedModuleBindingReadsBySource = new WeakMap<
@@ -297,7 +300,7 @@ export function coreReadsGlobalBindingInitialized(
 ): boolean {
 	return (
 		coreReadsModuleBindingInitialized(context, functionIndex, slot) ||
-		coreReadsImportedBindingInitialized(context, sourcePath, slot)
+		coreReadsImportedBindingInitialized(context, sourcePath, functionIndex, slot)
 	);
 }
 
