@@ -1689,14 +1689,25 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
  * A constructor-layout guard whose row already watches this callee. The row is filled
  * only after its site's function-index and chain checks pass, and a mutation of the
  * constructor or its prototype chain clears it, so a hit needs neither check again.
- * A guard that also proves a prototype method keeps the out-of-line realm check.
+ * A guard that also proves a prototype method still compares the callee's realm, which
+ * the row does not record and the out-of-line guard checks before its own hit.
  */
 static inline __attribute__((always_inline)) bool mal_vm_guard_base_constructor_layout_hit(
-    MalVm *vm, MalValue callee, i32 function_index, const MalInlineCache *ic
+    MalVm *vm, MalValue callee, i32 function_index, bool proves_method, const MalInlineCache *ic
 ) {
-    return ic->mode == MAL_IC_MODE_CONSTRUCTOR_LAYOUT &&
-        mal_vm_callee_has_index(vm, callee, function_index) &&
-        ic->obj == &mal_value_to_function_object(callee)->object;
+    if (ic->mode != MAL_IC_MODE_CONSTRUCTOR_LAYOUT ||
+        !mal_vm_callee_has_index(vm, callee, function_index) ||
+        ic->obj != &mal_value_to_function_object(callee)->object) {
+        return false;
+    }
+#if MAL_REALMS
+    if (proves_method && mal_value_to_function_object(callee)->realm != vm->current_realm) {
+        return false;
+    }
+#else
+    (void) proves_method;
+#endif
+    return true;
 }
 
 // Primitive kinds for MAL_IC_MODE_PRIMITIVE_VALUE (0 = not cacheable).

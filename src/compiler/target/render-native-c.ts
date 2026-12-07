@@ -19317,9 +19317,7 @@ class NativeInstructionEmission {
 				const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
 				const guard = `mal_vm_guard_base_constructor_layout(vm, ${callee}, ${functionIndex}, ${instruction.keyStringIndices.length}, (const i32[]){ ${instruction.keyStringIndices.map((index) => this.context.relocation.stringIndex(index)).join(", ")} }, ${instruction.methodStringIndex < 0 ? -1 : this.context.relocation.stringIndex(instruction.methodStringIndex)}, ${instruction.methodFunctionIndex < 0 ? -1 : this.context.relocation.functionIndex(instruction.methodFunctionIndex)}, ${cache})`;
 				return [
-					instruction.methodFunctionIndex < 0
-						? `r${instruction.dst} = mal_vm_guard_base_constructor_layout_hit(vm, ${callee}, ${functionIndex}, ${cache}) || ${guard};`
-						: `r${instruction.dst} = ${guard};`,
+					`r${instruction.dst} = mal_vm_guard_base_constructor_layout_hit(vm, ${callee}, ${functionIndex}, ${instruction.methodFunctionIndex < 0 ? "false" : "true"}, ${cache}) || ${guard};`,
 				];
 			}
 			case "LOAD_CALLEE":
