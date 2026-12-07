@@ -252,7 +252,7 @@ function privatePublication(source: string, register = retained): string {
 }
 
 function beforeCall(source: string, ip: number, start = 0): string {
-	const end = source.indexOf(`MalCompletion call_result_${ip} = mal_vm_call_cached`);
+	const end = source.indexOf(`MalCompletion call_result_${ip} = `);
 	expect(end).toBeGreaterThan(start);
 	return source.slice(start, end);
 }

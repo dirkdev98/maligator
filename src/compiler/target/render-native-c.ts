@@ -10239,11 +10239,41 @@ function emitBody(
 		)
 			methodLoads.add(ip);
 	}
+	const loopCallees = new Set<number>();
+	if (coro === null && !fn.mappedArguments) {
+		for (const [ip, inLoop] of loopInstructions.entries()) {
+			if (!inLoop) continue;
+			const op = fn.instructions[ip]!;
+			if (
+				op.opcode !== "CALL" ||
+				op.callee < 0 ||
+				op.callee >= fn.parameterCount ||
+				reps[op.callee] !== "boxed"
+			)
+				continue;
+			const plan = nativeInstructions[ip];
+			if (
+				plan === undefined ||
+				(plan.kind === "call" && plan.guardedFunctionIndices !== undefined)
+			)
+				loopCallees.add(op.callee);
+		}
+		if (loopCallees.size > 0) {
+			for (let ip = 0; ip < fn.instructions.length; ip++)
+				for (const dst of analysis.writeRegistersAt(ip)) loopCallees.delete(dst);
+			for (const reg of loopCallees) {
+				loopStateDeclarations.push(
+					`const i32 __loop_callee_${reg} = mal_vm_compiled_call_index(vm, r${reg});`,
+				);
+			}
+		}
+	}
 	// Instruction emission consumes the context synchronously; fallbacks copy it.
 	const instructionContext: {
 		-readonly [Key in keyof NativeInstructionContext]: NativeInstructionContext[Key];
 	} = {
 		inactiveRootMaskStatements,
+		loopCallees,
 		nativePlan: undefined,
 		stringConstants,
 		propertyIcCount: fn.propertyIcCount,
@@ -11564,7 +11594,7 @@ function profileDecisionsForInstruction(
 			decisions.push(
 				decision("call.direct-compiled", "guarded", "callee-identity-guard"),
 			);
-		} else if (source.includes("mal_vm_call_cached(")) {
+		} else if (/mal_vm_call_(?:cached|prepared)\(/.test(source)) {
 			decisions.push(
 				decision(
 					`${operation}.runtime-dispatch`,
@@ -11823,6 +11853,7 @@ interface NativeInstructionActions {
 }
 
 interface NativeInstructionContext extends NativeInstructionActions {
+	readonly loopCallees?: ReadonlySet<number>;
 	readonly compactRunOnce?: boolean;
 	readonly compactStaticLoads?: boolean;
 	readonly scalarInputValues?: ReadonlyMap<number, string>;
@@ -16450,15 +16481,18 @@ class NativeInstructionEmission {
 		const resultKind = mode === "direct" ? "undefined" : undefined;
 		const ordinaryThrowCheck =
 			mode === "direct" ? `if (MAL_THREW()) ${this.onThrow()}` : undefined;
-		if (target === undefined)
+		const bodyCounter =
+			input.bodyCall === undefined ? [] : ["MAL_PERF_COUNT(body_entry_calls);"];
+		if (target !== undefined) this.context.onFastTryLookup?.(target, resultKind);
+		const abi =
+			target === undefined ? undefined : this.context.fastTryTargets?.get(target);
+		if (
+			target === undefined ||
+			abi === undefined ||
+			(resultKind !== undefined && abi.result.kind !== resultKind)
+		)
 			return [
-				`MalValue ${value} = ${ordinary};`,
-				...(ordinaryThrowCheck === undefined ? [] : [ordinaryThrowCheck]),
-			];
-		this.context.onFastTryLookup?.(target, resultKind);
-		const abi = this.context.fastTryTargets?.get(target);
-		if (abi === undefined || (resultKind !== undefined && abi.result.kind !== resultKind))
-			return [
+				...bodyCounter,
 				`MalValue ${value} = ${ordinary};`,
 				...(ordinaryThrowCheck === undefined ? [] : [ordinaryThrowCheck]),
 			];
@@ -16503,10 +16537,12 @@ class NativeInstructionEmission {
 			`${this.context.relocation.reference(
 				`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}_full`,
 			)}(${ordinaryArguments})`;
-		const miss =
-			ordinaryThrowCheck === undefined
-				? `${value} = ${full};`
-				: `{ ${value} = ${full}; ${ordinaryThrowCheck} }`;
+		const missSteps = [
+			...bodyCounter,
+			`${value} = ${full};`,
+			...(ordinaryThrowCheck === undefined ? [] : [ordinaryThrowCheck]),
+		];
+		const miss = missSteps.length === 1 ? missSteps[0]! : `{ ${missSteps.join(" ")} }`;
 		return [
 			`MalValue ${value}${reconstructed === undefined ? "" : ` = ${reconstructed}`};`,
 			`if (${guards.length === 0 ? "" : `${guards.join(" || ")} || `}!${call}) ${miss}`,
@@ -17743,6 +17779,16 @@ class NativeInstructionEmission {
 					}),
 				);
 
+		const preparedCallee =
+			this.context.loopCallees?.has(instruction.callee) === true
+				? `__loop_callee_${instruction.callee}`
+				: undefined;
+		const dispatch = (callee: string) => {
+			const operands = `vm, ${callee}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length}`;
+			return preparedCallee === undefined
+				? `mal_vm_call_cached(${operands})`
+				: `mal_vm_call_prepared(${operands}, ${preparedCallee})`;
+		};
 		if (callPlan?.guardedFunctionIndices !== undefined) {
 			nativeCallDecision(
 				this.context.profile,
@@ -17806,12 +17852,7 @@ class NativeInstructionEmission {
 						bodyCall ??
 						`${this.context.relocation.reference(`mal_compiled_${this.context.relocation.stem(target)}${this.suffix}`)}(${ordinaryArguments})`;
 					const invoke = this.compiledCallWithFastPath({
-						target:
-							strict &&
-							callPlan.guardedFunctionIndices!.length === 1 &&
-							this.context.callTransport === undefined
-								? target
-								: undefined,
+						target: strict && transport === undefined ? target : undefined,
 						value,
 						receiver,
 						arguments: args,
@@ -17825,7 +17866,6 @@ class NativeInstructionEmission {
 					return [
 						`${index === 0 ? "if" : "else if"} (${guardedIndex} == ${this.context.relocation.functionIndex(target)}) {`,
 						`  MAL_CALLEE_REALM_ENTER(${guardedCallee});`,
-						...(bodyCall === undefined ? [] : ["  MAL_PERF_COUNT(body_entry_calls);"]),
 						...invoke.map((line) => `  ${line}`),
 						"  MAL_CALLEE_REALM_LEAVE();",
 						`  ${this.throwCheck()}`,
@@ -17844,11 +17884,11 @@ class NativeInstructionEmission {
 			});
 			return [
 				`MalValue ${guardedCallee} = ${this.boxedOperand(instruction.callee)};`,
-				`i32 ${guardedIndex} = MAL_FUNCTION_INDEX_OF(${guardedCallee});`,
+				`i32 ${guardedIndex} = ${preparedCallee === undefined ? `MAL_FUNCTION_INDEX_OF(${guardedCallee})` : preparedCallee};`,
 				...branches,
 				`else {`,
 				"  MAL_PERF_COUNT(guarded_call_misses);",
-				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${guardedCallee}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
+				`  MalCompletion ${tmp} = ${this.profileCall("call", dispatch(guardedCallee))};`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 				`}`,
@@ -17980,7 +18020,6 @@ class NativeInstructionEmission {
 				return [
 					`MalValue ${directCallee} = ${this.boxedOperand(instruction.callee)};`,
 					...functionDeclaration,
-					...(bodyCall === undefined ? [] : ["MAL_PERF_COUNT(body_entry_calls);"]),
 					...this.compiledCallWithFastPath({
 						target:
 							targetIsStrict && this.context.callTransport === undefined
@@ -18079,7 +18118,7 @@ class NativeInstructionEmission {
 			];
 		}
 		return [
-			`MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${this.boxedOperand(instruction.callee)}, ${this.boxedOperand(instruction.thisValue)}, ${argsExpr}, ${args.length})`)};`,
+			`MalCompletion ${tmp} = ${this.profileCall("call", dispatch(this.boxedOperand(instruction.callee)))};`,
 			`if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 			`r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 			this.callPoll(),
@@ -22030,7 +22069,7 @@ function classAccessorCall(
 		!emission.classLayoutsEnabled ||
 		emission.coro !== null ||
 		// Only a generic call pays for the arms; direct and guarded calls are cheaper.
-		!call.some((line) => line.includes("mal_vm_call_cached("))
+		!call.some((line) => /mal_vm_call_(?:cached|prepared)\(/.test(line))
 	)
 		return call;
 	const { ip } = emission;

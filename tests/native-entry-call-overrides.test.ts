@@ -151,7 +151,7 @@ function emit(
 function emitFullCallProbe(
 	abi: NativeFastTryAbi | undefined,
 	arguments_: ReadonlyArray<number> = [1],
-	mode: "guarded" | "direct" = "guarded",
+	mode: "guarded" | "direct" | "multiple" = "guarded",
 	render = emitCompiledFunction,
 	strict = true,
 ) {
@@ -170,9 +170,9 @@ function emitFullCallProbe(
 		lowerNativeFunctionStorage({
 			...native,
 			instructions: [
-				mode === "guarded"
-					? { kind: "call", guardedFunctionIndices: [1] }
-					: { kind: "call", directFunctionIndex: 1 },
+				mode === "direct"
+					? { kind: "call", directFunctionIndex: 1 }
+					: { kind: "call", guardedFunctionIndices: mode === "multiple" ? [2, 1] : [1] },
 				undefined,
 			],
 		}),
@@ -273,6 +273,46 @@ describe("native entry call overrides", () => {
 		});
 		expect(emitted.directEntries[0]!.source).toContain("mal_compiled_1_try(vm,");
 		expect(emitted.source).not.toContain("mal_compiled_1_try(vm,");
+	});
+
+	it.each([false, true])(
+		"reuses a loop callback index only for an unchanged argument (reassigned %s)",
+		(reassigned) => {
+			const callbackLoop: BytecodeFunction = {
+				...fn,
+				instructions: [
+					fn.instructions[0]!,
+					...(reassigned ? [{ opcode: "MOVE" as const, dst: 0, src: 1 }] : []),
+					{ opcode: "JUMP_IF", cond: 2, targetIp: 0 },
+					{ opcode: "RETURN", value: 2 },
+				],
+			};
+			const [plan] = createConservativeNativePlan([callbackLoop]).functions;
+			const source = emitCompiledFunction(
+				lowerNativeFunctionStorage(plan!),
+				0,
+				"",
+				false,
+			)!.source;
+			const resolve = source.indexOf("mal_vm_compiled_call_index(");
+			if (reassigned) {
+				expect(resolve).toBe(-1);
+				expect(source).toContain("mal_vm_call_cached(");
+			} else {
+				expect(resolve).toBeGreaterThan(-1);
+				expect(resolve).toBeLessThan(source.indexOf("L0:;"));
+				expect(source).toContain("mal_vm_call_prepared(");
+			}
+		},
+	);
+
+	it("uses a strict callee's frameless entry on a later guarded arm", () => {
+		const source = emitFullCallProbe({ result: { kind: "boxed" } }, [1], "multiple");
+		const arm = source.indexOf("else if (__guarded_index_0 == 1)");
+		expect(arm).toBeGreaterThan(0);
+		expect(source.slice(arm)).toMatch(
+			/if \(!mal_compiled_1_try\(.*?\)\) __guarded_value_0_1 = mal_compiled_1_full\(/,
+		);
 	});
 
 	it("guards the loaded target before entering the frameless callee of a guarded override", () => {

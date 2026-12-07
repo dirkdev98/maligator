@@ -7,6 +7,7 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import { emitCompiledFunction } from "../../src/compiler/target/render-native-c.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -102,3 +103,21 @@ describe("native direct-entry ABI", () => {
 		expect(hits).toBeGreaterThan(0);
 	});
 });
+
+it("calls opaque loop callbacks with their current receiver, arguments and exception handler", () => {
+	const source = "tests/local/loop-callbacks.mjs";
+	const binary = buildNativeBinary({
+		fixture: source,
+		name: "loop-callbacks",
+		production: true,
+		toolchainBridge: false,
+		config: resolveBuildConfig({
+			engine: { eval: false, realms: false, primordials: "locked" },
+		}),
+		outDir,
+		mainFile: HOST_MAIN,
+	});
+	const expected = execFileSync(process.execPath, [source], { encoding: "utf8" });
+	expect(runToStdout(binary)).toBe(expected);
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+}, 300_000);

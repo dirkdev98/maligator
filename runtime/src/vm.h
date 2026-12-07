@@ -3532,34 +3532,29 @@ MalValue mal_vm_call_cached_value(
     i32 arg_count
 );
 
-static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_dispatch(
-    MalVm *vm,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    bool check_completion
+// A closure keeps its function index for life. The entry table itself can grow or
+// acquire native code when another image is attached, so each call reads its row.
+static inline i32 mal_vm_compiled_call_index(const MalVm *vm, MalValue callee) {
+    if (!mal_value_is_function_object(callee)) return -1;
+    i32 index = mal_function_object_function_index(mal_value_to_function_object(callee));
+    return (u32) index < (u32) vm->function_capacity ? index : -1;
+}
+
+static inline __attribute__((always_inline)) MalCompletion mal_vm_call_prepared(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
+    i32 function_index
 ) {
-    (void) check_completion;
     MalValue value;
 #if !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
-    MalCompiledFunction entry = nullptr;
-    MalFunctionObject *function = nullptr;
-    if (mal_value_is_function_object(callee) &&
-        (!check_completion || vm->completion.kind != MAL_COMPLETION_THROW)) {
-        function = mal_value_to_function_object(callee);
-        i32 function_index = mal_function_object_function_index(function);
-        if ((u32) function_index < (u32) vm->function_capacity) {
-            entry = vm->call_entries[function_index];
-        }
-    }
+    MalCompiledFunction entry = function_index < 0 ? nullptr : vm->call_entries[function_index];
     if (entry != nullptr) {
         MAL_PERF_COUNT(call_cache_probes);
         MAL_PERF_COUNT(call_cache_compiled_dispatches);
-        value = entry(
-            vm, this_value, args, arg_count, mal_value_new_undefined(),
-            function->creation_env, callee, nullptr);
+        value = entry(vm, this_value, args, arg_count, mal_value_new_undefined(),
+            mal_value_to_function_object(callee)->creation_env, callee, nullptr);
     } else
+#else
+    (void) function_index;
 #endif
     {
         value = mal_vm_call_cached_value(vm, callee, this_value, args, arg_count);
@@ -3567,6 +3562,15 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_di
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+}
+
+static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_dispatch(
+    MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
+    bool check_completion
+) {
+    i32 index = check_completion && vm->completion.kind == MAL_COMPLETION_THROW
+        ? -1 : mal_vm_compiled_call_index(vm, callee);
+    return mal_vm_call_prepared(vm, callee, this_value, args, arg_count, index);
 }
 
 /**
