@@ -6386,6 +6386,10 @@ static inline u8 construct_receiver_capacity(
     return target_capacity > capacity ? target_capacity : capacity;
 }
 
+static MalCompletion mal_vm_construct_general(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalNativeFunctionCallback exact_callback);
+
 MalCompletion mal_vm_construct_direct_with_target(
     MalVm *vm,
     i32 expected_function_index,
@@ -6411,7 +6415,7 @@ MalCompletion mal_vm_construct_direct_with_target(
 
     const MalFunction *function = &vm->runtime_image->functions[function_index];
     if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype) {
-        return mal_vm_construct_value_with_target(vm, callee, args, arg_count, new_target);
+        return mal_vm_construct_general(vm, callee, args, arg_count, new_target, nullptr);
     }
 
 #if MAL_REALMS
@@ -6824,6 +6828,21 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_with_native_targ
     }
     if (new_target == callee && mal_value_is_native_function_object(callee)) {
         return mal_vm_construct_native_self(vm, callee, args, arg_count, exact_callback);
+    }
+    // A script function has no construct trap or bound target to resolve, so it takes
+    // the direct path with its own index; that path sends a non-constructor back to
+    // the general one for the TypeError.
+    if (mal_value_is_function_object(callee)) {
+#if MAL_PROFILE && MAL_PERF_STATS
+        i32 saved_profile_site = vm->profile_current_site_id;
+#endif
+        MalCompletion completion = mal_vm_construct_direct_with_target(
+            vm, mal_function_object_function_index(mal_value_to_function_object(callee)),
+            callee, args, arg_count, new_target);
+#if MAL_PROFILE && MAL_PERF_STATS
+        vm->profile_current_site_id = saved_profile_site;
+#endif
+        return completion;
     }
     return mal_vm_construct_general(vm, callee, args, arg_count, new_target, exact_callback);
 }

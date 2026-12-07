@@ -5740,11 +5740,31 @@ MalCompletion mal_vm_op_construct_super_explicit(
     MalValue state, MalValue state_key
 );
 
-/** GetThisBinding for a derived constructor: ReferenceError if `this` is unbound. */
-MalValue mal_vm_op_get_this(MalVm *vm, MalValue this_value);
+void mal_vm_throw_this_before_super(MalVm *vm);
 
-/** Derived-constructor RETURN: non-object → bound `this`; returning pre-super throws. */
-MalValue mal_vm_op_derived_construct_return(MalVm *vm, MalValue value, MalValue this_value);
+/**
+ * GetThisBinding for a derived constructor: `this` is uninitialized (the EMPTY
+ * sentinel) until super() binds it, and reading it before then is a ReferenceError.
+ * Returns the binding, EMPTY on the throw path, which the caller ignores after
+ * checking the completion. Inline, since every `this` read in a derived constructor
+ * takes it.
+ */
+static inline MalValue mal_vm_op_get_this(MalVm *vm, MalValue this_value) {
+    if (__builtin_expect(mal_value_is_empty(this_value), 0)) {
+        mal_vm_throw_this_before_super(vm);
+    }
+    return this_value;
+}
+
+/**
+ * The raw outcome of a derived constructor's return for the compiled [[Construct]]
+ * seam: an explicit object or primitive stays distinguishable, while undefined becomes
+ * the bound `this`, or EMPTY when super() never ran. The construct path raises the
+ * errors either case calls for, so this never throws.
+ */
+static inline MalValue mal_vm_op_derived_construct_return(MalValue value, MalValue this_value) {
+    return mal_value_is_undefined(value) ? this_value : value;
+}
 
 /**
  * `with` statement support, shared by the interpreter op and the native backend.

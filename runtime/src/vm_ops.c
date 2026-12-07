@@ -5839,24 +5839,9 @@ void mal_op_set_this(MalCallable *callable, const MalInstruction *instruction) {
     callable->this_value = callable->registers[instruction->as.set_this.value];
 }
 
-// GetThisBinding for a derived constructor: `this` is uninitialized (the EMPTY
-// sentinel) until super() binds it; reading it before then is a ReferenceError.
-// Shared by the interpreter op and the native backend; returns the binding (EMPTY
-// on the throw path, which the caller ignores after checking the completion).
-MalValue mal_vm_op_get_this(MalVm *vm, MalValue this_value) {
-    if (mal_value_is_empty(this_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-            "Must call super constructor in derived class before accessing 'this'");
-    }
-    return this_value;
-}
-
-// Preserve the raw outcome needed by the compiled [[Construct]] seam: explicit
-// objects/primitives remain distinguishable, while undefined becomes either the
-// bound `this` or EMPTY when super() has not initialized it.
-MalValue mal_vm_op_derived_construct_return(MalVm *vm, MalValue value, MalValue this_value) {
-    (void) vm;
-    return mal_value_is_undefined(value) ? this_value : value;
+__attribute__((cold, noinline)) void mal_vm_throw_this_before_super(MalVm *vm) {
+    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
+        "Must call super constructor in derived class before accessing 'this'");
 }
 
 void mal_op_throw(MalCallable *callable, const MalInstruction *instruction) {

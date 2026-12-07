@@ -224,3 +224,84 @@ fieldResult(
 	() => Reflect.construct(Fields, [5], OptionalFields),
 	OptionalFields.prototype,
 );
+
+// One `new` site whose callee only the runtime knows, so each kind of function takes
+// the generic construct dispatch and its fallbacks.
+class SwappedParent extends Fields {}
+Object.setPrototypeOf(SwappedParent, () => {});
+const dynamicCallees = [
+	["base class", Fields],
+	["derived class", MiddleFields],
+	[
+		"plain function",
+		function Plain(value) {
+			this.value = value;
+		},
+	],
+	["arrow", (value) => value],
+	[
+		"method",
+		{
+			method(value) {
+				return value;
+			},
+		}.method,
+	],
+	["generator", function* generator() {}],
+	["async function", async function asyncFunction() {}],
+	[
+		"getter",
+		Object.getOwnPropertyDescriptor(
+			{
+				get value() {
+					return 1;
+				},
+			},
+			"value",
+		).get,
+	],
+	["bound class", Fields.bind(null, 7)],
+	[
+		"derived without super",
+		class extends Fields {
+			constructor() {}
+		},
+	],
+	[
+		"derived reading this before super",
+		class extends Fields {
+			constructor(value) {
+				this.early = value;
+				super(value);
+			}
+		},
+	],
+	[
+		"derived returning a primitive",
+		class extends Fields {
+			constructor(value) {
+				super(value);
+				return value;
+			}
+		},
+	],
+	["parent that is not a constructor", SwappedParent],
+];
+for (let round = 0; round < 2; round++) {
+	for (const [name, callee] of dynamicCallees) {
+		try {
+			const value = new callee(3);
+			const keys = Object.keys(value);
+			console.log(
+				JSON.stringify([
+					name,
+					keys,
+					keys.map((key) => value[key]),
+					Object.getPrototypeOf(value).constructor.name,
+				]),
+			);
+		} catch (error) {
+			console.log(JSON.stringify([name, error.name]));
+		}
+	}
+}

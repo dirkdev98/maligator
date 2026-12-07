@@ -92,7 +92,7 @@ describe("native constructor completion plans", () => {
 				result === undefined ? undefined : { kind: "return-completion", result },
 			);
 			const helpers = out.c.source.match(/mal_vm_op_derived_construct_return\(/g) ?? [];
-			expect(helpers).toHaveLength(result === "object" ? 1 : 2);
+			expect(helpers).toHaveLength(result === "object" ? 0 : 1);
 		}
 	});
 

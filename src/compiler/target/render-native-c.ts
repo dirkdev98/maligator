@@ -5500,13 +5500,13 @@ function emitCompiledVariant(
 	}
 
 	// Falling off the end returns undefined, which a construction's caller replaces
-	// with `this`. A derived constructor routes through the checked helper instead:
-	// its `this` is bound by super(), and returning before that is a ReferenceError.
+	// with `this`. A derived constructor returns its binding instead: `this` is bound
+	// by super(), and the construct path rejects the EMPTY of a missing super().
 	const fallOff = [
 		directEntry !== undefined
 			? `    ${gcUnlink}return ${zeroOf(directEntry.resultRepresentation)};`
 			: thisSlot >= 0
-				? `    ${gcUnlink}return mal_vm_op_derived_construct_return(vm, MAL_VALUE_UNDEFINED, __gc_slots[${thisSlot}]);`
+				? `    ${gcUnlink}return __gc_slots[${thisSlot}];`
 				: `    ${gcUnlink}return MAL_VALUE_UNDEFINED;`,
 	];
 	// Shared throw-exit: unlink the root frame and leave the compiled frame with the
@@ -19012,18 +19012,14 @@ class NativeInstructionEmission {
 			if (materialize.length === 0) this.elideFramePosition();
 			return [...materialize, `${this.gcUnlink}return ${value};`];
 		}
-		// A derived constructor substitutes the super-bound `this` for a
-		// non-object return, and returning before super() bound it is a
-		// ReferenceError — so route through the checked helper (which can throw).
-		if (this.thisSlot >= 0) {
-			const ret = `derived_ret_${this.ip}`;
+		// A derived constructor substitutes the super-bound `this` for an undefined
+		// return. The construct path raises the ReferenceError for a binding super()
+		// never set and the TypeError for any other primitive.
+		if (this.thisSlot >= 0)
 			return [
 				...materialize,
-				`MalValue ${ret} = mal_vm_op_derived_construct_return(vm, ${value}, ${this.thisRef});`,
-				this.throwCheck(),
-				`${this.gcUnlink}return ${ret};`,
+				`${this.gcUnlink}return mal_vm_op_derived_construct_return(${value}, ${this.thisRef});`,
 			];
-		}
 		// A construction's caller substitutes `this` for a non-object completion
 		// (`mal_vm_compiled_construct_result`), so the return passes it through.
 		if (materialize.length === 0) this.elideFramePosition();
