@@ -205,7 +205,9 @@ describe("native lexical owner lookup contract", () => {
 			expect(source).not.toContain("mal_vm_capture_owner(env,");
 			expect(source).not.toContain("mal_vm_capture_owner_at(");
 			expect(source).not.toContain("mal_vm_capture_owners(");
-			expect(source).not.toContain("__capture_scope = __capture_scope->parent;");
+			expect(source).toMatch(
+				/function_index == -2\) \{\s*MalEnv \*__capture_scope = __closure_captures;\s*__capture_scope = __capture_scope->parent;\s*__capture_owner_5 = __capture_scope;\s*\} else \{\s*MalEnv \*__capture_scope = __closure_captures;\s*__capture_owner_5 = __capture_scope;\s*\}/,
+			);
 		}
 	});
 

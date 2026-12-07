@@ -353,6 +353,39 @@ console.log(
 	JSON.stringify(fromOpenChain(runtimeCount - 2)),
 );
 
+// Closures over per-iteration bindings and bindings of two nested calls. The first
+// nested call directly follows its parent; the last follows other functions, and
+// its closures span two loop scopes.
+function blockAndNestedCallOwners(count, base) {
+	let total = base;
+	function sum(limit) {
+		const pick = total % 3;
+		const later = [];
+		for (let index = 0; index < limit; index++) {
+			later.push(() => (total += index) * 10 + pick);
+		}
+		return later.map((callback) => callback());
+	}
+	const peek = () => total;
+	function grid(limit) {
+		const step = peek() % 4;
+		const later = [];
+		for (let row = 0; row < limit; row++) {
+			for (let column = 0; column < limit; column++) {
+				later.push(() => row * 100 + column * 10 + step + total);
+			}
+		}
+		total++;
+		return later.map((callback) => callback());
+	}
+	return [sum(count), sum(count - 1), grid(count - 1)];
+}
+console.log(
+	"block and nested call owners",
+	JSON.stringify(blockAndNestedCallOwners(runtimeCount, runtimeCount * 11)),
+	JSON.stringify(blockAndNestedCallOwners(runtimeCount - 1, runtimeCount * 13)),
+);
+
 async function awaitedHeads() {
 	const fns = [];
 	for (let i = await 0; i < 2; i++) fns.push(() => i);

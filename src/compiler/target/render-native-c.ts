@@ -724,11 +724,17 @@ function initializeFixedCaptureOwners(
 				`${binding}${captureOwnerName(relocation, owners[0]!)} = mal_env_untag_single_owner(${incoming});`,
 			];
 		const selected = new Set(owners);
+		// The order mal_vm_capture_chain_is_complete proves: a chain that starts at the
+		// innermost block visits the blocks in layout order, then the function owners
+		// innermost first; any other chain visits the layout in reverse.
+		const blocks = layout.filter((owner) => owner < 0);
+		const blockFirstOrder = [...blocks, ...layout.slice(blocks.length).reverse()];
 		const chain = (blockFirst: boolean): Array<string> => {
 			const lines = ["  MalEnv *__capture_scope = __closure_captures;"];
+			const order = blockFirst ? blockFirstOrder : layout.toReversed();
 			let remaining = selected.size;
-			for (let step = 0; step < layout.length; step++) {
-				const owner = layout[blockFirst ? step : layout.length - 1 - step]!;
+			for (let step = 0; step < order.length; step++) {
+				const owner = order[step]!;
 				if (selected.has(owner)) {
 					lines.push(
 						`  ${captureOwnerName(relocation, owner)} = ${step + 1 === layout.length ? "mal_env_untag_single_owner(__capture_scope)" : "__capture_scope"};`,
@@ -751,7 +757,7 @@ function initializeFixedCaptureOwners(
 				(owner) =>
 					`  ${captureOwnerName(relocation, owner)} = __capture_scopes[${layout.indexOf(owner)}];`,
 			),
-			...(layout[layout.length - 2]! < 0
+			...(layout[0]! < 0
 				? [
 						`} else if (__closure_captures->function_index == ${relocation.ownerFunctionIndex(layout[0]!)}) {`,
 						...chain(true),

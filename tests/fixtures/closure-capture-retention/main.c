@@ -271,6 +271,43 @@ static int check_block_over_open_chain(const MalRuntimeImage *image) {
     return 0;
 }
 
+// A loop closure over its block and two function owners keeps the exact creation
+// chain, whether the block's certificate or the block-first walk proves it, and
+// links an owner vector once another scope sits between the block and its owners.
+static int check_block_over_function_chain(const MalRuntimeImage *image, i32 middle, i32 function) {
+    for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
+    MalVm vm;
+    mal_vm_init(&vm, image);
+    MalValue roots[2] = { MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalEnv *base = mal_env_new(&vm, nullptr, 0, 1);
+    base->slots[0] = tracked_object(&vm, 0);
+    MalEnv *inner = mal_env_new(&vm, base, middle, 1);
+    inner->slots[0] = tracked_object(&vm, 1);
+    MalEnv *block = mal_env_new_block(&vm, inner, -1, 1);
+    block->slots[0] = tracked_object(&vm, 2);
+    roots[0] = mal_vm_op_create_function(&vm, function, block);
+    if (mal_value_to_function_object(roots[0])->creation_env != block) return 108;
+    MalEnv *extra = mal_env_new(&vm, inner, 3, 0);
+    MalEnv *separated = mal_env_new_block(&vm, extra, -1, 1);
+    separated->slots[0] = tracked_object(&vm, 3);
+    roots[1] = mal_vm_op_create_function(&vm, function, separated);
+    MalEnv *display = mal_value_to_function_object(roots[1])->creation_env;
+    if (display == separated || mal_vm_capture_owner(display, -1) != separated ||
+        mal_vm_capture_owner(display, middle) != inner ||
+        mal_vm_capture_owner(display, 0) != base) return 109;
+    roots[1] = MAL_VALUE_UNDEFINED;
+    mal_gc_collect(&vm);
+    if (finalized[0] != 0 || finalized[1] != 0 || finalized[2] != 0 || finalized[3] != 1) return 110;
+    roots[0] = MAL_VALUE_UNDEFINED;
+    mal_gc_collect(&vm);
+    if (finalized[0] != 1 || finalized[1] != 1 || finalized[2] != 1) return 111;
+    mal_gc_unroot(&span);
+    mal_vm_free(&vm);
+    return 0;
+}
+
 static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 function) {
     for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
     MalVm vm;
@@ -780,6 +817,8 @@ int main(void) {
     const i32 incomplete_owners[] = { 0, 1, 4, 6 };
     const i32 consecutive_owners[] = { 0, 1 };
     const i32 block_owners[] = { -1, 0 };
+    const i32 block_chain_owners[] = { -1, 0, 1 };
+    const i32 block_walk_owners[] = { -1, 0, 4 };
     const i32 small_owner[] = { 12 };
     const MalClosureCaptureValue captured_values[] = { { 1, 0 }, { 1, 2 } };
     const MalClosureCaptureValue uninitialized_value[] = { { 1, 1 } };
@@ -792,6 +831,8 @@ int main(void) {
     const MalClosureCaptureLayout incomplete = { .owners = incomplete_owners };
     const MalClosureCaptureLayout consecutive = { .owners = consecutive_owners };
     const MalClosureCaptureLayout block = { .owners = block_owners };
+    const MalClosureCaptureLayout block_chain = { .owners = block_chain_owners };
+    const MalClosureCaptureLayout block_walk = { .owners = block_walk_owners };
     const MalClosureCaptureLayout values = {
         .owners = captured_owner, .values = captured_values, .value_count = countof(captured_values)
     };
@@ -804,7 +845,7 @@ int main(void) {
     const MalClosureCaptureLayout mixed = {
         .owners = captured_owners, .values = mixed_values, .value_count = countof(mixed_values)
     };
-    MalFunction functions[15];
+    MalFunction functions[17];
     for (usize i = 0; i < countof(functions); i++) {
         functions[i] = mal_runtime_image.functions[0];
         functions[i].closure_captures = i == 2 ? &single : i == 3 ? &multiple : i == 5 ? &all : &empty;
@@ -829,6 +870,10 @@ int main(void) {
     functions[13].closure_capture_owner_count = countof(captured_owners);
     functions[14].closure_captures = &block;
     functions[14].closure_capture_owner_count = countof(block_owners);
+    functions[15].closure_captures = &block_chain;
+    functions[15].closure_capture_owner_count = countof(block_chain_owners);
+    functions[16].closure_captures = &block_walk;
+    functions[16].closure_capture_owner_count = countof(block_walk_owners);
     MalRuntimeImage image = mal_runtime_image;
     image.functions = functions;
     image.function_count = countof(functions);
@@ -841,6 +886,8 @@ int main(void) {
     if (result == 0) result = check_complete_chain(&image, 1, 8);
     if (result == 0) result = check_complete_chain(&image, -1, 14);
     if (result == 0) result = check_block_over_open_chain(&image);
+    if (result == 0) result = check_block_over_function_chain(&image, 1, 15);
+    if (result == 0) result = check_block_over_function_chain(&image, 4, 16);
     if (result == 0) result = check_lookup_and_reexport(&image);
     if (result == 0) result = check_fallback_vector_ownership(&image);
     if (result == 0) result = check_snapshot(&image);
