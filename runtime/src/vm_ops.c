@@ -2222,7 +2222,7 @@ void mal_op_create_null(MalCallable *callable, const MalInstruction *instruction
 
 // Resolve a sorted unique selection in one traversal. No allocation or safepoint.
 bool mal_vm_capture_owners(MalEnv *source_env, const i32 *owners, i32 count, MalEnv **scopes) {
-    // Complete lexical layouts already have reverse-sorted owners. Fill them
+    // Function-only chains have reverse-sorted owners. Fill their rows
     // directly; sparse, shadowed, and vector layouts use the general merge below.
     MalEnv *ordered = source_env;
     for (i32 i = count - 1; i >= 0 && ordered != nullptr; i--) {
@@ -2298,7 +2298,12 @@ static bool mal_vm_capture_chain_is_complete(MalEnv *env, const i32 *owners, i32
     }
     // Chain tracing retains exactly these owners; a tagged tail bounds traversal
     // without retaining an inline display's function object or any skipped scope.
-    for (i32 index = count - 1; index >= 0; index--) {
+    // Nested block IDs decrease. A block chain that ends in at most one function
+    // scope can therefore follow the capture layout from first to last.
+    bool block_first = count > 1 && owners[count - 2] < 0 && env != nullptr &&
+        !mal_env_is_single_owner(env) && env->function_index == owners[0];
+    for (i32 step = 0; step < count; step++) {
+        i32 index = block_first ? step : count - 1 - step;
         if (env == nullptr) return false;
         bool terminal = mal_env_is_single_owner(env);
         MalEnv *scope = terminal ? mal_env_untag_single_owner(env) : env;
@@ -2307,7 +2312,7 @@ static bool mal_vm_capture_chain_is_complete(MalEnv *env, const i32 *owners, i32
                 !scope->compact_parent || scope->function_index != owners[index]) {
             return false;
         }
-        if (terminal) return index == 0;
+        if (terminal) return step + 1 == count;
         env = scope->parent;
     }
     return env == nullptr;

@@ -241,7 +241,7 @@ static int check_single_owner_frame(const MalRuntimeImage *image) {
     return 0;
 }
 
-static int check_consecutive_owners(const MalRuntimeImage *image) {
+static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 function) {
     for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
     MalVm vm;
     mal_vm_init(&vm, image);
@@ -250,18 +250,18 @@ static int check_consecutive_owners(const MalRuntimeImage *image) {
     mal_gc_root(&span, roots, countof(roots));
     MalEnv *base = mal_env_new(&vm, nullptr, 0, 1);
     base->slots[0] = tracked_object(&vm, 0);
-    MalEnv *selected = mal_env_new(&vm, mal_env_tag_single_owner(base), 1, 1);
+    MalEnv *selected = mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
     selected->slots[0] = tracked_object(&vm, 1);
-    roots[0] = mal_vm_op_create_function(&vm, 8, selected);
-    if (base->compact_chain_length != 1 || selected->compact_chain_length != 2 ||
+    roots[0] = mal_vm_op_create_function(&vm, function, selected);
+    if (base->compact_chain_length != 1 || (inner >= 0 && selected->compact_chain_length != 2) ||
         mal_value_to_function_object(roots[0])->creation_env != selected) return 51;
     MalEnv *extra = mal_env_new(&vm, selected, 3, 1);
     extra->slots[0] = tracked_object(&vm, 2);
-    roots[1] = mal_vm_op_create_function(&vm, 8, extra);
+    roots[1] = mal_vm_op_create_function(&vm, function, extra);
     MalEnv *display = mal_value_to_function_object(roots[1])->creation_env;
     if (extra->compact_chain_length != 0 || display == extra ||
         mal_vm_capture_owner(display, 0) != base ||
-        mal_vm_capture_owner(display, 1) != selected) return 52;
+        mal_vm_capture_owner(display, inner) != selected) return 52;
     roots[0] = MAL_VALUE_UNDEFINED;
     mal_gc_collect(&vm);
     if (finalized[0] != 0 || finalized[1] != 0 || finalized[2] != 1) return 53;
@@ -744,6 +744,7 @@ int main(void) {
     const i32 all_owners[] = { 0, 1, 4 };
     const i32 incomplete_owners[] = { 0, 1, 4, 6 };
     const i32 consecutive_owners[] = { 0, 1 };
+    const i32 block_owners[] = { -1, 0 };
     const i32 small_owner[] = { 12 };
     const MalClosureCaptureValue captured_values[] = { { 1, 0 }, { 1, 2 } };
     const MalClosureCaptureValue uninitialized_value[] = { { 1, 1 } };
@@ -755,6 +756,7 @@ int main(void) {
     const MalClosureCaptureLayout all = { .owners = all_owners };
     const MalClosureCaptureLayout incomplete = { .owners = incomplete_owners };
     const MalClosureCaptureLayout consecutive = { .owners = consecutive_owners };
+    const MalClosureCaptureLayout block = { .owners = block_owners };
     const MalClosureCaptureLayout values = {
         .owners = captured_owner, .values = captured_values, .value_count = countof(captured_values)
     };
@@ -767,7 +769,7 @@ int main(void) {
     const MalClosureCaptureLayout mixed = {
         .owners = captured_owners, .values = mixed_values, .value_count = countof(mixed_values)
     };
-    MalFunction functions[14];
+    MalFunction functions[15];
     for (usize i = 0; i < countof(functions); i++) {
         functions[i] = mal_runtime_image.functions[0];
         functions[i].closure_captures = i == 2 ? &single : i == 3 ? &multiple : i == 5 ? &all : &empty;
@@ -790,6 +792,8 @@ int main(void) {
     functions[12].captured_count = 1;
     functions[13].closure_captures = &mixed;
     functions[13].closure_capture_owner_count = countof(captured_owners);
+    functions[14].closure_captures = &block;
+    functions[14].closure_capture_owner_count = countof(block_owners);
     MalRuntimeImage image = mal_runtime_image;
     image.functions = functions;
     image.function_count = countof(functions);
@@ -799,7 +803,8 @@ int main(void) {
     int result = check_retention(&image);
     if (result == 0) result = check_wide_root_masks(&image);
     if (result == 0) result = check_single_owner_frame(&image);
-    if (result == 0) result = check_consecutive_owners(&image);
+    if (result == 0) result = check_complete_chain(&image, 1, 8);
+    if (result == 0) result = check_complete_chain(&image, -1, 14);
     if (result == 0) result = check_lookup_and_reexport(&image);
     if (result == 0) result = check_fallback_vector_ownership(&image);
     if (result == 0) result = check_snapshot(&image);

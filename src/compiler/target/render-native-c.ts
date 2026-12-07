@@ -722,16 +722,22 @@ function initializeFixedCaptureOwners(
 				`${binding}${captureOwnerName(relocation, owners[0]!)} = mal_env_untag_single_owner(${incoming});`,
 			];
 		const selected = new Set(owners);
-		const chain: Array<string> = [];
-		const last = layout.indexOf(owners[0]!);
-		for (let index = layout.length - 1; index >= last; index--) {
-			const owner = layout[index]!;
-			if (selected.has(owner))
-				chain.push(
-					`  ${captureOwnerName(relocation, owner)} = ${index === 0 ? "mal_env_untag_single_owner(__capture_scope)" : "__capture_scope"};`,
-				);
-			if (index > last) chain.push("  __capture_scope = __capture_scope->parent;");
-		}
+		const chain = (blockFirst: boolean): Array<string> => {
+			const lines = ["  MalEnv *__capture_scope = __closure_captures;"];
+			let remaining = selected.size;
+			for (let step = 0; step < layout.length; step++) {
+				const owner = layout[blockFirst ? step : layout.length - 1 - step]!;
+				if (selected.has(owner)) {
+					lines.push(
+						`  ${captureOwnerName(relocation, owner)} = ${step + 1 === layout.length ? "mal_env_untag_single_owner(__capture_scope)" : "__capture_scope"};`,
+					);
+					if (--remaining === 0) break;
+				}
+				lines.push("  __capture_scope = __capture_scope->parent;");
+			}
+			return lines;
+		};
+
 		return [
 			...(declare
 				? owners.map((owner) => `MalEnv *${captureOwnerName(relocation, owner)};`)
@@ -743,9 +749,14 @@ function initializeFixedCaptureOwners(
 				(owner) =>
 					`  ${captureOwnerName(relocation, owner)} = __capture_scopes[${layout.indexOf(owner)}];`,
 			),
+			...(layout[layout.length - 2]! < 0
+				? [
+						`} else if (__closure_captures->function_index == ${relocation.ownerFunctionIndex(layout[0]!)}) {`,
+						...chain(true),
+					]
+				: []),
 			"} else {",
-			"  MalEnv *__capture_scope = __closure_captures;",
-			...chain,
+			...chain(false),
 			"}",
 		];
 	}
