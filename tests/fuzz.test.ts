@@ -994,6 +994,12 @@ it("deduplicates a finding across shards and after an issue was filed", () => {
 	]);
 });
 
+it("deduplicates a three-operation finding after its issue was filed", () => {
+	expect(decisions([issue(tripleSeed)], report(tripleSeed))).toEqual([
+		{ action: "duplicate", number: tripleSeed },
+	]);
+});
+
 it("records a closed signature as a recurrence", () => {
 	expect(decisions([issue(2, "closed")], report(2))).toEqual([
 		{ action: "recurrence", number: 2 },

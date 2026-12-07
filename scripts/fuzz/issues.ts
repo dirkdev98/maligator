@@ -68,7 +68,7 @@ export function marker(issue: Issue): Repro | undefined {
 			value.seed >= 0 &&
 			value.seed <= 0xffffffff &&
 			Array.isArray(value.recipe) &&
-			value.recipe.length <= 32 &&
+			value.recipe.length <= 128 &&
 			value.recipe.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
 		) {
 			return {
