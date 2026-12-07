@@ -104,8 +104,9 @@ typedef struct MalVmFrame MalVmFrame;
  * buffers, guarded by `mal_gc_marking_active` so the call folds out off-cycle. */
 void mal_gc_satb_shade_frame(MalVmFrame *frame);
 
-/* A GC-consistent point where this mutator's roots are enumerable. */
-void mal_gc_safepoint(MalVm *vm);
+/* The mutator publishes its roots before service. Keep the collector and scheduler
+ * out of generated loops even when link-time optimization sees their bodies. */
+__attribute__((cold, noinline)) void mal_gc_safepoint(MalVm *vm);
 
 /* Preemption hook. Null in a plain
  * run; the scheduler installs one so a safepoint can yield the running fiber (a context switch is

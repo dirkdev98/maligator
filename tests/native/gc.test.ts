@@ -175,6 +175,14 @@ describe("targeted GC unit tests", () => {
 					);
 					expect(cycles).toBeGreaterThan(0);
 					expect(cycleAllocation).toBeGreaterThan(0);
+					const peakLive = Number(
+						result.stderr.match(/\bpeak_live_bytes=(\d+)/)?.[1] ?? 0,
+					);
+					const allocated = Number(
+						result.stderr.match(/\ballocated_bytes=(\d+)/)?.[1] ?? 0,
+					);
+					expect(peakLive).toBeGreaterThan(0);
+					expect(peakLive).toBeLessThan(allocated / 2);
 				});
 			}
 
