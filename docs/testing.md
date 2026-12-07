@@ -932,8 +932,9 @@ like an application than a benchmark:
   initializer of an object constructed per read, an instance constructed per read whose
   constructor body assigns the read's value and other fields, which the caller reads
   back directly or through a prototype method, including one whose field initializers
-  first give those fields defaults, a default parameter initializer, including one in a
-  destructured parameter, a template tag, an optional or spread call, a helper that
+  first give those fields defaults and one that a helper keeps in a local and reads a
+  field of before calling the method, a default parameter initializer, including one in
+  a destructured parameter, a template tag, an optional or spread call, a helper that
   gathers extra arguments into a rest parameter, a helper whose block calls a function
   it declares further down, a named function expression that recurses through its own
   name, a closure created per read, including one whose captured binding changes before

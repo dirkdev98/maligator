@@ -5175,10 +5175,11 @@ export const callPaths: ReadonlyArray<CallPath> = [
 // generator delegating through `yield*` stay out: each passed the warm slowdown bar on
 // its own, because Maligator constructs and calls them several times slower than Node.
 // So does an instance a base class declared in the case's function constructs per read
-// and then keeps in a local whose field the caller reads before calling its method,
-// stores past the read or holds across reads: Maligator allocates it and reaches its
-// fields and method through property caches, while it scalar-replaces an instance whose
-// fields the call site reads back or whose prototype method it calls right away.
+// and then stores past the read, such as the latest instance in a scenario binding, or
+// holds across reads: Maligator allocates it and reaches its fields and method through
+// property caches, while it scalar-replaces an instance that stays in the reading frame,
+// whose fields the call site reads back or whose prototype method it calls, right away
+// or after reading one of its fields from a local.
 export const laterCallPaths: ReadonlyArray<CallPath> = [
 	callPaths[0]!,
 	{
@@ -5300,6 +5301,34 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `new CtxEntry${part}(i).value`,
+	},
+	{
+		// The helper reads a field of the instance it keeps in a local before calling its
+		// prototype method, so a read that throws reaches neither and leaves `ctxWork`
+		// unchanged.
+		name: "held-local",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxHeld${i} {
+    constructor(index) {
+      this.index = index;
+      this.value = ${target}();
+    }
+    settle() {
+      ctxWork = (ctxWork + (this.index & 7)) | 0;
+      return this.value;
+    }
+  }
+  function ctxHold${i}(index) {
+    const ctxJob = new CtxHeld${i}(index);
+    ctxWork = (ctxWork + (ctxJob.index & 1)) | 0;
+    return ctxJob.settle();
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxHold${part}(i)`,
 	},
 ];
 

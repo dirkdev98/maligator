@@ -608,6 +608,25 @@ it("replays a catch-destructure, initialized-fields, mode-switch recipe with its
 	);
 });
 
+it("replays a block-function, held-local, catch-bound recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		4055616904,
+		[
+			46, 0, 3, 0, 41, 23, 0, 4, 13, 0, 1, 0, 0, 0, 0, 4, 0, 4, 28, 1, 0, 0, 0, 0, 1, 1,
+			0, 0, 2, 7, 1, 2,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in block-function, called via held-local, consumed by keyed-tally, in a catch-bound loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"6326f3237ad298acfb7e3205f6bd01c10569a1d3c408d5e3121f57d87d86ca5e",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"641fb276a38219ad87caac0c84215ca6eadc58bc5db37df4b6200e7d6a2be37d",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(
