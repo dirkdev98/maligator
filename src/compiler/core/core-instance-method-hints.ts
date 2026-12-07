@@ -815,6 +815,51 @@ interface GetterOwner {
 	prototype?: GetterOwner;
 }
 
+/**
+ * The class constructor each function's `this` holds when every use of its closures
+ * calls them with that constructor as the receiver. A class definition calls its
+ * static initializer this way, so `new this()` in a static block or static field
+ * constructs the class itself.
+ */
+function classReceivers(program: CoreProgram): Map<CoreFunctionId, CoreFunctionId> {
+	const receivers = new Map<CoreFunctionId, CoreFunctionId | null>();
+	const createFunction = [coreOpcodeId(Op.createFunction)];
+	for (const id of program.functionIds()) {
+		const fn = program.function(id);
+		for (const create of fn.opcodeSites().instructions(createFunction)) {
+			const closure = fn.kernel.resultAt(fn.kernel.instructionResultStart(create));
+			const target = coreDirectCreatedFunction(fn, closure);
+			if (target === undefined || program.function(target).metadata.lexicalThis) continue;
+			let owner = receivers.get(target);
+			for (
+				let use = fn.kernel.valueFirstUse(closure);
+				use >= 0 && owner !== null;
+				use = fn.kernel.useNext(use)
+			) {
+				if (!fn.kernel.useLive(use)) continue;
+				const call = fn.kernel.useInstruction(use);
+				const receiver =
+					fn.instructionCode(call) === Op.call && fn.kernel.useOperand(use) === 0
+						? coreDirectCreatedFunction(
+								fn,
+								fn.kernel.operandAt(fn.kernel.instructionOperandStart(call) + 1),
+							)
+						: undefined;
+				owner =
+					receiver !== undefined &&
+					program.function(receiver).metadata.isClassConstructor &&
+					(owner === undefined || owner === receiver)
+						? receiver
+						: null;
+			}
+			receivers.set(target, owner ?? null);
+		}
+	}
+	const fixed = new Map<CoreFunctionId, CoreFunctionId>();
+	for (const [target, owner] of receivers) if (owner !== null) fixed.set(target, owner);
+	return fixed;
+}
+
 /** Receiver provenance only nominates a callee. Unknown writes may change it before the guarded call. */
 function accessorReceiverHints(
 	program: CoreProgram,
@@ -825,11 +870,15 @@ function accessorReceiverHints(
 	const cells = new Map<string, GetterOwner | null>();
 	const setPrototype = [coreOpcodeId(Op.setPrototype)];
 	const storeCell = [coreOpcodeId(Op.storeCaptured), coreOpcodeId(Op.storeGlobal)];
+	const thisClasses = classReceivers(program);
 	const classOf = (fn: CoreFunctionStore, value: CoreValueId) => {
 		const direct = coreDirectCreatedFunction(fn, value);
 		if (direct !== undefined) return direct;
 		const def = movedDefinition(fn, value);
-		return def === undefined ? undefined : constructors.get(cellKey(fn, def) ?? "");
+		if (def === undefined) return undefined;
+		return fn.instructionCode(def) === Op.loadThis
+			? thisClasses.get(fn.id)
+			: constructors.get(cellKey(fn, def) ?? "");
 	};
 	const ownerOf = (
 		fn: CoreFunctionStore,

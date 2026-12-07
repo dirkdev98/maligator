@@ -48,7 +48,7 @@ describe("class accessor calls", () => {
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	}, 600000);
-	it("resolves same-name getters from constructed, literal and super receivers", () => {
+	it("resolves same-name getters from constructed, literal, super and static-initializer receivers", () => {
 		const fixture = "tests/local/receiver-getters.mjs";
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
@@ -56,7 +56,7 @@ describe("class accessor calls", () => {
 			outDir,
 		});
 		const { runtime, native } = pair.programImage;
-		for (const name of ["readView", "readCounter", "parentAmount"]) {
+		for (const name of ["readView", "readCounter", "parentAmount", "readGauge"]) {
 			const fn = native.functions.find(
 				({ body }) =>
 					String.fromCharCode(

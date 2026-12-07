@@ -68,3 +68,25 @@ function makeReader(offset) {
 }
 const captured = [makeReader(2), makeReader(7)];
 console.log(captured.map((read) => read()).join(","));
+
+let gauge;
+class Gauge extends Base {
+	static {
+		gauge = new this();
+	}
+	get amount() {
+		return super.amount + 2;
+	}
+}
+gauge.offset = 5;
+function readGauge() {
+	return gauge.amount;
+}
+console.log(readGauge());
+Object.defineProperty(Gauge.prototype, "amount", {
+	get() {
+		return this.offset * 10;
+	},
+	configurable: true,
+});
+console.log(readGauge());
