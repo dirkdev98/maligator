@@ -890,8 +890,10 @@ Promise cases time each operation through settlement of both branches and its
 queued microtask. They record completion order and settled values. An early exit
 from an async generator includes its awaited cleanup in the phase timing. Stream
 cases await the collecting pipeline or read the iterator to completion before
-recording its chunks. Combined cases run both families in each iteration and
-change only the left family's state between phases.
+recording its chunks. Most cases combine two or three operations from different
+families, each with its own read site and shape, in each iteration of the one measured
+loop, behind the same call path. Only the first operation's state changes between
+phases, and each operation's observations carry its own label.
 
 Each case also draws a shape around its operations, so the measured code reads more
 like an application than a benchmark:
@@ -904,10 +906,13 @@ like an application than a benchmark:
   nested blocks whose closures capture the bindings an inner block shadows, a
   `for (;;)` loop left through a labeled `break` from a `switch` inside it, an
   `if`/`else if` chain over a counter, or a block that declares a new class whose
-  method evaluates the operation. A read can also pass its result through two calls,
-  with a `finally` block on both the return and throw paths, through nested `catch`
-  blocks whose inner one rethrows on some passes to an outer one that counts them, or
-  through a thrown record that a `catch` clause destructures;
+  method evaluates the operation, or a read function that first runs deterministic
+  scaffolding: branches over a counter, local records, a short bounded loop and a
+  nested helper call, enough to cross Core's inline and fast-entry limits. A read can
+  also pass its result through two calls, with a `finally` block on both the return and
+  throw paths, through nested `catch` blocks whose inner one rethrows on some passes to
+  an outer one that counts them, or through a thrown record that a `catch` clause
+  destructures;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
@@ -920,8 +925,10 @@ like an application than a benchmark:
   changes before it runs and one kept in a small ring and called two reads later, an
   arrow from a table that calls such a closure, so one read passes two closure paths, a
   private method reached through a `#field in` brand check, a site that alternates
-  between two helpers that read in different statement contexts, or a call site picked
-  by the previous read's result;
+  between two helpers that read in different statement contexts, a call site picked
+  by the previous read's result, a helper that runs the same kind of scaffolding before
+  it reads, or a method call site that cycles through more classes and object literal
+  shapes than Core inlines candidates for or a cache row keeps layouts of;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -969,14 +976,25 @@ another function and call paths that call `read()` with another receiver. Each s
 choice keeps its plain option half the time, and the async path, expressions and carried
 state three quarters of the time, so a case usually wraps its operation in a few kinds of
 code, and plain or near-plain cases, where a slow operation shows its full ratio, keep
-a share. A read that draws a context can nest up to two more around it, each less
-likely than the last, unless its operation depends on its receiver or frame. A shape
+a share. About a third of cases keep a single operation for the same reason. A read
+that draws a context can nest up to three more around it, each less likely than the
+last, unless its operation depends on its receiver or frame. A shape
 such as `read in try-finally inside class-method` names the layers from the operation
 outward. The work stays under the slowdown bars on its own, so a slowdown points at
-the operation or its shape. Reduction drops the shape choices and nesting layers a
-disagreement or slowdown doesn't need. Plain-shape findings keep the signatures of
-cases filed before shapes existed; any other shape adds its label to the signature
-and to the issue title.
+the operation or its shape. Reduction drops the operations, shape choices and nesting
+layers a disagreement or slowdown doesn't need, and shrinks scaffolding and receiver
+sites to their smallest size. Issue titles and signatures name every operation that
+remains. Plain single-operation findings keep the signatures of cases filed before
+shapes existed; any other shape adds its label to the signature and to the issue
+title.
+
+Named bounds in the [generator](../scripts/fuzz/generator.ts) limit how big a program
+gets: operations per case, scaffolding statements per helper, receiver types per call
+site and read layers around one operation. Each bound has a current step, which the
+generator draws within, and a fixed ceiling that a later step may reach but never
+pass. The fuzzer looks for disagreements and slowdowns in code that reads like an
+application, so a slowdown must stay attributable to what the case runs and a case
+must stay fast enough for a few hundred per run; it is not a benchmark suite.
 
 The [built-in manifest](../scripts/fuzz/builtins/manifest.ts) pairs ECMA-262 members
 with receivers and argument roles. The same seed selects a member, its inputs and the

@@ -3941,14 +3941,102 @@ async function roundTripChunks() {
 export const maxPhaseIterations = 262144;
 export const familyNames = [...families.map((family) => family.name), "combined"];
 
+/**
+ * How big a generated program may get. The fuzzer looks for disagreements and slowdowns
+ * in code that reads like an application, so a slowdown must stay attributable to what
+ * the case runs and a case must stay fast enough for a few hundred per run; it is not a
+ * benchmark suite. `programSize` holds the current step and grows only in steps, and
+ * never past `programSizeCeiling`.
+ */
+export interface ProgramSize {
+	// Operations interleaved in the one measured loop.
+	operations: number;
+	// Statements of deterministic scaffolding in one helper or read function.
+	scaffoldingStatements: number;
+	// Classes and object shapes one call site alternates between.
+	receiverTypes: number;
+	// Read contexts nested around one operation.
+	readLayers: number;
+}
+export const programSizeCeiling: ProgramSize = {
+	operations: 4,
+	scaffoldingStatements: 40,
+	receiverTypes: 8,
+	readLayers: 5,
+};
+export const programSize: ProgramSize = {
+	operations: 3,
+	scaffoldingStatements: 25,
+	receiverTypes: 6,
+	readLayers: 4,
+};
+
+// Total operation counts drawn uniformly: a third of cases keep one operation, and a
+// third operation comes up half as often as a second.
+const operationCounts = [1, 1, 1, 2, 2, 2, 2, 3, 3].filter(
+	(count) => count <= programSize.operations,
+);
+// Scaffolding is drawn in whole groups of `scaffoldingKinds`, so each record a statement
+// reads exists; the smallest still crosses Core's inline and fast-entry limits.
+const scaffoldingSizes = [10, 15, 20, 25].filter(
+	(count) => count <= programSize.scaffoldingStatements,
+);
+const receiverCounts = [5, 6].filter((count) => count <= programSize.receiverTypes);
+// A nesting read draws its outermost layer one time in sixteen.
+const outerLayerPlain = 0.9375;
+
+/** The sizes a program's scaffolded helpers and wide receiver sites draw. */
+export interface ScaffoldSize {
+	statements: number;
+	receivers: number;
+}
+const smallestScaffold: ScaffoldSize = {
+	statements: scaffoldingSizes[0]!,
+	receivers: receiverCounts[0]!,
+};
+
+const scaffoldingKinds: ReadonlyArray<(k: number, index: string, mix: string) => string> =
+	[
+		(k, index) => `ctxAcc = (ctxAcc + ${k} * (${index} & 3)) | 0;`,
+		(k, index) =>
+			`if ((${index} + ${k}) & 1) ctxAcc = (ctxAcc ^ ${k * 7}) | 0;
+    else ctxAcc = (ctxAcc + ${k}) | 0;`,
+		(k) => `const ctxRecord${k} = { low: ctxAcc & 15, high: (ctxAcc >>> 4) & 15 };`,
+		(k) =>
+			`for (let ctxK = 0; ctxK < ${2 + (k % 3)}; ctxK++) ctxAcc = (ctxAcc * 3 + ctxK + ctxRecord${k - 1}.low) | 0;`,
+		(k, index, mix) => `switch ((ctxAcc + ${index}) & 3) {
+      case 0: ctxAcc = (ctxAcc + ${k}) | 0; break;
+      case 1: ctxAcc = (ctxAcc - ctxRecord${k - 2}.high) | 0; break;
+      default: ctxAcc = ${mix}(ctxAcc, ${k});
+    }`,
+	];
+
+/**
+ * Deterministic work that makes the enclosing function too big to inline or to enter
+ * through a fast entry: branches over a counter, local records, a short bounded loop and
+ * a call to `mix`, a nested helper `scaffoldMix` declares. It reads only `index` and its
+ * own locals and folds into `ctxAcc`, which the caller declares and observes.
+ */
+function scaffolding(statements: number, index: string, mix: string) {
+	return Array.from({ length: statements }, (_, k) =>
+		scaffoldingKinds[k % scaffoldingKinds.length]!(k, index, mix),
+	).join("\n    ");
+}
+
+function scaffoldMix(mix: string) {
+	return `function ${mix}(acc, k) { return (acc * 31 + k) | 0; }`;
+}
+
 interface ReadContext {
 	name: string;
+	// Names the context's size in the shape label.
+	label?: (size: ScaffoldSize) => string;
 	// Evaluates the operation in a function other than `read`, which rebinds `this`,
 	// `arguments`, `new.target` and a direct eval's scope.
 	moves?: true;
 	// Bookkeeping the context keeps beside the operation, observed with the scenario.
 	observe?: string;
-	render: (before: string, operation: string) => string;
+	render: (before: string, operation: string, size?: ScaffoldSize) => string;
 }
 
 // Every context runs `beforeRead` and then evaluates the operation exactly once, from a
@@ -4468,10 +4556,26 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     }
   }`,
 	},
+	{
+		// The scaffolding runs before the operation, so a read that throws still adds it.
+		name: "scaffolded",
+		label: (size) => `scaffolded-${size.statements}`,
+		observe: "ctxScaffolded",
+		render: (before, operation, size = smallestScaffold) => `let ctxScaffolded = 0;
+  ${scaffoldMix("ctxReadMix")}
+  function read() {
+    ${before}let ctxAcc = ctxScaffolded & 15;
+    ${scaffolding(size.statements, "ctxScaffolded", "ctxReadMix")}
+    ctxScaffolded = (ctxScaffolded + ctxAcc + 1) | 0;
+    return (${operation});
+  }`,
+	},
 ];
 
 interface CallPath {
 	name: string;
+	// Names the path's size in the shape label.
+	label?: (size: ScaffoldSize) => string;
 	// Calls `read` as a detached value or as another object's method, so it receives
 	// another `this` than the direct call gives it.
 	detaches?: true;
@@ -4479,6 +4583,7 @@ interface CallPath {
 	setup?: (
 		targets: ReadonlyArray<string>,
 		views: ReadonlyArray<(result: string) => string>,
+		size?: ScaffoldSize,
 	) => string;
 	call: (target: string, part: number) => string;
 	// Calls the path with a second function each iteration; it adds to `ctxWork`.
@@ -4886,6 +4991,50 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `(i & 1 ? ctxScanned${part}(i) : ctxGuarded${part}(i))`,
+	},
+	{
+		// The helper's scaffolding runs before the read, so a read that throws still adds it.
+		name: "scaffolded-helper",
+		label: (size) => `scaffolded-helper-${size.statements}`,
+		work: true,
+		setup: (targets, _, size = smallestScaffold) => `${scaffoldMix("ctxPathMix")}
+  ${targets
+		.map(
+			(target, i) => `function ctxScaffoldedHelper${i}(index) {
+    let ctxAcc = index & 15;
+    ${scaffolding(size.statements, "index", "ctxPathMix")}
+    ctxWork = (ctxWork + ctxAcc) | 0;
+    return ${target}();
+  }`,
+		)
+		.join("\n  ")}`,
+		call: (_, part) => `ctxScaffoldedHelper${part}(i)`,
+	},
+	{
+		// One method call site cycles through more classes and literal shapes than Core
+		// inlines candidates for or a cache row keeps layouts of. Each literal starts with
+		// its own key, so no two receivers share a layout.
+		name: "receivers",
+		label: (size) => `receivers-${size.receivers}`,
+		work: true,
+		setup: (targets, _, size = smallestScaffold) =>
+			targets
+				.map((target, i) => {
+					const run = `run(index) { ctxWork = (ctxWork + this.weight + (index & 1)) | 0; return ${target}(); }`;
+					const receivers = Array.from({ length: size.receivers }, (_, k) =>
+						k % 2
+							? `{ slot${k}: ${k}, weight: ${k + 1}, ${run} }`
+							: `new (class CtxReceiver${k} {
+      weight = ${k + 1};
+      ${run}
+    })()`,
+					);
+					return `const ctxReceivers${i} = [
+    ${receivers.join(",\n    ")}
+  ];`;
+				})
+				.join("\n  "),
+		call: (_, part) => `ctxReceivers${part}[i % ctxReceivers${part}.length].run(i)`,
 	},
 ];
 
@@ -5450,6 +5599,21 @@ export const stateForms: ReadonlyArray<CarriedForm> = [
 // is called with another receiver.
 const receiverSensitive = /\b(?:this|arguments|eval)\b|\bnew\.target\b/;
 
+// The local bindings an import statement declares.
+function importedNames(statement: string) {
+	const clause = /^import\s+(.*?)\s+from\s/.exec(statement)?.[1] ?? "";
+	return clause
+		.replace(/[{}]/g, ",")
+		.split(",")
+		.map((specifier) =>
+			specifier
+				.trim()
+				.split(/\s+as\s+/)
+				.at(-1)!,
+		)
+		.filter(Boolean);
+}
+
 export interface Program {
 	source: string;
 	files?: Record<string, string>;
@@ -5475,6 +5639,12 @@ export interface Program {
 	shape?: string;
 	// Recipe positions of the shape choices; zeroing all of them yields the plain shape.
 	shapeChoices?: Array<number>;
+	// Recipe positions of the operations drawn after `fixedChoices`. Like the fixed
+	// choices, reductions keep them, because they decide the length of the recipe.
+	operationChoices?: Array<number>;
+	// Recipe positions whose zero drops one operation of a multi-operation case. The first
+	// operation stays when all of them are zero.
+	dropChoices?: Array<number>;
 	choices: Array<number>;
 	labels: Array<string>;
 }
@@ -5485,6 +5655,7 @@ function renderRead(
 	contexts: ReadonlyArray<ReadContext>,
 	before: string,
 	operation: string,
+	size: ScaffoldSize,
 ) {
 	const code: Array<string> = [];
 	const observations: Array<Observation> = [];
@@ -5492,7 +5663,7 @@ function renderRead(
 		const last = i === contexts.length - 1;
 		const layer = `ctxLayer${i + 1}`;
 		const observed = `${layer}Observed`;
-		const body = context.render(before, operation);
+		const body = context.render(before, operation, size);
 		if (last) code.push(body);
 		else {
 			const capture = context.observe
@@ -5516,16 +5687,22 @@ function renderRead(
 	return { code: code.join("\n  "), observations };
 }
 
+// Names each part of a multi-operation case in its labels; only the first part changes.
+export const sides = ["left", "right", "third", "fourth"] as const;
+type Side = (typeof sides)[number];
+
 function component(
 	scenario: Scenario,
 	operation: string,
 	contexts: ReadonlyArray<ReadContext>,
-	side?: "left" | "right",
+	size: ScaffoldSize,
+	side?: Side,
 ) {
 	const read = renderRead(
 		contexts,
 		scenario.beforeRead ? `${scenario.beforeRead} ` : "",
 		operation,
+		size,
 	);
 	const fields: Array<Observation> = [
 		["result", scenario.result ?? "result"],
@@ -5597,33 +5774,30 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 				: 1 + Math.floor(((unit - plain) / (1 - plain)) * (options.length - 1)),
 		);
 	const selection = choose([...families, "combined"] as const);
-	const combined = selection === "combined";
-	const first = combined ? choose(families) : selection;
-	const participants = combined
+	const paired = selection === "combined";
+	const first = paired ? choose(families) : selection;
+	const participants = paired
 		? [first, choose(families.filter((f) => f !== first))]
 		: [first];
 	const operations = participants.map((f) => choose(f.operations));
+	const primary = participants.length;
 	// Changing a participant or its operation can change the length and bounds of the
 	// remaining recipe.
 	const fixedChoices = choices.length;
 	const scenarios = participants.map((f, i) => f.scenario(choose, operations[i]!));
 	const measured = scenarios.map((s, i) => s.operation ?? operations[i]!);
-	const evalEnabled = scenarios.some((s) => s.eval);
-	const intlEnabled = scenarios.some((s) => s.intl);
-	// A reduction keeps its engine policy even when every scenario choice is zeroed.
-	const mutable =
-		participants.some((f) => f.primordials === "mutable") ||
-		((evalEnabled || intlEnabled) && seed % 2 === 1);
 	// The shape options may depend only on what the fixed choices decide, such as the code
 	// `read()` evaluates. Reducing a scenario choice then keeps every shape choice within
 	// its bounds.
 	const shapeStart = choices.length;
-	const sensitive = scenarios.map((scenario, i) =>
-		receiverSensitive.test(`${scenario.beforeRead ?? ""} ${measured[i]!}`),
-	);
-	const innerContexts = sensitive.map((s) =>
-		chooseShape(s ? readContexts.filter((context) => !context.moves) : readContexts),
-	);
+	const isSensitive = (scenario: Scenario, operation: string) =>
+		receiverSensitive.test(`${scenario.beforeRead ?? ""} ${operation}`);
+	const sensitive = scenarios.map((scenario, i) => isSensitive(scenario, measured[i]!));
+	const chooseInner = (sensitiveRead: boolean) =>
+		chooseShape(
+			sensitiveRead ? readContexts.filter((context) => !context.moves) : readContexts,
+		);
+	const innerContexts = sensitive.map(chooseInner);
 	const callPath = chooseShape(
 		sensitive.some(Boolean) ? callPaths.filter((path) => !path.detaches) : callPaths,
 	);
@@ -5636,19 +5810,22 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	// Stored recipes end here if they predate nesting. Keeping the original draws in
 	// place also gives each seed the same warmup and loop counts as before.
 	const drawLayers = recipe?.length !== choices.length;
-	const contexts = innerContexts.map((first, i) => {
-		const layers = [first];
-		// A seed that drew a plain read stays plain. Use its original draw so reducing
-		// the innermost layer can still leave the outer ones in place.
-		// A sensitive read needs its original receiver and frame.
-		if (!sensitive[i] && originalChoices[shapeStart + i] !== 0 && drawLayers) {
-			for (const plain of [0.75, 0.875]) {
-				shapeChoices.push(choices.length);
-				layers.push(chooseShape(readContexts, plain));
-			}
+	// A seed that drew a plain read stays plain. Use its original draw so reducing the
+	// innermost layer can still leave the outer ones in place. A sensitive read needs its
+	// original receiver and frame.
+	const nests = innerContexts.map(
+		(_, i) => !sensitive[i] && originalChoices[shapeStart + i] !== 0,
+	);
+	const drawMiddleLayers = (layers: Array<ReadContext>) => {
+		for (const plain of [0.75, 0.875]) {
+			shapeChoices.push(choices.length);
+			layers.push(chooseShape(readContexts, plain));
 		}
-		const active = layers.filter((context) => context !== readContexts[0]);
-		return active.length ? active : [readContexts[0]!];
+	};
+	const layerSets = innerContexts.map((inner, i) => {
+		const layers = [inner];
+		if (nests[i] && drawLayers) drawMiddleLayers(layers);
+		return layers;
 	});
 	// Stored recipes from generators without expression and state forms end here.
 	const drawForms = recipe?.length !== choices.length;
@@ -5662,44 +5839,118 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		{ form: expressionForm, label: "expression" },
 		{ form: stateForm, label: "state" },
 	].filter(({ form }) => form.observe);
-	const asynchronous = scenarios.some((s) => s.async);
 	// Historical recipes end after the carried forms. Async eligibility depends only on
 	// the fixed operations, so reducing a scenario keeps this choice at the same slot.
 	let asyncPath = asyncCallPaths[0]!;
-	if (asynchronous && recipe?.length !== choices.length) {
+	if (scenarios.some((s) => s.async) && recipe?.length !== choices.length) {
 		shapeChoices.push(choices.length);
 		asyncPath = chooseShape(asyncCallPaths, 0.75);
 	}
-	const sides = ["left", "right"] as const;
-	const shape =
-		[
-			...contexts.flatMap((layers, i) =>
-				layers[0] === readContexts[0]
-					? []
-					: [
-							`${combined ? `${sides[i]} ` : ""}read in ${layers.map((layer) => layer.name).join(" inside ")}`,
-						],
-			),
-			...(callPath === callPaths[0] ? [] : [`called via ${callPath.name}`]),
-			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
-			...(consumer === resultConsumers[0] ? [] : [`consumed by ${consumer.name}`]),
-			...(loop === loopShapes[0]
-				? []
-				: [`in ${/^[aeiou]/.test(loop.name) ? "an" : "a"} ${loop.name} loop`]),
-			...(expressionForm === expressionForms[0]
-				? []
-				: [`with ${expressionForm.name} expressions`]),
-			...(stateForm === stateForms[0] ? [] : [`carrying ${stateForm.name} state`]),
-			...(asyncPath.render ? [`async read via ${asyncPath.name}`] : []),
-		].join(", ") || "plain";
-	const parts = scenarios.map((scenario, i) => {
+	// Stored recipes from generators with at most two operations end here; the two size
+	// choices open what follows. Everything below is drawn in a fixed order whose length
+	// the fixed choices and the added operations decide, so dropping an operation or
+	// reducing a scenario keeps every later choice at its slot.
+	let size = smallestScaffold;
+	const operationChoices: Array<number> = [];
+	const dropChoices: Array<number> = [];
+	const kept = participants.map(() => true);
+	if (recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length, choices.length + 1);
+		size = { statements: choose(scaffoldingSizes), receivers: choose(receiverCounts) };
+		const drawn = participants.length;
+		operationChoices.push(choices.length);
+		const total = choose(operationCounts.filter((count) => count >= drawn));
+		for (let k = drawn; k < total; k++) {
+			operationChoices.push(choices.length, choices.length + 1);
+			const family = choose(families.filter((f) => !participants.includes(f)));
+			participants.push(family);
+			operations.push(choose(family.operations));
+		}
+		for (const [i, layers] of layerSets.entries()) {
+			if (!nests[i]) continue;
+			shapeChoices.push(choices.length);
+			layers.push(chooseShape(readContexts, outerLayerPlain));
+		}
+		for (let k = drawn; k < total; k++) {
+			const scenario = participants[k]!.scenario(choose, operations[k]!);
+			scenarios.push(scenario);
+			measured.push(scenario.operation ?? operations[k]!);
+			sensitive.push(isSensitive(scenario, measured[k]!));
+			shapeChoices.push(choices.length);
+			const layers = [chooseInner(sensitive[k]!)];
+			nests.push(!sensitive[k] && originalChoices[choices.length - 1] !== 0);
+			if (nests[k]) {
+				drawMiddleLayers(layers);
+				shapeChoices.push(choices.length);
+				layers.push(chooseShape(readContexts, outerLayerPlain));
+			}
+			layerSets.push(layers);
+			kept.push(true);
+		}
+		// Zeroing one of these drops its operation, so a reduction can keep only the
+		// operations a finding needs.
+		if (total > 1) {
+			for (const i of kept.keys()) {
+				dropChoices.push(choices.length);
+				kept[i] = draw([false, true], () => 1);
+			}
+		}
+	}
+	// An added operation never brings dynamically compiled code, another realm, a
+	// resource, modules or an import binding another operation declares differently:
+	// they would turn off the case's timing or clash in its shared scope. Its draws still
+	// happen, so the recipe keeps its length.
+	const imported = new Set<string>();
+	const importLines = new Set<string>();
+	const available = scenarios.map((scenario, i) => {
+		const lines = scenario.imports?.split("\n") ?? [];
+		const added = lines.filter((line) => !importLines.has(line));
+		const names = added.flatMap(importedNames);
+		if (
+			i >= primary &&
+			(scenario.eval ||
+				scenario.realms ||
+				scenario.resource ||
+				scenario.files ||
+				names.some((name) => imported.has(name)))
+		)
+			return false;
+		for (const line of added) importLines.add(line);
+		for (const name of names) imported.add(name);
+		return true;
+	});
+	const engaged = [...scenarios.keys()].filter((i) => available[i]);
+	// Zeroing every drop choice, like zeroing every reducible choice, leaves the first
+	// operation.
+	const remaining = engaged.filter((i) => kept[i]);
+	const active = remaining.length ? remaining : [0];
+	const evalEnabled = engaged.some((i) => scenarios[i]!.eval);
+	const intlEnabled = engaged.some((i) => scenarios[i]!.intl);
+	// A reduction keeps its engine policy even when every scenario choice is zeroed or
+	// operations are dropped.
+	const mutable =
+		engaged.some((i) => participants[i]!.primordials === "mutable") ||
+		((evalEnabled || intlEnabled) && seed % 2 === 1);
+	const combined = active.length > 1;
+	const contexts = layerSets.map((layers) => {
+		const nested = layers.filter((context) => context !== readContexts[0]);
+		return nested.length ? nested : [readContexts[0]!];
+	});
+	const parts = active.map((p, i) => {
+		const scenario = scenarios[p]!;
 		const part = component(
 			scenario,
-			measured[i]!,
-			contexts[i]!,
+			measured[p]!,
+			contexts[p]!,
+			size,
 			combined ? sides[i] : undefined,
 		);
-		const call = callPath.call(part.target, i);
+		// The call path was drawn before the added operations, so one that detaches
+		// reaches an added receiver-sensitive read directly.
+		const call =
+			sensitive[p] && callPath.detaches
+				? `${part.target}()`
+				: callPath.call(part.target, i);
 		const name = `ctxAsyncRead${i}`;
 		const asyncSetup = scenario.async ? asyncPath.render?.(name, call) : undefined;
 		const read = `${scenario.async ? "await " : ""}${asyncSetup ? `${name}(i)` : call}`;
@@ -5715,6 +5966,30 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
 		};
 	});
+	const asynchronous = active.some((p) => scenarios[p]!.async);
+	const usesAsyncPath = parts.some((p) => p.asyncSetup);
+	const named = (entry: ReadContext | CallPath) => entry.label?.(size) ?? entry.name;
+	const shape =
+		[
+			...active.flatMap((p, i) =>
+				contexts[p]![0] === readContexts[0]
+					? []
+					: [
+							`${combined ? `${sides[i]} ` : ""}read in ${contexts[p]!.map(named).join(" inside ")}`,
+						],
+			),
+			...(callPath === callPaths[0] ? [] : [`called via ${named(callPath)}`]),
+			...(work === interleavedWork[0] ? [] : [`with ${work.name} work`]),
+			...(consumer === resultConsumers[0] ? [] : [`consumed by ${consumer.name}`]),
+			...(loop === loopShapes[0]
+				? []
+				: [`in ${/^[aeiou]/.test(loop.name) ? "an" : "a"} ${loop.name} loop`]),
+			...(expressionForm === expressionForms[0]
+				? []
+				: [`with ${expressionForm.name} expressions`]),
+			...(stateForm === stateForms[0] ? [] : [`carrying ${stateForm.name} state`]),
+			...(usesAsyncPath ? [`async read via ${asyncPath.name}`] : []),
+		].join(", ") || "plain";
 	const tracksWork =
 		!!callPath.alternate || !!callPath.work || work !== interleavedWork[0];
 	const consumes = consumer !== resultConsumers[0];
@@ -5731,10 +6006,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 					callPath.setup(
 						parts.map((p) => p.target),
 						parts.map((p) => p.view),
+						size,
 					),
 				]
 			: []),
-		...(asyncPath.render ? ["let ctxResumes = 0;"] : []),
+		...(usesAsyncPath ? ["let ctxResumes = 0;"] : []),
 		...parts.flatMap((p) => (p.asyncSetup ? [p.asyncSetup] : [])),
 		...tracked.map(({ form }) => form.setup),
 		...(loop.setup ? [loop.setup] : []),
@@ -5748,19 +6024,22 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(tracksWork ? [`${phase}.work`] : []),
 		...(consumes ? [`${phase}.consumed`] : []),
 		...tracked.map(({ label }) => `${phase}.${label}`),
-		...(asyncPath.render ? [`${phase}.resumes`] : []),
+		...(usesAsyncPath ? [`${phase}.resumes`] : []),
 		...(loop.observe ? [`${phase}.loop`] : []),
 	]);
 	const asyncFn = asynchronous ? "async " : "";
 	const wait = asynchronous ? "await " : "";
-	const changing = scenarios[0]!;
+	const changing = scenarios[active[0]!]!;
 	let afterPhase = `${combined ? "left.change();" : changing.transition}
 const after = ${wait}sample("after", afterCount);
 return [before, after];`;
 	if (changing.cleanup)
 		afterPhase = `try {\n  ${afterPhase.replaceAll("\n", "\n  ")}\n} finally { ${combined ? "left.cleanup();" : changing.cleanup} }`;
-	const modules = scenarios.flatMap((s) => (s.files ? Object.entries(s.files) : []));
-	const imports = scenarios.flatMap((s) => (s.imports ? [s.imports] : [])).join("\n");
+	const included = active.map((p) => scenarios[p]!);
+	const modules = included.flatMap((s) => (s.files ? Object.entries(s.files) : []));
+	const imports = [
+		...new Set(included.flatMap((s) => (s.imports ? s.imports.split("\n") : []))),
+	].join("\n");
 	let invocation = `${wait}scenario(0, 0, false);
 if (process.argv[2] === "calibrate") {
   const counts = ${wait}scenario(64, 64, true);
@@ -5768,14 +6047,14 @@ if (process.argv[2] === "calibrate") {
 } else if (process.argv[2] === "measure") {
   ${wait}scenario(Number(process.argv[3]), Number(process.argv[4]), false);
 }`;
-	for (const { resource } of scenarios) {
+	for (const { resource } of included) {
 		if (resource)
 			invocation = `${resource.setup}\ntry {\n  ${invocation.replaceAll("\n", "\n  ")}\n} finally { ${resource.cleanup} }`;
 	}
-	const helpers = [...new Set(scenarios.flatMap((s) => (s.harness ? [s.harness] : [])))];
+	const helpers = [...new Set(included.flatMap((s) => (s.harness ? [s.harness] : [])))];
 	const warmReads = parts
 		.map((p, i) =>
-			scenarios[i]!.operation ? `try { ${p.read}; } catch {}` : `${p.read};`,
+			included[i]!.operation ? `try { ${p.read}; } catch {}` : `${p.read};`,
 		)
 		.join(" ");
 	const source = `"use strict";
@@ -5811,7 +6090,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
 				...tracked.map(
 					({ form, label }) => `observe(phase + ".${label}", ${form.observe}, timed);`,
 				),
-				...(asyncPath.render ? ['observe(phase + ".resumes", ctxResumes, timed);'] : []),
+				...(usesAsyncPath ? ['observe(phase + ".resumes", ctxResumes, timed);'] : []),
 				...(loop.observe ? [`observe(phase + ".loop", ${loop.observe}, timed);`] : []),
 			].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
@@ -5826,31 +6105,33 @@ ${invocation}
 	return {
 		source,
 		files: modules.length ? Object.fromEntries(modules) : undefined,
-		caseParts: scenarios.map((scenario, i) => ({
-			family: participants[i]!.name,
-			setup: [scenario.imports, scenario.resource?.setup, scenario.setup]
+		caseParts: active.map((p) => ({
+			family: participants[p]!.name,
+			setup: [scenarios[p]!.imports, scenarios[p]!.resource?.setup, scenarios[p]!.setup]
 				.filter(Boolean)
 				.join("\n"),
-			operation: measured[i]!,
+			operation: measured[p]!,
 		})),
-		family: combined ? "combined" : first.name,
+		family: combined ? "combined" : participants[active[0]!]!.name,
 		engine: {
 			primordials: mutable ? "mutable" : "locked",
 			eval: evalEnabled,
-			realms: scenarios.some((s) => s.realms),
+			realms: engaged.some((i) => scenarios[i]!.realms),
 			intl: intlEnabled,
-			temporal: scenarios.some((s) => s.temporal),
+			temporal: engaged.some((i) => scenarios[i]!.temporal),
 		},
 		operation: !combined
-			? operations[0]!
-			: participants.map((f, i) => `${f.name}: ${operations[i]}`).join(" + "),
+			? operations[active[0]!]!
+			: active.map((p) => `${participants[p]!.name}: ${operations[p]}`).join(" + "),
 		transitionKind: !combined
 			? changing.transitionKind
-			: `${first.name}-${changing.transitionKind}`,
+			: `${participants[active[0]!]!.name}-${changing.transitionKind}`,
 		transition: changing.transition,
 		shape,
 		shapeChoices,
 		fixedChoices,
+		operationChoices,
+		dropChoices: dropChoices.filter((_, i) => available[i]),
 		choices,
 		labels,
 	};

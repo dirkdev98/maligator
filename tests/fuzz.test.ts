@@ -14,9 +14,12 @@ import {
 	familyNames,
 	generate,
 	loopShapes,
+	programSize,
+	programSizeCeiling,
 	readContexts,
+	sides,
 } from "../scripts/fuzz/generator.ts";
-import type { Program } from "../scripts/fuzz/generator.ts";
+import type { Program, ProgramSize } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import {
@@ -47,6 +50,21 @@ const urlSeed = seedFor(
 		p.transition === 'url.search = "?a=two+words&b=%2B";',
 );
 const evalSeed = seedFor((p) => !!p.engine?.eval);
+
+// Zeroes every choice from `start` on that a reduction may lower, which also drops all but
+// the first operation.
+function reducedFrom(program: Program, start: number) {
+	const kept = new Set(program.operationChoices);
+	return program.choices.map((choice, slot) =>
+		slot < start || kept.has(slot) ? choice : 0,
+	);
+}
+
+// The shape choices drawn before the two size choices that open multi-operation draws.
+function earlierShapeChoices(program: Program) {
+	const sizes = program.operationChoices![0]! - 2;
+	return program.shapeChoices!.filter((slot) => slot < sizes);
+}
 
 function sampleOutput(program: Program) {
 	return program.labels.map((label) => `${label}=undefined:undefined\n`).join("");
@@ -127,7 +145,12 @@ it("replays each family's operation as its scenario choices are reduced", () => 
 		if (operations.has(key)) continue;
 		operations.add(key);
 		const recipe = [...original.choices];
+		const operationSlots = new Set([
+			...original.operationChoices!,
+			...original.dropChoices!,
+		]);
 		for (let slot = recipe.length - 1; slot >= original.fixedChoices!; slot--) {
+			if (operationSlots.has(slot)) continue;
 			recipe[slot] = 0;
 			const replay = generate(seed, recipe);
 			expect([replay.family, replay.operation, replay.choices]).toEqual([
@@ -390,6 +413,196 @@ it("replays a shadowed-capture, middle-getter, op-dispatch recipe with its recor
 	);
 });
 
+it("replays a catch-destructure, brand-check, optional-links recipe with its recorded source and phase signature", () => {
+	const program = generate(1409422832, [64, 0, 1, 1, 7, 27, 0, 4, 0, 0, 2, 38, 0, 13, 0]);
+	expect(program.shape).toBe(
+		"read in nested-blocks inside catch-destructure, called via brand-check, consumed by nullish-check, with optional-links expressions",
+	);
+	expect(digest(programText(program))).toBe(
+		"c151a49299e421875bfb2c12e2c3ed66059349381d3aedbd163c943476c57a13",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"4147a3857da3a8527f437a95ad04dbbec4da929d266e0ae257e2be27075f9075",
+	);
+});
+
+it("keeps every program size step within its ceiling", () => {
+	for (const [bound, step] of Object.entries(programSize))
+		expect(step, bound).toBeLessThanOrEqual(
+			programSizeCeiling[bound as keyof ProgramSize],
+		);
+});
+
+const sampledPrograms = Array.from({ length: 600 }, (_, i) =>
+	generate(Math.imul(i + 1, 2654435761) >>> 0),
+);
+
+it("keeps generated programs within the program size step", () => {
+	for (const program of sampledPrograms) {
+		const { shape } = program;
+		expect(program.caseParts!.length).toBeLessThanOrEqual(programSize.operations);
+		for (const [, layers] of shape!.matchAll(/read in ([^,]+)/g))
+			expect(layers!.split(" inside ").length).toBeLessThanOrEqual(
+				programSize.readLayers,
+			);
+		for (const [, statements] of shape!.matchAll(/scaffolded(?:-helper)?-(\d+)/g))
+			expect(Number(statements)).toBeLessThanOrEqual(programSize.scaffoldingStatements);
+		for (const [, receivers] of shape!.matchAll(/receivers-(\d+)/g))
+			expect(Number(receivers)).toBeLessThanOrEqual(programSize.receiverTypes);
+	}
+});
+
+it("keeps about a third of cases to one operation and draws a third less often than a second", () => {
+	const counts = sampledPrograms.map((program) => program.caseParts!.length);
+	const single = counts.filter((n) => n === 1).length / counts.length;
+	expect(single).toBeGreaterThan(0.25);
+	expect(single).toBeLessThan(0.42);
+	expect(counts.filter((n) => n === 3).length).toBeLessThan(
+		counts.filter((n) => n === 2).length,
+	);
+});
+
+const tripleSeed = seedFor((p) => p.caseParts!.length === 3);
+
+it("labels each operation's observations with its own part", () => {
+	const program = generate(tripleSeed);
+	for (const part of program.caseParts!)
+		expect(program.operation).toContain(`${part.family}: `);
+	for (const side of sides.slice(0, 3)) {
+		expect(program.labels).toContain(`before.${side}.result`);
+		expect(program.labels).toContain(`after.${side}.error`);
+	}
+});
+
+it("drops an operation through its drop choice and keeps the others' labels", () => {
+	const program = generate(tripleSeed);
+	const recipe = [...program.choices];
+	recipe[program.dropChoices![1]!] = 0;
+	const reduced = generate(tripleSeed, recipe);
+	const [left, dropped, third] = program.caseParts!;
+	expect(reduced.caseParts).toEqual([left, third]);
+	expect(reduced.operation).not.toContain(`${dropped!.family}: `);
+	expect(reduced.labels.filter((label) => label.endsWith(".result"))).toEqual([
+		"before.left.result",
+		"before.right.result",
+		"after.left.result",
+		"after.right.result",
+	]);
+});
+
+it("names the remaining operation alone once the others are dropped", () => {
+	const program = generate(tripleSeed);
+	const recipe = [...program.choices];
+	for (const slot of program.dropChoices!.slice(0, 2)) recipe[slot] = 0;
+	const reduced = generate(tripleSeed, recipe);
+	expect(reduced.family).toBe(program.caseParts![2]!.family);
+	expect(reduced.caseParts).toEqual([program.caseParts![2]]);
+	expect(reduced.labels).toContain("after.result");
+});
+
+// Diverges at the result of the part that runs the given family, wherever it sits.
+function divergesIn(family: string) {
+	return (program: Program) => {
+		const index = program.caseParts!.findIndex((part) => part.family === family);
+		const output = sampleOutput(program);
+		if (index < 0) return observations(program, output);
+		const label =
+			program.caseParts!.length > 1 ? `after.${sides[index]!}.result` : "after.result";
+		return observations(
+			program,
+			output,
+			output.replace(`${label}=undefined:undefined`, `${label}=boolean:true`),
+		);
+	};
+}
+
+it("reduces a divergence in one operation of a multi-operation case to that operation", async () => {
+	const original = generate(tripleSeed);
+	const culprit = original.caseParts![1]!.family;
+	const compare = divergesIn(culprit);
+	const { program } = await shrink(tripleSeed, original, compare(original), (p) =>
+		Promise.resolve(compare(p)),
+	);
+	expect(program.family).toBe(culprit);
+	expect(program.shape).toBe("plain");
+});
+
+it("drops the operations a slowdown doesn't need", async () => {
+	const original = generate(tripleSeed);
+	const culprit = original.caseParts![2]!.family;
+	const needs = (p: Program) =>
+		slowdownResult(
+			p,
+			p.caseParts!.some((part) => part.family === culprit),
+		);
+	const { program } = await shrinkSlowdown(
+		tripleSeed,
+		original,
+		needs(original),
+		"after",
+		(p) => Promise.resolve(needs(p)),
+	);
+	expect(program.family).toBe(culprit);
+	expect(program.shape).toBe("plain");
+});
+
+it("keeps the slowdown of two operations that only shows together", async () => {
+	const original = generate(tripleSeed);
+	const pair = original.caseParts!.slice(1).map((part) => part.family);
+	const needs = (p: Program) =>
+		slowdownResult(
+			p,
+			pair.every((family) => p.caseParts!.some((part) => part.family === family)),
+		);
+	const { program } = await shrinkSlowdown(
+		tripleSeed,
+		original,
+		needs(original),
+		"after",
+		(p) => Promise.resolve(needs(p)),
+	);
+	expect(program.caseParts!.map((part) => part.family)).toEqual(pair);
+});
+
+it.each([5, 6])("cycles one call site through %i receiver layouts", (receivers) => {
+	const path = callPaths.find((p) => p.name === "receivers")!;
+	const layouts: unknown = runInNewContext(`"use strict"; let ctxWork = 0, reads = 0;
+		const read = () => ++reads;
+		${path.setup!(["read"], [(result) => result], { statements: 10, receivers })}
+		const seen = new Set();
+		for (let i = 0; i < ${2 * receivers}; i++) {
+			const receiver = ctxReceivers0[i % ctxReceivers0.length];
+			seen.add(Object.getPrototypeOf(receiver) === Object.prototype ? Object.keys(receiver).join() : receiver.constructor);
+			${path.call("read", 0)};
+		}
+		[seen.size, reads];`);
+	expect(layouts).toEqual([receivers, 2 * receivers]);
+});
+
+it.each(["read context", "call path"])(
+	"adds the same scaffolding checksum through a %s when its read throws",
+	(kind) => {
+		const size = { statements: 15, receivers: 5 };
+		const operation = "(() => { throw new TypeError(); })()";
+		const code =
+			kind === "read context"
+				? `${readContexts.find((c) => c.name === "scaffolded")!.render("", operation, size)}
+					const call = () => read(); const checksum = () => ctxScaffolded;`
+				: `let ctxWork = 0; function read() { return ${operation}; }
+					${callPaths.find((p) => p.name === "scaffolded-helper")!.setup!(["read"], [(r) => r], size)}
+					const call = () => ctxScaffoldedHelper0(i); const checksum = () => ctxWork;`;
+		const checksum: unknown = runInNewContext(`"use strict"; let i = 0; ${code}
+			for (; i < 6; i++) try { call(); } catch {}
+			checksum();`);
+		const reference: unknown =
+			runInNewContext(`"use strict"; let i = 0; ${code.replace(operation, "7")}
+			for (; i < 6; i++) call();
+			checksum();`);
+		expect(checksum).toBe(reference);
+		expect(checksum).not.toBe(0);
+	},
+);
+
 it.each([
 	{ name: "switch-true", view: 2, i: 0, added: 1 },
 	{ name: "switch-true", view: 5, i: 1, added: 2 },
@@ -609,7 +822,7 @@ it("replays each engine policy when all reducible choices are zeroed", () => {
 				!p.engine.realms,
 		);
 		const program = generate(seed);
-		const reduced = generate(seed, [...program.choices].fill(0, program.fixedChoices));
+		const reduced = generate(seed, reducedFrom(program, program.fixedChoices!));
 		for (const p of [program, reduced]) {
 			const result = observations(p, sampleOutput(p));
 			expect(result.config.engine).toMatchObject({
@@ -814,7 +1027,7 @@ it.each(carriedKinds.map(([kind, suffix], i) => ({ kind, suffix, i })))(
 		);
 		const recipe = [...original.choices];
 		for (const slot of original.shapeChoices!) recipe[slot] = 0;
-		recipe[original.shapeChoices!.at(i - carriedKinds.length)!] = 1;
+		recipe[earlierShapeChoices(original).at(i - carriedKinds.length)!] = 1;
 		expect(program.shape).toBe(generate(carriedSeed, recipe).shape);
 	},
 );

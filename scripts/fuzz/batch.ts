@@ -139,10 +139,12 @@ export async function batch(options: {
 					});
 			}
 		}
-		return workload;
 	};
-	const exercised = (family: string) => {
-		report.familyCounts[family] = (report.familyCounts[family] ?? 0) + 1;
+	// A multi-operation case counts toward "combined" and toward each of its families.
+	const exercised = (program: Program) => {
+		const parts = program.caseParts?.map((part) => part.family) ?? [];
+		for (const family of new Set([program.family, ...parts]))
+			report.familyCounts[family] = (report.familyCounts[family] ?? 0) + 1;
 		report.exercised++;
 	};
 	type Selection = { program: Program; seed: number } & (
@@ -234,15 +236,15 @@ export async function batch(options: {
 							result,
 						});
 					}
-					exercised(program.family);
+					exercised(program);
 					if (result.verdict === "inconclusive")
 						report.problems.push(`#${number}: inconclusive replay`);
 					continue;
 				}
 				const { index } = entry;
 				const result = await compare(program, false, deadline);
-				const workload = record(program, seed, result, { base, index });
-				exercised(program.family);
+				record(program, seed, result, { base, index });
+				exercised(program);
 				if (result.verdict === "inconclusive") {
 					report.problems.push(`Seed ${seed}: inconclusive comparison`);
 					continue;
@@ -274,7 +276,7 @@ export async function batch(options: {
 						if (seen.has(signature)) continue;
 						seen.add(signature);
 						report.findings.push({
-							workload,
+							workload: `${filed.family} / ${filed.operation}`,
 							transitionKind: filed.transitionKind,
 							transition: filed.transition,
 							shape: filed.shape,

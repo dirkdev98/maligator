@@ -31,10 +31,11 @@ function* generatedCases(limit = 1024) {
 }
 
 const cases = [...generatedCases()];
+// Most cases combine operations, so a family's first single-operation case can come late.
 const representatives = familyNames.map((family) => {
-	const entry = cases.find(({ program }) => program.family === family);
-	if (!entry) throw new Error(`No generated representative for ${family}`);
-	return entry;
+	for (const entry of generatedCases(131_072))
+		if (entry.program.family === family) return entry;
+	throw new Error(`No generated representative for ${family}`);
 });
 
 function findCase(
@@ -43,17 +44,26 @@ function findCase(
 	transitionKind: string,
 	matches: (program: Program) => boolean = () => true,
 ) {
-	for (const entry of generatedCases(131_072)) {
-		const { program } = entry;
+	for (const { seed, program: drawn } of generatedCases(131_072)) {
+		if (drawn.caseParts![0]!.family !== family) continue;
+		const program = firstOperation(seed, drawn);
 		if (
 			program.family === family &&
 			program.operation === operation &&
 			program.transitionKind === transitionKind &&
 			matches(program)
 		)
-			return entry;
+			return { seed, program };
 	}
 	throw new Error(`No generated case for ${family} / ${operation} / ${transitionKind}`);
+}
+
+// Most cases combine operations; the seed's fixed choices pick the first one.
+function firstOperation(seed: number, program: Program) {
+	if (!program.dropChoices!.length) return program;
+	const recipe = [...program.choices];
+	for (const slot of program.dropChoices!.slice(1)) recipe[slot] = 0;
+	return generate(seed, recipe);
 }
 
 function pairedCase(left: Program, right: Program) {
@@ -263,7 +273,7 @@ it("exports a reduced eval and Intl program with the policy needed to build it",
 		"larger-integer",
 		(p) => p.engine?.primordials === "mutable",
 	);
-	const recipe = [...original.choices].fill(0, original.fixedChoices);
+	const recipe = reducedFrom(original, original.fixedChoices!);
 	const cwd = mkdtempSync(join(tmpdir(), "maligator-fuzz-export-"));
 	try {
 		const directory = join(cwd, "reduced");
@@ -375,6 +385,21 @@ function caseDrawingLastOf(dimension: number, kind: (program: Program) => boolea
 	throw new Error(`No generated case draws the last option of shape choice ${dimension}`);
 }
 
+// Zeroes every choice from `start` on that a reduction may lower, which also drops all but
+// the first operation.
+function reducedFrom(program: Program, start: number) {
+	const kept = new Set(program.operationChoices);
+	return program.choices.map((choice, slot) =>
+		slot < start || kept.has(slot) ? choice : 0,
+	);
+}
+
+// The shape choices drawn before the two size choices that open multi-operation draws.
+function earlierShapeChoices(program: Program) {
+	const sizes = program.operationChoices![0]! - 2;
+	return program.shapeChoices!.filter((slot) => slot < sizes);
+}
+
 function reshaped(seed: number, program: Program, shape: ReadonlyArray<number>) {
 	const recipe = [...program.choices];
 	for (const [i, slot] of program.shapeChoices!.entries()) recipe[slot] = shape[i] ?? 0;
@@ -427,7 +452,9 @@ const carriedTables = [
 
 function carriedSlot(program: Program, dimension: number) {
 	const asyncChoices = program.source.includes("async function scenario(") ? 1 : 0;
-	return program.shapeChoices!.at(dimension - carriedTables.length - asyncChoices)!;
+	return earlierShapeChoices(program).at(
+		dimension - carriedTables.length - asyncChoices,
+	)!;
 }
 
 function caseDrawingLastCarried(dimension: number, kind: (program: Program) => boolean) {
@@ -778,11 +805,11 @@ it.each([
 	"preserves $operation through each async call path",
 	({ seed, operation, rejects }) => {
 		const program = generate(seed);
-		expect(program.operation).toBe(operation);
-		const slots = program.shapeChoices!;
 		const recipe = [...program.choices];
-		for (const slot of slots) recipe[slot] = 0;
+		for (const slot of [...program.shapeChoices!, ...program.dropChoices!])
+			recipe[slot] = 0;
 		const plain = generate(seed, recipe);
+		expect(plain.operation).toBe(operation);
 		const args = ["measure", "4", "4"];
 		const rows = (p: Program) =>
 			execute(p, args)
@@ -791,7 +818,10 @@ it.each([
 		const expected = rows(plain);
 		for (const [index, path] of asyncCallPaths.entries()) {
 			if (!path.render) continue;
-			const shaped = generate(seed, recipe.with(slots.at(-1)!, index));
+			const shaped = generate(
+				seed,
+				recipe.with(earlierShapeChoices(program).at(-1)!, index),
+			);
 			const output = rows(shaped);
 			expect(
 				output.filter((row) => !row.includes(".resumes=")),
@@ -826,9 +856,10 @@ it.each([
 it("reuses a tagged call's template only at the same site", () => {
 	const tag = callPaths.findIndex((path) => path.name === "template-tag");
 	const single = caseDrawingLastOf(1, (p) => p.family === "integer");
+	// Two families drawn by the first choice put the call path after both read contexts.
 	const combined = generatedCases(131_072).find(
 		({ program }) =>
-			program.family === "combined" &&
+			program.choices[0] === familyNames.indexOf("combined") &&
 			!program.files &&
 			!program.source.includes("async function scenario(") &&
 			program.shape!.includes("called via template-tag"),
@@ -859,12 +890,12 @@ it("keeps independent counters and evaluates the operation once through three ne
 	const entry = cases.find(
 		({ program }) =>
 			program.family === "closure-map" &&
-			program.shapeChoices!.length === shape.length &&
+			earlierShapeChoices(program).length === shape.length &&
 			shape.every((choice, i) => program.choices[program.shapeChoices![i]!]! >= choice),
 	);
 	expect(entry).toBeDefined();
 	const { seed, program } = entry!;
-	const plain = generate(seed, [...program.choices].fill(0, program.shapeChoices![0]));
+	const plain = generate(seed, reducedFrom(program, program.shapeChoices![0]!));
 	const nested = reshaped(seed, plain, shape);
 	expect(nested.shape).toBe(`read in ${names.join(" inside ")}`);
 	const args = ["measure", "8", "12"];
@@ -980,10 +1011,7 @@ it("preserves the original map observations while timing both phases on the same
 		"insert()",
 		"signed-zero-key",
 	);
-	const program = generate(
-		seed,
-		[...original.choices].fill(0, original.shapeChoices![0]),
-	);
+	const program = generate(seed, reducedFrom(original, original.shapeChoices![0]!));
 	const measured = measure(program);
 	expect(measured.stdout).toBe(runNode(program));
 	expect(measured.stdout).toContain("after.mapped=number:9\n");

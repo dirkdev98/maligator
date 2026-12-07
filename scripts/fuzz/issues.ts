@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { sides } from "./generator.ts";
 import type { Program } from "./generator.ts";
 import {
 	confirmation,
@@ -219,6 +220,9 @@ export function issueTitle(finding: Finding): string {
 		: `Fuzz disagreement at ${result.observation}${where} (${repro.signature.slice(0, 12)})`;
 }
 
+// The headings follow the label prefix of each part of a multi-operation case.
+const caseHeadings = sides.map((side) => side[0]!.toUpperCase() + side.slice(1));
+
 function sourceBlock([name, code]: [string, string]): string {
 	return `\`${name}\`\n\n\`\`\`${name.endsWith(".json") ? "json" : "js"}\n${code.trimEnd()}\n\`\`\``;
 }
@@ -266,9 +270,7 @@ export function issueBody(finding: Finding, report: Report): string {
 		`<!-- fuzz-run ${report.run} -->`,
 		"## Code under test",
 		...(finding.caseParts?.flatMap((part, i, parts) => [
-			...(parts.length > 1
-				? [`### ${i === 0 ? "Left" : "Right"} case (${part.family})`]
-				: []),
+			...(parts.length > 1 ? [`### ${caseHeadings[i]!} case (${part.family})`] : []),
 			"**Setup**",
 			`\`\`\`js\n${part.setup}\n\`\`\``,
 			"**Measured operation**",
@@ -278,7 +280,7 @@ export function issueBody(finding: Finding, report: Report): string {
 		]),
 		...(finding.transition
 			? [
-					finding.caseParts?.length === 2
+					(finding.caseParts?.length ?? 0) > 1
 						? "**Transition in the left case**"
 						: "**Transition**",
 					`\`\`\`js\n${finding.transition}\n\`\`\``,

@@ -1,5 +1,5 @@
 import { parseModule } from "meriyah";
-import { generate } from "./generator.ts";
+import { generate, sides } from "./generator.ts";
 import type { Program } from "./generator.ts";
 import { confirmation, screens } from "./perf.ts";
 import type { Phase } from "./perf.ts";
@@ -7,10 +7,34 @@ import { programText } from "./program.ts";
 import { classify } from "./runner.ts";
 import type { CaseResult } from "./runner.ts";
 
-// Compares observations without the shape, so a reduction may drop a shape the
-// divergence doesn't need and the finding then takes the plain shape's signature.
-function shapeless(program: Program, result: CaseResult) {
-	return classify({ ...program, shape: undefined }, result.outcomes).signature;
+const sidedLabel = new RegExp(`^(before|after)\\.(?:${sides.join("|")})\\.`, "gm");
+const unsided = (text: string) => text.replace(sidedLabel, "$1.");
+
+// Compares observations without the shape and without naming the operations or the part
+// that observed them, so a reduction may drop a shape or an operation the divergence
+// doesn't need, and the finding then takes the signature of what remains.
+function reductionKey(program: Program, result: CaseResult) {
+	const outcomes = Object.fromEntries(
+		Object.entries(result.outcomes).map(([engine, outcome]) => [
+			engine,
+			{
+				...outcome,
+				output: unsided(outcome.output),
+				hotOutput:
+					outcome.hotOutput === undefined ? undefined : unsided(outcome.hotOutput),
+			},
+		]),
+	) as CaseResult["outcomes"];
+	return classify(
+		{
+			...program,
+			shape: undefined,
+			family: "",
+			operation: "",
+			labels: program.labels.map(unsided),
+		},
+		outcomes,
+	).signature;
 }
 
 export async function shrink(
@@ -21,11 +45,14 @@ export async function shrink(
 ) {
 	if (result.verdict !== "divergence" || !result.signature)
 		throw new Error("Reduction needs a stable divergent observation");
-	const target = shapeless(original, result);
+	const target = reductionKey(original, result);
 	let best = original;
 	let bestResult = result;
-	// Family and operation identify the observation being reduced.
+	// Families and operations identify the observation being reduced; dropping an
+	// operation goes through its drop choice instead.
+	const operationSlots = new Set(original.operationChoices);
 	for (let i = best.choices.length - 1; i >= (original.fixedChoices ?? 2); i--) {
+		if (operationSlots.has(i)) continue;
 		for (let value = 0; value < best.choices[i]!; value++) {
 			const choices = [...best.choices];
 			choices[i] = value;
@@ -36,7 +63,7 @@ export async function shrink(
 					: await compare(candidate);
 			if (
 				observed?.verdict === "divergence" &&
-				shapeless(candidate, observed) === target
+				reductionKey(candidate, observed) === target
 			) {
 				best = candidate;
 				bestResult = observed;
@@ -49,9 +76,11 @@ export async function shrink(
 }
 
 /**
- * Drops the shape choices a confirmed slowdown doesn't need: all of them at once, then each
- * from the last. One slow operation then files one issue rather than one per shape, while a
- * slowdown that only a shape shows keeps that shape and its own signature.
+ * Drops the operations and shape choices a confirmed slowdown doesn't need: each operation
+ * from the last, then all shape choices at once, then each from the last. Zeroing a size
+ * choice shrinks scaffolding and receiver sites to their smallest. One slow operation then
+ * files one issue rather than one per shape or companion operation, while a slowdown that
+ * only a shape or a combination shows keeps it and its own signature.
  */
 export async function shrinkSlowdown(
 	seed: number,
@@ -63,11 +92,18 @@ export async function shrinkSlowdown(
 	let best = original;
 	let bestResult = result;
 	const slots = original.shapeChoices ?? [];
-	for (const zeroed of [slots, ...[...slots].reverse().map((slot) => [slot])]) {
+	const drops = [...(original.dropChoices ?? [])].reverse().map((slot) => [slot]);
+	for (const zeroed of [...drops, slots, ...[...slots].reverse().map((slot) => [slot])]) {
 		if (zeroed.every((slot) => best.choices[slot] === 0)) continue;
 		const choices = [...best.choices];
 		for (const slot of zeroed) choices[slot] = 0;
 		const candidate = generate(seed, choices);
+		// A choice the program doesn't use, such as the size of an undrawn helper, needs
+		// no measurement.
+		if (programText(candidate) === programText(best)) {
+			best = candidate;
+			continue;
+		}
 		const observed = await compare(candidate);
 		const m = observed?.measurement;
 		if (
