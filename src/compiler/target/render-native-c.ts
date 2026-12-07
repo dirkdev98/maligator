@@ -1650,6 +1650,10 @@ function isNamePropertyName(units: ReadonlyArray<number> | undefined): boolean {
 	);
 }
 
+function exactSumOperand(range: CompilerIntegerRange | undefined): boolean {
+	return range !== undefined && range.minimum >= -(2 ** 52) && range.maximum <= 2 ** 52;
+}
+
 function numberToInt32(value: string, range?: CompilerIntegerRange): string {
 	if (compilerIntegerRangeIsInt32(range)) return `((i32) ${value})`;
 	return range === undefined
@@ -14066,10 +14070,14 @@ class NativeInstructionEmission {
 						exact(register)
 							? `(u32)(u64)(i64)(${this.typedNumber(register)})`
 							: `(u32)(${integer(register)})`;
-					const guard = (register: number): string =>
-						exact(register)
-							? `(r${register} == trunc(r${register}) && fabs(r${register}) <= 0x1p52)`
-							: integerGuard(register);
+					const guard = (register: number): string => {
+						if (!exact(register)) return integerGuard(register);
+						if (
+							exactSumOperand(instructionInputIntegerRange(this.context.facts, register))
+						)
+							return "true";
+						return `(r${register} == trunc(r${register}) && fabs(r${register}) <= 0x1p52)`;
+					};
 					return [
 						`__nf_${fusion.id}_ok = ${guard(left)} && ${guard(right)};`,
 						`if (__builtin_expect(__nf_${fusion.id}_ok, 1)) {`,
@@ -14161,6 +14169,21 @@ class NativeInstructionEmission {
 				this.elideFramePosition();
 				return [this.storeNumber(dst, expression)];
 			}
+		}
+		if (
+			operator === "*" &&
+			this.context.numericFusionAction === undefined &&
+			this.reps[dst] === "number" &&
+			this.reps[left] === "int32" &&
+			this.reps[right] === "int32" &&
+			exactSumOperand(instructionResultIntegerRange(this.context.facts, dst))
+		) {
+			return [
+				this.storeNumber(
+					dst,
+					`mal_exact_i32_product(${this.inputValue(left)}, ${this.inputValue(right)})`,
+				),
+			];
 		}
 		const fusion = this.context.numericFusionAction;
 		// Keep the binary operation through range inference and fusion selection.

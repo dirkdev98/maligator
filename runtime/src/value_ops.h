@@ -314,6 +314,17 @@ static inline bool mal_safe_integer_rem(i64 left, i64 right, i64 *out) {
     return true;
 }
 
+/* The caller proves the exact product is within +/-2^52 and cannot be negative zero.
+ * Every signed 54-bit integer is exactly representable as a double, so the C
+ * optimizer can cancel a later conversion back to integer. */
+static inline f64 mal_exact_i32_product(i32 left, i32 right) {
+#if defined(__BITINT_MAXWIDTH__) && __BITINT_MAXWIDTH__ >= 54
+    return (f64) ((_BitInt(54)) left * right);
+#else
+    return (f64) ((i64) left * right);
+#endif
+}
+
 /** ToInt32 of a safe integer: its value modulo 2^32 in two's complement. */
 static inline i32 mal_safe_integer_to_i32(i64 value) {
     return mal_ops_u32_to_i32((u32) (u64) value);

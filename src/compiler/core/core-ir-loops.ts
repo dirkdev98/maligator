@@ -104,6 +104,25 @@ function numericRange(
 		: undefined;
 }
 
+function productRange(
+	left: CoreIntegerRangeState,
+	right: CoreIntegerRangeState,
+): CoreIntegerRangeState {
+	if (left === null || right === null) return null;
+	if (left === undefined || right === undefined) return undefined;
+	// Negative zero can occur inside an interval even when neither endpoint produces it.
+	if (
+		(left.minimum < 0 && right.minimum <= 0 && right.maximum >= 0) ||
+		(right.minimum < 0 && left.minimum <= 0 && left.maximum >= 0)
+	)
+		return undefined;
+	const loLo = left.minimum * right.minimum;
+	const loHi = left.minimum * right.maximum;
+	const hiLo = left.maximum * right.minimum;
+	const hiHi = left.maximum * right.maximum;
+	return numericRange(Math.min(loLo, loHi, hiLo, hiHi), Math.max(loLo, loHi, hiLo, hiHi));
+}
+
 function comparison(value: unknown): CoreLoopComparison | undefined {
 	return value === "<" || value === "<=" || value === ">" || value === ">="
 		? value
@@ -579,7 +598,15 @@ export function analyzeCoreLoopInductions(
 			}
 			if (cache.has(resolved)) return cache.get(resolved);
 			if (budget.remaining-- <= 0) return undefined;
-			cache.set(resolved, undefined);
+			// A backedge can revisit a phi before its incoming ranges have been joined.
+			// Its independent storage proof still bounds every value around that cycle.
+			cache.set(
+				resolved,
+				fn.kernel.valueDefinitionKind(resolved) === 0 &&
+					numericRepresentation(resolved) === "i32"
+					? COMPILER_INT32_RANGE
+					: undefined,
+			);
 			const induction = byRoot.get(resolved);
 			const update = byUpdate.get(resolved);
 			const exact = exactNumber(fn, resolved, root);
@@ -647,6 +674,8 @@ export function analyzeCoreLoopInductions(
 					const operator = fn.instructionAttributes(definition).operator;
 					if (resultRange !== undefined && query(left, block, budget) === null) {
 						range = null;
+					} else if (operator === "*") {
+						range = productRange(query(left, block, budget), query(right, block, budget));
 					} else if (operator === ">>>") {
 						range = numericRange(
 							0,
@@ -674,16 +703,7 @@ export function analyzeCoreLoopInductions(
 								range = numericRange(input.minimum + constant, input.maximum + constant);
 							else if (operator === "-")
 								range = numericRange(input.minimum - constant, input.maximum - constant);
-							else if (
-								operator === "*" &&
-								!(constant < 0 && input.minimum <= 0 && input.maximum >= 0) &&
-								!(constant === 0 && input.minimum < 0)
-							) {
-								range = numericRange(
-									Math.min(input.minimum * constant, input.maximum * constant),
-									Math.max(input.minimum * constant, input.maximum * constant),
-								);
-							} else if (operator === "%" && constant > 0 && input.minimum >= 0)
+							else if (operator === "%" && constant > 0 && input.minimum >= 0)
 								range = numericRange(0, Math.min(input.maximum, constant - 1));
 						}
 					}

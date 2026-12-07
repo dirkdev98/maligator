@@ -38,6 +38,7 @@ describe("truncating fusion over unproved Numbers", () => {
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "truncating-fusion-guards",
+			production: true,
 			outDir,
 			mainFile: HOST_MAIN,
 			nativeStackRoots: "precise",

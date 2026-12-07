@@ -179,6 +179,8 @@ const boundBinaryConsumers: ReadonlySet<string> = new Set([
 	"!==",
 ]);
 const integerBinaryConsumers: ReadonlySet<string> = new Set([
+	"+",
+	"-",
 	"&",
 	"|",
 	"^",
@@ -387,11 +389,17 @@ export function coreInstructionFacts(
 		kernel.instructionResultCount(instruction),
 		true,
 	);
+	const opcode =
+		fn.instructionCode(instruction) >= 0
+			? fn.instructionOpcodeName(instruction)
+			: undefined;
+	const product =
+		opcode === "binary" && fn.instructionAttributes(instruction).operator === "*";
 	const resultRange =
 		results.length === 1 && results[0] === COMPILER_VALUE_KIND_NUMBER
 			? (coreInstructionResultIntegerRange(fn, instruction) ??
 				coreInstructionLengthIntegerRange(program, fn, instruction, kinds) ??
-				(coreIntegerPreservedResultInput(fn, instruction) === undefined
+				(!product && coreIntegerPreservedResultInput(fn, instruction) === undefined
 					? undefined
 					: range?.(kernel.resultAt(output), fn.instructionBlock(instruction))) ??
 				(kinds.exactScalar(kernel.resultAt(output)) === "int32"
@@ -404,10 +412,6 @@ export function coreInstructionFacts(
 			: resultRange === COMPILER_INT32_RANGE
 				? singleInt32Input
 				: Object.freeze([resultRange]);
-	const opcode =
-		fn.instructionCode(instruction) >= 0
-			? fn.instructionOpcodeName(instruction)
-			: undefined;
 	const inputHeapBrand =
 		(opcode === "loadProperty" || opcode === "storeProperty") &&
 		conditional.heapBrand !== undefined

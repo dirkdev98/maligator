@@ -92,6 +92,29 @@ describe("native integer ranges", () => {
 		expect(out.c.source).not.toContain(`mal_ops_number_to_i32(r${op.right})`);
 	});
 
+	it.each([
+		["(x|0)*3", { minimum: -0x8000_0000 * 3, maximum: 0x7fff_ffff * 3 }],
+		["(x&65535)*(y&65535)", { minimum: 0, maximum: 65535 ** 2 }],
+		["((x&7)-3)*((y&7)-3)", undefined],
+		["(x>>>0)*(y>>>0)", undefined],
+	] as const)(
+		"carries the exact product range for %s to a wrapping sum",
+		(expression, expected) => {
+			const out = inspectStaticValueFunction(
+				`function mix(x,y,observe){const product=${expression};observe(product);return (product+1)|0;}globalThis.mix=mix;`,
+				"mix",
+			);
+			const consumer = out.native.body.instructions.findIndex(
+				(op) => op.opcode === "BINARY" && op.operator === "+",
+			);
+			const add = out.native.body.instructions[consumer]!;
+			if (add.opcode !== "BINARY") throw new Error("Missing wrapping sum");
+			const actual = instructionInputIntegerRange(out.native.facts?.[consumer], add.left);
+			if (expected === undefined) expect(actual).toBeUndefined();
+			else expect(actual).toMatchObject(expected);
+		},
+	);
+
 	it("distinguishes input and result bounds when storage aliases their registers", () => {
 		const result = { ...COMPILER_INT32_RANGE, minimum: 0, maximum: 7 };
 		const facts = {

@@ -38,6 +38,30 @@ function powerDifference(x, y, z) {
 	return (Math.pow(x, y) - Math.pow(x, z)) >> 1;
 }
 
+function multiplicationResults(x, y) {
+	const left = x | 0;
+	const right = y | 0;
+	const small = left * 3;
+	const boundary = left * 2097152;
+	const wide = left * right;
+	const negative = left * -3;
+	const bounded = (left & 65535) * (right & 65535);
+	const signed = ((left & 7) - 3) * ((right & 7) - 3);
+	return [
+		small,
+		(small + 1) | 0,
+		boundary,
+		(boundary - 1) | 0,
+		wide,
+		(wide + 1) | 0,
+		bounded,
+		(bounded + 1) | 0,
+		Object.is(signed, -0),
+		Object.is(negative, -0),
+		Object.is(wide, -0),
+	];
+}
+
 globalThis.hashElements = hashElements;
 globalThis.mixElements = mixElements;
 globalThis.shiftTrunc = shiftTrunc;
@@ -68,6 +92,16 @@ const coercive = ["12", true, null, undefined, "x", [], [4], { valueOf: () => 9 
 const traces = [traced("first", 3), traced("second", 2.5), traced("third", -4)];
 
 const outputs = [];
+for (const [left, right] of [
+	[0, -3],
+	[3, 1],
+	[1, 3],
+	[-2147483648, -2147483648],
+	[2147483647, 4194305],
+	[65537, -65537],
+]) {
+	outputs.push(multiplicationResults(left, right));
+}
 for (const values of [integers, wrapping, numbers, coercive, traces, []]) {
 	outputs.push(hashElements(values), mixElements(values));
 }
