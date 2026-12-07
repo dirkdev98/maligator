@@ -319,10 +319,48 @@ function methodReplacedAfterLastStore(n) {
 	return total;
 }
 
+function graftSettle(target, method) {
+	Object.defineProperty(target.prototype, "settle", { value: method });
+}
+
+function nestedSettledScenario(n, donor) {
+	let local = 0;
+	class Job {
+		constructor(index) {
+			this.index = index & 7;
+			local = (local + 1) | 0;
+		}
+		settle() {
+			local = (local + this.index) | 0;
+			return this.index;
+		}
+	}
+	if (donor !== undefined) graftSettle(Job, donor);
+	function settleAll(m) {
+		let total = 0;
+		for (let i = 0; i < m; i++) {
+			try {
+				total = (total + new Job(i).settle()) | 0;
+			} catch {
+				total = -1;
+			}
+		}
+		return total;
+	}
+	return [settleAll(n), local, Job.prototype.settle];
+}
+
+function methodGraftedFromAnotherCall(n) {
+	const [, , donor] = nestedSettledScenario(3);
+	const [total, local] = nestedSettledScenario(n, donor);
+	return [total, local, donor.call({ index: 1 })];
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
 	settled: settledMethods,
+	"nested-settled": (n) => nestedSettledScenario(n)[0],
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -344,4 +382,6 @@ if (allocationCase !== undefined) {
 	console.log("settled", settledMethods(count), work);
 	console.log("method-replaced", methodReplacedMidConstructor(count));
 	console.log("method-replaced-late", methodReplacedAfterLastStore(count), work);
+	console.log("nested-settled", nestedSettledScenario(count).slice(0, 2).join());
+	console.log("method-grafted", methodGraftedFromAnotherCall(count).join());
 }

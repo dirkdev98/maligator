@@ -71,9 +71,10 @@ export function planClosureCaptureValues(
 	const stores = new Map<string, Array<Site>>();
 	const aliases = new Set<string>();
 	const dynamic = new Set<CoreFunctionId>();
-	// An inlined body behind a closure-environment guard reads the caller's scope, so
-	// that guard has to find the scope in each closure of its target. Copied values
-	// name no scope; such targets keep linking their owner.
+	// An inlined body behind a closure-environment guard, or a prototype method that a
+	// constructor layout guard proves, reads the caller's scope, so that guard has to
+	// find the scope in each closure of its target. Copied values name no scope; such
+	// targets keep linking their owner.
 	const environmentGuarded = new Set<number>();
 	for (const functionId of live) {
 		const fn = core.function(functionId);
@@ -99,6 +100,11 @@ export function planClosureCaptureValues(
 					aliases.add(captureKey({ owner: attributes.functionIndex as number, index }));
 			} else if (opcode === "guardClosureEnvironment") {
 				environmentGuarded.add(attributes.functionIndex as number);
+			} else if (
+				opcode === "guardBaseConstructorLayout" &&
+				typeof attributes.methodFunctionIndex === "number"
+			) {
+				environmentGuarded.add(attributes.methodFunctionIndex);
 			}
 		}
 	}

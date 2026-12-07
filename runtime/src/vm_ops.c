@@ -8176,6 +8176,32 @@ __attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_learn_prototype_member(
     return true;
 }
 
+/*
+ * Whether `method` resolves every scope it captures to the scope `constructor` resolves.
+ * A method the class body defines does, since both close over the scope the class was
+ * created in. The guard's inline copy calls the method in the caller's scope, which the
+ * compiler proved only for the constructor; a method of the same template moved over
+ * from a class created in another scope fails here and keeps the generic call.
+ */
+static bool mal_vm_method_shares_constructor_scopes(
+    const MalVm *vm, const MalFunctionObject *method, const MalFunctionObject *constructor
+) {
+    MalEnv *env = method->creation_env;
+    if (env == nullptr || env == constructor->creation_env) return true;
+    const MalFunction *definition =
+        &vm->runtime_image->functions[mal_function_object_function_index(method)];
+    const MalClosureCaptureLayout *layout = definition->closure_captures;
+    if (layout == nullptr || constructor->creation_env == nullptr) return false;
+    for (i32 index = 0; index < definition->closure_capture_owner_count; index++) {
+        MalEnv *scope = mal_vm_capture_owner(env, layout->owners[index]);
+        if (scope == nullptr ||
+            scope != mal_vm_capture_owner(constructor->creation_env, layout->owners[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool mal_vm_guard_base_constructor_layout(
     MalVm *vm, MalValue callee, i32 function_index, i32 key_count,
     const i32 *key_string_indices, i32 method_string_index,
@@ -8211,7 +8237,9 @@ bool mal_vm_guard_base_constructor_layout(
         };
         MalPropertyLookup method = mal_object_get_own(prototype, method_key);
         if (!method.present || (method.desc.flags & MAL_PROPERTY_ACCESSOR) ||
-            !mal_vm_callee_has_index(vm, method.desc.value, method_function_index)) {
+            !mal_vm_callee_has_index(vm, method.desc.value, method_function_index) ||
+            !mal_vm_method_shares_constructor_scopes(
+                vm, mal_value_to_function_object(method.desc.value), function)) {
             return false;
         }
 #if MAL_REALMS

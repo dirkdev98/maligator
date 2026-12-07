@@ -1686,10 +1686,16 @@ const CONSTRUCTOR_METHOD_CONSUMER_INSTRUCTION_LIMIT = 32;
  * `new C(...).method()` where the guard proves `method` on the class prototype and the
  * receiver's own keys exclude it. With `scalarReads`, the method may only read the
  * receiver's keys and compute values from them, so the receiver needs no object.
+ *
+ * The fast path calls the method as a closure created in the caller's scope. The guard
+ * proves that the method on the prototype resolves each scope it captures as the
+ * constructor does, and the constructor's inline proved the caller resolves the
+ * constructor's scopes, so the method may capture only scopes the constructor uses.
  */
 function constructorMethodConsumer(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
+	constructor: CoreFunctionStore,
 	tail: ReadonlyArray<CoreInstructionId>,
 	callResult: CoreValueId,
 	ownKeys: ReadonlyArray<number>,
@@ -1739,7 +1745,24 @@ function constructorMethodConsumer(
 	);
 	if (targets?.length !== 1) return undefined;
 	const target = targets[0]!;
-	const inline = inlineTarget(program, fn, target, "call");
+	const method = program.function(target);
+	const owners = coreCaptureOwners(method);
+	const constructorOwners = coreCaptureOwners(constructor);
+	// A closure the copy creates would resolve scopes the method itself never reads.
+	if (
+		(owners.size > 0 && coreCreatesFunctions(method)) ||
+		[...owners].some((owner) => !constructorOwners.has(owner))
+	)
+		return undefined;
+	const inline = inlineTarget(
+		program,
+		fn,
+		target,
+		"call",
+		owners.size === 0
+			? undefined
+			: { caller: fn, callee: methodValue, site: call, sameScopeChain: true },
+	);
 	if (
 		inline === undefined ||
 		!inline.linear ||
@@ -1908,6 +1931,7 @@ function constructorFieldConsumers(
 			? constructorMethodConsumer(
 					program,
 					fn,
+					inline.function,
 					tail,
 					callResult,
 					fieldKeys,
@@ -1922,6 +1946,7 @@ function constructorFieldConsumers(
 function constructorConsumerPlan(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
+	constructor: CoreFunctionStore,
 	tail: ReadonlyArray<CoreInstructionId>,
 	callResult: CoreValueId,
 	originalTerminator: CoreInstructionId,
@@ -1933,6 +1958,7 @@ function constructorConsumerPlan(
 			? constructorMethodConsumer(
 					program,
 					fn,
+					constructor,
 					tail,
 					callResult,
 					layout.keyStringIndices,
@@ -2230,6 +2256,7 @@ function guardedConstructorConsumerDuplication(
 			? constructorConsumerPlan(
 					program,
 					fn,
+					inline.function,
 					tail,
 					result,
 					terminator,
@@ -4850,6 +4877,7 @@ function applyGuardedInline(
 			? constructorConsumerPlan(
 					program,
 					caller,
+					inline.function,
 					tail,
 					callResult,
 					originalTerminator,

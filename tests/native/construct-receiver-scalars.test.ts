@@ -89,6 +89,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("settled");
 	});
 
+	it("allocates no receiver for a per-call class whose method consumes its instance", () => {
+		expectFewReceivers("nested-settled");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);
