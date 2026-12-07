@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,6 +8,7 @@ import {
 	assertExactLines,
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
+	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -49,3 +51,31 @@ it("keeps the selected generator helpers and their closing protocol", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("6,true\n");
 }, 120_000);
+
+it("discards the intrinsic generator return result when closing a loop", () => {
+	const fixture = "tests/local/generator-iterator-close.mjs";
+	const env = { ...process.env, MAL_PERF_STATS: "1" };
+	const binary = buildNativeBinary({
+		fixture,
+		name: "generator-iterator-close",
+		mainFile: HOST_MAIN,
+		toolchainBridge: false,
+		outDir,
+		production: true,
+		config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+		environment: env,
+	});
+	const count = 32;
+	const shapedObjects = (mode: string) => {
+		const args = [mode, String(count)];
+		const result = spawnSync(binary, args, { encoding: "utf8", env });
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(
+			execFileSync(process.execPath, [fixture, ...args], { encoding: "utf8" }),
+		);
+		const match = /\bshaped_objects=(\d+)/.exec(result.stderr);
+		expect(match).not.toBeNull();
+		return Number(match![1]);
+	};
+	expect(shapedObjects("forwarded") - shapedObjects("intrinsic")).toBe(count);
+});

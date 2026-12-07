@@ -57,8 +57,8 @@ static MalValue mal_generator_resume_result(MalVm *vm, MalGeneratorObject *gener
     return result ? result_value : mal_vm_create_iter_result(vm, result_value, done);
 }
 
-static bool mal_generator_next_pair(
-    MalVm *vm, MalGeneratorObject *generator, MalValue sent,
+static bool mal_generator_drive_pair(
+    MalVm *vm, MalGeneratorObject *generator, MalValue sent, bool closing,
     MalValue *value_out, bool *done_out, bool *result_out
 ) {
     *result_out = false;
@@ -66,15 +66,20 @@ static bool mal_generator_next_pair(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Generator is already running");
         return false;
     }
-
+    // A return at suspended-start has no enclosing finally to run.
+    if (closing && generator->activation.state == MAL_GENERATOR_SUSPENDED_START) {
+        mal_generator_release_frame(vm, generator);
+        generator->activation.state = MAL_GENERATOR_COMPLETED;
+    }
     if (generator->activation.state == MAL_GENERATOR_COMPLETED) {
-        *value_out = mal_value_new_undefined();
+        *value_out = closing ? sent : mal_value_new_undefined();
         *done_out = true;
         return true;
     }
 
-    return mal_generator_resume_pair(
-        vm, generator, sent, MAL_GENERATOR_RESUME_NEXT, value_out, done_out, result_out);
+    return mal_generator_resume_pair(vm, generator, sent,
+        closing ? MAL_GENERATOR_RESUME_RETURN : MAL_GENERATOR_RESUME_NEXT,
+        value_out, done_out, result_out);
 }
 
 static MalValue mal_builtin_generator_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -89,57 +94,10 @@ static MalValue mal_builtin_generator_next(MalVm *vm, MalValue this_value, const
 
     MalValue value;
     bool done, result;
-    if (!mal_generator_next_pair(vm, generator, sent, &value, &done, &result)) {
+    if (!mal_generator_drive_pair(vm, generator, sent, false, &value, &done, &result)) {
         return mal_value_new_undefined();
     }
     return result ? value : mal_vm_create_iter_result(vm, value, done);
-}
-
-int mal_generator_try_exact_iterator_step(
-    MalVm *vm, MalValue iterator, MalValue next_method,
-    MalValue *value_out, bool *done_out
-) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW ||
-        !mal_value_is_generator_object(iterator) ||
-        !mal_value_is_native_function_object(next_method)) {
-        return vm->completion.kind == MAL_COMPLETION_THROW ? -1 : 0;
-    }
-
-    MalGeneratorObject *generator = (MalGeneratorObject *) mal_value_to_object(iterator);
-    MalNativeFunctionObject *next = mal_value_to_native_function_object(next_method);
-    if (generator->activation.is_async_generator ||
-        mal_native_function_object_callback(next) != mal_builtin_generator_next) {
-        return 0;
-    }
-#if MAL_REALMS
-    if (mal_vm_callee_realm(vm, next_method) != vm->current_realm) {
-        return 0;
-    }
-#endif
-
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
-    MAL_PROFILE_NATIVE_CALL(vm, next);
-    // The intrinsic next is not read after the resume, so only the generator needs a root.
-    MalValue root = iterator;
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, &root, 1);
-    vm->gc_native_frames++;
-    bool result = false;
-    bool ok = mal_generator_next_pair(
-        vm, generator, mal_value_new_undefined(), value_out, done_out, &result);
-    vm->gc_native_frames--;
-    mal_gc_unroot(&root_span);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
-#endif
-    if (!ok) return -1;
-    if (result) return 2;
-    if (*done_out) {
-        *value_out = mal_value_new_undefined();
-    }
-    return 1;
 }
 
 static MalValue mal_builtin_generator_throw(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -181,23 +139,60 @@ static MalValue mal_builtin_generator_return(MalVm *vm, MalValue this_value, con
 
     MalValue value = arg_count > 0 ? args[0] : mal_value_new_undefined();
 
-    if (generator->activation.state == MAL_GENERATOR_EXECUTING) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Generator is already running");
+    MalValue returned;
+    bool done, result;
+    if (!mal_generator_drive_pair(vm, generator, value, true, &returned, &done, &result)) {
         return mal_value_new_undefined();
     }
+    return result ? returned : mal_vm_create_iter_result(vm, returned, done);
+}
 
-    // Returning into a not-yet-started or finished generator completes it with
-    // the given value, running no body code (no finalizers to honor).
-    if (generator->activation.state == MAL_GENERATOR_SUSPENDED_START) {
-        mal_generator_release_frame(vm, generator);
-        generator->activation.state = MAL_GENERATOR_COMPLETED;
-    }
-    if (generator->activation.state == MAL_GENERATOR_COMPLETED) {
-        return mal_vm_create_iter_result(vm, value, true);
+int mal_generator_try_iterator_resume(
+    MalVm *vm, MalValue iterator, MalValue method, bool closing,
+    MalValue *value_out, bool *done_out
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+        !mal_value_is_generator_object(iterator) ||
+        !mal_value_is_native_function_object(method)) {
+        return vm->completion.kind == MAL_COMPLETION_THROW ? -1 : 0;
     }
 
-    // Resume so any enclosing finally blocks run before completing.
-    return mal_generator_resume_result(vm, generator, value, MAL_GENERATOR_RESUME_RETURN);
+    MalGeneratorObject *generator = (MalGeneratorObject *) mal_value_to_object(iterator);
+    MalNativeFunctionObject *native = mal_value_to_native_function_object(method);
+    if (generator->activation.is_async_generator ||
+        mal_native_function_object_callback(native) !=
+            (closing ? mal_builtin_generator_return : mal_builtin_generator_next)) {
+        return 0;
+    }
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, method) != vm->current_realm) {
+        return 0;
+    }
+#endif
+
+#if MAL_PROFILE && MAL_PERF_STATS
+    i32 saved_profile_site = vm->profile_current_site_id;
+#endif
+    MAL_PROFILE_NATIVE_CALL(vm, native);
+    // The intrinsic method is not read after the resume, so only the generator needs a root.
+    MalValue root = iterator;
+    MalRootSpan root_span;
+    mal_gc_root(&root_span, &root, 1);
+    vm->gc_native_frames++;
+    bool result = false;
+    bool ok = mal_generator_drive_pair(
+        vm, generator, mal_value_new_undefined(), closing, value_out, done_out, &result);
+    vm->gc_native_frames--;
+    mal_gc_unroot(&root_span);
+#if MAL_PROFILE && MAL_PERF_STATS
+    vm->profile_current_site_id = saved_profile_site;
+#endif
+    if (!ok) return -1;
+    if (result) return 2;
+    if (*done_out) {
+        *value_out = mal_value_new_undefined();
+    }
+    return 1;
 }
 
 /**

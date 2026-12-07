@@ -471,18 +471,6 @@ MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capac
     return object;
 }
 
-MalObject *mal_object_new_shaped(MalHeap *heap, MalObject *prototype, MalShape *shape,
-                                 const MalValue *values, u32 count) {
-    assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    assert(shape->inline_count == count);
-    MalObject *object = mal_heap_alloc(
-        heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * count,
-        MAL_HEAP_OBJECT);
-    mal_object_init_shaped_cell(object, prototype, shape, values, count);
-    mal_object_slot_coallocations++;
-    return object;
-}
-
 MalObject *mal_object_try_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity) {
     if (capacity == 0) return mal_object_try_new(heap, prototype);
     MalObject *object = mal_heap_try_alloc(

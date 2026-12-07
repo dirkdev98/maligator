@@ -1456,8 +1456,8 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
     }
 
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {
-        int generator_step = mal_generator_try_exact_iterator_step(
-            vm, record->iterator, record->next_method, value_out, done_out);
+        int generator_step = mal_generator_try_iterator_resume(
+            vm, record->iterator, record->next_method, false, value_out, done_out);
         if (generator_step == 2) {
             MalValue result = *value_out;
             *value_out = mal_value_new_undefined();
@@ -1540,6 +1540,16 @@ static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord
     if (!mal_value_is_callable(return_method)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator return is not a function");
         return false;
+    }
+
+    // IteratorClose only requires an object. The intrinsic return supplies one for
+    // every normal completion, including a yield from a finally during the close.
+    if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {
+        MalValue value;
+        bool done;
+        int closed = mal_generator_try_iterator_resume(
+            vm, record->iterator, return_method, true, &value, &done);
+        if (closed != 0) return closed > 0;
     }
 
     MalValue result = mal_vm_call_cached_value(vm, return_method, record->iterator, nullptr, 0);
