@@ -250,7 +250,10 @@ static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 fun
     mal_gc_root(&span, roots, countof(roots));
     MalEnv *base = mal_env_new(&vm, nullptr, 0, 1);
     base->slots[0] = tracked_object(&vm, 0);
-    MalEnv *selected = mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
+    // Compiled loops allocate block scopes inline, under mal_env_new's parent policy.
+    MalEnv *selected = inner < 0
+        ? mal_env_new_block(&vm, mal_env_tag_single_owner(base), inner, 1)
+        : mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
     selected->slots[0] = tracked_object(&vm, 1);
     roots[0] = mal_vm_op_create_function(&vm, function, selected);
     if (base->compact_chain_length != 1 || (inner >= 0 && selected->compact_chain_length != 2) ||

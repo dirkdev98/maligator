@@ -3399,6 +3399,34 @@ void mal_vm_retain_loaded_runtime_image(MalVm *vm, MalLoadedRuntimeImage *loaded
  * collection: the caller must have rooted `parent` and any live frame slots
  * before calling (the compiled prologue publishes its root frame first). */
 MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
+
+/** mal_env_new for a per-iteration block scope of compiled code, whose constant
+ * slot count selects the cell's size class at compile time. Same contract. */
+static inline __attribute__((always_inline)) MalEnv *mal_env_new_block(
+    MalVm *vm, MalEnv *parent, i32 scope_id, i32 count
+) {
+    MalHeapHeader *cell = mal_heap_cell_take_storage(
+        &vm->heap, sizeof(MalEnv) + sizeof(MalValue) * (usize) count, MAL_HEAP_ENV, false);
+    if (__builtin_expect(cell == nullptr, 0)) return mal_env_new(vm, parent, scope_id, count);
+    MalEnv *env = (MalEnv *) cell;
+    bool compact = parent != nullptr &&
+        (mal_env_is_single_owner(parent) || parent->compact_parent || mal_env_is_capture_display(parent));
+    env->parent = parent;
+    env->function_index = scope_id;
+    env->slot_count = count;
+    env->compact_parent = compact;
+    env->compact_chain_length = 0;
+    for (i32 i = 0; i < count; i++) {
+#if defined(__wasi__)
+        env->slots[i] = mal_value_new_undefined();
+#else
+        atomic_init(&env->slots[i], mal_value_new_undefined());
+#endif
+    }
+    MAL_PERF_COUNT(scope_environments);
+    return env;
+}
+
 // Native entries with a certified closure layout already know the parent policy.
 MalEnv *mal_env_new_compact(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
 /**

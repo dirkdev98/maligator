@@ -19388,13 +19388,13 @@ class NativeInstructionEmission {
 				}
 				if (instruction.opcode === "ENV_PUSH") {
 					return [
-						`env = mal_env_new(vm, env, ${instruction.scopeId}, ${instruction.slotCount});${frameUpdate}`,
+						`env = mal_env_new_block(vm, env, ${instruction.scopeId}, ${instruction.slotCount});${frameUpdate}`,
 					];
 				}
 				// ENV_COPY: fresh sibling env (same parent), bindings copied forward. The
 				// old env stays rooted via __gc_frame.env until the reassignment below.
 				return [
-					`{ MalEnv *__old_env = env; env = mal_env_new(vm, __old_env->parent, ${instruction.scopeId}, ${instruction.slotCount}); for (i32 __i = 0; __i < ${instruction.slotCount}; __i++) mal_env_slot_store(env, __i, mal_env_slot_load(__old_env, __i)); }${frameUpdate}`,
+					`{ MalEnv *__old_env = env; env = mal_env_new_block(vm, __old_env->parent, ${instruction.scopeId}, ${instruction.slotCount}); for (i32 __i = 0; __i < ${instruction.slotCount}; __i++) mal_env_slot_store(env, __i, mal_env_slot_load(__old_env, __i)); }${frameUpdate}`,
 				];
 			}
 			case "ENV_SAVE":
