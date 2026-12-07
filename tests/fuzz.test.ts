@@ -19,7 +19,7 @@ import {
 	readContexts,
 	sides,
 } from "../scripts/fuzz/generator.ts";
-import type { Program, ProgramSize } from "../scripts/fuzz/generator.ts";
+import type { Program, ProgramSize, ScaffoldSize } from "../scripts/fuzz/generator.ts";
 import { decisions, issueBody, issueTitle } from "../scripts/fuzz/issues.ts";
 import type { Finding, Issue, Report } from "../scripts/fuzz/issues.ts";
 import {
@@ -426,6 +426,44 @@ it("replays a catch-destructure, brand-check, optional-links recipe with its rec
 	);
 });
 
+it("replays a scaffolded-read, wide-receiver, three-operation recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		782112701,
+		[
+			32, 2, 1, 0, 31, 2, 3, 0, 1, 1, 4, 5, 3, 1, 7, 25, 0, 69, 0, 2, 1, 3, 0, 0, 32, 2,
+			42, 0, 0, 0, 1, 1, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"right read in do-while inside sibling-closures, third read in scaffolded-25, called via receivers-6, with array-literal work, consumed by truthiness, with comma-sequence expressions, carrying changing-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"41876a73bea15638501c34099cb7543f582206e1d19a37dbf1f20a7cc7ef4297",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"38f44c0c3cbaa159d18708fc2f45a31264cc3f7cfb169134db6033df63856d06",
+	);
+});
+
+it("replays a helper-calling scaffolded read and helper recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		1576117052,
+		[
+			30, 0, 2, 0, 42, 30, 0, 1, 11, 1, 0, 0, 0, 0, 0, 5, 2, 3, 66, 6, 0, 2, 9, 0, 0, 0,
+			1, 1, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in scaffolded-35-calls, right read in optional-holder, called via scaffolded-helper-35-calls, consumed by typeof-dispatch, in a state-machine loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"e4460ff1934bc8cf2c2cfe5d5b2c5c92eb2bf3e777cbd63d7c38ed9fb1da18e9",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"1a6701ea4a01f4f1ade09e3ce00361174957e33c3aaa0e4e19b642255885f896",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(
@@ -450,6 +488,19 @@ it("keeps generated programs within the program size step", () => {
 		for (const [, receivers] of shape!.matchAll(/receivers-(\d+)/g))
 			expect(Number(receivers)).toBeLessThanOrEqual(programSize.receiverTypes);
 	}
+});
+
+it("draws scaffolding and receiver sites up to the program size step", () => {
+	const largest = (pattern: RegExp) =>
+		Math.max(
+			...sampledPrograms.flatMap((p) =>
+				[...p.shape!.matchAll(pattern)].map(([, n]) => Number(n)),
+			),
+		);
+	expect(largest(/scaffolded(?:-helper)?-(\d+)/g)).toBe(
+		programSize.scaffoldingStatements,
+	);
+	expect(largest(/receivers-(\d+)/g)).toBe(programSize.receiverTypes);
 });
 
 it("keeps about a third of cases to one operation and draws a third less often than a second", () => {
@@ -564,7 +615,7 @@ it("keeps the slowdown of two operations that only shows together", async () => 
 	expect(program.caseParts!.map((part) => part.family)).toEqual(pair);
 });
 
-it.each([5, 6])("cycles one call site through %i receiver layouts", (receivers) => {
+it.each([5, 6, 7])("cycles one call site through %i receiver layouts", (receivers) => {
 	const path = callPaths.find((p) => p.name === "receivers")!;
 	const layouts: unknown = runInNewContext(`"use strict"; let ctxWork = 0, reads = 0;
 		const read = () => ++reads;
@@ -579,29 +630,82 @@ it.each([5, 6])("cycles one call site through %i receiver layouts", (receivers) 
 	expect(layouts).toEqual([receivers, 2 * receivers]);
 });
 
-it.each(["read context", "call path"])(
-	"adds the same scaffolding checksum through a %s when its read throws",
-	(kind) => {
-		const size = { statements: 15, receivers: 5 };
-		const operation = "(() => { throw new TypeError(); })()";
-		const code =
-			kind === "read context"
-				? `${readContexts.find((c) => c.name === "scaffolded")!.render("", operation, size)}
-					const call = () => read(); const checksum = () => ctxScaffolded;`
-				: `let ctxWork = 0; function read() { return ${operation}; }
-					${callPaths.find((p) => p.name === "scaffolded-helper")!.setup!(["read"], [(r) => r], size)}
-					const call = () => ctxScaffoldedHelper0(i); const checksum = () => ctxWork;`;
-		const checksum: unknown = runInNewContext(`"use strict"; let i = 0; ${code}
-			for (; i < 6; i++) try { call(); } catch {}
-			checksum();`);
-		const reference: unknown =
-			runInNewContext(`"use strict"; let i = 0; ${code.replace(operation, "7")}
-			for (; i < 6; i++) call();
-			checksum();`);
-		expect(checksum).toBe(reference);
+// Runs a scaffolded read context or call path six times and returns its checksum;
+// `replace` runs after the scaffolding's declarations.
+function scaffoldingChecksum(
+	kind: string,
+	size: ScaffoldSize,
+	operation: string,
+	replace = "",
+) {
+	const code =
+		kind === "read context"
+			? `${readContexts.find((c) => c.name === "scaffolded")!.render("", operation, size)}
+				const call = () => read(); const checksum = () => ctxScaffolded;`
+			: `let ctxWork = 0; function read() { return ${operation}; }
+				${callPaths.find((p) => p.name === "scaffolded-helper")!.setup!(["read"], [(r) => r], size)}
+				const call = () => ctxScaffoldedHelper0(i); const checksum = () => ctxWork;`;
+	return runInNewContext(`"use strict"; let i = 0; ${code} ${replace}
+		for (; i < 6; i++) try { call(); } catch {}
+		checksum();`) as unknown;
+}
+
+it.each([
+	{ kind: "read context", calls: false },
+	{ kind: "read context", calls: true },
+	{ kind: "call path", calls: false },
+	{ kind: "call path", calls: true },
+])(
+	"adds the same scaffolding checksum through a $kind when its read throws, with calls $calls",
+	({ kind, calls }) => {
+		const size = { statements: 15, receivers: 5, calls };
+		const checksum = scaffoldingChecksum(
+			kind,
+			size,
+			"(() => { throw new TypeError(); })()",
+		);
+		expect(checksum).toBe(scaffoldingChecksum(kind, size, "7"));
 		expect(checksum).not.toBe(0);
 	},
 );
+
+it.each([
+	{ kind: "read context", mix: "ctxReadMix" },
+	{ kind: "call path", mix: "ctxPathMix" },
+])(
+	"folds the step helpers' results into the $kind scaffolding checksum",
+	({ kind, mix }) => {
+		const size = { statements: 15, receivers: 5, calls: true };
+		const identitySteps = Array.from(
+			{ length: 5 },
+			(_, i) => `${mix}Step${i} = (acc) => acc;`,
+		);
+		expect(scaffoldingChecksum(kind, size, "7")).not.toBe(
+			scaffoldingChecksum(kind, size, "7", identitySteps.join(" ")),
+		);
+	},
+);
+
+const callingSeed = 1576117052;
+
+it("names helper-calling scaffolding in the shape until its choice is zeroed", () => {
+	const program = generate(callingSeed);
+	const recipe = program.choices.with(program.shapeChoices!.at(-1)!, 0);
+	expect(program.shape).toContain("scaffolded-35-calls");
+	expect(generate(callingSeed, recipe).shape).toBe(
+		program.shape!.replaceAll("-35-calls", "-25"),
+	);
+});
+
+it("keeps scaffolding without helper calls to 25 statements", () => {
+	const plain = sampledPrograms.flatMap((p) =>
+		[...p.shape!.matchAll(/scaffolded(?:-helper)?-(\d+)(?!-calls)\b/g)].map(([, n]) =>
+			Number(n),
+		),
+	);
+	expect(plain.length).toBeGreaterThan(0);
+	expect(Math.max(...plain)).toBe(25);
+});
 
 it.each([
 	{ name: "switch-true", view: 2, i: 0, added: 1 },
@@ -1081,6 +1185,28 @@ it("keeps the order of the nested contexts a slowdown needs", async () => {
 	);
 	expect(program.shape).toBe(`read in ${required}`);
 	expect(generate(seed, program.choices).shape).toBe(program.shape);
+});
+
+it("shrinks a slowdown's scaffolding to the smallest size that still shows it", async () => {
+	const statements = (p: Program) =>
+		[...p.shape!.matchAll(/scaffolded(?:-helper)?-(\d+)-calls/g)].map(([, n]) =>
+			Number(n),
+		);
+	const needs = (p: Program) =>
+		slowdownResult(
+			p,
+			statements(p).some((n) => n >= 30),
+		);
+	const original = generate(callingSeed);
+	const { program } = await shrinkSlowdown(
+		callingSeed,
+		original,
+		needs(original),
+		"after",
+		(p) => Promise.resolve(needs(p)),
+	);
+	expect(statements(original)).toEqual([35, 35]);
+	expect(statements(program)).toEqual([30]);
 });
 
 it("screens each phase at the inclusive slowdown threshold", () => {

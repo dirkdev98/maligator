@@ -3966,8 +3966,8 @@ export const programSizeCeiling: ProgramSize = {
 };
 export const programSize: ProgramSize = {
 	operations: 3,
-	scaffoldingStatements: 25,
-	receiverTypes: 6,
+	scaffoldingStatements: 35,
+	receiverTypes: 7,
 	readLayers: 4,
 };
 
@@ -3977,11 +3977,15 @@ const operationCounts = [1, 1, 1, 2, 2, 2, 2, 3, 3].filter(
 	(count) => count <= programSize.operations,
 );
 // Scaffolding is drawn in whole groups of `scaffoldingKinds`, so each record a statement
-// reads exists; the smallest still crosses Core's inline and fast-entry limits.
-const scaffoldingSizes = [10, 15, 20, 25].filter(
+// reads exists; the smallest still crosses Core's inline limit.
+const scaffoldingSizes = [10, 15, 20, 25, 30, 35].filter(
 	(count) => count <= programSize.scaffoldingStatements,
 );
-const receiverCounts = [5, 6].filter((count) => count <= programSize.receiverTypes);
+// Only helper-calling scaffolding grows past this. A bigger function's local
+// specialization discovery costs more compiler work than Core's per-caller budget, so Core
+// fuses none of its integer arithmetic and the scaffolding alone passes the slowdown bars.
+const plainScaffoldingStatements = 25;
+const receiverCounts = [5, 6, 7].filter((count) => count <= programSize.receiverTypes);
 // A nesting read draws its outermost layer one time in sixteen.
 const outerLayerPlain = 0.9375;
 
@@ -3989,6 +3993,8 @@ const outerLayerPlain = 0.9375;
 export interface ScaffoldSize {
 	statements: number;
 	receivers: number;
+	// Whether the statements nothing else reads call small helpers instead.
+	calls?: boolean;
 }
 const smallestScaffold: ScaffoldSize = {
 	statements: scaffoldingSizes[0]!,
@@ -4011,20 +4017,43 @@ const scaffoldingKinds: ReadonlyArray<(k: number, index: string, mix: string) =>
     }`,
 	];
 
+// Bodies of distinct helpers that `calls` scaffolding calls in turn. Each stays loop-free
+// and small enough for Core to inline on its own, so the inlines add up in the one
+// scaffolded caller: from 30 statements they pass Core's per-caller budget for generated
+// code, which one big helper or a megamorphic site never reaches.
+const scaffoldingSteps: ReadonlyArray<string> = [
+	"const record = { low: acc & 15, high: (acc >>> 4) & 15 }; if (record.low > record.high) return (acc + record.low * 3 + k) | 0; return (acc - record.high * 2 + k) | 0;",
+	"const mixed = (acc ^ (k * 7)) | 0; if ((acc + k) & 1) return (mixed + (mixed >>> 5)) | 0; return (acc + k * 3 + 1) | 0;",
+	"switch ((acc + k) & 3) { case 0: return (acc + k) | 0; case 1: return (acc - (k >>> 1)) | 0; case 2: return (acc ^ (k << 3)) | 0; default: return (acc * 31 + k) | 0; }",
+	"const shifted = ((acc << 2) ^ (acc >>> 3)) | 0; const folded = (shifted + (k & 7) * 3) | 0; return folded & 1 ? (folded + k) | 0 : (folded - k) | 0;",
+	"const pair = { left: acc & 255, right: k & 255 }; const sum = (pair.left * 5 + pair.right * 3) | 0; return (sum ^ (acc >>> 8)) | 0;",
+];
+// The kinds whose statements no later statement reads, so `calls` scaffolding can replace
+// them without leaving a record unbound.
+const replaceableKinds = 2;
+
 /**
- * Deterministic work that makes the enclosing function too big to inline or to enter
- * through a fast entry: branches over a counter, local records, a short bounded loop and
- * a call to `mix`, a nested helper `scaffoldMix` declares. It reads only `index` and its
- * own locals and folds into `ctxAcc`, which the caller declares and observes.
+ * Deterministic work that makes the enclosing function too big to inline: branches over
+ * a counter, local records, a short bounded loop and a call to `mix`, a nested helper
+ * `scaffoldMix` declares, or with `calls`, calls to the distinct step helpers it also
+ * declares. It reads only `index` and its own locals and folds into `ctxAcc`, which the
+ * caller declares and observes.
  */
-function scaffolding(statements: number, index: string, mix: string) {
-	return Array.from({ length: statements }, (_, k) =>
-		scaffoldingKinds[k % scaffoldingKinds.length]!(k, index, mix),
-	).join("\n    ");
+function scaffolding(size: ScaffoldSize, index: string, mix: string) {
+	return Array.from({ length: size.statements }, (_, k) => {
+		const kind = k % scaffoldingKinds.length;
+		if (!size.calls || kind >= replaceableKinds)
+			return scaffoldingKinds[kind]!(k, index, mix);
+		const call = Math.floor(k / scaffoldingKinds.length) * replaceableKinds + kind;
+		return `ctxAcc = ${mix}Step${call % scaffoldingSteps.length}(ctxAcc, ${k} + (${index} & 3));`;
+	}).join("\n    ");
 }
 
-function scaffoldMix(mix: string) {
-	return `function ${mix}(acc, k) { return (acc * 31 + k) | 0; }`;
+function scaffoldMix(mix: string, size: ScaffoldSize) {
+	const steps = size.calls
+		? scaffoldingSteps.map((body, i) => `\n  function ${mix}Step${i}(acc, k) { ${body} }`)
+		: [];
+	return `function ${mix}(acc, k) { return (acc * 31 + k) | 0; }${steps.join("")}`;
 }
 
 interface ReadContext {
@@ -4559,13 +4588,13 @@ export const readContexts: ReadonlyArray<ReadContext> = [
 	{
 		// The scaffolding runs before the operation, so a read that throws still adds it.
 		name: "scaffolded",
-		label: (size) => `scaffolded-${size.statements}`,
+		label: (size) => `scaffolded-${size.statements}${size.calls ? "-calls" : ""}`,
 		observe: "ctxScaffolded",
 		render: (before, operation, size = smallestScaffold) => `let ctxScaffolded = 0;
-  ${scaffoldMix("ctxReadMix")}
+  ${scaffoldMix("ctxReadMix", size)}
   function read() {
     ${before}let ctxAcc = ctxScaffolded & 15;
-    ${scaffolding(size.statements, "ctxScaffolded", "ctxReadMix")}
+    ${scaffolding(size, "ctxScaffolded", "ctxReadMix")}
     ctxScaffolded = (ctxScaffolded + ctxAcc + 1) | 0;
     return (${operation});
   }`,
@@ -4995,14 +5024,14 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	{
 		// The helper's scaffolding runs before the read, so a read that throws still adds it.
 		name: "scaffolded-helper",
-		label: (size) => `scaffolded-helper-${size.statements}`,
+		label: (size) => `scaffolded-helper-${size.statements}${size.calls ? "-calls" : ""}`,
 		work: true,
-		setup: (targets, _, size = smallestScaffold) => `${scaffoldMix("ctxPathMix")}
+		setup: (targets, _, size = smallestScaffold) => `${scaffoldMix("ctxPathMix", size)}
   ${targets
 		.map(
 			(target, i) => `function ctxScaffoldedHelper${i}(index) {
     let ctxAcc = index & 15;
-    ${scaffolding(size.statements, "index", "ctxPathMix")}
+    ${scaffolding(size, "index", "ctxPathMix")}
     ctxWork = (ctxWork + ctxAcc) | 0;
     return ${target}();
   }`,
@@ -5645,6 +5674,9 @@ export interface Program {
 	// Recipe positions whose zero drops one operation of a multi-operation case. The first
 	// operation stays when all of them are zero.
 	dropChoices?: Array<number>;
+	// Shape choices whose lower values draw smaller scaffolding and receiver sites, so a
+	// reduction can step them down rather than only to their smallest.
+	sizeChoices?: Array<number>;
 	choices: Array<number>;
 	labels: Array<string>;
 }
@@ -5851,11 +5883,13 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	// the fixed choices and the added operations decide, so dropping an operation or
 	// reducing a scenario keeps every later choice at its slot.
 	let size = smallestScaffold;
+	const sizeChoices: Array<number> = [];
 	const operationChoices: Array<number> = [];
 	const dropChoices: Array<number> = [];
 	const kept = participants.map(() => true);
 	if (recipe?.length !== choices.length) {
 		shapeChoices.push(choices.length, choices.length + 1);
+		sizeChoices.push(choices.length, choices.length + 1);
 		size = { statements: choose(scaffoldingSizes), receivers: choose(receiverCounts) };
 		const drawn = participants.length;
 		operationChoices.push(choices.length);
@@ -5896,6 +5930,17 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 			}
 		}
 	}
+	// Stored recipes from generators without helper-calling scaffolding end here. The
+	// choice is drawn for every case, so its slot doesn't depend on any shape choice.
+	if (recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length);
+		size = { ...size, calls: chooseShape([false, true]) };
+	}
+	if (!size.calls)
+		size = {
+			...size,
+			statements: Math.min(size.statements, plainScaffoldingStatements),
+		};
 	// An added operation never brings dynamically compiled code, another realm, a
 	// resource, modules or an import binding another operation declares differently:
 	// they would turn off the case's timing or clash in its shared scope. Its draws still
@@ -6131,6 +6176,7 @@ ${invocation}
 		shapeChoices,
 		fixedChoices,
 		operationChoices,
+		sizeChoices,
 		dropChoices: dropChoices.filter((_, i) => available[i]),
 		choices,
 		labels,

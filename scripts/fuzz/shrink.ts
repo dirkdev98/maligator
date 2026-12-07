@@ -77,10 +77,11 @@ export async function shrink(
 
 /**
  * Drops the operations and shape choices a confirmed slowdown doesn't need: each operation
- * from the last, then all shape choices at once, then each from the last. Zeroing a size
- * choice shrinks scaffolding and receiver sites to their smallest. One slow operation then
- * files one issue rather than one per shape or companion operation, while a slowdown that
- * only a shape or a combination shows keeps it and its own signature.
+ * from the last, then all shape choices at once, then each from the last. A size choice
+ * that zeroing can't drop then steps up from its smallest value, so scaffolding and
+ * receiver sites shrink to the smallest size that still shows the slowdown. One slow
+ * operation then files one issue rather than one per shape or companion operation, while
+ * a slowdown that only a shape or a combination shows keeps it and its own signature.
  */
 export async function shrinkSlowdown(
 	seed: number,
@@ -91,18 +92,13 @@ export async function shrinkSlowdown(
 ) {
 	let best = original;
 	let bestResult = result;
-	const slots = original.shapeChoices ?? [];
-	const drops = [...(original.dropChoices ?? [])].reverse().map((slot) => [slot]);
-	for (const zeroed of [...drops, slots, ...[...slots].reverse().map((slot) => [slot])]) {
-		if (zeroed.every((slot) => best.choices[slot] === 0)) continue;
-		const choices = [...best.choices];
-		for (const slot of zeroed) choices[slot] = 0;
+	const attempt = async (choices: Array<number>) => {
 		const candidate = generate(seed, choices);
 		// A choice the program doesn't use, such as the size of an undrawn helper, needs
 		// no measurement.
 		if (programText(candidate) === programText(best)) {
 			best = candidate;
-			continue;
+			return true;
 		}
 		const observed = await compare(candidate);
 		const m = observed?.measurement;
@@ -114,7 +110,21 @@ export async function shrinkSlowdown(
 		) {
 			best = candidate;
 			bestResult = observed;
+			return true;
 		}
+		return false;
+	};
+	const slots = original.shapeChoices ?? [];
+	const drops = [...(original.dropChoices ?? [])].reverse().map((slot) => [slot]);
+	for (const zeroed of [...drops, slots, ...[...slots].reverse().map((slot) => [slot])]) {
+		if (zeroed.every((slot) => best.choices[slot] === 0)) continue;
+		const choices = [...best.choices];
+		for (const slot of zeroed) choices[slot] = 0;
+		await attempt(choices);
+	}
+	for (const slot of original.sizeChoices ?? []) {
+		for (let value = 1; value < best.choices[slot]!; value++)
+			if (await attempt(best.choices.with(slot, value))) break;
 	}
 	return { program: best, result: bestResult };
 }

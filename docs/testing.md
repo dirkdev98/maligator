@@ -908,11 +908,13 @@ like an application than a benchmark:
   `if`/`else if` chain over a counter, or a block that declares a new class whose
   method evaluates the operation, or a read function that first runs deterministic
   scaffolding: branches over a counter, local records, a short bounded loop and a
-  nested helper call, enough to cross Core's inline and fast-entry limits. A read can
-  also pass its result through two calls, with a `finally` block on both the return and
-  throw paths, through nested `catch` blocks whose inner one rethrows on some passes to
-  an outer one that counts them, or through a thrown record that a `catch` clause
-  destructures;
+  nested helper call, enough to cross Core's inline limit. Half the time some of these
+  statements instead call distinct small helpers that Core inlines one by one; only
+  this kind draws the largest sizes, whose inlines pass Core's per-caller budget for
+  generated code. A read can also pass its result through two calls, with a `finally`
+  block on both the return and throw paths, through nested `catch` blocks whose inner
+  one rethrows on some passes to an outer one that counts them, or through a thrown
+  record that a `catch` clause destructures;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
@@ -981,12 +983,12 @@ that draws a context can nest up to three more around it, each less likely than 
 last, unless its operation depends on its receiver or frame. A shape
 such as `read in try-finally inside class-method` names the layers from the operation
 outward. The work stays under the slowdown bars on its own, so a slowdown points at
-the operation or its shape. Reduction drops the operations, shape choices and nesting
-layers a disagreement or slowdown doesn't need, and shrinks scaffolding and receiver
-sites to their smallest size. Issue titles and signatures name every operation that
-remains. Plain single-operation findings keep the signatures of cases filed before
-shapes existed; any other shape adds its label to the signature and to the issue
-title.
+the operation or its shape. Reduction drops the operations, shape choices, nesting
+layers and helper calls a disagreement or slowdown doesn't need, and shrinks scaffolding
+and receiver sites to the smallest size that still shows it. Issue titles and signatures
+name every operation that remains. Plain single-operation findings keep the signatures
+of cases filed before shapes existed; any other shape adds its label to the signature
+and to the issue title.
 
 Named bounds in the [generator](../scripts/fuzz/generator.ts) limit how big a program
 gets: operations per case, scaffolding statements per helper, receiver types per call
