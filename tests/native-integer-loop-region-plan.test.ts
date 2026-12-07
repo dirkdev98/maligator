@@ -672,7 +672,8 @@ describe("native safe-integer loop regions", () => {
 			"/global-loop.js",
 		);
 		const globals = loop.native.functions.flatMap(
-			(fn) => fn.storage?.numericLoopRegions.flatMap((plan) => plan.globals ?? []) ?? [],
+			(fn) =>
+				fn.storage?.numericLoopRegions.flatMap((plan) => plan.slotSites ?? []) ?? [],
 		);
 		expect(globals).not.toHaveLength(0);
 		const merged = mergeProgramImages([

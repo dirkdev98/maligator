@@ -34,11 +34,6 @@ function rebaseNativeStorage(
 		? undefined
 		: {
 				...storage,
-				numericLoopRegions: storage.numericLoopRegions.map((plan) =>
-					plan.globals === undefined
-						? plan
-						: { ...plan, globals: plan.globals.map((slot) => rebaseGlobal(slot, base)) },
-				),
 				stringComparisons: storage.stringComparisons.map((plan) => ({
 					...plan,
 					operand: rebaseVmValueOperand(plan.operand, stringBase),

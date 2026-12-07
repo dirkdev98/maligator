@@ -223,10 +223,10 @@ interface NativeNumericLoopRegionBase {
 	readonly elided?: ReadonlyArray<number>;
 	readonly fallback: "original-instructions";
 	/**
-	 * Global slots the region keeps in locals, entered as Numbers. It writes each slot it
+	 * One access site per binding the region holds as a Number. It writes each binding it
 	 * stores back at every exit, the iteration's starting value when a guard restarts it.
 	 */
-	readonly globals?: ReadonlyArray<number>;
+	readonly slotSites?: ReadonlyArray<number>;
 	/**
 	 * Static property loads of objects the loop never replaces, and slot reads of a bound
 	 * function it never replaces. The entry performs each once into its register, a
@@ -1269,6 +1269,15 @@ function numberRecordInputKind(
 		: undefined;
 }
 
+type LoopBinding = Extract<
+	BytecodeInstruction,
+	{ opcode: "LOAD_GLOBAL" | "STORE_GLOBAL" | "LOAD_CAPTURED" | "STORE_CAPTURED" }
+>;
+
+export function numericLoopSlotKey(op: LoopBinding): number | string {
+	return "ownerFunctionIndex" in op ? `${op.ownerFunctionIndex}:${op.index}` : op.index;
+}
+
 export function numberRecordDataflow(
 	fn: BytecodeFunction,
 	order: ReadonlyArray<number>,
@@ -1283,8 +1292,8 @@ export function numberRecordDataflow(
 	dataViewCalls: ReadonlyMap<number, NativeDataViewCall> = new Map(),
 	// C library calls a loop region makes with the views it admitted.
 	foreignCalls: ReadonlyMap<number, FfiScalarEntry> = new Map(),
-	// Global slots a loop region keeps in locals, so their loads and stores are Numbers.
-	slotGlobals: ReadonlySet<number> = new Set(),
+	// Bindings kept in locals enter as Numbers and only accept numeric stores.
+	slots: ReadonlyMap<number | string, number> = new Map(),
 	// Static loads and callee checks a loop region's entry performs.
 	entry: {
 		readonly loads: ReadonlySet<number>;
@@ -1386,9 +1395,10 @@ export function numberRecordDataflow(
 			// Every write of the callee loads the method from this receiver, so one this
 			// iteration made it the builtin.
 			admitted =
-				intrinsics.has(codeUnit.callee) &&
-				before.has(codeUnit.callee) &&
-				read(codeUnit.key, "number") &&
+				(codeUnit.callee === undefined ||
+					(intrinsics.has(codeUnit.callee) && before.has(codeUnit.callee))) &&
+				(decodeVmValueOperand(codeUnit.key).kind === "number" ||
+					read(codeUnit.key, "number")) &&
 				write(codeUnit.dst, "number");
 		} else if (methods.has(ip) && instruction.opcode === "LOAD_PROPERTY_STATIC") {
 			// Like an intrinsic, the method may only be the callee the next call ignores.
@@ -1474,10 +1484,7 @@ export function numberRecordDataflow(
 				// store once into its register, which reads inside then see as an input.
 				case "LOAD_GLOBAL":
 				case "LOAD_CAPTURED":
-					if (
-						instruction.opcode === "LOAD_GLOBAL" &&
-						slotGlobals.has(instruction.index)
-					) {
+					if (slots.has(numericLoopSlotKey(instruction))) {
 						admitted = bindingLoads && write(instruction.dst, "number");
 						slotLoadRegisters.add(instruction.dst);
 						break;
@@ -1486,8 +1493,9 @@ export function numberRecordDataflow(
 					bindings.add(instruction.dst);
 					break;
 				case "STORE_GLOBAL":
+				case "STORE_CAPTURED":
 					admitted =
-						slotGlobals.has(instruction.index) && read(instruction.src, "number");
+						slots.has(numericLoopSlotKey(instruction)) && read(instruction.src, "number");
 					break;
 				case "THROW_IF_TDZ":
 					admitted =
@@ -1533,7 +1541,11 @@ export function numberRecordDataflow(
 				instruction.opcode === "LOAD_GLOBAL_PROPERTY" ||
 				instruction.opcode === "LOAD_BOUND_FUNCTION_SLOT") &&
 				bindings.has(instruction.dst) &&
-				!(instruction.opcode === "LOAD_GLOBAL" && slotGlobals.has(instruction.index))) ||
+				!(
+					(instruction.opcode === "LOAD_GLOBAL" ||
+						instruction.opcode === "LOAD_CAPTURED") &&
+					slots.has(numericLoopSlotKey(instruction))
+				)) ||
 			(numericLoopEntryCheck(instruction) &&
 				checked.has(numericLoopCheckResult(instruction)));
 		if (!entryLoad)
@@ -2700,7 +2712,11 @@ function fixedNumericLoopCounter(
 		if (
 			numericLoopBindingInstruction(fn, ip, bindings) &&
 			op.opcode !== "STORE_GLOBAL" &&
-			!(op.opcode === "LOAD_GLOBAL" && bindings.slots.has(op.index))
+			op.opcode !== "STORE_CAPTURED" &&
+			!(
+				(op.opcode === "LOAD_GLOBAL" || op.opcode === "LOAD_CAPTURED") &&
+				bindings.slots.has(numericLoopSlotKey(op))
+			)
 		)
 			continue;
 		if (++scanned > 4) return undefined;
@@ -3008,27 +3024,35 @@ export function numericLoopForeignCalls(
 }
 
 /** The `charCodeAt` call at `ip` as a read of its receiver's code unit. */
-function numericLoopCodeUnitRead(
+export function numericLoopCodeUnitRead(
 	fn: BytecodeFunction,
 	ip: number,
 	codeUnitReads: ReadonlySet<number>,
-):
-	| {
-			readonly object: number;
-			readonly key: number;
-			readonly dst: number;
-			readonly callee: number;
-	  }
-	| undefined {
+) {
 	const call = fn.instructions[ip];
-	return codeUnitReads.has(ip) && call?.opcode === "CALL" && call.arguments.length === 1
-		? {
-				object: call.thisValue,
-				key: call.arguments[0]!,
-				dst: call.dst,
-				callee: call.callee,
-			}
-		: undefined;
+	if (call?.opcode !== "CALL" && call?.opcode !== "CALL_KNOWN") return undefined;
+	if (
+		call.opcode === "CALL"
+			? !codeUnitReads.has(ip)
+			: call.operation !== "String.prototype.charCodeAt" ||
+				call.construct ||
+				call.argumentMode !== undefined
+	)
+		return undefined;
+	if (
+		call.arguments.length !== 1 ||
+		decodeVmValueOperand(call.thisValue).kind !== "register"
+	)
+		return undefined;
+	const key = call.arguments[0]!;
+	const operand = decodeVmValueOperand(key);
+	if (operand.kind !== "register" && operand.kind !== "number") return undefined;
+	return {
+		object: call.thisValue,
+		key,
+		dst: call.dst,
+		callee: call.opcode === "CALL" ? call.callee : undefined,
+	};
 }
 
 /**
@@ -3046,7 +3070,7 @@ export function numericLoopCallMethods(
 			const call = fn.instructions[ip];
 			if (dataViewCalls.has(ip) && call?.opcode === "CALL") return [call.callee];
 			const read = numericLoopCodeUnitRead(fn, ip, codeUnitReads);
-			return read === undefined ? [] : [read.callee];
+			return read?.callee === undefined ? [] : [read.callee];
 		}),
 	);
 	return new Set(
@@ -3062,15 +3086,15 @@ export function numericLoopCallMethods(
  * JavaScript or stores a named property, so the entry performs each invariant load once
  * into its register: a binding the loop does not store, `this`, a global name or static
  * property of an object the loop never replaces, a slot of a bound function it never
- * replaces, and an inlined call's callee or bound function check. A global slot the loop stores, or whose register the loop reuses, lives in a local
- * instead, which nothing inside can observe. The getter a probe finds is invariant the
+ * replaces, and an inlined call's callee or bound function check. Mutable bindings live
+ * in region locals until an exit or restart. The getter a probe finds is invariant the
  * same way, so a guarded inline of it reads its body's bindings once at the entry too.
  */
 interface NumericLoopBindings {
 	/** Registers the entry loads an unchanging value into. */
 	readonly invariant: ReadonlySet<number>;
-	/** Global slots kept in locals. */
-	readonly slots: ReadonlySet<number>;
+	/** One access site per binding kept in a local. */
+	readonly slots: ReadonlyMap<number | string, number>;
 	/** Registers the loop loads a slot kept in a local into. */
 	readonly slotLoads: ReadonlySet<number>;
 	/** Static property, global name and bound function slot loads the entry performs. */
@@ -3094,19 +3118,32 @@ function numericLoopBindings(
 	const writesElsewhere = (ip: number, register: number) =>
 		(writers.get(register) ?? 0) >
 		(vmInstructionWriteRegisters(fn.instructions[ip]!).includes(register) ? 1 : 0);
-	const slots = new Set<number>();
+	const slots = new Map<number | string, number>();
 	for (const ip of shape.order) {
 		const op = fn.instructions[ip]!;
-		if (op.opcode === "STORE_GLOBAL") slots.add(op.index);
-		else if (op.opcode === "LOAD_GLOBAL" && writesElsewhere(ip, op.dst))
-			slots.add(op.index);
+		if (op.opcode === "STORE_CAPTURED" || op.opcode === "LOAD_CAPTURED") {
+			// The entry can only resolve outer cells: a function may create its own
+			// environment lazily after the loop starts.
+			if (fn.capturedCount > 0 || op.ownerFunctionIndex < 0) return undefined;
+		}
+		if (op.opcode === "STORE_GLOBAL" || op.opcode === "STORE_CAPTURED")
+			slots.set(numericLoopSlotKey(op), ip);
+		else if (
+			op.opcode === "LOAD_GLOBAL" &&
+			writesElsewhere(ip, op.dst) &&
+			!slots.has(op.index)
+		)
+			slots.set(op.index, ip);
 	}
 	const invariant = new Set<number>();
 	const slotLoads = new Set<number>();
 	const loads = new Set<number>();
 	for (const ip of shape.order) {
 		const op = fn.instructions[ip]!;
-		if (op.opcode === "LOAD_GLOBAL" && slots.has(op.index)) {
+		if (
+			(op.opcode === "LOAD_GLOBAL" || op.opcode === "LOAD_CAPTURED") &&
+			slots.has(numericLoopSlotKey(op))
+		) {
 			slotLoads.add(op.dst);
 			continue;
 		}
@@ -3125,12 +3162,6 @@ function numericLoopBindings(
 			continue;
 		}
 		if (op.opcode !== "LOAD_GLOBAL" && op.opcode !== "LOAD_CAPTURED") continue;
-		// A function's own capture environment may not exist yet where the loop starts.
-		if (
-			op.opcode === "LOAD_CAPTURED" &&
-			(fn.capturedCount > 0 || op.ownerFunctionIndex < 0)
-		)
-			return undefined;
 		if (writesElsewhere(ip, op.dst)) return undefined;
 		invariant.add(op.dst);
 	}
@@ -3404,7 +3435,8 @@ function numericLoopBindingInstruction(
 		case "PROBE_READ":
 			return bindings.guards.has(ip);
 		case "STORE_GLOBAL":
-			return bindings.slots.has(op.index);
+		case "STORE_CAPTURED":
+			return bindings.slots.has(numericLoopSlotKey(op));
 		// The entry declines a binding still in its temporal dead zone, and a slot kept in
 		// a local holds a Number throughout.
 		case "THROW_IF_TDZ":
@@ -3428,7 +3460,10 @@ function numericLoopInvariantLoadCandidates(
 ): ReadonlySet<number> {
 	if (
 		shape.order.some(
-			(ip) => fn.instructions[ip]!.opcode === "STORE_GLOBAL" || foreignCalls.has(ip),
+			(ip) =>
+				fn.instructions[ip]!.opcode === "STORE_GLOBAL" ||
+				fn.instructions[ip]!.opcode === "STORE_CAPTURED" ||
+				foreignCalls.has(ip),
 		)
 	)
 		return new Set();
@@ -3842,7 +3877,16 @@ function fixedNumericLoopStorage(
 		}
 		if (op.opcode === "LOAD_PROPERTY_STATIC" && records.has(op.object)) continue;
 		if (op.opcode === "REQUIRE_COERCIBLE" && records.has(op.src)) continue;
-		if (numericLoopBindingInstruction(fn, ip, bindings)) continue;
+		if (numericLoopBindingInstruction(fn, ip, bindings)) {
+			// A borrowed view keeps its entry identity throughout the region.
+			if (
+				vmInstructionWriteRegisters(op).some(
+					(reg) => views.has(reg) && !bindings.invariant.has(reg),
+				)
+			)
+				return undefined;
+			continue;
+		}
 		if (
 			vmInstructionWriteRegisters(op).some(
 				(register) => register === bound || views.has(register),
@@ -4401,6 +4445,13 @@ function lowerNumericLoopRegion(
 		bindings,
 		facts,
 	);
+	if (
+		storage?.views.some(
+			({ object }) =>
+				representations[object] !== "boxed" && representations[object] !== "string",
+		)
+	)
+		return undefined;
 	const records = new Set(storage?.records ?? []);
 	if (
 		shape.order.some((ip) => {
@@ -4547,7 +4598,7 @@ function lowerNumericLoopRegion(
 		fallback: "original-instructions",
 		...(bindings.slots.size === 0
 			? {}
-			: { globals: Object.freeze([...bindings.slots].sort((a, b) => a - b)) }),
+			: { slotSites: Object.freeze([...bindings.slots.values()].sort((a, b) => a - b)) }),
 		...numericLoopEntryFields(bindings, builtinCalls),
 	});
 }

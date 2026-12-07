@@ -108,6 +108,8 @@ import {
 	numericLoopCallMethods,
 	numericLoopCheckResult,
 	numericLoopElidedView,
+	numericLoopSlotKey,
+	numericLoopCodeUnitRead,
 	numericLoopEntryCheck,
 	numericLoopFrameCopies,
 	numericLoopHasTerminalStore,
@@ -2438,6 +2440,7 @@ function emitNumericLoopRegion(
 	entryLoad: (ip: number) => string,
 	// The C lvalue of a global slot.
 	globalSlot: (index: number) => string,
+	captureOwner: (index: number) => string,
 	facts: NativeFunctionPlan["facts"],
 	nativeInstructions: NativeFunctionPlan["instructions"],
 	// Whether the image's class cells exist, which an overlay's ordinals do not name.
@@ -2510,6 +2513,18 @@ function emitNumericLoopRegion(
 		order === undefined || plan.kind !== "array-iteration"
 			? new Set<number>()
 			: numericLoopFrameCopies(fn, order, reps);
+	const slots = new Map<number | string, number>();
+	const slotSites = plan.slotSites ?? [];
+	for (const site of slotSites) {
+		const op = fn.instructions[site]!;
+		if (
+			op.opcode !== "LOAD_GLOBAL" &&
+			op.opcode !== "STORE_GLOBAL" &&
+			op.opcode !== "STORE_CAPTURED"
+		)
+			throw new Error("Invalid numeric loop binding site");
+		slots.set(numericLoopSlotKey(op), site);
+	}
 	const flow =
 		order === undefined
 			? undefined
@@ -2519,11 +2534,13 @@ function emitNumericLoopRegion(
 					-1,
 					reps,
 					plan.kind !== "integer",
-					codeUnitReads.size === 0 ? undefined : codeUnitReads,
+					plan.kind === "fixed-numeric" && plan.views.some((view) => view.text)
+						? codeUnitReads
+						: undefined,
 					true,
 					dataViewCalls,
 					foreignCalls,
-					new Set(plan.globals ?? []),
+					slots,
 					entry,
 					frameCopies,
 				);
@@ -2572,15 +2589,20 @@ function emitNumericLoopRegion(
 	// Whether the region wrote a kept register since its entry, and by an iteration's start.
 	const written = (register: number) => `${id}_w${register}`;
 	const writtenStart = (register: number) => `${id}_ws${register}`;
-	const globals = plan.globals ?? [];
-	const slotted = new Set(globals);
-	// Only stored slots are written back, and only they need an iteration's start.
-	const stored = globals.filter((index) =>
-		order.some((ip) => {
-			const op = fn.instructions[ip]!;
-			return op.opcode === "STORE_GLOBAL" && op.index === index;
-		}),
-	);
+	// Only written bindings need a snapshot for restarting the iteration.
+	const stored = slotSites.filter((site) => {
+		const op = fn.instructions[site]!;
+		return op.opcode === "STORE_GLOBAL" || op.opcode === "STORE_CAPTURED";
+	});
+	const owner = (site: number) => `${id}_owner${site}`;
+	const publishSlot = (site: number, value: string) => {
+		const op = fn.instructions[site]!;
+		if (op.opcode === "STORE_CAPTURED")
+			return `mal_vm_replace_capture(${owner(site)}, ${op.index}, ${value});`;
+		if (op.opcode === "STORE_GLOBAL" || op.opcode === "LOAD_GLOBAL")
+			return `${globalSlot(op.index)} = ${value};`;
+		throw new Error("Invalid numeric loop binding store");
+	};
 	const slot = (index: number) => `${id}_g${index}`;
 	const slotStart = (index: number) => `${id}_gs${index}`;
 	const slotType = floating ? "f64" : "i64";
@@ -2922,6 +2944,7 @@ function emitNumericLoopRegion(
 			propertyCache,
 			entryLoad,
 			globalSlot,
+			captureOwner,
 			facts,
 			nativeInstructions,
 			classLayouts,
@@ -2935,7 +2958,7 @@ function emitNumericLoopRegion(
 	if (
 		int32Prefix === undefined &&
 		arrayArithmetic === undefined &&
-		globals.length === 0 &&
+		slotSites.length === 0 &&
 		(plan.kind === "array-iteration" ||
 			(plan.kind === "fixed-numeric" &&
 				arrayAlternative &&
@@ -3063,7 +3086,11 @@ function emitNumericLoopRegion(
 			)
 		)
 			return [];
-		if (op.opcode === "LOAD_GLOBAL" && slotted.has(op.index)) return [];
+		if (
+			(op.opcode === "LOAD_GLOBAL" || op.opcode === "LOAD_CAPTURED") &&
+			slots.has(numericLoopSlotKey(op))
+		)
+			return [];
 		admit(op.dst, `!mal_value_is_empty(r${op.dst})`, true);
 		return [`  ${entryLoad(ip)}`];
 	});
@@ -3080,19 +3107,29 @@ function emitNumericLoopRegion(
 		);
 	guards.push(...builtin.guards);
 	// A slot enters as a Number, which also declines its dead zone.
-	const slotLoads = globals.flatMap((index) => {
+	const slotLoads = slotSites.flatMap((index) => {
+		const op = fn.instructions[index]!;
 		const value = `${id}_gv${index}`;
+		let load: Array<string>;
+		if (op.opcode === "STORE_CAPTURED") {
+			load = [
+				`  MalEnv *${owner(index)} = ${captureOwner(op.ownerFunctionIndex)};`,
+				`  MalValue ${value} = ${owner(index)} != nullptr ? mal_env_slot_load(${owner(index)}, ${op.index}) : MAL_VALUE_UNDEFINED;`,
+			];
+		} else if (op.opcode === "LOAD_GLOBAL" || op.opcode === "STORE_GLOBAL")
+			load = [`  MalValue ${value} = ${globalSlot(op.index)};`];
+		else throw new Error("Invalid numeric loop binding load");
 		if (floating) {
 			guards.push(`mal_ops_is_number(${value})`);
 			return [
-				`  MalValue ${value} = ${globalSlot(index)};`,
+				...load,
 				`  f64 ${slot(index)} = mal_ops_is_number(${value}) ? mal_ops_number_as_f64(${value}) : 0.0;`,
 			];
 		}
 		guards.push(
 			`(mal_ops_is_number(${value}) && mal_safe_integer_admit(mal_ops_number_as_f64(${value}), &${slot(index)}))`,
 		);
-		return [`  MalValue ${value} = ${globalSlot(index)};`, `  i64 ${slot(index)} = 0;`];
+		return [...load, `  i64 ${slot(index)} = 0;`];
 	});
 	// The reads come from guarded builtin calls licensed by locked primordials, where a
 	// primitive string's `charCodeAt` is the builtin, so admitting the string suffices.
@@ -3327,6 +3364,27 @@ function emitNumericLoopRegion(
 		numberValue: (value: string, dst: number) => string,
 	): string => {
 		const op = fn.instructions[ip]!;
+		const codeUnit = numericLoopCodeUnitRead(fn, ip, codeUnitReads);
+		if (codeUnit !== undefined) {
+			const span = `${id}_s${codeUnit.object}`;
+			const index = decodeVmValueOperand(codeUnit.key);
+			if (index.kind === "number") {
+				const position = Math.trunc(index.value) || 0;
+				if (position < 0 || position >= 2 ** 32)
+					return integral.has(codeUnit.dst) ? restart : `${local(codeUnit.dst)} = NAN;`;
+				const read = `mal_string_unit_span_at(&${span}, ${position}u)`;
+				return integral.has(codeUnit.dst)
+					? `if (__builtin_expect(${position}u >= ${span}.length, 0)) ${restart} ${local(codeUnit.dst)} = ${read};`
+					: `${local(codeUnit.dst)} = ${position}u < ${span}.length ? (f64) ${read} : NAN;`;
+			}
+			const key = integral.has(codeUnit.key) ? local(codeUnit.key) : num(codeUnit.key);
+			const bound = !checkedViews.has(codeUnit.object)
+				? ""
+				: integral.has(codeUnit.key)
+					? `if (__builtin_expect(!(${key} >= 0 && ${key} < (i64) ${span}.length), 0)) ${restart} `
+					: `if (__builtin_expect(!(${key} >= 0.0 && ${key} < (f64) ${span}.length) || ${key} != trunc(${key}), 0)) ${restart} `;
+			return `{ ${bound}${local(codeUnit.dst)} = ${integral.has(codeUnit.dst) ? "(i64)" : "(f64)"} mal_string_unit_span_at(&${span}, (u32) ${key}); }`;
+		}
 		switch (op.opcode) {
 			case "CALL_KNOWN":
 			case "MATH_UNARY_NUMBER":
@@ -3464,18 +3522,7 @@ function emitNumericLoopRegion(
 							: `mal_data_view_write(${at}, ${dataViewAccessorName(data)}, ${number}, ${littleEndian});`
 						: `${local(op.dst)} = ${integral.has(op.dst) ? "(i64) " : ""}mal_data_view_read(${at}, ${dataViewAccessorName(data)}, ${littleEndian});`;
 				}
-				const argument = op.arguments[0];
-				if (!textObjects.has(op.thisValue) || argument === undefined)
-					throw new Error("Invalid numeric loop code unit read");
-				const key = integral.has(argument) ? local(argument) : num(argument);
-				const length = `${id}_s${op.thisValue}.length`;
-				// `charCodeAt` past the end is NaN, which the original loop produces.
-				const bound = !checkedViews.has(op.thisValue)
-					? ""
-					: integral.has(argument)
-						? `if (__builtin_expect(!(${key} >= 0 && ${key} < (i64) ${length}), 0)) ${restart} `
-						: `if (__builtin_expect(!(${key} >= 0.0 && ${key} < (f64) ${length}) || ${key} != trunc(${key}), 0)) ${restart} `;
-				return `{ ${bound}${local(op.dst)} = ${integral.has(op.dst) ? "(i64)" : "(f64)"} mal_string_unit_span_at(&${id}_s${op.thisValue}, (u32) ${key}); }`;
+				throw new Error("Invalid numeric loop call");
 			}
 			case "LOAD_PROPERTY": {
 				const integerKey = !floating || integral.has(op.key);
@@ -3545,17 +3592,20 @@ function emitNumericLoopRegion(
 				if (!records.has(op.src)) throw new Error("Invalid numeric loop coercible check");
 				return "";
 			case "LOAD_GLOBAL":
-				if (slotted.has(op.index)) {
-					if (floating && integral.has(op.dst))
-						throw new Error("Native numeric loop slot load is integral");
-					return `${local(op.dst)} = ${slot(op.index)};`;
-				}
-				return "";
+			case "LOAD_CAPTURED": {
+				const site = slots.get(numericLoopSlotKey(op));
+				if (site === undefined) return "";
+				if (floating && integral.has(op.dst))
+					throw new Error("Native numeric loop slot load is integral");
+				return `${local(op.dst)} = ${slot(site)};`;
+			}
 			case "STORE_GLOBAL":
-				if (!slotted.has(op.index)) throw new Error("Invalid numeric loop global store");
-				return `${slot(op.index)} = ${floating ? num(op.src) : local(op.src)};`;
+			case "STORE_CAPTURED": {
+				const site = slots.get(numericLoopSlotKey(op));
+				if (site === undefined) throw new Error("Invalid numeric loop binding store");
+				return `${slot(site)} = ${floating ? num(op.src) : local(op.src)};`;
+			}
 			// The entry loaded each other binding and declined its dead zone.
-			case "LOAD_CAPTURED":
 			case "LOAD_THIS":
 			case "THROW_IF_TDZ":
 				return "";
@@ -3872,7 +3922,7 @@ function emitNumericLoopRegion(
 					`      ${cursor}.done = ${id}_cd;`,
 				);
 			for (const index of stored)
-				lines.push(`      ${globalSlot(index)} = ${boxSlot(slot(index))};`);
+				lines.push(`      ${publishSlot(index, boxSlot(slot(index)))}`);
 			lines.push(`      goto L${exit.targetIp};`, "    }");
 		}
 		for (const register of plan.carried)
@@ -3882,7 +3932,7 @@ function emitNumericLoopRegion(
 				`    if (${writtenStart(register)}) ${materialize(register, start(register))}`,
 			);
 		for (const index of stored)
-			lines.push(`    ${globalSlot(index)} = ${boxSlot(slotStart(index))};`);
+			lines.push(`    ${publishSlot(index, boxSlot(slotStart(index)))}`);
 		if (cursor !== undefined) lines.push(`    ${cursor}.index = ${id}_si;`);
 		if (bounce !== "")
 			lines.push(
@@ -10964,6 +11014,10 @@ function emitBody(
 						throw new Error("Invalid numeric loop binding load");
 					},
 					(index) => `vm->globals[${relocation.globalIndex(index)}]`,
+					(owner) =>
+						instructionContext.fixedCaptureOwners?.has(owner)
+							? captureOwnerName(relocation, owner)
+							: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`,
 					nativeFacts,
 					nativeInstructions,
 					!relocation.relative,
