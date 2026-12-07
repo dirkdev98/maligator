@@ -4,6 +4,7 @@ import {
 	builtinPreservesIntegerInput,
 } from "../shared/builtin-registry.ts";
 import { compilerFactIsWorldInvariant } from "../shared/compiler-facts.ts";
+import type { CompilerTypeofResult } from "../shared/compiler-instruction.ts";
 import {
 	COMPILER_VALUE_KIND_BIGINT,
 	COMPILER_VALUE_KIND_BOOLEAN,
@@ -32,6 +33,7 @@ import {
 	compilerValueKindsHaveEmptyPrimitiveWrappers,
 	compilerValueKindMaskIsValid,
 	compilerTypeofComparison,
+	compilerTypeofResult,
 } from "../shared/compiler-value-kinds.ts";
 import type {
 	CompilerOperatorInputKindMasks,
@@ -2667,10 +2669,12 @@ export const CORE_PROGRAM_FLOW_VALUE_KIND_SEMANTICS: CoreProgramFlowValueKindSem
 					const key = coreWeakCollectionKey(fn, instruction)?.input;
 					if (key !== undefined) values.add(key);
 				}
-				coreValueKindObservation(program, fn, instruction, (value) => {
+				const request = (value: CoreValueId) => {
 					values.add(value);
 					return COMPILER_VALUE_KIND_TOP;
-				});
+				};
+				coreValueKindObservation(program, fn, instruction, request);
+				coreTypeofObservation(fn, instruction, request);
 			}
 			return [...values];
 		},
@@ -3043,7 +3047,8 @@ export function coreValueKindObservationCandidate(
 	if (fn.kernel.instructionResultCount(instruction) !== 1) return false;
 	const attributes = fn.instructionAttributes(instruction);
 	if (opcode === "typeofCompare") return true;
-	if (opcode === "unary") return attributes.operator === "!";
+	if (opcode === "unary")
+		return attributes.operator === "!" || attributes.operator === "typeof";
 	if (opcode === "binary")
 		return (
 			attributes.operator === "==" ||
@@ -3064,6 +3069,37 @@ export function coreValueKindObservationCandidate(
 			attributes.operation === "JSON.isRawJSON" ||
 			attributes.operation === "Object.is")
 	);
+}
+
+/** The string a `typeof` instruction produces when its operand's kind or callability
+ * decides it. */
+export function coreTypeofObservation(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	kindMask: (value: CoreValueId) => CompilerValueKindMask,
+	callability?: (value: CoreValueId) => boolean | undefined,
+): CompilerTypeofResult | undefined {
+	if (
+		fn.instructionOpcodeName(instruction) !== "unary" ||
+		fn.instructionAttributes(instruction).operator !== "typeof" ||
+		fn.kernel.instructionOperandCount(instruction) !== 1 ||
+		fn.kernel.instructionResultCount(instruction) !== 1
+	)
+		return undefined;
+	const input = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
+	const callable = callability?.(input);
+	if (callable === true) return "function";
+	const mask = kindMask(input);
+	if (
+		callable === false &&
+		mask !== 0 &&
+		compilerValueKindMaskIsSubset(
+			mask,
+			COMPILER_VALUE_KIND_OBJECT | COMPILER_VALUE_KIND_NULL,
+		)
+	)
+		return "object";
+	return compilerTypeofResult(mask);
 }
 
 export function coreValueKindObservation(

@@ -156,3 +156,38 @@ describe("partial typeof operand facts", () => {
 		},
 	);
 });
+
+describe("typeof of an operand whose kind decides the result", () => {
+	function typeofResults(expression: string): ReadonlyArray<string | undefined> {
+		const out = inspectStaticValueFunction(
+			`function compute(value,flag){return typeof (${expression});}globalThis.compute=compute;`,
+			"compute",
+		);
+		return out.fn.instructions.flatMap((instruction) =>
+			instruction.opcode === "UNARY" && instruction.operator === "typeof"
+				? [undefined]
+				: instruction.opcode === "CREATE_STRING"
+					? [
+							String.fromCharCode(
+								...out.image.runtime.stringConstants[instruction.stringIndex]!,
+							),
+						]
+					: [],
+		);
+	}
+
+	it.each([
+		["value*2", "number"],
+		["`${value}`", "string"],
+		["value===2", "boolean"],
+		["value*2n", "bigint"],
+		["void value", "undefined"],
+		["flag?{}:null", "object"],
+	])("folds typeof (%s) to %s", (expression, expected) => {
+		expect(typeofResults(expression)).toEqual([expected]);
+	});
+
+	it("keeps typeof of an object that may be a function", () => {
+		expect(typeofResults("flag?{}:function(){}")).toContain(undefined);
+	});
+});

@@ -4,6 +4,7 @@ import {
 	builtinNormalResultKinds,
 } from "../shared/builtin-registry.ts";
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import type { CompilerTypeofResult } from "../shared/compiler-instruction.ts";
 import {
 	COMPILER_VALUE_KIND_TOP,
 	COMPILER_VALUE_KIND_OBJECT,
@@ -177,6 +178,7 @@ import {
 	coreValueKindDemand,
 	coreInstructionResultIntegerRange,
 	coreValueKindObservation,
+	coreTypeofObservation,
 	coreValueKindObservationOpcodes,
 	CORE_LOCAL_VALUE_KIND_ANALYSIS,
 } from "./core-ir-value-kinds.ts";
@@ -6189,7 +6191,10 @@ function applyCandidate(
 
 type CoreValueKindFold =
 	| { readonly instruction: CoreInstructionId; readonly result: boolean }
-	| { readonly instruction: CoreInstructionId; readonly typeofResult: "function" }
+	| {
+			readonly instruction: CoreInstructionId;
+			readonly typeofResult: CompilerTypeofResult;
+	  }
 	| {
 			readonly instruction: CoreInstructionId;
 			readonly normal: CoreWeakCollectionNormalConstant;
@@ -6452,15 +6457,12 @@ function discoverProgramValueKindObservations(
 			if (fn.kernel.instructionLive(instruction) === 0) continue;
 			const opcode = observationOpcodes[fn.kernel.instructionOpcode(instruction)];
 			demand = false;
-			if (
-				opcode === "unary" &&
-				fn.instructionAttributes(instruction).operator === "typeof" &&
-				fn.kernel.instructionOperandCount(instruction) === 1 &&
-				callability(
-					fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
-				) === true
-			) {
-				folds.push({ instruction, typeofResult: "function" });
+			const typeofResult =
+				opcode === "unary"
+					? coreTypeofObservation(fn, instruction, kindMask, callability)
+					: undefined;
+			if (typeofResult !== undefined) {
+				folds.push({ instruction, typeofResult });
 				continue;
 			}
 			const normal =
@@ -6552,6 +6554,16 @@ function discoverProgramValueKindObservations(
 				const normal = coreWeakCollectionNormalConstant(fn, instruction, kindMask);
 				if (normal !== undefined) {
 					folds.push({ instruction, normal });
+					continue;
+				}
+				const typeofResult = coreTypeofObservation(
+					fn,
+					instruction,
+					kindMask,
+					callability,
+				);
+				if (typeofResult !== undefined) {
+					folds.push({ instruction, typeofResult });
 					continue;
 				}
 				const result = coreValueKindObservation(

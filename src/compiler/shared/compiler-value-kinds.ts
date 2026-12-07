@@ -403,6 +403,29 @@ export function compilerBuiltinInputKindsAreValid(
 	);
 }
 
+const PRIMITIVE_TYPEOF_RESULTS: ReadonlyArray<
+	readonly [CompilerValueKindMask, CompilerTypeofResult]
+> = [
+	[COMPILER_VALUE_KIND_UNDEFINED, "undefined"],
+	[COMPILER_VALUE_KIND_NULL, "object"],
+	[COMPILER_VALUE_KIND_BOOLEAN, "boolean"],
+	[COMPILER_VALUE_KIND_NUMBER, "number"],
+	[COMPILER_VALUE_KIND_STRING, "string"],
+	[COMPILER_VALUE_KIND_BIGINT, "bigint"],
+	[COMPILER_VALUE_KIND_SYMBOL, "symbol"],
+];
+
+/** The `typeof` result that every value of `mask` shares. An object's result depends
+ * on whether it is callable, which kinds do not say. */
+export function compilerTypeofResult(
+	mask: CompilerValueKindMask,
+): CompilerTypeofResult | undefined {
+	if (mask === 0) return undefined;
+	for (const [kind, result] of PRIMITIVE_TYPEOF_RESULTS)
+		if (compilerValueKindMaskIsSubset(mask, kind)) return result;
+	return undefined;
+}
+
 export function compilerTypeofComparison(
 	mask: CompilerValueKindMask,
 	expected: CompilerTypeofResult,

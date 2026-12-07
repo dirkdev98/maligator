@@ -66,6 +66,7 @@ import {
 	analyzeCoreValueKinds,
 	coreValueKindObservation,
 	coreValueKindObservationCandidate,
+	coreTypeofObservation,
 	CORE_VALUE_KIND_OBSERVATION_OPCODE_NAMES,
 } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
@@ -1483,6 +1484,7 @@ const foldValueKindObservations: CoreFunctionPass = {
 		};
 		const replacements: Array<
 			| { readonly instruction: CoreInstructionId; readonly result: boolean }
+			| { readonly instruction: CoreInstructionId; readonly typeofResult: string }
 			| {
 					readonly instruction: CoreInstructionId;
 					readonly normal: CoreWeakCollectionNormalConstant;
@@ -1509,6 +1511,13 @@ const foldValueKindObservations: CoreFunctionPass = {
 					replacements.push({ instruction, normal });
 					continue;
 				}
+			}
+			const typeofResult = coreTypeofObservation(fn, instruction, (value) =>
+				kindMask(value, fn.instructionBlock(instruction), instruction),
+			);
+			if (typeofResult !== undefined) {
+				replacements.push({ instruction, typeofResult });
+				continue;
 			}
 			const result = coreValueKindObservation(
 				program,
@@ -1546,6 +1555,20 @@ const foldValueKindObservations: CoreFunctionPass = {
 					},
 				);
 				editor.replaceValueUses(output, constant.outputs[0]!);
+				continue;
+			}
+			if ("typeofResult" in replacement) {
+				const text = replacement.typeofResult;
+				editor.replaceInstruction(instruction, "createString", [], {
+					attributes: {
+						stringIndex:
+							program.stringConstantSlot(text, "first") ??
+							editor.appendStringConstants([
+								Array.from(text, (unit) => unit.charCodeAt(0)),
+							]),
+					},
+					sourcePosition: fn.instructionSourcePosition(instruction),
+				});
 				continue;
 			}
 			editor.replaceInstruction(instruction, "createBoolean", [], {
