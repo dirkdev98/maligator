@@ -923,23 +923,25 @@ like an application than a benchmark:
   both the return and throw paths, through nested `catch` blocks whose inner one
   rethrows on some passes to an outer one that counts them, or through a thrown record
   that a `catch` clause destructures;
-- the call path from the measured loop to `read()`, such as helper frames, a
-  recursive helper or two mutually recursive helpers that take turns reading, a call
-  site that varies its receiver or alternates between a base method and its override,
-  a static method that calls a private one, a getter on a long-lived object, an arrow
-  picked from an object of handlers by a computed key, an object literal method with a
+- the call path from the measured loop to `read()`, such as helper frames, a recursive
+  helper or two mutually recursive helpers that take turns reading, a call site that
+  varies its receiver or alternates between a base method and its override, a static
+  method that calls a private one, a getter on a long-lived object, an arrow picked
+  from an object of handlers by a computed key, an object literal method with a
   computed key, a getter that the middle class of a three-level hierarchy overrides, a
-  class field initializer of an object constructed per read, a default parameter
-  initializer, including one in a destructured parameter, a template tag, an optional
-  or spread call, a helper that gathers extra arguments into a rest parameter, a
-  closure created per read, including one whose captured binding changes before it
-  runs and one kept in a small ring and called two reads later, an
-  arrow from a table that calls such a closure, so one read passes two closure paths, a
-  private method reached through a `#field in` brand check, a site that alternates
-  between two helpers that read in different statement contexts, a call site picked
-  by the previous read's result, a helper that runs the same kind of scaffolding before
-  it reads, or a method call site that cycles through more classes and object literal
-  shapes than Core inlines candidates for or a cache row keeps layouts of;
+  class field initializer of an object constructed per read, an instance constructed
+  per read whose constructor body assigns the read's value and other fields, which the
+  caller reads back, a default parameter initializer, including one in a destructured
+  parameter, a template tag, an optional or spread call, a helper that gathers extra
+  arguments into a rest parameter, a closure created per read, including one whose
+  captured binding changes before it runs and one kept in a small ring and called two
+  reads later, an arrow from a table that calls such a closure, so one read passes two
+  closure paths, a private method reached through a `#field in` brand check, a site
+  that alternates between two helpers that read in different statement contexts, a
+  call site picked by the previous read's result, a helper that runs the same kind of
+  scaffolding before it reads, or a method call site that cycles through more classes
+  and object literal shapes than Core inlines candidates for or a cache row keeps
+  layouts of;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;

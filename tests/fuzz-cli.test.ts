@@ -861,6 +861,11 @@ it.each([
 		behavior: "counts the extra arguments gathered into the rest array",
 		next: (work: number, i: number) => (work + (i & 1 ? 8 + (i & 7) : i & 3)) | 0,
 	},
+	{
+		name: "constructor-fields",
+		behavior: "adds the weight each constructed task derives from the index",
+		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [
 		"measure",

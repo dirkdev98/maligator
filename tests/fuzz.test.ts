@@ -516,6 +516,25 @@ it("replays a block-function, rest-parameter, keyed-tally recipe with its record
 	);
 });
 
+it("replays a block-function, constructor-fields, keyed-tally recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		4055616904,
+		[
+			46, 0, 3, 0, 41, 23, 0, 4, 13, 0, 1, 0, 0, 0, 0, 4, 0, 4, 28, 1, 0, 0, 0, 0, 1, 1,
+			0, 0, 2, 2, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in block-function, called via constructor-fields, consumed by keyed-tally, in a catch-bound loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"f72b6bd66dbf65d3d0bd9bc13bbde8cd28517916024a898a1f11804d6d532363",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"c751aa8db46c2475fa1f55df7c4860e229be2622fdf8d42806048b4ebb228426",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

@@ -5170,12 +5170,13 @@ export const callPaths: ReadonlyArray<CallPath> = [
 
 // Call paths a choice drawn after all others puts in place of a non-plain call path, like
 // `laterReadContexts`. Index 0 keeps the earlier path. A constructor function called with
-// and without `new`, a derived constructor, a base class constructor that assigns the
-// read's value and other fields in its body, `super` in an object literal method and a
+// and without `new`, a derived constructor, `super` in an object literal method and a
 // generator delegating through `yield*` stay out: each passed the warm slowdown bar on
 // its own, because Maligator constructs and calls them several times slower than Node.
-// A base class declared in the case's function still allocates every instance, even when
-// the caller only reads a field back.
+// So does an instance a base class declared in the case's function constructs per read
+// and then calls a prototype method on, stores past the read or holds across reads:
+// Maligator allocates it, while it scalar-replaces an instance whose fields the call site
+// reads back.
 export const laterCallPaths: ReadonlyArray<CallPath> = [
 	callPaths[0]!,
 	{
@@ -5194,6 +5195,26 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) =>
 			`(i & 1 ? ctxGathered${part}(i, 1, i & 7) : ctxGathered${part}(i))`,
+	},
+	{
+		// The constructor body assigns the fields in order, so a read that throws leaves
+		// `ctxWork` unchanged and the half-built instance unreachable.
+		name: "constructor-fields",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxTask${i} {
+    constructor(index) {
+      this.index = index;
+      this.value = ${target}();
+      this.weight = (index & 3) + 1;
+      ctxWork = (ctxWork + this.weight) | 0;
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxTask${part}(i).value`,
 	},
 ];
 
