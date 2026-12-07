@@ -4648,8 +4648,9 @@ export const readContexts: ReadonlyArray<ReadContext> = [
 ];
 
 // Contexts a choice drawn after all others puts in place of the first operation's innermost
-// non-plain context, so earlier recipes keep their draws and plain reads keep their share.
-// Index 0 keeps the earlier context.
+// non-plain context, and another one in place of each following operation's, so earlier
+// recipes keep their draws and plain reads keep their share. Index 0 keeps the earlier
+// context.
 export const laterReadContexts: ReadonlyArray<ReadContext> = [
 	readContexts[0]!,
 	{
@@ -5215,6 +5216,43 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `new CtxTask${part}(i).value`,
+	},
+	{
+		// Like the `block-function` context, the helper's block calls a function it declares
+		// further down, through a binding each call creates anew.
+		name: "block-function-helper",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxBlockRelay${i}(index) {
+    {
+      return ctxRelay(index & 1);
+      function ctxRelay(odd) {
+        ctxWork = (ctxWork + odd * 2 + 1) | 0;
+        return ${target}();
+      }
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxBlockRelay${part}(i)`,
+	},
+	{
+		// Every part's expression binds the same inner name, which only its own body sees.
+		name: "named-expression-helper",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `const ctxNamedRelay${i} = function ctxHop(depth) {
+    if (depth === 0) return ${target}();
+    ctxWork = (ctxWork + depth) | 0;
+    return ctxHop(depth - 1);
+  };`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxNamedRelay${part}(1 + (i & 1))`,
 	},
 ];
 
@@ -6134,6 +6172,18 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		if (consumer !== resultConsumers[0] && laterConsumer !== laterConsumers[0])
 			consumer = laterConsumer;
 	}
+	// Stored recipes from generators without later contexts around the other operations end
+	// here. The choice is drawn for every case, so its slot doesn't depend on how many
+	// operations follow the first, and it replaces the innermost non-plain context of each.
+	let followingContext = laterReadContexts[0]!;
+	if (recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length);
+		followingContext = chooseShape(
+			sensitive.slice(1).some(Boolean)
+				? laterReadContexts.filter((context) => !context.moves)
+				: laterReadContexts,
+		);
+	}
 	// An added operation never brings dynamically compiled code, another realm, a
 	// resource, modules or an import binding another operation declares differently:
 	// they would turn off the case's timing or clash in its shared scope. Its draws still
@@ -6174,8 +6224,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		const nested = layers.filter((context) => context !== readContexts[0]);
 		return nested.length ? nested : [readContexts[0]!];
 	});
-	if (contexts[0]![0] !== readContexts[0] && laterContext !== laterReadContexts[0])
-		contexts[0] = [laterContext, ...contexts[0]!.slice(1)];
+	for (const [p, layers] of contexts.entries()) {
+		const later = p === 0 ? laterContext : followingContext;
+		if (layers[0] !== readContexts[0] && later !== laterReadContexts[0])
+			contexts[p] = [later, ...layers.slice(1)];
+	}
 	const parts = active.map((p, i) => {
 		const scenario = scenarios[p]!;
 		const part = component(

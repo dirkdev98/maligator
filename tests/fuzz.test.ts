@@ -535,6 +535,44 @@ it("replays a block-function, constructor-fields, keyed-tally recipe with its re
 	);
 });
 
+it("replays a following block-function, block-function-helper recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		2563011894,
+		[
+			73, 1, 2, 0, 5, 5, 0, 9, 3, 1, 0, 0, 1, 0, 7, 67, 2, 60, 0, 1, 0, 2, 0, 34, 0, 0, 0,
+			1, 1, 1, 1, 1, 3, 3, 0, 2,
+		],
+	);
+	expect(program.shape).toBe(
+		"third read in block-function, called via block-function-helper, with young-into-old work, in a comma-update loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"f68ba1d2c144ff029f4754779c959b77a47177d8a8456e76df52dfe7e59ff154",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"4cbb9434df2ab71f7207b1fc083e78e4cf70932d5d6f96f3f3517332892a432c",
+	);
+});
+
+it("replays a following block-function, named-expression-helper recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		3041712678,
+		[
+			80, 71, 0, 4, 3, 0, 1, 0, 25, 1, 2, 8, 0, 2, 0, 2, 1, 0, 6, 20, 1, 0, 1, 3, 0, 0, 0,
+			1, 1, 1, 1, 2, 4, 1, 2,
+		],
+	);
+	expect(program.shape).toBe(
+		"right read in block-function, called via named-expression-helper, with object-literal work, consumed by keyed-tally, in a generator-driven loop, carrying ring-buffer state",
+	);
+	expect(digest(programText(program))).toBe(
+		"3b7e0c66f35e0f85443c4244b1b47a464423ebb0cc03c489dc4a2eaef807140c",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"9d9a220d1579b1c71613b7fbc4676d9c14aca396a0d1a3888f8f92d0f02a179e",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(
@@ -542,7 +580,7 @@ it("keeps every program size step within its ceiling", () => {
 		);
 });
 
-const sampledPrograms = Array.from({ length: 800 }, (_, i) =>
+const sampledPrograms = Array.from({ length: 3200 }, (_, i) =>
 	generate(Math.imul(i + 1, 2654435761) >>> 0),
 );
 
@@ -763,8 +801,9 @@ it.each([
 	},
 );
 
-// The later choices close the recipe in this order, each replacing the option of an
-// earlier shape choice of a single-operation case.
+// The later choices come in this order, each replacing the option of an earlier shape
+// choice of a single-operation case. Only the choice for the operations after the first
+// follows them.
 const laterKinds = [
 	{ kind: "read context", table: laterReadContexts, earlier: 0, label: "read in " },
 	{ kind: "call path", table: laterCallPaths, earlier: 1, label: "called via " },
@@ -772,13 +811,15 @@ const laterKinds = [
 ] as const;
 
 function laterSlot(program: Program, later: number) {
-	return program.shapeChoices!.at(later - laterKinds.length)!;
+	return program.shapeChoices!.at(later - laterKinds.length - 1)!;
 }
+
+const followingSlot = (program: Program) => program.shapeChoices!.at(-1)!;
 
 // A seed's program as drawn before the later forms existed.
 function withoutLaterForms(seed: number) {
 	const program = generate(seed);
-	const later = new Set(program.shapeChoices!.slice(-laterKinds.length));
+	const later = new Set(program.shapeChoices!.slice(-laterKinds.length - 1));
 	return generate(
 		seed,
 		program.choices.map((choice, slot) => (later.has(slot) ? 0 : choice)),
@@ -787,7 +828,7 @@ function withoutLaterForms(seed: number) {
 
 // The helper-calling and mixed-representation choices come right before the later ones.
 function scaffoldingKindSlot(program: Program, kind: "calls" | "mixed") {
-	return program.shapeChoices!.at((kind === "calls" ? -2 : -1) - laterKinds.length)!;
+	return program.shapeChoices!.at((kind === "calls" ? -3 : -2) - laterKinds.length)!;
 }
 
 const callingSeed = 1576117052;
@@ -871,6 +912,52 @@ it.each(laterCases)(
 		expect(program.shape).toBe(label);
 	},
 );
+
+const followingSides = new RegExp(`\\b(?:${sides.slice(1).join("|")}) read in ([a-z-]+)`);
+
+// The later context around an operation after the first, if the shape names one.
+function followingForm(program: Program) {
+	const name = followingSides.exec(program.shape!)?.[1];
+	return laterReadContexts.slice(1).find((form) => form.name === name);
+}
+
+it("names a later context around a following operation until its choice is zeroed", () => {
+	const seed = seedFor((p) => followingForm(p) !== undefined);
+	const program = generate(seed);
+	const zeroed = generate(seed, program.choices.with(followingSlot(program), 0));
+	expect(followingForm(zeroed)).toBeUndefined();
+	expect(programText(zeroed)).toBe(
+		programText(generate(seed, program.choices.slice(0, followingSlot(program)))),
+	);
+});
+
+it("keeps the plain reads of following operations plain whatever their later choice draws", () => {
+	const seed = seedFor(
+		(p) =>
+			p.caseParts!.length > 1 &&
+			p.choices[followingSlot(p)]! > 0 &&
+			!/\b(?:right|third|fourth) read in /.test(p.shape!),
+	);
+	const program = generate(seed);
+	expect(programText(program)).toBe(
+		programText(generate(seed, program.choices.slice(0, followingSlot(program)))),
+	);
+});
+
+it("reduces a divergence that needs a later context around a following operation to that operation and form", async () => {
+	const seed = seedFor((p) => followingForm(p) !== undefined);
+	const original = generate(seed);
+	const label = `read in ${followingForm(original)!.name}`;
+	const part = followingSides.exec(original.shape!)![0].split(" ")[0]!;
+	const family =
+		original.caseParts![sides.indexOf(part as (typeof sides)[number])]!.family;
+	const needsForm = (p: Program) =>
+		p.shape!.includes(label) ? divergesIn(family)(p) : observations(p, sampleOutput(p));
+	const { program } = await shrink(seed, original, needsForm(original), (p) =>
+		Promise.resolve(needsForm(p)),
+	);
+	expect([program.family, program.shape]).toEqual([family, label]);
+});
 
 it.each([
 	{ name: "switch-true", view: 2, i: 0, added: 1 },

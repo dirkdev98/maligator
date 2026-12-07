@@ -791,7 +791,8 @@ it.each([
 	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
 });
 
-// The later choices close the recipe, each replacing the option of an earlier shape choice.
+// The later choices come in this order, each replacing the option of an earlier shape
+// choice. Only the choice for the operations after the first follows them.
 const laterTables = [
 	{ table: laterReadContexts, earlier: 0 },
 	{ table: laterCallPaths, earlier: 1 },
@@ -806,7 +807,7 @@ function laterShaped(later: number, name: string, kind: (program: Program) => bo
 	const index = table.findIndex((form) => form.name === name);
 	for (const { seed, program } of generatedCases(131_072)) {
 		const slots = program.shapeChoices!;
-		const slot = slots.at(later - laterTables.length)!;
+		const slot = slots.at(later - laterTables.length - 1)!;
 		if (
 			program.family === "combined" ||
 			!kind(program) ||
@@ -865,6 +866,16 @@ it.each([
 		name: "constructor-fields",
 		behavior: "adds the weight each constructed task derives from the index",
 		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+	},
+	{
+		name: "block-function-helper",
+		behavior: "calls the block's function before its declaration",
+		next: (work: number, i: number) => (work + (i & 1) * 2 + 1) | 0,
+	},
+	{
+		name: "named-expression-helper",
+		behavior: "recurses through the function expression's own name",
+		next: (work: number, i: number) => (work + (i & 1 ? 3 : 1)) | 0,
 	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [

@@ -933,15 +933,16 @@ like an application than a benchmark:
   per read whose constructor body assigns the read's value and other fields, which the
   caller reads back, a default parameter initializer, including one in a destructured
   parameter, a template tag, an optional or spread call, a helper that gathers extra
-  arguments into a rest parameter, a closure created per read, including one whose
-  captured binding changes before it runs and one kept in a small ring and called two
-  reads later, an arrow from a table that calls such a closure, so one read passes two
-  closure paths, a private method reached through a `#field in` brand check, a site
-  that alternates between two helpers that read in different statement contexts, a
-  call site picked by the previous read's result, a helper that runs the same kind of
-  scaffolding before it reads, or a method call site that cycles through more classes
-  and object literal shapes than Core inlines candidates for or a cache row keeps
-  layouts of;
+  arguments into a rest parameter, a helper whose block calls a function it declares
+  further down, a named function expression that recurses through its own name, a
+  closure created per read, including one whose captured binding changes before it
+  runs and one kept in a small ring and called two reads later, an arrow from a table
+  that calls such a closure, so one read passes two closure paths, a private method
+  reached through a `#field in` brand check, a site that alternates between two
+  helpers that read in different statement contexts, a call site picked by the
+  previous read's result, a helper that runs the same kind of scaffolding before it
+  reads, or a method call site that cycles through more classes and object literal
+  shapes than Core inlines candidates for or a cache row keeps layouts of;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -981,29 +982,29 @@ A shape evaluates the operation once and passes its value or exception through
 unchanged. Consumers, expressions, carried state and call paths that route by the
 result inspect results only in ways that never run user code, such as `typeof` and a
 primitive's value, and never feed them back to an operation. A result that differs
-between runs or engines, such as a clock, a random number or a function's source
-text, reaches them only through its `typeof`, so every observed checksum stays
-deterministic. The case observes what the plain shape observes: a
-`for` loop that calls `read()` directly, which returns the operation. Operations that
-mention `this`, `arguments` or `eval` skip contexts that move the operation into
-another function and call paths that call `read()` with another receiver. Each shape
-choice keeps its plain option half the time, and the async path, expressions and carried
-state three quarters of the time, so a case usually wraps its operation in a few kinds of
-code, and plain or near-plain cases, where a slow operation shows its full ratio, keep
-a share. About a third of cases keep a single operation for the same reason. Newer
-forms come from choices drawn after all others: half the time they replace the first
-operation's innermost read context, the call path or the consumer, but only when that
-isn't plain, so the plain shares stay as they were. A read that draws a context can
-nest up to three more around it, each less likely than the last, unless its operation
-depends on its receiver or frame. A shape
+between runs or engines, such as a clock, a random number or a function's source text,
+reaches them only through its `typeof`, so every observed checksum stays
+deterministic. The case observes what the plain shape observes: a `for` loop that
+calls `read()` directly, which returns the operation. Operations that mention `this`,
+`arguments` or `eval` skip contexts that move the operation into another function and
+call paths that call `read()` with another receiver. Each shape choice keeps its plain
+option half the time, and the async path, expressions and carried state three quarters
+of the time, so a case usually wraps its operation in a few kinds of code, and plain
+or near-plain cases, where a slow operation shows its full ratio, keep a share. About
+a third of cases keep a single operation for the same reason. Newer forms come from
+choices drawn after all others: half the time they replace the first operation's
+innermost read context, the innermost read context of each operation after it, the
+call path or the consumer, but only when that isn't plain, so the plain shares stay as
+they were. A read that draws a context can nest up to three more around it, each less
+likely than the last, unless its operation depends on its receiver or frame. A shape
 such as `read in try-finally inside class-method` names the layers from the operation
 outward. The work stays under the slowdown bars on its own, so a slowdown points at
 the operation or its shape. Reduction drops the operations, shape choices, nesting
-layers, helper calls and mixed representations a disagreement or slowdown doesn't need,
-and shrinks scaffolding and receiver sites to the smallest size that still shows it.
-Issue titles and signatures name every operation that remains. Plain single-operation
-findings keep the signatures of cases filed before shapes existed; any other shape adds
-its label to the signature and to the issue title.
+layers, helper calls and mixed representations a disagreement or slowdown doesn't
+need, and shrinks scaffolding and receiver sites to the smallest size that still shows
+it. Issue titles and signatures name every operation that remains. Plain
+single-operation findings keep the signatures of cases filed before shapes existed;
+any other shape adds its label to the signature and to the issue title.
 
 Named bounds in the [generator](../scripts/fuzz/generator.ts) limit how big a program
 gets: operations per case, scaffolding statements per helper, receiver types per call
