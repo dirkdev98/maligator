@@ -9,6 +9,7 @@ import {
 } from "./core-array-initialization.ts";
 import { CORE_CONDITIONAL_VALUE_KIND_ANALYSIS } from "./core-conditional-value-kinds.ts";
 import type { CoreConditionalValueKinds } from "./core-conditional-value-kinds.ts";
+import { scalarReplaceConstructReceivers } from "./core-construct-receiver-scalars.ts";
 import { CoreEditor } from "./core-editor.ts";
 import {
 	removeInstructionAndOwnedProof,
@@ -2940,6 +2941,7 @@ export const CORE_PROVENANCE_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
 	splitPrivateRecordArrays,
+	scalarReplaceConstructReceivers,
 	scalarReplaceContainedAggregates,
 	eliminateUnusedMemoryBlockParameters,
 	sinkConditionalObjectAllocations,
@@ -2976,6 +2978,7 @@ export const CORE_MEMORY_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
 	splitPrivateRecordArrays,
+	scalarReplaceConstructReceivers,
 	scalarReplaceContainedAggregates,
 	eliminateUnusedMemoryBlockParameters,
 	sinkConditionalObjectAllocations,

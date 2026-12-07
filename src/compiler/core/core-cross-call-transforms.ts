@@ -1795,7 +1795,7 @@ function constructorFieldConsumerPlan(
 	tail: ReadonlyArray<CoreInstructionId>,
 	callResult: CoreValueId,
 	originalTerminator: CoreInstructionId,
-	layout: ScalarConstructorLayout,
+	keyStringIndices: ReadonlyArray<number>,
 ): ConstructorConsumerPlan | undefined {
 	const aliases = new Set<CoreValueId>([callResult]);
 	let lastUse = -1;
@@ -1811,7 +1811,7 @@ function constructorFieldConsumerPlan(
 					opcode === "loadPropertyStatic" &&
 					position === 0 &&
 					typeof stringIndex === "number" &&
-					layout.keyStringIndices.includes(stringIndex)
+					keyStringIndices.includes(stringIndex)
 				)
 			)
 				return undefined;
@@ -1888,8 +1888,51 @@ function constructorConsumerPlan(
 			originalTerminator,
 			layout,
 			instanceMethodHints,
-		) ?? constructorFieldConsumerPlan(fn, tail, callResult, originalTerminator, layout)
+		) ??
+		constructorFieldConsumerPlan(
+			fn,
+			tail,
+			callResult,
+			originalTerminator,
+			layout.keyStringIndices,
+		)
 	);
+}
+
+/**
+ * The keys of the public fields an inlined class constructor defines on its receiver.
+ * Reads of them that follow a guarded construct are cloned into its fast path, where
+ * the fresh receiver and its definitions are in view of scalar replacement.
+ */
+function constructorFieldKeys(inline: InlineTarget): ReadonlyArray<number> | undefined {
+	const fn = inline.function;
+	const receivers = new Set<CoreValueId>();
+	const keys: Array<number> = [];
+	for (const instruction of inline.instructions) {
+		const opcode = fn.instructionOpcodeName(instruction);
+		if (opcode === "loadThis") {
+			for (const output of materializeInstructionResults(fn, instruction))
+				receivers.add(output);
+			continue;
+		}
+		if (opcode !== "defineProperty") continue;
+		const [object, key] = materializeInstructionOperands(fn, instruction);
+		if (
+			object === undefined ||
+			key === undefined ||
+			!receivers.has(object) ||
+			fn.kernel.valueDefinitionKind(key) !== 1
+		)
+			continue;
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
+		const stringIndex = fn.instructionAttributes(definition).stringIndex;
+		if (
+			fn.instructionOpcodeName(definition) === "createString" &&
+			typeof stringIndex === "number"
+		)
+			keys.push(stringIndex);
+	}
+	return keys.length === 0 ? undefined : keys;
 }
 
 function appendConstructReceiver(
@@ -1978,7 +2021,11 @@ function guardedConstructorConsumerDuplication(
 ): number {
 	if (inline === undefined || result === undefined) return 0;
 	const layout = scalarConstructorLayout(program, inline);
-	if (layout === undefined) return 0;
+	const fieldKeys =
+		layout === undefined && inline.construction
+			? constructorFieldKeys(inline)
+			: undefined;
+	if (layout === undefined && fieldKeys === undefined) return 0;
 	const block = fn.instructionBlock(site);
 	const terminator = fn.blockTerminator(block);
 	if (fn.instructionKind(terminator) === "guard") return 0;
@@ -1989,15 +2036,20 @@ function guardedConstructorConsumerDuplication(
 		instruction = fn.instructionNext(instruction)
 	)
 		tail.push(instruction);
-	const plan = constructorConsumerPlan(
-		program,
-		fn,
-		tail,
-		result,
-		terminator,
-		layout,
-		instanceMethodHints,
-	);
+	const plan =
+		layout !== undefined
+			? constructorConsumerPlan(
+					program,
+					fn,
+					tail,
+					result,
+					terminator,
+					layout,
+					instanceMethodHints,
+				)
+			: fieldKeys === undefined
+				? undefined
+				: constructorFieldConsumerPlan(fn, tail, result, terminator, fieldKeys);
 	return plan === undefined
 		? 0
 		: plan.prefix.length +
@@ -4575,10 +4627,16 @@ function applyGuardedInline(
 	const receiverStoresElided =
 		scalarLayout !== undefined &&
 		constructorReturnMode(inline.function, inline.returnValue) === "returned";
+	const fieldKeys =
+		scalarLayout === undefined &&
+		inline.construction &&
+		guarded &&
+		environmentGuard === undefined
+			? constructorFieldKeys(inline)
+			: undefined;
 	const consumerPlan =
-		scalarLayout === undefined
-			? undefined
-			: constructorConsumerPlan(
+		scalarLayout !== undefined
+			? constructorConsumerPlan(
 					program,
 					caller,
 					tail,
@@ -4586,7 +4644,16 @@ function applyGuardedInline(
 					originalTerminator,
 					scalarLayout,
 					coreInstanceMethodHints(program),
-				);
+				)
+			: fieldKeys === undefined
+				? undefined
+				: constructorFieldConsumerPlan(
+						caller,
+						tail,
+						callResult,
+						originalTerminator,
+						fieldKeys,
+					);
 	const scalarizedReceiver = scalarLayout !== undefined && consumerPlan !== undefined;
 	const handlerBlock = caller.kernel.blockHandlerBlock(block);
 	const handlerArguments: Array<CoreValueId> = [];
