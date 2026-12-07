@@ -32,6 +32,7 @@ import {
 	coreHostResult,
 	coreHostResultSlots,
 } from "./core-host-results.ts";
+import { CORE_FUNCTION_INDEX_LIST_ATTRIBUTES } from "./core-internal-attributes.ts";
 import type { CoreControlEdge, CoreControlFlow } from "./core-ir-control-flow.ts";
 import { coreInstructionId } from "./core-ir.ts";
 import type { CoreFunctionId, CoreInstructionId, CoreValueId } from "./core-ir.ts";
@@ -994,15 +995,17 @@ export function extractCoreProgramFlowLocalTransfers(
 				CORE_PROGRAM_FLOW_RUNTIME_IDENTITY,
 			);
 		}
-		const guarded = attributes.guardedFunctionIndices;
-		if (!Array.isArray(guarded)) continue;
-		for (const target of guarded) {
-			addStructuralTarget(
-				structural,
-				program,
-				target,
-				CORE_PROGRAM_FLOW_RUNTIME_IDENTITY,
-			);
+		for (const key of CORE_FUNCTION_INDEX_LIST_ATTRIBUTES) {
+			const targets = attributes[key];
+			if (!Array.isArray(targets)) continue;
+			for (const target of targets) {
+				addStructuralTarget(
+					structural,
+					program,
+					target,
+					CORE_PROGRAM_FLOW_RUNTIME_IDENTITY,
+				);
+			}
 		}
 	}
 	const structuralTargets: Array<CoreFunctionId> = [];

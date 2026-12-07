@@ -1,6 +1,6 @@
-// Static loads and stores of a name that one class defines as an accessor call
-// that accessor directly once their probe proves the receiver resolves to it;
-// every other receiver must keep ordinary [[Get]] and [[Set]] semantics.
+// Static loads and stores of a name that a class defines as an accessor call that
+// accessor directly once their probe proves the receiver resolves to it; every other
+// receiver must keep ordinary [[Get]] and [[Set]] semantics.
 const lines = [];
 const show = (label, value) => lines.push(`${label}: ${value}`);
 
@@ -313,5 +313,49 @@ function instanceActivations(depth, borrowed) {
 	show("method activation " + depth, results + calls);
 }
 instanceActivations(1);
+
+// A name a few classes define as getters probes for any of them; the call inlines each
+// behind its callee check, and every other receiver keeps the site's own access.
+class Square {
+	constructor(side) {
+		this.side = side;
+	}
+	get area() {
+		return this.side * this.side;
+	}
+}
+class Circle {
+	constructor(radius) {
+		this.radius = radius;
+	}
+	get area() {
+		return 3 * this.radius * this.radius;
+	}
+}
+function sumAreas(shapes, rounds) {
+	let total = 0;
+	for (let round = 0; round < rounds; round++)
+		total += shapes[round % shapes.length].area;
+	return total;
+}
+const shapes = [new Square(2), new Circle(1), new Square(3)];
+show("shared getter name", sumAreas(shapes, 3000));
+Object.defineProperty(Circle.prototype, "area", {
+	get() {
+		return -this.radius;
+	},
+	configurable: true,
+});
+show("shared getter redefined", sumAreas(shapes, 400));
+const ownArea = new Circle(5);
+Object.defineProperty(ownArea, "area", { value: 1000 });
+show("shared getter own data", sumAreas([ownArea, ...shapes], 400));
+const movedSquare = Object.setPrototypeOf(new Square(6), Circle.prototype);
+movedSquare.radius = 2;
+show("shared getter moved", sumAreas([movedSquare, shapes[0]], 4));
+const trappedSquare = new Proxy(new Square(7), {
+	get: (target, key) => (key === "area" ? "trapped" : Reflect.get(target, key)),
+});
+show("shared getter proxy", sumAreas([trappedSquare], 3));
 
 console.log(lines.join("\n"));

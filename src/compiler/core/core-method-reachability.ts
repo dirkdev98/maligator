@@ -243,7 +243,7 @@ export function analyzeCoreMethodReachability(
 				const value = attributes[attribute];
 				if (attribute === "functionIndex" || attribute.endsWith("FunctionIndex")) {
 					if (typeof value === "number" && value >= 0) reference(value);
-				} else if (attribute === "guardedFunctionIndices" && Array.isArray(value)) {
+				} else if (attribute.endsWith("FunctionIndices") && Array.isArray(value)) {
 					for (const target of value)
 						if (typeof target === "number" && target >= 0) reference(target);
 				} else if (nameless) continue;

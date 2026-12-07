@@ -30,6 +30,13 @@ export const CORE_RECORD_FIELD_KIND_ATTRIBUTE = "recordFieldKindMask";
 export const CORE_KNOWN_OWN_DATA_ATTRIBUTE = "knownOwnData";
 export const CORE_KNOWN_OWN_SLOT_ATTRIBUTE = "knownOwnSlot";
 export const CORE_NATIVE_INVOCATION_ATTRIBUTE = "nativeInvocation";
+/** The accessors a probe's call dispatches over. Only Core reads this guess. */
+export const CORE_ACCESSOR_CANDIDATES_ATTRIBUTE = "accessorCandidateFunctionIndices";
+/** Attributes that list functions an instruction names by identity. */
+export const CORE_FUNCTION_INDEX_LIST_ATTRIBUTES = [
+	"guardedFunctionIndices",
+	CORE_ACCESSOR_CANDIDATES_ATTRIBUTE,
+] as const;
 
 // Function-scoped effect proofs must be re-established after cloning or inlining.
 export function coreUnscopedInstructionAttributes(

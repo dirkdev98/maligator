@@ -36,6 +36,8 @@ import {
 	CORE_EXACT_SCALAR_AFTER_TDZ_ATTRIBUTE,
 	CORE_KNOWN_OWN_DATA_ATTRIBUTE,
 	CORE_NATIVE_INVOCATION_ATTRIBUTE,
+	CORE_ACCESSOR_CANDIDATES_ATTRIBUTE,
+	CORE_FUNCTION_INDEX_LIST_ATTRIBUTES,
 } from "./core-internal-attributes.ts";
 import { buildCoreControlFlow } from "./core-ir-control-flow.ts";
 import type { CoreControlFlow } from "./core-ir-control-flow.ts";
@@ -610,6 +612,7 @@ function verifyInstructionRows(
 				const readKind = attributes.readKind as ProbeReadKind;
 				const callable =
 					readKind === "getter" || readKind === "setter" || readKind === "has-instance";
+				const candidates = attributes[CORE_ACCESSOR_CANDIDATES_ATTRIBUTE];
 				if (
 					!PROBE_READ_KINDS.includes(readKind) ||
 					(probeReadKindIsNamed(readKind)
@@ -618,13 +621,18 @@ function verifyInstructionRows(
 							attributes.stringIndex < 0 ||
 							attributes.stringIndex >= program.stringConstants.length
 						: attributes.stringIndex !== undefined) ||
-					// A method probe may name the function its hint expects.
-					(attributes.functionIndex !== undefined &&
+					// A method probe may name the functions its hint expects.
+					(candidates !== undefined &&
 						(!callable ||
-							typeof attributes.functionIndex !== "number" ||
-							!Number.isSafeInteger(attributes.functionIndex) ||
-							attributes.functionIndex < 0 ||
-							attributes.functionIndex >= program.functionCapacity))
+							!Array.isArray(candidates) ||
+							candidates.length === 0 ||
+							!candidates.every(
+								(index) =>
+									typeof index === "number" &&
+									Number.isSafeInteger(index) &&
+									index >= 0 &&
+									index < program.functionCapacity,
+							)))
 				)
 					fail("Invalid non-observable data-read probe");
 			} else if (descriptor.id === Op.stringConcatLength) {
@@ -1684,17 +1692,18 @@ function verifyCrossFunctionReferences(
 							opcode === Op.createPrivateNames),
 				);
 			}
-			const guarded = attributes.guardedFunctionIndices;
-			if (guarded !== undefined) {
-				if (!Array.isArray(guarded)) {
-					fail(`instruction @${instruction} has invalid guarded function indices`);
+			for (const attribute of CORE_FUNCTION_INDEX_LIST_ATTRIBUTES) {
+				const targets = attributes[attribute];
+				if (targets === undefined) continue;
+				if (!Array.isArray(targets)) {
+					fail(`instruction @${instruction} has invalid ${attribute}`);
 				}
-				for (const target of guarded) {
+				for (const target of targets) {
 					verifyFunctionReference(
 						program,
 						functionId,
 						instruction,
-						"guarded function index",
+						attribute,
 						target,
 						false,
 					);

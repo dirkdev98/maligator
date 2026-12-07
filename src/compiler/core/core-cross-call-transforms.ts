@@ -7609,6 +7609,7 @@ export function runCoreCrossCallTransforms(
 				candidate.kind === "inline" ||
 				candidate.kind === "synchronous-callback-inline" ||
 				candidate.kind === "guarded-inline" ||
+				candidate.kind === "finite-dispatch" ||
 				candidate.kind === "read-accessor" ||
 				candidate.kind === "guarded-read-accessor" ||
 				candidate.kind === "array-iteration-inline"

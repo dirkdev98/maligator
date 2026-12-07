@@ -1,6 +1,9 @@
 import { CoreEditor } from "./core-editor.ts";
 import { coreAccessorHints, directStringIndex } from "./core-instance-method-hints.ts";
-import { CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE } from "./core-internal-attributes.ts";
+import {
+	CORE_ACCESSOR_CANDIDATES_ATTRIBUTE,
+	CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE,
+} from "./core-internal-attributes.ts";
 import { buildCoreControlFlow, coreTerminatorInput } from "./core-ir-control-flow.ts";
 import type {
 	CoreBlockId,
@@ -11,9 +14,12 @@ import type {
 import { coreReadAccessorSummary } from "./core-read-accessors.ts";
 import type { CoreFunctionStore, CoreProgram } from "./core-store.ts";
 
+// The finite-target call dispatch takes at most four guesses.
+const MAX_NAMED_ACCESSOR_CANDIDATES = 4;
+
 interface AccessorSite {
 	readonly instruction: CoreInstructionId;
-	readonly target: CoreFunctionId;
+	readonly targets: ReadonlyArray<CoreFunctionId>;
 	readonly kind: "getter" | "setter" | "has-instance";
 	readonly stringIndex?: number;
 }
@@ -56,7 +62,7 @@ function accessorSites(
 			const rhs = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 1);
 			const target = hints.hasInstanceTarget(fn, rhs);
 			if (target !== undefined && inLoop(instruction))
-				sites.push({ instruction, target, kind: "has-instance" });
+				sites.push({ instruction, targets: [target], kind: "has-instance" });
 			continue;
 		}
 		const setter = opcode === "storePropertyStatic";
@@ -66,10 +72,12 @@ function accessorSites(
 			? directStringIndex(fn, fn.kernel.operandAt(start + 1))
 			: attributes.stringIndex;
 		if (typeof stringIndex !== "number") continue;
-		let target = setter
+		const receiverTarget = setter
 			? undefined
 			: hints.receiverGetter(fn, fn.kernel.operandAt(start), stringIndex);
-		if (target === undefined) {
+		let targets: ReadonlyArray<CoreFunctionId> | undefined =
+			receiverTarget === undefined ? undefined : [receiverTarget];
+		if (targets === undefined) {
 			// Every Array, String and TypedArray reads `length` as its own value, and the
 			// native loop planners bound their regions by those loads, so a class getter of
 			// that name rarely repays a probe on a receiver nothing else identifies.
@@ -80,9 +88,15 @@ function accessorSites(
 				program.stringConstantText(stringIndex) === "length"
 			)
 				continue;
-			const targets = (setter ? hints.setters : hints.getters).get(stringIndex);
-			if (targets?.length !== 1 || !accessible(targets[0]!)) continue;
-			target = targets[0]!;
+			// The call dispatches over the candidates behind callee checks, so each one has
+			// to inline; a name more classes share keeps the site's own access.
+			targets = (setter ? hints.setters : hints.getters).get(stringIndex);
+			if (
+				targets === undefined ||
+				targets.length > MAX_NAMED_ACCESSOR_CANDIDATES ||
+				!targets.every(accessible)
+			)
+				continue;
 		}
 		if (
 			attributes.knownOwnSlot !== undefined ||
@@ -92,7 +106,7 @@ function accessorSites(
 				) !== "boxed")
 		)
 			continue;
-		sites.push({ instruction, target, stringIndex, kind: setter ? "setter" : "getter" });
+		sites.push({ instruction, targets, stringIndex, kind: setter ? "setter" : "getter" });
 	}
 	return sites;
 }
@@ -182,7 +196,7 @@ function exposeAccessorSite(
 		attributes: {
 			readKind: site.kind,
 			...(site.stringIndex === undefined ? {} : { stringIndex: site.stringIndex }),
-			functionIndex: site.target,
+			[CORE_ACCESSOR_CANDIDATES_ATTRIBUTE]: site.targets,
 		},
 		outputRepresentations: ["boxed", "boolean"],
 		sourcePosition,
@@ -223,7 +237,8 @@ function exposeAccessorSite(
  * Class accessors run through each access site's rooted miss path and a generic
  * call. Receiver origins nominate getters on constructed and literal objects,
  * including a super lookup on the current prototype of a captured home object.
- * Without a receiver hint only an unambiguous name in a loop repays the probe.
+ * Without a receiver hint a name in a loop repays the probe only when the few
+ * accessors of that name can all expand inline behind their callee checks.
  *
  * Class definitions also nominate an own @@hasInstance method for a loop test.
  * Exposing again after inlining reaches sites a callee carried into a caller's loop.

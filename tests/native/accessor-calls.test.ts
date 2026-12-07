@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -42,6 +43,8 @@ describe("class accessor calls", () => {
 		expect(probesGetter("sampleMeter")).toBe(true);
 		// The read sits in a helper without a loop until inlining moves it into one.
 		expect(probesGetter("readRounds")).toBe(true);
+		// Two classes define the getter it reads.
+		expect(probesGetter("sumAreas")).toBe(true);
 		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary)).toBe(expected);
@@ -73,6 +76,32 @@ describe("class accessor calls", () => {
 		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+	}, 600000);
+	it("probes the shared getter names that dispatched getters carry into a loop", () => {
+		const fixture = "tests/local/dispatched-getter-reads.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "dispatched-getter-reads",
+			config: resolveBuildConfig({}),
+			production: true,
+			outDir,
+		});
+		const { runtime, native } = pair.programImage;
+		const probed = new Set(
+			native.functions.flatMap(({ body }) =>
+				body.instructions.flatMap((op) =>
+					op.opcode === "PROBE_READ" && op.readKind === "getter"
+						? [String.fromCharCode(...(runtime.stringConstants[op.stringIndex] ?? []))]
+						: [],
+				),
+			),
+		);
+		expect([...probed].sort()).toEqual(["amount", "step"]);
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+		}
 	}, 600000);
 	it("keeps a getter loop's hoisted reads exact when the getter, receiver or captured record changes", () => {
 		const fixture = "tests/local/getter-loop-invariants.mjs";

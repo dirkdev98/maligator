@@ -1,5 +1,6 @@
 import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
+import { CORE_ACCESSOR_CANDIDATES_ATTRIBUTE } from "./core-internal-attributes.ts";
 import {
 	coreCommonJsRequiredModule,
 	coreDirectCreatedFunction,
@@ -1134,20 +1135,22 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 }
 
 /** The getter lookup base can differ from the call receiver for a super reference. */
-function methodProbeTarget(
+function methodProbeTargets(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
-): CoreFunctionId | undefined {
+): ReadonlyArray<CoreFunctionId> | undefined {
 	if (fn.kernel.valueDefinitionKind(value) !== 1) return undefined;
 	const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
 	if (fn.instructionOpcode(definition) !== Op.probeRead) return undefined;
-	const { readKind, functionIndex } = fn.instructionAttributes(definition);
+	const attributes = fn.instructionAttributes(definition);
+	const { readKind } = attributes;
+	const candidates = attributes[CORE_ACCESSOR_CANDIDATES_ATTRIBUTE];
 	return (readKind === "getter" ||
 		readKind === "setter" ||
 		readKind === "has-instance") &&
-		typeof functionIndex === "number" &&
+		Array.isArray(candidates) &&
 		fn.kernel.resultAt(fn.kernel.instructionResultStart(definition)) === value
-		? coreFunctionId(functionIndex)
+		? candidates.map((index) => coreFunctionId(index as number))
 		: undefined;
 }
 
@@ -1252,8 +1255,8 @@ export function coreInstanceMethodTargets(
 	hints: CoreInstanceMethodHints,
 	literalFunctions = false,
 ): ReadonlyArray<CoreFunctionId> | undefined {
-	const probe = methodProbeTarget(fn, callee);
-	if (probe !== undefined) return [probe];
+	const probed = methodProbeTargets(fn, callee);
+	if (probed !== undefined) return probed;
 	const calleeCell = movedDefinition(fn, callee);
 	const cellFunction =
 		calleeCell === undefined

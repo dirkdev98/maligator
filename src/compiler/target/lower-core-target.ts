@@ -7,6 +7,7 @@ import { coreConstructorSlotReserve } from "../core/core-constructor-layout.ts";
 import { coreForeignCalls, coreForeignSlots } from "../core/core-foreign-calls.ts";
 import { coreNumericTypedArrayKind } from "../core/core-heap-brands.ts";
 import {
+	CORE_ACCESSOR_CANDIDATES_ATTRIBUTE,
 	CORE_AWAIT_RESULT_KIND_ATTRIBUTE,
 	CORE_CONTAINED_DENSE_ARRAY_ELEMENT_ATTRIBUTE,
 	CORE_EXACT_BINARY_INPUT_KIND_MASKS_ATTRIBUTE,
@@ -236,6 +237,7 @@ const FUNCTION_INDEX_ATTRIBUTES: ReadonlySet<string> = new Set([
 
 const CORE_INTERNAL_ATTRIBUTES: ReadonlySet<string> = new Set([
 	"sourceCall",
+	CORE_ACCESSOR_CANDIDATES_ATTRIBUTE,
 	CORE_CALL_INPUT_FACTS_ATTRIBUTE,
 	CORE_NATIVE_INVOCATION_ATTRIBUTE,
 	CORE_AWAIT_RESULT_KIND_ATTRIBUTE,
