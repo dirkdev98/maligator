@@ -1672,9 +1672,8 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH 20u
 #define MAL_IC_MODE_FUNCTION_METADATA 21u
 #define MAL_IC_MODE_PROTOTYPE_MEMBER 22u
-// `value` is the getter a lookup starting at the exact object `proto_object[0]` finds on
-// `proto_object[1]`; the registration covers that span, the starting object included. A
-// super load uses it for its base, an accessor probe for a receiver serving as a prototype.
+// A super row watches its base through the holder. A data hit reads the current
+// value because native builtins can overwrite a field without changing its layout.
 #define MAL_IC_MODE_SUPER_GETTER 23u
 #define MAL_IC_MODE_SUPER_SLOT 24u
 #define MAL_IC_MODE_SUPER_TABLE 25u
@@ -5609,34 +5608,37 @@ MalValue mal_vm_load_super_property_miss(
     MalVm *vm, MalValue base, MalValue key, MalValue receiver, MalInlineCache *ic
 );
 
-/** A Super Reference starts lookup at the home object's current prototype and calls with its own receiver. */
+/** A Super Reference starts at the current home prototype and invokes getters on its receiver. */
 static inline MalValue mal_vm_op_load_super_property(
-    MalVm *vm, MalValue base, MalValue key, MalValue receiver, MalInlineCache *ic
+    MalVm *vm, MalValue start, MalValue key, MalValue receiver, MalInlineCache *ic, bool from_home
 ) {
-    if (ic != nullptr && mal_value_is_object(base) && key == ic->key) {
-        const MalObject *object = mal_value_to_object(base);
-        if (object == ic->proto_object[0] && object->shape == ic->shape) {
-            switch (ic->mode) {
-                case MAL_IC_MODE_SUPER_GETTER: {
-                    if (mal_value_is_undefined(ic->value)) return MAL_VALUE_UNDEFINED;
-                    MalCompletion result = mal_vm_call_cached_checked(vm, ic->value, receiver, nullptr, 0);
-                    return result.kind == MAL_COMPLETION_NORMAL ? result.value : MAL_VALUE_UNDEFINED;
+    MalObject *base = mal_value_is_object(start) ? mal_value_to_object(start) : nullptr;
+    if (from_home && base != nullptr) base = mal_object_prototype(base);
+    if (ic != nullptr && base != nullptr && base == ic->proto_object[0] && key == ic->key) {
+        switch (ic->mode) {
+            case MAL_IC_MODE_SUPER_SLOT:
+                if (from_home) MAL_PERF_COUNT(ic_super_home_value_hits);
+                return mal_object_field_load(ic->proto_object[1], ic->slot);
+            case MAL_IC_MODE_SUPER_TABLE: {
+                const MalTable *table = mal_object_overflow(ic->proto_object[1]);
+                MalValue value;
+                u8 flags;
+                if (table != nullptr &&
+                    mal_table_identity_hint_read(table, ic->entry, ic->table_key_identity, &value, &flags)) {
+                    if (from_home) MAL_PERF_COUNT(ic_super_home_value_hits);
+                    return value;
                 }
-                case MAL_IC_MODE_SUPER_SLOT:
-                    return mal_object_field_load(ic->proto_object[1], ic->slot);
-                case MAL_IC_MODE_SUPER_TABLE: {
-                    const MalTable *table = mal_object_overflow(ic->proto_object[1]);
-                    MalValue value;
-                    u8 flags;
-                    if (table != nullptr &&
-                        mal_table_identity_hint_read(table, ic->entry, ic->table_key_identity, &value, &flags))
-                        return value;
-                    break;
-                }
+                break;
+            }
+            case MAL_IC_MODE_SUPER_GETTER: {
+                if (mal_value_is_undefined(ic->value)) return MAL_VALUE_UNDEFINED;
+                MalCompletion result = mal_vm_call_cached_checked(vm, ic->value, receiver, nullptr, 0);
+                return result.kind == MAL_COMPLETION_NORMAL ? result.value : MAL_VALUE_UNDEFINED;
             }
         }
     }
-    return mal_vm_load_super_property_miss(vm, base, key, receiver, ic);
+    MalValue boxed = from_home ? (base == nullptr ? MAL_VALUE_NULL : mal_value_from_object(base)) : start;
+    return mal_vm_load_super_property_miss(vm, boxed, key, receiver, ic);
 }
 
 /**

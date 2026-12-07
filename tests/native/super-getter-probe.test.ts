@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	resolveHarnessExecutionInvocation,
@@ -53,3 +54,29 @@ describe("super getter probes", () => {
 		expect(counter("accessor_probe_exact_hits")).toBeGreaterThan(3 * 150);
 	});
 });
+
+it("reuses super methods across receiver writes and observes prototype changes", () => {
+	const fixture = "tests/local/super-method-cache.mjs";
+	const rounds = 97;
+	const env = {
+		...process.env,
+		SUPER_METHOD_ROUNDS: String(rounds),
+		MAL_PERF_STATS: "1",
+	};
+	const expected = execFileSync(process.execPath, [fixture], { env, encoding: "utf8" });
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "super-method-cache",
+		outDir,
+		production: true,
+		config: resolveBuildConfig({}),
+		environment: env,
+	});
+	for (const binary of [pair.compiled, pair.interpreted])
+		expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+	const result = spawnSync(pair.compiled, [], { env, encoding: "utf8" });
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toBe(expected);
+	const hits = /\bsuper_home_value_hits=(\d+)/.exec(result.stderr)?.[1];
+	expect(Number(hits)).toBeGreaterThanOrEqual(rounds - 1);
+}, 600_000);

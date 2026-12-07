@@ -8118,21 +8118,31 @@ function stringConstantRegisters(fn: BytecodeFunction): ReadonlyMap<number, numb
 	return constants;
 }
 
-/**
- * Pairs each `super` load of a collection method name with the call that immediately
- * uses it as callee, on the same receiver. Calls with a native plan of their own keep it.
- */
-function superCollectionCallActions(
+/** Plan super reads that can carry the home, or capture an intrinsic collection method. */
+function superPropertyActions(
 	fn: BytecodeFunction,
 	reps: ReadonlyArray<RegisterRep>,
 	jumpTargets: ReadonlySet<number>,
 	stringConstants: ReadonlyArray<ReadonlyArray<number>>,
 	nativeInstructions: ReadonlyArray<NativeInstructionPlan | undefined>,
-): ReadonlyMap<number, NativeSuperCollectionCallAction> {
+): {
+	readonly collectionCalls: ReadonlyMap<number, NativeSuperCollectionCallAction>;
+	readonly homePairs?: ReadonlySet<number>;
+} {
 	const actions = new Map<number, NativeSuperCollectionCallAction>();
 	let constants: ReadonlyMap<number, number> | undefined;
+	let uses: Map<number, number> | undefined;
 	for (const [ip, load] of fn.instructions.entries()) {
 		if (load.opcode !== "LOAD_SUPER_PROPERTY") continue;
+		const prototype = fn.instructions[ip - 1];
+		if (
+			prototype?.opcode === "LOAD_PROTOTYPE" &&
+			prototype.dst === load.object &&
+			!jumpTargets.has(ip) &&
+			load.object !== load.receiver &&
+			load.object !== load.key
+		)
+			(uses ??= new Map()).set(load.object, ip);
 		constants ??= stringConstantRegisters(fn);
 		const key = constants.get(load.key);
 		if (key === undefined) continue;
@@ -8182,7 +8192,19 @@ function superCollectionCallActions(
 		actions.set(ip, { ...action, role: "property" });
 		actions.set(callIp, { ...action, role: "call" });
 	}
-	return actions;
+	if (!uses) return { collectionCalls: actions };
+	// A straight fallthrough can carry the home in the base register and its
+	// existing root slot. Every other use, including a collection's intrinsic
+	// prototype check, still needs the actual base.
+	for (const [ip, op] of fn.instructions.entries()) {
+		for (const register of vmInstructionReadRegisters(op))
+			if (uses.get(register) !== ip || actions.has(ip)) uses.delete(register);
+		if (uses.size === 0) return { collectionCalls: actions };
+	}
+	return {
+		collectionCalls: actions,
+		homePairs: new Set([...uses.values()].flatMap((ip) => [ip - 1, ip])),
+	};
 }
 
 /**
@@ -9881,13 +9903,8 @@ function emitBody(
 		reps,
 		jumpTargets,
 	);
-	const superCollectionCalls = superCollectionCallActions(
-		fn,
-		reps,
-		jumpTargets,
-		stringConstants,
-		nativeInstructions,
-	);
+	const { collectionCalls: superCollectionCalls, homePairs: superHomePairs } =
+		superPropertyActions(fn, reps, jumpTargets, stringConstants, nativeInstructions);
 	for (const action of [
 		...collectionCallChainActions.values(),
 		...superCollectionCalls.values(),
@@ -10441,6 +10458,7 @@ function emitBody(
 		nativeStringMethodChainAction: undefined,
 		nativeBuiltinCollectionCallChainAction: undefined,
 		superCollectionCallAction: undefined,
+		superHomePairs,
 		classAccessorCallAction: undefined,
 		nativeIteratorCursorAction: undefined,
 		deferredIteratorCursor: false,
@@ -11937,6 +11955,7 @@ interface NativeInstructionActions {
 }
 
 interface NativeInstructionContext extends NativeInstructionActions {
+	readonly superHomePairs?: ReadonlySet<number>;
 	readonly loopCallees?: ReadonlySet<number>;
 	readonly compactRunOnce?: boolean;
 	readonly compactStaticLoads?: boolean;
@@ -19949,12 +19968,15 @@ class NativeInstructionEmission {
 				];
 			}
 			case "LOAD_PROTOTYPE":
+				if (this.context.superHomePairs?.has(this.ip))
+					return [`r${instruction.dst} = ${this.boxed(instruction.object)};`];
 				return [
 					`r${instruction.dst} = mal_vm_op_load_prototype(${this.boxed(instruction.object)});`,
 				];
 			case "LOAD_SUPER_PROPERTY": {
+				const fromHome = this.context.superHomePairs?.has(this.ip) === true;
 				const load = [
-					`r${instruction.dst} = mal_vm_op_load_super_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.receiver)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]);`,
+					`r${instruction.dst} = mal_vm_op_load_super_property(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.key)}, ${this.boxed(instruction.receiver)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}], ${fromHome});`,
 					this.throwCheck(),
 				];
 				const collectionCall = this.context.superCollectionCallAction;

@@ -10142,6 +10142,8 @@ void mal_vm_op_store_super_property(
 static bool mal_vm_record_super_property(
     MalObject *base, MalKey key, MalValue site_key, MalInlineCache *ic, MalPropertyDesc *resolved
 ) {
+    // Frame-local embedded objects have no heap finalizer to clear a registration.
+    if (base->header.storage != MAL_HEAP_STORAGE_DYNAMIC) return false;
     for (MalObject *holder = base; holder != nullptr; holder = mal_object_prototype(holder)) {
         if (holder->header.type != MAL_HEAP_OBJECT &&
             (holder->header.type != MAL_HEAP_FUNCTION_OBJECT ||
@@ -10211,7 +10213,7 @@ void mal_op_load_super_property(MalCallable *callable, const MalInstruction *ins
             callable->vm,
             callable->registers[instruction->as.load_super_property.object],
             callable->registers[data[0]], callable->registers[data[1]],
-            mal_vm_property_ic_at(callable, instruction->as.load_super_property.ic_index));
+            mal_vm_property_ic_at(callable, instruction->as.load_super_property.ic_index), false);
 }
 
 void mal_op_store_super_property(MalCallable *callable, const MalInstruction *instruction) {
