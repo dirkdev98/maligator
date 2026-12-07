@@ -19307,12 +19307,21 @@ class NativeInstructionEmission {
 					`r${instruction.dst} = ${this.reps[instruction.dst] === "boxed" ? value : this.callValue(instruction.dst, value)};`,
 				];
 			}
-			case "GUARD_BASE_CONSTRUCTOR_LAYOUT":
+			case "GUARD_BASE_CONSTRUCTOR_LAYOUT": {
 				if (this.reps[instruction.callee] !== "boxed")
 					return [this.storeBoolean(instruction.dst, "false")];
+				const callee = this.boxed(instruction.callee);
+				const functionIndex = this.context.relocation.functionIndex(
+					instruction.functionIndex,
+				);
+				const cache = `&${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]`;
+				const guard = `mal_vm_guard_base_constructor_layout(vm, ${callee}, ${functionIndex}, ${instruction.keyStringIndices.length}, (const i32[]){ ${instruction.keyStringIndices.map((index) => this.context.relocation.stringIndex(index)).join(", ")} }, ${instruction.methodStringIndex < 0 ? -1 : this.context.relocation.stringIndex(instruction.methodStringIndex)}, ${instruction.methodFunctionIndex < 0 ? -1 : this.context.relocation.functionIndex(instruction.methodFunctionIndex)}, ${cache})`;
 				return [
-					`r${instruction.dst} = mal_vm_guard_base_constructor_layout(vm, ${this.boxed(instruction.callee)}, ${this.context.relocation.functionIndex(instruction.functionIndex)}, ${instruction.keyStringIndices.length}, (const i32[]){ ${instruction.keyStringIndices.map((index) => this.context.relocation.stringIndex(index)).join(", ")} }, ${instruction.methodStringIndex < 0 ? -1 : this.context.relocation.stringIndex(instruction.methodStringIndex)}, ${instruction.methodFunctionIndex < 0 ? -1 : this.context.relocation.functionIndex(instruction.methodFunctionIndex)}, &${nativeBodyReference(this.context.resources, "propertyCache")}[${instruction.icIndex}]);`,
+					instruction.methodFunctionIndex < 0
+						? `r${instruction.dst} = mal_vm_guard_base_constructor_layout_hit(vm, ${callee}, ${functionIndex}, ${cache}) || ${guard};`
+						: `r${instruction.dst} = ${guard};`,
 				];
+			}
 			case "LOAD_CALLEE":
 				// The invoked closure — used to initialize a named function expression's
 				// own-name binding. Only emitted in the entry prologue, so `callee` is the

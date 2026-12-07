@@ -1685,6 +1685,20 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
 #define MAL_IC_RECEIVER_DICTIONARY UINT8_MAX
 
+/*
+ * A constructor-layout guard whose row already watches this callee. The row is filled
+ * only after its site's function-index and chain checks pass, and a mutation of the
+ * constructor or its prototype chain clears it, so a hit needs neither check again.
+ * A guard that also proves a prototype method keeps the out-of-line realm check.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_guard_base_constructor_layout_hit(
+    MalVm *vm, MalValue callee, i32 function_index, const MalInlineCache *ic
+) {
+    return ic->mode == MAL_IC_MODE_CONSTRUCTOR_LAYOUT &&
+        mal_vm_callee_has_index(vm, callee, function_index) &&
+        ic->obj == &mal_value_to_function_object(callee)->object;
+}
+
 // Primitive kinds for MAL_IC_MODE_PRIMITIVE_VALUE (0 = not cacheable).
 enum {
     MAL_PRIM_KIND_STRING = 1,
