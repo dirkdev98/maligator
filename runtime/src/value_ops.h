@@ -147,6 +147,17 @@ static inline f64 mal_number_min_max(f64 left, f64 right, bool maximum) {
  * inlines in hot loops. Everything else defers to fmod.
  */
 static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64 b) {
+    // Emitted code divides by constants such as `x % 4`. A positive int32 constant
+    // lets an int32-valued dividend take a 32-bit remainder, which cannot overflow;
+    // a zero result keeps the dividend's sign, so -4 % 4 and -0 % 4 are -0.
+    if (__builtin_constant_p(b) && b >= 1.0 && b <= INT32_MAX && b == (f64) (i32) b &&
+        a >= INT32_MIN && a <= INT32_MAX) {
+        i32 integer = (i32) a;
+        if ((f64) integer == a) {
+            i32 remainder = integer % (i32) b;
+            return remainder == 0 ? (signbit(a) ? -0.0 : 0.0) : (f64) remainder;
+        }
+    }
     if (fabs(a) < fabs(b)) {
         return a;
     }
@@ -406,6 +417,16 @@ static inline __attribute__((always_inline)) MalValue mal_ops_number_value(f64 v
     }
 
     return mal_value_from_f64_convert_nan(value);
+}
+
+/** Number::remainder of an int32 dividend by a positive int32 divisor, which cannot
+ * overflow. A zero result keeps the dividend's sign, so -4 % 4 is -0. */
+static inline __attribute__((always_inline)) MalValue mal_ops_int32_remainder_by_positive(
+    i32 dividend, i32 divisor
+) {
+    i32 remainder = dividend % divisor;
+    return remainder != 0 || dividend >= 0
+        ? mal_value_from_i32(remainder) : mal_value_from_f64(-0.0);
 }
 
 /** Add two values already proven to be JS Numbers without coercion. */

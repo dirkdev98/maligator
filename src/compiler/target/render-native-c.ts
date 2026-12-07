@@ -1664,6 +1664,10 @@ function isNamePropertyName(units: ReadonlyArray<number> | undefined): boolean {
 	);
 }
 
+function positiveInt32Range(range: CompilerIntegerRange | undefined): boolean {
+	return range !== undefined && range.minimum >= 1 && range.maximum <= 2 ** 31 - 1;
+}
+
 function exactSumOperand(range: CompilerIntegerRange | undefined): boolean {
 	return range !== undefined && range.minimum >= -(2 ** 52) && range.maximum <= 2 ** 52;
 }
@@ -15103,15 +15107,26 @@ class NativeInstructionEmission {
 					)
 				: null;
 			if (nativeExpr !== null) {
+				const ranges = this.context.facts?.inputIntegerRanges;
+				// A boxed int32 dividend skips the f64 round trip and the result's re-tagging.
+				const int32Remainder =
+					operator === "%" &&
+					this.reps[left] === "boxed" &&
+					numericInputs.masks[0] === COMPILER_VALUE_KIND_NUMBER &&
+					positiveInt32Range(ranges?.[1]) &&
+					nativeUnsignedRemainderExpression("", "", ranges?.[0], ranges?.[1]) ===
+						undefined;
 				const fast = this.profileCall(
 					"boxing",
 					operator === "+" &&
 						bothBoxed &&
 						numericInputs.masks.every((mask) => mask === COMPILER_VALUE_KIND_NUMBER)
 						? `mal_ops_add_numbers(${this.boxed(left)}, ${this.boxed(right)})`
-						: int32Expr !== null
-							? `mal_value_from_i32(${int32Expr})`
-							: `mal_ops_number_value(${nativeExpr})`,
+						: int32Remainder
+							? `(mal_value_is_int32(${this.boxed(left)}) ? mal_ops_int32_remainder_by_positive(mal_value_to_i32(${this.boxed(left)}), ${numberToInt32(numericOperand(right), ranges?.[1])}) : mal_ops_number_value(${nativeExpr}))`
+							: int32Expr !== null
+								? `mal_value_from_i32(${int32Expr})`
+								: `mal_ops_number_value(${nativeExpr})`,
 				);
 				if (numericInputs.guard === "") {
 					this.elideFramePosition();
