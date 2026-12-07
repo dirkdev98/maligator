@@ -1196,13 +1196,18 @@ bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_ou
         return mal_vm_iterator_record_from(vm, iterator, record_out);
     }
     MalValue method;
-    MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
-    if (!mal_vm_try_get_iterator_method(vm, value, key, nullptr, &method) &&
-        !mal_vm_get_property(vm, value, key, &method)) {
-        return false;
-    }
+    if (!mal_vm_get_iterator_method(vm, value, &method)) return false;
 
     return mal_vm_get_iterator_from_method(vm, value, method, record_out);
+}
+
+bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out) {
+    MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
+    if (mal_vm_try_get_iterator_method(vm, value, key, nullptr, method_out)) {
+        MAL_PERF_COUNT(iterator_method_cached_lookups);
+        return true;
+    }
+    return mal_vm_get_property(vm, value, key, method_out);
 }
 
 bool mal_vm_get_iterator_from_method(

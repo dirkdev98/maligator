@@ -745,7 +745,7 @@ static void mal_perf_stats_print(void) {
         "deferred_array_iterators=%llu deferred_array_materializations=%llu "
         "deferred_string_iterators=%llu retained_map_cursors=%llu retained_set_cursors=%llu "
         "deferred_collection_iterators=%llu deferred_collection_materializations=%llu "
-        "iterator_objects=%llu map_scalar_drains=%llu\n",
+        "iterator_objects=%llu map_scalar_drains=%llu iterator_method_cached_lookups=%llu\n",
         (unsigned long long) mal_perf_stats.map_get_set_cache_checks,
         (unsigned long long) mal_perf_stats.map_get_set_cache_hits,
         (unsigned long long) mal_perf_stats.map_get_set_cache_misses,
@@ -770,7 +770,8 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.iterator_deferred_collection_begins,
         (unsigned long long) mal_perf_stats.iterator_deferred_collection_materializations,
         (unsigned long long) mal_perf_stats.iterator_objects,
-        (unsigned long long) mal_perf_stats.iterator_map_scalar_drains
+        (unsigned long long) mal_perf_stats.iterator_map_scalar_drains,
+        (unsigned long long) mal_perf_stats.iterator_method_cached_lookups
     );
     for (usize i = 0; i < MAL_PERF_COLLECTION_KIND_COUNT; i++) {
         fprintf(

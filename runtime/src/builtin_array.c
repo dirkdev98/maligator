@@ -997,9 +997,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     // for a clean dense Array with no mapper/custom constructor; its allocation is
     // unobservable and no user-code seam remains while copying.
     MalValue method;
-    if (!mal_vm_get_property(vm, source,
-            mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR),
-            &method)) {
+    if (!mal_vm_get_iterator_method(vm, source, &method)) {
         return mal_value_new_undefined();
     }
     if (!mal_value_is_undefined(method) && !mal_value_is_callable(method)) {
@@ -1317,10 +1315,7 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
     mal_gc_root(&roots_span, roots, countof(roots));
     roots[1] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
 
-    if (!mal_vm_get_property(
-            vm, roots[0],
-            mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR),
-            &roots[2])) {
+    if (!mal_vm_get_iterator_method(vm, roots[0], &roots[2])) {
         mal_gc_unroot(&roots_span);
         return mal_value_new_undefined();
     }

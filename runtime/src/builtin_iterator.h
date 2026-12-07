@@ -203,6 +203,13 @@ MalValue mal_vm_new_builtin_iterator(MalVm *vm, MalIteratorKind kind, MalValue t
 bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out);
 
 /**
+ * GetV(value, @@iterator). An inherited data method on watched builtin prototypes
+ * comes from the lookup cache; anything else takes the ordinary Get, so getters run
+ * and own overrides are read as usual. False when the Get threw.
+ */
+bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out);
+
+/**
  * Return a sound insertion-count hint for a fresh, exact built-in
  * Array/Map/Set iterator. Custom or already-advanced iterators return false.
  */

@@ -46,7 +46,7 @@ static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, MalIteratorRecord *r
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     bool ok = false;
-    if (!mal_vm_get_property(vm, obj, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &roots[1])) {
+    if (!mal_vm_get_iterator_method(vm, obj, &roots[1])) {
         goto done;
     }
     if (mal_value_is_nil(roots[1])) {
@@ -1511,7 +1511,7 @@ static MalValue mal_iterator_from(MalVm *vm, MalValue this_value, const MalValue
         // Step 1: a String is ToObject'd; its @@iterator (on %String.prototype%)
         // is callable, so GetIteratorFlattenable opens the string iterator.
         MalValue method;
-        if (!mal_vm_get_property(vm, source, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &method) ||
+        if (!mal_vm_get_iterator_method(vm, source, &method) ||
             !mal_value_is_callable(method)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "String is not iterable");
             return mal_value_new_undefined();
@@ -1634,7 +1634,7 @@ static MalValue mal_iterator_concat(MalVm *vm, MalValue this_value, const MalVal
             return mal_value_new_undefined();
         }
         MalValue method;
-        if (!mal_vm_get_property(vm, item, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &method)) {
+        if (!mal_vm_get_iterator_method(vm, item, &method)) {
             return mal_value_new_undefined();
         }
         // GetMethod: undefined/null means "no method", which concat rejects.

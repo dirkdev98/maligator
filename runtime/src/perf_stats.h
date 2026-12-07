@@ -419,6 +419,8 @@ typedef struct MalPerfStats {
     u64 iterator_objects;
     u64 iterator_retained_map_cursors;
     u64 iterator_map_scalar_drains;
+    /** GetV(x, @@iterator) answered from the watched lookup cache. */
+    u64 iterator_method_cached_lookups;
     u64 iterator_retained_set_cursors;
     u64 object_empty_creations;
     u64 object_shaped_creations;
