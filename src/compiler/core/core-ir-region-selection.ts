@@ -1266,12 +1266,14 @@ function buildCoreLocalOptimizationPlanInput(
 }
 
 /**
- * Moves each function's local scan ahead of its first direct entry. A direct entry
- * lowers a second copy of the function's body that carries the body's local
- * specializations, so it competes only for the budget those leave: on a large body the
- * specializations save on every pass through it, while the copy saves only call overhead.
+ * Moves each function's local scan ahead of its first direct entry that only saves call
+ * overhead. Such an entry lowers a second copy of the function's body that carries the
+ * body's local specializations, so it competes only for the budget those leave: on a
+ * large body the specializations save on every pass through it. A record producer's
+ * entry keeps its place, because its callers also stop allocating its result.
  */
 function scansBeforeBodyCopies<Opportunity extends CorePlanningOpportunity>(
+	program: CoreProgram,
 	ordered: ReadonlyArray<Opportunity>,
 ): ReadonlyArray<Opportunity> {
 	const scans = new Map<CoreFunctionId, Opportunity>();
@@ -1283,7 +1285,8 @@ function scansBeforeBodyCopies<Opportunity extends CorePlanningOpportunity>(
 		const scan =
 			opportunity.kind === "local"
 				? opportunity
-				: opportunity.kind === "direct-entry"
+				: opportunity.kind === "direct-entry" &&
+					  !coreReturnsObjectLiterals(program.function(opportunity.caller))
 					? scans.get(opportunity.caller)
 					: undefined;
 		if (scan !== undefined && !placed.has(scan)) {
@@ -3147,6 +3150,7 @@ export function buildCoreOptimizationPlan(
 		}
 	};
 	for (const opportunity of scansBeforeBodyCopies(
+		program,
 		service.orderDiscovery(opportunities),
 	)) {
 		// A proven single target only replaces dispatch, so it neither grows code nor
