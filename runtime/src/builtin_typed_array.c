@@ -932,14 +932,15 @@ static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args,
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "TypedArray is out of bounds");
             return mal_value_new_undefined();
         }
-        // A BigInt/non-BigInt mismatch is a TypeError (cannot coerce across).
-        if (mal_typed_array_is_bigint(array->kind) != mal_typed_array_is_bigint(src->kind)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot mix BigInt and non-BigInt typed arrays");
-            return mal_value_new_undefined();
-        }
         u32 src_length = source_span.length;
         if ((u64) offset + src_length > length) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Source is too large");
+            return mal_value_new_undefined();
+        }
+        // SetTypedArrayFromTypedArray checks the extent before the content types, so a
+        // source that is too large reports the RangeError even across BigInt kinds.
+        if (mal_typed_array_is_bigint(array->kind) != mal_typed_array_is_bigint(src->kind)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot mix BigInt and non-BigInt typed arrays");
             return mal_value_new_undefined();
         }
         // Distinct wrappers of one shared backing alias the same data block.

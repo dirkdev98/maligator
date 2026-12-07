@@ -119,6 +119,12 @@ check(
 	) === "TypeError",
 );
 
+check(
+	"set reports a source that is too large before a BigInt content mismatch",
+	errorName(() => new BigInt64Array(1).set(new Float64Array(3))) === "RangeError" &&
+		errorName(() => new BigInt64Array(3).set(new Float64Array(1))) === "TypeError",
+);
+
 for (const [name, passed] of results) {
 	if (!passed) console.log("FAIL: " + name);
 }
