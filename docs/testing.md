@@ -894,10 +894,11 @@ like an application than a benchmark:
   parameter, an inherited getter reached through `super`, or closures that share a
   mutable binding. A read can also pass its result through two calls, with a
   `finally` block on both the return and throw paths;
-- the call path from the measured loop to `read()`, such as helper frames, a call
-  site that varies its receiver or alternates between a base method and its
-  override, a template tag, an optional or spread call, or a closure created per
-  iteration;
+- the call path from the measured loop to `read()`, such as helper frames or a
+  recursive helper, a call site that varies its receiver or alternates between a
+  base method and its override, a template tag, an optional or spread call, or a
+  closure created per read, including one whose captured binding changes before it
+  runs;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -907,9 +908,11 @@ like an application than a benchmark:
   their write barriers busy while the operation runs;
 - a consumer that folds every successful result into another observed checksum, the
   way callers branch on a value's type, truthiness or identity;
-- the form of the measured loop, such as a countdown, a loop unrolled by two, or a
+- the form of the measured loop, such as a countdown, a loop unrolled by two, a
   `do`-`while` that groups consecutive reads at two call sites and skips the second
-  with `continue` on some passes, each running the same reads in the same order;
+  with `continue` on some passes, nested loops left through labeled `break` and
+  `continue`, a `switch` that falls through into a second read site, or indices
+  drained from a generator, each running the same reads in the same order;
 - expressions evaluated after the reads, feeding another observed value whose
   checksum records which branches and short circuits ran and whether a later operand
   saw an earlier operand's side effect;

@@ -4415,6 +4415,36 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) => `(i & 1 ? ctxOdd${part} : ctxEven${part}).run()`,
 	},
+	{
+		name: "recursive-helper",
+		detaches: true,
+		work: true,
+		setup: () => `function ctxDescend(target, depth) {
+    if (depth === 0) return target();
+    ctxWork = (ctxWork + depth) | 0;
+    return ctxDescend(target, depth - 1);
+  }`,
+		call: (target) => `ctxDescend(${target}, 2)`,
+	},
+	{
+		// The closure captures a binding that changes after the closure exists, so it can't
+		// be copied in when the closure is created.
+		name: "deferred-closure",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxDeferred${i}(index) {
+    let ctxSeen = index & 7;
+    const ctxLater = () => (ctxWork = (ctxWork + ctxSeen) | 0, ${target}());
+    ctxSeen += 2;
+    ctxWork = (ctxWork * 3) | 0;
+    return ctxLater();
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxDeferred${part}(i)`,
+	},
 ];
 
 interface AsyncCallPath {
@@ -4605,6 +4635,39 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
           if ((ctxNext & 3) < 2 || ctxNext === iterations) continue;
           { const i = ctxNext++; ${body} }
         } while (ctxNext < iterations);
+      }`,
+	},
+	{
+		name: "labeled-rows",
+		render: (body) => `let ctxNext = 0;
+      ctxRows: for (;;) {
+        for (let ctxColumn = 0; ; ctxColumn++) {
+          if (ctxNext >= iterations) break ctxRows;
+          if (ctxColumn === 3) continue ctxRows;
+          const i = ctxNext++;
+          ${body}
+        }
+      }`,
+	},
+	{
+		// Two or more remaining reads enter at the default clause and fall through into the
+		// second site; the last odd read enters at the second site directly.
+		name: "switch-fallthrough",
+		render: (body) => `let ctxNext = 0;
+      while (ctxNext < iterations) {
+        switch (iterations - ctxNext) {
+          default: { const i = ctxNext++; ${body} }
+          case 1: { const i = ctxNext++; ${body} }
+        }
+      }`,
+	},
+	{
+		name: "generator-driven",
+		render: (body) => `function* ctxIndices(count) {
+        for (let k = 0; k < count; k++) yield k;
+      }
+      for (const i of ctxIndices(iterations)) {
+        ${body}
       }`,
 	},
 ];

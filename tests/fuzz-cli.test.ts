@@ -544,6 +544,32 @@ it("dispatches alternating reads through the base method and its override", () =
 });
 
 it.each([
+	{
+		name: "recursive-helper",
+		behavior: "adds the depth of each recursive frame",
+		next: (work: number) => (work + 2 + 1) | 0,
+	},
+	{
+		name: "deferred-closure",
+		behavior: "reads the captured binding after it changed",
+		next: (work: number, i: number) => (((work * 3) | 0) + (i & 7) + 2) | 0,
+	},
+])("$behavior on every read called via $name", ({ name, next }) => {
+	const { seed, program } = caseDrawingLastOf(1, (p) => p.family === "integer");
+	const index = callPaths.findIndex((path) => path.name === name);
+	const rows = execute(reshaped(seed, program, onlyShape(1, index)), [
+		"measure",
+		"8",
+		"5",
+	]).stderr;
+	const work = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
+	let expected = work("before");
+	for (let i = 0; i < 5; i++) expected = next(expected, i);
+	expect(work("after")).toBe(expected);
+});
+
+it.each([
 	{ seed: 1794745296, operation: "collect(false)", rejects: false },
 	{ seed: 1522723371, operation: "Promise.reject", rejects: true },
 ])(

@@ -304,6 +304,34 @@ it("replays a tagged, unrolled loop with its recorded source and phase signature
 	);
 });
 
+it("replays an overridden-method, paired do-while recipe with its recorded source and phase signature", () => {
+	const program = generate(3668339987, [83, 55, 0, 3, 0, 0, 0, 13, 4, 4, 5, 1, 0, 0, 5]);
+	expect(program.shape).toBe(
+		"called via overridden-method, with push-pop work, consumed by nullish-check, in a paired-do-while loop, carrying changing-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"1536a399726782b182f17ba18aa7ae69b54dc21b39956f245f2873f8f7afda44",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"0aab19c4dcfbf432f0373cab31eb38765acfe623ab4998cc72e17cb5be90f581",
+	);
+});
+
+it("runs every loop form's reads once in index order", () => {
+	for (const loop of loopShapes) {
+		for (let iterations = 0; iterations < 10; iterations++) {
+			const reads: Array<number> = [];
+			runInNewContext(loop.render("record(i);"), {
+				iterations,
+				record: (index: number) => reads.push(index),
+			});
+			expect(reads, `${loop.name} with ${iterations} iterations`).toEqual(
+				Array.from({ length: iterations }, (_, i) => i),
+			);
+		}
+	}
+});
+
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
 	const plain = plainShape(shapedSeed);
 	const historical = { ...plain, shape: undefined, shapeChoices: undefined };
