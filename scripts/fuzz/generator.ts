@@ -3981,10 +3981,6 @@ const operationCounts = [1, 1, 1, 2, 2, 2, 2, 3, 3].filter(
 const scaffoldingSizes = [10, 15, 20, 25, 30, 35].filter(
 	(count) => count <= programSize.scaffoldingStatements,
 );
-// Only helper-calling scaffolding grows past this. A bigger function's local
-// specialization discovery costs more compiler work than Core's per-caller budget, so Core
-// fuses none of its integer arithmetic and the scaffolding alone passes the slowdown bars.
-const plainScaffoldingStatements = 25;
 const receiverCounts = [5, 6, 7].filter((count) => count <= programSize.receiverTypes);
 // A nesting read draws its outermost layer one time in sixteen.
 const outerLayerPlain = 0.9375;
@@ -5936,11 +5932,6 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		shapeChoices.push(choices.length);
 		size = { ...size, calls: chooseShape([false, true]) };
 	}
-	if (!size.calls)
-		size = {
-			...size,
-			statements: Math.min(size.statements, plainScaffoldingStatements),
-		};
 	// An added operation never brings dynamically compiled code, another realm, a
 	// resource, modules or an import binding another operation declares differently:
 	// they would turn off the case's timing or clash in its shared scope. Its draws still

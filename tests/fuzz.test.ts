@@ -490,17 +490,20 @@ it("keeps generated programs within the program size step", () => {
 	}
 });
 
-it("draws scaffolding and receiver sites up to the program size step", () => {
-	const largest = (pattern: RegExp) =>
-		Math.max(
-			...sampledPrograms.flatMap((p) =>
-				[...p.shape!.matchAll(pattern)].map(([, n]) => Number(n)),
-			),
-		);
-	expect(largest(/scaffolded(?:-helper)?-(\d+)/g)).toBe(
-		programSize.scaffoldingStatements,
-	);
-	expect(largest(/receivers-(\d+)/g)).toBe(programSize.receiverTypes);
+it("draws each kind of scaffolding and receiver sites up to the program size step", () => {
+	const largest = new Map<string, number>();
+	for (const program of sampledPrograms)
+		for (const [, label, n, kind] of program.shape!.matchAll(
+			/(scaffolded|receivers)(?:-helper)?-(\d+)((?:-[a-z]+)*)/g,
+		)) {
+			const key = `${label}${kind}`;
+			largest.set(key, Math.max(largest.get(key) ?? 0, Number(n)));
+		}
+	expect(Object.fromEntries(largest)).toEqual({
+		scaffolded: programSize.scaffoldingStatements,
+		"scaffolded-calls": programSize.scaffoldingStatements,
+		receivers: programSize.receiverTypes,
+	});
 });
 
 it("keeps about a third of cases to one operation and draws a third less often than a second", () => {
@@ -693,18 +696,8 @@ it("names helper-calling scaffolding in the shape until its choice is zeroed", (
 	const recipe = program.choices.with(program.shapeChoices!.at(-1)!, 0);
 	expect(program.shape).toContain("scaffolded-35-calls");
 	expect(generate(callingSeed, recipe).shape).toBe(
-		program.shape!.replaceAll("-35-calls", "-25"),
+		program.shape!.replaceAll("-35-calls", "-35"),
 	);
-});
-
-it("keeps scaffolding without helper calls to 25 statements", () => {
-	const plain = sampledPrograms.flatMap((p) =>
-		[...p.shape!.matchAll(/scaffolded(?:-helper)?-(\d+)(?!-calls)\b/g)].map(([, n]) =>
-			Number(n),
-		),
-	);
-	expect(plain.length).toBeGreaterThan(0);
-	expect(Math.max(...plain)).toBe(25);
 });
 
 it.each([

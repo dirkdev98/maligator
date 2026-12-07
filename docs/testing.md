@@ -909,12 +909,12 @@ like an application than a benchmark:
   method evaluates the operation, or a read function that first runs deterministic
   scaffolding: branches over a counter, local records, a short bounded loop and a
   nested helper call, enough to cross Core's inline limit. Half the time some of these
-  statements instead call distinct small helpers that Core inlines one by one; only
-  this kind draws the largest sizes, whose inlines pass Core's per-caller budget for
-  generated code. A read can also pass its result through two calls, with a `finally`
-  block on both the return and throw paths, through nested `catch` blocks whose inner
-  one rethrows on some passes to an outer one that counts them, or through a thrown
-  record that a `catch` clause destructures;
+  statements instead call distinct small helpers that Core inlines one by one, and at
+  the largest sizes their inlines pass Core's per-caller budget for generated code. A
+  read can also pass its result through two calls, with a `finally` block on both the
+  return and throw paths, through nested `catch` blocks whose inner one rethrows on
+  some passes to an outer one that counts them, or through a thrown record that a
+  `catch` clause destructures;
 - the call path from the measured loop to `read()`, such as helper frames, a
   recursive helper or two mutually recursive helpers that take turns reading, a call
   site that varies its receiver or alternates between a base method and its override,
