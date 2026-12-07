@@ -4398,6 +4398,23 @@ export const callPaths: ReadonlyArray<CallPath> = [
   ${targets.map((target, i) => `function ctxTagged${i}() { return ctxTag\`read \${${target}}\`; }`).join("\n  ")}`,
 		call: (_, part) => `ctxTagged${part}()`,
 	},
+	{
+		name: "overridden-method",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxCaller${i} {
+    run() { ctxWork++; return ${target}(); }
+  }
+  class CtxOtherCaller${i} extends CtxCaller${i} {
+    run() { ctxWork += 2; return ${target}(); }
+  }
+  const ctxEven${i} = new CtxCaller${i}(), ctxOdd${i} = new CtxOtherCaller${i}();`,
+				)
+				.join("\n  "),
+		call: (_, part) => `(i & 1 ? ctxOdd${part} : ctxEven${part}).run()`,
+	},
 ];
 
 interface AsyncCallPath {
@@ -4579,6 +4596,17 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
       }
       if (ctxNext < iterations) { const i = ctxNext; ${body} }`,
 	},
+	{
+		name: "paired-do-while",
+		render: (body) => `if (iterations > 0) {
+        let ctxNext = 0;
+        do {
+          { const i = ctxNext++; ${body} }
+          if ((ctxNext & 3) < 2 || ctxNext === iterations) continue;
+          { const i = ctxNext++; ${body} }
+        } while (ctxNext < iterations);
+      }`,
+	},
 ];
 
 interface CarriedForm {
@@ -4646,6 +4674,14 @@ export const expressionForms: ReadonlyArray<CarriedForm> = [
           + \`\${i}:\${ctxNode?.next?.v}:\${typeof ${results[0]!}}\`.length) | 0;`,
 		observe: "ctxExpr",
 	},
+	{
+		name: "void-fallback",
+		setup: "let ctxExpr = 0;",
+		step: () => `let ctxOffset = i & 7;
+        const ctxTerm = (i & 1 ? 0 : void (ctxOffset += 3)) ?? ctxOffset;
+        ctxExpr = (ctxExpr + ctxTerm) | 0;`,
+		observe: "ctxExpr",
+	},
 ];
 
 // State the measured loop carries from one iteration to later ones. Index 0 carries none.
@@ -4688,6 +4724,17 @@ export const stateForms: ReadonlyArray<CarriedForm> = [
         if (ctxMode === 0) ctxState = (ctxState + i) | 0;
         else if (ctxMode === 1) ctxState = ctxState / 2 + 0.25;
         else ctxState = \`\${ctxState}\`.length + i;`,
+		observe: "ctxState",
+	},
+	{
+		name: "changing-record",
+		setup: "let ctxState = 0; const ctxRecord = { __proto__: null, value: 0 };",
+		step: () => `if (i === (iterations >> 1)) {
+          if ("offset" in ctxRecord) delete ctxRecord.offset;
+          else ctxRecord.offset = 1 + (ctxRecord.value & 7);
+        }
+        ctxState = (ctxState + ctxRecord.value + (ctxRecord.offset ?? 0)) | 0;
+        ctxRecord.value = i & 15;`,
 		observe: "ctxState",
 	},
 ];

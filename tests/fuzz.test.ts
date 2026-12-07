@@ -12,6 +12,7 @@ import {
 	callPaths,
 	familyNames,
 	generate,
+	loopShapes,
 	readContexts,
 } from "../scripts/fuzz/generator.ts";
 import type { Program } from "../scripts/fuzz/generator.ts";
@@ -237,6 +238,29 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 	}
 });
 
+it("visits both read sites of a paired do-while in index order", () => {
+	const loop = loopShapes.find(({ name }) => name === "paired-do-while")!;
+	const body = loop.render("record(i, site`read`);");
+	const run = (iterations: number) => {
+		const reads: Array<[number, TemplateStringsArray]> = [];
+		runInNewContext(body, {
+			iterations,
+			site: (strings: TemplateStringsArray) => strings,
+			record: (index: number, strings: TemplateStringsArray) =>
+				reads.push([index, strings]),
+		});
+		return reads;
+	};
+	expect(run(0)).toEqual([]);
+	const reads = run(8);
+	expect(reads.map(([i]) => i)).toEqual(Array.from({ length: 8 }, (_, i) => i));
+	const sites = reads.map(([, site]) => site);
+	expect(new Set(sites).size).toBe(2);
+	expect(sites.filter((site) => site === sites[0]).length).toBeGreaterThan(
+		reads.length / 2,
+	);
+});
+
 it("replays the recorded source and phase signature of an expression and state recipe", () => {
 	const program = generate(147926525, [43, 2, 2, 5, 10, 11, 4, 0, 2, 2, 1, 0, 0, 2, 1]);
 	expect(digest(programText(program))).toBe(
@@ -267,6 +291,16 @@ it("replays a work recipe recorded before allocating work with its source and si
 	);
 	expect(perfSignature(program, "after")).toBe(
 		"230a53de5e90a20b6e7c0ccf4265b7d0db3822e33f296b083e257395fbe27ab8",
+	);
+});
+
+it("replays a tagged, unrolled loop with its recorded source and phase signature", () => {
+	const program = generate(3668339987, [83, 55, 0, 3, 0, 0, 0, 12, 4, 4, 4, 1, 0, 0, 4]);
+	expect(digest(programText(program))).toBe(
+		"6658133a2dcf4110589b5c3393408ffaa8c7bb03fd8b16bc8756bfaa068c4794",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"4c2e9708cdc5fbf2b65731b569a453c51019eb56d8b572532f1ae7132858a303",
 	);
 });
 

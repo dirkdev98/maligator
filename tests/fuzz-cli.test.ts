@@ -510,6 +510,40 @@ it("repeats a clock read's consumed and carried checksums across runs", () => {
 });
 
 it.each([
+	["expression", "void-fallback", 24, 39],
+	["state", "changing-record", 37, 58],
+] as const)(
+	"observes %s values across both phases of %s",
+	(label, name, before, after) => {
+		const dimension = carriedTables.findIndex(([kind]) => kind === label);
+		const { seed, program } = caseDrawingLastCarried(
+			dimension,
+			(p) => p.family === "integer",
+		);
+		const recipe = [...program.choices];
+		for (const slot of program.shapeChoices!) recipe[slot] = 0;
+		recipe[carriedSlot(program, dimension)] = carriedTables[dimension]![1].findIndex(
+			(f) => f.name === name,
+		);
+		const rows = execute(generate(seed, recipe), ["measure", "8", "5"]).stderr.split(
+			"\n",
+		);
+		expect(rows).toContain(`before.${label}=number:${before}`);
+		expect(rows).toContain(`after.${label}=number:${after}`);
+	},
+);
+
+it("dispatches alternating reads through the base method and its override", () => {
+	const { seed, program } = caseDrawingLastOf(1, (p) => p.family === "integer");
+	const index = callPaths.findIndex((path) => path.name === "overridden-method");
+	const shaped = reshaped(seed, program, onlyShape(1, index));
+	const rows = execute(shaped, ["measure", "8", "5"]).stderr;
+	const work = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.work=number:(\\d+)$`, "m").exec(rows)?.[1]);
+	expect(work("after") - work("before")).toBe(7);
+});
+
+it.each([
 	{ seed: 1794745296, operation: "collect(false)", rejects: false },
 	{ seed: 1522723371, operation: "Promise.reject", rejects: true },
 ])(
