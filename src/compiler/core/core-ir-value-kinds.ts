@@ -1199,7 +1199,6 @@ function addOperationTransfer(
 }
 
 const INTEGER_PROOF_EXACT = -1;
-const INTEGER_PROOF_VISITING = -2;
 
 function valueKindSnapshot(
 	masks: Uint16Array,
@@ -1220,46 +1219,69 @@ function valueKindSnapshot(
 		if (kind === COMPILER_VALUE_KIND_STRING) return "string";
 		return undefined;
 	};
+	// Below the packed join offsets, a live recipe names its position on the component stack.
+	const visitingBase = -joinInputs.length - 3;
 	const proveInteger = (value: CoreValueId): boolean => {
+		const members: Array<CoreValueId> = [];
 		const stack: Array<{
-			value: CoreValueId;
 			recipe: number;
 			next: number;
 			end: number;
+			first: number;
+			low: number;
+			seeded: boolean;
+			unknown: boolean;
 		}> = [];
 		const push = (value: CoreValueId) => {
 			const recipe = integerRecipes[value]!;
-			// Positive recipes forward one value; negative offsets address packed [count, ...inputs].
 			const offset = recipe > 0 ? 0 : -recipe - 3;
+			const first = members.length;
 			stack.push({
-				value,
 				recipe,
 				next: recipe > 0 ? 0 : offset + 1,
 				end: recipe > 0 ? 1 : offset + 1 + joinInputs[offset]!,
+				first,
+				low: first,
+				seeded: false,
+				unknown: false,
 			});
-			integerRecipes[value] = INTEGER_PROOF_VISITING;
+			integerRecipes[value] = visitingBase - first;
+			members.push(value);
 			integerValues++;
 		};
 		push(value);
 		while (stack.length > 0) {
 			const current = stack[stack.length - 1]!;
-			if (current.next === current.end) {
-				integerRecipes[current.value] = INTEGER_PROOF_EXACT;
-				stack.pop();
+			if (current.next < current.end) {
+				const input = (
+					current.recipe > 0 ? current.recipe - 1 : joinInputs[current.next]!
+				) as CoreValueId;
+				current.next++;
+				const recipe = integerRecipes[input] ?? 0;
+				if (recipe === INTEGER_PROOF_EXACT) current.seeded = true;
+				else if (recipe === 0) current.unknown = true;
+				else if (recipe <= visitingBase)
+					current.low = Math.min(current.low, visitingBase - recipe);
+				else push(input);
 				continue;
 			}
-			const input = (
-				current.recipe > 0 ? current.recipe - 1 : joinInputs[current.next]!
-			) as CoreValueId;
-			const recipe = integerRecipes[input] ?? 0;
-			if (recipe === INTEGER_PROOF_EXACT) {
-				current.next++;
-			} else if (recipe === 0 || recipe === INTEGER_PROOF_VISITING) {
-				// An unseeded cycle stays false in the least fixed point, even with integer entry edges.
-				integerRecipes[current.value] = 0;
-				stack.pop();
-			} else {
-				push(input);
+			stack.pop();
+			const parent = stack.at(-1);
+			if (current.low === current.first) {
+				// Copies and joins preserve an integer around a cycle if every external input
+				// is exact. A cycle with no external input cannot establish its own proof.
+				const exact = current.seeded && !current.unknown;
+				for (let index = current.first; index < members.length; index++)
+					integerRecipes[members[index]!] = exact ? INTEGER_PROOF_EXACT : 0;
+				members.length = current.first;
+				if (parent !== undefined) {
+					if (exact) parent.seeded = true;
+					else parent.unknown = true;
+				}
+			} else if (parent !== undefined) {
+				parent.low = Math.min(parent.low, current.low);
+				parent.seeded ||= current.seeded;
+				parent.unknown ||= current.unknown;
 			}
 		}
 		return integerRecipes[value] === INTEGER_PROOF_EXACT;

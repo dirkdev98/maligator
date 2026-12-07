@@ -58,7 +58,7 @@ describe("native entry phi contracts", () => {
 				[],
 			);
 			const refined = representation === "boolean" || representation === "string";
-			expect(facts.valueRepresentations[phi]).toBe(refined ? "f64" : "boxed");
+			expect(facts.valueRepresentations[phi]).toBe(refined ? "i32" : "boxed");
 			expect(facts.resultRepresentation).toBe(refined ? "f64" : "boxed");
 			const site = facts.instructionFacts!.find((site) => site.instruction === addition)!;
 			if (refined)
@@ -148,7 +148,7 @@ describe("native entry phi contracts", () => {
 			[],
 		);
 		expect(facts.valueRepresentations[firstPhi]).toBe("string");
-		expect(facts.valueRepresentations[secondPhi]).toBe("f64");
+		expect(facts.valueRepresentations[secondPhi]).toBe("i32");
 		expect(facts.resultRepresentation).toBe("f64");
 	});
 
@@ -191,7 +191,7 @@ describe("native entry phi contracts", () => {
 			undefined,
 			[],
 		);
-		expect(facts.valueRepresentations[phi]).toBe("f64");
+		expect(facts.valueRepresentations[phi]).toBe("i32");
 		expect(facts.resultRepresentation).toBe("f64");
 	});
 
@@ -231,7 +231,7 @@ describe("native entry phi contracts", () => {
 			undefined,
 			[],
 		);
-		expect(facts.valueRepresentations[phi]).toBe("f64");
+		expect(facts.valueRepresentations[phi]).toBe("i32");
 		expect(facts.valueRepresentations[handlerPhi]).toBe("boxed");
 		expect(facts.resultRepresentation).toBe("boxed");
 	});

@@ -60,6 +60,11 @@ const representationProofs = new WeakMap<
 	}
 >();
 
+/** Number arguments and returns share one ABI even when an entry keeps local integers unboxed. */
+export function coreNativeEntryAbiRepresentation(representation: CorePlanRepresentation) {
+	return representation === "i32" ? "f64" : representation;
+}
+
 export function analyzeCoreNativeEntry(
 	program: CoreProgram,
 	cfg: CoreControlFlow,
@@ -247,20 +252,23 @@ export function analyzeCoreNativeEntry(
 		Array.from({ length: fn.valueCapacity }, (_, index): CorePlanRepresentation => {
 			const value = index as CoreValueId;
 			if (fn.kernel.valueLive(value) === 0) return "boxed";
-			const scalar = kinds.scalarKind(value);
+			const scalar = kinds.exactScalar(value);
+			if (scalar === "int32") return "i32";
 			return scalar === "number" ? "f64" : (scalar ?? "boxed");
 		}),
 	);
 	const liveReturns = returnValues.filter(
 		({ block }) => controlFlow === undefined || controlFlow.blocks.has(block),
 	);
+	const returnRepresentation = (value: CoreValueId) =>
+		coreNativeEntryAbiRepresentation(valueRepresentations[value]!);
 	const resultRepresentation =
 		liveReturns.length > 0 &&
 		liveReturns.every(
 			({ value }) =>
-				valueRepresentations[value] === valueRepresentations[liveReturns[0]!.value],
+				returnRepresentation(value) === returnRepresentation(liveReturns[0]!.value),
 		)
-			? valueRepresentations[liveReturns[0]!.value]!
+			? returnRepresentation(liveReturns[0]!.value)
 			: "boxed";
 	representationProofs.set(valueRepresentations, {
 		fn,

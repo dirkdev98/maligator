@@ -134,10 +134,10 @@ describe("native parallel copies", () => {
 	});
 
 	it.each([
-		["7", "number", "globalThis.input", "boxed"],
+		["7", "int32", "globalThis.input", "boxed"],
 		['"text"', "string", "globalThis.input", "boxed"],
 		["false", "boolean", "globalThis.input", "boxed"],
-		["7", "number", "typeof globalThis.input", "string"],
+		["7", "int32", "typeof globalThis.input", "string"],
 		['"text"', "string", "+globalThis.input", "number"],
 		["false", "boolean", "typeof globalThis.input", "string"],
 	] as const)(
@@ -157,7 +157,9 @@ describe("native parallel copies", () => {
 			expect(fn.registerRepresentations[destination]).toBe("boxed");
 			expect(entry.registerRepresentations[source]).toBe(inputRepresentation);
 			expect(entry.registerRepresentations[destination]).toBe(representation);
-			expect(entry.resultRepresentation).toBe(representation);
+			expect(entry.resultRepresentation).toBe(
+				representation === "int32" ? "number" : representation,
+			);
 			expect(() => verifyNativeExecutionProgram({ ...program })).not.toThrow();
 			const replace = (patch: Partial<typeof entry>) =>
 				replaceFunction(program, {

@@ -160,9 +160,15 @@ describe("integer proof demand", () => {
 	);
 
 	it.each(["boxed", "f64"] as const)(
-		"preserves the least fixed point with %s phi storage",
+		"infers signed integers through joins and copies with %s phi storage",
 		(representation) => {
-			for (const shape of ["integer", "negative-zero", "cycle", "bottom-bitwise"]) {
+			for (const shape of [
+				"integer",
+				"negative-zero",
+				"cycle",
+				"mixed-cycle",
+				"bottom-bitwise",
+			]) {
 				const program = new CoreProgram(coreOpcodeRegistry);
 				const builder = new CoreFunctionBuilder(program, { parameterCount: 1 });
 				const entry = builder.createBlock([{ representation: "boxed" }]);
@@ -181,7 +187,9 @@ describe("integer proof demand", () => {
 					alternate: { block: right, arguments: [] },
 				});
 				const [other] = builder.appendInstruction(right, "createNumber", [], {
-					attributes: { value: shape === "negative-zero" ? -0 : 2 },
+					attributes: {
+						value: shape === "negative-zero" || shape === "mixed-cycle" ? -0 : 2,
+					},
 				});
 				const [bitwise] = builder.appendInstruction(right, "binary", [one!, other!], {
 					attributes: { operator: "&" },
@@ -200,7 +208,7 @@ describe("integer proof demand", () => {
 				const [alias] = builder.appendInstruction(merge, "move", [joined]);
 				builder.setTerminator(
 					merge,
-					shape === "cycle"
+					shape === "cycle" || shape === "mixed-cycle"
 						? { kind: "jump", edge: { block: merge, arguments: [alias!] } }
 						: { kind: "return", value: alias! },
 				);
@@ -217,7 +225,7 @@ describe("integer proof demand", () => {
 					);
 					for (const value of reverse ? [alias!, joined] : [joined, alias!])
 						expect(kinds.exactScalar(value)).toBe(
-							shape === "integer" ? "int32" : "number",
+							shape === "integer" || shape === "cycle" ? "int32" : "number",
 						);
 				}
 			}

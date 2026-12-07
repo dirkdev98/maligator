@@ -11,6 +11,7 @@ import type { CoreProgramSummaries } from "./core-ir-summaries.ts";
 import type { CoreFunctionId, CoreInstructionId } from "./core-ir.ts";
 import {
 	analyzeCoreNativeEntry,
+	coreNativeEntryAbiRepresentation,
 	coreNativeEntryControlFlow,
 	coreArgumentObservation,
 	compactCoreNativeEntries,
@@ -281,7 +282,7 @@ export function connectCoreNativeEntries(
 						const argument = site.arguments![index];
 						return argument === undefined
 							? "boxed"
-							: entry.valueRepresentations![argument]!;
+							: coreNativeEntryAbiRepresentation(entry.valueRepresentations![argument]!);
 					},
 				);
 				const callee = request(target, site.instruction, parameters);
