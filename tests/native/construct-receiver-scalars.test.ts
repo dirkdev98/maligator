@@ -101,6 +101,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("held-settled");
 	});
 
+	it("allocates no receiver when a switch over the method result's type consumes it", () => {
+		expectFewReceivers("switched-settled");
+	});
+
 	it("allocates no receiver for an instance stored to a module binding nothing reads", () => {
 		expectFewReceivers("stored-unread");
 	});

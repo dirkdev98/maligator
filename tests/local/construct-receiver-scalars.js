@@ -448,6 +448,53 @@ function heldSettledScenario(n, swapAt, throwAt) {
 	return [total, local];
 }
 
+// The method's result stays live into the `catch` and a `switch` over its type consumes
+// it inside the `try`; a method swapped in midway returns a string instead.
+function switchedSettledScenario(n, swapAt) {
+	let local = 0;
+	class Job {
+		constructor(index) {
+			this.index = index & 7;
+			local = (local + 1) | 0;
+		}
+		settle() {
+			local = (local + this.index) | 0;
+			return this.index;
+		}
+	}
+	function settleAll(m) {
+		let total = 0;
+		let result;
+		let error = "none";
+		for (let i = 0; i < m; i++) {
+			if (i === swapAt)
+				Object.defineProperty(Job.prototype, "settle", {
+					value() {
+						return "s" + this.index;
+					},
+				});
+			try {
+				result = new Job(i).settle();
+				switch (typeof result) {
+					case "number":
+						total = (total + result) | 0;
+						break;
+					case "string":
+						total = (total + result.length) | 0;
+						break;
+					default:
+						total = (total + 3) | 0;
+				}
+			} catch (caught) {
+				error = caught.name;
+			}
+		}
+		return [total, result, error];
+	}
+	const [total, result, error] = settleAll(n);
+	return [total, local, result, error];
+}
+
 // The store to a module binding that nothing reads is dead, and the binding's accesses
 // inside the `try` body run under its handler.
 function storedUnread(n) {
@@ -472,6 +519,7 @@ const allocationCases = {
 	"nested-settled": (n) => nestedSettledScenario(n)[0],
 	initialized: initializedFields,
 	"held-settled": (n) => heldSettledScenario(n, -1, -1)[0],
+	"switched-settled": (n) => switchedSettledScenario(n, -1)[0],
 	"stored-unread": storedUnread,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
@@ -500,6 +548,8 @@ if (allocationCase !== undefined) {
 	console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
 	console.log("held-settled", heldSettledScenario(count, -1, -1).join());
 	console.log("held-swapped", heldSettledScenario(count, count >> 1, count >> 2).join());
+	console.log("switched-settled", switchedSettledScenario(count, -1).join());
+	console.log("switched-swapped", switchedSettledScenario(count, count >> 1).join());
 	console.log("stored-unread", storedUnread(count), work);
 }
 

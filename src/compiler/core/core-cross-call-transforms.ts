@@ -1708,8 +1708,10 @@ function ownKeyRead(
 /**
  * The caller values a cloned consumer prefix hands to the join: those used after it.
  * The join parameter replaces every use of such a value, so one the prefix uses as
- * well, or a handler argument, which the fast path would have to define before the
- * join, keeps the consumers out of the fast path.
+ * well keeps the consumers out of the fast path. A handler argument counts as a use
+ * after the prefix: a value only reaches the exception edge of a block its definition
+ * strictly dominates, such as a later block of the same `try`, and the join dominates
+ * every such block.
  */
 function consumerPrefixLiveOut(
 	fn: CoreFunctionStore,
@@ -1719,9 +1721,8 @@ function consumerPrefixLiveOut(
 	const liveOut: Array<CoreValueId> = [];
 	for (const instruction of prefix) {
 		for (const output of materializeInstructionResults(fn, instruction)) {
-			if (fn.kernel.valueHandlerUseCount(output) !== 0) return undefined;
 			let internal = false;
-			let external = false;
+			let external = fn.kernel.valueHandlerUseCount(output) !== 0;
 			for (
 				let use = fn.kernel.valueFirstUse(output);
 				use >= 0;
