@@ -735,7 +735,7 @@ static void mal_perf_stats_print(void) {
     fprintf(
         stderr,
         "[perf-map-stats] get_set_cache_checks=%llu get_set_cache_hits=%llu "
-        "get_set_cache_misses=%llu exact_receiver_hits=%llu "
+        "get_set_cache_misses=%llu direct_hint_gets=%llu exact_receiver_hits=%llu "
         "exact_capture_hits=%llu exact_capture_misses=%llu "
         "direct_get_hits=%llu direct_set_hits=%llu "
         "direct_map_has_hits=%llu direct_map_delete_hits=%llu "
@@ -749,6 +749,7 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.map_get_set_cache_checks,
         (unsigned long long) mal_perf_stats.map_get_set_cache_hits,
         (unsigned long long) mal_perf_stats.map_get_set_cache_misses,
+        (unsigned long long) mal_perf_stats.map_direct_hint_gets,
         (unsigned long long) mal_perf_stats.collection_exact_receiver_hits,
         (unsigned long long) mal_perf_stats.collection_exact_capture_hits,
         (unsigned long long) mal_perf_stats.collection_exact_capture_misses,

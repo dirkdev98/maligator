@@ -390,6 +390,7 @@ typedef struct MalPerfStats {
     u64 property_read_region_poly_hits;
     u64 map_region_entry_hits;
     u64 map_region_entry_misses;
+    u64 map_direct_hint_gets;
     u64 map_get_set_cache_checks;
     u64 map_get_set_cache_hits;
     u64 map_get_set_cache_misses;

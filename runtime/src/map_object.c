@@ -635,13 +635,8 @@ static __attribute__((noinline)) u32 mal_map_object_find_string(MalMapObject *ma
     return mal_map_storage_find_string(map->entries, key);
 }
 
-/*
- * The hinted lookups take any key and canonicalize it themselves, so a builtin wrapper
- * makes a single call, which keeps it small enough for call sites to inline. Int32 keys on
- * int32 storage and identities on identity storage stay in this leaf; strings and every
- * other storage continue out of line. The entries stay out of line too, so inlining them
- * into a wrapper does not undo that.
- */
+// Keep the integer and identity probes in a leaf. String equality and the generic
+// lookup carry their own frames, so a call site need only pass the Map and key.
 __attribute__((noinline)) u32 mal_map_object_find_hinted(MalMapObject *map, MalValue key) {
     MalMapStorage *storage = map->entries;
     if (mal_map_storage_finds_string(storage, key)) return mal_map_object_find_string(map, key);
@@ -672,7 +667,7 @@ static __attribute__((noinline)) MalValue mal_map_object_get_string(
     return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
 }
 
-__attribute__((noinline)) MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key) {
+static __attribute__((noinline)) MalValue mal_map_object_get_probed(MalMapObject *map, MalValue key) {
     MalMapStorage *storage = map->entries;
     if (mal_map_storage_finds_string(storage, key)) return mal_map_object_get_string(map, key);
     u32 entry;
@@ -687,6 +682,20 @@ __attribute__((noinline)) MalValue mal_map_object_get_hinted(MalMapObject *map, 
         entry = mal_map_storage_find_bits(storage, key);
     }
     return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
+}
+
+// The hint names a live entry across growth and widening. Read its current value on every hit.
+MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key) {
+    MalMapStorage *storage = map->entries;
+    if (storage != nullptr && storage->entry_hint != 0 &&
+        storage->hint_key == mal_collection_canonical_value(key)) {
+        MAL_PERF_COUNT(map_get_set_cache_checks);
+        MAL_PERF_COUNT(map_get_set_cache_hits);
+        MAL_PERF_COUNT(map_direct_hint_gets);
+        if (mal_map_storage_finds_int32(storage, key)) MAL_PERF_COUNT(map_storage_int32_lookups);
+        return mal_map_value_at(storage, storage->entry_hint - 1);
+    }
+    return mal_map_object_get_probed(map, key);
 }
 
 MalValue mal_map_object_get_borrowed(MalMapObject *map, MalValue key, u32 *entry_out) {
