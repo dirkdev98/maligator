@@ -92,6 +92,101 @@ show("writes truncate fractions", () => [
 	out.readInt32BE(0),
 ]);
 
+function fieldRoundTrip(view) {
+	const result = [];
+	for (const [write, read, value, width] of [
+		["writeUInt8", "readUInt8", 0xa5, 1],
+		["writeInt8", "readInt8", -0x5b, 1],
+		["writeUInt16BE", "readUInt16BE", 0x1234, 2],
+		["writeUInt16LE", "readUInt16LE", 0xfedc, 2],
+		["writeInt16BE", "readInt16BE", -0x1234, 2],
+		["writeInt16LE", "readInt16LE", 0x7fff, 2],
+		["writeUInt32BE", "readUInt32BE", 0xdeadbeef, 4],
+		["writeUInt32LE", "readUInt32LE", 0x01020304, 4],
+		["writeInt32BE", "readInt32BE", -0x80000000, 4],
+		["writeInt32LE", "readInt32LE", 0x7fffffff, 4],
+		["writeFloatBE", "readFloatBE", -2.5, 4],
+		["writeFloatLE", "readFloatLE", 0.1, 4],
+		["writeDoubleBE", "readDoubleBE", -0, 8],
+		["writeDoubleLE", "readDoubleLE", Math.PI, 8],
+	]) {
+		const at = view.length > width ? 1 : 0;
+		try {
+			result.push(view[write](value, at), view[read](at));
+		} catch (error) {
+			result.push(error.code);
+		}
+	}
+	const bytes = [];
+	for (let index = 0; index < view.length; index++) bytes.push(view[index]);
+	return [...result, bytes];
+}
+const sharedBytes = new Uint8Array(new SharedArrayBuffer(12));
+const growable = new ArrayBuffer(12, { maxByteLength: 24 });
+const shrinking = new ArrayBuffer(12, { maxByteLength: 24 });
+const shrunkView = Buffer.from(shrinking, 2, 8);
+shrinking.resize(6);
+const detaching = new ArrayBuffer(12);
+const detachedView = Buffer.from(detaching, 0, 8);
+detaching.transfer();
+for (const [label, make] of [
+	["Buffer.from(array)", () => Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])],
+	["Buffer.from(buffer)", () => Buffer.from(Buffer.from([9, 8, 7, 6, 5, 4, 3, 2, 1]))],
+	[
+		"Buffer.from(subarray)",
+		() => Buffer.from(Buffer.from([33, 1, 2, 3, 4, 5, 6, 7, 8, 44]).subarray(1, 9)),
+	],
+	["subarray", () => Buffer.from([33, 1, 2, 3, 4, 5, 6, 7, 8, 44]).subarray(1, 9)],
+	["slice", () => Buffer.alloc(12, 7).slice(2, 11)],
+	["ArrayBuffer with offset", () => Buffer.from(new ArrayBuffer(16), 3, 9)],
+	["alloc", () => Buffer.alloc(9)],
+	["allocUnsafe", () => Buffer.allocUnsafe(9).fill(0)],
+	["SharedArrayBuffer", () => Buffer.from(sharedBytes.buffer, 1, 9)],
+	["resizable ArrayBuffer", () => Buffer.from(growable, 2, 9)],
+	["length-tracking view", () => Buffer.from(growable)],
+	["shrunk view", () => shrunkView],
+	["detached view", () => detachedView],
+	["short view", () => Buffer.alloc(3)],
+]) {
+	show(`fixed-width fields round-trip through ${label}`, () => fieldRoundTrip(make()));
+}
+const edges = Buffer.alloc(6);
+show("fixed-width write values at the edges", () => [
+	edges.writeUInt16BE(NaN, 0),
+	edges.writeUInt32LE(2 ** 32 - 1, 2),
+	edges.writeInt16LE(-0, 4),
+	edges.writeUInt8(254.75, 5),
+	edges,
+]);
+show("fixed-width offsets at the edges", () => [
+	edges.writeUInt16LE(0xabcd, -0),
+	edges.writeUInt16LE(0x1357, 4),
+	edges.readUInt16LE(4.0),
+	edges.readInt32BE(undefined),
+	edges,
+]);
+show("fixed-width offset past the end", () => edges.writeUInt16BE(1, 5));
+show("fixed-width negative offset", () => edges.readUInt16BE(-1));
+show("fixed-width value just above the range", () => edges.writeUInt16BE(65536, 0));
+show("fixed-width value just below the range", () => edges.writeInt8(-129, 0));
+show("fixed-width object value coerces before the offset check", () => {
+	const order = [];
+	try {
+		edges.writeUInt16BE({ valueOf: () => (order.push("value"), 1) }, 9);
+	} catch (error) {
+		order.push(error.code);
+	}
+	return order;
+});
+show("fixed-width methods accept a plain Uint8Array receiver", () => {
+	const bytes = new Uint8Array(4);
+	return [
+		Buffer.prototype.writeUInt16BE.call(bytes, 0x0102, 1),
+		Buffer.prototype.readUInt16LE.call(bytes, 1),
+		[...bytes],
+	];
+});
+
 const small = Buffer.alloc(4);
 show("offset type", () => small.readUInt8("1"));
 show("offset fraction", () => small.readUInt16LE(1.5));

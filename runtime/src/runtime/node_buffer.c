@@ -1804,21 +1804,6 @@ static MalValue mal_buffer_copy(
     return mal_value_from_u32(count);
 }
 
-typedef enum MalBufferNumberKind {
-    MAL_BUFFER_NUMBER_UINT,
-    MAL_BUFFER_NUMBER_INT,
-    MAL_BUFFER_NUMBER_FLOAT,
-    MAL_BUFFER_NUMBER_BIG_UINT,
-    MAL_BUFFER_NUMBER_BIG_INT,
-} MalBufferNumberKind;
-
-/* A numeric accessor's slot-1 descriptor; width 0 takes the byteLength argument. */
-#define MAL_BUFFER_ACCESS(kind, width, little) \
-    ((i32) ((kind) | ((width) << 4) | ((little) ? 0x100 : 0)))
-#define MAL_BUFFER_ACCESS_KIND(access) ((MalBufferNumberKind) ((access) & 0xf))
-#define MAL_BUFFER_ACCESS_WIDTH(access) ((u32) (((access) >> 4) & 0xf))
-#define MAL_BUFFER_ACCESS_LITTLE(access) (((access) & 0x100) != 0)
-
 /* lib/buffer.js boundsError: `last` is the largest valid index, negative when nothing fits. */
 static void mal_buffer_bounds_error(MalVm *vm, MalValue value, i64 last, const char *name) {
     if (!mal_ops_is_number(value)) {
@@ -1896,11 +1881,10 @@ static u64 mal_buffer_read_bits(const u8 *at, u32 width, bool little) {
     }
 }
 
-static MalValue mal_buffer_read_number(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
+static __attribute__((noinline)) MalValue mal_buffer_read_number_checked(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, i32 access
 ) {
-    (void) nt;
-    i32 access = mal_buffer_access_descriptor(callee);
+    MAL_PERF_COUNT(buffer_number_checked_accesses);
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     MalValue offset_value = argc > 0 ? args[0] : mal_value_new_undefined();
@@ -1948,6 +1932,20 @@ static MalValue mal_buffer_read_number(
     return mal_value_new_undefined();
 }
 
+MalValue mal_node_buffer_read_number(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
+) {
+    (void) nt;
+    i32 access = mal_buffer_access_descriptor(callee);
+    MalValue result;
+    if (mal_node_buffer_try_read(
+            self, argc > 0 ? args[0] : mal_value_new_undefined(), access, &result)) {
+        MAL_PERF_COUNT(buffer_number_fast_accesses);
+        return result;
+    }
+    return mal_buffer_read_number_checked(vm, self, args, argc, access);
+}
+
 /* lib/buffer.js checkInt's range phrase; its byteLength is width - 1, so only widths
  * above four use the power form. */
 static void mal_buffer_int_range(bool is_signed, u32 width, bool bigint, char *out, usize capacity) {
@@ -1966,11 +1964,10 @@ static void mal_buffer_int_range(bool is_signed, u32 width, bool bigint, char *o
     }
 }
 
-static MalValue mal_buffer_write_number(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
+static __attribute__((noinline)) MalValue mal_buffer_write_number_checked(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, i32 access
 ) {
-    (void) nt;
-    i32 access = mal_buffer_access_descriptor(callee);
+    MAL_PERF_COUNT(buffer_number_checked_accesses);
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     MalValue value = argc > 0 ? args[0] : mal_value_new_undefined();
@@ -2058,6 +2055,20 @@ static MalValue mal_buffer_write_number(
     }
     mal_buffer_view_write(array, offset, data, width);
     return mal_value_from_u32(offset + width);
+}
+
+MalValue mal_node_buffer_write_number(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
+) {
+    (void) nt;
+    i32 access = mal_buffer_access_descriptor(callee);
+    MalValue result;
+    if (mal_node_buffer_try_write(self, argc > 0 ? args[0] : mal_value_new_undefined(),
+            argc > 1 ? args[1] : mal_value_new_undefined(), access, &result)) {
+        MAL_PERF_COUNT(buffer_number_fast_accesses);
+        return result;
+    }
+    return mal_buffer_write_number_checked(vm, self, args, argc, access);
 }
 
 static bool mal_buffer_named_encoding(
@@ -2780,7 +2791,7 @@ void mal_node_buffer_ensure(MalVm *vm) {
             snprintf(name, sizeof name, "%s%s", write ? "write" : "read", accessors[i].name);
             mal_buffer_define_slot_method(vm, prototype, (const byte *) name,
                 (i32) write + (variable ? 2 : 0),
-                write ? mal_buffer_write_number : mal_buffer_read_number,
+                write ? mal_node_buffer_write_number : mal_node_buffer_read_number,
                 roots[0], accessors[i].access);
             if (accessors[i].alias != nullptr) {
                 char alias[32];

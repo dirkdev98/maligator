@@ -1,5 +1,9 @@
 #pragma once
 
+#include "endian.h"
+#include "scalar_bits.h"
+#include "typed_array_object.h"
+#include "value_ops.h"
 #include "vm.h"
 
 /** Install the realm's intrinsic Buffer constructor on first use. */
@@ -101,3 +105,134 @@ byte *mal_node_buffer_decode_planned_string(
  */
 byte *mal_node_buffer_decode_string(
     MalVm *vm, MalValue string, MalValue encoding, usize *length_out);
+
+typedef enum MalBufferNumberKind {
+    MAL_BUFFER_NUMBER_UINT,
+    MAL_BUFFER_NUMBER_INT,
+    MAL_BUFFER_NUMBER_FLOAT,
+    MAL_BUFFER_NUMBER_BIG_UINT,
+    MAL_BUFFER_NUMBER_BIG_INT,
+} MalBufferNumberKind;
+
+/* A numeric accessor's slot-1 descriptor; width 0 takes the byteLength argument. */
+#define MAL_BUFFER_ACCESS(kind, width, little) \
+    ((i32) ((kind) | ((width) << 4) | ((little) ? 0x100 : 0)))
+#define MAL_BUFFER_ACCESS_KIND(access) ((MalBufferNumberKind) ((access) & 0xf))
+#define MAL_BUFFER_ACCESS_WIDTH(access) ((u32) (((access) >> 4) & 0xf))
+#define MAL_BUFFER_ACCESS_LITTLE(access) (((access) & 0x100) != 0)
+
+/** Buffer.prototype's numeric read* and write* callbacks; slot 1 holds the descriptor. */
+MalValue mal_node_buffer_read_number(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
+MalValue mal_node_buffer_write_number(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
+
+/*
+ * The field a fixed-width number access of `width` bytes at `offset_value` covers,
+ * when the receiver is a Uint8Array over attached, unshared, fixed-size storage and
+ * the offset is absent or an int32 inside it. Such an access performs no coercion and
+ * cannot throw. False leaves it to the checked accessor, which repeats every step,
+ * coercion and error in Node's order.
+ */
+static inline __attribute__((always_inline)) bool mal_node_buffer_try_field(
+    MalValue self, MalValue offset_value, u32 width, bool write, byte **at, u32 *offset
+) {
+    if (!mal_value_is_typed_array_object(self)) return false;
+    const MalTypedArrayObject *array = mal_value_to_typed_array_object(self);
+    MalTypedArraySpan span;
+    if (array->kind != MAL_TA_UINT8 || !mal_typed_array_object_fixed_span(array, &span) ||
+        (write && array->buffer->immutable)) {
+        return false;
+    }
+    u32 index = 0;
+    if (!mal_value_is_undefined(offset_value)) {
+        if (!mal_value_is_int32(offset_value) || mal_value_to_i32(offset_value) < 0) return false;
+        index = (u32) mal_value_to_i32(offset_value);
+    }
+    if (index > span.length || width > span.length - index) return false;
+    *at = span.data + index;
+    *offset = index;
+    return true;
+}
+
+/** The direct read of a fixed-width number field; false defers to the checked accessor. */
+static inline __attribute__((always_inline)) bool mal_node_buffer_try_read(
+    MalValue self, MalValue offset_value, i32 access, MalValue *out
+) {
+    u32 width = MAL_BUFFER_ACCESS_WIDTH(access);
+    MalBufferNumberKind kind = MAL_BUFFER_ACCESS_KIND(access);
+    bool little = MAL_BUFFER_ACCESS_LITTLE(access);
+    byte *at;
+    u32 offset;
+    if (width == 0 || kind > MAL_BUFFER_NUMBER_FLOAT ||
+        !mal_node_buffer_try_field(self, offset_value, width, false, &at, &offset)) {
+        return false;
+    }
+    // `byte` is a plain char, so a single byte loads through u8 to stay unsigned.
+    const u8 *field = (const u8 *) at;
+    u64 bits;
+    switch (width) {
+        case 1: bits = field[0]; break;
+        case 2: bits = little ? mal_load_u16_le(field) : mal_load_u16_be(field); break;
+        case 4: bits = little ? mal_load_u32_le(field) : mal_load_u32_be(field); break;
+        default: bits = little ? mal_load_u64_le(field) : mal_load_u64_be(field); break;
+    }
+    if (kind == MAL_BUFFER_NUMBER_FLOAT) {
+        *out = mal_value_from_f64(width == 4
+            ? (f64) mal_scalar_f32_from_bits((u32) bits) : mal_scalar_f64_from_bits(bits));
+    } else if (kind == MAL_BUFFER_NUMBER_UINT) {
+        // Integer fields here are at most four bytes wide.
+        *out = mal_value_from_u32((u32) bits);
+    } else {
+        u32 shift = 64 - width * 8;
+        *out = mal_value_from_i32((i32) ((i64) (bits << shift) >> shift));
+    }
+    return true;
+}
+
+/** The direct write of a fixed-width number field; false defers to the checked accessor. */
+static inline __attribute__((always_inline)) bool mal_node_buffer_try_write(
+    MalValue self, MalValue value, MalValue offset_value, i32 access, MalValue *out
+) {
+    u32 width = MAL_BUFFER_ACCESS_WIDTH(access);
+    MalBufferNumberKind kind = MAL_BUFFER_ACCESS_KIND(access);
+    if (width == 0 || kind > MAL_BUFFER_NUMBER_FLOAT || !mal_ops_is_number(value)) return false;
+    f64 number = mal_ops_number_as_f64(value);
+    if (kind != MAL_BUFFER_NUMBER_FLOAT) {
+        // Integer fields here are at most four bytes wide, so both bounds are exact
+        // doubles. NaN fails both comparisons and keeps the checked path's handling.
+        u32 value_bits = width * 8;
+        f64 max = kind == MAL_BUFFER_NUMBER_INT
+            ? (f64) ((1LL << (value_bits - 1)) - 1) : (f64) ((1LL << value_bits) - 1);
+        f64 min = kind == MAL_BUFFER_NUMBER_INT ? (f64) -(1LL << (value_bits - 1)) : 0;
+        if (!(number <= max && number >= min)) return false;
+    }
+    byte *at;
+    u32 offset;
+    if (!mal_node_buffer_try_field(self, offset_value, width, true, &at, &offset)) return false;
+    u64 bits;
+    if (kind == MAL_BUFFER_NUMBER_FLOAT) {
+        bits = width == 4 ? mal_scalar_f32_to_bits((f32) number) : mal_scalar_f64_to_bits(number);
+    } else {
+        bits = mal_value_is_int32(value)
+            ? (u32) mal_value_to_i32(value) : mal_ops_number_to_uint32(number);
+    }
+    bool little = MAL_BUFFER_ACCESS_LITTLE(access);
+    switch (width) {
+        case 1: at[0] = (byte) bits; break;
+        case 2:
+            if (little) mal_store_u16_le(at, (u16) bits);
+            else mal_store_u16_be(at, (u16) bits);
+            break;
+        case 4:
+            if (little) mal_store_u32_le(at, (u32) bits);
+            else mal_store_u32_be(at, (u32) bits);
+            break;
+        default:
+            if (little) mal_store_u64_le(at, bits);
+            else mal_store_u64_be(at, bits);
+            break;
+    }
+    *out = mal_value_from_u32(offset + width);
+    return true;
+}
