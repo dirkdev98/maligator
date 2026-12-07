@@ -573,6 +573,22 @@ it("replays a following block-function, named-expression-helper recipe with its 
 	);
 });
 
+it("replays a constructor-method, compare-previous, paired-do-while recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		1405319865,
+		[58, 0, 2, 0, 0, 16, 0, 2, 5, 1, 0, 8, 0, 0, 0, 2, 1, 0, 0, 5, 0, 2],
+	);
+	expect(program.shape).toBe(
+		"called via constructor-method, consumed by compare-previous, in a paired-do-while loop, with template-fold expressions",
+	);
+	expect(digest(programText(program))).toBe(
+		"22a21ca922732d3ddcf8471783ca5fe4c8fab87551f08cdb47727e2e7f4e3f71",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"df640e84da96f0572a0c795a7a279d884c41e1a6dfddce16103e1b3a36c0312e",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

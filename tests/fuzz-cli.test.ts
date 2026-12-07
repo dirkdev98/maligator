@@ -877,6 +877,11 @@ it.each([
 		behavior: "recurses through the function expression's own name",
 		next: (work: number, i: number) => (work + (i & 1 ? 3 : 1)) | 0,
 	},
+	{
+		name: "constructor-method",
+		behavior: "adds the index each constructed job's method reads back",
+		next: (work: number, i: number) => (work + (i & 7)) | 0,
+	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [
 		"measure",

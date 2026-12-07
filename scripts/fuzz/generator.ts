@@ -5175,9 +5175,10 @@ export const callPaths: ReadonlyArray<CallPath> = [
 // generator delegating through `yield*` stay out: each passed the warm slowdown bar on
 // its own, because Maligator constructs and calls them several times slower than Node.
 // So does an instance a base class declared in the case's function constructs per read
-// and then calls a prototype method on, stores past the read or holds across reads:
-// Maligator allocates it, while it scalar-replaces an instance whose fields the call site
-// reads back.
+// and then keeps in a local whose field the caller reads before calling its method,
+// stores past the read or holds across reads: Maligator allocates it and reaches its
+// fields and method through property caches, while it scalar-replaces an instance whose
+// fields the call site reads back or whose prototype method it calls right away.
 export const laterCallPaths: ReadonlyArray<CallPath> = [
 	callPaths[0]!,
 	{
@@ -5253,6 +5254,28 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `ctxNamedRelay${part}(1 + (i & 1))`,
+	},
+	{
+		// The prototype method reads back the fields the constructor assigned, so a read
+		// that throws never reaches it and leaves `ctxWork` unchanged.
+		name: "constructor-method",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxJob${i} {
+    constructor(index) {
+      this.index = index;
+      this.value = ${target}();
+    }
+    settle() {
+      ctxWork = (ctxWork + (this.index & 7)) | 0;
+      return this.value;
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxJob${part}(i).settle()`,
 	},
 ];
 
