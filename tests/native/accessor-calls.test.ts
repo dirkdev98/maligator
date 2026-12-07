@@ -77,6 +77,32 @@ describe("class accessor calls", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
+	it("probes setters of constructed, inherited and this receivers outside loops", () => {
+		const fixture = "tests/local/receiver-setters.mjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "receiver-setters",
+			outDir,
+		});
+		const { runtime, native } = pair.programImage;
+		for (const name of ["writeSink", "writeInherited", "reset"]) {
+			const fn = native.functions.find(
+				({ body }) =>
+					String.fromCharCode(
+						...(runtime.stringConstants[body.nameStringIndex] ?? []),
+					) === name,
+			);
+			expect(
+				fn?.body.instructions.some(
+					(op) => op.opcode === "PROBE_READ" && op.readKind === "setter",
+				),
+				name,
+			).toBe(true);
+		}
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+	}, 600000);
 	it("probes the shared getter names that dispatched getters carry into a loop", () => {
 		const fixture = "tests/local/dispatched-getter-reads.mjs";
 		const pair = buildBackendPairFromOneProgramImage({

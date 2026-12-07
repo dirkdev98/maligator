@@ -73,7 +73,7 @@ function accessorSites(
 			: attributes.stringIndex;
 		if (typeof stringIndex !== "number") continue;
 		const receiverTarget = setter
-			? undefined
+			? hints.receiverSetter(fn, fn.kernel.operandAt(start), stringIndex)
 			: hints.receiverGetter(fn, fn.kernel.operandAt(start), stringIndex);
 		let targets: ReadonlyArray<CoreFunctionId> | undefined =
 			receiverTarget === undefined ? undefined : [receiverTarget];

@@ -750,6 +750,11 @@ export interface CoreAccessorHints {
 		receiver: CoreValueId,
 		name: number,
 	): CoreFunctionId | undefined;
+	receiverSetter(
+		fn: CoreFunctionStore,
+		receiver: CoreValueId,
+		name: number,
+	): CoreFunctionId | undefined;
 }
 
 /** Object keys of a literal template value starting at `position`; returns the next position. */
@@ -811,9 +816,10 @@ function isHasInstanceKey(
 	return typeof name === "number" && stringConstantEquals(program, name, "Symbol");
 }
 
-interface GetterOwner {
+interface AccessorOwner {
 	readonly getters: Map<number, CoreFunctionId>;
-	prototype?: GetterOwner;
+	readonly setters: Map<number, CoreFunctionId>;
+	prototype?: AccessorOwner;
 }
 
 /**
@@ -864,11 +870,11 @@ function classReceivers(program: CoreProgram): Map<CoreFunctionId, CoreFunctionI
 /** Receiver provenance only nominates a callee. Unknown writes may change it before the guarded call. */
 function accessorReceiverHints(
 	program: CoreProgram,
-	objects: Map<string, GetterOwner>,
-	classes: Map<CoreFunctionId, GetterOwner>,
+	objects: Map<string, AccessorOwner>,
+	classes: Map<CoreFunctionId, AccessorOwner>,
 	constructors: ReadonlyMap<string, CoreFunctionId>,
 ) {
-	const cells = new Map<string, GetterOwner | null>();
+	const cells = new Map<string, AccessorOwner | null>();
 	const setPrototype = [coreOpcodeId(Op.setPrototype)];
 	const storeCell = [coreOpcodeId(Op.storeCaptured), coreOpcodeId(Op.storeGlobal)];
 	const thisClasses = classReceivers(program);
@@ -884,7 +890,7 @@ function accessorReceiverHints(
 	const ownerOf = (
 		fn: CoreFunctionStore,
 		value: CoreValueId,
-	): GetterOwner | undefined => {
+	): AccessorOwner | undefined => {
 		const def = movedDefinition(fn, value);
 		if (def === undefined) return undefined;
 		const code = fn.instructionCode(def);
@@ -916,7 +922,7 @@ function accessorReceiverHints(
 			const objectKey = `${id}:${def}`;
 			let owner = objects.get(objectKey);
 			if (owner === undefined) {
-				owner = { getters: new Map() };
+				owner = { getters: new Map(), setters: new Map() };
 				objects.set(objectKey, owner);
 				const ctor = installedPrototypeOwner(program, fn, object);
 				if (ctor !== undefined) classes.set(ctor, owner);
@@ -934,17 +940,29 @@ function accessorReceiverHints(
 			cells.set(cell, !cells.has(cell) || cells.get(cell) === owner ? owner : null);
 		}
 	}
-	return (fn: CoreFunctionStore, receiver: CoreValueId, name: number) => {
+	return (
+		fn: CoreFunctionStore,
+		receiver: CoreValueId,
+		name: number,
+		kind: "getters" | "setters",
+	) => {
 		const def = movedDefinition(fn, receiver);
 		let owner =
 			def !== undefined && fn.instructionCode(def) === Op.loadPrototype
 				? ownerOf(fn, fn.kernel.operandAt(fn.kernel.instructionOperandStart(def)))
 						?.prototype
 				: ownerOf(fn, receiver);
-		let visited: Set<GetterOwner> | undefined;
+		let visited: Set<AccessorOwner> | undefined;
 		while (owner !== undefined) {
-			const target = owner.getters.get(name);
-			if (target !== undefined || owner.prototype === undefined) return target;
+			const target = owner[kind].get(name);
+			// Either half of an accessor ends the lookup on its owner.
+			if (
+				target !== undefined ||
+				owner.getters.has(name) ||
+				owner.setters.has(name) ||
+				owner.prototype === undefined
+			)
+				return target;
 			visited ??= new Set();
 			if (visited.has(owner)) return undefined;
 			visited.add(owner);
@@ -961,15 +979,16 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	const getters = new Map<number, Array<CoreFunctionId>>();
 	const setters = new Map<number, Array<CoreFunctionId>>();
 	const ordinary = new Set<number>();
-	const objects = new Map<string, GetterOwner>();
-	const classes = new Map<CoreFunctionId, GetterOwner>();
+	const objects = new Map<string, AccessorOwner>();
+	const classes = new Map<CoreFunctionId, AccessorOwner>();
 	const constructors = new Map<string, CoreFunctionId>();
-	const siblingGetters = new Map<CoreFunctionId, ReadonlyMap<number, CoreFunctionId>>();
+	const siblingAccessors = new Map<CoreFunctionId, AccessorOwner>();
 	// A store of a name with a class setter is usually that setter's call.
 	const stored = new Set<number>();
+	const setterNames = new Set<number>();
 	for (const functionId of program.functionIds()) {
 		const fn = program.function(functionId);
-		const prototypeGetters = new Map<CoreValueId, Map<number, CoreFunctionId>>();
+		const prototypeAccessors = new Map<CoreValueId, AccessorOwner>();
 		for (const instruction of fn.instructionIds()) {
 			const opcode = fn.instructionCode(instruction) | 0;
 			if (opcode < 0) continue;
@@ -1071,22 +1090,20 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 			if (!classOwner || target === undefined || hints === undefined)
 				ordinary.add(stringIndex);
 			if (target === undefined || hints === undefined) continue;
-			if (hints === getters) {
-				let entries = prototypeGetters.get(receiver);
-				if (!entries) {
-					entries = new Map<number, CoreFunctionId>();
-					prototypeGetters.set(receiver, entries);
-					const def = movedDefinition(fn, receiver);
-					const origin = { getters: entries };
-					if (def !== undefined) objects.set(`${fn.id}:${def}`, origin);
-					if (classOwner) classes.set(owner, origin);
-				}
-				entries.set(stringIndex, target);
+			let origin = prototypeAccessors.get(receiver);
+			if (!origin) {
+				origin = { getters: new Map(), setters: new Map() };
+				prototypeAccessors.set(receiver, origin);
+				const def = movedDefinition(fn, receiver);
+				if (def !== undefined) objects.set(`${fn.id}:${def}`, origin);
+				if (classOwner) classes.set(owner, origin);
 			}
+			(hints === getters ? origin.getters : origin.setters).set(stringIndex, target);
+			if (hints === setters) setterNames.add(stringIndex);
 			if (!classOwner && hints !== getters) continue;
 			addHint(hints, stringIndex, target);
 		}
-		for (const [prototype, entries] of prototypeGetters) {
+		for (const [prototype, origin] of prototypeAccessors) {
 			for (
 				let use = fn.kernel.valueFirstUse(prototype);
 				use >= 0;
@@ -1100,16 +1117,27 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 					fn,
 					fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition) + 2),
 				);
-				if (method !== undefined) siblingGetters.set(method, entries);
+				if (method !== undefined) siblingAccessors.set(method, origin);
 			}
 		}
 	}
 	for (const stringIndex of stored)
 		if (!setters.has(stringIndex)) ordinary.add(stringIndex);
 	const receiverHint =
-		getters.size === 0
+		objects.size === 0 && classes.size === 0
 			? undefined
 			: accessorReceiverHints(program, objects, classes, constructors);
+	const receiverAccessor = (
+		fn: CoreFunctionStore,
+		receiver: CoreValueId,
+		name: number,
+		kind: "getters" | "setters",
+	) => {
+		const definition = movedDefinition(fn, receiver);
+		return definition !== undefined && fn.instructionCode(definition) === Op.loadThis
+			? siblingAccessors.get(fn.id)?.[kind].get(name)
+			: receiverHint?.(fn, receiver, name, kind);
+	};
 	return {
 		hasInstanceTarget:
 			hasInstance.size === 0
@@ -1125,11 +1153,14 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 		setters,
 		ordinary,
 		receiverGetter(fn, receiver, name) {
-			if (!getters.has(name)) return undefined;
-			const definition = movedDefinition(fn, receiver);
-			return definition !== undefined && fn.instructionCode(definition) === Op.loadThis
-				? siblingGetters.get(fn.id)?.get(name)
-				: receiverHint?.(fn, receiver, name);
+			return getters.has(name)
+				? receiverAccessor(fn, receiver, name, "getters")
+				: undefined;
+		},
+		receiverSetter(fn, receiver, name) {
+			return setterNames.has(name)
+				? receiverAccessor(fn, receiver, name, "setters")
+				: undefined;
 		},
 	};
 }
