@@ -9712,7 +9712,12 @@ function emitBody(
 		const call = fn.instructions[ip];
 		if (plan?.kind !== "call" || call?.opcode !== "CALL") continue;
 		const operation = plan.guardedBuiltinCall?.operation;
-		if (operation === "Array.prototype.at") arrayMethodRegisters.add(call.callee);
+		if (
+			operation === "Array.prototype.at" ||
+			operation === "Array.prototype.push" ||
+			operation === "Array.prototype.pop"
+		)
+			arrayMethodRegisters.add(call.callee);
 		else if (operation !== undefined && NUMBER_FORMAT_KERNELS[operation] !== undefined)
 			numberFormatMethodRegisters.add(call.callee);
 	}
@@ -13823,9 +13828,19 @@ class NativeInstructionEmission {
 				probes.push(`mal_vm_locked_function_call_try_load(vm, ${receiver}, ${result})`);
 			}
 			if (this.context.arrayMethodLoad === true) {
-				probes.push(
-					`(${row}.mode == MAL_IC_MODE_INHERITED_VALUE && mal_vm_inherited_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
-				);
+				const method = stringConstantEquals(name, "push")
+					? "PUSH"
+					: stringConstantEquals(name, "pop")
+						? "POP"
+						: undefined;
+				if (method !== undefined)
+					probes.push(
+						`mal_vm_try_capture_array_method(vm, ${receiver}, MAL_INTRINSIC_ARRAY_PROTOTYPE_${method}, ${result})`,
+					);
+				else
+					probes.push(
+						`(${row}.mode == MAL_IC_MODE_INHERITED_VALUE && mal_vm_inherited_value_row_try_load(vm, ${receiver}, ${cache}, ${result}))`,
+					);
 			}
 			if (this.context.numberFormatMethodLoad === true) {
 				probes.push(

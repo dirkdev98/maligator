@@ -712,6 +712,8 @@ static void mal_perf_stats_print(void) {
     fprintf(stderr, "[perf-enumeration-observed-stats] values=%llu entries=%llu\n",
         (unsigned long long) mal_perf_stats.object_values_snapshot_observed,
         (unsigned long long) mal_perf_stats.object_entries_snapshot_observed);
+    fprintf(stderr, "[perf-array-method-stats] captures=%llu\n",
+        (unsigned long long) mal_perf_stats.array_method_captures);
     fprintf(stderr, "[perf-typed-array-set-stats] direct=%llu\n",
         (unsigned long long) mal_perf_stats.typed_array_set_direct_hits);
     fprintf(stderr, "[perf-weak-collection-stats] map_get=%llu map_set=%llu map_has=%llu map_delete=%llu set_add=%llu set_has=%llu set_delete=%llu\n",

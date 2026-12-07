@@ -18,8 +18,9 @@ check(
 	"dense deque round trips",
 	(() => {
 		const values = Array.from({ length: 16 }, (_, index) => index);
+		const rounds = 4096;
 		let checksum = 0;
-		for (let round = 0; round < 4096; round++) {
+		for (let round = 0; round < rounds; round++) {
 			values.push(round & 255, (round + 1) & 255);
 			const popped = values.pop();
 			const shifted = values.shift();
@@ -28,6 +29,7 @@ check(
 			if (length !== 17 || values.length !== 16) return false;
 			checksum += popped + shifted + restored + values[0];
 		}
+		console.log("dense-deque-operations", 4 * rounds);
 		return checksum === 2088707 && values.length === 16;
 	})(),
 );
@@ -230,6 +232,20 @@ check(
 		const shifted = Array.prototype.shift.call(like);
 		const length = Array.prototype.unshift.call(like, "z");
 		return popped === "b" && shifted === "a" && length === 1 && like[0] === "z";
+	})(),
+);
+
+check(
+	"pop keeps the loaded method when evaluating its argument replaces the prototype method",
+	(() => {
+		const previous = Array.prototype.pop;
+		const values = [5, 9];
+		try {
+			const first = values.pop((Array.prototype.pop = () => "replaced"));
+			return first === 9 && values.pop() === "replaced" && values.join() === "5";
+		} finally {
+			Array.prototype.pop = previous;
+		}
 	})(),
 );
 

@@ -360,6 +360,25 @@ static inline bool mal_vm_try_capture_collection_method(
     return true;
 }
 
+/** Deferred objects have no own named properties to shadow the intrinsic prototype. */
+static inline bool mal_vm_has_deferred_intrinsic_prototype(
+    const MalVm *vm, const MalObject *object, MalIntrinsic prototype
+) {
+    return mal_vm_watched_methods_intact(vm) && object->storage_kind == MAL_OBJECT_DEFERRED &&
+        mal_object_prototype(object) == mal_value_to_object(vm->intrinsics[prototype]);
+}
+
+static inline bool mal_vm_try_capture_array_method(
+    const MalVm *vm, MalValue receiver, MalIntrinsic method, MalValue *out
+) {
+    if (!mal_value_is_array_object(receiver) ||
+        !mal_vm_has_deferred_intrinsic_prototype(vm, mal_value_to_object(receiver), MAL_INTRINSIC_ARRAY_PROTOTYPE) ||
+        !mal_value_is_native_function_object(vm->intrinsics[method])) return false;
+    *out = vm->intrinsics[method];
+    MAL_PERF_COUNT(array_method_captures);
+    return true;
+}
+
 /**
  * `mal_vm_try_capture_collection_method` for a receiver the compiler proved has the
  * collection brand whose `prototype_intrinsic` and `method_intrinsic` the site names.
@@ -376,13 +395,7 @@ static inline bool mal_vm_try_capture_exact_collection_method(
     MalValue *method_out
 ) {
     const MalObject *collection = mal_value_to_object(receiver);
-    // Collections defer their storage until the first own property externalizes it,
-    // so the deferred kind alone proves there is none and leaves the prototype in
-    // the word after the prefix.
-    if (!mal_vm_watched_methods_intact(vm) ||
-        collection->storage_kind != MAL_OBJECT_DEFERRED ||
-        mal_object_prototype(collection) !=
-            mal_value_to_object(vm->intrinsics[prototype_intrinsic])) {
+    if (!mal_vm_has_deferred_intrinsic_prototype(vm, collection, prototype_intrinsic)) {
         MAL_PERF_COUNT(collection_exact_capture_misses);
         return false;
     }

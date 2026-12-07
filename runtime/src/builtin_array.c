@@ -6140,6 +6140,8 @@ void mal_builtin_array_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH] =
         mal_intrinsic_define_method_n(vm, prototype, "push", 1, mal_builtin_array_push);
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_array_methods);
+    MalPropertyLookup pop = mal_object_get_own(prototype, mal_intrinsic_string_key(vm, MAL_LOCAL_MEMBER_KEY("pop")));
+    if (pop.present) vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] = pop.desc.value;
     MalValue values = mal_intrinsic_define_method_n(vm, prototype, "values", 0, mal_builtin_array_values);
     vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES] = values;
     mal_array_values_callback = mal_builtin_array_values;

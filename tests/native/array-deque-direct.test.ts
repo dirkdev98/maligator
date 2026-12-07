@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
+	HOST_MAIN,
 	assertResultPass,
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -22,15 +24,25 @@ describe("direct Array pop, shift and unshift", () => {
 	let compiled: string;
 	let interpreted: string;
 	let nodeOutput: string;
+	let stats: string;
 	beforeAll(() => {
 		nodeOutput = execFileSync(process.execPath, [fixture], { encoding: "utf-8" });
 		assertResultPass(nodeOutput);
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "array-deque-direct",
+			mainFile: HOST_MAIN,
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		}));
+		const result = spawnSync(compiled, [], {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf-8",
+		});
+		expect(result.status, result.stderr || result.stdout).toBe(0);
+		stats = result.stderr;
 	}, 600_000);
 
 	for (const mode of ["compiled", "interpreted"] as const) {
@@ -42,16 +54,17 @@ describe("direct Array pop, shift and unshift", () => {
 	}
 
 	it("applies dense deque operations without a call frame", () => {
-		const result = spawnSync(compiled, [], {
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-			encoding: "utf-8",
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		const line = result.stderr
+		const line = stats
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-array-stats]"));
 		expect(line).toBeDefined();
-		// The 4,096-round loop performs four pop/shift/unshift operations per round.
-		expect(field(line ?? "", "deque_direct_hits")).toBeGreaterThanOrEqual(4 * 4096);
+		const expected = nodeOutput.match(/^dense-deque-operations (\d+)$/m);
+		expect(field(line ?? "", "deque_direct_hits")).toBeGreaterThanOrEqual(
+			Number(expected?.[1]),
+		);
+	});
+
+	it("loads unshadowed stack methods from the intrinsic Array prototype", () => {
+		expect(stats).toMatch(/^\[perf-array-method-stats\] captures=[1-9]\d*$/m);
 	});
 });
