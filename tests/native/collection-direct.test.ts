@@ -1,17 +1,22 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertPassLine,
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
+	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
 const fixture = "tests/local/collection-direct.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-collection-direct-"));
+
+afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function field(line: string, name: string): number {
 	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
@@ -90,3 +95,27 @@ describe("guarded direct Map and Set dispatch", () => {
 		}
 	}, 600_000);
 });
+
+it("dispatches the intrinsic returned by a collection method getter", () => {
+	const fixture = "tests/local/collection-method-getter.js";
+	const rounds = 31;
+	const args = [String(rounds)];
+	const env = { ...process.env, MAL_PERF_STATS: "1" };
+	const binary = buildNativeBinary({
+		fixture,
+		name: "collection-method-getter",
+		outDir,
+		mainFile: HOST_MAIN,
+		toolchainBridge: false,
+		production: true,
+		config: resolveBuildConfig({}),
+		environment: env,
+	});
+	const expected = execFileSync(process.execPath, [fixture, ...args], {
+		encoding: "utf8",
+	});
+	const result = spawnSync(binary, args, { env, encoding: "utf8" });
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toBe(expected);
+	expect(field(result.stderr, "loaded_method_hits")).toBeGreaterThanOrEqual(rounds);
+}, 600_000);

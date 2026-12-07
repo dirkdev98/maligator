@@ -442,294 +442,135 @@ MalValue mal_builtin_map_set_known(
     return mal_builtin_map_set_key_value(vm, this_value, arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED, arg_count >= 2 ? args[1] : MAL_VALUE_UNDEFINED);
 }
 
-MalCompletion mal_builtin_collection_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalBuiltinCollectionReceiverFact receiver_fact,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
+static inline MalCompletion mal_collection_loaded_method_result(MalValue value) {
+    MAL_PERF_COUNT(collection_loaded_method_hits);
+    return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+}
+
+static MalCompletion mal_collection_call_fallback(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
 ) {
-    // Same-named script methods, such as an HTTP response's `set`, skip the intrinsic matching.
-    // Every direct body needs a proven brand or a collection receiver, so a same-named
-    // method of another builtin, such as `TypedArray.prototype.set`, skips the matching.
-    if (!mal_value_is_native_function_object(callee) ||
-        (receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN &&
-         !mal_value_is_map_object(this_value) && !mal_value_is_set_object(this_value) &&
-         !mal_value_is_weak_map_object(this_value) &&
-         !mal_value_is_weak_set_object(this_value))) {
-        MAL_PERF_COUNT(collection_direct_fallbacks);
-        return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
-    }
-    MalIntrinsic expected;
-    switch (operation) {
-        case MAL_GUARDED_BUILTIN_MAP_GET:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_GET;
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_SET:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_SET;
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_HAS:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_HAS;
-            break;
-        case MAL_GUARDED_BUILTIN_MAP_DELETE:
-            expected = MAL_INTRINSIC_MAP_PROTOTYPE_DELETE;
-            break;
-        case MAL_GUARDED_BUILTIN_SET_ADD:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_ADD;
-            break;
-        case MAL_GUARDED_BUILTIN_SET_HAS:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_HAS;
-            break;
-        case MAL_GUARDED_BUILTIN_SET_DELETE:
-            expected = MAL_INTRINSIC_SET_PROTOTYPE_DELETE;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_GET:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_SET:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_HAS:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE:
-            expected = MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_HAS:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_ADD:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD;
-            break;
-        case MAL_GUARDED_BUILTIN_WEAK_SET_DELETE:
-            expected = MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE;
-            break;
-        default:
-            abort();
-    }
-
-    const bool get_operation =
-        operation == MAL_GUARDED_BUILTIN_MAP_GET ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_MAP_GET;
-    const bool set_operation =
-        operation == MAL_GUARDED_BUILTIN_MAP_SET ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_MAP_SET;
-    const bool add_operation =
-        operation == MAL_GUARDED_BUILTIN_SET_ADD ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_SET_ADD;
-    const bool has_operation =
-        operation == MAL_GUARDED_BUILTIN_MAP_HAS ||
-        operation == MAL_GUARDED_BUILTIN_SET_HAS ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_MAP_HAS ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_SET_HAS;
-    const bool delete_operation =
-        operation == MAL_GUARDED_BUILTIN_MAP_DELETE ||
-        operation == MAL_GUARDED_BUILTIN_SET_DELETE ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_MAP_DELETE ||
-        operation == MAL_GUARDED_BUILTIN_WEAK_SET_DELETE;
-    const bool exact_map =
-        receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_MAP;
-    const bool exact_set =
-        receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_SET;
-    const bool exact_weak_map =
-        receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_MAP;
-    const bool exact_weak_set =
-        receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_SET;
-    const bool unknown_receiver =
-        receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN;
-    const bool callee_matches =
-        callee == vm->intrinsics[expected] ||
-        (set_operation &&
-         (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET])) ||
-        (add_operation &&
-         (callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_ADD] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD])) ||
-        (get_operation &&
-         (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET])) ||
-        (has_operation &&
-         (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS])) ||
-        (delete_operation &&
-         (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_DELETE] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_DELETE] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE] ||
-          callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE]));
-
-    if (arg_count >= 0 && callee_matches &&
-        mal_value_is_native_function_object(callee)) {
-        if ((set_operation && callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET] &&
-             (exact_weak_map || (unknown_receiver && mal_value_is_weak_map_object(this_value)))) ||
-            (add_operation && callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD] &&
-             (exact_weak_set || (unknown_receiver && mal_value_is_weak_set_object(this_value))))) {
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            MalValue result;
-            if (set_operation) {
-                if (exact_weak_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-                MAL_PERF_COUNT(collection_direct_weak_map_set_hits);
-                result = mal_builtin_weak_map_set_key_value(
-                    vm, this_value, key, arg_count >= 2 ? args[1] : MAL_VALUE_UNDEFINED);
-            } else {
-                if (exact_weak_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-                MAL_PERF_COUNT(collection_direct_weak_set_add_hits);
-                result = mal_builtin_weak_set_add_key(vm, this_value, key);
-            }
-            if (vm->completion.kind == MAL_COMPLETION_THROW) return vm->completion;
-            return (MalCompletion) { .kind = MAL_COMPLETION_NORMAL, .value = result };
-        }
-        if (get_operation &&
-            callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET] &&
-            (exact_weak_map ||
-             (unknown_receiver && mal_value_is_weak_map_object(this_value)))) {
-            if (exact_weak_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_weak_map_get_hits);
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_builtin_weak_map_get_key(this_value, key),
-            };
-        } else if (has_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS] &&
-                   (exact_weak_map ||
-                    (unknown_receiver && mal_value_is_weak_map_object(this_value)))) {
-            if (exact_weak_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_weak_map_has_hits);
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_builtin_weak_map_has_key(this_value, key)),
-            };
-        } else if (delete_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE] &&
-                   (exact_weak_map ||
-                    (unknown_receiver && mal_value_is_weak_map_object(this_value)))) {
-            if (exact_weak_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_weak_map_delete_hits);
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_builtin_weak_map_delete_key(this_value, key)),
-            };
-        } else if (has_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS] &&
-                   (exact_weak_set ||
-                    (unknown_receiver && mal_value_is_weak_set_object(this_value)))) {
-            if (exact_weak_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_weak_set_has_hits);
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_builtin_weak_set_has_key(this_value, key)),
-            };
-        } else if (delete_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE] &&
-                   (exact_weak_set ||
-                    (unknown_receiver && mal_value_is_weak_set_object(this_value)))) {
-            if (exact_weak_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_weak_set_delete_hits);
-            MalValue key = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_builtin_weak_set_delete_key(this_value, key)),
-            };
-        } else if (get_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET] &&
-                   (exact_map || (unknown_receiver && mal_value_is_map_object(this_value)))) {
-            MalMapObject *map = mal_value_to_map_object(this_value);
-            if (exact_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_map_get_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_builtin_map_get_value(
-                    vm, this_value, map,
-                    arg_count >= 1 ? args[0] : mal_value_new_undefined()),
-            };
-        } else if (set_operation && callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET] &&
-                   (exact_map ||
-                    (unknown_receiver && mal_value_is_map_object(this_value)))) {
-            MalMapObject *map = mal_value_to_map_object(this_value);
-            if (exact_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_map_set_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_builtin_map_set_value(
-                    vm, this_value, map,
-                    arg_count >= 1 ? args[0] : mal_value_new_undefined(),
-                    arg_count >= 2 ? args[1] : mal_value_new_undefined()),
-            };
-        } else if (has_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS] &&
-                   (exact_map ||
-                    (unknown_receiver && mal_value_is_map_object(this_value)))) {
-            MalMapObject *map = mal_value_to_map_object(this_value);
-            if (exact_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_map_has_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_builtin_map_has_value(
-                    vm, this_value, map,
-                    arg_count >= 1 ? args[0] : mal_value_new_undefined())),
-            };
-        } else if (delete_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_DELETE] &&
-                   (exact_map ||
-                    (unknown_receiver && mal_value_is_map_object(this_value)))) {
-            MalMapObject *map = mal_value_to_map_object(this_value);
-            if (exact_map) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_map_delete_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_map_object_delete(
-                    map, arg_count >= 1 ? args[0] : mal_value_new_undefined())),
-            };
-        } else if (add_operation && callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_ADD] &&
-                   (exact_set ||
-                    (unknown_receiver && mal_value_is_set_object(this_value)))) {
-            MalSetObject *set = mal_value_to_set_object(this_value);
-            if (exact_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MalValue value =
-                arg_count >= 1 ? args[0] : mal_value_new_undefined();
-            mal_set_object_add(set, value);
-            MAL_PERF_COUNT(collection_direct_set_add_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = this_value,
-            };
-        } else if (has_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS] &&
-                   (exact_set ||
-                    (unknown_receiver && mal_value_is_set_object(this_value)))) {
-            MalSetObject *set = mal_value_to_set_object(this_value);
-            if (exact_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_set_has_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_set_object_has(
-                    set, arg_count >= 1 ? args[0] : mal_value_new_undefined())),
-            };
-        } else if (delete_operation &&
-                   callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_DELETE] &&
-                   (exact_set ||
-                    (unknown_receiver && mal_value_is_set_object(this_value)))) {
-            MalSetObject *set = mal_value_to_set_object(this_value);
-            if (exact_set) MAL_PERF_COUNT(collection_exact_receiver_hits);
-            MAL_PERF_COUNT(collection_direct_set_delete_hits);
-            return (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_boolean(mal_set_object_delete(
-                    set, arg_count >= 1 ? args[0] : mal_value_new_undefined())),
-            };
-        }
-    }
-
     MAL_PERF_COUNT(collection_direct_fallbacks);
-    return mal_vm_call_cached_checked(
-        vm, callee, this_value, args, arg_count);
+    return mal_vm_call_cached_checked(vm, callee, receiver, args, count);
+}
+
+MalCompletion mal_builtin_collection_call_get(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalValue key = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET] &&
+        mal_value_is_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_map_get_hits);
+        return mal_collection_loaded_method_result(mal_builtin_map_get_key(vm, receiver, key));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_GET] &&
+        mal_value_is_weak_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_map_get_hits);
+        return mal_collection_loaded_method_result(mal_builtin_weak_map_get_key(receiver, key));
+    }
+    return mal_collection_call_fallback(vm, callee, receiver, args, count);
+}
+
+MalCompletion mal_builtin_collection_call_set(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalValue key = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    MalValue value = count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_SET] &&
+        mal_value_is_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_map_set_hits);
+        return mal_collection_loaded_method_result(
+            mal_builtin_map_set_key_value(vm, receiver, key, value));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_SET] &&
+        mal_value_is_weak_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_map_set_hits);
+        MalValue result = mal_builtin_weak_map_set_key_value(vm, receiver, key, value);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return vm->completion;
+        return mal_collection_loaded_method_result(result);
+    }
+    return mal_collection_call_fallback(vm, callee, receiver, args, count);
+}
+
+MalCompletion mal_builtin_collection_call_add(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalValue key = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_ADD] &&
+        mal_value_is_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_set_add_hits);
+        return mal_collection_loaded_method_result(mal_builtin_set_add_value(vm, receiver, key));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_ADD] &&
+        mal_value_is_weak_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_set_add_hits);
+        MalValue result = mal_builtin_weak_set_add_key(vm, receiver, key);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return vm->completion;
+        return mal_collection_loaded_method_result(result);
+    }
+    return mal_collection_call_fallback(vm, callee, receiver, args, count);
+}
+
+MalCompletion mal_builtin_collection_call_has(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalValue key = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS] &&
+        mal_value_is_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_map_has_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_map_has_key(vm, receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS] &&
+        mal_value_is_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_set_has_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_set_has_value(vm, receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_HAS] &&
+        mal_value_is_weak_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_map_has_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_weak_map_has_key(receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_HAS] &&
+        mal_value_is_weak_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_set_has_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_weak_set_has_key(receiver, key)));
+    }
+    return mal_collection_call_fallback(vm, callee, receiver, args, count);
+}
+
+MalCompletion mal_builtin_collection_call_delete(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalValue key = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_DELETE] &&
+        mal_value_is_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_map_delete_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_map_delete_key(vm, receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_DELETE] &&
+        mal_value_is_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_set_delete_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_set_delete_value(vm, receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_MAP_PROTOTYPE_DELETE] &&
+        mal_value_is_weak_map_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_map_delete_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_weak_map_delete_key(receiver, key)));
+    }
+    if (callee == vm->intrinsics[MAL_INTRINSIC_WEAK_SET_PROTOTYPE_DELETE] &&
+        mal_value_is_weak_set_object(receiver)) {
+        MAL_PERF_COUNT(collection_direct_weak_set_delete_hits);
+        return mal_collection_loaded_method_result(
+            mal_value_new_boolean(mal_builtin_weak_set_delete_key(receiver, key)));
+    }
+    return mal_collection_call_fallback(vm, callee, receiver, args, count);
 }
 
 static MalValue mal_builtin_map_prototype_has(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

@@ -12719,7 +12719,7 @@ class NativeInstructionEmission {
 			`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 			...this.typedArraySetArm(method, instruction),
 			`} else {`,
-			`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${nativeBuiltinCollectionOperation(operation)}, MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
+			`  MalCompletion ${tmp} = mal_builtin_collection_call_${method}(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
 			`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 			`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 			`}`,
@@ -17655,18 +17655,7 @@ class NativeInstructionEmission {
 			guardedBuiltinOperation === "WeakSet.prototype.add" ||
 			guardedBuiltinOperation === "WeakSet.prototype.delete"
 		) {
-			const operation = nativeBuiltinCollectionOperation(guardedBuiltinOperation);
 			const exactReceiver = callPlan?.exactCollectionReceiver;
-			const receiverFact =
-				exactReceiver === "Map"
-					? "MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_MAP"
-					: exactReceiver === "Set"
-						? "MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_SET"
-						: exactReceiver === "WeakMap"
-							? "MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_MAP"
-							: exactReceiver === "WeakSet"
-								? "MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_SET"
-								: "MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN";
 			const callee = this.boxedOperand(instruction.callee);
 			const receiver = this.boxedOperand(instruction.thisValue);
 			// A method-name hint can refer to any collection brand at runtime.
@@ -17723,7 +17712,7 @@ class NativeInstructionEmission {
 					? this.typedArraySetArm(method, instruction)
 					: []),
 				`} else {`,
-				`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${operation}, ${receiverFact}, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
+				`  MalCompletion ${tmp} = mal_builtin_collection_call_${method}(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
 				`}`,

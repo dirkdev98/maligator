@@ -3,14 +3,6 @@
 #include "./defaults.h"
 #include "vm.h"
 
-typedef enum MalBuiltinCollectionReceiverFact {
-    MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN,
-    MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_MAP,
-    MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_SET,
-    MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_MAP,
-    MAL_BUILTIN_COLLECTION_RECEIVER_EXACT_WEAK_SET,
-} MalBuiltinCollectionReceiverFact;
-
 /**
  * Install the Map and WeakMap constructors and prototypes. Requires the
  * well-known symbols and iterator prototypes.
@@ -51,19 +43,21 @@ MalValue mal_builtin_map_delete_known(
     i32 arg_count
 );
 
-/**
- * Guarded native-backend dispatch for direct Map/Set scalar-operation sites.
- * Exact intrinsic-callee and receiver-brand hits execute the collection body
- * without a native call frame; every miss retains ordinary cached dispatch.
- */
-MalCompletion mal_builtin_collection_direct(
-    MalVm *vm,
-    MalGuardedBuiltinCallOp operation,
-    MalBuiltinCollectionReceiverFact receiver_fact,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
+/** Dispatch an already loaded native method by its identity and the receiver's internal brand. */
+MalCompletion mal_builtin_collection_call_get(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+);
+MalCompletion mal_builtin_collection_call_set(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+);
+MalCompletion mal_builtin_collection_call_add(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+);
+MalCompletion mal_builtin_collection_call_has(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
+);
+MalCompletion mal_builtin_collection_call_delete(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 count
 );
 
 // Fixed-arity native entries require an exact Map receiver.
