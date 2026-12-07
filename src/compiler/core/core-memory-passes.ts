@@ -87,6 +87,7 @@ import { resolveKnownOperations } from "./core-known-operations.ts";
 import { reuseLiteralConstants } from "./core-literal-constants.ts";
 import { lowerLiteralObjectAssign } from "./core-literal-object-assign.ts";
 import { eliminateUnusedBlockParameters } from "./core-local-passes.ts";
+import { scalarizeMergedLiteralReads } from "./core-merged-literal-reads.ts";
 import * as Op from "./core-opcode-ids.ts";
 import { CORE_O2_PASS_BUDGETS } from "./core-optimization-families.ts";
 import type { CoreFunctionPass, CoreFunctionPassContext } from "./core-pass.ts";
@@ -2940,6 +2941,7 @@ export const CORE_PROVENANCE_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineExactCollectionAccesses,
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
+	scalarizeMergedLiteralReads,
 	splitPrivateRecordArrays,
 	scalarReplaceConstructReceivers,
 	scalarReplaceContainedAggregates,
@@ -2977,6 +2979,7 @@ export const CORE_MEMORY_PASSES: ReadonlyArray<CoreFunctionPass> = [
 	refineExactCollectionAccesses,
 	refineStackObjectCellRepresentations,
 	scalarizeRootedContainedObjects,
+	scalarizeMergedLiteralReads,
 	splitPrivateRecordArrays,
 	scalarReplaceConstructReceivers,
 	scalarReplaceContainedAggregates,
