@@ -50,3 +50,16 @@ console.log(sample());
 Index.has = (value) => value % 2 === 0;
 cursor.get = () => -1;
 console.log(sample());
+
+const bytes = new Uint8Array(4);
+const weak = new WeakMap();
+const weakKey = {};
+function store(target, first, second) {
+	return target.set(first, second);
+}
+for (let i = 0; i < 4; i++) {
+	store(map, i, i * 3);
+	store(weak, weakKey, i);
+	store(bytes, [i, i + 1], i & 2);
+}
+console.log(map.get(3), weak.get(weakKey), bytes.join());

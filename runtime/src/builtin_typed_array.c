@@ -370,11 +370,50 @@ static u64 mal_ta_number_bits(MalTypedArrayKind kind, f64 number) {
     }
 }
 
-// Copy `count` elements from src[src_start..] into dst[dst_start..]. Same-kind
-// and BigInt-kind copies preserve raw bits; numeric cross-kind copies convert
-// without materializing MalValues. Copying is deliberately forward and
-// element-by-element when species returns a view over the source buffer: slice
-// specifies observable sequential reads/writes rather than snapshot semantics.
+// Copy `count` elements between validated spans. Same-kind and BigInt-kind copies
+// preserve raw bits; numeric cross-kind copies convert without materializing
+// MalValues. Copying is deliberately forward and element-by-element when species
+// returns a view over the source buffer: slice specifies observable sequential
+// reads/writes rather than snapshot semantics.
+static bool mal_ta_copy_span_elements(
+    MalVm *vm,
+    MalTypedArraySpan *dst_span,
+    u32 dst_start,
+    const MalTypedArraySpan *src_span,
+    u32 src_start,
+    u32 count,
+    bool distinct_buffers
+) {
+    if (count == 0) {
+        return true;
+    }
+
+    if (dst_span->kind == src_span->kind && distinct_buffers) {
+        mal_typed_array_copy_bytes(
+            dst_span->data + (usize) dst_start * dst_span->element_size, dst_span->shared,
+            src_span->data + (usize) src_start * src_span->element_size, src_span->shared,
+            (usize) count * src_span->element_size);
+        return true;
+    }
+
+    bool dst_bigint = mal_typed_array_is_bigint(dst_span->kind);
+    bool src_bigint = mal_typed_array_is_bigint(src_span->kind);
+    if (dst_bigint != src_bigint) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Cannot mix BigInt and non-BigInt typed arrays");
+        return false;
+    }
+
+    for (u32 i = 0; i < count; i++) {
+        u64 bits = src_bigint
+            ? mal_typed_array_span_load_bits(src_span, src_start + i)
+            : mal_ta_number_bits(dst_span->kind,
+                mal_ta_span_number_at(src_span, src_start + i));
+        mal_typed_array_span_store_bits(dst_span, dst_start + i, bits);
+    }
+    return true;
+}
+
 static bool mal_ta_copy_elements(MalVm *vm, MalTypedArrayObject *dst, u32 dst_start, MalTypedArrayObject *src, u32 src_start, u32 count) {
     if (count == 0) {
         return true;
@@ -386,79 +425,47 @@ static bool mal_ta_copy_elements(MalVm *vm, MalTypedArrayObject *dst, u32 dst_st
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "TypedArray is out of bounds");
         return false;
     }
-
-    byte *dst_at = dst_span.data + (usize) dst_start * dst_span.element_size;
-    const byte *src_at = src_span.data + (usize) src_start * src_span.element_size;
-    if (dst->kind == src->kind && dst->buffer != src->buffer) {
-        mal_typed_array_copy_bytes(dst_at, dst_span.shared, src_at, src_span.shared,
-            (usize) count * src_span.element_size);
-        return true;
-    }
-
-    bool dst_bigint = mal_typed_array_is_bigint(dst->kind);
-    bool src_bigint = mal_typed_array_is_bigint(src->kind);
-    if (dst_bigint != src_bigint) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot mix BigInt and non-BigInt typed arrays");
-        return false;
-    }
-
-    for (u32 i = 0; i < count; i++) {
-        u64 bits = src_bigint
-            ? mal_typed_array_span_load_bits(&src_span, src_start + i)
-            : mal_ta_number_bits(dst->kind,
-                mal_ta_span_number_at(&src_span, src_start + i));
-        mal_typed_array_span_store_bits(&dst_span, dst_start + i, bits);
-    }
-    return true;
+    return mal_ta_copy_span_elements(vm, &dst_span, dst_start, &src_span, src_start, count,
+        dst->buffer != src->buffer);
 }
 
 // SetTypedArrayFromTypedArray snapshots a same-buffer source before writing so
 // overlapping target stores cannot affect later source reads. Same-kind copies
 // preserve the exact element bits; cross-kind copies decode from the snapshot
 // and then apply the target kind's conversion.
-static bool mal_ta_set_from_same_buffer(
-    MalVm *vm,
-    MalTypedArrayObject *dst,
+static void mal_ta_set_from_same_buffer(
+    MalTypedArraySpan *dst_span,
     u32 dst_start,
-    MalTypedArrayObject *src,
+    const MalTypedArraySpan *src_span,
     u32 count
 ) {
     if (count == 0) {
-        return true;
+        return;
     }
 
-    MalTypedArraySpan dst_span, src_span;
-    if (!mal_typed_array_object_span(dst, &dst_span) ||
-        !mal_typed_array_object_span(src, &src_span)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "TypedArray is out of bounds");
-        return false;
-    }
-    byte *dst_at = dst_span.data + (usize) dst_start * dst_span.element_size;
-    usize snapshot_size = (usize) count * src_span.element_size;
-    if (dst->kind == src->kind) {
-        mal_typed_array_copy_bytes(dst_at, dst_span.shared, src_span.data, src_span.shared,
+    byte *dst_at = dst_span->data + (usize) dst_start * dst_span->element_size;
+    usize snapshot_size = (usize) count * src_span->element_size;
+    if (dst_span->kind == src_span->kind) {
+        mal_typed_array_copy_bytes(dst_at, dst_span->shared, src_span->data, src_span->shared,
             snapshot_size);
-        return true;
+        return;
     }
 
     byte *snapshot = malloc(snapshot_size);
-    mal_typed_array_copy_bytes(snapshot, false, src_span.data, src_span.shared, snapshot_size);
-    MalTypedArraySpan read_span = src_span;
+    mal_typed_array_copy_bytes(snapshot, false, src_span->data, src_span->shared, snapshot_size);
+    MalTypedArraySpan read_span = *src_span;
     read_span.data = snapshot;
     read_span.length = count;
     read_span.shared = false;
-    bool bigint = mal_typed_array_is_bigint(src->kind);
+    bool bigint = mal_typed_array_is_bigint(src_span->kind);
     for (u32 i = 0; i < count; i++) {
         u64 bits = bigint
             ? mal_typed_array_span_load_bits(&read_span, i)
-            : mal_ta_number_bits(dst->kind,
+            : mal_ta_number_bits(dst_span->kind,
                 mal_ta_span_number_at(&read_span, i));
-        mal_typed_array_span_store_bits(&dst_span, dst_start + i, bits);
+        mal_typed_array_span_store_bits(dst_span, dst_start + i, bits);
     }
     free(snapshot);
-    return true;
 }
 
 static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -908,15 +915,21 @@ static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args,
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Start offset is negative");
         return mal_value_new_undefined();
     }
-    if (!mal_ta_revalidate(vm, array)) {
+    // The offset was the last coercion before a typed-array source's copy, so the spans
+    // validated here stay current through it.
+    MalTypedArraySpan target_span;
+    if (!mal_typed_array_object_span(array, &target_span)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "TypedArray is out of bounds");
         return mal_value_new_undefined();
     }
     u32 offset = offset_number > 4294967295.0 ? UINT32_MAX : (u32) offset_number;
-    u32 length = mal_typed_array_object_length(array);
+    u32 length = target_span.length;
 
     if (mal_value_is_typed_array_object(source)) {
         MalTypedArrayObject *src = mal_value_to_typed_array_object(source);
-        if (!mal_ta_revalidate(vm, src)) {
+        MalTypedArraySpan source_span;
+        if (!mal_typed_array_object_span(src, &source_span)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "TypedArray is out of bounds");
             return mal_value_new_undefined();
         }
         // A BigInt/non-BigInt mismatch is a TypeError (cannot coerce across).
@@ -924,7 +937,7 @@ static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args,
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot mix BigInt and non-BigInt typed arrays");
             return mal_value_new_undefined();
         }
-        u32 src_length = mal_typed_array_object_length(src);
+        u32 src_length = source_span.length;
         if ((u64) offset + src_length > length) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Source is too large");
             return mal_value_new_undefined();
@@ -934,12 +947,10 @@ static MalValue mal_ta_set(MalVm *vm, MalValue this_value, const MalValue *args,
             (array->buffer->shared_memory != nullptr &&
                 array->buffer->shared_memory == src->buffer->shared_memory);
         if (same_block) {
-            if (!mal_ta_set_from_same_buffer(vm, array, offset, src, src_length)) {
-                return mal_value_new_undefined();
-            }
-            return mal_value_new_undefined();
+            mal_ta_set_from_same_buffer(&target_span, offset, &source_span, src_length);
+        } else {
+            mal_ta_copy_span_elements(vm, &target_span, offset, &source_span, 0, src_length, true);
         }
-        mal_ta_copy_elements(vm, array, offset, src, 0, src_length);
         return mal_value_new_undefined();
     }
 

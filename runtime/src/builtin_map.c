@@ -452,7 +452,13 @@ MalCompletion mal_builtin_collection_direct(
     i32 arg_count
 ) {
     // Same-named script methods, such as an HTTP response's `set`, skip the intrinsic matching.
-    if (!mal_value_is_native_function_object(callee)) {
+    // Every direct body needs a proven brand or a collection receiver, so a same-named
+    // method of another builtin, such as `TypedArray.prototype.set`, skips the matching.
+    if (!mal_value_is_native_function_object(callee) ||
+        (receiver_fact == MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN &&
+         !mal_value_is_map_object(this_value) && !mal_value_is_set_object(this_value) &&
+         !mal_value_is_weak_map_object(this_value) &&
+         !mal_value_is_weak_set_object(this_value))) {
         MAL_PERF_COUNT(collection_direct_fallbacks);
         return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
     }

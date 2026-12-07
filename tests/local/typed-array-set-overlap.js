@@ -72,6 +72,53 @@ check(
 	overriddenView instanceof Tracked && overriddenView.join() === "2,3,4",
 );
 
+const shiftBacking = new BigInt64Array([91n, 0n, 0n, 0n, 0n, 92n]);
+const shiftWindow = shiftBacking.subarray(1, 5);
+shiftWindow.set(new BigInt64Array([9007199254740993n, 20n, 3n, 2n]));
+shiftWindow.set(shiftWindow.subarray(0, 3), 1);
+const shiftedRight = shiftBacking.join();
+shiftWindow.set(shiftWindow.subarray(1, 4), 0);
+check(
+	"BigInt windows over a shared backing shift through a snapshot",
+	shiftedRight === "91,9007199254740993,9007199254740993,20,3,92" &&
+		shiftBacking.join() === "91,9007199254740993,20,3,3,92",
+);
+
+function errorName(run) {
+	try {
+		run();
+		return "none";
+	} catch (error) {
+		return error.constructor.name;
+	}
+}
+
+const shrinkingTarget = new ArrayBuffer(8, { maxByteLength: 16 });
+check(
+	"set rejects a target that offset coercion moved out of bounds",
+	errorName(() =>
+		new Uint8Array(shrinkingTarget, 0, 8).set(new Uint8Array(1), {
+			valueOf() {
+				shrinkingTarget.resize(4);
+				return 0;
+			},
+		}),
+	) === "TypeError",
+);
+
+const shrinkingSource = new ArrayBuffer(8, { maxByteLength: 16 });
+check(
+	"set rejects a typed-array source that offset coercion moved out of bounds",
+	errorName(() =>
+		new Uint8Array(8).set(new Uint8Array(shrinkingSource, 0, 8), {
+			valueOf() {
+				shrinkingSource.resize(4);
+				return 0;
+			},
+		}),
+	) === "TypeError",
+);
+
 for (const [name, passed] of results) {
 	if (!passed) console.log("FAIL: " + name);
 }
