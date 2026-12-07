@@ -3815,6 +3815,13 @@ static inline __attribute__((always_inline)) bool mal_vm_string_try_get_index(
     return true;
 }
 
+static inline bool mal_ic_key_is_stable_string(MalValue key) {
+    // Inline caches and shared stubs hold untraced keys.
+    if (!mal_value_is_string(key)) return false;
+    const MalString *string = mal_value_to_string(key);
+    return string->property_atom || string->header.storage == MAL_HEAP_STORAGE_IMMORTAL;
+}
+
 /** Latin-1 character reads from flat strings and numeric typed array reads drive
  * text and kernel loops; test them before the complete keyed load. */
 static inline __attribute__((always_inline)) MalValue mal_vm_indexed_fast_load(
@@ -3839,6 +3846,19 @@ static inline __attribute__((always_inline)) MalValue mal_vm_indexed_fast_load(
         const MalObject *object = mal_vm_as_object(object_value);
         if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape) {
             bool same_key = key_value == ic->key;
+            // A computed read visiting the next own data field can advance its single shape row.
+            if (!same_key && ic->poly_count == 0 && ic->prim_kind == 0 && !ic->megamorphic) {
+                const MalShape *shape = object->shape;
+                u32 next = (u32) ic->slot + 1;
+                if (next >= shape->inline_count) next = 0;
+                if (mal_shape_slot_holds_data_key(shape, next, key_value) &&
+                    mal_ic_key_is_stable_string(key_value)) {
+                    ic->key = key_value;
+                    ic->slot = (u8) next;
+                    MAL_PERF_COUNT(ic_load_sequential_slot_hits);
+                    return mal_object_field_load_shaped(object, next);
+                }
+            }
             if (!same_key && mal_value_is_string(ic->key) &&
                 mal_string_length(mal_value_to_string(key_value)) <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
                 same_key = mal_string_equals(
@@ -5753,17 +5773,10 @@ static inline bool mal_vm_try_binary_leaf(
         mal_vm_try_binary_equality_fast(op, left, right, out);
 }
 
-static inline MalForInSnapshot *mal_for_in_snapshot_entry(MalVm *vm, MalValue keys) {
-    return &vm->for_in_snapshots[((uptr) mal_value_to_heap(keys) >> 4) % countof(vm->for_in_snapshots)];
-}
-
-/** Whether `source` keeps the shape that every key of the for-in array `keys` came from. */
-static inline bool mal_for_in_snapshot_holds(const MalVm *vm, MalValue source, MalValue keys) {
-    const MalForInSnapshot *entry =
-        &vm->for_in_snapshots[((uptr) mal_value_to_heap(keys) >> 4) % countof(vm->for_in_snapshots)];
-    return entry->keys == mal_value_to_heap(keys) && entry->shape != nullptr &&
-        mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
-        ((const MalObject *) mal_value_to_heap(source))->shape == entry->shape;
+// The shape owns this private array. Its identity proves all its keys still exist.
+static inline bool mal_for_in_snapshot_holds(MalValue source, MalValue keys) {
+    return mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
+        mal_value_to_object(source)->shape->for_in_keys == mal_value_to_array_object(keys);
 }
 
 /**

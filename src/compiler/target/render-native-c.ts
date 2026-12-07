@@ -19565,7 +19565,7 @@ class NativeInstructionEmission {
 						: `mal_value_new_boolean(${present})`;
 				// A proxy on the prototype chain can trap HasProperty and throw.
 				return [
-					`if (mal_for_in_snapshot_holds(vm, ${this.boxed(instruction.object)}, ${this.boxed(instruction.keys)}) || mal_vm_shape_has_own_key(vm, ${operands})) {`,
+					`if (mal_for_in_snapshot_holds(${this.boxed(instruction.object)}, ${this.boxed(instruction.keys)}) || mal_vm_shape_has_own_key(vm, ${operands})) {`,
 					`  r${instruction.dst} = ${result("true")};`,
 					`} else {`,
 					...(this.context.incomingRootPublication ?? []).map((line) => `  ${line}`),

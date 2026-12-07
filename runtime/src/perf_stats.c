@@ -1660,7 +1660,7 @@ static void mal_perf_stats_print(void) {
         "load_own_table_hits=%llu load_own_table_fills=%llu "
         "load_missing_hits=%llu load_missing_fills=%llu "
         "load_fallbacks=%llu load_slow_mono_hits=%llu "
-        "load_poly_hits=%llu load_slot_key_hits=%llu "
+        "load_poly_hits=%llu load_sequential_slot_hits=%llu load_slot_key_hits=%llu "
         "load_callable_shape_hits=%llu load_callable_own_table_hits=%llu "
         "load_mega_hits=%llu load_mega_misses=%llu "
         "load_shape_hits=%llu load_shape_fills=%llu load_shape_uncacheable=%llu "
@@ -1701,6 +1701,7 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.ic_load_fallbacks,
         (unsigned long long) mal_perf_stats.ic_load_slow_mono_hits,
         (unsigned long long) mal_perf_stats.ic_load_poly_hits,
+        (unsigned long long) mal_perf_stats.ic_load_sequential_slot_hits,
         (unsigned long long) mal_perf_stats.ic_load_slot_key_hits,
         (unsigned long long) mal_perf_stats.ic_load_callable_shape_hits,
         (unsigned long long) mal_perf_stats.ic_load_callable_own_table_hits,

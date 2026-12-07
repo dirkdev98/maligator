@@ -229,7 +229,7 @@ typedef struct MalHeap {
         MalShape *shape;
     } function_metadata_shapes[4];
     /**
-     * Prototypes recently found to have no enumerable string key. A verdict holds
+     * Prototype chains recently found to have no enumerable string key. A verdict holds
      * while the prototype-chain epoch (bumped by every structural prototype change)
      * and this heap's sweep epoch (an address is reused only across a sweep) match.
      */
@@ -238,7 +238,6 @@ typedef struct MalHeap {
         u64 chain_epoch;
         u32 heap_epoch;
     } for_in_silent_prototypes[4];
-    u8 for_in_silent_next;
     /**
      * Where recent constructors keep `prototype` as an own data property: a function
      * shape with the property's slot, or the row handle of a dictionary function.

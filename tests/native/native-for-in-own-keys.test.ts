@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +10,10 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 
-const expected = ["native-for-in-own-keys PASS"];
+const fixture = "tests/local/native-for-in-own-keys.js";
+const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" })
+	.trimEnd()
+	.split("\n");
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-for-in-own-keys-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -27,7 +30,7 @@ describe("native for-in over silent prototype chains", () => {
 
 	beforeAll(() => {
 		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
-			fixture: "tests/local/native-for-in-own-keys.js",
+			fixture,
 			name: "native-for-in-own-keys",
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
@@ -42,6 +45,18 @@ describe("native for-in over silent prototype chains", () => {
 		expect(result.status, result.stderr || result.stdout).toBe(0);
 		assertExactLines(result.stdout, expected);
 		expect(ownKeySnapshots(result.stderr)).toBeGreaterThan(0);
+	});
+
+	it("reads successive own data slots and observes accessors, deletion and proxy reads", () => {
+		const result = spawnSync(compiled, [], {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr).toBe(0);
+		assertExactLines(result.stdout, expected);
+		expect(
+			Number(result.stderr.match(/\bload_sequential_slot_hits=(\d+)/)?.[1] ?? 0),
+		).toBeGreaterThan(0);
 	});
 
 	it("observes prototype changes between enumerations under collection stress", () => {

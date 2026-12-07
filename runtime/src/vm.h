@@ -1948,11 +1948,6 @@ typedef struct MalBuiltinInstancePrototype {
     const struct MalObject *prototype;
 } MalBuiltinInstancePrototype;
 
-typedef struct MalForInSnapshot {
-    const void *keys;
-    const struct MalShape *shape;
-} MalForInSnapshot;
-
 /** One `key in object` answer for a plain object; see MalVm.has_cache. */
 typedef struct MalHasCacheRow {
     const struct MalShape *shape;
@@ -2680,12 +2675,6 @@ typedef struct MalVm {
         struct MalString *atom;
         u32 heap_epoch;
     } key_atom_cache;
-    /**
-     * For-in key arrays built from one plain object's own shape, by array address.
-     * Every key array overwrites its slot when created, so a stale entry for a
-     * collected array cannot match a later key array at the same address.
-     */
-    MalForInSnapshot for_in_snapshots[4];
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so

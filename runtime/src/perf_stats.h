@@ -724,6 +724,7 @@ typedef struct MalPerfStats {
     u64 ic_load_fallbacks;
     u64 ic_load_slow_mono_hits;
     u64 ic_load_poly_hits;
+    u64 ic_load_sequential_slot_hits;
     u64 ic_load_slot_key_hits;
     // Own-slot and own-table hits whose receiver is a function object, also counted above.
     u64 ic_load_callable_shape_hits;

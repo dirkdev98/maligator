@@ -792,7 +792,6 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->constructor_prototype_row_next = 0;
     heap->has_instance_free_next = 0;
     heap->has_instance_row_next = 0;
-    heap->for_in_silent_next = 0;
     do {
         heap->identity = atomic_fetch_add(&g_next_heap_identity, 1);
     } while (heap->identity == 0);

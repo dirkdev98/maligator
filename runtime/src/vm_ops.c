@@ -3226,8 +3226,6 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
     return vm->inherited_property_stub;
 }
 
-static bool mal_ic_key_is_stable_string(MalValue key);
-
 /**
  * The intrinsic prototype a receiver's lookup starts at, when everything above its
  * own properties is a builtin chain and it has no own property the key could name.
@@ -3346,8 +3344,6 @@ bool mal_vm_inherited_stub_try_load_static(
     }
     return mal_vm_inherited_stub_try_load_key(vm, receiver, object, site->key, out);
 }
-
-static bool mal_ic_key_is_stable_string(MalValue key);
 
 /**
  * The shared stub's row for `key_value` on the object's shape, or null. A computed-key
@@ -7571,14 +7567,6 @@ MalValue mal_vm_op_load_property(MalVm *vm, MalValue object_value, MalValue key_
     return result;
 }
 
-static bool mal_ic_key_is_stable_string(MalValue key) {
-    // IC and shared-stub keys are untraced. Query conversion may now return a
-    // collectable string, so only existing VM roots or immortal names are safe.
-    if (!mal_value_is_string(key)) return false;
-    const MalString *string = mal_value_to_string(key);
-    return string->property_atom || string->header.storage == MAL_HEAP_STORAGE_IMMORTAL;
-}
-
 /** A public symbol the heap's shape transition tree retains, so it never dies. */
 static bool mal_ic_key_is_shape_symbol(MalValue key) {
     return mal_value_is_symbol(key) && mal_value_to_symbol(key)->shape_resident;
@@ -10306,69 +10294,44 @@ static MalValue mal_vm_for_in_key_string(MalVm *vm, MalKey key) {
     return key.value;
 }
 
-// Element writes to a prototype array go through define_own, which bumps the
-// chain epoch like any other prototype mutation.
-static bool mal_for_in_prototype_is_silent(MalHeap *heap, MalObject *prototype) {
-    if (prototype->header.type != MAL_HEAP_OBJECT && prototype->header.type != MAL_HEAP_ARRAY_OBJECT) {
-        return false;
-    }
-    u64 chain_epoch = mal_prototype_chain_epoch;
-    for (usize i = 0; i < countof(heap->for_in_silent_prototypes); i++) {
-        if (heap->for_in_silent_prototypes[i].object == prototype && chain_epoch != 0 &&
-            heap->for_in_silent_prototypes[i].chain_epoch == chain_epoch &&
-            heap->for_in_silent_prototypes[i].heap_epoch == heap->epoch) {
-            return true;
+static __attribute__((noinline)) bool mal_for_in_chain_is_silent(MalObject *head) {
+    for (MalObject *proto = head; proto != nullptr; proto = mal_object_prototype(proto)) {
+        if (proto->header.type != MAL_HEAP_OBJECT && proto->header.type != MAL_HEAP_ARRAY_OBJECT) {
+            return false;
+        }
+        MalPropertyIter iter;
+        mal_property_iter_init(&iter, proto, MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
+        MalKey key;
+        MalPropertyDesc desc;
+        while (mal_property_iter_next(&iter, &key, &desc)) {
+            if (key.kind != MAL_KEY_SYMBOL && (desc.flags & MAL_PROPERTY_ENUMERABLE)) return false;
         }
     }
-    MalPropertyIter iter;
-    mal_property_iter_init(&iter, prototype, MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
-    MalKey key;
-    MalPropertyDesc desc;
-    while (mal_property_iter_next(&iter, &key, &desc)) {
-        if (key.kind != MAL_KEY_SYMBOL && (desc.flags & MAL_PROPERTY_ENUMERABLE)) return false;
+    return true;
+}
+
+// The chain epoch covers structural changes to every prototype, including array elements.
+static bool mal_for_in_own_keys_suffice(MalHeap *heap, MalObject *object) {
+    if (object->header.type != MAL_HEAP_OBJECT && object->header.type != MAL_HEAP_ARRAY_OBJECT) {
+        return false;
     }
-    usize slot = heap->for_in_silent_next++ % countof(heap->for_in_silent_prototypes);
-    heap->for_in_silent_prototypes[slot].object = prototype;
+    MalObject *head = mal_object_prototype(object);
+    if (head == nullptr) return true;
+    u64 chain_epoch = mal_prototype_chain_epoch;
+    usize slot = ((uptr) head >> 4) % countof(heap->for_in_silent_prototypes);
+    if (chain_epoch != 0 && heap->for_in_silent_prototypes[slot].object == head &&
+        heap->for_in_silent_prototypes[slot].chain_epoch == chain_epoch &&
+        heap->for_in_silent_prototypes[slot].heap_epoch == heap->epoch) {
+        return true;
+    }
+    if (!mal_for_in_chain_is_silent(head)) return false;
+    heap->for_in_silent_prototypes[slot].object = head;
     heap->for_in_silent_prototypes[slot].chain_epoch = chain_epoch;
     heap->for_in_silent_prototypes[slot].heap_epoch = heap->epoch;
     return true;
 }
 
-/**
- * Whether EnumerateObjectProperties reduces to the receiver's own enumerable string
- * keys: no prototype has an enumerable string key, so none can be shadowed or
- * contributed from further up the chain.
- */
-static bool mal_for_in_own_keys_suffice(MalHeap *heap, MalObject *object) {
-    if (object->header.type != MAL_HEAP_OBJECT && object->header.type != MAL_HEAP_ARRAY_OBJECT) {
-        return false;
-    }
-    for (MalObject *proto = mal_object_get_prototype(object); proto != nullptr;
-         proto = mal_object_get_prototype(proto)) {
-        if (!mal_for_in_prototype_is_silent(heap, proto)) return false;
-    }
-    return true;
-}
-
-static MalValue mal_for_in_collect_keys(MalVm *vm, MalValue source, const MalShape **snapshot);
-
 MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
-    const MalShape *snapshot = nullptr;
-    MalValue keys = mal_for_in_collect_keys(vm, source, &snapshot);
-    // Every key array records an entry, which also retires a stale one at its address.
-    MalForInSnapshot *entry = mal_for_in_snapshot_entry(vm, keys);
-    entry->keys = mal_value_to_heap(keys);
-    entry->shape = snapshot;
-    return keys;
-}
-
-// Build the for-in enumeration key array for `source` (EnumerateObjectProperties):
-// the enumerable string keys reachable on the prototype chain, each visited once
-// with nearer keys shadowing farther ones. Returns the result array, and through
-// `snapshot` the shape that alone supplied every key. On a proxy-trap exception
-// vm->completion is set to THROW and the partially-built array is returned;
-// callers must check the completion before using the result.
-static MalValue mal_for_in_collect_keys(MalVm *vm, MalValue source, const MalShape **snapshot) {
     // Shaped storage holds string and symbol keys only, in insertion order, so a
     // plain object without overflow has its whole for-in result in its shape.
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
@@ -10376,7 +10339,6 @@ static MalValue mal_for_in_collect_keys(MalVm *vm, MalValue source, const MalSha
         mal_for_in_own_keys_suffice(&vm->heap, mal_value_to_object(source))) {
         MAL_PERF_COUNT(for_in_own_key_snapshots);
         MalShape *shape = mal_value_to_object(source)->shape;
-        *snapshot = shape;
         // Key arrays never reach JavaScript, so one immutable array serves every loop.
         if (shape->for_in_keys != nullptr) {
             MAL_PERF_COUNT(for_in_shape_key_reuses);
@@ -10628,7 +10590,7 @@ void mal_op_for_in_has(MalCallable *callable, const MalInstruction *instruction)
     MalValue source = callable->registers[instruction->as.for_in_has.object];
     bool present =
         mal_for_in_snapshot_holds(
-            callable->vm, source, callable->registers[instruction->as.for_in_has.keys]) ||
+            source, callable->registers[instruction->as.for_in_has.keys]) ||
         mal_for_in_has(callable->vm, source, callable->registers[instruction->as.for_in_has.key]);
     if (callable->vm->completion.kind != MAL_COMPLETION_THROW) {
         callable->registers[instruction->as.for_in_has.dst] = mal_value_new_boolean(present);

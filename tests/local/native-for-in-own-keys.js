@@ -78,4 +78,28 @@ const counted = { alpha: 1, beta: 2, gamma: 3 };
 for (let i = 0; i < 1000; i++) for (const key in counted) total += counted[key];
 if (total !== 6000) throw new Error(`repeated enumeration total ${total}`);
 
+const record = { a: 1, b: 2, c: 3, d: 4 };
+function readRecord(source) {
+	const entries = [];
+	for (const key in source) entries.push(key + "=" + source[key]);
+	return entries.join(",");
+}
+const ordered = readRecord(record);
+Object.defineProperty(record, "b", {
+	get() {
+		delete record.c;
+		record.extra = 5;
+		return 20;
+	},
+});
+console.log(ordered, readRecord(record), readRecord(record));
+const seen = [];
+const proxy = new Proxy(record, {
+	get(target, key, receiver) {
+		seen.push(key);
+		return Reflect.get(target, key, receiver);
+	},
+});
+console.log(readRecord(proxy), seen.join(","));
+
 console.log("native-for-in-own-keys PASS");
