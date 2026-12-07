@@ -4334,6 +4334,38 @@ export const readContexts: ReadonlyArray<ReadContext> = [
     return ctxOut;
   }`,
 	},
+	{
+		name: "spin-break",
+		observe: "ctxSpun",
+		render: (before, operation) => `let ctxTurn = 0, ctxSpun = 0;
+  function read() {
+    ${before}let ctxOut, ctxLeft = ctxTurn++ % 3;
+    while (true) {
+      if (ctxLeft === 0) {
+        ctxOut = (${operation});
+        break;
+      }
+      ctxLeft--;
+      ctxSpun++;
+    }
+    return ctxOut;
+  }`,
+	},
+	{
+		// The spot cycles through every cell, so each call returns from inside the loops
+		// and never falls off the end.
+		name: "nested-return",
+		moves: true,
+		render: (before, operation) => `let ctxTurn = 0;
+  function ctxFirstAt(ctxSpot) {
+    for (let ctxRow = 0; ctxRow < 2; ctxRow++) {
+      for (let ctxColumn = 0; ctxColumn < 2; ctxColumn++) {
+        if (ctxRow * 2 + ctxColumn === ctxSpot) return (${operation});
+      }
+    }
+  }
+  function read() { ${before}return ctxFirstAt(ctxTurn++ & 3); }`,
+	},
 ];
 
 interface CallPath {
@@ -4526,6 +4558,42 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) => `ctxHandlers${part}[i & 1 ? "odd" : "even"]()`,
 	},
+	{
+		// A base class runs its field initializers before the constructor body, so a read
+		// that throws leaves `ctxWork` unchanged.
+		name: "constructed-box",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxBox${i} {
+    value = ${target}();
+    constructor(index) { ctxWork = (ctxWork + (index & 3)) | 0; }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxBox${part}(i).value`,
+	},
+	{
+		// Each read stores a closure over its own index and calls the one stored two reads
+		// earlier, so a closure runs after the iteration that created it ended. The queue
+		// outlives the phase, so the after phase starts with the before phase's closures.
+		name: "closure-ring",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `const ctxQueued${i} = [null, null, null, null];
+  function ctxLater${i}(index) {
+    const ctxDue = ctxQueued${i}[(index + 2) & 3];
+    const ctxMade = () => (ctxWork = (ctxWork + (index & 7)) | 0, ${target}());
+    ctxQueued${i}[index & 3] = ctxMade;
+    return (ctxDue ?? ctxMade)();
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxLater${part}(i)`,
+	},
 ];
 
 interface AsyncCallPath {
@@ -4664,6 +4732,10 @@ interface LoopShape {
 	// Runs `body` once for each index from 0 below `iterations`, in order, with the index
 	// bound to a fresh `i` in every step, including for zero and odd counts.
 	render: (body: string) => string;
+	// Declares the loop's bookkeeping once per scenario, so both phases continue it.
+	setup?: string;
+	// The bookkeeping observed after each phase.
+	observe?: string;
 }
 
 export const loopShapes: ReadonlyArray<LoopShape> = [
@@ -4770,6 +4842,37 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
         try { const i = ctxNext; ${body} } finally { ctxNext++; }
       }`,
 	},
+	{
+		// The site that runs next depends on the site that ran last, not only on the index.
+		name: "state-machine",
+		render: (body) => `let ctxNext = 0, ctxSite = 0;
+      while (ctxNext < iterations) {
+        const i = ctxNext++;
+        if (ctxSite === 0) {
+          ${body}
+          ctxSite = i % 3 === 2 ? 1 : 0;
+        } else {
+          ${body}
+          ctxSite = (i & 3) === 3 ? 0 : 1;
+        }
+      }`,
+	},
+	{
+		// The whole loop sits in the `try`, so its index and every value the reads keep
+		// live stay reachable from the `finally` block.
+		name: "try-wrapped",
+		setup: "let ctxReached = 0;",
+		render: (body) => `let ctxNext = 0;
+      try {
+        for (; ctxNext < iterations; ctxNext++) {
+          const i = ctxNext;
+          ${body}
+        }
+      } finally {
+        ctxReached = (ctxReached * 7 + ctxNext) | 0;
+      }`,
+		observe: "ctxReached",
+	},
 ];
 
 interface CarriedForm {
@@ -4857,6 +4960,29 @@ export const expressionForms: ReadonlyArray<CarriedForm> = [
         [ctxHead = -1, ctxTail = ctxHead + 2] = i & 1 ? [ctxView] : [];
         ({ low: ctxLow = i & 7, high: ctxHigh = ctxLow * 2 } = i & 2 ? { __proto__: null, low: ctxView & 15 } : { __proto__: null });
         ctxExpr = (ctxExpr + ctxHead * 3 + ctxTail + ctxLow + ctxHigh) | 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		// The line restarts once it grows past a few entries, so its length stays bounded.
+		name: "template-fold",
+		setup: 'let ctxExpr = 0, ctxLine = "";',
+		step: (results) => `const ctxPiece = ${primitiveOf(results[0]!)} & 255;
+        ctxLine = \`\${ctxLine.length > 24 ? "" : ctxLine}\${ctxPiece}:\${i & 3};\`;
+        ctxExpr = (ctxExpr * 3 + ctxLine.length) | 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		// `in` and `instanceof` only see the form's own records, never a result. `instanceof`
+		// uses the non-writable `Function.prototype[Symbol.hasInstance]`, and the bare
+		// records have no prototype.
+		name: "membership-checks",
+		setup: `let ctxExpr = 0;
+  class CtxMark { constructor(tag) { if (tag & 1) this.tag = tag; } }
+  const ctxBare = { __proto__: null, size: 1 }, ctxEmpty = { __proto__: null };
+  let ctxHeld = ctxBare;`,
+		step: (results) => `const ctxKind = (${primitiveOf(results[0]!)} + i) & 3;
+        ctxHeld = ctxKind === 0 ? ctxBare : ctxKind === 1 ? new CtxMark(i & 7) : ctxKind === 2 ? ctxHeld : ctxEmpty;
+        ctxExpr = (ctxExpr + (ctxHeld instanceof CtxMark ? "tag" in ctxHeld ? ctxHeld.tag + 2 : 1 : "size" in ctxHeld ? 4 : 3)) | 0;`,
 		observe: "ctxExpr",
 	},
 ];
@@ -5222,6 +5348,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(asyncPath.render ? ["let ctxResumes = 0;"] : []),
 		...parts.flatMap((p) => (p.asyncSetup ? [p.asyncSetup] : [])),
 		...tracked.map(({ form }) => form.setup),
+		...(loop.setup ? [loop.setup] : []),
 	];
 	const carriedSteps = tracked.map(({ form }) => form.step(parts.map((p) => p.value)));
 	const between = [callPath.alternate, work.step].filter(Boolean).join(" ");
@@ -5233,6 +5360,7 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		...(consumes ? [`${phase}.consumed`] : []),
 		...tracked.map(({ label }) => `${phase}.${label}`),
 		...(asyncPath.render ? [`${phase}.resumes`] : []),
+		...(loop.observe ? [`${phase}.loop`] : []),
 	]);
 	const asyncFn = asynchronous ? "async " : "";
 	const wait = asynchronous ? "await " : "";
@@ -5295,6 +5423,7 @@ ${helpers.length ? `${helpers.join("\n")}\n` : ""}${asyncFn}function scenario(be
 					({ form, label }) => `observe(phase + ".${label}", ${form.observe}, timed);`,
 				),
 				...(asyncPath.render ? ['observe(phase + ".resumes", ctxResumes, timed);'] : []),
+				...(loop.observe ? [`observe(phase + ".loop", ${loop.observe}, timed);`] : []),
 			].join("\n      ")}
       if (timed) console.error("fuzz-time " + phase + " " + iterations + " " + elapsed);
     }

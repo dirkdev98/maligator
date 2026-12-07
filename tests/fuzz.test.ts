@@ -241,6 +241,7 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 it.each([
 	{ name: "paired-do-while", firstSiteReads: 6 },
 	{ name: "try-paired", firstSiteReads: 4 },
+	{ name: "state-machine", firstSiteReads: 5 },
 ])(
 	"visits both read sites of a $name loop in index order",
 	({ name, firstSiteReads }) => {
@@ -334,11 +335,24 @@ it("replays a deferred-closure, switch-fallthrough recipe with its recorded sour
 	);
 });
 
+it("replays a labeled-block, carried-getter recipe with its recorded source and phase signature", () => {
+	const program = generate(7996, [42, 0, 1, 2, 33, 17, 0, 3, 0, 2, 0, 0, 0, 7, 7]);
+	expect(program.shape).toBe(
+		"read in labeled-block, called via carried-getter, consumed by truthiness, with destructuring-defaults expressions, carrying optional-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"ff3b35d981c7f9d12860d3e74150f344704f93b1544865393acc4a812c136f20",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"aab01e7b99ec1d5b5f090727e70614d54e34b4831b91c62b779f214d0b70905d",
+	);
+});
+
 it("runs every loop form's reads once in index order", () => {
 	for (const loop of loopShapes) {
 		for (let iterations = 0; iterations < 10; iterations++) {
 			const reads: Array<number> = [];
-			runInNewContext(loop.render("record(i);"), {
+			runInNewContext(`${loop.setup ?? ""} ${loop.render("record(i);")}`, {
 				iterations,
 				record: (index: number) => reads.push(index),
 			});

@@ -543,6 +543,14 @@ it("dispatches alternating reads through the base method and its override", () =
 	expect(work("after") - work("before")).toBe(7);
 });
 
+// The warmup loop is the only counted loop with a literal bound.
+const warmsUp = (program: Program) =>
+	/for \(let i = 0; i < \d+; i\+\+\)/.test(program.source);
+// Integer operations throw only after a BigInt transition, and a throwing read leaves a
+// context or call path before its counter moves.
+const completesEveryRead = (program: Program) =>
+	program.family === "integer" && program.transitionKind !== "bigint";
+
 it.each([
 	{
 		name: "recursive-helper",
@@ -571,8 +579,20 @@ it.each([
 		behavior: "picks the odd handler for odd indices",
 		next: (work: number, i: number) => (i & 1 ? (work + 5) | 0 : work),
 	},
+	{
+		name: "constructed-box",
+		behavior: "passes the index to the constructor of each box",
+		next: (work: number, i: number) => (work + (i & 3)) | 0,
+	},
+	{
+		// The before phase runs eight reads, so the after phase first calls the closures
+		// its last two reads stored.
+		name: "closure-ring",
+		behavior: "calls the closure stored two reads earlier",
+		next: (work: number, i: number) => (work + ((i + 6) & 7)) | 0,
+	},
 ])("$behavior on every read called via $name", ({ name, next }) => {
-	const { seed, program } = caseDrawingLastOf(1, (p) => p.family === "integer");
+	const { seed, program } = caseDrawingLastOf(1, completesEveryRead);
 	const index = callPaths.findIndex((path) => path.name === name);
 	const rows = execute(reshaped(seed, program, onlyShape(1, index)), [
 		"measure",
@@ -585,14 +605,6 @@ it.each([
 	for (let i = 0; i < 5; i++) expected = next(expected, i);
 	expect(work("after")).toBe(expected);
 });
-
-// The warmup loop is the only counted loop with a literal bound.
-const warmsUp = (program: Program) =>
-	/for \(let i = 0; i < \d+; i\+\+\)/.test(program.source);
-// Integer operations throw only after a BigInt transition, and a throwing read leaves the
-// context before its counter moves.
-const completesEveryRead = (program: Program) =>
-	program.family === "integer" && program.transitionKind !== "bigint";
 
 it.each([
 	{
@@ -609,6 +621,15 @@ it.each([
 			return counted;
 		},
 	},
+	{
+		name: "spin-break",
+		behavior: "counts the passes before the nested break",
+		count: (reads: number) => {
+			let spun = 0;
+			for (let turn = 0; turn < reads; turn++) spun += turn % 3;
+			return spun;
+		},
+	},
 ])("$behavior across both phases of a $name context", ({ name, count }) => {
 	const { seed, program } = caseDrawingLastOf(
 		0,
@@ -623,6 +644,19 @@ it.each([
 	const context = (phase: string) =>
 		Number(new RegExp(`^${phase}\\.context=number:(\\d+)$`, "m").exec(rows)?.[1]);
 	expect([context("before"), context("after")]).toEqual([count(8), count(13)]);
+});
+
+it("records in the finally block how far each phase's try-wrapped loop got", () => {
+	const { seed, program } = caseDrawingLastOf(4, (p) => p.family === "integer");
+	const index = loopShapes.findIndex((loop) => loop.name === "try-wrapped");
+	const rows = execute(reshaped(seed, program, onlyShape(4, index)), [
+		"measure",
+		"8",
+		"5",
+	]).stderr;
+	const reached = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.loop=number:(\\d+)$`, "m").exec(rows)?.[1]);
+	expect([reached("before"), reached("after")]).toEqual([8, 8 * 7 + 5]);
 });
 
 it.each([
@@ -757,7 +791,10 @@ it("runs the same reads in the same order in every loop form for even and odd co
 				"measure",
 				...counts,
 			]);
-			return [stdout, stderr.replace(/^fuzz-time (\w+) (\d+) .*$/gm, "$1 $2")];
+			// A loop form may add its own bookkeeping rows; the reads' rows must not change.
+			return [stdout, stderr.replace(/^fuzz-time (\w+) (\d+) .*$/gm, "$1 $2")].map(
+				(text) => text.replace(/^\w+\.loop=.*\n/gm, ""),
+			);
 		};
 		const expected = observed(0);
 		expect(expected[1]).toContain(`before ${counts[0]}\n`);

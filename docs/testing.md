@@ -897,18 +897,21 @@ Each case also draws a shape around its operations, so the measured code reads m
 like an application than a benchmark:
 
 - the statement or expression context `read()` evaluates the operation in, such as
-  control flow, a labeled block left early through `break`, exception handling, object
-  literals, destructuring, a default parameter, an inherited getter reached through
-  `super`, or closures that share a mutable binding. A read can also pass its result
-  through two calls, with a `finally` block on both the return and throw paths, or
-  through nested `catch` blocks whose inner one rethrows on some passes to an outer one
-  that counts them;
+  control flow, a labeled block left early through `break`, a `while (true)` loop left
+  through `break` from a nested `if`, exception handling, object literals,
+  destructuring, a default parameter, an inherited getter reached through `super`, an
+  early `return` from nested loops of a helper, or closures that share a mutable
+  binding. A read can also pass its result through two calls, with a `finally` block on
+  both the return and throw paths, or through nested `catch` blocks whose inner one
+  rethrows on some passes to an outer one that counts them;
 - the call path from the measured loop to `read()`, such as helper frames or a
   recursive helper, a call site that varies its receiver or alternates between a
   base method and its override, a static method that calls a private one, a getter on
   a long-lived object, an arrow picked from an object of handlers by a computed key, a
-  template tag, an optional or spread call, or a closure created per read, including
-  one whose captured binding changes before it runs;
+  class field initializer of an object constructed per read, a template tag, an
+  optional or spread call, or a closure created per read, including one whose captured
+  binding changes before it runs and one kept in a small ring and called two reads
+  later;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -922,12 +925,16 @@ like an application than a benchmark:
   `do`-`while` that groups consecutive reads at two call sites and skips the second
   with `continue` on some passes, nested loops left through labeled `break` and
   `continue`, a `switch` that falls through into a second read site, indices drained
-  from a generator, a `for` loop whose update uses the comma operator, or pairs of
-  reads whose second site sits in a `try` whose `finally` advances the index, each
-  running the same reads in the same order;
+  from a generator, a `for` loop whose update uses the comma operator, pairs of reads
+  whose second site sits in a `try` whose `finally` advances the index, a state
+  machine whose last site picks the next of two read sites, or a loop inside a `try`
+  whose `finally` records how far it got, each running the same reads in the same
+  order;
 - expressions evaluated after the reads, feeding another observed value whose
-  checksum records which branches, short circuits and destructuring defaults ran and
-  whether a later operand saw an earlier operand's side effect;
+  checksum records which branches, short circuits and destructuring defaults ran,
+  whether a later operand saw an earlier operand's side effect, the length of a
+  string carried through template literals, and `in` and `instanceof` checks against
+  the form's own records and class;
 - state carried from one iteration to later ones, such as an accumulator, a ring
   buffer, a value whose representation switches, a record that gains or loses an own
   property midway through each phase, a record whose fields take logical assignments,
