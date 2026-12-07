@@ -30,7 +30,6 @@ import {
 import { COMPILER_INT32_RANGE } from "../shared/integer-range.ts";
 import {
 	coreInitializedCapturedReadMembership,
-	coreInitializedGlobalSlotMembership,
 	coreReadsGlobalBindingInitialized,
 } from "./core-compilation.ts";
 import {
@@ -87,6 +86,7 @@ import type {
 } from "./core-ir.ts";
 import {
 	coreEvaluatorGlobalWrites,
+	coreInitializedPrefixSlots,
 	coreModuleGlobalLoadInitialized,
 } from "./core-module-globals.ts";
 import * as Op from "./core-opcode-ids.ts";
@@ -229,10 +229,11 @@ function sameHandler(
 	return true;
 }
 
-// Construction isolates non-throwing instructions, such as constants, in handler-less
-// blocks. An effect-free block can run under its predecessor's handler unobservably;
-// absorbing it keeps same-block fusions available inside try regions. Allocations stay
-// outside so handler scoping cannot block their sinking.
+// Construction isolates non-throwing instructions, such as constants and module binding
+// accesses, in handler-less blocks. A block that cannot throw, call user code or
+// suspend can run under its predecessor's handler unobservably, whatever memory it
+// reads or writes; absorbing it keeps same-block fusions available inside try regions.
+// Allocations stay outside so handler scoping cannot block their sinking.
 function resultUsedOutside(
 	fn: CoreFunctionStore,
 	block: CoreBlockId,
@@ -273,14 +274,7 @@ function absorbableUnderHandler(
 		const effects =
 			fn.instructionEffectRefinement(instruction)?.effects ??
 			fn.registry.byId(fn.instructionOpcode(instruction)).effects;
-		if (
-			effects.mayThrow ||
-			effects.maySuspend ||
-			effects.mayGc ||
-			effects.callsUserCode ||
-			effects.reads.length > 0 ||
-			effects.writes.length > 0
-		)
+		if (effects.mayThrow || effects.maySuspend || effects.mayGc || effects.callsUserCode)
 			return false;
 	}
 	return true;
@@ -1883,9 +1877,6 @@ const foldRedundantTdzChecks: CoreFunctionPass = {
 		if (checks.length === 0) return undefined;
 		const control = context.analysis(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS).exceptional();
 		const kinds = context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
-		const initializedGlobals = coreInitializedGlobalSlotMembership(
-			context.compilationContext,
-		);
 		const initializedCaptures = coreInitializedCapturedReadMembership(
 			context.compilationContext,
 		);
@@ -1982,7 +1973,10 @@ const foldRedundantTdzChecks: CoreFunctionPass = {
 						ownerInitialized(load, functionIndex, index)))
 			);
 		};
-		let writtenGlobals: ReadonlySet<unknown> | undefined;
+		const initializedPrefixSlot = coreInitializedPrefixSlots(
+			context.compilationContext,
+			fn,
+		);
 		const evaluatorGlobals = coreEvaluatorGlobalWrites(
 			program,
 			context.compilationContext,
@@ -2003,15 +1997,7 @@ const foldRedundantTdzChecks: CoreFunctionPass = {
 				)
 			)
 				return true;
-			if (!initializedGlobals.has(index)) return false;
-			writtenGlobals ??= new Set(
-				[...fn.instructionIds()].flatMap((instruction) =>
-					fn.instructionCode(instruction) === Op.storeGlobal
-						? [fn.instructionAttributes(instruction).index]
-						: [],
-				),
-			);
-			return !writtenGlobals.has(index);
+			return initializedPrefixSlot(index);
 		};
 		const isSuperThisStateKey = (stringIndex: unknown): boolean => {
 			const units =

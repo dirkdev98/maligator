@@ -101,6 +101,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("held-settled");
 	});
 
+	it("allocates no receiver for an instance stored to a module binding nothing reads", () => {
+		expectFewReceivers("stored-unread");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);

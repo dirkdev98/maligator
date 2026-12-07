@@ -1,4 +1,5 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
+import { coreInitializedGlobalSlotMembership } from "./core-compilation.ts";
 import type {
 	CoreCompilationContext,
 	ConstructedCoreCompilation,
@@ -365,18 +366,121 @@ export function coreUnreadModuleBindingStores(
 }
 
 /**
+ * Whether a slot of a module initialization prefix holds a value whenever `fn` reads
+ * it. The prefix stores every such slot before any code but its module's evaluation
+ * body runs, and only instantiation stores the empty marker again, so any other
+ * function reads them initialized, also when it assigns them.
+ */
+export function coreInitializedPrefixSlots(
+	context: CoreCompilationContext,
+	fn: CoreFunctionStore,
+): (slot: number) => boolean {
+	const initialized = coreInitializedGlobalSlotMembership(context);
+	const evaluationBodies = context.data.esmEvaluationFunctionIndices;
+	const runsBeforePrefix =
+		evaluationBodies === undefined || evaluationBodies.includes(fn.id);
+	let reset: ReadonlySet<number> | undefined;
+	return (slot) => {
+		if (!initialized.has(slot)) return false;
+		reset ??= new Set(
+			globalWrites(fn)
+				.filter((write) => runsBeforePrefix || write.empty)
+				.map((write) => write.slot),
+		);
+		return !reset.has(slot);
+	};
+}
+
+/**
+ * The dead-zone checks that are the only uses of a load of an initialized prefix slot,
+ * such as the check before each assignment to it. They never throw and observe
+ * nothing.
+ */
+function initializedSlotChecks(
+	fn: CoreFunctionStore,
+	load: CoreInstructionId,
+	initialized: (slot: number) => boolean,
+): ReadonlyArray<CoreInstructionId> | undefined {
+	const slot = fn.instructionAttributes(load).index;
+	if (
+		fn.instructionCode(load) !== Op.loadGlobal ||
+		typeof slot !== "number" ||
+		fn.kernel.instructionResultCount(load) !== 1 ||
+		!initialized(slot)
+	)
+		return undefined;
+	const value = fn.kernel.resultAt(fn.kernel.instructionResultStart(load));
+	if (fn.kernel.valueHandlerUseCount(value) !== 0) return undefined;
+	const checks: Array<CoreInstructionId> = [];
+	for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use)) {
+		if (fn.kernel.useLive(use) === 0) continue;
+		const check = coreInstructionId(fn.kernel.useInstruction(use));
+		if (
+			fn.instructionCode(check) !== Op.throwIfTdz ||
+			fn.kernel.instructionResultCount(check) !== 0
+		)
+			return undefined;
+		checks.push(check);
+	}
+	return checks;
+}
+
+/**
  * Drops the stores to module bindings nothing reads, so dead-code elimination can
- * remove the initializers that only fed them.
+ * remove the initializers that only fed them. A dead-zone check of an initialized
+ * prefix slot reads nothing observable, so it goes with them instead of keeping the
+ * binding read.
  */
 export function pruneUnreadModuleBindings(compilation: ConstructedCoreCompilation): void {
 	const { program, context } = compilation;
-	const unread = coreUnreadModuleBindingSlots(program, context, program.functionIds());
+	const probes = new Map<
+		CoreFunctionId,
+		Array<{
+			readonly slot: number;
+			readonly load: CoreInstructionId;
+			readonly checks: ReadonlyArray<CoreInstructionId>;
+		}>
+	>();
+	const unread = coreUnreadModuleBindingSlots(
+		program,
+		context,
+		program.functionIds(),
+		(fn) => {
+			const initialized = coreInitializedPrefixSlots(context, fn);
+			const slots: Array<number> = [];
+			for (const instruction of fn.instructionIds()) {
+				if (fn.instructionCode(instruction) < 0) continue;
+				const opcode = fn.instructionOpcodeName(instruction);
+				if (opcode === "storeGlobal") continue;
+				const checks = initializedSlotChecks(fn, instruction, initialized);
+				if (checks === undefined) {
+					slots.push(
+						...coreReferencedGlobalSlots(opcode, fn.instructionAttributes(instruction)),
+					);
+					continue;
+				}
+				const own = probes.get(fn.id) ?? [];
+				own.push({
+					slot: fn.instructionAttributes(instruction).index as number,
+					load: instruction,
+					checks,
+				});
+				probes.set(fn.id, own);
+			}
+			return slots;
+		},
+	);
 	if (unread.size === 0) return;
 	for (const id of program.functionIds()) {
 		const stores = coreUnreadModuleBindingStores(program.function(id), unread);
-		if (stores.length === 0) continue;
+		const checked = (probes.get(id) ?? []).filter((probe) => unread.has(probe.slot));
+		if (stores.length === 0 && checked.length === 0) continue;
 		const editor = CoreEditor.open(program, id);
 		for (const store of stores) editor.removeInstruction(store);
+		for (const { load, checks } of checked) {
+			for (const check of checks) editor.removeInstruction(check);
+			editor.removeInstruction(load);
+		}
 		editor.commit();
 	}
 }

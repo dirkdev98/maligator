@@ -126,6 +126,29 @@ describe("module bindings initialized before user code", () => {
 		expect(opcodes).toContain("throwIfTdz");
 	});
 
+	it("assigns a binding initialized before the module can call out without a TDZ check", () => {
+		const opcodes = readerOpcodes({
+			"entry.mjs": entry,
+			"limits.mjs": `
+				let latest = 0;
+				export function reader(value) { latest = value; return value + latest; }
+			`,
+		});
+		expect(opcodes).not.toContain("throwIfTdz");
+	});
+
+	it("keeps the write check when the module can call the writer before initializing", () => {
+		const opcodes = readerOpcodes({
+			"entry.mjs": entry,
+			"limits.mjs": `
+				export function reader(value) { latest = value; return value + latest; }
+				globalThis.early = (() => { try { return reader(1); } catch { return "tdz"; } })();
+				let latest = 0;
+			`,
+		});
+		expect(opcodes).toContain("throwIfTdz");
+	});
+
 	it("drops the check in an importer although the owner calls out before initializing", () => {
 		const opcodes = readerOpcodes({
 			"entry.mjs": entry,

@@ -1,6 +1,7 @@
 "use strict";
 // Class instances that only their own fields observe, next to ones that escape or read
 // a field before its definition. Counts come from argv so Core cannot fold the loops.
+let unreadSink;
 const count = 2000 + process.argv.length;
 let work = 0;
 
@@ -447,6 +448,23 @@ function heldSettledScenario(n, swapAt, throwAt) {
 	return [total, local];
 }
 
+// The store to a module binding that nothing reads is dead, and the binding's accesses
+// inside the `try` body run under its handler.
+function storedUnread(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		try {
+			const settler = new Settler(i);
+			unreadSink = settler;
+			work = (work + (settler.index & 7)) | 0;
+			total = (total + settler.value) | 0;
+		} catch {
+			total = -1;
+		}
+	}
+	return total;
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
@@ -454,6 +472,7 @@ const allocationCases = {
 	"nested-settled": (n) => nestedSettledScenario(n)[0],
 	initialized: initializedFields,
 	"held-settled": (n) => heldSettledScenario(n, -1, -1)[0],
+	"stored-unread": storedUnread,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -481,4 +500,18 @@ if (allocationCase !== undefined) {
 	console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
 	console.log("held-settled", heldSettledScenario(count, -1, -1).join());
 	console.log("held-swapped", heldSettledScenario(count, count >> 1, count >> 2).join());
+	console.log("stored-unread", storedUnread(count), work);
 }
+
+// The module calls this writer before the binding's declaration runs, so it throws.
+function assignBeforeDeclaration(value) {
+	lateBinding = value;
+}
+let lateError = "none";
+try {
+	assignBeforeDeclaration(1);
+} catch (error) {
+	lateError = error.name;
+}
+let lateBinding = 0;
+if (allocationCase === undefined) console.log("late", lateError, lateBinding);
