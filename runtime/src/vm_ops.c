@@ -3640,9 +3640,10 @@ static inline bool mal_vm_constant_getter_try_read(MalValue getter, MalValue *ou
 static inline bool mal_vm_constant_getter_row_try_read(
     MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
-    return mal_value_is_native_function_object(ic->value) &&
-        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic) &&
-        mal_vm_constant_getter_try_read(ic->value, out);
+    MalValue getter;
+    return mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, &getter) &&
+        mal_value_is_native_function_object(getter) &&
+        mal_vm_constant_getter_try_read(getter, out);
 }
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
@@ -3676,10 +3677,11 @@ static inline bool mal_vm_native_getter_try_read(
 static inline bool mal_vm_native_getter_row_try_read(
     MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
+    MalValue getter;
     return ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
-        mal_value_is_native_function_object(ic->value) &&
-        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic) &&
-        mal_vm_native_getter_try_read(vm, ic->value, receiver, out);
+        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, &getter) &&
+        mal_value_is_native_function_object(getter) &&
+        mal_vm_native_getter_try_read(vm, getter, receiver, out);
 }
 
 /** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
@@ -3852,7 +3854,9 @@ mal_vm_property_try_load_static_mode(
         }
         // Only a native getter can be constant. A script getter's call belongs to the
         // miss path, which these noncollecting probes reach sooner by declining here.
-        if (!mal_value_is_native_function_object(ic->value)) {
+        if (!mal_value_is_native_function_object(ic->value) &&
+            (ic->poly_count != 2 ||
+             !mal_value_is_native_function_object(mal_ic_accessor_alternate_value(ic)))) {
             return (MalStaticPropertyProbeResult) {.hit = false};
         }
         MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_getter(vm, receiver, object, ic);
@@ -8432,16 +8436,15 @@ static bool mal_ic_try_record_missing(
 }
 
 /**
- * Admit a second receiver layout into an accessor row whose holder and accessor it
- * shares. Its chain joins the row's dependencies, so a mutation along either chain still
- * clears the whole row.
+ * Admit a second receiver layout into an accessor row, with the holder and accessor its
+ * own chain resolves. Its chain joins the row's dependencies, so a mutation along either
+ * chain still clears the whole row.
  */
 static bool mal_ic_try_extend_inherited_accessor(
     MalObject *object, MalValue key_value, MalObject *holder, MalValue accessor, u8 mode,
     MalInlineCache *ic
 ) {
     if (ic->mode != mode || ic->poly_count != 1 || ic->key != key_value ||
-        ic->proto_object[1] != holder || ic->value != accessor ||
         object->header.type != ic->receiver_type ||
         (object->shape == ic->shape && mal_object_prototype(object) == ic->proto_object[0])) {
         return false;
@@ -8452,6 +8455,7 @@ static bool mal_ic_try_extend_inherited_accessor(
     }
     ic->entry = (void *) object->shape;
     ic->proto_object[2] = mal_object_prototype(object);
+    mal_ic_set_accessor_alternate_value(ic, accessor);
     ic->poly_count = 2;
     return true;
 }
@@ -8833,8 +8837,8 @@ bool mal_vm_probe_accessor_read_miss(
         return false;
     }
     ic->prim_kind = refills;
-    *out = ic->value;
-    return true;
+    // The receiver may have joined the row as its second layout, with its own accessor.
+    return mal_vm_inherited_accessor_row_holds(receiver, key_value, ic, out);
 }
 
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
@@ -8849,7 +8853,7 @@ static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
  * own-slot row in place, as the shared value rows do for inherited data.
  */
 static const MalInlineCache *mal_vm_inherited_getter_stub_row(
-    const MalVm *vm, MalValue object_value, MalValue key_value
+    const MalVm *vm, MalValue object_value, MalValue key_value, MalValue *getter
 ) {
     if (vm->inherited_property_stub == nullptr ||
         !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT)) {
@@ -8860,7 +8864,7 @@ static const MalInlineCache *mal_vm_inherited_getter_stub_row(
         object->shape, mal_object_prototype(object), key_value)];
     for (int way = 0; way < 2; way++, row += MAL_INHERITED_STUB_CACHE_SET_COUNT) {
         if (row->mode == MAL_IC_MODE_INHERITED_GETTER &&
-            mal_vm_inherited_accessor_row_holds(object_value, key_value, row)) {
+            mal_vm_inherited_accessor_row_holds(object_value, key_value, row, getter)) {
             return row;
         }
     }
@@ -8877,9 +8881,8 @@ static __attribute__((noinline)) bool mal_vm_getter_row_try_load(
 ) {
     MalValue getter;
     if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
-        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic)) {
+        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &getter)) {
         MAL_PERF_COUNT(ic_load_inherited_getter_hits);
-        getter = ic->value;
     } else {
         // Own table keys never repeat a shaped key only while the shape is empty.
         const MalObject *object = ic->mode == MAL_IC_MODE_OWN_GETTER && key_value == ic->key
@@ -8914,8 +8917,9 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         return getter_value;
     }
     // The static miss front already probed the shared getter rows.
+    MalValue stub_getter;
     const MalInlineCache *getter_stub = static_probe_missed
-        ? nullptr : mal_vm_inherited_getter_stub_row(vm, object_value, key_value);
+        ? nullptr : mal_vm_inherited_getter_stub_row(vm, object_value, key_value, &stub_getter);
     if (getter_stub != nullptr &&
         mal_vm_getter_row_try_load(vm, object_value, key_value, getter_stub, &getter_value)) {
         return getter_value;
@@ -9488,10 +9492,12 @@ __attribute__((noinline)) MalValue MAL_PROFILE_PROPERTY_LOAD_HELPER(mal_vm_op_lo
     MalValue key_value = mal_value_from_string(vm->string_constant_atoms[atom]);
     // A class getter, which most getter rows hold, is called the way a compiled call site
     // calls it, before the row's frame for every other getter.
-    if (ic->mode == MAL_IC_MODE_INHERITED_GETTER && mal_value_is_function_object(ic->value) &&
-        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic)) {
+    MalValue getter;
+    if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
+        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &getter) &&
+        mal_value_is_function_object(getter)) {
         MAL_PERF_COUNT(ic_load_inherited_getter_hits);
-        MalCompletion completion = mal_vm_call_cached_checked(vm, ic->value, object_value, nullptr, 0);
+        MalCompletion completion = mal_vm_call_cached_checked(vm, getter, object_value, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
     MalValue result;
@@ -9501,11 +9507,9 @@ __attribute__((noinline)) MalValue MAL_PROFILE_PROPERTY_LOAD_HELPER(mal_vm_op_lo
         mal_vm_getter_row_try_load(vm, object_value, key_value, ic, &result)) {
         return result;
     }
-    const MalInlineCache *getter_stub = mal_vm_inherited_getter_stub_row(vm, object_value, key_value);
-    if (getter_stub != nullptr) {
+    if (mal_vm_inherited_getter_stub_row(vm, object_value, key_value, &getter) != nullptr) {
         MAL_PERF_COUNT(ic_load_inherited_getter_hits);
-        MalCompletion completion =
-            mal_vm_call_cached_checked(vm, getter_stub->value, object_value, nullptr, 0);
+        MalCompletion completion = mal_vm_call_cached_checked(vm, getter, object_value, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
     return mal_vm_op_load_property_ic_static_miss_general(
@@ -9632,10 +9636,11 @@ static void mal_vm_op_store_object_property_ic(
     MalValue value, bool strict, MalInlineCache *ic
 ) {
     MalObject *object = (MalObject *) mal_value_to_heap(object_value);
+    MalValue setter;
     if (ic->mode == MAL_IC_MODE_INHERITED_SETTER &&
-        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic)) {
+        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &setter)) {
         MAL_PERF_COUNT(ic_store_inherited_setter_hits);
-        MalCompletion completion = mal_vm_call_value(vm, ic->value, object_value, &value, 1);
+        MalCompletion completion = mal_vm_call_value(vm, setter, object_value, &value, 1);
         if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
         return;
     }
@@ -9782,10 +9787,11 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
     // Setter rows hit before key conversion; the caller has rooted its operands.
+    MalValue setter;
     if (ic->mode == MAL_IC_MODE_INHERITED_SETTER &&
-        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic)) {
+        mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &setter)) {
         MAL_PERF_COUNT(ic_store_inherited_setter_hits);
-        MalCompletion completion = mal_vm_call_value(vm, ic->value, object_value, &value, 1);
+        MalCompletion completion = mal_vm_call_value(vm, setter, object_value, &value, 1);
         if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
         return;
     }

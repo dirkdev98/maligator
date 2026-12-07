@@ -68,3 +68,51 @@ describe("inherited getter cache rows", () => {
 		expect(fills).toBeLessThan(rounds / 10);
 	}, 600_000);
 });
+
+describe("inherited accessor rows for overriding subclasses", () => {
+	const fixture = "tests/local/overridden-accessor-cache.js";
+	let expected: string;
+	beforeAll(() => {
+		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	});
+
+	it("call the accessor each receiver's chain resolves as either chain changes", () => {
+		for (const compiled of [true, false]) {
+			const binary = buildNativeBinary({
+				fixture,
+				name: `overridden-accessor-cache-${compiled ? "c" : "i"}`,
+				compiled,
+				outDir,
+			});
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+		}
+	}, 600_000);
+
+	it("keep one row for a site alternating between an accessor and its override", () => {
+		const binary = buildNativeBinary({
+			fixture,
+			name: "overridden-accessor-cache-perf",
+			compiled: true,
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		const invocation = resolveHarnessExecutionInvocation(binary);
+		const result = spawnSync(invocation.executable, invocation.args, {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+			timeout: scaledNativeRunTimeoutMs(120_000),
+		});
+		if (result.error !== undefined) throw result.error;
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toBe(expected);
+		const rounds = Number(/^overridden (\d+) rounds /m.exec(expected)?.[1]);
+		const stats = /^\[perf-ic-stats\] (.*)$/m.exec(result.stderr)?.[1] ?? "";
+		const counter = (name: string) =>
+			Number(new RegExp(`\\b${name}=(\\d+)`).exec(stats)?.[1]);
+		// A probe row that gave up on the second layout would send each of its reads
+		// through the site's generic load, and a setter row would refill on every switch.
+		expect(counter("load_inherited_getter_hits")).toBeLessThan(rounds / 10);
+		expect(counter("inherited_setter_fills")).toBeLessThan(rounds / 10);
+	}, 600_000);
+});

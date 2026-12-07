@@ -5467,14 +5467,33 @@ static inline const struct MalShape *mal_ic_accessor_alternate_shape(const MalIn
     return (const struct MalShape *) ic->entry;
 }
 
+static_assert(sizeof(((MalInlineCache *) nullptr)->poly_data) >= sizeof(MalValue),
+              "an accessor row keeps its alternate accessor in the payload bytes");
+
 /**
- * Whether an ordinary receiver still resolves `key` to the row's inherited accessor. A
- * row holds two receiver layouts (shape and first prototype) that reach the same
- * holder's accessor, such as instances of a class and of a subclass, so a site that
- * alternates between them keeps hitting.
+ * The accessor an inherited accessor row's second receiver layout resolves. Rows with
+ * registered dependencies leave the payload bytes unused, and this layout may reach a
+ * different holder, such as a subclass that overrides the accessor.
+ */
+static inline MalValue mal_ic_accessor_alternate_value(const MalInlineCache *ic) {
+    MalValue accessor;
+    memcpy(&accessor, ic->poly_data, sizeof(accessor));
+    return accessor;
+}
+
+static inline void mal_ic_set_accessor_alternate_value(MalInlineCache *ic, MalValue accessor) {
+    memcpy(ic->poly_data, &accessor, sizeof(accessor));
+}
+
+/**
+ * Whether an ordinary receiver still resolves `key` through the row's inherited
+ * accessor, and which one. A row holds two receiver layouts (shape and first
+ * prototype), such as instances of a class and of a subclass, each with the accessor its
+ * own chain resolved, so a site that alternates between them keeps hitting even when the
+ * subclass overrides the accessor.
  */
 static inline bool mal_vm_inherited_accessor_row_holds(
-    MalValue object_value, MalValue key_value, const MalInlineCache *ic
+    MalValue object_value, MalValue key_value, const MalInlineCache *ic, MalValue *accessor
 ) {
     // Admission already checked that this exact heap type uses ordinary property lookup.
     if (key_value != ic->key || !mal_value_is_object(object_value) ||
@@ -5484,9 +5503,16 @@ static inline bool mal_vm_inherited_accessor_row_holds(
     const MalObject *object = mal_value_to_object(object_value);
     if (mal_object_overflow_may_hold(object, key_value)) return false;
     const MalObject *prototype = mal_object_prototype(object);
-    return (object->shape == ic->shape && prototype == ic->proto_object[0]) ||
-        (ic->poly_count == 2 && object->shape == mal_ic_accessor_alternate_shape(ic) &&
-         prototype == ic->proto_object[2]);
+    if (object->shape == ic->shape && prototype == ic->proto_object[0]) {
+        *accessor = ic->value;
+        return true;
+    }
+    if (ic->poly_count == 2 && object->shape == mal_ic_accessor_alternate_shape(ic) &&
+        prototype == ic->proto_object[2]) {
+        *accessor = mal_ic_accessor_alternate_value(ic);
+        return true;
+    }
+    return false;
 }
 
 bool mal_vm_probe_accessor_read_miss(
@@ -5501,8 +5527,7 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
 ) {
     *out = MAL_VALUE_UNDEFINED;
     if (ic->mode == (setter ? MAL_IC_MODE_INHERITED_SETTER : MAL_IC_MODE_INHERITED_GETTER) &&
-        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic)) {
-        *out = ic->value;
+        mal_vm_inherited_accessor_row_holds(receiver, ic->key, ic, out)) {
         return true;
     }
     if (!setter && ic->mode == MAL_IC_MODE_SUPER_GETTER) {
