@@ -818,15 +818,10 @@ function privateArrayIndexIsInBounds(
 	const left = instructionOperand(fn, definition, 0);
 	const right = instructionOperand(fn, definition, 1);
 	if (left === undefined || right === undefined) return false;
-	const masked =
-		directNumberIndex(fn, left) === length - 1
-			? right
-			: directNumberIndex(fn, right) === length - 1
-				? left
-				: undefined;
+	// Bitwise AND with a Number constant either returns an int32 or throws before the read.
 	return (
-		masked !== undefined &&
-		(fn.valueRepresentation(masked) === "f64" || fn.valueRepresentation(masked) === "i32")
+		directNumberIndex(fn, left) === length - 1 ||
+		directNumberIndex(fn, right) === length - 1
 	);
 }
 
@@ -852,12 +847,12 @@ function instructionDominatesInstruction(
 	return false;
 }
 
-function privateFunctionArrayLoadTargets(
+function privateArrayLoadInputs(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	cfg: CoreControlFlow,
 	localTransfers: CoreProgramFlowLocalTransfers,
-): ReadonlyMap<CoreInstructionId, CoreCalleeTargets> {
+): ReadonlyMap<CoreInstructionId, ReadonlyArray<CoreValueId>> {
 	let roots: ReadonlyMap<CoreValueId, CoreValueId> | undefined;
 	const root = (value: CoreValueId): CoreValueId => {
 		roots ??= coreCanonicalValueRoots(fn, cfg);
@@ -866,7 +861,6 @@ function privateFunctionArrayLoadTargets(
 	interface Candidate {
 		readonly length: number;
 		readonly definitions: Map<number, CoreInstructionId>;
-		readonly targets: Map<number, CoreFunctionId>;
 		readonly loads: Array<CoreInstructionId>;
 		readonly receiverCalls: Array<CoreInstructionId>;
 		invalid: boolean;
@@ -891,7 +885,6 @@ function privateFunctionArrayLoadTargets(
 		candidates.set(root(value), {
 			length,
 			definitions: new Map(),
-			targets: new Map(),
 			loads: [],
 			receiverCalls: [],
 			invalid: false,
@@ -923,24 +916,16 @@ function privateFunctionArrayLoadTargets(
 				continue;
 			if (position === 0 && opcode === Op.defineProperty && operandCount === 3) {
 				const key = directNumberIndex(fn, fn.kernel.operandAt(operandStart + 1));
-				const target = coreDirectCreatedFunction(
-					fn,
-					fn.kernel.operandAt(operandStart + 2),
-				);
 				if (
 					key === undefined ||
 					key < 0 ||
 					key >= candidate.length ||
-					target === undefined ||
-					target >= program.functionCapacity ||
-					!program.function(target).metadata.lexicalThis ||
-					candidate.targets.has(key)
+					candidate.definitions.has(key)
 				) {
 					candidate.invalid = true;
 					continue;
 				}
 				candidate.definitions.set(key, instruction);
-				candidate.targets.set(key, target);
 				continue;
 			}
 			if (position === 0 && opcode === Op.loadProperty && operandCount === 2) {
@@ -965,11 +950,11 @@ function privateFunctionArrayLoadTargets(
 		}
 	}
 
-	const result = new Map<CoreInstructionId, CoreCalleeTargets>();
+	const result = new Map<CoreInstructionId, ReadonlyArray<CoreValueId>>();
 	for (const candidate of candidates.values()) {
 		if (
 			candidate.invalid ||
-			candidate.targets.size !== candidate.length ||
+			candidate.definitions.size !== candidate.length ||
 			candidate.loads.length === 0
 		)
 			continue;
@@ -993,17 +978,23 @@ function privateFunctionArrayLoadTargets(
 			})
 		)
 			continue;
-		const targets = [...new Set(candidate.targets.values())].sort(
-			(left, right) => left - right,
+		const inputs = [...candidate.definitions.values()].map((instruction) =>
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction) + 2),
 		);
-		if (targets.length < 2 || targets.length > CORE_CALLEE_TARGET_CAP) continue;
-		const closed = Object.freeze({
-			functions: Object.freeze(targets),
-			anyScript: false,
-			opaque: false,
-			nonCallable: false,
-		});
-		for (const load of candidate.loads) result.set(load, closed);
+		// A method call exposes the array as this unless every loaded function ignores its receiver.
+		if (
+			candidate.receiverCalls.length > 0 &&
+			!inputs.every((value) => {
+				const target = coreDirectCreatedFunction(fn, value);
+				return (
+					target !== undefined &&
+					program.hasFunction(target) &&
+					program.function(target).metadata.lexicalThis
+				);
+			})
+		)
+			continue;
+		for (const load of candidate.loads) result.set(load, inputs);
 	}
 	return result;
 }
@@ -1214,20 +1205,26 @@ function analyzeFunctionTargets(
 	const values = Array<CoreCalleeTargets>(fn.valueCapacity).fill(
 		CORE_CALLEE_TARGETS_BOTTOM,
 	);
-	const privateArrayLoads = privateFunctionArrayLoadTargets(
-		program,
-		fn,
-		cfg,
-		localTransfers,
-	);
+	const privateArrayLoads = privateArrayLoadInputs(program, fn, cfg, localTransfers);
 	const queue: Array<CoreBlockId> = [];
 	const queued = new Uint8Array(fn.blockCapacity);
 	let activeBlock: CoreBlockId | undefined;
 	const returnInputs = new Map<CoreFunctionId, CoreCalleeTargets>();
 	const recordReads = coreRecordFieldReads(fn, () => cfg);
-	const recordObservers = new Map<CoreValueId, Set<CoreBlockId>>();
-	for (const [instruction, read] of recordReads) {
+	const loadObservers = new Map<CoreValueId, Set<CoreBlockId>>();
+	const observeLoad = (
+		instruction: CoreInstructionId,
+		inputs: ReadonlyArray<CoreValueId>,
+	): void => {
 		const block = fn.instructionBlock(instruction);
+		for (const value of inputs) {
+			let observers = loadObservers.get(value);
+			if (observers === undefined) loadObservers.set(value, (observers = new Set()));
+			observers.add(block);
+		}
+	};
+	for (const [load, inputs] of privateArrayLoads) observeLoad(load, inputs);
+	for (const [instruction, read] of recordReads) {
 		const inputs = (read.writes ?? []).map((write) => write.value);
 		for (const producer of read.producers) {
 			const transfer = fn.registry.byId(fn.instructionOpcode(producer)).callTransfer;
@@ -1237,11 +1234,7 @@ function analyzeFunctionTargets(
 					: instructionOperand(fn, producer, transfer.calleeOperand);
 			if (input !== undefined) inputs.push(input);
 		}
-		for (const value of inputs) {
-			let observers = recordObservers.get(value);
-			if (observers === undefined) recordObservers.set(value, (observers = new Set()));
-			observers.add(block);
-		}
+		observeLoad(instruction, inputs);
 	}
 	const readReturnSummary = (target: CoreFunctionId) => {
 		const summary = returnSummary(target);
@@ -1280,7 +1273,7 @@ function analyzeFunctionTargets(
 		if (coreCalleeTargetsEqual(current, joined)) return false;
 		values[value] = joined;
 		// Memory alternatives can flow backwards across a loop within this block.
-		for (const block of recordObservers.get(value) ?? []) enqueue(block);
+		for (const block of loadObservers.get(value) ?? []) enqueue(block);
 		for (
 			let use = fn.kernel.valueFirstUse(value);
 			use >= 0;
@@ -1398,7 +1391,10 @@ function analyzeFunctionTargets(
 						? CORE_CALLEE_TARGETS_OPEN
 						: (cells.get(key) ?? CORE_CALLEE_TARGETS_BOTTOM);
 			} else if (opcode === Op.loadProperty && privateArrayLoads.has(instruction)) {
-				resultTargets = privateArrayLoads.get(instruction)!;
+				resultTargets = CORE_CALLEE_TARGETS_BOTTOM;
+				for (const element of privateArrayLoads.get(instruction)!) {
+					resultTargets = joinCoreCalleeTargets(resultTargets, values[element]!);
+				}
 			} else if (opcode === Op.loadPropertyStatic || opcode === Op.loadProperty) {
 				const receiver = instructionOperand(fn, instruction, 0);
 				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
@@ -1430,10 +1426,7 @@ function analyzeFunctionTargets(
 					// dispatch keeps a function-index guard with a generic fallback.
 					const initializer = literalFieldInitializer(fn, receiver, stringIndex);
 					if (initializer !== undefined) {
-						let observers = recordObservers.get(initializer);
-						if (observers === undefined)
-							recordObservers.set(initializer, (observers = new Set()));
-						observers.add(block);
+						observeLoad(instruction, [initializer]);
 						const initial = values[initializer]!;
 						if (initial.functions.length > 0 && !initial.anyScript)
 							resultTargets = joinCoreCalleeTargets(initial, CORE_CALLEE_TARGETS_OPAQUE);

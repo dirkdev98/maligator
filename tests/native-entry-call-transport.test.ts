@@ -5,6 +5,7 @@ import {
 	deserializeCompilerArtifact,
 	serializeCompilerArtifact,
 } from "../src/compiler/target/compiler-artifact-codec.ts";
+import { nativeVariantContract } from "../src/compiler/target/lower-native-storage.ts";
 import {
 	readRuntimeImage,
 	readRuntimeFunction,
@@ -358,5 +359,24 @@ describe("specialized call graph metadata transport", () => {
 		const bytes = serializeCompilerArtifact(callGraphImage());
 		bytes[firstOverrideOffset(bytes) + offset] = value;
 		expect(() => deserializeCompilerArtifact(bytes)).toThrow(/call (override|guard)/);
+	});
+});
+
+it("preserves the other guarded targets when a variant selects a scalar entry", () => {
+	const caller = callGraphImage().native.functions[0]!;
+	const entry = caller.directEntries[0]!;
+	const numeric = nativeVariantContract(
+		{
+			...caller,
+			instructions: [{ kind: "call", guardedFunctionIndices: [2, 1] }, undefined],
+		},
+		{
+			...entry,
+			callOverrides: [{ instructionIp: 0, functionIndex: 1, entryId: 0, guarded: true }],
+		},
+	);
+	expect(numeric.instructions[0]).toMatchObject({
+		guardedFunctionIndices: [1, 2],
+		directEntryId: 0,
 	});
 });

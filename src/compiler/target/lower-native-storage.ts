@@ -1049,10 +1049,15 @@ export function nativeVariantContract(
 	}
 	for (const call of entry.callOverrides ?? []) {
 		const canonical = instructions[call.instructionIp];
+		const guards =
+			canonical?.kind === "call" ? canonical.guardedFunctionIndices : undefined;
+		const otherGuards = guards?.includes(call.functionIndex)
+			? guards.filter((target) => target !== call.functionIndex)
+			: [];
 		instructionOverrides![call.instructionIp] = {
 			kind: "call",
 			...(call.guarded
-				? { guardedFunctionIndices: [call.functionIndex] }
+				? { guardedFunctionIndices: [call.functionIndex, ...otherGuards] }
 				: { directFunctionIndex: call.functionIndex }),
 			directEntryId: call.entryId,
 			...(canonical?.kind === "call" &&

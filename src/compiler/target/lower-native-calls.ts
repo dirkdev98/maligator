@@ -118,9 +118,11 @@ function selectTransports(
 			const fieldEntry = fieldCall?.entries.find(
 				(entry) => entry.functionIndex === functionIndex,
 			);
+			// A guarded variant places the target of its scalar ABI first. Other guards
+			// retain their canonical argument and return transports.
 			const entryId =
 				fieldEntry?.entryId ??
-				((call.guardedFunctionIndices?.length ?? 1) === 1
+				((call.guardedFunctionIndices?.[0] ?? call.directFunctionIndex) === functionIndex
 					? call.directEntryId
 					: undefined);
 			if (entryId === undefined) continue;

@@ -2736,6 +2736,48 @@ describe("bounded Core cross-call transforms", () => {
 		).toHaveLength(4);
 	});
 
+	it("tracks both named functions selected from a private callback array", () => {
+		const source = `function first(i) { if ((i & 65535) === 65535) throw 3; return (i ^ 37) & 255; }
+				 function second(i) { return (i + 37) & 255; }
+				 function sample(iterations, callback) {
+					let sum = 0;
+					for (let i = 0; i < iterations; i++) {
+						try { sum += callback(i); } catch (e) { sum -= e; }
+					}
+					return sum;
+				 }
+				 const table = [first, second];
+				 const chosen = table[globalThis.selector & 1];
+				 globalThis.result = sample(globalThis.count, chosen);`;
+		const sourcePath = "private-callbacks.mjs";
+		const image = compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(source, sourcePath, parseModule(source)),
+			{
+				facts: withProgramClosure(
+					compilerProgramFactsFromConfig(
+						resolveBuildConfig({
+							engine: { eval: false, primordials: "locked", realms: false },
+						}),
+					),
+					programClosureCertificate({ kind: "whole-program", entry: sourcePath }, [], []),
+				),
+			},
+		);
+		const name = (index: number) =>
+			String.fromCharCode(
+				...(image.runtime.stringConstants[
+					image.runtime.functions[index]!.nameStringIndex
+				] ?? []),
+			);
+		const sample = image.native.functions.find(
+			(fn) => name(fn.functionIndex) === "sample",
+		)!;
+		const targets = sample.instructions.flatMap((site) =>
+			site?.kind === "call" ? (site.guardedFunctionIndices ?? []) : [],
+		);
+		expect(targets.map(name).sort()).toEqual(["first", "second"]);
+	});
+
 	it("keeps private arrays of receiver-observing functions on generic dispatch", () => {
 		let optimized: CoreProgram | undefined;
 		compileSemanticProgramToProgramImage(
