@@ -464,6 +464,25 @@ it("replays a helper-calling scaffolded read and helper recipe with its recorded
 	);
 });
 
+it("replays a helper-calling scaffolded read, seven-receiver, three-operation recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		782112701,
+		[
+			32, 2, 1, 0, 31, 2, 3, 0, 1, 1, 4, 5, 4, 2, 7, 25, 0, 69, 0, 2, 1, 3, 0, 0, 32, 2,
+			42, 0, 0, 0, 1, 1, 1, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"right read in do-while inside sibling-closures, third read in scaffolded-30-calls, called via receivers-7, with array-literal work, consumed by truthiness, with comma-sequence expressions, carrying changing-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"b0b7f5e92289609b3083cb1286b07647133ba9d2bb446c826c5d2cc2d6c09895",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"a6581b80a8cb6ab24f10f5a4f3315f7052a82d59800c9a22fbc2903f55f5d6b9",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(
@@ -502,6 +521,8 @@ it("draws each kind of scaffolding and receiver sites up to the program size ste
 	expect(Object.fromEntries(largest)).toEqual({
 		scaffolded: programSize.scaffoldingStatements,
 		"scaffolded-calls": programSize.scaffoldingStatements,
+		"scaffolded-mixed": programSize.scaffoldingStatements,
+		"scaffolded-calls-mixed": programSize.scaffoldingStatements,
 		receivers: programSize.receiverTypes,
 	});
 });
@@ -653,15 +674,16 @@ function scaffoldingChecksum(
 		checksum();`) as unknown;
 }
 
-it.each([
-	{ kind: "read context", calls: false },
-	{ kind: "read context", calls: true },
-	{ kind: "call path", calls: false },
-	{ kind: "call path", calls: true },
-])(
-	"adds the same scaffolding checksum through a $kind when its read throws, with calls $calls",
-	({ kind, calls }) => {
-		const size = { statements: 15, receivers: 5, calls };
+it.each(
+	["read context", "call path"].flatMap((kind) =>
+		[false, true].flatMap((calls) =>
+			[false, true].map((mixed) => ({ kind, calls, mixed })),
+		),
+	),
+)(
+	"adds the same scaffolding checksum through a $kind when its read throws, with calls $calls and mixed $mixed",
+	({ kind, calls, mixed }) => {
+		const size = { statements: 15, receivers: 5, calls, mixed };
 		const checksum = scaffoldingChecksum(
 			kind,
 			size,
@@ -693,10 +715,23 @@ const callingSeed = 1576117052;
 
 it("names helper-calling scaffolding in the shape until its choice is zeroed", () => {
 	const program = generate(callingSeed);
-	const recipe = program.choices.with(program.shapeChoices!.at(-1)!, 0);
+	const recipe = program.choices.with(program.shapeChoices!.at(-2)!, 0);
 	expect(program.shape).toContain("scaffolded-35-calls");
 	expect(generate(callingSeed, recipe).shape).toBe(
 		program.shape!.replaceAll("-35-calls", "-35"),
+	);
+});
+
+const mixedSeed = seedFor((p) => /scaffolded(?:-helper)?-\d+-mixed/.test(p.shape!));
+
+it("restores int32-only scaffolding when the mixed-representation choice is zeroed", () => {
+	const program = generate(mixedSeed);
+	const slot = program.shapeChoices!.at(-1)!;
+	const zeroed = generate(mixedSeed, program.choices.with(slot, 0));
+	expect(program.shape).toContain("-mixed");
+	expect(zeroed.shape).toBe(program.shape!.replaceAll("-mixed", ""));
+	expect(programText(zeroed)).toBe(
+		programText(generate(mixedSeed, program.choices.slice(0, slot))),
 	);
 });
 

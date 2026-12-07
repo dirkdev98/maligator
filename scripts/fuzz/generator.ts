@@ -3991,6 +3991,8 @@ export interface ScaffoldSize {
 	receivers: number;
 	// Whether the statements nothing else reads call small helpers instead.
 	calls?: boolean;
+	// Whether the statements move values between representations.
+	mixed?: boolean;
 }
 const smallestScaffold: ScaffoldSize = {
 	statements: scaffoldingSizes[0]!,
@@ -4013,6 +4015,49 @@ const scaffoldingKinds: ReadonlyArray<(k: number, index: string, mix: string) =>
     }`,
 	];
 
+// The same groups, written the way application code moves values between representations:
+// a double accumulator with fractional steps folded back into the int32 checksum, a value
+// that is an int32 on some passes and a fraction or `-0` on others, a record whose shape
+// depends on the counter so the later statements read two or three shapes at one site, a
+// closure created and called in the bounded loop, a template literal over a fraction or
+// an integer compared to a string, and a record thrown and caught on some passes. The
+// template is compared rather than measured: Maligator builds the whole string to read its
+// `length`, which on its own passed the warm slowdown bar.
+const mixedScaffoldingKinds: ReadonlyArray<
+	(k: number, index: string, mix: string) => string
+> = [
+	(k, index) =>
+		`${k ? "" : `let ctxReal = (${index} & 7) * 0.25;\n    `}ctxReal = ctxReal * 0.5 + (${index} & 3) * 0.75 + ${(k % 4) * 0.125};
+    ctxAcc = (ctxAcc + ctxReal * 8) | 0;`,
+	(k, index) =>
+		`const ctxValue${k} = (${index} + ${k}) & 1 ? (ctxAcc & 15) - 7 : (ctxAcc & 7) * -0.5;
+    ctxAcc = (ctxAcc + (ctxValue${k} === 0 && 1 / ctxValue${k} < 0 ? ${k} : ctxValue${k} * 2.5)) | 0;`,
+	(k, index) => `const ctxShape${k} = (${index} + ${k}) & 3;
+    const ctxRecord${k} =
+      ctxShape${k} === 0
+        ? { low: ctxAcc & 15, high: (ctxAcc >>> 4) & 15 }
+        : ctxShape${k} === 1
+          ? { high: (ctxAcc >>> 4) & 15, low: ctxAcc & 15 }
+          : { low: ctxAcc & 15, high: (ctxAcc >>> 4) & 15, wide: true };`,
+	(k) => `for (let ctxK = 0; ctxK < ${2 + (k % 3)}; ctxK++) {
+      const ctxStep = (acc) => (acc * 3 + ctxK + ctxRecord${k - 1}.low) | 0;
+      ctxAcc = ctxStep(ctxAcc);
+    }`,
+	(k, index, mix) => `switch ((ctxAcc + ${index}) & 3) {
+      case 0: ctxAcc = \`\${(ctxAcc & 3) * 0.5}:\${${index} & 1}\` === "1.5:1" ? (ctxAcc + ${k}) | 0 : (ctxAcc ^ ${k * 3}) | 0; break;
+      case 1: ctxAcc = (ctxAcc - ctxRecord${k - 2}.high) | 0; break;
+      case 2:
+        try {
+          if (ctxAcc & 8) throw ctxRecord${k - 2};
+          ctxAcc = (ctxAcc + ${k}) | 0;
+        } catch (ctxThrown) {
+          ctxAcc = (ctxAcc ^ ctxThrown.low) | 0;
+        }
+        break;
+      default: ctxAcc = ${mix}(ctxAcc, ${k});
+    }`,
+];
+
 // Bodies of distinct helpers that `calls` scaffolding calls in turn. Each stays loop-free
 // and small enough for Core to inline on its own, so the inlines add up in the one
 // scaffolded caller: from 30 statements they pass Core's per-caller budget for generated
@@ -4032,17 +4077,22 @@ const replaceableKinds = 2;
  * Deterministic work that makes the enclosing function too big to inline: branches over
  * a counter, local records, a short bounded loop and a call to `mix`, a nested helper
  * `scaffoldMix` declares, or with `calls`, calls to the distinct step helpers it also
- * declares. It reads only `index` and its own locals and folds into `ctxAcc`, which the
- * caller declares and observes.
+ * declares, and with `mixed`, the same groups over mixed representations. It reads only
+ * `index` and its own locals and folds into `ctxAcc`, which the caller declares and
+ * observes.
  */
 function scaffolding(size: ScaffoldSize, index: string, mix: string) {
+	const kinds = size.mixed ? mixedScaffoldingKinds : scaffoldingKinds;
 	return Array.from({ length: size.statements }, (_, k) => {
-		const kind = k % scaffoldingKinds.length;
-		if (!size.calls || kind >= replaceableKinds)
-			return scaffoldingKinds[kind]!(k, index, mix);
-		const call = Math.floor(k / scaffoldingKinds.length) * replaceableKinds + kind;
+		const kind = k % kinds.length;
+		if (!size.calls || kind >= replaceableKinds) return kinds[kind]!(k, index, mix);
+		const call = Math.floor(k / kinds.length) * replaceableKinds + kind;
 		return `ctxAcc = ${mix}Step${call % scaffoldingSteps.length}(ctxAcc, ${k} + (${index} & 3));`;
 	}).join("\n    ");
+}
+
+function scaffoldingLabel(size: ScaffoldSize) {
+	return `${size.statements}${size.calls ? "-calls" : ""}${size.mixed ? "-mixed" : ""}`;
 }
 
 function scaffoldMix(mix: string, size: ScaffoldSize) {
@@ -4584,7 +4634,7 @@ export const readContexts: ReadonlyArray<ReadContext> = [
 	{
 		// The scaffolding runs before the operation, so a read that throws still adds it.
 		name: "scaffolded",
-		label: (size) => `scaffolded-${size.statements}${size.calls ? "-calls" : ""}`,
+		label: (size) => `scaffolded-${scaffoldingLabel(size)}`,
 		observe: "ctxScaffolded",
 		render: (before, operation, size = smallestScaffold) => `let ctxScaffolded = 0;
   ${scaffoldMix("ctxReadMix", size)}
@@ -5020,7 +5070,7 @@ export const callPaths: ReadonlyArray<CallPath> = [
 	{
 		// The helper's scaffolding runs before the read, so a read that throws still adds it.
 		name: "scaffolded-helper",
-		label: (size) => `scaffolded-helper-${size.statements}${size.calls ? "-calls" : ""}`,
+		label: (size) => `scaffolded-helper-${scaffoldingLabel(size)}`,
 		work: true,
 		setup: (targets, _, size = smallestScaffold) => `${scaffoldMix("ctxPathMix", size)}
   ${targets
@@ -5931,6 +5981,11 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	if (recipe?.length !== choices.length) {
 		shapeChoices.push(choices.length);
 		size = { ...size, calls: chooseShape([false, true]) };
+	}
+	// Stored recipes from generators without mixed-representation scaffolding end here.
+	if (recipe?.length !== choices.length) {
+		shapeChoices.push(choices.length);
+		size = { ...size, mixed: chooseShape([false, true]) };
 	}
 	// An added operation never brings dynamically compiled code, another realm, a
 	// resource, modules or an import binding another operation declares differently:
