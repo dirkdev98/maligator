@@ -1,6 +1,7 @@
 import { unconfinedDynamicCode } from "../shared/compiler-facts.ts";
 import {
 	COMPILER_VALUE_KIND_NUMBER,
+	COMPILER_VALUE_KIND_OBJECT,
 	COMPILER_VALUE_KIND_UNDEFINED,
 	COMPILER_NUMERIC_BINARY_OPERATORS,
 	COMPILER_NUMERIC_UNARY_OPERATORS,
@@ -67,11 +68,11 @@ interface GeneratorShape {
 export interface CoreGeneratorFusion extends Protocol, GeneratorShape {
 	readonly target: CoreFunctionId;
 	/**
-	 * Mutable primordials keep the original protocol as a twin that a guard selects
-	 * at loop entry; `state` is then the generator state the fused path threads
-	 * through the twin's iterations.
+	 * Runtime type or protocol guards select the original traversal at loop entry.
+	 * The fused path threads `state` through the shared consumer header.
 	 */
 	readonly guarded: boolean;
+	readonly numberGuards: ReadonlyArray<CoreValueId>;
 	readonly state: ReadonlyArray<CoreValueId>;
 	readonly versions: ReadonlyArray<{
 		readonly function: CoreFunctionId;
@@ -692,6 +693,7 @@ function provePrivateInvocations(
 	target: CoreFunctionId,
 	kind: KindQuery,
 ): boolean {
+	const strict = program.function(target).metadata.strict;
 	const pending: Array<Alias> = [...(index.creations.get(target) ?? [])];
 	if (pending.length === 0) return false;
 	const seen = new Set<string>(),
@@ -756,9 +758,15 @@ function provePrivateInvocations(
 				attrs.construct ||
 				inputs.length !== program.function(target).parameterCount + 2 ||
 				kind(id, inputs[1]!) !== COMPILER_VALUE_KIND_UNDEFINED ||
-				inputs
-					.slice(2)
-					.some((argument) => kind(id, argument) !== COMPILER_VALUE_KIND_NUMBER)
+				inputs.slice(2).some((argument) => {
+					const mask = kind(id, argument);
+					// Coercion in an unfused sloppy invocation can expose the generator
+					// through Function.caller, including its private prototype.
+					return (
+						(mask & COMPILER_VALUE_KIND_NUMBER) === 0 ||
+						(!strict && (mask & COMPILER_VALUE_KIND_OBJECT) !== 0)
+					);
+				})
 			)
 				return false;
 			if (!twin) {
@@ -793,7 +801,7 @@ export function coreGeneratorFusion(
 		caller.instructionAttributes(call)[CORE_GENERATOR_FUSION_TWIN_ATTRIBUTE] === true
 	)
 		return undefined;
-	const guarded = context.facts.world.primordialPolicy !== "locked";
+
 	const target = coreCalleeTargetsSingleFunction(
 		summaries.targets.targets(caller.id, operands(caller, call)[0]!),
 	);
@@ -845,6 +853,15 @@ export function coreGeneratorFusion(
 		)
 	)
 		return undefined;
+	const numberGuards = [
+		...new Set(
+			arguments_.filter(
+				(argument) => kind(caller.id, argument) !== COMPILER_VALUE_KIND_NUMBER,
+			),
+		),
+	];
+	const guarded =
+		context.facts.world.primordialPolicy !== "locked" || numberGuards.length > 0;
 	const state = guarded ? threadedState(generator, shape) : [];
 	if (
 		guarded &&
@@ -862,6 +879,7 @@ export function coreGeneratorFusion(
 		...shape,
 		target,
 		guarded,
+		numberGuards,
 		state,
 		versions: [...program.functionIds()].map((id) => ({
 			function: id,
@@ -871,6 +889,7 @@ export function coreGeneratorFusion(
 		dataVersion: program.programVersion("data"),
 		cost:
 			shape.instructions.length +
+			2 * numberGuards.length +
 			parameters(caller, consumer.header).length * shape.blocks.length +
 			(guarded
 				? (state.length + 1) * shape.blocks.length + 16 + 12 * consumer.closes.length
@@ -1191,11 +1210,8 @@ export function applyCoreGeneratorFusion(
 }
 
 /*
- * Mutable primordials guard the fusion as a guarded iteration (see
- * core-guarded-iteration.ts): the generator-protocol protector covers
- * %GeneratorPrototype% and %IteratorPrototype%, so while it holds at the call, the
- * fused body replaces the call, GetIterator and every step; otherwise the original
- * ones run as the twin, chosen once per loop and re-dispatched at the back edge.
+ * Fusion requires numeric arguments and an intact generator protocol. If either
+ * guard fails at entry, the original call, GetIterator and step drive the loop.
  * Fused and twin steps meet at the consumer header, which therefore carries the
  * threaded generator state and the number of values consumed so far.
  *
@@ -1260,6 +1276,7 @@ function applyGuardedGeneratorFusion(
 		edits,
 		[plan.call, plan.get],
 		"generator-protocol",
+		plan.numberGuards,
 	);
 
 	// Everything the fused path needs before its first block is defined once in the

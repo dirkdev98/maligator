@@ -151,9 +151,39 @@ function coercion() {
 	return { checksum, events };
 }
 
+function* range(start, limit) {
+	for (let index = 0; index < limit; ++index) yield start + index;
+}
+
+function dynamicArguments() {
+	const events = [];
+	const observed = {
+		valueOf() {
+			events.push("coerce");
+			return 2;
+		},
+	};
+	function drain(start, limit) {
+		for (const value of range(start, limit)) {
+			events.push(value);
+			if (value === 3) break;
+		}
+	}
+	drain(1, 3);
+	drain(observed, 4);
+	drain(2, observed);
+	try {
+		drain(1, Symbol());
+	} catch (error) {
+		events.push(error.name);
+	}
+	return events;
+}
+
 console.log(
 	JSON.stringify({
 		traversal: traversal(),
+		dynamicArguments: dynamicArguments(),
 		sentValues: sentValues(),
 		exceptions: exceptions(),
 		consumerExceptions: consumerExceptions(),

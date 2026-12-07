@@ -117,6 +117,7 @@ export function splitGuardedIterationEntry(
 	edits: CoreGuardedIterationEdits,
 	twin: ReadonlyArray<CoreInstructionId>,
 	family: GuardedSemanticEpochFamily,
+	numberGuards: ReadonlyArray<CoreValueId> = [],
 ): CoreGuardedIterationEntry {
 	const get = twin[twin.length - 1]!;
 	const block = fn.instructionBlock(get);
@@ -183,13 +184,32 @@ export function splitGuardedIterationEntry(
 		},
 		sourcePosition,
 	});
-	const holds = emit(block, "guardSemanticEpoch", [], { family }, "boolean");
-	const absent = emit(block, "createUndefined", [], {}, "boxed");
+	let guarded = block;
+	for (const argument of numberGuards) {
+		const [nextGuard] = createBlocks(fn, editor, edits, block, [[]]);
+		const numeric = emit(
+			guarded,
+			"typeofCompare",
+			[argument],
+			{ expected: "number", negated: false },
+			"boolean",
+		);
+		editor.setTerminator(guarded, {
+			kind: "branch",
+			condition: numeric,
+			consequent: { block: nextGuard!, arguments: [] },
+			alternate: { block: twinEntry!, arguments: [] },
+			sourcePosition,
+		});
+		guarded = nextGuard!;
+	}
+	const holds = emit(guarded, "guardSemanticEpoch", [], { family }, "boolean");
+	const absent = emit(guarded, "createUndefined", [], {}, "boxed");
 	const absentAs = (representation: CoreRepresentation) =>
 		representation === "boxed"
 			? absent
-			: emit(block, "move", [absent], {}, representation);
-	editor.setTerminator(block, {
+			: emit(guarded, "move", [absent], {}, representation);
+	editor.setTerminator(guarded, {
 		kind: "branch",
 		condition: holds,
 		consequent: {
@@ -197,7 +217,7 @@ export function splitGuardedIterationEntry(
 			arguments: [
 				absentAs(iteratorRepresentation),
 				absentAs(nextRepresentation),
-				emit(block, "createBoolean", [], { value: true }, "boolean"),
+				emit(guarded, "createBoolean", [], { value: true }, "boolean"),
 			],
 		},
 		alternate: { block: twinEntry!, arguments: [] },

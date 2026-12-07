@@ -15,9 +15,20 @@ function loops(count: number): string {
 }
 
 describe("private generator fusion", () => {
+	const runtimeTraversal =
+		"for (const value of sequence(globalThis.input)) checksum += value;";
+
 	it("fuses a numeric generator consumed only by for-of", () => {
 		expect(fusionCount()).toBeGreaterThan(0);
 	});
+	it("guards a numeric traversal whose argument is only known at runtime", () => {
+		expect(fusionCount(sequence, runtimeTraversal)).toBe(1);
+	});
+
+	it("keeps the protocol when sloppy argument coercion could expose the generator", () => {
+		expect(fusionCount(sequence, runtimeTraversal, "", {}, "main.cjs")).toBe(0);
+	});
+
 	it("fuses independent traversals with continue and break", () => {
 		expect(
 			fusionCount(

@@ -50,6 +50,10 @@ describe.each([
 			scenario: "traversal",
 			behavior: "preserves repeated traversal, continue and break",
 		},
+		{
+			scenario: "dynamicArguments",
+			behavior: "preserves coercion and early exit for mixed generator arguments",
+		},
 		{ scenario: "sentValues", behavior: "resumes ordinary iteration with undefined" },
 		{
 			scenario: "exceptions",
