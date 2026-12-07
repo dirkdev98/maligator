@@ -71229,7 +71229,7 @@
 		{
 			"id": "[\"Array.prototype.pop\",\"length\"]",
 			"owner": "Array.prototype.pop",
-			"ownerPaths": ["Array.prototype.pop"],
+			"ownerPaths": ["Array.prototype.pop", "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"],
 			"key": "length",
 			"kind": "data",
 			"operations": [],
@@ -71239,7 +71239,7 @@
 		{
 			"id": "[\"Array.prototype.pop\",\"name\"]",
 			"owner": "Array.prototype.pop",
-			"ownerPaths": ["Array.prototype.pop"],
+			"ownerPaths": ["Array.prototype.pop", "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -79788,7 +79788,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].set\",\"length\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].set",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].set"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].set",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET"
+			],
 			"key": "length",
 			"kind": "data",
 			"operations": [],
@@ -79798,7 +79801,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].set\",\"name\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].set",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].set"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].set",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -182370,7 +182376,7 @@
 		{
 			"id": "[\"Array.prototype.pop\",\"<call>\"]",
 			"owner": "Array.prototype.pop",
-			"ownerPaths": ["Array.prototype.pop"],
+			"ownerPaths": ["Array.prototype.pop", "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"],
 			"key": "<call>",
 			"kind": "call",
 			"operations": ["Array.prototype.pop"],
@@ -182380,7 +182386,7 @@
 		{
 			"id": "[\"Array.prototype.pop\",\"<construct>\"]",
 			"owner": "Array.prototype.pop",
-			"ownerPaths": ["Array.prototype.pop"],
+			"ownerPaths": ["Array.prototype.pop", "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Array.prototype.pop"],
@@ -193121,7 +193127,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].set\",\"<call>\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].set",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].set"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].set",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET"
+			],
 			"key": "<call>",
 			"kind": "call",
 			"operations": ["Int8Array.prototype.[[Prototype]].set"],
@@ -193131,7 +193140,10 @@
 		{
 			"id": "[\"Int8Array.prototype.[[Prototype]].set\",\"<construct>\"]",
 			"owner": "Int8Array.prototype.[[Prototype]].set",
-			"ownerPaths": ["Int8Array.prototype.[[Prototype]].set"],
+			"ownerPaths": [
+				"Int8Array.prototype.[[Prototype]].set",
+				"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET"
+			],
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["Int8Array.prototype.[[Prototype]].set"],
@@ -298481,6 +298493,16 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_PROTOTYPE_POP\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP",
+			"kind": "binding",
+			"operations": ["Array.prototype.pop"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -301297,6 +301319,16 @@
 			"key": "MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE",
 			"kind": "binding",
 			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET",
+			"kind": "binding",
+			"operations": ["Int8Array.prototype.[[Prototype]].set"],
 			"task": "N-06",
 			"decisions": []
 		},

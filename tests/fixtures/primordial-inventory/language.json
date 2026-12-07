@@ -1114,7 +1114,7 @@
 				["length", 0, ["bits", "fff8000000000000"], -1, -1],
 				["name", 0, ["string", "pop"], -1, -1]
 			],
-			["Array.prototype.pop"]
+			["Array.prototype.pop", "MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"]
 		],
 		[
 			"Array.prototype.push",
@@ -3964,7 +3964,7 @@
 				["length", 0, ["bits", "fff8000000000001"], -1, -1],
 				["name", 0, ["string", "set"], -1, -1]
 			],
-			["Int8Array.prototype.[[Prototype]].set"]
+			["Int8Array.prototype.[[Prototype]].set", "MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET"]
 		],
 		[
 			"Int8Array.prototype.[[Prototype]].slice",
@@ -12767,6 +12767,7 @@
 		["MAL_INTRINSIC_ARRAY_PROTOTYPE_INDEX_OF", 91],
 		["MAL_INTRINSIC_ARRAY_PROTOTYPE_LAST_INDEX_OF", 94],
 		["MAL_INTRINSIC_ARRAY_PROTOTYPE_MAP", 95],
+		["MAL_INTRINSIC_ARRAY_PROTOTYPE_POP", 96],
 		["MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH", 97],
 		["MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES", 112],
 		["MAL_INTRINSIC_ASYNC_DISPOSABLE_STACK_CONSTRUCTOR", 131],
@@ -13085,6 +13086,7 @@
 		["MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE", 295],
 		["MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE", 300],
 		["MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE", 301],
+		["MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET", 326],
 		["MAL_INTRINSIC_TYPED_ARRAY_UINT16_CONSTRUCTOR", 975],
 		["MAL_INTRINSIC_TYPED_ARRAY_UINT16_PROTOTYPE", 976],
 		["MAL_INTRINSIC_TYPED_ARRAY_UINT32_CONSTRUCTOR", 977],
