@@ -248,9 +248,81 @@ function nestedAssignedScenario(n) {
 	return [nestedAssigned(n), local];
 }
 
+class Settler {
+	constructor(index) {
+		this.index = index;
+		this.value = riskyFree(index);
+	}
+	settle() {
+		work = (work + (this.index & 7)) | 0;
+		return this.value;
+	}
+}
+
+function settledMethods(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new Settler(i).settle()) | 0;
+	return total;
+}
+
+let swapAt = -1;
+function swapSettle(index) {
+	if (index === swapAt)
+		Object.defineProperty(Swapped.prototype, "settle", {
+			value() {
+				return -this.index;
+			},
+		});
+	return index & 3;
+}
+class Swapped {
+	constructor(index) {
+		this.index = index;
+		this.value = swapSettle(index);
+	}
+	settle() {
+		return this.value;
+	}
+}
+
+function methodReplacedMidConstructor(n) {
+	swapAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new Swapped(i).settle();
+	return total;
+}
+
+let lateAt = -1;
+function replaceLate(index) {
+	if (index === lateAt)
+		Object.defineProperty(Late.prototype, "settle", {
+			value() {
+				return 1000;
+			},
+		});
+	work = (work + (index & 1)) | 0;
+}
+class Late {
+	constructor(index) {
+		this.index = index & 7;
+		replaceLate(index);
+	}
+	settle() {
+		return this.index;
+	}
+}
+
+function methodReplacedAfterLastStore(n) {
+	lateAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new Late(i).settle();
+	return total;
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
+	settled: settledMethods,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -269,4 +341,7 @@ if (allocationCase !== undefined) {
 	console.log("read-only", readOnlyInstalledMidConstructor(count).join());
 	console.log("escapes-before-store", receiverEscapesBeforeStore(count).join());
 	console.log("nested-assigned", nestedAssignedScenario(count).join());
+	console.log("settled", settledMethods(count), work);
+	console.log("method-replaced", methodReplacedMidConstructor(count));
+	console.log("method-replaced-late", methodReplacedAfterLastStore(count), work);
 }
