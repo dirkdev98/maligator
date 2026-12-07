@@ -17,7 +17,7 @@
  */
 
 #define WIRE_MAGIC 0x574c414du // "MALW" little-endian
-#define WIRE_VERSION 119u
+#define WIRE_VERSION 120u
 #define WIRE_FLAG_HAS_DEBUG 1u
 #define WIRE_FLAG_MODULE_ENTRY 2u
 
@@ -699,11 +699,22 @@ static void rd_instruction_operands(Rd *r, MalInstruction *o, I32Builder *side_d
             o->as.create_array.dst = rd_i32(r);
             o->as.create_array.length = rd_i32(r);
             return;
-        case WIRE_CREATE_ARRAY_FROM_ITERABLE:
+        case WIRE_CREATE_ARRAY_FROM_ITERABLE: {
             o->opcode = MAL_OP_CREATE_ARRAY_FROM_ITERABLE;
             o->as.create_array_from_iterable.dst = rd_i32(r);
             o->as.create_array_from_iterable.src = rd_i32(r);
+            o->as.create_array_from_iterable.reserve = rd_i32(r);
+            u32 count = rd_count(r, 1);
+            if (!r->ok || o->as.create_array_from_iterable.reserve < 0 ||
+                !i32_builder_reserve(side_data, r, (usize) count + 1)) {
+                r->ok = false;
+                return;
+            }
+            o->as.create_array_from_iterable.data_offset = (i32) side_data->count;
+            side_data->data[side_data->count++] = (i32) count;
+            for (u32 i = 0; i < count; i++) side_data->data[side_data->count++] = rd_i32(r);
             return;
+        }
         case WIRE_INSTANTIATE_LITERAL_TEMPLATE:
             o->opcode = MAL_OP_INSTANTIATE_LITERAL_TEMPLATE;
             o->as.instantiate_literal_template.dst = rd_i32(r);

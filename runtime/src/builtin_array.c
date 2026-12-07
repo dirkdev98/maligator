@@ -1280,31 +1280,49 @@ bool mal_builtin_array_from_is_realm_own(const MalVm *vm, MalValue callee, MalVa
 }
 
 /**
- * A short Array whose iteration nothing can observe, copied into one literal-sized
- * Array: the Array iterator yields each index in order, and a hole reads as undefined
- * while the prototype chain holds no elements.
+ * A short Array whose iteration nothing can observe, copied after the literal's
+ * prefix into one literal-sized Array: the Array iterator yields each index in
+ * order, and a hole reads as undefined while the prototype chain holds no elements.
  */
-static bool mal_builtin_array_spread_small(MalVm *vm, MalValue source, MalValue *out) {
+static inline __attribute__((always_inline)) bool mal_builtin_array_spread_small(
+    MalVm *vm, MalValue source, const MalValue *prefix, u32 prefix_count, u32 reserve,
+    MalValue *out
+) {
     if (!mal_value_is_array_object(source) || !mal_vm_array_elements_intact(vm)) return false;
     const MalArrayObject *array = mal_value_to_array_object(source);
-    if (array->dense_deopted || array->length > MAL_ARRAY_INLINE_CAPACITY_MAX) return false;
+    if (array->dense_deopted || prefix_count > MAL_ARRAY_INLINE_CAPACITY_MAX ||
+        reserve > MAL_ARRAY_INLINE_CAPACITY_MAX - prefix_count ||
+        array->length > MAL_ARRAY_INLINE_CAPACITY_MAX - prefix_count - reserve) {
+        return false;
+    }
     MalDeferredValuesCursor cursor;
     if (!mal_vm_deferred_array_values_begin(vm, source, &cursor)) return false;
     MalValue items[MAL_ARRAY_INLINE_CAPACITY_MAX];
+    for (u32 index = 0; index < prefix_count; index++) items[index] = prefix[index];
     for (u32 index = 0; index < array->length; index++) {
         MalValue value = index < array->dense_count
             ? array->elements[index] : mal_value_new_array_hole();
-        items[index] = mal_value_is_array_hole(value) ? mal_value_new_undefined() : value;
+        items[prefix_count + index] =
+            mal_value_is_array_hole(value) ? mal_value_new_undefined() : value;
     }
+    u32 count = prefix_count + array->length;
+    u32 capacity = count + reserve;
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-    *out = mal_value_from_array_object(
-        mal_array_object_new_from_values(&vm->heap, prototype, items, array->length));
+    // Items are the caller's rooted prefix and the source's own elements, and only
+    // this allocation separates reading them from publishing them.
+    *out = mal_value_from_array_object(reserve == 0
+        ? mal_array_object_new_from_values(&vm->heap, prototype, items, count)
+        : count == 0
+        ? mal_array_object_new_reserved(&vm->heap, prototype, capacity)
+        : mal_array_object_new_inline_values(
+            &vm->heap, prototype, count, capacity <= 4 ? 4 : (capacity + 1) & ~1u, items));
     return true;
 }
 
-MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
-    MalValue small;
-    if (mal_builtin_array_spread_small(vm, source, &small)) return small;
+/* The caller keeps the prefix rooted. */
+static MalValue mal_builtin_array_build_through_spread(
+    MalVm *vm, MalValue source, const MalValue *prefix, u32 prefix_count, u32 reserve
+) {
     MalValue roots[4] = {
         source,
         mal_value_new_undefined(),
@@ -1331,18 +1349,25 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
     direct_copy = direct_copy &&
         mal_value_to_native_function_object(roots[2])->realm == vm->current_realm;
 #endif
-    if (direct_copy && mal_array_object_dense_build_range(
-            mal_value_to_array_object(roots[1]), 0, source_array, 0,
-            source_array->length, false, true)) {
-        MalValue result = roots[1];
-        mal_gc_unroot(&roots_span);
-        return result;
+    MalArrayObject *fresh = mal_value_to_array_object(roots[1]);
+    if (direct_copy) {
+        u64 total = (u64) prefix_count + source_array->length + reserve;
+        // Reserving is only a capacity hint; the build below still grows if it fails.
+        if (total <= UINT32_MAX) (void) mal_array_object_fresh_dense_reserve_exact(fresh, (u32) total);
+        if (mal_array_object_dense_build_values(fresh, 0, prefix, prefix_count) &&
+            mal_array_object_dense_build_range(
+                fresh, prefix_count, source_array, 0, source_array->length, false, true)) {
+            MalValue result = roots[1];
+            mal_gc_unroot(&roots_span);
+            return result;
+        }
     }
 
-    MalArrayObject *fresh = mal_value_to_array_object(roots[1]);
-    if (mal_builtin_array_copy_set_members(vm, roots[2], roots[0], fresh) ||
-        (vm->url_search_params_copy != nullptr && mal_value_is_url_search_params_object(roots[0]) &&
-         vm->url_search_params_copy(vm, mal_value_to_url_search_params_object(roots[0]), roots[2], fresh))) {
+    // The collection copies fill an empty result from index zero.
+    if (prefix_count == 0 && fresh->dense_count == 0 &&
+        (mal_builtin_array_copy_set_members(vm, roots[2], roots[0], fresh) ||
+         (vm->url_search_params_copy != nullptr && mal_value_is_url_search_params_object(roots[0]) &&
+          vm->url_search_params_copy(vm, mal_value_to_url_search_params_object(roots[0]), roots[2], fresh)))) {
         MalValue copied = roots[1];
         mal_gc_unroot(&roots_span);
         return copied;
@@ -1357,7 +1382,14 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
     mal_gc_root(&record_span, &record.iterator, 2);
     mal_gc_native_rooted_begin(vm);
 
-    f64 index = 0;
+    // A failed direct copy above leaves the prefix in place: both builders publish
+    // only after reserving, so the result holds either nothing or the whole prefix.
+    fresh = mal_value_to_array_object(roots[1]);
+    if (fresh->dense_count != prefix_count &&
+        !mal_array_object_dense_build_values(fresh, 0, prefix, prefix_count)) {
+        abort();
+    }
+    f64 index = prefix_count;
     while (true) {
         bool done;
         if (!mal_vm_iterator_step_fast(vm, &record, &roots[3], &done)) {
@@ -1387,6 +1419,29 @@ MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
     mal_gc_unroot(&record_span);
     mal_gc_unroot(&roots_span);
     return mal_value_new_undefined();
+}
+
+MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source) {
+    MalValue array;
+    return mal_builtin_array_spread_small(vm, source, nullptr, 0, 0, &array)
+        ? array : mal_builtin_array_build_through_spread(vm, source, nullptr, 0, 0);
+}
+
+MalValue mal_builtin_array_from_spread_literal(
+    MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve
+) {
+    MalValue array;
+    if (prefix_count == 0) {
+        return mal_builtin_array_spread_small(vm, source, prefix, 0, reserve, &array)
+            ? array : mal_builtin_array_build_through_spread(vm, source, prefix, 0, reserve);
+    }
+    // Prefix registers can be dead in the caller once they are gathered.
+    MalRootSpan prefix_span;
+    mal_gc_root(&prefix_span, prefix, (i32) prefix_count);
+    if (!mal_builtin_array_spread_small(vm, source, prefix, prefix_count, reserve, &array))
+        array = mal_builtin_array_build_through_spread(vm, source, prefix, prefix_count, reserve);
+    mal_gc_unroot(&prefix_span);
+    return array;
 }
 
 /**

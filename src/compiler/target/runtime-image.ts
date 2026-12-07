@@ -931,6 +931,10 @@ export type BytecodeInstruction =
 			opcode: "CREATE_ARRAY_FROM_ITERABLE";
 			dst: number;
 			src: number;
+			/** Elements the literal appends after the spread, reserved as capacity. */
+			reserve: number;
+			/** Elements before the spread, already evaluated in source order. */
+			prefixElements: Array<number>;
 	  }
 	| {
 			opcode: "INSTANTIATE_LITERAL_TEMPLATE";
@@ -1746,6 +1750,7 @@ const VM_REGISTER_USE_FIELDS = [
 
 const VM_REGISTER_USE_ARRAY_FIELDS = [
 	"prefixArguments",
+	"prefixElements",
 	"sourceArguments",
 	"arguments",
 	"valueRegisters",
@@ -1813,7 +1818,6 @@ function simpleRegisterOperand(
 			return instruction[
 				"source" satisfies CompleteVmReadShape<typeof instruction, "source">
 			];
-		case "CREATE_ARRAY_FROM_ITERABLE":
 		case "ENV_RESTORE":
 		case "MOVE":
 		case "REQUIRE_COERCIBLE":
@@ -3235,6 +3239,7 @@ const RUNTIME_INSTRUCTION_COPY_SCHEMA = {
 		sourceArguments: "copy-list",
 	},
 	CALL_SPREAD_ITERABLE: { prefixArguments: "copy-list" },
+	CREATE_ARRAY_FROM_ITERABLE: { prefixElements: "copy-list" },
 	CONSTRUCT_SPREAD_ITERABLE: { prefixArguments: "copy-list" },
 	CONSTRUCT_SUPER: { arguments: "copy-list" },
 	CREATE_PRIVATE_NAMES: { capturedIndices: "copy-list" },
@@ -4570,6 +4575,8 @@ function lowerInstructionToBytecodeInstruction(
 				opcode: "CREATE_ARRAY_FROM_ITERABLE",
 				dst: instruction.registers[0],
 				src: instruction.registers[1],
+				reserve: instruction.reserve ?? 0,
+				prefixElements: instruction.registers.slice(2),
 			};
 		case "instantiateLiteralTemplate":
 			return {

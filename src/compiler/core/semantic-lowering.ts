@@ -14716,39 +14716,58 @@ function compileArrayExpression(
 		return array;
 	}
 
-	if (
-		arrayExpression.elements.length === 1 &&
-		arrayExpression.elements[0]?.type === "SpreadElement"
-	) {
-		const source = compileExpression(
-			program,
-			fn,
-			cursor,
-			arrayExpression.elements[0].argument,
+	const spreadIndex = arrayExpression.elements.findIndex(
+		(element) => element?.type === "SpreadElement",
+	);
+	const prefixElements = arrayExpression.elements.slice(0, spreadIndex);
+	const remaining = arrayExpression.elements.slice(spreadIndex + 1);
+	const builtThroughSpread = prefixElements.every((element) => element !== null);
+	let array: number;
+	let index: number;
+	if (builtThroughSpread) {
+		// The elements before the first spread are evaluated before its source and
+		// defining them on the unpublished array is unobservable, so one operation
+		// builds the literal through the spread and sizes it for what follows.
+		const prefix = prefixElements.map((element) =>
+			compileExpression(program, fn, cursor, element as ESTree.Expression),
 		);
-		const array = nextCoreVariable(fn);
+		const spread = arrayExpression.elements[spreadIndex] as ESTree.SpreadElement;
+		const source = compileExpression(program, fn, cursor, spread.argument);
+		array = nextCoreVariable(fn);
+		const reserve = remaining.some((element) => element?.type === "SpreadElement")
+			? 0
+			: remaining.length;
 		cursor.block.emitter.emit({
 			type: "createArrayFromIterable",
-			registers: [array, source],
+			registers: [array, source, ...prefix],
+			...(reserve === 0 ? {} : { reserve }),
 		});
-		return array;
+		if (remaining.length === 0) return array;
+		index = nextCoreVariable(fn);
+		cursor.block.emitter.emit({
+			type: "loadProperty",
+			registers: [index, array, compileStaticString(program, fn, cursor, "length")],
+		});
+	} else {
+		array = nextCoreVariable(fn);
+		cursor.block.emitter.emit({
+			type: "createArray",
+			registers: [array],
+			length: 0,
+		});
+		index = compileNumberLiteral(fn, cursor, 0);
 	}
 
 	// Spread makes the element indexes dynamic: append through a running
 	// index register, spreads drain their source iterator.
-	const array = nextCoreVariable(fn);
-	cursor.block.emitter.emit({
-		type: "createArray",
-		registers: [array],
-		length: 0,
-	});
-	const index = compileNumberLiteral(fn, cursor, 0);
 	const one = compileNumberLiteral(fn, cursor, 1);
-
-	for (const element of arrayExpression.elements) {
+	const lastDefined = arrayExpression.elements.findLastIndex(
+		(element) => element !== null && element.type !== "SpreadElement",
+	);
+	for (const element of builtThroughSpread ? remaining : arrayExpression.elements) {
 		if (!element) {
 			// Holes only advance the index; the final length store accounts
-			// for trailing ones.
+			// for the ones no later element defines past.
 			cursor.block.emitter.emit({
 				type: "binary",
 				registers: [index, index, one],
@@ -14783,6 +14802,7 @@ function compileArrayExpression(
 			registers: [array, index, value],
 			enumerable: true,
 		});
+		if (element === arrayExpression.elements.at(-1)) break;
 		cursor.block.emitter.emit({
 			type: "binary",
 			registers: [index, index, one],
@@ -14790,12 +14810,17 @@ function compileArrayExpression(
 		});
 	}
 
-	// Trailing holes only bumped the index; sync the length field.
-	const lengthKey = compileStaticString(program, fn, cursor, "length");
-	cursor.block.emitter.emit({
-		type: "storeProperty",
-		registers: [array, lengthKey, index],
-	});
+	// Element definitions grow the length. A hole after the last defined element
+	// leaves it short, since the spreads after it may be empty.
+	if (
+		arrayExpression.elements.some((element, at) => element === null && at > lastDefined)
+	) {
+		const lengthKey = compileStaticString(program, fn, cursor, "length");
+		cursor.block.emitter.emit({
+			type: "storeProperty",
+			registers: [array, lengthKey, index],
+		});
+	}
 
 	return array;
 }

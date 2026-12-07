@@ -51,7 +51,7 @@ import type {
 
 export const WIRE_MAGIC = 0x574c414d; // "MALW" little-endian
 // Runtime wires are hard cut-overs: stale cached buffers must rebuild.
-export const WIRE_VERSION = 119;
+export const WIRE_VERSION = 120;
 
 /** Host install slot payload kinds; runtime/src/vm_load.c reads the same tags. */
 const HOST_SLOT_EMPTY = 0;
@@ -997,6 +997,8 @@ function writeInstructionOperands(w: Writer, i: BytecodeInstruction): void {
 		case "CREATE_ARRAY_FROM_ITERABLE":
 			w.i32(i.dst);
 			w.i32(i.src);
+			w.i32(i.reserve);
+			w.i32Array(i.prefixElements);
 			return;
 		case "INSTANTIATE_LITERAL_TEMPLATE":
 			w.i32(i.dst);
@@ -2050,7 +2052,13 @@ function readInstructionOperands(r: Reader): BytecodeInstruction {
 		case "CREATE_ARRAY":
 			return { opcode, dst: r.i32(), length: r.i32() };
 		case "CREATE_ARRAY_FROM_ITERABLE":
-			return { opcode, dst: r.i32(), src: r.i32() };
+			return {
+				opcode,
+				dst: r.i32(),
+				src: r.i32(),
+				reserve: r.i32(),
+				prefixElements: r.i32Array(),
+			};
 		case "INSTANTIATE_LITERAL_TEMPLATE": {
 			const dst = r.i32(),
 				templateOffset = r.i32(),

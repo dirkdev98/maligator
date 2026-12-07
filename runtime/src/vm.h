@@ -743,7 +743,8 @@ typedef struct MalInstruction {
         } array_rest;
 
 		struct {
-			i32 dst, src;
+			// Side data: [prefix count, prefix element registers...].
+			i32 dst, src, reserve, data_offset;
 		} create_array_from_iterable;
 
         struct {

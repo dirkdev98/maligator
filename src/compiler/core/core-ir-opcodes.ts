@@ -618,7 +618,7 @@ const INPUT_ARITIES = {
 	copyDataProperties: [1, 65_535],
 	createArgumentsObject: [0, 0],
 	createArray: [0, 0],
-	createArrayFromIterable: [1, 1],
+	createArrayFromIterable: [1, 65_535],
 	createBigint: [0, 0],
 	createBoolean: [0, 0],
 	createEmpty: [0, 0],

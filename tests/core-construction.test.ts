@@ -115,20 +115,25 @@ describe("Core construction", () => {
 		expect((attributes.metadata as typeof metadata).__proto__.bits).toEqual([1, 2]);
 	});
 
-	it("keeps bare array spread as one semantic Core operation", () => {
-		const bare = compile("function copy(source) { return [...source]; }");
-		const bareOperations = [...bare.program.functionIds()].flatMap((functionId) =>
-			operationNames(bare.program, functionId),
-		);
-		expect(bareOperations).toContain("createArrayFromIterable");
-		expect(bareOperations).not.toContain("iteratorStep");
+	it.each(["[...source]", "[0, ...source]", "[...source, 0]", "[a, b, ...source, a]"])(
+		"builds %s through its spread with one semantic Core operation",
+		(literal) => {
+			const compilation = compile(`function copy(source, a, b) { return ${literal}; }`);
+			const operations = [...compilation.program.functionIds()].flatMap((functionId) =>
+				operationNames(compilation.program, functionId),
+			);
+			expect(operations).toContain("createArrayFromIterable");
+			expect(operations).not.toContain("iteratorStep");
+		},
+	);
 
-		const mixed = compile("function copy(source) { return [0, ...source]; }");
-		const mixedOperations = [...mixed.program.functionIds()].flatMap((functionId) =>
-			operationNames(mixed.program, functionId),
+	it("drains a spread after a hole through the iterator protocol", () => {
+		const compilation = compile("function copy(source) { return [, ...source]; }");
+		const operations = [...compilation.program.functionIds()].flatMap((functionId) =>
+			operationNames(compilation.program, functionId),
 		);
-		expect(mixedOperations).not.toContain("createArrayFromIterable");
-		expect(mixedOperations).toContain("iteratorStep");
+		expect(operations).not.toContain("createArrayFromIterable");
+		expect(operations).toContain("iteratorStep");
 	});
 
 	it("constructs branches, joins, and loops with block parameters", () => {

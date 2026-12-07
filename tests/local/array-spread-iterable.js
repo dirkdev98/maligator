@@ -161,6 +161,159 @@ check(
 	[...new Set([2, 4])].join() === "2,4" && [..."A😀"].length === 2,
 );
 
+const literalOrder = [];
+const loggedIterable = {
+	[Symbol.iterator]() {
+		literalOrder.push("iterator");
+		let index = 0;
+		return {
+			next() {
+				literalOrder.push("next");
+				return index < 2 ? { value: ++index, done: false } : { done: true };
+			},
+		};
+	},
+};
+const note = (label, value) => {
+	literalOrder.push(label);
+	return value;
+};
+const ordered = [note("first", 0), ...note("source", loggedIterable), note("last", 9)];
+check(
+	"literal elements around a spread evaluate in source order",
+	ordered.join() === "0,1,2,9" &&
+		literalOrder.join() === "first,source,iterator,next,next,next,last",
+);
+
+const prefixFailure = {};
+let sourceEvaluated = false;
+check(
+	"a throwing prefix element skips the spread source",
+	throwsSame(prefixFailure, () => [
+		(() => {
+			throw prefixFailure;
+		})(),
+		...((sourceEvaluated = true), [1]),
+	]) && !sourceEvaluated,
+);
+
+const counted = [5, 6];
+const originalArrayIterator = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () {
+	yield "replaced";
+};
+const prefixedReplaced = [0, ...counted, 7];
+Array.prototype[Symbol.iterator] = originalArrayIterator;
+check(
+	"prefixed spread observes a replaced Array iterator",
+	prefixedReplaced.join() === "0,replaced,7",
+);
+
+let prefixedNextCalls = 0;
+arrayIteratorPrototype.next = function () {
+	prefixedNextCalls++;
+	return prefixedNextCalls === 1 ? { value: "next", done: false } : { done: true };
+};
+const prefixedNext = [0, ...counted, 7];
+arrayIteratorPrototype.next = originalArrayIteratorNext;
+check(
+	"prefixed spread observes a replaced iterator next",
+	prefixedNext.join() === "0,next,7" && prefixedNextCalls === 2,
+);
+
+const ownIterator = [1, 2];
+ownIterator[Symbol.iterator] = function* () {
+	yield "own";
+};
+check("prefixed spread uses an own iterator", [0, ...ownIterator].join() === "0,own");
+
+Object.defineProperty(Array.prototype, "0", {
+	configurable: true,
+	get() {
+		return 41;
+	},
+});
+const prefixedInherited = [0, ...new Array(1)];
+delete Array.prototype[0];
+check("prefixed spread reads an inherited index", prefixedInherited.join() === "0,41");
+
+const long = Array.from({ length: 20 }, (_, index) => index);
+const longLiteral = [{ tag: "a" }, { tag: "b" }, ...long, { tag: "z" }];
+check(
+	"long prefixed source keeps every element",
+	longLiteral.length === 23 &&
+		longLiteral[0].tag === "a" &&
+		longLiteral[1].tag === "b" &&
+		longLiteral[21] === 19 &&
+		longLiteral[22].tag === "z",
+);
+
+function* generated(count) {
+	for (let index = 0; index < count; index++) yield { index, padding: new Array(64) };
+}
+const generatedLiteral = [{ tag: "head" }, ...generated(200), { tag: "tail" }];
+check(
+	"prefix objects survive allocation while a generator spreads",
+	generatedLiteral.length === 202 &&
+		generatedLiteral[0].tag === "head" &&
+		generatedLiteral[200].index === 199 &&
+		generatedLiteral[201].tag === "tail",
+);
+
+const holeBefore = [, ...[1]];
+const trailingHoles = [...[1], , ,];
+const innerHole = [...[1], , 2];
+const holeBeforeEmpty = [1, , ...[]];
+const spreadHoleEmpty = [...[1], , ...[]];
+check(
+	"holes around a spread keep their positions",
+	holeBefore.length === 2 &&
+		!(0 in holeBefore) &&
+		trailingHoles.length === 3 &&
+		!(1 in trailingHoles) &&
+		innerHole.length === 3 &&
+		!(1 in innerHole) &&
+		innerHole[2] === 2,
+);
+check(
+	"a hole before an empty spread still counts in the length",
+	holeBeforeEmpty.length === 2 &&
+		!(1 in holeBeforeEmpty) &&
+		spreadHoleEmpty.length === 2 &&
+		[, ...[]].length === 1,
+);
+
+check(
+	"prefixed collection and string sources iterate",
+	[0, ...new Set([2, 4]), 5].join() === "0,2,4,5" &&
+		[0, ...new Map([[1, 2]])][1].join() === "1,2" &&
+		[0, ..."A😀"].length === 3,
+);
+
+check(
+	"several spreads append in order",
+	[1, ...[2, 3], 4, ...new Set([5]), 6].join() === "1,2,3,4,5,6",
+);
+
+const growing = [1, 2];
+let growingSteps = 0;
+growing[Symbol.iterator] = function () {
+	let index = 0;
+	return {
+		next: () => {
+			growingSteps++;
+			if (index === 0) growing.push(3);
+			return index < growing.length
+				? { value: growing[index++], done: false }
+				: { done: true };
+		},
+	};
+};
+check(
+	"elements after a spread evaluate after it drains",
+	[0, ...growing, growing.length].join() === "0,1,2,3,3" && growingSteps === 4,
+);
+
 for (const [name, passed] of checks) {
 	if (!passed) console.log("FAIL: " + name);
 }

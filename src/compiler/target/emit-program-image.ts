@@ -821,6 +821,10 @@ function instructionData(fn: RuntimeImage["functions"][number]): {
 				if (instruction.sourceArguments !== undefined)
 					data.push(instruction.sourceArguments.length, ...instruction.sourceArguments);
 				break;
+			case "CREATE_ARRAY_FROM_ITERABLE":
+				offsets[index] = data.length;
+				data.push(instruction.prefixElements.length, ...instruction.prefixElements);
+				break;
 			case "CALL_SPREAD_ITERABLE":
 			case "CONSTRUCT_SPREAD_ITERABLE":
 				offsets[index] = data.length;
@@ -4327,7 +4331,7 @@ function emitInstruction(
 		case "CREATE_ARRAY":
 			return `{ .opcode = MAL_OP_CREATE_ARRAY, .as.create_array = { .dst = ${instruction.dst}, .length = ${instruction.length} } }`;
 		case "CREATE_ARRAY_FROM_ITERABLE":
-			return `{ .opcode = MAL_OP_CREATE_ARRAY_FROM_ITERABLE, .as.create_array_from_iterable = { .dst = ${instruction.dst}, .src = ${instruction.src} } }`;
+			return `{ .opcode = MAL_OP_CREATE_ARRAY_FROM_ITERABLE, .as.create_array_from_iterable = { .dst = ${instruction.dst}, .src = ${instruction.src}, .reserve = ${instruction.reserve}, .data_offset = ${sideDataOffset()} } }`;
 		case "INSTANTIATE_LITERAL_TEMPLATE":
 			return `{ .opcode = MAL_OP_INSTANTIATE_LITERAL_TEMPLATE, .as.instantiate_literal_template = { .dst = ${instruction.dst}, .template_offset = ${instruction.templateOffset}, .cache_slot = ${instruction.cacheSlot ?? -1} } }`;
 		case "QUERY_STATIC_DATA":

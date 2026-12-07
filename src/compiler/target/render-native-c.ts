@@ -19095,11 +19095,25 @@ class NativeInstructionEmission {
 				return [
 					`r${instruction.dst} = ${this.profileCall("allocation", `mal_vm_op_create_array(vm, ${instruction.length})`)};`,
 				];
-			case "CREATE_ARRAY_FROM_ITERABLE":
+			case "CREATE_ARRAY_FROM_ITERABLE": {
+				const prefix = instruction.prefixElements;
+				const prefixName =
+					prefix.length === 0 ? "NULL" : `__array_spread_prefix_${this.ip}`;
 				return [
-					`r${instruction.dst} = ${this.profileCall("allocation", `mal_builtin_array_from_iterable(vm, ${this.boxed(instruction.src)})`)};`,
+					...(prefix.length === 0
+						? []
+						: [
+								`MalValue ${prefixName}[${prefix.length}] = { ${prefix.map(this.boxed.bind(this)).join(", ")} };`,
+							]),
+					`r${instruction.dst} = ${this.profileCall(
+						"allocation",
+						prefix.length === 0 && instruction.reserve === 0
+							? `mal_builtin_array_from_iterable(vm, ${this.boxed(instruction.src)})`
+							: `mal_builtin_array_from_spread_literal(vm, ${this.boxed(instruction.src)}, ${prefixName}, ${prefix.length}, ${instruction.reserve})`,
+					)};`,
 					this.throwCheck(),
 				];
+			}
 			case "INSTANTIATE_LITERAL_TEMPLATE": {
 				const instantiate = `r${instruction.dst} = mal_vm_instantiate_literal_template(vm, ${this.context.relocation.templateOffset(instruction.templateOffset)}, ${instruction.cacheSlot === undefined ? "-1" : this.context.relocation.globalIndex(instruction.cacheSlot)});`;
 				if (instruction.cacheSlot !== undefined)

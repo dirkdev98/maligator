@@ -11294,10 +11294,26 @@ void mal_op_array_rest(MalCallable *callable, const MalInstruction *instruction)
 void mal_op_create_array_from_iterable(
     MalCallable *callable, const MalInstruction *instruction
 ) {
-    callable->registers[instruction->as.create_array_from_iterable.dst] =
-        mal_builtin_array_from_iterable(
-            callable->vm,
-            callable->registers[instruction->as.create_array_from_iterable.src]);
+    MalVm *vm = callable->vm;
+    const i32 *data = mal_op_instruction_data(
+        callable, instruction->as.create_array_from_iterable.data_offset);
+    i32 prefix_count = data[0];
+    i32 base = vm->value_stack_size;
+    if (prefix_count > vm->value_stack_capacity - base) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            "Maximum call stack size exceeded");
+        return;
+    }
+    // The value stack keeps the gathered prefix rooted and never reallocates.
+    for (i32 i = 0; i < prefix_count; i++)
+        vm->value_stack[base + i] = callable->registers[data[1 + i]];
+    vm->value_stack_size = base + prefix_count;
+    MalValue array = mal_builtin_array_from_spread_literal(
+        vm, callable->registers[instruction->as.create_array_from_iterable.src],
+        &vm->value_stack[base], (u32) prefix_count,
+        (u32) instruction->as.create_array_from_iterable.reserve);
+    vm->value_stack_size = base;
+    callable->registers[instruction->as.create_array_from_iterable.dst] = array;
 }
 
 static void mal_vm_define_copied_property(MalObject *target, MalKey key, MalValue value) {

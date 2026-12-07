@@ -532,6 +532,8 @@ export class CorePrivateFieldElements {
 					}
 					break;
 				case Op.createArrayFromIterable: {
+					// Operands after the source are elements of the new array.
+					if (position !== 0) break;
 					const copied = exact(value);
 					const to = this.#nodes.get(`a:${fn.id}:${instruction}`);
 					if (to === undefined) return;
@@ -615,6 +617,9 @@ export class CorePrivateFieldElements {
 			)
 				continue;
 			if (!tracked(operand(fn, instruction, 0))) this.#escape([node]);
+			const count = fn.kernel.instructionOperandCount(instruction);
+			for (let position = 1; position < count; position++)
+				writes.push({ nodes: [node], value: operand(fn, instruction, position) });
 		}
 		this.#escape(escapes);
 		if (writes.length > 0 || keyed.length > 0 || loads.size > 0)

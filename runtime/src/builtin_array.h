@@ -233,6 +233,14 @@ bool mal_builtin_array_this_length(MalVm *vm, MalValue this_value, u32 *length_o
 MalValue mal_builtin_array_from_iterable(MalVm *vm, MalValue source);
 
 /**
+ * An Array literal up to and including its first spread: the already evaluated
+ * `prefix` elements, then every value `source` iterates. `reserve` is the count of
+ * elements the literal appends after the spread, so they land in reserved capacity.
+ */
+MalValue mal_builtin_array_from_spread_literal(
+    MalVm *vm, MalValue source, MalValue *prefix, u32 prefix_count, u32 reserve);
+
+/**
  * Whether `callee.call(receiver, ...)` is the realm's own `Array.from` on its own
  * Array constructor, so that the result is a fresh Array holding only what the
  * mapper returned.

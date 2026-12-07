@@ -449,9 +449,10 @@ type CompilerOperation =
 	  }
 	| {
 			type: "createArrayFromIterable";
-
-			// [destination, source]
-			registers: [number, number];
+			/** Elements the literal appends after the spread; the result reserves them. */
+			reserve?: number;
+			// [destination, source, ...elements before the spread]
+			registers: [number, number, ...Array<number>];
 	  }
 	| {
 			type: "instantiateLiteralTemplate";
