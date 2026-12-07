@@ -176,12 +176,14 @@ function commitStatus(sha: string): CommitStatus {
 	if (test262Run !== undefined || ciVerdict !== "failed") verdicts.push(test262.verdict);
 	output.push(...test262.lines);
 
+	// A run that a later push cancelled leaves coverage incomplete, but runs still
+	// pending can fail, so they outrank it and keep `--wait` going.
 	const verdict: Verdict = verdicts.includes("failed")
 		? "failed"
-		: verdicts.includes("incomplete")
-			? "incomplete"
-			: verdicts.includes("pending")
-				? "pending"
+		: verdicts.includes("pending")
+			? "pending"
+			: verdicts.includes("incomplete")
+				? "incomplete"
 				: "passed";
 	return { verdict, lines: output, ciStarted: ciRun !== undefined };
 }
