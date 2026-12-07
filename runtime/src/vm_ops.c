@@ -12167,11 +12167,11 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     generator->activation.frame.function_index = function_index;
     generator->activation.frame.function = &vm->live_runtime_image.functions[function_index];
     generator->activation.frame.registers = registers;
-    mal_generator_note_owned_storage(generator);
     generator->activation.frame.compiled_register_count = register_count;
     generator->activation.frame.compiled_suspend_position_entry = 0;
     generator->activation.frame.is_compiled = true;
     generator->activation.frame.arguments = owned_arguments;
+    mal_generator_note_owned_storage(generator);
     generator->activation.frame.argument_count = generator->activation.frame.function->needs_arguments
         ? argument_count
         : 0;

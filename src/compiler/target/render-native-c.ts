@@ -7557,9 +7557,10 @@ function emitResumableFunction(
 			lines.push(`            ${restore(op.valueDst, suspension.valueSlot)}`);
 			lines.push(`            ${restore(op.modeDst, suspension.modeSlot)}`);
 		}
-		lines.push(
-			`            mal_coroutine_clear_snapshot(__suspend_slots, ${suspension.slotCount});`,
-		);
+		if (suspension.slotCount > 0)
+			lines.push(
+				`            mal_coroutine_clear_snapshot(__suspend_slots, ${suspension.slotCount});`,
+			);
 		lines.push(`            goto L${resumeIp};`);
 	}
 	// Unreachable: a saved resume IP is always one of the recorded points.
@@ -7581,7 +7582,7 @@ function emitResumableFunction(
 	for (let i = 0; i < fn.parameterCount; i++) {
 		lines.push(`        r${i} = arg_count > ${i} ? args[${i}] : MAL_VALUE_UNDEFINED;`);
 	}
-	if (!isAsyncFunction)
+	if (!isAsyncFunction && suspension.slotCount > 0)
 		lines.push(
 			`        __suspend_slots = mal_coroutine_alloc_registers(vm, ${suspension.slotCount});`,
 		);
@@ -12881,6 +12882,7 @@ class NativeInstructionEmission {
 			(point) => point.instructionIp === this.ip,
 		);
 		if (point === undefined) throw new Error("Native suspension lacks a spill plan");
+		if (this.coro.suspension.slotCount === 0) return [];
 		return [
 			`mal_coroutine_clear_snapshot(__suspend_slots, ${this.coro.suspension.slotCount});`,
 			...point.registers.map(

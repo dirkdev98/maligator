@@ -37,7 +37,7 @@ export function lowerNativeSuspension(
 ): NativeSuspensionPlan | undefined {
 	if (native.mode !== "resumable") return undefined;
 	const fn = native.body;
-	if (fn.instructions.length === 0) return suspensionLayout([]);
+	if (fn.instructions.length === 0) return suspensionLayout([], [], false);
 	const handlers =
 		body?.handlerTargets ??
 		vmExceptionHandlerTargets(fn.instructions.length, fn.handlers);
@@ -161,6 +161,7 @@ export function lowerNativeSuspension(
 		]),
 	);
 	const points: Array<NativeSuspensionPoint> = [];
+	let needsResumeInput = false;
 	for (const ip of nativeSuspensionIps(fn)) {
 		const op = fn.instructions[ip]!;
 		const registers = new Set<number>();
@@ -185,13 +186,14 @@ export function lowerNativeSuspension(
 		// Only GC-owned heap locals are safe to copy; conservative handler edges can name stale bits.
 		for (const register of roots.get(ip) ?? []) registers.add(register);
 		if (op.opcode === "YIELD" || op.opcode === "AWAIT") {
+			needsResumeInput = true;
 			registers.delete(op.valueDst);
 			registers.delete(op.modeDst);
 		}
 		const ordered = [...registers].sort((a, b) => a - b);
 		points.push({ instructionIp: ip, registers: ordered });
 	}
-	return suspensionLayout(points, immediateAwaitCalls);
+	return suspensionLayout(points, immediateAwaitCalls, needsResumeInput);
 }
 
 export function compactNativeSuspension(
@@ -205,22 +207,25 @@ export function compactNativeSuspension(
 			(register) => !rematerializedRegisters.has(register),
 		),
 	}));
-	return suspensionLayout(points, plan.immediateAwaitCalls);
+	return suspensionLayout(points, plan.immediateAwaitCalls, plan.valueSlot >= 0);
 }
 
 function suspensionLayout(
 	points: ReadonlyArray<NativeSuspensionPoint>,
-	immediateAwaitCalls: ReadonlyArray<number> = [],
+	immediateAwaitCalls: ReadonlyArray<number>,
+	needsResumeInput: boolean,
 ): NativeSuspensionPlan {
-	const valueSlot = points.reduce(
+	const spills = points.reduce(
 		(count, point) => Math.max(count, point.registers.length),
 		0,
 	);
 	return {
 		points,
 		immediateAwaitCalls,
-		valueSlot,
-		modeSlot: valueSlot + 1,
-		slotCount: valueSlot + 2,
+		// Suspended-start ignores its first input. Only yield and await resume
+		// with a value and a completion mode supplied by the caller.
+		valueSlot: needsResumeInput ? spills : -1,
+		modeSlot: needsResumeInput ? spills + 1 : -1,
+		slotCount: spills + (needsResumeInput ? 2 : 0),
 	};
 }

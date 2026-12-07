@@ -211,9 +211,9 @@ describe("block suspension liveness", () => {
 		expect(lowerNativeSuspension(fixture([]))).toEqual({
 			points: [],
 			immediateAwaitCalls: [],
-			valueSlot: 0,
-			modeSlot: 1,
-			slotCount: 2,
+			valueSlot: -1,
+			modeSlot: -1,
+			slotCount: 0,
 		});
 	});
 

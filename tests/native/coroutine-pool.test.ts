@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertExactLines,
 	buildNativeBinary,
@@ -211,6 +212,21 @@ describe("pooled suspendable-frame support", () => {
 			expect(stats.reuses).toBeGreaterThanOrEqual(4000);
 		},
 	);
+
+	it("runs a terminal generator iterator without borrowing a snapshot buffer", () => {
+		const fixture = "tests/local/generator-terminal-iterator.mjs";
+		const binary = buildNativeBinary({
+			fixture,
+			name: "generator-terminal-iterator",
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			outDir,
+		});
+		const expected = execFileSync(process.execPath, [fixture], {
+			encoding: "utf8",
+		}).trim();
+		expect(runWithStats(binary, [expected]).requests).toBe(0);
+	});
 
 	it.each([
 		["compiled", () => terminalYieldCompiled],

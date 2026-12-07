@@ -3,19 +3,20 @@ if (typeof gc !== "function") {
 	throw new Error("coroutine-pool-retention requires MAL_HOST_GC=1");
 }
 
-function* smallFrame(value) {
-	yield value + 1;
+function* smallFrame() {
+	yield arguments[0];
 }
 
 function abandonBatch(count) {
-	for (let i = 0; i < count; i++) smallFrame(i).next();
+	for (let i = 0; i < count; i++) smallFrame(i);
 }
 
-// The first batch remains suspended until collection finalizes it. The second
-// batch requests the same capacity class and should reuse thousands of buffers.
+// Suspended-start owns the argument slice even with no register spills.
+const live = smallFrame({ value: 42 });
 abandonBatch(5000);
 gc();
 gc();
+if (live.next().value.value !== 42) throw new Error("suspended argument");
 abandonBatch(5000);
 
 console.log("coroutine-pool-retention PASS");
