@@ -319,6 +319,50 @@ function methodReplacedAfterLastStore(n) {
 	return total;
 }
 
+class Initialized {
+	index = 0;
+	constructor(index) {
+		this.index = index;
+		this.weight = (index & 3) + 1;
+	}
+}
+
+function initializedFields(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new Initialized(i).weight) | 0;
+	return total;
+}
+
+let armExtraAt = -1;
+let extras = 0;
+function armExtra(index) {
+	if (index === armExtraAt)
+		Object.defineProperty(Reset.prototype, "extra", {
+			set(value) {
+				extras += value;
+			},
+			get() {
+				return -3;
+			},
+			configurable: true,
+		});
+	return index & 3;
+}
+class Reset {
+	size = 0;
+	constructor(index) {
+		this.size = index & 7;
+		this.extra = armExtra(index);
+	}
+}
+
+function fieldAssignedBeforeSetterInstalled(n) {
+	armExtraAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new Reset(i).size;
+	return [total, extras];
+}
+
 function graftSettle(target, method) {
 	Object.defineProperty(target.prototype, "settle", { value: method });
 }
@@ -361,6 +405,7 @@ const allocationCases = {
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
 	settled: settledMethods,
 	"nested-settled": (n) => nestedSettledScenario(n)[0],
+	initialized: initializedFields,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -384,4 +429,6 @@ if (allocationCase !== undefined) {
 	console.log("method-replaced-late", methodReplacedAfterLastStore(count), work);
 	console.log("nested-settled", nestedSettledScenario(count).slice(0, 2).join());
 	console.log("method-grafted", methodGraftedFromAnotherCall(count).join());
+	console.log("initialized", initializedFields(count));
+	console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
 }

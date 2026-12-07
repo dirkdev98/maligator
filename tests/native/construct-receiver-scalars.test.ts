@@ -93,6 +93,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("nested-settled");
 	});
 
+	it("allocates no receiver for a constructor that assigns its initialized fields", () => {
+		expectFewReceivers("initialized");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);

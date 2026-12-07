@@ -2026,6 +2026,8 @@ interface ConstructorReceiverStore {
 
 interface ConstructorReceiverStores {
 	readonly stores: ReadonlyMap<CoreInstructionId, ConstructorReceiverStore>;
+	/** The stores that stay [[Set]] on a key the receiver already defined. */
+	readonly ownStores: ReadonlySet<CoreInstructionId>;
 	/**
 	 * The receiver reaches nothing but its definitions, these stores and reads of their
 	 * keys, so its own keys when the constructor returns are exactly those.
@@ -2061,6 +2063,11 @@ function disturbsPrototypeChains(fn: CoreFunctionStore, instruction: CoreInstruc
  * after code that could reshape the chain checks the guard again, which reads the
  * receiver's own chain only through a class's non-writable `prototype`; a plain
  * constructor function's `prototype` may have been replaced by then.
+ *
+ * A store to a key the receiver already defined, such as a field the constructor body
+ * assigns, stays a [[Set]]. It writes an own writable data property, which runs no
+ * code and leaves the receiver fresh, since nothing could have redefined the property
+ * while the receiver stayed confined.
  */
 function constructorReceiverStores(
 	program: CoreProgram,
@@ -2071,6 +2078,7 @@ function constructorReceiverStores(
 	const receivers = new Set<CoreValueId>();
 	const ownKeys = new Set<number>();
 	const stores = new Map<CoreInstructionId, ConstructorReceiverStore>();
+	const ownStores = new Set<CoreInstructionId>();
 	let disturbed = false;
 	let confined = true;
 	for (const instruction of inline.instructions) {
@@ -2091,16 +2099,22 @@ function constructorReceiverStores(
 				operands.length === 2 &&
 				receivers.has(operands[0]!) &&
 				!receivers.has(operands[1]!) &&
-				typeof stringIndex === "number" &&
-				constructorKeyIsNamed(program, stringIndex) &&
-				!ownKeys.has(stringIndex) &&
-				stores.size < 8 &&
-				(!disturbed || fn.metadata.isClassConstructor)
+				typeof stringIndex === "number"
 			) {
-				stores.set(instruction, { stringIndex, recheck: disturbed });
-				ownKeys.add(stringIndex);
-				disturbed = false;
-				continue;
+				if (ownKeys.has(stringIndex)) {
+					ownStores.add(instruction);
+					continue;
+				}
+				if (
+					constructorKeyIsNamed(program, stringIndex) &&
+					stores.size < 8 &&
+					(!disturbed || fn.metadata.isClassConstructor)
+				) {
+					stores.set(instruction, { stringIndex, recheck: disturbed });
+					ownKeys.add(stringIndex);
+					disturbed = false;
+					continue;
+				}
 			}
 			if (
 				opcode === "loadPropertyStatic" &&
@@ -2134,7 +2148,9 @@ function constructorReceiverStores(
 		}
 		if (disturbsPrototypeChains(fn, instruction)) disturbed = true;
 	}
-	return stores.size === 0 ? undefined : { stores, confined, disturbedAtEnd: disturbed };
+	return stores.size === 0
+		? undefined
+		: { stores, ownStores, confined, disturbedAtEnd: disturbed };
 }
 
 /** Whether `guardBaseConstructorLayout` would let a guarded inline of this constructor
@@ -5427,6 +5443,22 @@ function applyGuardedInline(
 					values.get(object) === receiver
 				)
 					receiverDefinitions.push({ key: values.get(key)!, value: values.get(value)! });
+				// A failed recheck rebuilds the receiver from its definitions, so the write
+				// replays as one, keeping the key's position.
+				if (receiverStores?.ownStores.has(instruction) === true) {
+					const [, written] = materializeInstructionOperands(
+						inline.function,
+						instruction,
+					);
+					const ownKey = editor.appendInstruction(destination, "createString", [], {
+						attributes: {
+							stringIndex: inline.function.instructionAttributes(instruction).stringIndex,
+						},
+						sourcePosition: sourcePositions.get(instruction),
+					}).outputs[0]!;
+					introduced++;
+					receiverDefinitions.push({ key: ownKey, value: values.get(written!)! });
+				}
 				continue;
 			}
 			if (store.recheck)

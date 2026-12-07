@@ -142,11 +142,21 @@ function receiverAliases(
 	return { values, carried };
 }
 
+interface ReceiverFieldWrite {
+	readonly value: CoreValueId;
+	readonly at: ReceiverUse;
+	readonly defines: boolean;
+}
+
 /**
- * A receiver that only its own field definitions and later reads of those fields use.
- * Every definition targets a fresh extensible object and a key nothing defined before,
- * so it cannot fail, and a read that the definition precedes on every path returns the
- * defined value: the own data property shadows whatever the prototype has.
+ * A receiver that only its own field definitions, writes and reads of those fields use.
+ * Every definition targets a fresh extensible object, so it cannot fail, and a read
+ * that the definition precedes on every path returns the defined value: the own data
+ * property shadows whatever the prototype has. A [[Set]] of a key a definition made is
+ * a write of that own writable data property's value, since no other use could have
+ * redefined it. A key written more than once is written only in the allocation's block,
+ * where a read sees the last write before it; a path from a later write back to the
+ * read passes the allocation, which makes a new receiver.
  */
 function receiverScalarPlan(
 	program: CoreProgram,
@@ -159,10 +169,14 @@ function receiverScalarPlan(
 	const aliases = receiverAliases(fn, flow.control, receiver);
 	if (aliases === undefined) return undefined;
 	const forwarded = new Map(aliases.carried);
-	const fields = new Map<
-		string,
-		{ readonly value: CoreValueId; readonly at: ReceiverUse }
-	>();
+	const allocated = flow.use(allocation);
+	if (allocated === undefined) return undefined;
+	const fields = new Map<string, Array<ReceiverFieldWrite>>();
+	const write = (key: string, field: ReceiverFieldWrite): void => {
+		const writes = fields.get(key);
+		if (writes === undefined) fields.set(key, [field]);
+		else writes.push(field);
+	};
 	const definitions: Array<CoreInstructionId> = [];
 	const roots: Array<CoreInstructionId> = [];
 	const loads: Array<{
@@ -200,9 +214,16 @@ function receiverScalarPlan(
 				const key = operandAt(fn, instruction, 1);
 				const value = operandAt(fn, instruction, 2);
 				const text = key === undefined ? undefined : constantKeyText(program, fn, key);
-				if (text === undefined || value === undefined || fields.has(text))
-					return undefined;
-				fields.set(text, { value, at });
+				if (text === undefined || value === undefined) return undefined;
+				write(text, { value, at, defines: true });
+				definitions.push(instruction);
+				continue;
+			}
+			if (opcode === Op.storePropertyStatic && operand === 0) {
+				const index = fn.instructionAttributes(instruction).stringIndex;
+				const value = operandAt(fn, instruction, 1);
+				if (typeof index !== "number" || value === undefined) return undefined;
+				write(program.stringConstantText(index), { value, at, defines: false });
 				definitions.push(instruction);
 				continue;
 			}
@@ -219,10 +240,26 @@ function receiverScalarPlan(
 			return undefined;
 		}
 	}
+	for (const writes of fields.values()) {
+		if (writes.length === 1) {
+			if (!writes[0]!.defines) return undefined;
+			continue;
+		}
+		if (
+			writes.some(
+				(field) => field.at.block !== allocated.block || field.at.index < allocated.index,
+			)
+		)
+			return undefined;
+		writes.sort((left, right) => left.at.index - right.at.index);
+		if (!writes[0]!.defines) return undefined;
+	}
 	const reads: Array<ReceiverFieldRead> = [];
 	for (const load of loads) {
-		const field = fields.get(load.key);
-		if (field === undefined || !flow.precedes(field.at, load.at)) return undefined;
+		const field = fields
+			.get(load.key)
+			?.findLast((candidate) => flow.precedes(candidate.at, load.at));
+		if (field === undefined) return undefined;
 		const result = fn.kernel.resultAt(fn.kernel.instructionResultStart(load.instruction));
 		const target = fn.valueRepresentation(result);
 		const source = fn.valueRepresentation(field.value);
@@ -249,7 +286,8 @@ export const scalarReplaceConstructReceivers: CoreFunctionPass = {
 	stage: "memory",
 	requiredFunctionOpcodesAny: ["createBaseConstructReceiver"],
 	admission: {
-		predicate: "base construct receiver used only by its field definitions and reads",
+		predicate:
+			"base construct receiver used only by its field definitions, writes and reads",
 		hasOpportunity({ program, function: functionId }) {
 			const fn = program.function(functionId);
 			for (const instruction of fn.instructionIds())
