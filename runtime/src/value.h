@@ -722,6 +722,7 @@ bool mal_value_is_truthy_primitive(MalValue value);
  * Check if the value is truthy.
  */
 static inline bool mal_value_is_truthy(MalValue value) {
+    if (mal_value_is_int32(value)) return mal_value_to_i32(value) != 0;
     if (value == MAL_VALUE_TRUE || mal_value_is_object(value)) return true;
     if (value == MAL_VALUE_FALSE || mal_value_is_nil(value)) return false;
     return mal_value_is_truthy_primitive(value);

@@ -43,6 +43,8 @@ it("executes every truthiness mask in canonical and guarded bodies with arbitrar
 		[COMPILER_VALUE_KIND_BOOLEAN, "true"],
 		[COMPILER_VALUE_KIND_NUMBER, "0"],
 		[COMPILER_VALUE_KIND_NUMBER, "-0"],
+		[COMPILER_VALUE_KIND_NUMBER, "-2147483648"],
+		[COMPILER_VALUE_KIND_NUMBER, "2147483647"],
 		[COMPILER_VALUE_KIND_NUMBER, "NaN"],
 		[COMPILER_VALUE_KIND_NUMBER, "Infinity"],
 		[COMPILER_VALUE_KIND_NUMBER, "-1.5"],
@@ -68,11 +70,14 @@ it("executes every truthiness mask in canonical and guarded bodies with arbitrar
 const values=[${samples.map(([kind, value]) => `[${kind},${value}]`).join(",")}];
 const same=Object.is;
 let checks=0;
+let truthy=0;
 for(let mask=1;mask<=${COMPILER_VALUE_KIND_TOP};mask++){
  const invoke=globalThis["truth_"+mask];
  for(const [kind,value] of values) if(mask & kind){
-  if(invoke(value)!==!!value) throw new Error("mask "+mask+" kind "+kind);
+  const actual=invoke(value);
+  if(actual!==!!value) throw new Error("mask "+mask+" kind "+kind);
   if(globalThis["logical_"+mask](value)!==!!value) throw new Error("logical "+mask+" kind "+kind);
+  if(actual) truthy++;
   checks+=2;
  }
 }
@@ -88,7 +93,7 @@ try{
   }
  }
 }finally{globalThis.Boolean=original;}
-console.log(checks);
+console.log(checks,truthy);
 `;
 	const fixture = join(directory, "truthiness.mjs");
 	writeFileSync(fixture, source);
