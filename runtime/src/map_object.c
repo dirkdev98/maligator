@@ -16,7 +16,18 @@ typedef struct MalMapPair {
     MalValue value;
 } MalMapPair;
 
+struct MalMapPins {
+    u32 count;
+    bool owner_released;
+};
+
 struct MalMapStorage {
+    // Heap iterators can outlive the Map during sweep. Keep local_pins first so
+    // the last such iterator can release a raw descriptor by its pin address.
+    union {
+        MalMapPins local_pins;
+        MalMapPins *shared_pins;
+    };
     void *payload;
     i32 *slots;
     u32 size;
@@ -24,13 +35,13 @@ struct MalMapStorage {
     u32 capacity;
     u32 slot_capacity;
     u32 deleted_slots;
-    u32 pins;
     u32 reserve_size;
     u32 entry_hint;
+    MalMapKeyDomain domain;
+    bool in_cell;
+    bool shares_pins;
     // A live entry owns this exact key; removing or renumbering it invalidates the mirror.
     MalValue hint_key;
-    MalMapKeyDomain domain;
-    bool owner_released;
     union {
         struct {
             MalValue small[MAL_MAP_SMALL_CAPACITY];
@@ -302,14 +313,18 @@ static void mal_map_rehash(MalMapStorage *storage, u32 capacity) {
     gc_free_raw(mal_gc_current_heap(), old_slots);
 }
 
+static MalMapPins *mal_map_pins(MalMapStorage *storage) {
+    return storage->shares_pins ? storage->shared_pins : &storage->local_pins;
+}
+
 static void mal_map_free(MalMapStorage *storage) {
     gc_free_raw(mal_gc_current_heap(), storage->payload);
     gc_free_raw(mal_gc_current_heap(), storage->slots);
-    gc_free_raw(mal_gc_current_heap(), storage);
+    if (!storage->in_cell) gc_free_raw(mal_gc_current_heap(), storage);
 }
 
 static void mal_map_compact(MalMapStorage *storage) {
-    if (storage->pins != 0) return;
+    if (mal_map_pins(storage)->count != 0) return;
     storage->entry_hint = 0;
     storage->hint_key = MAL_VALUE_EMPTY;
     MAL_PERF_COUNT(map_storage_compactions);
@@ -361,20 +376,18 @@ static void mal_map_compact(MalMapStorage *storage) {
     }
 }
 
-static bool mal_map_should_compact(const MalMapStorage *storage) {
+static bool mal_map_should_compact(MalMapStorage *storage) {
     u32 dead = storage->count - storage->size;
-    return storage->pins == 0 && dead != 0 &&
+    return dead != 0 && mal_map_pins(storage)->count == 0 &&
         (storage->size == 0 || storage->payload == nullptr ||
          (dead >= 16 && (dead >= storage->size ||
                         (storage->count == storage->capacity && dead >= storage->size / 4))));
 }
 
 /*
- * A young empty Map that no cursor pins owns no storage: the first insertion allocates
- * the descriptor and the deletion or clear that empties it frees it, so the many Maps
- * that die empty skip the finalizer. An old Map keeps its emptied descriptor, since a
- * long-lived Map that cycles through empty, such as a worklist, would otherwise free
- * and allocate one per cycle.
+ * Maps without inline entries allocate their descriptor on first insertion. A young
+ * Map releases it when emptied so it can skip finalization. An old Map keeps the
+ * descriptor to amortize allocation when it cycles through empty.
  */
 static MalMapStorage *mal_map_object_storage(MalMapObject *map) {
     if (map->entries == nullptr) {
@@ -391,7 +404,7 @@ static MalMapStorage *mal_map_object_storage(MalMapObject *map) {
 // Pinned storage stays, since a cursor's position indexes it.
 static bool mal_map_object_release_empty(MalMapObject *map) {
     MalMapStorage *storage = map->entries;
-    if (storage == nullptr || storage->size != 0 || storage->pins != 0 ||
+    if (storage == nullptr || storage->in_cell || storage->size != 0 || mal_map_pins(storage)->count != 0 ||
         mal_heap_mark_is_old(mal_heap_mark_load(&map->object.header))) {
         return false;
     }
@@ -413,6 +426,25 @@ MalMapObject *mal_map_object_new(MalHeap *heap, MalObject *prototype) {
     MalMapObject *map = mal_heap_alloc(heap, sizeof(MalMapObject), MAL_HEAP_MAP_OBJECT);
     mal_map_object_init(heap, map, prototype);
     return map;
+}
+
+MalMapObject *mal_map_object_new_with_hint(MalHeap *heap, MalObject *prototype, u32 count) {
+    if (count == 0 || count > MAL_MAP_SMALL_CAPACITY) return mal_map_object_new(heap, prototype);
+    typedef struct {
+        MalMapObject map;
+        MalMapStorage entries;
+    } MalSmallMap;
+    MalSmallMap *cell = mal_heap_alloc(heap, sizeof(MalSmallMap), MAL_HEAP_MAP_OBJECT);
+    mal_map_object_init(heap, &cell->map, prototype);
+    cell->entries.capacity = MAL_MAP_SMALL_CAPACITY;
+    cell->entries.in_cell = true;
+    cell->map.entries = &cell->entries;
+    return &cell->map;
+}
+
+bool mal_map_object_owns_storage(const MalMapObject *map) {
+    const MalMapStorage *storage = map->entries;
+    return storage != nullptr && (!storage->in_cell || storage->payload != nullptr || storage->shares_pins);
 }
 
 static u32 mal_map_small_find(const MalMapStorage *storage, MalValue key) {
@@ -708,7 +740,10 @@ static u32 mal_map_insert_canonical(
         storage->count++;
     } else {
         MAL_PERF_COUNT(map_storage_hashed_inserts);
-        if (storage->payload == nullptr) MAL_PERF_COUNT(map_storage_promotions);
+        if (storage->payload == nullptr) {
+            MAL_PERF_COUNT(map_storage_promotions);
+            if (storage->in_cell) mal_heap_cell_needs_finalizer(&map->object.header);
+        }
         usize desired = storage->count + 1;
         if (storage->reserve_size > storage->size) desired += storage->reserve_size - storage->size - 1;
         u32 capacity;
@@ -1038,7 +1073,7 @@ void mal_map_object_clear(MalMapObject *map) {
         }
     }
     storage->size = 0;
-    if (storage->pins == 0) {
+    if (mal_map_pins(storage)->count == 0) {
         // Unpinned clear discards every row, so no cursor needs tombstone writes or index reset.
         if (!mal_map_object_release_empty(map) && storage->count != 0) mal_map_compact(storage);
     } else {
@@ -1060,11 +1095,14 @@ void mal_map_object_clear(MalMapObject *map) {
 }
 
 bool mal_map_object_reserve(MalMapObject *map, usize desired_size) {
+    MalMapStorage *storage = map->entries;
+    if (storage != nullptr && storage->payload == nullptr &&
+        desired_size <= MAL_MAP_SMALL_CAPACITY - (storage->count - storage->size)) return true;
     u32 capacity;
     u32 slots;
     if (!mal_map_capacity(desired_size, 4, &capacity) || !mal_map_slot_capacity(desired_size, &slots)) return false;
     if (desired_size <= mal_map_object_size(map)) return true;
-    MalMapStorage *storage = mal_map_object_storage(map);
+    storage = mal_map_object_storage(map);
     if ((usize) capacity > SIZE_MAX / mal_map_row_width(storage->domain)) return false;
     if (storage->payload == nullptr) {
         if (desired_size > storage->reserve_size) storage->reserve_size = (u32) desired_size;
@@ -1122,16 +1160,38 @@ bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
 }
 
 void mal_map_storage_pin(MalMapStorage *storage) {
-    if (storage != nullptr) {
-        if (storage->pins == UINT32_MAX) abort();
-        storage->pins++;
+    if (storage == nullptr) return;
+    MalMapPins *pins = mal_map_pins(storage);
+    if (pins->count == UINT32_MAX) abort();
+    pins->count++;
+}
+
+MalMapPins *mal_map_object_pin_iterator(MalMapObject *map) {
+    MalMapStorage *storage = map->entries;
+    if (storage == nullptr) return nullptr;
+    if (storage->in_cell && !storage->shares_pins) {
+        MalMapPins *pins = mal_heap_alloc_raw_profiled(
+            mal_gc_current_heap(), sizeof(MalMapPins), MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        *pins = storage->local_pins;
+        storage->shared_pins = pins;
+        storage->shares_pins = true;
+        mal_heap_cell_needs_finalizer(&map->object.header);
+    }
+    MalMapPins *pins = mal_map_pins(storage);
+    if (pins->count == UINT32_MAX) abort();
+    pins->count++;
+    return pins;
+}
+
+void mal_map_iterator_unpin(MalMapPins *pins) {
+    if (pins == nullptr || pins->count == 0) return;
+    if (--pins->count == 0 && pins->owner_released) {
+        gc_free_raw(mal_gc_current_heap(), pins);
     }
 }
 
 void mal_map_storage_unpin(MalMapStorage *storage) {
-    if (storage == nullptr || storage->pins == 0) return;
-    storage->pins--;
-    if (storage->pins == 0 && storage->owner_released) mal_map_free(storage);
+    if (storage != nullptr) mal_map_iterator_unpin(mal_map_pins(storage));
 }
 
 void mal_map_object_compact(MalMapObject *map) {
@@ -1141,10 +1201,13 @@ void mal_map_object_compact(MalMapObject *map) {
 
 void mal_map_storage_release_owner(MalMapStorage *storage) {
     if (storage == nullptr) return;
-    storage->entry_hint = 0;
-    storage->hint_key = MAL_VALUE_EMPTY;
-    if (storage->pins == 0) mal_map_free(storage);
-    else storage->owner_released = true;
+    gc_free_raw(mal_gc_current_heap(), storage->payload);
+    gc_free_raw(mal_gc_current_heap(), storage->slots);
+    if (!storage->in_cell || storage->shares_pins) {
+        MalMapPins *pins = mal_map_pins(storage);
+        if (pins->count == 0) gc_free_raw(mal_gc_current_heap(), pins);
+        else pins->owner_released = true;
+    }
 }
 
 usize mal_map_storage_traced_slots(const MalMapStorage *storage) {
@@ -1163,7 +1226,8 @@ usize mal_map_storage_order_length(const MalMapStorage *storage) {
 
 usize mal_map_storage_allocation_bytes(const MalMapStorage *storage) {
     if (storage == nullptr) return 0;
-    return mal_heap_allocation_charge(sizeof(MalMapStorage)) +
+    return (storage->in_cell ? 0 : mal_heap_allocation_charge(sizeof(MalMapStorage))) +
+        (storage->shares_pins ? mal_heap_allocation_charge(sizeof(MalMapPins)) : 0) +
         (storage->payload == nullptr ? 0 : mal_heap_raw_capacity(mal_gc_current_heap(), storage->payload)) +
         (storage->slots == nullptr ? 0 : mal_heap_raw_capacity(mal_gc_current_heap(), storage->slots));
 }

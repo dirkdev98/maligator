@@ -96,7 +96,9 @@ static MalValue mal_builtin_map_construct(
 
     MalValue map_value = weak
         ? mal_value_from_weak_map_object(mal_weak_map_object_new(&vm->heap, prototype))
-        : mal_value_from_map_object(mal_map_object_new(&vm->heap, prototype));
+        : mal_value_from_map_object(mal_map_object_new_with_hint(&vm->heap, prototype,
+            arg_count > 0 && mal_value_is_array_object(args[0])
+                ? mal_array_object_length(mal_value_to_array_object(args[0])) : 0));
     MalMapObject *map = weak ? nullptr : mal_value_to_map_object(map_value);
     MalWeakMapObject *weak_map = weak ? mal_value_to_weak_map_object(map_value) : nullptr;
 

@@ -39,8 +39,8 @@ typedef struct MalIteratorObject {
     u64 index;
 
     union {
-        /** Storage remains alive through its pin when owner and iterator die together. */
-        MalMapStorage *pinned_map;
+        /** The pin survives either finalization order when the iterator and target die together. */
+        MalMapPins *pinned_map;
         MalSetStorage *pinned_set;
         /** Traced frontier allocated lazily for rope traversal. */
         MalStringCursor *string_cursor;

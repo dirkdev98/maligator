@@ -41,8 +41,7 @@ void mal_iterator_object_pin_collection_slow(MalIteratorObject *iterator) {
         iterator->pinned_set = mal_value_to_set_object(iterator->target)->entries;
         mal_set_storage_pin(iterator->pinned_set);
     } else {
-        iterator->pinned_map = mal_value_to_map_object(iterator->target)->entries;
-        mal_map_storage_pin(iterator->pinned_map);
+        iterator->pinned_map = mal_map_object_pin_iterator(mal_value_to_map_object(iterator->target));
     }
     iterator->collection_pinned = true;
     mal_heap_cell_needs_finalizer(&iterator->object.header);
@@ -66,7 +65,7 @@ void mal_iterator_object_finalize_collection_pin(MalIteratorObject *iterator) {
     if (iterator->kind == MAL_ITERATOR_SET_VALUES || iterator->kind == MAL_ITERATOR_SET_ENTRIES) {
         mal_set_storage_unpin(iterator->pinned_set);
     } else {
-        mal_map_storage_unpin(iterator->pinned_map);
+        mal_map_iterator_unpin(iterator->pinned_map);
     }
     iterator->pinned_map = nullptr;
     iterator->collection_pinned = false;

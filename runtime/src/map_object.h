@@ -3,6 +3,7 @@
 #include "object.h"
 
 typedef struct MalMapStorage MalMapStorage;
+typedef struct MalMapPins MalMapPins;
 
 typedef enum MalMapKeyDomain : u8 {
     MAL_MAP_KEYS_EMPTY,
@@ -26,6 +27,9 @@ typedef struct MalMapIter {
 
 void mal_map_object_init(MalHeap *heap, MalMapObject *map, MalObject *prototype);
 MalMapObject *mal_map_object_new(MalHeap *heap, MalObject *prototype);
+// A small initial population can keep its ordered entries in the Map cell.
+MalMapObject *mal_map_object_new_with_hint(MalHeap *heap, MalObject *prototype, u32 count);
+bool mal_map_object_owns_storage(const MalMapObject *map);
 // All insertion/update APIs require mapped values other than the internal MAL_VALUE_EMPTY sentinel.
 void mal_map_object_set(MalMapObject *map, MalValue key, MalValue value);
 // Canonical inputs come from collection normalization or Map/Set iteration.
@@ -62,9 +66,13 @@ void mal_map_object_set_borrowed(MalMapObject *map, MalValue key, MalValue value
 bool mal_map_object_reserve(MalMapObject *map, usize desired_size);
 void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage);
 bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value);
+// A native cursor holds the Map alive for the lifetime of its storage pin.
 void mal_map_storage_pin(MalMapStorage *storage);
-// Finalizers may only drop ownership; they must not read or rehash dead members.
 void mal_map_storage_unpin(MalMapStorage *storage);
+// A heap iterator may be finalized after its target Map.
+MalMapPins *mal_map_object_pin_iterator(MalMapObject *map);
+void mal_map_iterator_unpin(MalMapPins *pins);
+// Finalizers may only drop ownership; they must not read or rehash dead members.
 void mal_map_storage_release_owner(MalMapStorage *storage);
 usize mal_map_storage_traced_slots(const MalMapStorage *storage);
 MalMapKeyDomain mal_map_storage_key_domain(const MalMapStorage *storage);

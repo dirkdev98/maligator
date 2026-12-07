@@ -3,6 +3,7 @@
 #include "gc.h"
 #include "weak_collection.h"
 #include "hash_index.h"
+#include "intrinsics.h"
 #include "map_object.h"
 #include "set_object.h"
 #include "vm.h"
@@ -301,17 +302,27 @@ static int check_value_tombstones(MalVm *vm) {
 }
 
 static int check_gc(MalVm *vm) {
-    MalMapObject *numeric = mal_map_object_new(&vm->heap, nullptr);
-    MalWeakMapObject *weak = mal_weak_map_object_new(&vm->heap, nullptr);
-    MalValue roots[3] = {
-        mal_value_from_map_object(numeric), mal_value_from_weak_map_object(weak),
-        mal_value_from_object(mal_object_new(&vm->heap, nullptr))
-    };
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
+    roots[0] = mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, mal_value_from_i32(0), MAL_VALUE_NULL));
+    roots[1] = mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, mal_value_from_i32(1), MAL_VALUE_NULL));
+    roots[2] = mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, roots[0], roots[1]));
+    MalCompletion constructed = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_MAP_CONSTRUCTOR], &roots[2], 1);
+    CHECK(constructed.kind == MAL_COMPLETION_NORMAL && mal_value_is_map_object(constructed.value));
+    roots[0] = constructed.value;
+    MalMapObject *numeric = mal_value_to_map_object(roots[0]);
+    CHECK(mal_map_object_size(numeric) == 2 && mal_map_storage_allocation_bytes(numeric->entries) == 0);
+    MalWeakMapObject *weak = mal_weak_map_object_new(&vm->heap, nullptr);
+    roots[1] = mal_value_from_weak_map_object(weak);
+    roots[2] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     for (i32 i = 0; i < 64; i++) {
         MalObject *object = mal_object_new(&vm->heap, nullptr);
         mal_map_object_set(numeric, mal_value_from_i32(i), mal_value_from_object(object));
+        if (i == 1) {
+            mal_gc_collect(vm);
+            CHECK(mal_value_is_object(mal_map_object_get(numeric, mal_value_from_i32(i))));
+        }
     }
     mal_weak_map_object_set(weak, roots[2], roots[0]);
     mal_gc_collect(vm);
@@ -374,6 +385,23 @@ static int check_borrowed_keys(MalVm *vm) {
     return 0;
 }
 
+static int check_iterator_pin_lifetime(MalVm *vm) {
+    for (u32 initial_size = 0; initial_size <= 1; initial_size++) {
+        MalMapObject *map = mal_map_object_new_with_hint(&vm->heap, nullptr, initial_size);
+        mal_map_object_set(map, MAL_VALUE_TRUE, MAL_VALUE_NULL);
+        mal_map_storage_pin(map->entries);
+        MalMapPins *first = mal_map_object_pin_iterator(map);
+        MalMapPins *second = mal_map_object_pin_iterator(map);
+        mal_map_storage_unpin(map->entries);
+        mal_map_iterator_unpin(first);
+        mal_gc_collect(vm);
+        usize retained = vm->heap.current_usage.raw_owned_bytes;
+        mal_map_iterator_unpin(second);
+        CHECK(vm->heap.current_usage.raw_owned_bytes < retained);
+    }
+    return 0;
+}
+
 static int check_empty_release(MalVm *vm) {
     MalMapObject *map = mal_map_object_new(&vm->heap, nullptr);
     mal_map_object_set(map, MAL_VALUE_TRUE, MAL_VALUE_NULL);
@@ -410,7 +438,7 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     vm.heap.next_gc_at = SIZE_MAX;
-    if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm) || check_empty_release(&vm)) return 1;
+    if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm) || check_empty_release(&vm) || check_iterator_pin_lifetime(&vm)) return 1;
     mal_vm_free(&vm);
     puts("map-storage ABI PASS");
     return 0;
