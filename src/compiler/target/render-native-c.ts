@@ -12395,7 +12395,7 @@ class NativeInstructionEmission {
 					after.add(`${site.objectName}.storage.fields = nullptr;`);
 				}
 				before.push(
-					`${index === 0 ? "" : "else "}if (r${value} == mal_value_from_object(&${site.objectName}.object)) {`,
+					`${index === 0 ? "" : "else "}if (r${value} == mal_value_from_stack_object(&${site.objectName}.object)) {`,
 					...(site.materializedSlot === undefined
 						? borrow.map((line) => `  ${line}`)
 						: [
@@ -16757,7 +16757,7 @@ class NativeInstructionEmission {
 						`  (void) ${this.profileCall("call", `${symbol}(vm${values.map((value) => `, ${value}`).join("")}, &${into.objectName}, &__gc_slots[${into.slotsOffset!}])`)};`,
 						...after.map((line) => `  ${line}`),
 						`  ${this.throwCheck()}`,
-						`  r${instruction.dst} = mal_value_from_object(&${into.objectName}.object);`,
+						`  r${instruction.dst} = mal_value_from_stack_object(&${into.objectName}.object);`,
 						`}`,
 						`${into.observedName} = false;`,
 						this.callPoll(),
@@ -16773,7 +16773,7 @@ class NativeInstructionEmission {
 					`(void) ${this.profileCall("call", `${symbol}(vm${values.map((value) => `, ${value}`).join("")}, &${into.objectName}, &__gc_slots[${into.slotsOffset!}])`)};`,
 					...after,
 					this.throwCheck(),
-					`r${instruction.dst} = mal_value_from_object(&${into.objectName}.object);`,
+					`r${instruction.dst} = mal_value_from_stack_object(&${into.objectName}.object);`,
 					this.callPoll(),
 				];
 			}
@@ -19045,7 +19045,7 @@ class NativeInstructionEmission {
 				return [
 					"mal_perf_stack_object_init();",
 					`mal_object_init_embedded_stack(&vm->heap, &${this.context.stackObjectSite.objectName}, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), mal_shape_root(&vm->heap), nullptr);`,
-					`r${instruction.dst} = mal_value_from_object(&${this.context.stackObjectSite.objectName}.object);`,
+					`r${instruction.dst} = mal_value_from_stack_object(&${this.context.stackObjectSite.objectName}.object);`,
 				];
 			case "CREATE_BASE_CONSTRUCT_RECEIVER": {
 				const fields = this.context.receiverFields.get(this.ip);
@@ -20989,7 +20989,7 @@ class NativeInstructionEmission {
 					(register, index) =>
 						`  ${stackObjectSlotReference(stackObjectSite, index)} = ${this.boxed(register)};`,
 				),
-				`  r${instruction.dst} = mal_value_from_object(&${objectName}.object);`,
+				`  r${instruction.dst} = mal_value_from_stack_object(&${objectName}.object);`,
 				`} else {`,
 				`  mal_perf_stack_object_inherited_heap_fallback();`,
 				`  r${instruction.dst} = ${this.profileCall("allocation", `mal_vm_create_object_shaped(vm, __oshape_${this.ip}, (MalValue[]){ ${values} }, ${instruction.count})`)};`,
@@ -21007,7 +21007,7 @@ class NativeInstructionEmission {
 			...instruction.valueRegisters.map((register, index) =>
 				this.stackStore(stackObjectSite, index, register),
 			),
-			`r${instruction.dst} = mal_value_from_object(&${objectName}.object);`,
+			`r${instruction.dst} = mal_value_from_stack_object(&${objectName}.object);`,
 		];
 	}
 	emitDefineProperty(
@@ -21248,7 +21248,7 @@ function stackObjectMaterializationLines(
 	const fields = site.fieldSlots;
 	return [
 		...(site.observedName === undefined ? [] : [`${site.observedName} = true;`]),
-		`if (${values.map((value) => `r${value} == mal_value_from_object(&${site.objectName}.object)`).join(" || ")}) {`,
+		`if (${values.map((value) => `r${value} == mal_value_from_stack_object(&${site.objectName}.object)`).join(" || ")}) {`,
 		` if (mal_value_is_undefined(${materialized})) {`,
 		...(fields === undefined
 			? []
@@ -21260,7 +21260,7 @@ function stackObjectMaterializationLines(
 		`}`,
 		...values.map(
 			(value) =>
-				`if (r${value} == mal_value_from_object(&${site.objectName}.object)) r${value} = ${materialized};`,
+				`if (r${value} == mal_value_from_stack_object(&${site.objectName}.object)) r${value} = ${materialized};`,
 		),
 		`}`,
 	];
@@ -21672,10 +21672,10 @@ function emitInstruction(
 				? emission.stackLoad(site, slot, instruction.dst)
 				: emission.stackStore(site, slot, instruction.value);
 		return [
-			`if (r${instruction.object} == mal_value_from_object(&${site.objectName}.object) && mal_value_is_undefined(${materialized})) {`,
+			`if (r${instruction.object} == mal_value_from_stack_object(&${site.objectName}.object) && mal_value_is_undefined(${materialized})) {`,
 			`  ${virtual}`,
 			`} else {`,
-			`  if (r${instruction.object} == mal_value_from_object(&${site.objectName}.object)) r${instruction.object} = ${materialized};`,
+			`  if (r${instruction.object} == mal_value_from_stack_object(&${site.objectName}.object)) r${instruction.object} = ${materialized};`,
 			...ordinary.map((line) => `  ${line}`),
 			`}`,
 		];

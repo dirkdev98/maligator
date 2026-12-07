@@ -343,6 +343,17 @@ void mal_object_init_embedded_stack(
     MalHeap *heap, MalEmbeddedObject *wrapper, MalObject *prototype,
     MalShape *shape, MalValue *slots);
 
+/**
+ * Box a stack object of a compiled frame without reading its header. Compiled code
+ * compares values against a stack object's identity at joins, including paths that
+ * never initialized it. An uninitialized header read there lets the C compiler treat
+ * those paths as unreachable, so the tag is fixed: stack objects are always ordinary
+ * objects.
+ */
+static inline MalValue mal_value_from_stack_object(MalObject *object) {
+    return MAL_VALUE_OBJECT | ((uptr) object & MAKS_PTR);
+}
+
 /** Mark an object as participating in another object's prototype chain. */
 static inline void mal_object_mark_as_prototype(MalObject *object) {
     if (object != nullptr && !object->is_prototype) {

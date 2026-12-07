@@ -1,10 +1,14 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	assertPassLine,
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinaryResult,
+	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -78,4 +82,18 @@ describe("compiled stack objects", () => {
 			"stack-object",
 		);
 	});
+});
+
+it("keeps the value of a heap path that joins a stack-object path", () => {
+	const fixture = "tests/local/stack-object-join.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const { binaryPath } = buildNativeBinaryResult({
+		name: "stack-object-join",
+		fixture,
+		production: true,
+		mainFile: HOST_MAIN,
+		config: resolveBuildConfig({}),
+		outDir,
+	});
+	expect(runToStdout(binaryPath)).toBe(expected);
 });
