@@ -63,3 +63,27 @@ for (let i = 0; i < 4; i++) {
 	store(bytes, [i, i + 1], i & 2);
 }
 console.log(map.get(3), weak.get(weakKey), bytes.join());
+
+const input = new Uint8Array([9, 7, 5]);
+function copied(result) {
+	console.log("copy", result, bytes.join());
+}
+copied(store(bytes, input, 0));
+copied(store(bytes, input.subarray(0, 0), bytes.length));
+const overlap = bytes.subarray(0, 3);
+function offset() {
+	Object.defineProperty(bytes, "set", { value: () => "replaced", configurable: true });
+	return 1;
+}
+copied(bytes.set(overlap, offset()));
+console.log(store(bytes, input, 0));
+const wrongReceiver = { set: Uint8Array.prototype.set };
+try {
+	store(wrongReceiver, input, {
+		valueOf() {
+			throw new Error("offset ran");
+		},
+	});
+} catch (error) {
+	console.log(error.name);
+}

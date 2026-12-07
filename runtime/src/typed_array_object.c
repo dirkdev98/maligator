@@ -123,6 +123,25 @@ bool mal_typed_array_object_span(
     return true;
 }
 
+bool mal_typed_array_try_set_fixed(MalValue receiver, MalValue source, MalValue offset) {
+    if (!mal_value_is_typed_array_object(receiver) || !mal_value_is_typed_array_object(source)) return false;
+    u32 start = 0;
+    if (!mal_value_is_undefined(offset)) {
+        if (!mal_value_is_int32(offset) || mal_value_to_i32(offset) < 0) return false;
+        start = (u32) mal_value_to_i32(offset);
+    }
+    MalTypedArrayObject *target = mal_value_to_typed_array_object(receiver);
+    MalTypedArrayObject *input = mal_value_to_typed_array_object(source);
+    MalTypedArraySpan dst, src;
+    if (target->kind != input->kind || !mal_typed_array_object_fixed_span(target, &dst) ||
+        target->buffer->immutable || !mal_typed_array_object_fixed_span(input, &src) ||
+        start > dst.length || src.length > dst.length - start) return false;
+    if (src.length != 0) {
+        memmove(dst.data + (usize) start * dst.element_size, src.data, (usize) src.length * src.element_size);
+    }
+    return true;
+}
+
 void mal_typed_array_copy_bytes(
     byte *dst, bool dst_shared, const byte *src, bool src_shared, usize length) {
     if (length == 0) {

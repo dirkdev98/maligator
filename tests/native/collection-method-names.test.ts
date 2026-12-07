@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import { buildNativeBinary, HOST_MAIN } from "../../src/test-harness.ts";
 
 it("dispatches colliding collection and user methods through their receivers", () => {
 	const fixture = "tests/local/collection-method-names.mjs";
@@ -12,12 +13,25 @@ it("dispatches colliding collection and user methods through their receivers", (
 		const compiled = buildNativeBinary({
 			fixture,
 			name: "collection-methods",
-			compiled: true,
+			production: true,
+			mainFile: HOST_MAIN,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			outDir,
 		});
-		expect(runToStdout(compiled)).toBe(
-			execFileSync(process.execPath, [fixture], { encoding: "utf8" }),
+		const result = spawnSync(compiled, [], {
+			encoding: "utf8",
+			timeout: 60_000,
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		expect(result.stdout).toBe(expected);
+		const copies = expected.split("\n").filter((line) => line.startsWith("copy "));
+		const observed = result.stderr.match(
+			/^\[perf-typed-array-set-stats\] direct=(\d+)$/m,
 		);
+		expect(Number(observed?.[1])).toBe(copies.length);
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}

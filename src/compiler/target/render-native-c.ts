@@ -12641,6 +12641,31 @@ class NativeInstructionEmission {
 		}
 	}
 
+	typedArraySetArm(
+		method: string,
+		instruction: Extract<BytecodeInstruction, { opcode: "CALL" }>,
+	): Array<string> {
+		const [source, offset] = instruction.arguments;
+		if (method !== "set" || source === undefined) return [];
+		const sourceKind = this.operandKind(source) ?? COMPILER_VALUE_KIND_TOP;
+		const offsetKind =
+			offset === undefined
+				? COMPILER_VALUE_KIND_UNDEFINED
+				: (this.operandKind(offset) ?? COMPILER_VALUE_KIND_TOP);
+		if (
+			!(sourceKind & COMPILER_VALUE_KIND_OBJECT) ||
+			!(offsetKind & COMPILER_VALUE_KIND_NUMBER_OR_UNDEFINED)
+		)
+			return [];
+		const callee = this.boxedOperand(instruction.callee);
+		const receiver = this.boxedOperand(instruction.thisValue);
+		return [
+			`} else if (${callee} == vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET] && mal_typed_array_try_set_fixed(${receiver}, ${this.boxedOperand(source)}, ${offset === undefined ? "MAL_VALUE_UNDEFINED" : this.boxedOperand(offset)})) {`,
+			"  MAL_PERF_COUNT(typed_array_set_direct_hits);",
+			`  r${instruction.dst} = ${this.callValue(instruction.dst, "MAL_VALUE_UNDEFINED")};`,
+		];
+	}
+
 	/**
 	 * A collection method call on a receiver of unproven brand: the captured brand's
 	 * builtin, a script method through the generic call, or any other native through the
@@ -12687,6 +12712,7 @@ class NativeInstructionEmission {
 			`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
 			`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 			`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+			...this.typedArraySetArm(method, instruction),
 			`} else {`,
 			`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${nativeBuiltinCollectionOperation(operation)}, MAL_BUILTIN_COLLECTION_RECEIVER_UNKNOWN, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
 			`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
@@ -17678,6 +17704,9 @@ class NativeInstructionEmission {
 				`  MalCompletion ${tmp} = ${this.profileCall("call", `mal_vm_call_cached(vm, ${callee}, ${receiver}, ${argsExpr}, ${args.length})`)};`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,
 				`  r${instruction.dst} = ${callResult(`${tmp}.value`)};`,
+				...(exactReceiver === undefined
+					? this.typedArraySetArm(method, instruction)
+					: []),
 				`} else {`,
 				`  MalCompletion ${tmp} = mal_builtin_collection_direct(vm, ${operation}, ${receiverFact}, ${callee}, ${receiver}, ${argsExpr}, ${args.length});`,
 				`  if (${tmp}.kind == MAL_COMPLETION_THROW) ${this.onThrow()}`,

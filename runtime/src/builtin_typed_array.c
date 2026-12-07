@@ -3179,6 +3179,8 @@ void mal_builtin_typed_array_install(MalVm *vm) {
     mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), "get [Symbol.toStringTag]", mal_ta_get_to_string_tag);
 
     mal_builtin_members_define(vm, ta_prototype, MAL_BUILTIN_MEMBER_typed_array_members_1);
+    MalPropertyLookup set = mal_object_get_own(ta_prototype, mal_intrinsic_string_key(vm, MAL_LOCAL_MEMBER_KEY("set")));
+    if (set.present) vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_PROTOTYPE_SET] = set.desc.value;
     MalPropertyLookup array_to_string = mal_object_get_own(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
         mal_intrinsic_string_key(vm, "toString"));

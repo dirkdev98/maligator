@@ -106,6 +106,9 @@ const byte *mal_typed_array_name(MalTypedArrayKind kind);
  */
 u32 mal_typed_array_object_length(const MalTypedArrayObject *array);
 
+/** Copy a fixed same-kind source without coercion. A miss leaves both views untouched. */
+bool mal_typed_array_try_set_fixed(MalValue receiver, MalValue source, MalValue offset);
+
 /** Capture the current length and distinguish an empty view from an invalid one. */
 bool mal_typed_array_object_extent(const MalTypedArrayObject *array, u32 *length);
 

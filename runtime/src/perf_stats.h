@@ -412,6 +412,7 @@ typedef struct MalPerfStats {
     u64 collection_direct_weak_set_add_hits;
     u64 collection_direct_weak_set_delete_hits;
     u64 collection_direct_fallbacks;
+    u64 typed_array_set_direct_hits;
     u64 iterator_entry_pair_hits;
     u64 iterator_entry_pair_fallbacks;
     u64 iterator_deferred_array_begins;
