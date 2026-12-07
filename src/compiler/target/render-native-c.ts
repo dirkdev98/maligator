@@ -2786,11 +2786,13 @@ function emitNumericLoopRegion(
 		  }
 		| undefined;
 	const cType = (register: number) =>
-		kindOf(register) === "boolean"
-			? "bool"
-			: !floating || integral.has(register)
-				? "i64"
-				: "f64";
+		flow.taggedOutputs.has(register)
+			? "MalValue"
+			: kindOf(register) === "boolean"
+				? "bool"
+				: !floating || integral.has(register)
+					? "i64"
+					: "f64";
 	const num = (register: number) =>
 		integral.has(register) ? `(f64) ${local(register)}` : local(register);
 	const intOf = (register: number, ip: number) =>
@@ -2845,6 +2847,15 @@ function emitNumericLoopRegion(
 	};
 	for (const register of plan.inputs) {
 		const representation = reps[register];
+		if (flow.taggedOutputs.has(register)) {
+			initial.set(
+				register,
+				representation === "boxed"
+					? `r${register}`
+					: `mal_ops_number_value(r${register})`,
+			);
+			continue;
+		}
 		if (kindOf(register) === "boolean") {
 			if (representation !== "boolean")
 				throw new Error("Native integer loop Boolean input is not unboxed");
@@ -3283,6 +3294,8 @@ function emitNumericLoopRegion(
 	}
 	const materialize = (register: number, value: string) => {
 		const representation = reps[register];
+		if (flow.taggedOutputs.has(register))
+			return `r${register} = ${representation === "boxed" ? value : `mal_ops_number_as_f64(${value})`};`;
 		if (kindOf(register) === "boolean")
 			return `r${register} = ${representation === "boolean" ? value : `mal_value_new_boolean(${value})`};`;
 		return `r${register} = ${
@@ -3626,10 +3639,18 @@ function emitNumericLoopRegion(
 				return `${local(op.dst)} = ${op.value};`;
 			case "MOVE":
 				if (frameCopies.has(ip)) return `r${op.dst} = r${op.src};`;
+				if (flow.taggedOutputs.has(op.dst)) {
+					const value = flow.taggedOutputs.has(op.src)
+						? local(op.src)
+						: `mal_ops_number_value((f64) ${local(op.src)})`;
+					return `${local(op.dst)} = ${value};`;
+				}
 				return `${local(op.dst)} = ${integral.has(op.dst) ? local(op.src) : num(op.src)};`;
 			case "TO_PROPERTY_KEY":
 				return `${local(op.dst)} = ${integral.has(op.dst) ? local(op.key) : num(op.key)};`;
 			case "BINARY": {
+				if (op.operator === "*" && flow.taggedOutputs.has(op.dst))
+					return `${local(op.dst)} = mal_ops_number_value((f64) ${local(op.left)} * (f64) ${local(op.right)});`;
 				const compared = compilerIntegerRangeComparison(
 					op.operator,
 					instructionInputIntegerRange(facts?.[ip], op.left),

@@ -1158,8 +1158,10 @@ const NUMBER_RECORD_UNARY_OPERATORS = new Set([
 export type NativeNumberRecordKind = "number" | "boolean";
 
 export interface NativeNumberRecordDataflow {
-	/** Every register the region reads or writes holds one local kind throughout. */
+	/** Scalar storage kinds for region registers outside the tagged output paths. */
 	readonly kinds: ReadonlyMap<number, NativeNumberRecordKind>;
+	/** Loop results kept as JavaScript values until an exit or restart. */
+	readonly taggedOutputs: ReadonlySet<number>;
 	/** Registers some path reads before the region writes them. */
 	readonly inputs: ReadonlySet<number>;
 	readonly written: ReadonlySet<number>;
@@ -1276,6 +1278,52 @@ type LoopBinding = Extract<
 
 export function numericLoopSlotKey(op: LoopBinding): number | string {
 	return "ownerFunctionIndex" in op ? `${op.ownerFunctionIndex}:${op.index}` : op.index;
+}
+
+function taggedLoopOutputs(
+	fn: BytecodeFunction,
+	order: ReadonlyArray<number>,
+	representations: ReadonlyArray<VmRegisterRepresentation>,
+	untypedInputs: Array<number>,
+): ReadonlySet<number> | undefined {
+	const moves: Array<Extract<BytecodeInstruction, { opcode: "MOVE" }>> = [];
+	const products = new Set<number>();
+	const scalar = new Set<number>();
+	for (const ip of order) {
+		const op = fn.instructions[ip]!;
+		if (op.opcode === "MOVE") {
+			moves.push(op);
+			continue;
+		}
+		for (const reg of vmInstructionReadRegisters(op)) scalar.add(reg);
+		if (op.opcode === "BINARY" && op.operator === "*") products.add(op.dst);
+		else for (const reg of vmInstructionWriteRegisters(op)) scalar.add(reg);
+	}
+	if (untypedInputs.length === 0 && products.size === 0) return new Set();
+	// A register feeding an in-loop consumer, even through a join, stays scalar.
+	const sources = Map.groupBy(moves, (move) => move.dst);
+	const destinations = Map.groupBy(moves, (move) => move.src);
+	for (const { dst } of moves)
+		if (representations[dst] !== "boxed" && representations[dst] !== "number")
+			scalar.add(dst);
+	for (const reg of scalar)
+		for (const move of sources.get(reg) ?? []) scalar.add(move.src);
+	const tagged = new Set(untypedInputs);
+	for (const reg of tagged) {
+		if (scalar.has(reg) || representations[reg] !== "boxed") return undefined;
+		for (const move of destinations.get(reg) ?? []) tagged.add(move.dst);
+	}
+	// A product that only leaves the loop can round as a JavaScript Number,
+	// including to negative zero, without restarting the integer recurrence.
+	for (const reg of products)
+		if (
+			!scalar.has(reg) &&
+			(representations[reg] === "boxed" || representations[reg] === "number")
+		)
+			tagged.add(reg);
+	for (const reg of tagged)
+		for (const move of destinations.get(reg) ?? []) tagged.add(move.dst);
+	return tagged;
 }
 
 export function numberRecordDataflow(
@@ -1569,12 +1617,19 @@ export function numberRecordDataflow(
 			}
 		}
 	}
-	// A boxed value only tested or moved is as likely a Boolean, which the guard would always decline.
-	for (const register of inputs)
-		if (representations[register] === "boxed" && !numericReads.has(register))
-			return undefined;
+	const untypedInputs = [...inputs].filter(
+		(register) => representations[register] === "boxed" && !numericReads.has(register),
+	);
+	const taggedOutputs =
+		bindingLoads && !indexed
+			? taggedLoopOutputs(fn, order, representations, untypedInputs)
+			: untypedInputs.length === 0
+				? new Set<number>()
+				: undefined;
+	if (taggedOutputs === undefined) return undefined;
 	return {
 		kinds,
+		taggedOutputs,
 		inputs,
 		written,
 		assignedAtExit: assigned.get(exitIp) ?? new Set(),

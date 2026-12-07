@@ -92,6 +92,23 @@ function collatzSteps(start) {
 	return steps;
 }
 
+function switchResult(limit, value, skipped) {
+	let result = skipped;
+	let path = 0;
+	for (let i = 0; i < limit; i++) {
+		result = skipped;
+		switch (i % 3) {
+			case 0:
+				path += 1;
+			default:
+				result = value * -1;
+			case 1:
+				path += 2;
+		}
+	}
+	return [result, path];
+}
+
 function hashRange(count) {
 	let hash = 5381;
 	for (let index = 0; index < count; index++)
@@ -302,6 +319,21 @@ check(multiplyState(7, 1664525, 100000) === -517394777, "polled multiply recurre
 check(
 	reference("factor", [97, 2187, 7919 * 7919, 1 << 20].map(smallestFactor)),
 	"factor",
+);
+const skipped = {};
+const matched = switchResult(2, 0, skipped);
+check(
+	matched[0] === skipped && matched[1] === 5,
+	"a later case skips the default result",
+);
+const missed = switchResult(3, 0, skipped);
+check(
+	Object.is(missed[0], -0) && missed[1] === 7,
+	"the middle default falls through with negative zero",
+);
+check(
+	switchResult(0, 7, skipped)[0] === skipped,
+	"an empty loop keeps its incoming result",
 );
 check(grows(7) === 3.1086849401825236e29, "growth matches double rounding");
 check(Object.is(negativeZero(7, 1), -0), "negated zero");

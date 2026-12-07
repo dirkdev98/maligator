@@ -11,6 +11,7 @@ import {
 
 const kernels = [
 	"collatzSteps",
+	"switchResult",
 	"hashRange",
 	"smallestFactor",
 	"grows",
