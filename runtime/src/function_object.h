@@ -31,6 +31,9 @@ typedef enum MalClosureCapturePlan : u8 {
     MAL_CLOSURE_CAPTURES_OWNER,
     // Consecutive owners whose chain certificate can prove the creation scope exact.
     MAL_CLOSURE_CAPTURES_CONSECUTIVE,
+    // A per-iteration block scope over one function owner, whose chain
+    // certificate can prove the creation scope exact.
+    MAL_CLOSURE_CAPTURES_BLOCK_OWNER,
     // Several owners linked through an exact creation chain or an inline owner vector.
     MAL_CLOSURE_CAPTURES_OWNERS,
     // Value snapshots and longer owner layouts.

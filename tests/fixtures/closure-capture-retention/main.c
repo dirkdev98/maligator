@@ -241,6 +241,36 @@ static int check_single_owner_frame(const MalRuntimeImage *image) {
     return 0;
 }
 
+// A block certifies only a chain that ends below its owner. Over an owner with
+// an outer scope, the closure links both owners and the outer scope is released.
+static int check_block_over_open_chain(const MalRuntimeImage *image) {
+    for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
+    MalVm vm;
+    mal_vm_init(&vm, image);
+    MalValue roots[1] = { MAL_VALUE_UNDEFINED };
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalEnv *outer = mal_env_new(&vm, nullptr, 4, 1);
+    outer->slots[0] = tracked_object(&vm, 0);
+    MalEnv *owner = mal_env_new(&vm, outer, 0, 1);
+    owner->slots[0] = tracked_object(&vm, 1);
+    MalEnv *block = mal_env_new(&vm, owner, -1, 1);
+    block->slots[0] = tracked_object(&vm, 2);
+    roots[0] = mal_vm_op_create_function(&vm, 14, block);
+    MalEnv *display = mal_value_to_function_object(roots[0])->creation_env;
+    if (block->compact_chain_length != 0 || display == block ||
+        mal_vm_capture_owner(display, 0) != owner ||
+        mal_vm_capture_owner(display, -1) != block) return 55;
+    mal_gc_collect(&vm);
+    if (finalized[0] != 1 || finalized[1] != 0 || finalized[2] != 0) return 56;
+    roots[0] = MAL_VALUE_UNDEFINED;
+    mal_gc_collect(&vm);
+    if (finalized[1] != 1 || finalized[2] != 1) return 57;
+    mal_gc_unroot(&span);
+    mal_vm_free(&vm);
+    return 0;
+}
+
 static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 function) {
     for (usize i = 0; i < countof(tracked); i++) tracked[i] = nullptr;
     MalVm vm;
@@ -250,13 +280,15 @@ static int check_complete_chain(const MalRuntimeImage *image, i32 inner, i32 fun
     mal_gc_root(&span, roots, countof(roots));
     MalEnv *base = mal_env_new(&vm, nullptr, 0, 1);
     base->slots[0] = tracked_object(&vm, 0);
-    // Compiled loops allocate block scopes inline, under mal_env_new's parent policy.
+    // Compiled loops allocate block scopes inline; both allocators certify alike.
     MalEnv *selected = inner < 0
         ? mal_env_new_block(&vm, mal_env_tag_single_owner(base), inner, 1)
         : mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1);
     selected->slots[0] = tracked_object(&vm, 1);
+    if (inner < 0 &&
+        mal_env_new(&vm, mal_env_tag_single_owner(base), inner, 1)->compact_chain_length != 2) return 58;
     roots[0] = mal_vm_op_create_function(&vm, function, selected);
-    if (base->compact_chain_length != 1 || (inner >= 0 && selected->compact_chain_length != 2) ||
+    if (base->compact_chain_length != 1 || selected->compact_chain_length != 2 ||
         mal_value_to_function_object(roots[0])->creation_env != selected) return 51;
     MalEnv *extra = mal_env_new(&vm, selected, 3, 1);
     extra->slots[0] = tracked_object(&vm, 2);
@@ -808,6 +840,7 @@ int main(void) {
     if (result == 0) result = check_single_owner_frame(&image);
     if (result == 0) result = check_complete_chain(&image, 1, 8);
     if (result == 0) result = check_complete_chain(&image, -1, 14);
+    if (result == 0) result = check_block_over_open_chain(&image);
     if (result == 0) result = check_lookup_and_reexport(&image);
     if (result == 0) result = check_fallback_vector_ownership(&image);
     if (result == 0) result = check_snapshot(&image);

@@ -309,6 +309,50 @@ function finallyAcrossLoopScopes(label) {
 finallyAcrossLoopScopes("first");
 finallyAcrossLoopScopes("second");
 
+// Closures over one per-iteration binding and one binding of the enclosing call.
+const runtimeCount = Date.now() > 0 ? 4 : 0;
+function blockAndCallOwners(count, base) {
+	const pick = base % 3;
+	const later = [];
+	for (let index = 0; index < count; index++) {
+		later.push(() => index * 10 + pick);
+		if (index === 1) index += 1;
+		later.push(() => index * 10 + pick);
+	}
+	return later.map((callback) => callback());
+}
+function blockAndCallOwnersInHeads(count, base) {
+	const pick = base % 5;
+	const later = [];
+	for (
+		let index = 0;
+		later.push(() => index + pick * 100), index < count;
+		later.push(() => index - pick), index++
+	) {
+		later.push(() => index * pick);
+	}
+	return later.map((callback) => callback());
+}
+function openOwnerChain(base) {
+	let outer = base;
+	const bump = () => outer++;
+	return (count) => {
+		const offset = bump();
+		const later = [];
+		for (let index = 0; index < count; index++) later.push(() => index + offset);
+		return later.map((callback) => callback());
+	};
+}
+const fromOpenChain = openOwnerChain(runtimeCount * 5);
+console.log(
+	"block and call owners",
+	JSON.stringify(blockAndCallOwners(runtimeCount, runtimeCount * 7)),
+	JSON.stringify(blockAndCallOwners(runtimeCount + 1, runtimeCount * 7 + 1)),
+	JSON.stringify(blockAndCallOwnersInHeads(runtimeCount - 1, runtimeCount * 3)),
+	JSON.stringify(fromOpenChain(runtimeCount - 1)),
+	JSON.stringify(fromOpenChain(runtimeCount - 2)),
+);
+
 async function awaitedHeads() {
 	const fns = [];
 	for (let i = await 0; i < 2; i++) fns.push(() => i);

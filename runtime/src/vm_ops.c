@@ -2288,12 +2288,36 @@ bool mal_vm_capture_owners(MalEnv *source_env, const i32 *owners, i32 count, Mal
     return remaining == 0;
 }
 
+// A closure created in a loop body over its per-iteration scope and one enclosing
+// function scope. Compiled closures read this chain block first (see the
+// complete-layout initialization), which longer function tails do not follow.
+static inline bool mal_vm_capture_layout_is_block_owner(const i32 *owners, i32 count) {
+    return count == 2 && owners[0] < 0 && owners[1] >= 0;
+}
+
+// The block's certificate of length two proves its parent is the owner's
+// scope and ends the chain, as the block-first walk would find.
+static inline __attribute__((always_inline)) bool mal_vm_block_owner_certified(
+    const MalEnv *env, i32 block, i32 owner
+) {
+    if (env == nullptr || mal_env_is_single_owner(env) || env->function_index != block ||
+            env->compact_chain_length != 2) {
+        return false;
+    }
+    // A certified block always has a parent; it may be a tagged terminal owner.
+    return mal_env_untag_single_owner(env->parent)->function_index == owner;
+}
+
 static bool mal_vm_capture_chain_is_complete(MalEnv *env, const i32 *owners, i32 count) {
     // Sorted unique IDs with this span are consecutive. The immutable chain
     // certificate avoids revisiting every ancestor when a factory creates leaves.
     if (env != nullptr && !mal_env_is_single_owner(env) && owners[0] >= 0 &&
             owners[count - 1] - owners[0] == count - 1 &&
             env->compact_chain_length == count && env->function_index == owners[count - 1]) {
+        return true;
+    }
+    if (mal_vm_capture_layout_is_block_owner(owners, count) &&
+            mal_vm_block_owner_certified(env, owners[0], owners[1])) {
         return true;
     }
     // Chain tracing retains exactly these owners; a tagged tail bounds traversal
@@ -2413,6 +2437,10 @@ static void mal_vm_plan_closure_captures(
                 layout->owners[count - 1] - layout->owners[0] == count - 1) {
             metadata->capture_plan = MAL_CLOSURE_CAPTURES_CONSECUTIVE;
             metadata->capture_owner = layout->owners[count - 1];
+            metadata->capture_owner_count = (u8) count;
+        } else if (mal_vm_capture_layout_is_block_owner(layout->owners, count)) {
+            metadata->capture_plan = MAL_CLOSURE_CAPTURES_BLOCK_OWNER;
+            metadata->capture_owner = layout->owners[1];
             metadata->capture_owner_count = (u8) count;
         } else if (count > 1 && count <= MAL_CLOSURE_OWNER_VECTOR_MAX) {
             metadata->capture_plan = MAL_CLOSURE_CAPTURES_OWNERS;
@@ -2677,6 +2705,14 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
                 return metadata->capture_owners != nullptr
                     ? mal_vm_create_owner_closure(vm, function_index, metadata, creation_env)
                     : mal_vm_create_function(vm, function_index, creation_env);
+            }
+            env = creation_env;
+            break;
+        case MAL_CLOSURE_CAPTURES_BLOCK_OWNER:
+            // Without the certificate the chain may still be exact; the walk decides.
+            if (!mal_vm_block_owner_certified(
+                    creation_env, metadata->capture_owners[0], metadata->capture_owner)) {
+                return mal_vm_create_owner_closure(vm, function_index, metadata, creation_env);
             }
             env = creation_env;
             break;

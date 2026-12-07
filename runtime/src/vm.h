@@ -1530,7 +1530,9 @@ typedef struct MalEnv {
     MalHeapHeader header;
     // Active frames root lexical links; compact closures retain selected slots only.
     bool compact_parent;
-    // Consecutive nonnegative owners ending at null/tag; zero means unproved.
+    // Consecutive nonnegative owners ending at null/tag; zero means unproved. A
+    // block scope directly over such a chain counts itself, so a length of two
+    // proves a closure over the block and one function owner exact.
     u16 compact_chain_length;
     struct MalEnv *parent;
     // Capture-scope id this env satisfies for LOAD/STORE_CAPTURED matching. >= 0
@@ -3400,6 +3402,17 @@ void mal_vm_retain_loaded_runtime_image(MalVm *vm, MalLoadedRuntimeImage *loaded
  * before calling (the compiled prologue publishes its root frame first). */
 MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count);
 
+// A new block scope's chain certificate: one more than the function chain directly
+// below it, or zero. A with scope takes none because its parent can be relinked,
+// and a block over another block keeps the owner walk.
+static inline u16 mal_env_block_chain_length(const MalEnv *parent) {
+    bool terminal = mal_env_is_single_owner(parent);
+    const MalEnv *scope = mal_env_untag_single_owner(parent);
+    u16 length = terminal ? 1 : scope->compact_chain_length;
+    return scope->compact_parent && scope->function_index >= 0 && length > 0 &&
+            length < UINT16_MAX ? (u16) (length + 1) : 0;
+}
+
 /** mal_env_new for a per-iteration block scope of compiled code, whose constant
  * slot count selects the cell's size class at compile time. Same contract. */
 static inline __attribute__((always_inline)) MalEnv *mal_env_new_block(
@@ -3415,7 +3428,7 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_block(
     env->function_index = scope_id;
     env->slot_count = count;
     env->compact_parent = compact;
-    env->compact_chain_length = 0;
+    env->compact_chain_length = compact ? mal_env_block_chain_length(parent) : 0;
     for (i32 i = 0; i < count; i++) {
 #if defined(__wasi__)
         env->slots[i] = mal_value_new_undefined();

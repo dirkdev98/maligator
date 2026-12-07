@@ -472,6 +472,8 @@ static MalEnv *mal_env_new_storage(
                 env->compact_chain_length = length + 1;
             }
         }
+    } else if (compact_parent && function_index != MAL_ENV_WITH_OBJECT && parent != nullptr) {
+        env->compact_chain_length = mal_env_block_chain_length(parent);
     }
     for (i32 i = 0; i < count; i++) {
         MalValue value = values == nullptr ? mal_value_new_undefined() : values[i];
