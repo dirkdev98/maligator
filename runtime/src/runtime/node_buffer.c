@@ -2266,9 +2266,31 @@ static i64 mal_buffer_search(
     }
 }
 
+static bool mal_buffer_search_offset(MalVm *vm, MalValue value, f64 *out) {
+    // Node's two range comparisons and final unary plus can each run valueOf.
+    if (mal_value_is_object(value) || mal_value_is_bigint(value)) {
+        MalValue above = mal_vm_binary_op(vm, MAL_BIN_GT, value, mal_value_from_i32(INT32_MAX));
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+        if (mal_value_is_truthy(above)) {
+            *out = INT32_MAX;
+            return true;
+        }
+        MalValue below = mal_vm_binary_op(vm, MAL_BIN_LT, value, mal_value_from_i32(INT32_MIN));
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+        if (mal_value_is_truthy(below)) {
+            *out = INT32_MIN;
+            return true;
+        }
+    }
+    if (!mal_buffer_to_number(vm, value, out)) return false;
+    if (*out > INT32_MAX) *out = INT32_MAX;
+    if (*out < INT32_MIN) *out = INT32_MIN;
+    return true;
+}
+
 static bool mal_buffer_index_of_impl(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, bool forward, i64 *result) {
-    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return false;
     MalValue needle = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue offset_value = argc > 1 ? args[1] : mal_value_new_undefined();
@@ -2279,11 +2301,14 @@ static bool mal_buffer_index_of_impl(
     }
     u32 length = mal_typed_array_object_length(array);
     f64 offset_number = NAN;
-    if (!mal_value_is_undefined(offset_value) && !mal_buffer_to_number(vm, offset_value, &offset_number)) {
+    if (!mal_value_is_undefined(offset_value) && !mal_buffer_search_offset(vm, offset_value, &offset_number)) {
         return false;
     }
-    if (offset_number > 2147483647.0) offset_number = 2147483647.0;
-    if (offset_number < -2147483648.0) offset_number = -2147483648.0;
+    if (mal_value_is_object(offset_value)) {
+        // The default search end is captured before coercion, which can shrink the view.
+        u32 current = mal_typed_array_object_length(array);
+        if (length > current) length = current;
+    }
     if (isnan(offset_number)) offset_number = forward ? 0 : length;
     i64 offset = (i64) trunc(offset_number);
 
@@ -2412,7 +2437,7 @@ static MalValue mal_buffer_to_json(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) args; (void) argc; (void) nt; (void) callee;
-    MalTypedArrayObject *array = mal_buffer_attached_receiver(vm, self);
+    MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
     u32 length = mal_typed_array_object_length(array);
     MalValue roots[] = {self, mal_value_new_undefined(), mal_value_new_undefined()};

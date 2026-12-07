@@ -129,6 +129,41 @@ shrinking.resize(6);
 const detaching = new ArrayBuffer(12);
 const detachedView = Buffer.from(detaching, 0, 8);
 detaching.transfer();
+for (const [label, view] of [
+	["shrunk", shrunkView],
+	["detached", detachedView],
+]) {
+	show(`toJSON on a ${label} view`, () => view.toJSON());
+	show(`toString on a ${label} view`, () => view.toString());
+	show(`equals on a ${label} view`, () => [
+		view.equals(Buffer.alloc(0)),
+		view.equals(Buffer.of(1)),
+	]);
+	show(`compare on a ${label} view`, () => [
+		view.compare(Buffer.alloc(0)),
+		view.compare(Buffer.of(1)),
+	]);
+	show(`indexOf on a ${label} view`, () => [view.indexOf(1), view.indexOf("")]);
+	show(`iteration on a ${label} view`, () => {
+		try {
+			return [...view];
+		} catch (error) {
+			return error.name;
+		}
+	});
+}
+show("search offset coercion can shrink the backing buffer", () => {
+	const backing = new ArrayBuffer(12, { maxByteLength: 24 });
+	const view = Buffer.from(backing, 2, 8);
+	let calls = 0;
+	const found = view.indexOf("", {
+		valueOf() {
+			if (++calls === 2) backing.resize(4);
+			return 5;
+		},
+	});
+	return [found, calls];
+});
 for (const [label, make] of [
 	["Buffer.from(array)", () => Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])],
 	["Buffer.from(buffer)", () => Buffer.from(Buffer.from([9, 8, 7, 6, 5, 4, 3, 2, 1]))],
