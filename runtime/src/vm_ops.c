@@ -189,12 +189,15 @@ MalValue mal_vm_string_concat_length_slow(
     MalVm *vm, MalValue prefix_length, MalValue part, u32 following_quasi_length
 ) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (!mal_ops_is_number(prefix_length) || !mal_value_is_string(part)) abort();
+    if (!mal_ops_is_number(prefix_length) ||
+        !(mal_value_is_string(part) || mal_ops_is_number(part))) abort();
     f64 prefix = mal_ops_number_as_f64(prefix_length);
     if (!(prefix >= 0 && prefix <= MAL_STRING_MAX_CODE_UNITS) ||
         prefix != (usize) prefix || following_quasi_length > MAL_STRING_MAX_CODE_UNITS) abort();
+    usize part_length = mal_value_is_string(part)
+        ? mal_string_length(mal_value_to_string(part)) : mal_ops_number_string_length(part);
     usize length;
-    if (!mal_checked_size_add((usize) prefix, mal_string_length(mal_value_to_string(part)),
+    if (!mal_checked_size_add((usize) prefix, part_length,
             MAL_STRING_MAX_CODE_UNITS, &length) ||
         !mal_checked_size_add(length, following_quasi_length, MAL_STRING_MAX_CODE_UNITS, &length)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");

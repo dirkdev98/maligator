@@ -350,6 +350,38 @@ static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
     return mal_ops_string_from_ascii(heap, "[object Object]");
 }
 
+usize mal_ops_number_to_ascii(MalValue value, byte out[MAL_NUMBER_ASCII_CAPACITY]) {
+    if (mal_value_is_int32(value)) {
+        u8 *end = (u8 *) out + MAL_NUMBER_ASCII_CAPACITY;
+        u8 *start = mal_number_write_int32_digits(mal_value_to_i32(value), end);
+        usize length = (usize) (end - start);
+        memmove(out, start, length);
+        return length;
+    }
+    f64 number = mal_ops_number_as_f64(value);
+    const char *word = number != number ? "NaN"
+        : isinf(number) ? (number > 0 ? "Infinity" : "-Infinity")
+        // Number::toString(±0) is "0".
+        : number == 0.0 ? "0" : nullptr;
+    if (word != nullptr) {
+        usize length = strlen(word);
+        memcpy(out, word, length);
+        return length;
+    }
+    // The same formatter as mal_ops_to_string_uncached, so the text matches its spelling.
+    usize plain = mal_number_format_shortest_plain(number, out);
+    if (plain != 0) return plain;
+    i32 length = mal_number_format_shortest(number, (u8 *) out, MAL_NUMBER_ASCII_CAPACITY);
+    if (length <= 0 || length > MAL_NUMBER_ASCII_CAPACITY) abort();
+    return (usize) length;
+}
+
+usize mal_ops_number_string_length(MalValue value) {
+    if (mal_value_is_int32(value)) return mal_number_int32_decimal_length(mal_value_to_i32(value));
+    byte text[MAL_NUMBER_ASCII_CAPACITY];
+    return mal_ops_number_to_ascii(value, text);
+}
+
 // Out of line: inlined at its many mostly cold call sites, the hits would cost several
 // kilobytes of text for the call they save.
 __attribute__((noinline)) MalString *mal_ops_to_string(MalHeap *heap, MalValue value) {

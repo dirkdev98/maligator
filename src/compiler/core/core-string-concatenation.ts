@@ -19,7 +19,7 @@ import { CORE_LOCAL_VALUE_KIND_ANALYSIS } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
 import type { CoreInstructionId, CoreValueId } from "./core-ir.ts";
 import { literalDefinition, literalResult } from "./core-literal-graph.ts";
-import type { CoreFunctionPass } from "./core-pass.ts";
+import type { CoreFunctionPass, CoreFunctionPassContext } from "./core-pass.ts";
 import type { CoreFunctionStore } from "./core-store.ts";
 
 function input(fn: CoreFunctionStore, instruction: CoreInstructionId, index: number) {
@@ -67,6 +67,90 @@ function numberConversion(
 	return undefined;
 }
 
+function concatReceiver(fn: CoreFunctionStore, instruction: CoreInstructionId) {
+	const receiver = input(fn, instruction, 0);
+	const concat = definingOperation(fn, receiver);
+	if (concat === undefined || !singleUse(fn, receiver)) return undefined;
+	const opcode = fn.instructionOpcodeName(concat);
+	return opcode === "concatStrings" ||
+		(opcode === "unary" && fn.instructionAttributes(concat).operator === "tostring")
+		? concat
+		: undefined;
+}
+
+/**
+ * Rewrite the `length` of a template built only from Numbers and constant strings
+ * into running template lengths, which measure each Number's spelling without
+ * materializing it. The concatenation, or a lone substitution's conversion, then has
+ * no use left. A Number's conversion cannot throw, and the concatenation's only
+ * possible exception is the RangeError past the string limit, which these bounded
+ * parts cannot reach, so removing it keeps every observable effect.
+ */
+function foldConcatLength(
+	context: CoreFunctionPassContext,
+	fn: CoreFunctionStore,
+	kinds: CoreValueKindAnalysis,
+	site: CoreInstructionId,
+	concat: CoreInstructionId,
+) {
+	const numbers: Array<CoreValueId> = [];
+	// following[i] holds the constant units after numbers[i - 1]; following[0] leads.
+	const following = [0];
+	const count = fn.kernel.instructionOperandCount(concat);
+	for (let i = 0; i < count; i++) {
+		const part = input(fn, concat, i);
+		if (kinds.kindMask(part) === COMPILER_VALUE_KIND_NUMBER) {
+			numbers.push(part);
+			following.push(0);
+			continue;
+		}
+		const def = definingOperation(fn, part);
+		const units =
+			def !== undefined && fn.instructionOpcodeName(def) === "createString"
+				? context.program.stringConstants[
+						fn.instructionAttributes(def).stringIndex as number
+					]
+				: undefined;
+		if (units === undefined) return undefined;
+		following[following.length - 1]! += units.length;
+	}
+	const constants = following.reduce((sum, length) => sum + length, 0);
+	// Every ECMAScript Number spelling fits in 32 UTF-16 units.
+	if (
+		numbers.length === 0 ||
+		constants + 32 * numbers.length > MAX_STRING_CODE_UNITS ||
+		context.remainingEdits < 4 + numbers.length
+	)
+		return undefined;
+	const editor = CoreEditor.open(context.program, fn.id);
+	const sourcePosition = fn.instructionSourcePosition(site);
+	const block = fn.instructionBlock(site);
+	let prefix = editor.insertInstruction(block, site, "createNumber", [], {
+		attributes: { value: following[0]! },
+		sourcePosition,
+	}).outputs[0]!;
+	for (let i = 0; i < numbers.length - 1; i++) {
+		prefix = editor.insertInstruction(
+			block,
+			site,
+			"stringConcatLength",
+			[prefix, numbers[i]!],
+			{
+				attributes: { followingQuasiLength: following[i + 1]! },
+				sourcePosition,
+			},
+		).outputs[0]!;
+	}
+	const proof = fn.instructionEffectRefinement(site)?.proof;
+	editor.replaceInstruction(site, "stringConcatLength", [prefix, numbers.at(-1)!], {
+		attributes: { followingQuasiLength: following.at(-1)! },
+		sourcePosition,
+	});
+	removeUnsharedProof(editor, fn, proof);
+	removeInstructionAndOwnedProof(editor, fn, concat);
+	return editor.commit();
+}
+
 function canDelayPrefix(
 	fn: CoreFunctionStore,
 	prefix: CoreInstructionId,
@@ -97,8 +181,10 @@ export const fusePrimitiveStringConcatenations: CoreFunctionPass = {
 	stage: "canonicalize",
 	candidates: {
 		dependencies: ["body", "cfg", "exceptionFlow"],
-		opcodes: ["binary", "concatStrings", "stringConcatLength"],
+		opcodes: ["binary", "concatStrings", "stringConcatLength", "loadPropertyStatic"],
 		matches: (fn, instruction, opcode) => {
+			if (opcode === "loadPropertyStatic")
+				return concatReceiver(fn, instruction) !== undefined;
 			if (opcode !== "binary") return true;
 			if (!isAddition(fn, instruction)) return false;
 			const left = input(fn, instruction, 0);
@@ -123,6 +209,21 @@ export const fusePrimitiveStringConcatenations: CoreFunctionPass = {
 		const kinds = context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS);
 		for (const site of context.instructions()) {
 			const opcode = fn.instructionOpcodeName(site);
+			if (opcode === "loadPropertyStatic") {
+				const key = fn.instructionAttributes(site).stringIndex;
+				// A concatenation produces a primitive string, whose own `length` no
+				// prototype can shadow.
+				const concat =
+					typeof key === "number" && context.program.stringConstantText(key) === "length"
+						? concatReceiver(fn, site)
+						: undefined;
+				const change =
+					concat === undefined
+						? undefined
+						: foldConcatLength(context, fn, kinds, site, concat);
+				if (change !== undefined) return change;
+				continue;
+			}
 			if (opcode === "stringConcatLength") {
 				const result = literalResult(fn, site);
 				if (fn.valueUseCount(result) || fn.kernel.valueHandlerUseCount(result)) continue;

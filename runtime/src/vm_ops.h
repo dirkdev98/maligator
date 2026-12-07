@@ -13,6 +13,7 @@
 #include "function_object.h" // mal_function_object_function_index, for the call guard
 #include "heap_symbol.h"
 #include "map_object.h"
+#include "number_text.h"
 #include "set_object.h"
 #include "weak_collection.h"
 #include "object_ops.h"
@@ -3979,18 +3980,20 @@ static inline __attribute__((always_inline)) bool mal_vm_int32_index(MalValue ke
 }
 
 /**
- * A template's running length after `part` and the quasi that follows it. An int32
- * prefix and an in-range result stay inline; anything else, including the
- * RangeError past the string limit, takes the out-of-line check.
+ * A template's running length after `part` and the quasi that follows it. A Number
+ * `part` counts as its Number::toString spelling, which is never materialized. An int32
+ * prefix and a string or int32 part with an in-range result stay inline; anything else,
+ * including the RangeError past the string limit, takes the out-of-line check.
  */
 static inline __attribute__((always_inline)) MalValue mal_vm_string_concat_length(
     MalVm *vm, MalValue prefix_length, MalValue part, u32 following_quasi_length
 ) {
     u32 prefix;
     if (vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_int32_index(prefix_length, &prefix) &&
-        mal_value_is_string(part)) {
-        u64 length = (u64) prefix + mal_string_length(mal_value_to_string(part)) +
-            following_quasi_length;
+        (mal_value_is_string(part) || mal_value_is_int32(part))) {
+        u64 length = (u64) prefix + following_quasi_length + (mal_value_is_string(part)
+            ? mal_string_length(mal_value_to_string(part))
+            : mal_number_int32_decimal_length(mal_value_to_i32(part)));
         if (length <= MAL_STRING_MAX_CODE_UNITS) return mal_value_from_i32((i32) length);
     }
     return mal_vm_string_concat_length_slow(vm, prefix_length, part, following_quasi_length);

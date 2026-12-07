@@ -335,6 +335,9 @@ export function coreInstructionLengthIntegerRange(
 	instruction: CoreInstructionId,
 	kinds?: Pick<CoreValueKindAnalysis, "kindMask">,
 ): CompilerIntegerRange | undefined {
+	// A running template length past the string limit throws instead of producing a value.
+	if (fn.instructionCode(instruction) === Op.stringConcatLength)
+		return COMPILER_STRING_LENGTH_RANGE;
 	if (fn.instructionCode(instruction) !== Op.loadPropertyStatic) return undefined;
 	const attributes = fn.instructionAttributes(instruction);
 	const key = attributes.stringIndex;

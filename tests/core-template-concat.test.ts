@@ -86,6 +86,34 @@ describe("template string construction", () => {
 		).toBe(false);
 	});
 
+	it.each([
+		["`w${a & 7}:${b * 0.25}`", 2],
+		["`${b * 0.25}`", 1],
+	] as const)("measures the length of %s without building it", (template, measures) => {
+		const out = inspectStaticValueFunction(
+			`function measure(a,b) { return ${template}.length; } globalThis.measure=measure;`,
+			"measure",
+		);
+		expect(
+			out.core.some(
+				(op) =>
+					op.opcode === "concatStrings" ||
+					(op.opcode === "unary" && op.attributes.operator === "tostring"),
+			),
+		).toBe(false);
+		expect(out.core.filter((op) => op.opcode === "stringConcatLength")).toHaveLength(
+			measures,
+		);
+	});
+
+	it("builds a template whose length depends on a part of unknown type", () => {
+		const out = inspectStaticValueFunction(
+			"function measure(a,b) { return `${a}:${b & 7}`.length; } globalThis.measure=measure;",
+			"measure",
+		);
+		expect(out.core.filter((op) => op.opcode === "concatStrings")).toHaveLength(1);
+	});
+
 	it.each([64, 65])("uses the bounded transport for %s parts", (count) => {
 		const out = inspectStaticValueFunction(
 			`function template(value) { return \`${"${value}".repeat(count)}\`; } globalThis.template=template;`,

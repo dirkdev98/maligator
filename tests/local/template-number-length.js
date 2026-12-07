@@ -1,0 +1,65 @@
+// Templates over Numbers whose spellings cover every Number::toString form.
+const numbers = [
+	0,
+	-0,
+	1,
+	-1,
+	7,
+	10,
+	99,
+	-2147483648,
+	2147483647,
+	2147483648,
+	-2147483649,
+	0.25,
+	-1.5,
+	0.1 + 0.2,
+	1e21,
+	1e20,
+	1e-7,
+	1.5e-7,
+	-1e-6,
+	123e-20,
+	123456789.123,
+	5e-324,
+	1.7976931348623157e308,
+	4294967296,
+	9007199254740993,
+	NaN,
+	Infinity,
+	-Infinity,
+];
+
+function lone(a) {
+	return `${+a}`.length;
+}
+
+function pair(a, b) {
+	return `${+a}:${+b}`.length;
+}
+
+function framed(a, b) {
+	return `w${+a}${+b}tail`.length;
+}
+
+const lines = [];
+for (const value of numbers) {
+	for (const other of [3, -0.5, 1e300]) {
+		const spelled = String(value);
+		const otherSpelled = String(other);
+		if (
+			lone(value) !== spelled.length ||
+			pair(value, other) !== spelled.length + 1 + otherSpelled.length ||
+			framed(value, other) !== spelled.length + otherSpelled.length + 5
+		)
+			lines.push(`mismatch ${spelled} ${otherSpelled}`);
+	}
+	lines.push(`${label(value)} ${lone(value)}`);
+}
+
+function label(value) {
+	return Object.is(value, -0) ? "-0" : String(value);
+}
+
+console.log(lines.join("\n"));
+console.log("template-number-length PASS");

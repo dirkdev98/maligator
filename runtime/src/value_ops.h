@@ -12,6 +12,12 @@
 #include "value.h"
 
 MalString *mal_ops_to_string(MalHeap *heap, MalValue value);
+/** Every Number::toString spelling fits in this many ASCII units. */
+#define MAL_NUMBER_ASCII_CAPACITY 32
+/** Write Number::toString(value) for a Number `value` and return its length. */
+usize mal_ops_number_to_ascii(MalValue value, byte out[MAL_NUMBER_ASCII_CAPACITY]);
+/** Length of Number::toString(value) for a Number `value`, without allocating it. */
+usize mal_ops_number_string_length(MalValue value);
 
 // Rooted string and int32 parts can write a flat result directly. A null result leaves larger ropes or other primitives to the caller.
 MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count);
