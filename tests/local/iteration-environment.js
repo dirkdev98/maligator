@@ -70,6 +70,53 @@ console.log(
 	escaping[0] === escaping[1],
 );
 
+function selectedReader(pick) {
+	let chosen;
+	for (let i = 0, entry = { index: 0 }; i < 4; entry = { index: ++i }) {
+		if (i === pick) chosen = () => [i, entry];
+	}
+	return chosen;
+}
+const first = selectedReader(1);
+const last = selectedReader(3);
+console.log(
+	"selected",
+	first()[0],
+	last()[1].index,
+	first()[1] === first()[1],
+	first()[1] === last()[1],
+);
+
+function sumLater(count, salt) {
+	let sum = 0;
+	for (let i = 0; i < count; i++) {
+		let term = i & 15;
+		const later = () => term + (sum & 7);
+		term ^= salt;
+		sum = (sum + later()) | 0;
+	}
+	return sum;
+}
+console.log("iteration-local call", sumLater(8, 3), sumLater(12, 11));
+
+function savedBeforeWrite(step) {
+	const reads = [];
+	for (let i = 0, n = 1; i < 4; i++) {
+		reads[i] = () => n;
+		n += step + i;
+	}
+	return reads;
+}
+for (const step of [0, 2]) {
+	console.log(
+		"after publication",
+		step,
+		savedBeforeWrite(step)
+			.map((read) => read())
+			.join(","),
+	);
+}
+
 function mutationsAfterFallback(data, receiver) {
 	for (let item of data) {
 		receiver.some((value) => value === item);

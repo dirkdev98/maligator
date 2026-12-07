@@ -20,6 +20,7 @@ import type {
 	CoreRepresentation,
 	CoreValueId,
 } from "./core-ir.ts";
+import { virtualizeIterationEnvironment } from "./core-iteration-environment.ts";
 import { literalDefinition } from "./core-literal-graph.ts";
 import { analyzeCoreMethodReachability } from "./core-method-reachability.ts";
 import type { CoreMethodReachability } from "./core-method-reachability.ts";
@@ -39,6 +40,7 @@ const key = (owner: unknown, index: unknown) => `${String(owner)}:${String(index
 
 interface CaptureLivenessSites {
 	readonly creations: Array<CoreInstructionId>;
+	hasIterationCopy: boolean;
 	readonly captures: Array<CoreInstructionId>;
 	readonly globalStores: Array<CoreInstructionId>;
 	readonly globalReaders: Array<{
@@ -82,6 +84,7 @@ function collectCaptureLivenessSites(
 		const fn = program.function(functionId);
 		const sites: CaptureLivenessSites = {
 			creations: [],
+			hasIterationCopy: false,
 			captures: [],
 			globalStores: [],
 			globalReaders: [],
@@ -93,6 +96,7 @@ function collectCaptureLivenessSites(
 			if (opcode === creations) sites.creations.push(instruction);
 			else if (captures.has(opcode)) sites.captures.push(instruction);
 			if (!includePruningSites) continue;
+			if (opcode === Op.envCopy) sites.hasIterationCopy = true;
 			if (opcode === globalStore) {
 				sites.globalStores.push(instruction);
 				continue;
@@ -111,6 +115,7 @@ function collectCaptureLivenessSites(
 			}
 		}
 		if (
+			sites.hasIterationCopy ||
 			sites.creations.length !== 0 ||
 			sites.captures.length !== 0 ||
 			sites.globalStores.length !== 0 ||
@@ -915,6 +920,11 @@ export function pruneCoreCaptureLiveness(
 				const cell = key(functionIndex, index);
 				if (op === Op.loadCaptured) read.add(cell);
 				else stored.set(site, cell);
+			}
+			// Inlining can remove the last observer of an iteration binding. An escaping
+			// reader still needs the values from the iteration that created it.
+			if (sitesInFunction.hasIterationCopy) {
+				virtualizeIterationEnvironment(program, id, () => edit(id), "creation");
 			}
 			const stores = new Set(
 				[...stored]

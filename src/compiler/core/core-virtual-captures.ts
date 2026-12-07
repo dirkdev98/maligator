@@ -185,7 +185,8 @@ export function virtualizeGuardedCallbackEnvironment(
 	const instructionsIntroduced = virtualizeIterationEnvironment(
 		program,
 		functionId,
-		editor,
+		() => editor,
+		"guarded-call",
 	);
 	return instructionsIntroduced === undefined ? undefined : { instructionsIntroduced };
 }

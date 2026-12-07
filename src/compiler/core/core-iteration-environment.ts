@@ -24,7 +24,7 @@ type Body = ReadonlyMap<CoreBlockId, ReadonlyArray<CoreInstructionId>>;
 
 interface Callback {
 	readonly creation: CoreInstructionId;
-	readonly call: CoreInstructionId;
+	readonly snapshot: CoreInstructionId;
 	readonly slots: ReadonlySet<number>;
 }
 
@@ -66,28 +66,36 @@ function creationUses(
 	return users;
 }
 
-function guardedCallbacks(
+type SnapshotPoint = "guarded-call" | "creation";
+
+function guardedCallSite(fn: CoreFunctionStore, creation: CoreInstructionId) {
+	const uses = creationUses(fn, creation);
+	if (uses?.length !== 1) return undefined;
+	const call = uses[0]!;
+	return fn.instructionKind(call) === "operation" &&
+		fn.instructionOpcodeName(call) === "call" &&
+		fn.instructionAttributes(call)[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] === true &&
+		fn.instructionNext(call) === fn.blockTerminator(fn.instructionBlock(call))
+		? call
+		: undefined;
+}
+
+function iterationCaptureReaders(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
 	creations: ReadonlyArray<CoreInstructionId>,
 	scopes: ReadonlyMap<number, Scope>,
+	point: SnapshotPoint,
 ): ReadonlyMap<number, ReadonlyMap<CoreInstructionId, Callback>> {
 	const candidates = new Map<number, Map<CoreInstructionId, Callback>>();
 	for (const creation of creations) {
-		const uses = creationUses(fn, creation);
-		if (uses?.length !== 1) continue;
-		const call = uses[0]!;
-		if (
-			fn.instructionKind(call) !== "operation" ||
-			fn.instructionOpcodeName(call) !== "call" ||
-			fn.instructionAttributes(call)[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE] !== true ||
-			fn.instructionNext(call) !== fn.blockTerminator(fn.instructionBlock(call))
-		)
-			continue;
+		const snapshot = point === "creation" ? creation : guardedCallSite(fn, creation);
+		if (snapshot === undefined) continue;
 		const { functionIndex } = fn.instructionAttributes(creation);
 		if (typeof functionIndex !== "number") continue;
 		const target = program.function(functionIndex as CoreFunctionId);
 		if (target.isAsync || target.isGenerator || target.metadata.mappedArguments) continue;
+		if (point === "creation" && target.instructionCapacity > MAX_SCOPE_WORK) continue;
 		const reads = new Map<number, Set<number>>();
 		let safe = true;
 		for (const block of target.blockIds()) {
@@ -125,7 +133,7 @@ function guardedCallbacks(
 				callbacks = new Map();
 				candidates.set(scope, callbacks);
 			}
-			callbacks.set(creation, { creation, call, slots });
+			callbacks.set(creation, { creation, snapshot, slots });
 		}
 	}
 	return candidates;
@@ -248,7 +256,7 @@ function sameCaptureLifetime(
 	fn: CoreFunctionStore,
 	cfg: CoreControlFlow,
 	body: Body,
-	{ creation, call }: Callback,
+	{ creation, snapshot: call }: Callback,
 ): boolean {
 	const start = fn.instructionBlock(creation);
 	const exit = fn.instructionBlock(call);
@@ -288,27 +296,34 @@ function sameCaptureLifetime(
 	return visited.has(start);
 }
 
-function fallbackKeepsCapturedValues(
+function snapshotKeepsCapturedValues(
 	fn: CoreFunctionStore,
 	cfg: CoreControlFlow,
 	body: Body,
 	scope: Scope,
 	pops: ReadonlySet<CoreInstructionId>,
-	{ call, slots }: Callback,
+	{ creation, snapshot, slots }: Callback,
 ): boolean {
-	const outgoing = (block: CoreBlockId) =>
-		(cfg.successors[block] ?? []).map((edge) => cfg.edges.to(edge));
-	const pending = outgoing(fn.instructionBlock(call));
+	const start = fn.instructionBlock(snapshot);
+	const pending: Array<CoreBlockId> = [start];
 	const visited = new Set<CoreBlockId>();
+	let from = body.get(start)!.indexOf(snapshot) + 1;
 	let work = 0;
 	while (pending.length > 0) {
 		const block = pending.pop()!;
-		if (visited.has(block)) continue;
-		visited.add(block);
+		const instructions = body.get(block)!;
+		// A back edge to the snapshot block must also check writes before the snapshot.
+		if (from === 0) {
+			if (visited.has(block)) continue;
+			visited.add(block);
+		}
 		let rebound = false;
 		const handler = fn.kernel.blockHandlerBlock(block);
-		for (const instruction of body.get(block)!) {
+		for (let i = from; i < instructions.length; i++) {
 			if (++work > MAX_SCOPE_WORK) return false;
+			const instruction = instructions[i]!;
+			// A site that can run twice in one binding lifetime would duplicate the environment.
+			if (snapshot === creation && instruction === creation) return false;
 			const opcode = fn.instructionOpcodeName(instruction);
 			if (
 				pops.has(instruction) ||
@@ -326,7 +341,10 @@ function fallbackKeepsCapturedValues(
 			if (handler !== undefined && coreInstructionEffects(fn, instruction).mayThrow)
 				pending.push(handler);
 		}
-		if (!rebound) pending.push(...outgoing(block));
+		if (!rebound) {
+			for (const edge of cfg.successors[block] ?? []) pending.push(cfg.edges.to(edge));
+		}
+		from = 0;
 	}
 	return true;
 }
@@ -397,20 +415,20 @@ function slotDefinitions(
 
 function virtualizeScope(
 	fn: CoreFunctionStore,
-	editor: CoreEditor,
+	getEditor: () => CoreEditor,
 	cfg: CoreControlFlow,
 	body: Body,
 	scope: Scope,
 	copies: ReadonlyArray<CoreInstructionId>,
 	accesses: ReadonlyArray<CoreInstructionId>,
-	callbacks: ReadonlyMap<CoreInstructionId, Callback>,
+	callbacks: ReadonlyMap<CoreInstructionId, Callback> | undefined,
 ): number | undefined {
 	const paths = scopePaths(fn, cfg, body, scope);
 	if (paths === undefined || paths.pops.size === 0) return undefined;
 	const unused: Array<CoreInstructionId> = [];
 	const inScope: Array<Callback> = [];
 	for (const creation of paths.creations) {
-		const callback = callbacks.get(creation);
+		const callback = callbacks?.get(creation);
 		if (callback === undefined) {
 			if (creationUses(fn, creation)?.length !== 0) return undefined;
 			unused.push(creation);
@@ -418,14 +436,15 @@ function virtualizeScope(
 		}
 		if (
 			!paths.current.has(creation) ||
-			!paths.current.has(callback.call) ||
-			!sameCaptureLifetime(fn, cfg, body, callback) ||
-			!fallbackKeepsCapturedValues(fn, cfg, body, scope, paths.pops, callback)
+			(callback.snapshot !== creation &&
+				(!paths.current.has(callback.snapshot) ||
+					!sameCaptureLifetime(fn, cfg, body, callback))) ||
+			!snapshotKeepsCapturedValues(fn, cfg, body, scope, paths.pops, callback)
 		)
 			return undefined;
 		inScope.push(callback);
 	}
-	if (inScope.length === 0) return undefined;
+	if (inScope.length === 0 && callbacks !== undefined) return undefined;
 
 	const definition = slotDefinitions(fn, cfg, body, scope, paths.pops);
 	const loads = new Map<CoreInstructionId, SlotValue>();
@@ -456,13 +475,24 @@ function virtualizeScope(
 	for (const callback of inScope) {
 		const values = new Map<number, SlotValue>();
 		for (const slot of callback.slots) {
-			const value = definition(callback.call, slot);
+			const value = definition(callback.snapshot, slot);
 			if (value === undefined) return undefined;
 			values.set(slot, value);
 		}
 		snapshots.push({ callback, values });
 	}
 
+	// Facts can name values independently of SSA operands. Keep their original producers.
+	const removedValues = new Set([...loads.keys(), ...unused].map(result));
+	for (const fact of fn.factIds()) {
+		if (
+			fn
+				.fact(fact)
+				.claims.some((claim) => "subject" in claim && removedValues.has(claim.subject))
+		)
+			return undefined;
+	}
+	const editor = getEditor();
 	let introduced = 0;
 	const parameters = new Map<SlotValue, CoreValueId>();
 	const boxedStores = new Map<CoreInstructionId, CoreValueId>();
@@ -505,11 +535,11 @@ function virtualizeScope(
 		return parameter;
 	};
 	for (const { callback, values } of snapshots) {
-		const { creation, call } = callback;
-		const block = fn.instructionBlock(call);
+		const { creation, snapshot } = callback;
+		const block = fn.instructionBlock(snapshot);
 		const sourcePosition = fn.instructionSourcePosition(creation);
-		if (fn.instructionBlock(creation) !== block || fn.instructionNext(creation) !== call)
-			editor.moveInstruction(creation, block, call);
+		if (creation !== snapshot && fn.instructionNext(creation) !== snapshot)
+			editor.moveInstruction(creation, block, snapshot);
 		editor.insertInstruction(block, creation, "envPush", [], {
 			attributes: { scopeId: scope.id, slotCount: scope.slots },
 			sourcePosition,
@@ -522,7 +552,9 @@ function virtualizeScope(
 		}
 		// The closure owns the snapshot. Restore the caller scope before user code can
 		// throw or retain the closure.
-		editor.insertInstruction(block, call, "envPop", [], { sourcePosition });
+		editor.insertInstruction(block, fn.instructionNext(creation), "envPop", [], {
+			sourcePosition,
+		});
 		introduced += 2 + values.size;
 	}
 	for (const [load, value] of loads)
@@ -541,10 +573,12 @@ function virtualizeScope(
 export function virtualizeIterationEnvironment(
 	program: CoreProgram,
 	functionId: CoreFunctionId,
-	editor: CoreEditor,
+	getEditor: () => CoreEditor,
+	point: SnapshotPoint,
 ): number | undefined {
 	const fn = program.function(functionId);
 	if (fn.isAsync || fn.isGenerator || fn.metadata.mappedArguments) return undefined;
+	if (point === "creation" && fn.handlerBlockCount !== 0) return undefined;
 	const scopes = new Map<number, Scope>();
 	const copies = new Map<number, Array<CoreInstructionId>>();
 	const accesses = new Map<number, Array<CoreInstructionId>>();
@@ -556,6 +590,14 @@ export function virtualizeIterationEnvironment(
 		body.set(block, instructions);
 		for (const instruction of instructions) {
 			const opcode = fn.instructionOpcodeName(instruction);
+			if (
+				point === "creation" &&
+				(observesCaptureEnvironment(fn, instruction) ||
+					opcode === "envSave" ||
+					opcode === "envRestore" ||
+					opcode === "guardClosureEnvironment")
+			)
+				return undefined;
 			if (opcode === "envPush") {
 				const { scopeId, slotCount } = fn.instructionAttributes(instruction);
 				if (typeof scopeId !== "number" || scopeId >= 0 || typeof slotCount !== "number")
@@ -584,23 +626,27 @@ export function virtualizeIterationEnvironment(
 				guarded = true;
 		}
 	}
-	if (!guarded || copies.size === 0) return undefined;
-	const plans = guardedCallbacks(program, fn, creations, scopes);
-	if (plans.size === 0) return undefined;
+	if (copies.size === 0) return undefined;
+	if (point === "guarded-call" && !guarded) return undefined;
+	if (point === "creation" && (scopes.size !== 1 || creations.length > 1))
+		return undefined;
+	const plans = iterationCaptureReaders(program, fn, creations, scopes, point);
+	const unobserved = point === "creation" && creations.length === 0;
+	if (!unobserved && plans.size === 0) return undefined;
 	const cfg = buildCoreControlFlow(program, functionId);
-	for (const [id, callbacks] of plans) {
-		const scope = scopes.get(id)!;
+	for (const [id, scope] of scopes) {
+		const callbacks = plans.get(id);
+		if (!unobserved && callbacks === undefined) continue;
 		const scopeCopies = copies.get(id);
-		const scopeAccesses = accesses.get(id);
-		if (scopeCopies === undefined || scopeAccesses === undefined) continue;
+		if (scopeCopies === undefined) continue;
 		const introduced = virtualizeScope(
 			fn,
-			editor,
+			getEditor,
 			cfg,
 			body,
 			scope,
 			scopeCopies,
-			scopeAccesses,
+			accesses.get(id) ?? [],
 			callbacks,
 		);
 		if (introduced !== undefined) return introduced;

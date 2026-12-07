@@ -800,15 +800,14 @@ distinct when measuring text work.
       generic `for...in` and entries-pair iteration. Use existing consumers and preserve
       protocol observation, identity and coercion order.
 
-- [ ] Reduce remaining no-capture closure and per-iteration capture costs. A
-      per-iteration scope whose closures all feed inlined synchronous callbacks now
-      lives in SSA with a guarded fallback; scopes whose closures escape, are not
-      inlined, or sit behind an ambiguous handler still allocate every iteration.
-      Source-immutable leaf captures can copy values in open images; synthetic
-      iteration owners and mutually cyclic initializers still need per-creation
-      snapshots before owner elision. Require a repeated consumer before widening
-      capture creation. Preserve closure and captured-object identity, TDZ,
-      exceptional initialization and mutation before extending the representation.
+- [ ] Reduce remaining no-capture closure and per-iteration capture costs. A fully
+      inlined reader can dispense with the loop environment. A guarded callback or a
+      single read-only closure can materialize it where the closure is created.
+      Measure scopes with sibling closures, writes after publication or exception
+      handlers before extending that proof. Source-immutable leaf captures can copy
+      values in open images. Extending value capture to escaping iteration bindings
+      or cyclic initializers needs a repeated consumer. Preserve closure and
+      captured-object identity, TDZ, exceptional initialization and mutation.
 
 - [ ] Reduce stream state allocation. With shared options, the `node-stream-events`
       runtime-gap cases measured about 528 bytes per Readable and 576 per Writable.
