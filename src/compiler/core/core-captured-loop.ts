@@ -415,6 +415,8 @@ export function promoteCapturedLoop(
 	);
 	let admission = first,
 		fast = fastHeader;
+	// While set, the trace's header is evaluated once on the entry values in admission.
+	let onEntry = false;
 	const pure = (value: CoreValueId) => !!whole && !dynamic.has(value);
 	const append = (
 		hoist: boolean,
@@ -423,12 +425,12 @@ export function promoteCapturedLoop(
 		options?: AppendCoreInstructionOptions,
 	) => {
 		const { outputs } = editor.appendInstruction(
-			hoist && whole ? admission : fast,
+			onEntry || (hoist && whole) ? admission : fast,
 			opcode,
 			args,
 			options,
 		);
-		if (!hoist) for (const value of outputs) dynamic.add(value);
+		if (!hoist && !onEntry) for (const value of outputs) dynamic.add(value);
 		return outputs;
 	};
 	const bailout = create();
@@ -461,16 +463,17 @@ export function promoteCapturedLoop(
 		});
 	}
 	const check = (hoist: boolean, condition: CoreValueId, negated = false) => {
+		const admitted = onEntry || (hoist && !!whole);
 		const next = create();
 		const success = { block: next, arguments: [] };
-		const fallback = hoist && whole ? whole.entry : { block: bailout, arguments: [] };
-		editor.setTerminator(hoist && whole ? admission : fast, {
+		const fallback = admitted ? whole!.entry : { block: bailout, arguments: [] };
+		editor.setTerminator(admitted ? admission : fast, {
 			kind: "branch",
 			condition,
 			consequent: negated ? fallback : success,
 			alternate: negated ? success : fallback,
 		});
-		if (hoist && whole) admission = next;
+		if (admitted) admission = next;
 		else fast = next;
 	};
 	const nonNull = new Set<CoreValueId>();
@@ -582,90 +585,145 @@ export function promoteCapturedLoop(
 			: [],
 	);
 	const captures = new Map<string, CoreValueId>();
+	const translate = (id: CoreInstructionId) => {
+		const op = fn.instructionCode(id);
+		const args = operands(fn, id).map(map);
+		const a = fn.instructionAttributes(id);
+		let value: CoreValueId;
+		if (op === Op.storeCaptured) {
+			scalarCells.set(captureKeys.get(id)!, number(args[0]!));
+			return;
+		}
+		if (op === Op.loadCaptured) {
+			const key = captureKeys.get(id)!;
+			const existing = scalarCells.get(key) ?? captures.get(key);
+			if (existing !== undefined) value = existing;
+			else {
+				value = append(true, "loadCaptured", [], {
+					attributes: { functionIndex: a.functionIndex, index: a.index },
+				})[0]!;
+				captures.set(key, value);
+			}
+		} else if (op === Op.loadProperty || op === Op.loadPropertyStatic) {
+			const hoist = args.every(pure);
+			const named = op === Op.loadPropertyStatic;
+			nonNull.add(args[0]!);
+			if (named) args.push(append(hoist, "createUndefined", [])[0]!);
+			const [read, hit] = append(hoist, "probeRead", args, {
+				attributes: named
+					? { readKind: "named", stringIndex: a.stringIndex }
+					: { readKind: "indexed" },
+				outputRepresentations: ["boxed", "boolean"],
+			});
+			check(hoist, hit!);
+			value = read!;
+		} else if (op === Op.callKnown || (op === Op.unary && a.operator === "+")) {
+			const result = literalResult(fn, id);
+			const input = args[op === Op.callKnown ? 1 : 0]!;
+			// The checked addition rejects every value on which Number could coerce.
+			value =
+				additions.has(result) &&
+				fn.valueUseCount(result) === 1 &&
+				fn.kernel.valueHandlerUseCount(result) === 0
+					? input
+					: number(input);
+		} else if (integer && op === Op.binary && a.operator === "+")
+			value = checkedAdd(
+				pure(args[0]!) ? number(args[0]!) : args[0]!,
+				pure(args[1]!) ? number(args[1]!) : args[1]!,
+			);
+		else if (
+			integer &&
+			op === Op.unary &&
+			(a.operator === "increment" || a.operator === "decrement")
+		)
+			value = checkedAdd(args[0]!, int32(a.operator === "increment" ? 1 : -1));
+		else if (op === Op.binary && nullishTest(fn, id)) {
+			value = append(false, "binary", args, {
+				attributes: { operator: a.operator },
+				outputRepresentations: ["boolean"],
+			})[0]!;
+		} else if (op === Op.move) value = args[0]!;
+		else if (op === Op.createNumber || op === Op.createF64) {
+			value = integer
+				? int32(Number(a.value))
+				: append(true, "createF64", [], {
+						attributes: { value: a.value },
+						outputRepresentations: ["f64"],
+					})[0]!;
+		} else if (op === Op.guardClosureEnvironment || op === Op.guardFunctionIndex) {
+			value = append(args.every(pure), fn.instructionOpcodeName(id), args, {
+				attributes: a,
+				outputRepresentations: ["boolean"],
+			})[0]!;
+		} else {
+			const inputs = args.map(number);
+			value = append(inputs.every(pure), fn.instructionOpcodeName(id), inputs, {
+				attributes: { operator: a.operator },
+				outputRepresentations: [
+					typeof a.operator === "string" && comparisons.has(a.operator)
+						? "boolean"
+						: "f64",
+				],
+			})[0]!;
+		}
+		current.set(literalResult(fn, id), value);
+	};
+	/**
+	 * A call whose loop runs no iteration should not pay for the body's admission probes
+	 * and guards, or for entering the original loop. Admission first evaluates the header
+	 * on the entry values. When that exits, a loop that exits to a return returns at once;
+	 * any other exit, and a failed probe, runs the original loop from its entry. Results
+	 * that do not depend on the header's bindings are reused by the fast header, so an
+	 * entered loop probes them once.
+	 */
+	const entryHeader = new Map<
+		CoreInstructionId,
+		{ args: ReadonlyArray<CoreValueId>; value: CoreValueId }
+	>();
+	if (whole) {
+		const header = trace[0]!;
+		const bind = (values: ReadonlyArray<CoreValueId>) => {
+			headerParameters.forEach((v, i) => current.set(v, values[i]!));
+			carried.forEach(([key], i) =>
+				scalarCells.set(key, values[headerParameters.length + i]!),
+			);
+		};
+		onEntry = true;
+		bind(initial);
+		for (const id of header.instructions) {
+			translate(id);
+			if (fn.instructionCode(id) !== Op.loadCaptured)
+				entryHeader.set(id, {
+					args: operands(fn, id).map(map),
+					value: map(literalResult(fn, id)),
+				});
+		}
+		const enter = map(header.condition!);
+		if (whole.returnValue !== undefined) {
+			const done = editor.createBlock(),
+				next = create();
+			editor.setTerminator(admission, {
+				kind: "branch",
+				condition: enter,
+				consequent: { block: next, arguments: [] },
+				alternate: { block: done, arguments: [] },
+			});
+			editor.setTerminator(done, { kind: "return", value: map(whole.returnValue) });
+			admission = next;
+		} else check(true, enter);
+		onEntry = false;
+		bind(locals);
+	}
 	for (const step of trace) {
 		for (const id of step.instructions) {
-			const op = fn.instructionCode(id);
-			const args = operands(fn, id).map(map);
-			const a = fn.instructionAttributes(id);
-			let value: CoreValueId;
-			if (op === Op.storeCaptured) {
-				scalarCells.set(captureKeys.get(id)!, number(args[0]!));
-				continue;
-			}
-			if (op === Op.loadCaptured) {
-				const key = captureKeys.get(id)!;
-				const existing = scalarCells.get(key) ?? captures.get(key);
-				if (existing !== undefined) value = existing;
-				else {
-					value = append(true, "loadCaptured", [], {
-						attributes: { functionIndex: a.functionIndex, index: a.index },
-					})[0]!;
-					captures.set(key, value);
-				}
-			} else if (op === Op.loadProperty || op === Op.loadPropertyStatic) {
-				const hoist = args.every(pure);
-				const named = op === Op.loadPropertyStatic;
-				nonNull.add(args[0]!);
-				if (named) args.push(append(hoist, "createUndefined", [])[0]!);
-				const [read, hit] = append(hoist, "probeRead", args, {
-					attributes: named
-						? { readKind: "named", stringIndex: a.stringIndex }
-						: { readKind: "indexed" },
-					outputRepresentations: ["boxed", "boolean"],
-				});
-				check(hoist, hit!);
-				value = read!;
-			} else if (op === Op.callKnown || (op === Op.unary && a.operator === "+")) {
-				const result = literalResult(fn, id);
-				const input = args[op === Op.callKnown ? 1 : 0]!;
-				// The checked addition rejects every value on which Number could coerce.
-				value =
-					additions.has(result) &&
-					fn.valueUseCount(result) === 1 &&
-					fn.kernel.valueHandlerUseCount(result) === 0
-						? input
-						: number(input);
-			} else if (integer && op === Op.binary && a.operator === "+")
-				value = checkedAdd(
-					pure(args[0]!) ? number(args[0]!) : args[0]!,
-					pure(args[1]!) ? number(args[1]!) : args[1]!,
-				);
-			else if (
-				integer &&
-				op === Op.unary &&
-				(a.operator === "increment" || a.operator === "decrement")
+			const early = entryHeader.get(id);
+			if (
+				early !== undefined &&
+				early.args.every((v, i) => v === map(operands(fn, id)[i]!))
 			)
-				value = checkedAdd(args[0]!, int32(a.operator === "increment" ? 1 : -1));
-			else if (op === Op.binary && nullishTest(fn, id)) {
-				value = append(false, "binary", args, {
-					attributes: { operator: a.operator },
-					outputRepresentations: ["boolean"],
-				})[0]!;
-			} else if (op === Op.move) value = args[0]!;
-			else if (op === Op.createNumber || op === Op.createF64) {
-				value = integer
-					? int32(Number(a.value))
-					: append(true, "createF64", [], {
-							attributes: { value: a.value },
-							outputRepresentations: ["f64"],
-						})[0]!;
-			} else if (op === Op.guardClosureEnvironment || op === Op.guardFunctionIndex) {
-				value = append(args.every(pure), fn.instructionOpcodeName(id), args, {
-					attributes: a,
-					outputRepresentations: ["boolean"],
-				})[0]!;
-			} else {
-				const inputs = args.map(number);
-				value = append(inputs.every(pure), fn.instructionOpcodeName(id), inputs, {
-					attributes: { operator: a.operator },
-					outputRepresentations: [
-						typeof a.operator === "string" && comparisons.has(a.operator)
-							? "boolean"
-							: "f64",
-					],
-				})[0]!;
-			}
-			current.set(literalResult(fn, id), value);
+				current.set(literalResult(fn, id), early.value);
+			else translate(id);
 		}
 		if (step.condition !== undefined) {
 			const condition = map(step.condition);

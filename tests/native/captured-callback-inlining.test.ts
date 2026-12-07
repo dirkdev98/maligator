@@ -159,3 +159,37 @@ it("publishes captured loop writes to observers, handlers and suspended closures
 		rmSync(outDir, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("returns from a promoted captured loop with no iteration before its body admission", () => {
+	const fixture = "tests/local/captured-loop-zero-trip.mjs";
+	const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+	const outDir = mkdtempSync(join(tmpdir(), "mal-captured-loop-zero-trip-"));
+	try {
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "captured-loop-zero-trip",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: false },
+			}),
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+		}
+		const invocation = resolveHarnessExecutionInvocation(pair.compiled);
+		const measured = spawnSync(invocation.executable, invocation.args, {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf8",
+		});
+		expect(measured.status, measured.stderr).toBe(0);
+		expect(measured.stdout).toBe(expected);
+		const zeroTripCalls = Number(/^zero trips (\d+) /m.exec(expected)?.[1]);
+		const indexedProbes = measured.stderr.match(/\bindexed_attempts=(\d+)/);
+		expect(indexedProbes, measured.stderr).not.toBeNull();
+		// Body admission probes the callee's array element once per call that reaches it.
+		expect(Number(indexedProbes![1])).toBeLessThan(zeroTripCalls / 10);
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}, 600_000);
