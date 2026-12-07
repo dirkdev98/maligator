@@ -627,6 +627,41 @@ it("replays a block-function, held-local, catch-bound recipe with its recorded s
 	);
 });
 
+it("replays a static-field, array-literal, keyed-tally recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		2070971350,
+		[3, 0, 1, 0, 0, 26, 2, 2, 0, 1, 2, 0, 0, 2, 2, 1, 0, 0, 1, 8, 1, 0],
+	);
+	expect(program.shape).toBe(
+		"called via static-field, with array-literal work, consumed by keyed-tally",
+	);
+	expect(digest(programText(program))).toBe(
+		"f3093eb98c35bde6513a05fa322e360dfe47e327b7b1fa4131b497a0a7c6ccf3",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"7c23076226fb5c6163e990f586f5f533b58702164e14d1b0e475767b9d30e71a",
+	);
+});
+
+it("replays a var-hoisted, private-accessor, unrolled recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		796135283,
+		[
+			42, 4, 1, 2, 30, 3, 1, 1, 4, 1, 0, 0, 0, 0, 0, 4, 2, 4, 82, 16, 0, 0, 0, 0, 1, 1, 0,
+			0, 1, 9, 1, 2,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in var-hoisted, called via private-accessor, with object-literal work, consumed by keyed-tally, in an unrolled loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"59f44d2211bad203d4deae82bc2e3a280b49de72d3ba18171cfe12533983bdb2",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"5f1d82d0eadc49c707e9d40c5b3453d0ec320734e0d1c269dd4895b25b9fe794",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

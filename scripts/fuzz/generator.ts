@@ -5174,6 +5174,9 @@ export const callPaths: ReadonlyArray<CallPath> = [
 // and without `new`, a derived constructor, `super` in an object literal method and a
 // generator delegating through `yield*` stay out: each passed the warm slowdown bar on
 // its own, because Maligator constructs and calls them several times slower than Node.
+// So does a helper that also stores into a static field of its class on every call, at 5
+// to 11 times Node, or reads a second one, at up to 3 times on a fresh binary: Maligator
+// loads and stores static fields through slower paths than Node's inline caches.
 // So does an instance a base class declared in the case's function constructs per read
 // and then stores past the read, such as the latest instance in a scenario binding, or
 // holds across reads: Maligator allocates it and reaches its fields and method through
@@ -5330,6 +5333,53 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				.join("\n  "),
 		call: (_, part) => `ctxHold${part}(i)`,
 	},
+	{
+		// The helper reads the static field through the class binding before the read, so
+		// a read that throws still adds it.
+		name: "static-field",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxLimits${i} {
+    static step = ${i + 2};
+  }
+  function ctxLimited${i}(index) {
+    ctxWork = (ctxWork + CtxLimits${i}.step * (index & 7)) | 0;
+    return ${target}();
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxLimited${part}(i)`,
+	},
+	{
+		// The gauge lives for the whole scenario, so its level carries over from one read
+		// and phase to the next, and the method updates it before the read, so a read
+		// that throws still moves it.
+		name: "private-accessor",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxGauge${i} {
+    #level = 0;
+    get #next() {
+      return (this.#level + 1) & 15;
+    }
+    set #next(level) {
+      this.#level = level;
+    }
+    run(index) {
+      this.#next = this.#next + (index & 1);
+      ctxWork = (ctxWork + this.#level) | 0;
+      return ${target}();
+    }
+  }
+  const ctxGauge${i} = new CtxGauge${i}();`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxGauge${part}.run(i)`,
+	},
 ];
 
 interface AsyncCallPath {
@@ -5466,7 +5516,11 @@ export const resultConsumers: ReadonlyArray<ResultConsumer> = [
 ];
 
 // Consumers a choice drawn after all others puts in place of a non-plain consumer, like
-// `laterReadContexts`. Index 0 keeps the earlier consumer.
+// `laterReadContexts`. Index 0 keeps the earlier consumer. A running total per result
+// type, which `ctxTotals[typeof value] += n` updates in a record the sample declares with
+// every type's key, stays out: it passed the warm slowdown bar on its own, because
+// Maligator updates a property of such a record at over twice Node's cost, through a
+// computed or a constant key alike.
 export const laterConsumers: ReadonlyArray<ResultConsumer> = [
 	resultConsumers[0]!,
 	{

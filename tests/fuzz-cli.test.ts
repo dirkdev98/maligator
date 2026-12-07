@@ -892,6 +892,11 @@ it.each([
 		behavior: "adds the index bits the held job's field and method read",
 		next: (work: number, i: number) => (work + (i & 1) + (i & 7)) | 0,
 	},
+	{
+		name: "static-field",
+		behavior: "scales the index by the class's static field",
+		next: (work: number, i: number) => (work + 2 * (i & 7)) | 0,
+	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [
 		"measure",
@@ -903,6 +908,27 @@ it.each([
 	let expected = work("before");
 	for (let i = 0; i < 5; i++) expected = next(expected, i);
 	expect(work("after")).toBe(expected);
+});
+
+it("carries the gauge's private level across reads and phases of a later private-accessor path", () => {
+	const program = laterShaped(
+		1,
+		"private-accessor",
+		(p) => completesEveryRead(p) && !warmsUp(p),
+	);
+	const rows = execute(program, ["measure", "8", "5"]).stderr;
+	const work = (phase: string) =>
+		Number(new RegExp(`^${phase}\\.work=number:(-?\\d+)$`, "m").exec(rows)?.[1]);
+	let level = 0;
+	let expected = 0;
+	const gauged = (reads: number) => {
+		for (let i = 0; i < reads; i++) {
+			level = ((level + 1) & 15) + (i & 1);
+			expected = (expected + level) | 0;
+		}
+		return expected;
+	};
+	expect([work("before"), work("after")]).toEqual([gauged(8), gauged(5)]);
 });
 
 it("folds the tally of each result type through its keys and restarts a large count", () => {
