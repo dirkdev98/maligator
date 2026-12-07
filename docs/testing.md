@@ -904,14 +904,15 @@ like an application than a benchmark:
   binding. A read can also pass its result through two calls, with a `finally` block on
   both the return and throw paths, or through nested `catch` blocks whose inner one
   rethrows on some passes to an outer one that counts them;
-- the call path from the measured loop to `read()`, such as helper frames or a
-  recursive helper, a call site that varies its receiver or alternates between a
-  base method and its override, a static method that calls a private one, a getter on
-  a long-lived object, an arrow picked from an object of handlers by a computed key, a
-  class field initializer of an object constructed per read, a template tag, an
-  optional or spread call, or a closure created per read, including one whose captured
+- the call path from the measured loop to `read()`, such as helper frames, a
+  recursive helper or two mutually recursive helpers that take turns reading, a call
+  site that varies its receiver or alternates between a base method and its override,
+  a static method that calls a private one, a getter on a long-lived object, an arrow
+  picked from an object of handlers by a computed key, a class field initializer of an
+  object constructed per read, a default parameter initializer, a template tag, an
+  optional or spread call, a closure created per read, including one whose captured
   binding changes before it runs and one kept in a small ring and called two reads
-  later;
+  later, or a call site picked by the previous read's result;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -926,15 +927,16 @@ like an application than a benchmark:
   with `continue` on some passes, nested loops left through labeled `break` and
   `continue`, a `switch` that falls through into a second read site, indices drained
   from a generator, a `for` loop whose update uses the comma operator, pairs of reads
-  whose second site sits in a `try` whose `finally` advances the index, a state
-  machine whose last site picks the next of two read sites, or a loop inside a `try`
-  whose `finally` records how far it got, each running the same reads in the same
-  order;
+  whose second site sits in a `try` whose `finally` advances the index or in a
+  `catch` clause whose parameter binds the index, a state machine whose last site
+  picks the next of two read sites, or a loop inside a `try` whose `finally` records
+  how far it got, each running the same reads in the same order;
 - expressions evaluated after the reads, feeding another observed value whose
   checksum records which branches, short circuits and destructuring defaults ran,
   whether a later operand saw an earlier operand's side effect, the length of a
-  string carried through template literals, and `in` and `instanceof` checks against
-  the form's own records and class;
+  string carried through template literals, logical, bitwise and exponent assignments
+  on numbers derived from the result, object spread and rest over the form's own
+  records, and `in` and `instanceof` checks against the form's own records and class;
 - state carried from one iteration to later ones, such as an accumulator, a ring
   buffer, a value whose representation switches, a record that gains or loses an own
   property midway through each phase, a record whose fields take logical assignments,
@@ -942,11 +944,12 @@ like an application than a benchmark:
   chaining.
 
 A shape evaluates the operation once and passes its value or exception through
-unchanged. Consumers, expressions and carried state inspect results only in ways
-that never run user code, such as `typeof` and a primitive's value, and never feed
-them back to an operation. A result that differs between runs, such as a clock or a
-random number, reaches them only through its `typeof`, so every observed checksum
-stays deterministic. The case observes what the plain shape observes: a
+unchanged. Consumers, expressions, carried state and call paths that route by the
+result inspect results only in ways that never run user code, such as `typeof` and a
+primitive's value, and never feed them back to an operation. A result that differs
+between runs or engines, such as a clock, a random number or a function's source
+text, reaches them only through its `typeof`, so every observed checksum stays
+deterministic. The case observes what the plain shape observes: a
 `for` loop that calls `read()` directly, which returns the operation. Operations that
 mention `this`, `arguments` or `eval` skip contexts that move the operation into
 another function and call paths that call `read()` with another receiver. Each shape

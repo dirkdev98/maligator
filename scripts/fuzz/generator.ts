@@ -4374,7 +4374,11 @@ interface CallPath {
 	// Calls `read` as a detached value or as another object's method, so it receives
 	// another `this` than the direct call gives it.
 	detaches?: true;
-	setup?: (targets: ReadonlyArray<string>) => string;
+	// `views` maps each part's result expression to what consumers may inspect of it.
+	setup?: (
+		targets: ReadonlyArray<string>,
+		views: ReadonlyArray<(result: string) => string>,
+	) => string;
 	call: (target: string, part: number) => string;
 	// Calls the path with a second function each iteration; it adds to `ctxWork`.
 	alternate?: string;
@@ -4594,6 +4598,67 @@ export const callPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `ctxLater${part}(i)`,
+	},
+	{
+		// An explicit `undefined` takes the default like a missing argument, and a later
+		// initializer reads an earlier parameter.
+		name: "default-initializer",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(
+						target,
+						i,
+					) => `function ctxDefaulted${i}(index, offset = index & 3, value = ${target}()) {
+    ctxWork = (ctxWork + offset) | 0;
+    return value;
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxDefaulted${part}(i, i & 1 ? undefined : 4)`,
+	},
+	{
+		// The depth alternates with the index, so the two helpers take turns reading.
+		name: "mutual-recursion",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `function ctxPing${i}(depth) {
+    if (depth === 0) return ${target}();
+    ctxWork = (ctxWork + depth) | 0;
+    return ctxPong${i}(depth - 1);
+  }
+  function ctxPong${i}(depth) {
+    if (depth === 0) return ${target}();
+    ctxWork = (ctxWork * 3 + depth) | 0;
+    return ctxPing${i}(depth - 1);
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxPing${part}(1 + (i & 1))`,
+	},
+	{
+		// Each read's result picks the call site of the next read. It sees the result
+		// through the consumers' view, so a volatile result routes only by its type. The
+		// route outlives the phase, like the scenario's state.
+		name: "result-routed",
+		work: true,
+		setup: (targets, views) =>
+			targets
+				.map(
+					(target, i) => `let ctxRoute${i} = 0;
+  const ctxDetour${i} = { run(index) { ctxWork = (ctxWork + (index & 7) + 1) | 0; return ${target}(); } };
+  function ctxRouted${i}(index) {
+    const ctxValue = ctxRoute${i} ? ctxDetour${i}.run(index) : ${target}();
+    const ctxSeen = ${views[i]!("ctxValue")};
+    ctxRoute${i} = (${primitiveOf("ctxSeen")} + index) & 1;
+    return ctxValue;
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `ctxRouted${part}(i)`,
 	},
 ];
 
@@ -4874,6 +4939,17 @@ export const loopShapes: ReadonlyArray<LoopShape> = [
       }`,
 		observe: "ctxReached",
 	},
+	{
+		// Each pass reads at a plain site and then at a site whose index is the parameter
+		// of a `catch` clause, so the two reads of one pass bind their index differently.
+		name: "catch-bound",
+		render: (body) => `let ctxNext = 0;
+      while (ctxNext < iterations) {
+        { const i = ctxNext++; ${body} }
+        if (ctxNext === iterations) break;
+        try { throw ctxNext++; } catch (i) { ${body} }
+      }`,
+	},
 ];
 
 interface CarriedForm {
@@ -4984,6 +5060,33 @@ export const expressionForms: ReadonlyArray<CarriedForm> = [
 		step: (results) => `const ctxKind = (${primitiveOf(results[0]!)} + i) & 3;
         ctxHeld = ctxKind === 0 ? ctxBare : ctxKind === 1 ? new CtxMark(i & 7) : ctxKind === 2 ? ctxHeld : ctxEmpty;
         ctxExpr = (ctxExpr + (ctxHeld instanceof CtxMark ? "tag" in ctxHeld ? ctxHeld.tag + 2 : 1 : "size" in ctxHeld ? 4 : 3)) | 0;`,
+		observe: "ctxExpr",
+	},
+	{
+		// The logical assignments take both branches as the view and the index change. The
+		// shifts stay within 16 bits and the powers within exact small integers.
+		name: "view-assignment",
+		setup: "let ctxExpr = 0, ctxHeld = null, ctxGate = 0, ctxMask = 1, ctxBase = 1;",
+		step: (results) => `const ctxView = ${primitiveOf(results[0]!)} & 15;
+        ctxHeld ??= ctxView; ctxGate ||= ctxView & 3; ctxGate &&= (ctxGate + i) & 3;
+        ctxMask <<= ctxView & 3; ctxMask |= i & 1; ctxMask &= 0xffff; ctxMask >>>= i & 1;
+        ctxBase = (ctxView & 3) + 1; ctxBase **= i & 3;
+        ctxExpr = (ctxExpr * 3 + ctxHeld + ctxGate + ctxMask + ctxBase) | 0;
+        if ((i & 7) === 7) ctxHeld = null;`,
+		observe: "ctxExpr",
+	},
+	{
+		// Spread and rest copy only the form's own plain records, whose data properties run
+		// no user code. Both define properties on the copy, which skips any setter a
+		// scenario adds to `Object.prototype`, and every key read is an own key.
+		name: "record-spread",
+		setup: `let ctxExpr = 0;
+  const ctxDefaults = { __proto__: null, low: 1, high: 2, tag: 3 };
+  const ctxMix = (ctxLeft, ctxRight) => (ctxLeft = ctxLeft * 3 + 1, ctxLeft ^ ctxRight);`,
+		step: (results) => `const ctxView = ${primitiveOf(results[0]!)} & 255;
+        const ctxMerged = { ...ctxDefaults, ...(i & 1 ? { low: ctxView } : null), high: i & 7 };
+        const { low: ctxLow, ...ctxRest } = ctxMerged;
+        ctxExpr = (ctxExpr + ctxMix(ctxLow, ctxRest.high) + ctxRest.tag) | 0;`,
 		observe: "ctxExpr",
 	},
 ];
@@ -5324,11 +5427,13 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 		const name = `ctxAsyncRead${i}`;
 		const asyncSetup = scenario.async ? asyncPath.render?.(name, call) : undefined;
 		const read = `${scenario.async ? "await " : ""}${asyncSetup ? `${name}(i)` : call}`;
-		const value = scenario.volatile ? `typeof ${part.result}` : part.result;
+		const view = (result: string) => (scenario.volatile ? `typeof ${result}` : result);
+		const value = view(part.result);
 		const fold = consumer.fold(value, `ctxPrevious${i}`);
 		return {
 			...part,
 			value,
+			view,
 			asyncSetup,
 			read,
 			step: `try { ${part.result} = ${read}; ${fold ? `${fold} ` : ""}} catch (e) { ${part.error} = e.name; }`,
@@ -5345,7 +5450,14 @@ export function generate(seed: number, recipe?: ReadonlyArray<number>): Program 
 	const shapeSetup = [
 		...(tracksWork ? ["let ctxWork = 0;"] : []),
 		...(work.setup ? [work.setup] : []),
-		...(callPath.setup ? [callPath.setup(parts.map((p) => p.target))] : []),
+		...(callPath.setup
+			? [
+					callPath.setup(
+						parts.map((p) => p.target),
+						parts.map((p) => p.view),
+					),
+				]
+			: []),
 		...(asyncPath.render ? ["let ctxResumes = 0;"] : []),
 		...parts.flatMap((p) => (p.asyncSetup ? [p.asyncSetup] : [])),
 		...tracked.map(({ form }) => form.setup),

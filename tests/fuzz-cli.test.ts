@@ -591,6 +591,17 @@ it.each([
 		behavior: "calls the closure stored two reads earlier",
 		next: (work: number, i: number) => (work + ((i + 6) & 7)) | 0,
 	},
+	{
+		name: "default-initializer",
+		behavior: "takes the default for an explicit undefined",
+		next: (work: number, i: number) => (work + (i & 1 ? i & 3 : 4)) | 0,
+	},
+	{
+		name: "mutual-recursion",
+		behavior: "alternates the reading helper with the index",
+		next: (work: number, i: number) =>
+			i & 1 ? (((work + 2) | 0) * 3 + 1) | 0 : (work + 1) | 0,
+	},
 ])("$behavior on every read called via $name", ({ name, next }) => {
 	const { seed, program } = caseDrawingLastOf(1, completesEveryRead);
 	const index = callPaths.findIndex((path) => path.name === name);
@@ -604,6 +615,34 @@ it.each([
 	let expected = work("before");
 	for (let i = 0; i < 5; i++) expected = next(expected, i);
 	expect(work("after")).toBe(expected);
+});
+
+it("takes the detour after a read whose result and index sum to an odd number", () => {
+	// An odd result after the transition makes the route differ from the index's parity.
+	const { seed, program } = caseDrawingLastOf(
+		1,
+		(p) =>
+			completesEveryRead(p) &&
+			p.operation === "value * -1" &&
+			p.transition === "value = 2147483647;",
+	);
+	const index = callPaths.findIndex((path) => path.name === "result-routed");
+	const rows = execute(reshaped(seed, program, onlyShape(1, index)), [
+		"measure",
+		"8",
+		"5",
+	]).stderr;
+	const observed = (row: string) =>
+		Number(new RegExp(`^${row}=number:(\\S+)$`, "m").exec(rows)?.[1]);
+	// An integer operation returns the same number on every read of a phase.
+	const [before, after] = [observed("before.result"), observed("after.result")];
+	let detour = (before + 7) & 1;
+	let expected = observed("before.work");
+	for (let i = 0; i < 5; i++) {
+		if (detour) expected = (expected + (i & 7) + 1) | 0;
+		detour = (after + i) & 1;
+	}
+	expect(observed("after.work")).toBe(expected);
 });
 
 it.each([

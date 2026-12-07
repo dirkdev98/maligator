@@ -233,7 +233,7 @@ it("keeps a component's receiver on call paths allowed for receiver-sensitive op
 		const target = "holder.read";
 		const result: unknown = runInNewContext(`"use strict"; let ctxWork = 0, i = 0;
 			const holder = { read() { return this === holder && arguments.length === 0; } };
-			${path.setup?.([target]) ?? ""} ${path.call(target, 0)};`);
+			${path.setup?.([target], [(result) => result]) ?? ""} ${path.call(target, 0)};`);
 		expect(result, path.name).toBe(true);
 	}
 });
@@ -242,6 +242,7 @@ it.each([
 	{ name: "paired-do-while", firstSiteReads: 6 },
 	{ name: "try-paired", firstSiteReads: 4 },
 	{ name: "state-machine", firstSiteReads: 5 },
+	{ name: "catch-bound", firstSiteReads: 4 },
 ])(
 	"visits both read sites of a $name loop in index order",
 	({ name, firstSiteReads }) => {
@@ -348,6 +349,19 @@ it("replays a labeled-block, carried-getter recipe with its recorded source and 
 	);
 });
 
+it("replays a nested-return, try-wrapped recipe with its recorded source and phase signature", () => {
+	const program = generate(39941, [33, 0, 1, 1, 36, 19, 0, 2, 12, 3, 1, 0, 0, 8, 6]);
+	expect(program.shape).toBe(
+		"read in nested-return, called via constructed-box, consumed by compare-previous, in a try-wrapped loop, with template-fold expressions, carrying logical-record state",
+	);
+	expect(digest(programText(program))).toBe(
+		"8567b768fccaa84ebf3465234d78e9326bec9a887694621ee98630d0eded788c",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"1c4671129593d7c97e77517dd656836db93723888aa634767080166d4a1010d3",
+	);
+});
+
 it("runs every loop form's reads once in index order", () => {
 	for (const loop of loopShapes) {
 		for (let iterations = 0; iterations < 10; iterations++) {
@@ -363,25 +377,40 @@ it("runs every loop form's reads once in index order", () => {
 	}
 });
 
+// Runs the program's untimed scenario in Node, optionally with the NativeFunction form
+// that builds without retained source text return from `Function.prototype.toString`.
+function observeWithSourceText(program: Program, nativeForm: boolean) {
+	let output = "";
+	const context = createContext({
+		console: { log: (line: string) => (output += `${line}\n`), error: () => {} },
+		performance,
+		process: { argv: [] },
+	});
+	if (nativeForm)
+		runInContext(
+			"Function.prototype.toString = function () { return `function ${this.name}() { [native code] }`; };",
+			context,
+		);
+	runInContext(programText(program), context);
+	return output;
+}
+
 it("keeps a consumed function's observations independent of its retained source text", () => {
 	const program = generate(3138503142, [77, 55, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
 	expect(program.operation).toBe("Function.prototype.toString");
-	const observe = (nativeForm: boolean) => {
-		let output = "";
-		const context = createContext({
-			console: { log: (line: string) => (output += `${line}\n`), error: () => {} },
-			performance,
-			process: { argv: [] },
-		});
-		if (nativeForm)
-			runInContext(
-				"Function.prototype.toString = function () { return `function ${this.name}() { [native code] }`; };",
-				context,
-			);
-		runInContext(programText(program), context);
-		return output;
-	};
-	expect(observe(true)).toBe(observe(false));
+	expect(observeWithSourceText(program, true)).toBe(
+		observeWithSourceText(program, false),
+	);
+});
+
+it("routes reads of a function's source text independently of its retained source text", () => {
+	const routed = callPaths.findIndex((path) => path.name === "result-routed");
+	const program = generate(2961580105, [77, 55, 0, 0, 0, routed, 0, 0, 0, 3, 1, 0, 0]);
+	expect(program.operation).toBe("Function.prototype.toString");
+	expect(program.shape).toBe("called via result-routed");
+	expect(observeWithSourceText(program, true)).toBe(
+		observeWithSourceText(program, false),
+	);
 });
 
 it("keeps the signatures of generators without shapes for plain-shape findings", () => {
