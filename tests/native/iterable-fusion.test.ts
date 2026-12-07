@@ -37,11 +37,19 @@ describe("for...of over a private iterable of closure literals", () => {
 			name: "iterable-fusion",
 			outDir,
 			config: resolveBuildConfig({}),
+			production: true,
 		});
 	});
 	it("inlines the iterator protocol into each consumer", () => {
 		for (const name of ["visit", "consume", "join", "collect"])
 			expect(iterates(pair.programImage.runtime, name), name).toBe(false);
+	});
+	it("binds undefined on exhaustion and closes a private iterator after its first value", () => {
+		expect(iterates(pair.programImage.runtime, "first")).toBe(false);
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				(JSON.parse(runToStdout(binary)) as Record<string, unknown>).destructuring,
+			).toEqual(expected.destructuring);
 	});
 	it.each([
 		{ scenario: "traversal", behavior: "preserves next and return calls per traversal" },

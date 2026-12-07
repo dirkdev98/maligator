@@ -34,7 +34,7 @@ import type {
 } from "./core-store.ts";
 
 /**
- * A `for...of` over a private iterable literal whose `[Symbol.iterator]` method
+ * A traversal over a private iterable literal whose `[Symbol.iterator]` method
  * returns a `{ next, return }` literal of its own closures. The fusion inlines the
  * factory at GetIterator, `next` at the step and `return` at each close, and keeps
  * the factory's cells as values the loop threads, so neither the iterator, its
@@ -462,10 +462,11 @@ export function coreIterableFusion(
 	const cell = cellKey(caller, source);
 	const index = privacyIndex(program, context);
 	if (cell === undefined || !index.privateCells.has(cell)) return undefined;
-	const consumer = coreIterationProtocol(caller, get, control);
+	const consumer = coreIterationProtocol(caller, get, control, true);
 	if (
 		consumer === undefined ||
-		caller.instructionNext(get) !== caller.blockTerminator(consumer.initial)
+		(consumer.initial !== consumer.header &&
+			caller.instructionNext(get) !== caller.blockTerminator(consumer.initial))
 	)
 		return undefined;
 	const [oldValue, oldDone] = results(caller, consumer.step);
@@ -789,7 +790,25 @@ export function applyCoreIterableFusion(
 		}).outputs[0]!;
 	};
 
-	const header = plan.header;
+	const adjacent = plan.initial === plan.header;
+	let header = plan.header;
+	if (adjacent) {
+		header = editor.createBlock();
+		blocks++;
+		const handler = handlerOf(caller, plan.initial);
+		if (handler !== undefined)
+			editor.setHandler(header, handler.block, handler.arguments);
+		editor.moveInstruction(plan.step, header);
+		editor.setTerminator(
+			header,
+			coreTerminatorInput(caller, caller.blockTerminator(plan.initial)),
+		);
+		editor.replaceTerminator(plan.initial, {
+			kind: "jump",
+			edge: { block: header, arguments: [] },
+			sourcePosition,
+		});
+	}
 	const carriedCells = editor.appendBlockParameters(header, boxed);
 	const join = editor.createBlock([
 		{ representation: valueRepresentation },
@@ -846,24 +865,24 @@ export function applyCoreIterableFusion(
 			const fields = shapedFields(program, nextFn, definition(nextFn, returned)!)!;
 			const done = coerce(block, values.get(fields.get("done")!)!, doneRepresentation);
 			const own = fields.get("value");
-			let value: CoreValueId;
-			if (own !== undefined) value = coerce(block, values.get(own)!, valueRepresentation);
-			else {
-				// `done` is the constant `true`, so the loop never reads the value.
-				instructions++;
-				value = coerce(
-					block,
-					editor.appendInstruction(block, "createUndefined", [], {
-						outputRepresentations: ["boxed"],
-					}).outputs[0]!,
-					valueRepresentation,
-				);
+			const value = coerce(
+				block,
+				own === undefined ? undefinedCell : values.get(own)!,
+				valueRepresentation,
+			);
+			const edge: CoreEdge = { block: join, arguments: [value, done, ...current] };
+			// Destructuring observes undefined on exhaustion even if next returned a value.
+			if (adjacent && own !== undefined) {
+				editor.setTerminator(block, {
+					kind: "branch",
+					condition: done,
+					consequent: { block: join, arguments: [undefinedCell, done, ...current] },
+					alternate: edge,
+					sourcePosition,
+				});
+			} else {
+				editor.setTerminator(block, { kind: "jump", edge, sourcePosition });
 			}
-			editor.setTerminator(block, {
-				kind: "jump",
-				edge: { block: join, arguments: [value, done, ...current] },
-				sourcePosition,
-			});
 		},
 	);
 	editor.replaceTerminator(header, {

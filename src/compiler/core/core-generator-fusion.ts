@@ -171,13 +171,15 @@ function protocol(
 }
 
 /**
- * The single-step loop a GetIterator feeds: its iterator reaches only one step,
- * which heads a loop entered once from the GetIterator's block, and the closes.
+ * The iterator and its saved next method reach one step and the iterator's closes.
+ * A loop has a separate step header. Destructuring can step immediately and
+ * observe the yielded value on either edge, including exhaustion.
  */
 export function coreIterationProtocol(
 	fn: CoreFunctionStore,
 	get: CoreInstructionId,
 	control: CoreControlFlow,
+	allowAdjacentStep = false,
 ): CoreIterationProtocol | undefined {
 	if (fn.instructionOpcodeName(get) !== "getIterator" || results(fn, get).length !== 2)
 		return undefined;
@@ -211,14 +213,22 @@ export function coreIterationProtocol(
 		return undefined;
 	const header = fn.instructionBlock(step),
 		initial = fn.instructionBlock(get);
-	if ([...fn.bodyInstructionIds(header)].length !== 1 || results(fn, step).length !== 2)
-		return undefined;
+	if (results(fn, step).length !== 2 || closes.length > 32) return undefined;
 	const [yielded, doneValue] = results(fn, step);
 	const dispatch = coreTerminatorInput(fn, fn.blockTerminator(header));
+	if (dispatch.kind !== "branch" || dispatch.condition !== doneValue) return undefined;
+	if (allowAdjacentStep && header === initial) {
+		if (
+			fn.instructionNext(get) !== step ||
+			fn.instructionNext(step) !== fn.blockTerminator(header) ||
+			fn.valueRepresentation(yielded!) !== "boxed"
+		)
+			return undefined;
+		return { get, step, closes, header, initial, predecessors: [] };
+	}
 	const entry = coreTerminatorInput(fn, fn.blockTerminator(initial));
 	if (
-		dispatch.kind !== "branch" ||
-		dispatch.condition !== doneValue ||
+		[...fn.bodyInstructionIds(header)].length !== 1 ||
 		entry.kind !== "jump" ||
 		entry.edge.block !== header ||
 		control.dominates(header, initial)
@@ -268,7 +278,6 @@ export function coreIterationProtocol(
 			)
 				return undefined;
 	}
-	if (closes.length > 32) return undefined;
 	return {
 		get,
 		step,

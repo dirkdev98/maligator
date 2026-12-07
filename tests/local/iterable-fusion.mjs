@@ -1,6 +1,4 @@
 "use strict";
-// Iterables whose [Symbol.iterator] returns a { next, return } literal of closures,
-// held in private bindings and consumed only by for...of.
 const results = {};
 
 function scenario(limit, stopAt) {
@@ -140,4 +138,34 @@ function sharedState() {
 	return [collect(2), collect(-1), collect(1), offset];
 }
 results.sharedState = sharedState();
+
+function firstValues() {
+	let limit,
+		requests = 0,
+		closed = 0;
+	const source = {
+		[Symbol.iterator]() {
+			let step = 0;
+			return {
+				next() {
+					requests++;
+					return { value: ++step, done: step > limit };
+				},
+				return() {
+					closed += step;
+					return {};
+				},
+			};
+		},
+	};
+	function first(bound) {
+		limit = bound;
+		const [value] = source;
+		return value;
+	}
+	const bound = Number(process.argv[2] ?? "1");
+	const values = [first(0) === undefined, first(bound)];
+	return { values, requests, closed };
+}
+results.destructuring = firstValues();
 console.log(JSON.stringify(results));
