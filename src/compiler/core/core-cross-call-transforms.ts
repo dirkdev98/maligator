@@ -1900,11 +1900,15 @@ function constructorConsumerPlan(
 }
 
 /**
- * The keys of the public fields an inlined class constructor defines on its receiver.
- * Reads of them that follow a guarded construct are cloned into its fast path, where
- * the fresh receiver and its definitions are in view of scalar replacement.
+ * The keys of the public fields an inlined class constructor defines on its receiver,
+ * including the stores it may run as definitions. Reads of them that follow a guarded
+ * construct are cloned into its fast path, where the fresh receiver and its
+ * definitions are in view of scalar replacement.
  */
-function constructorFieldKeys(inline: InlineTarget): ReadonlyArray<number> | undefined {
+function constructorFieldKeys(
+	program: CoreProgram,
+	inline: InlineTarget,
+): ReadonlyArray<number> | undefined {
 	const fn = inline.function;
 	const receivers = new Set<CoreValueId>();
 	const keys: Array<number> = [];
@@ -1932,7 +1936,112 @@ function constructorFieldKeys(inline: InlineTarget): ReadonlyArray<number> | und
 		)
 			keys.push(stringIndex);
 	}
+	for (const store of constructorReceiverStores(program, inline)?.values() ?? [])
+		keys.push(store.stringIndex);
 	return keys.length === 0 ? undefined : keys;
+}
+
+interface ConstructorReceiverStore {
+	readonly stringIndex: number;
+	/** Code that could reshape the prototype chain ran since the previous layout guard. */
+	readonly recheck: boolean;
+}
+
+/**
+ * The `this.key = value` stores of a linear class constructor that may run as own
+ * data definitions under `guardBaseConstructorLayout`. A [[Set]] on a receiver
+ * without an own `key` creates the same default data property as a definition
+ * unless the prototype chain has an accessor or a non-writable `key`, or is exotic,
+ * which is what the guard excludes. The receiver must still be fresh at each store:
+ * a store follows only definitions, earlier converted stores and reads of their keys,
+ * since any other use could hand the receiver to code that redefines it. A store
+ * after code that could reshape the chain checks the guard again, which reads the
+ * receiver's own chain only through a class's non-writable `prototype`; a plain
+ * constructor function's `prototype` may have been replaced by then.
+ */
+function constructorReceiverStores(
+	program: CoreProgram,
+	inline: InlineTarget,
+): ReadonlyMap<CoreInstructionId, ConstructorReceiverStore> | undefined {
+	if (!inline.construction || !inline.linear) return undefined;
+	const fn = inline.function;
+	const receivers = new Set<CoreValueId>();
+	const ownKeys = new Set<number>();
+	const stores = new Map<CoreInstructionId, ConstructorReceiverStore>();
+	let disturbed = false;
+	for (const instruction of inline.instructions) {
+		const opcode = fn.instructionOpcodeName(instruction);
+		const operands = materializeInstructionOperands(fn, instruction);
+		if (opcode === "loadThis") {
+			for (const output of materializeInstructionResults(fn, instruction)) {
+				// The materializing continuation rebinds exactly the receiver's own value.
+				if (fn.valueRepresentation(output) !== "boxed") return undefined;
+				receivers.add(output);
+			}
+			continue;
+		}
+		const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+		if (operands.some((value) => receivers.has(value))) {
+			if (
+				opcode === "storePropertyStatic" &&
+				operands.length === 2 &&
+				receivers.has(operands[0]!) &&
+				!receivers.has(operands[1]!) &&
+				typeof stringIndex === "number" &&
+				constructorKeyIsNamed(program, stringIndex) &&
+				!ownKeys.has(stringIndex) &&
+				stores.size < 8 &&
+				(!disturbed || fn.metadata.isClassConstructor)
+			) {
+				stores.set(instruction, { stringIndex, recheck: disturbed });
+				ownKeys.add(stringIndex);
+				disturbed = false;
+				continue;
+			}
+			if (
+				opcode === "loadPropertyStatic" &&
+				operands.length === 1 &&
+				typeof stringIndex === "number" &&
+				ownKeys.has(stringIndex)
+			)
+				continue;
+			const [object, key, value] = operands;
+			if (
+				opcode === "defineProperty" &&
+				object !== undefined &&
+				receivers.has(object) &&
+				value !== undefined &&
+				!receivers.has(value) &&
+				key !== undefined &&
+				fn.kernel.valueDefinitionKind(key) === 1
+			) {
+				const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
+				const keyIndex = fn.instructionAttributes(definition).stringIndex;
+				if (
+					fn.instructionOpcodeName(definition) === "createString" &&
+					typeof keyIndex === "number"
+				) {
+					ownKeys.add(keyIndex);
+					continue;
+				}
+			}
+			break;
+		}
+		const effects = coreInstructionEffects(fn, instruction);
+		if (
+			effects.callsUserCode ||
+			effects.maySuspend ||
+			effects.writes.some(
+				(domain) =>
+					domain === "object-property" ||
+					domain === "array-element" ||
+					domain === "global-property" ||
+					domain === "host",
+			)
+		)
+			disturbed = true;
+	}
+	return stores.size === 0 ? undefined : stores;
 }
 
 function appendConstructReceiver(
@@ -2023,7 +2132,7 @@ function guardedConstructorConsumerDuplication(
 	const layout = scalarConstructorLayout(program, inline);
 	const fieldKeys =
 		layout === undefined && inline.construction
-			? constructorFieldKeys(inline)
+			? constructorFieldKeys(program, inline)
 			: undefined;
 	if (layout === undefined && fieldKeys === undefined) return 0;
 	const block = fn.instructionBlock(site);
@@ -4627,13 +4736,15 @@ function applyGuardedInline(
 	const receiverStoresElided =
 		scalarLayout !== undefined &&
 		constructorReturnMode(inline.function, inline.returnValue) === "returned";
-	const fieldKeys =
+	const fieldsInView =
 		scalarLayout === undefined &&
 		inline.construction &&
 		guarded &&
-		environmentGuard === undefined
-			? constructorFieldKeys(inline)
-			: undefined;
+		environmentGuard === undefined;
+	const fieldKeys = fieldsInView ? constructorFieldKeys(program, inline) : undefined;
+	const receiverStores = fieldsInView
+		? constructorReceiverStores(program, inline)
+		: undefined;
 	const consumerPlan =
 		scalarLayout !== undefined
 			? constructorConsumerPlan(
@@ -4655,6 +4766,12 @@ function applyGuardedInline(
 						fieldKeys,
 					);
 	const scalarizedReceiver = scalarLayout !== undefined && consumerPlan !== undefined;
+	const layoutKeys =
+		scalarLayout !== undefined && (scalarizedReceiver || receiverStoresElided)
+			? scalarLayout.keyStringIndices
+			: receiverStores === undefined
+				? undefined
+				: Object.freeze([...receiverStores.values()].map((store) => store.stringIndex));
 	const handlerBlock = caller.kernel.blockHandlerBlock(block);
 	const handlerArguments: Array<CoreValueId> = [];
 	const handlerArgumentStart = caller.kernel.blockHandlerArgumentStart(block);
@@ -4827,20 +4944,25 @@ function applyGuardedInline(
 		);
 		introduced++;
 	}
-	const emitReturn = (destination: CoreBlockId, value: CoreValueId): void => {
+	const emitReturn = (
+		destination: CoreBlockId,
+		value: CoreValueId,
+		thisValue = receiver,
+		valueMap = values,
+	): void => {
 		const returnMode = inline.construction
 			? constructorReturnMode(inline.function, value)
 			: undefined;
-		let result = returnMode === "receiver" ? receiver : values.get(value);
+		let result = returnMode === "receiver" ? thisValue : valueMap.get(value);
 		if (result === undefined)
 			throw new Error("Validated inline return has no caller value");
 		if (returnMode === "dynamic") {
-			if (receiver === undefined)
+			if (thisValue === undefined)
 				throw new Error("Validated dynamic constructor return has no receiver");
 			result = editor.appendInstruction(
 				destination,
 				"baseConstructResult",
-				[receiver, result],
+				[thisValue, result],
 				{
 					outputRepresentations: ["boxed"],
 					sourcePosition: callerPosition,
@@ -4903,181 +5025,298 @@ function applyGuardedInline(
 			introduced += applied.instructionsIntroduced;
 		}
 	};
+	const emitInlineInstruction = (
+		destination: CoreBlockId,
+		instruction: CoreInstructionId,
+		valueMap: Map<CoreValueId, CoreValueId>,
+		thisValue: CoreValueId | undefined,
+	): void => {
+		const opcode = inline.function.instructionOpcodeName(instruction);
+		const captured = inline.captureValues.get(instruction);
+		if (captured !== undefined) {
+			const output = materializeInstructionResults(inline.function, instruction)[0]!;
+			valueMap.set(
+				output,
+				bridgeValue(
+					destination,
+					captured,
+					inline.function.valueRepresentation(output),
+					sourcePositions.get(instruction),
+				),
+			);
+			return;
+		}
+		if (
+			scalarLayout !== undefined &&
+			(scalarizedReceiver || receiverStoresElided) &&
+			scalarLayout.stores.has(instruction)
+		)
+			return;
+		if (opcode === "loadThis" && (scalarizedReceiver || receiverStoresElided)) return;
+		if (opcode === "loadArgument") {
+			const output = materializeInstructionResults(inline.function, instruction)[0];
+			const index = inline.function.instructionAttributes(instruction).index;
+			if (
+				output === undefined ||
+				typeof index !== "number" ||
+				!Number.isSafeInteger(index) ||
+				index < 0
+			)
+				throw new Error("Validated guarded inline argument snapshot is invalid");
+			const argument = arguments_[index];
+			if (argument !== undefined) {
+				valueMap.set(
+					output,
+					bridgeValue(
+						destination,
+						argument,
+						inline.function.valueRepresentation(output),
+						sourcePositions.get(instruction),
+					),
+				);
+				return;
+			}
+			const created = editor.appendInstruction(destination, "createUndefined", [], {
+				sourcePosition: sourcePositions.get(instruction),
+			});
+			valueMap.set(output, created.outputs[0]!);
+			introduced++;
+			return;
+		}
+		if (opcode === "loadArgumentCount") {
+			const output = materializeInstructionResults(inline.function, instruction)[0];
+			if (output === undefined)
+				throw new Error("Validated guarded inline argument count is invalid");
+			const created = editor.appendInstruction(destination, "createNumber", [], {
+				attributes: { value: arguments_.length },
+				sourcePosition: sourcePositions.get(instruction),
+			});
+			valueMap.set(output, created.outputs[0]!);
+			introduced++;
+			return;
+		}
+		if (opcode === "loadStaticArgument") {
+			const [output, fallback] = materializeInstructionResults(
+				inline.function,
+				instruction,
+			);
+			const [direct, unmade] = materializeInstructionOperands(
+				inline.function,
+				instruction,
+			);
+			const index = inline.function.instructionAttributes(instruction).index;
+			const value = direct === undefined ? undefined : valueMap.get(direct);
+			const state = unmade === undefined ? undefined : valueMap.get(unmade);
+			if (
+				output === undefined ||
+				fallback === undefined ||
+				value === undefined ||
+				state === undefined ||
+				typeof index !== "number" ||
+				index >= arguments_.length
+			)
+				throw new Error("Validated guarded inline static argument is invalid");
+			valueMap.set(
+				output,
+				bridgeValue(
+					destination,
+					value,
+					inline.function.valueRepresentation(output),
+					sourcePositions.get(instruction),
+				),
+			);
+			valueMap.set(fallback, state);
+			return;
+		}
+		if (opcode === "loadNewTarget") {
+			const output = materializeInstructionResults(inline.function, instruction)[0];
+			if (output === undefined)
+				throw new Error("Validated guarded inline new.target is unavailable");
+			valueMap.set(
+				output,
+				bridgeValue(
+					destination,
+					callee,
+					inline.function.valueRepresentation(output),
+					sourcePositions.get(instruction),
+				),
+			);
+			return;
+		}
+		if (opcode === "loadThis") {
+			const output =
+				inline.function.kernel.instructionResultCount(instruction) === 0
+					? undefined
+					: inline.function.kernel.resultAt(
+							inline.function.kernel.instructionResultStart(instruction),
+						);
+			if (output === undefined || thisValue === undefined)
+				throw new Error("Validated guarded inline receiver is unavailable");
+			valueMap.set(
+				output,
+				bridgeValue(
+					destination,
+					thisValue,
+					inline.function.valueRepresentation(output),
+					sourcePositions.get(instruction),
+				),
+			);
+			return;
+		}
+		const inputStart = inline.function.kernel.instructionOperandStart(instruction);
+		const inputCount = inline.function.kernel.instructionOperandCount(instruction);
+		const inputs: Array<CoreValueId | undefined> = [];
+		for (let index = 0; index < inputCount; index++)
+			inputs.push(valueMap.get(inline.function.kernel.operandAt(inputStart + index)));
+		if (inputs.some((value) => value === undefined))
+			throw new Error("Validated guarded inline input has no caller value");
+		const forwarding =
+			opcode === "callRestArguments" || opcode === "constructRestArguments";
+		const outputs = materializeInstructionResults(inline.function, instruction);
+		const inserted = editor.appendInstruction(
+			destination,
+			opcode,
+			forwarding
+				? [...(inputs as ReadonlyArray<CoreValueId>), ...arguments_]
+				: (inputs as ReadonlyArray<CoreValueId>),
+			{
+				outputCount: outputs.length,
+				outputRepresentations: outputs.map((value) =>
+					inline.function.valueRepresentation(value),
+				),
+				attributes: {
+					...coreUnscopedInstructionAttributes(
+						inline.function.instructionAttributes(instruction),
+					),
+					...(forwarding ? { sourceArgumentCount: arguments_.length } : {}),
+				},
+				sourcePosition: sourcePositions.get(instruction),
+			},
+		);
+		introduced++;
+		for (const [index, output] of outputs.entries())
+			valueMap.set(output, inserted.outputs[index]!);
+	};
+	const receiverDefinitions: Array<{
+		readonly key: CoreValueId;
+		readonly value: CoreValueId;
+	}> = [];
+	const receiverBlocks: Array<CoreBlockId> = [];
+	// A failed check materializes the receiver from the definitions so far and runs the
+	// rest of the body, its stores as ordinary [[Set]], on that object.
+	const recheckReceiverLayout = (
+		destination: CoreBlockId,
+		remaining: ReadonlyArray<CoreInstructionId>,
+	): CoreBlockId => {
+		if (receiver === undefined || layoutKeys === undefined)
+			throw new Error("Validated receiver store has no guarded receiver");
+		const passed = editor.appendInstruction(
+			destination,
+			"guardBaseConstructorLayout",
+			[callee],
+			{
+				outputRepresentations: ["boolean"],
+				attributes: { functionIndex: target, keyStringIndices: layoutKeys },
+				sourcePosition: callerPosition,
+			},
+		).outputs[0]!;
+		const next = editor.createBlock();
+		const materialized = editor.createBlock();
+		receiverBlocks.push(next, materialized);
+		editor.setTerminator(destination, {
+			kind: "branch",
+			condition: passed,
+			consequent: { block: next, arguments: [] },
+			alternate: { block: materialized, arguments: [] },
+			sourcePosition: callerPosition,
+		});
+		const object = appendConstructReceiver(
+			editor,
+			materialized,
+			callee,
+			coreConstructorSlotReserve(inline.function),
+			callerPosition,
+		);
+		introduced += 2;
+		for (const definition of receiverDefinitions) {
+			editor.appendInstruction(
+				materialized,
+				"defineProperty",
+				[object, definition.key, definition.value],
+				{ attributes: { enumerable: true }, sourcePosition: callerPosition },
+			);
+			introduced++;
+		}
+		const materializedValues = new Map(values);
+		for (const [key, value] of materializedValues)
+			if (value === receiver) materializedValues.set(key, object);
+		for (const instruction of remaining)
+			emitInlineInstruction(materialized, instruction, materializedValues, object);
+		emitReturn(materialized, inline.returnValue, object, materializedValues);
+		return next;
+	};
+	let linearTail = fast;
 	for (const inlineBlock of inline.blocks) {
-		const destination = inline.linear ? fast : clonedBlocks.get(inlineBlock.id)!;
+		let destination = inline.linear ? fast : clonedBlocks.get(inlineBlock.id)!;
 		for (const [parameter, incoming] of inlineBlock.parameters) {
 			const value = values.get(incoming);
 			if (value === undefined)
 				throw new Error("Validated guarded inline edge has no caller value");
 			values.set(parameter, value);
 		}
-		for (const instruction of inlineBlock.instructions) {
-			const opcode = inline.function.instructionOpcodeName(instruction);
-			const captured = inline.captureValues.get(instruction);
-			if (captured !== undefined) {
-				const output = materializeInstructionResults(inline.function, instruction)[0]!;
-				values.set(
-					output,
-					bridgeValue(
-						destination,
-						captured,
-						inline.function.valueRepresentation(output),
-						sourcePositions.get(instruction),
-					),
+		for (const [position, instruction] of inlineBlock.instructions.entries()) {
+			const store = receiverStores?.get(instruction);
+			if (store === undefined) {
+				emitInlineInstruction(destination, instruction, values, receiver);
+				const [object, key, value] = materializeInstructionOperands(
+					inline.function,
+					instruction,
 				);
+				if (
+					receiverStores !== undefined &&
+					inline.function.instructionOpcodeName(instruction) === "defineProperty" &&
+					object !== undefined &&
+					key !== undefined &&
+					value !== undefined &&
+					values.get(object) === receiver
+				)
+					receiverDefinitions.push({ key: values.get(key)!, value: values.get(value)! });
 				continue;
 			}
+			if (store.recheck)
+				destination = recheckReceiverLayout(
+					destination,
+					inlineBlock.instructions.slice(position),
+				);
+			const [object, value] = materializeInstructionOperands(
+				inline.function,
+				instruction,
+			);
+			const mappedObject = object === undefined ? undefined : values.get(object);
+			const mappedValue = value === undefined ? undefined : values.get(value);
 			if (
-				scalarLayout !== undefined &&
-				(scalarizedReceiver || receiverStoresElided) &&
-				scalarLayout.stores.has(instruction)
+				mappedObject === undefined ||
+				mappedObject !== receiver ||
+				mappedValue === undefined
 			)
-				continue;
-			if (opcode === "loadThis" && (scalarizedReceiver || receiverStoresElided)) continue;
-			if (opcode === "loadArgument") {
-				const output = materializeInstructionResults(inline.function, instruction)[0];
-				const index = inline.function.instructionAttributes(instruction).index;
-				if (
-					output === undefined ||
-					typeof index !== "number" ||
-					!Number.isSafeInteger(index) ||
-					index < 0
-				)
-					throw new Error("Validated guarded inline argument snapshot is invalid");
-				const argument = arguments_[index];
-				if (argument !== undefined) {
-					values.set(
-						output,
-						bridgeValue(
-							destination,
-							argument,
-							inline.function.valueRepresentation(output),
-							sourcePositions.get(instruction),
-						),
-					);
-					continue;
-				}
-				const created = editor.appendInstruction(destination, "createUndefined", [], {
-					sourcePosition: sourcePositions.get(instruction),
-				});
-				values.set(output, created.outputs[0]!);
-				introduced++;
-				continue;
-			}
-			if (opcode === "loadArgumentCount") {
-				const output = materializeInstructionResults(inline.function, instruction)[0];
-				if (output === undefined)
-					throw new Error("Validated guarded inline argument count is invalid");
-				const created = editor.appendInstruction(destination, "createNumber", [], {
-					attributes: { value: arguments_.length },
-					sourcePosition: sourcePositions.get(instruction),
-				});
-				values.set(output, created.outputs[0]!);
-				introduced++;
-				continue;
-			}
-			if (opcode === "loadStaticArgument") {
-				const [output, fallback] = materializeInstructionResults(
-					inline.function,
-					instruction,
-				);
-				const [direct, unmade] = materializeInstructionOperands(
-					inline.function,
-					instruction,
-				);
-				const index = inline.function.instructionAttributes(instruction).index;
-				const value = direct === undefined ? undefined : values.get(direct);
-				const state = unmade === undefined ? undefined : values.get(unmade);
-				if (
-					output === undefined ||
-					fallback === undefined ||
-					value === undefined ||
-					state === undefined ||
-					typeof index !== "number" ||
-					index >= arguments_.length
-				)
-					throw new Error("Validated guarded inline static argument is invalid");
-				values.set(
-					output,
-					bridgeValue(
-						destination,
-						value,
-						inline.function.valueRepresentation(output),
-						sourcePositions.get(instruction),
-					),
-				);
-				values.set(fallback, state);
-				continue;
-			}
-			if (opcode === "loadNewTarget") {
-				const output = materializeInstructionResults(inline.function, instruction)[0];
-				if (output === undefined)
-					throw new Error("Validated guarded inline new.target is unavailable");
-				values.set(
-					output,
-					bridgeValue(
-						destination,
-						callee,
-						inline.function.valueRepresentation(output),
-						sourcePositions.get(instruction),
-					),
-				);
-				continue;
-			}
-			if (opcode === "loadThis") {
-				const output =
-					inline.function.kernel.instructionResultCount(instruction) === 0
-						? undefined
-						: inline.function.kernel.resultAt(
-								inline.function.kernel.instructionResultStart(instruction),
-							);
-				if (output === undefined || receiver === undefined)
-					throw new Error("Validated guarded inline receiver is unavailable");
-				values.set(
-					output,
-					bridgeValue(
-						destination,
-						receiver,
-						inline.function.valueRepresentation(output),
-						sourcePositions.get(instruction),
-					),
-				);
-				continue;
-			}
-			const inputStart = inline.function.kernel.instructionOperandStart(instruction);
-			const inputCount = inline.function.kernel.instructionOperandCount(instruction);
-			const inputs: Array<CoreValueId | undefined> = [];
-			for (let index = 0; index < inputCount; index++)
-				inputs.push(values.get(inline.function.kernel.operandAt(inputStart + index)));
-			if (inputs.some((value) => value === undefined))
-				throw new Error("Validated guarded inline input has no caller value");
-			const forwarding =
-				opcode === "callRestArguments" || opcode === "constructRestArguments";
-			const outputs = materializeInstructionResults(inline.function, instruction);
-			const inserted = editor.appendInstruction(
+				throw new Error("Validated receiver store has no caller value");
+			const key = editor.appendInstruction(destination, "createString", [], {
+				attributes: { stringIndex: store.stringIndex },
+				sourcePosition: sourcePositions.get(instruction),
+			}).outputs[0]!;
+			editor.appendInstruction(
 				destination,
-				opcode,
-				forwarding
-					? [...(inputs as ReadonlyArray<CoreValueId>), ...arguments_]
-					: (inputs as ReadonlyArray<CoreValueId>),
+				"defineProperty",
+				[mappedObject, key, mappedValue],
 				{
-					outputCount: outputs.length,
-					outputRepresentations: outputs.map((value) =>
-						inline.function.valueRepresentation(value),
-					),
-					attributes: {
-						...coreUnscopedInstructionAttributes(
-							inline.function.instructionAttributes(instruction),
-						),
-						...(forwarding ? { sourceArgumentCount: arguments_.length } : {}),
-					},
+					attributes: { enumerable: true },
 					sourcePosition: sourcePositions.get(instruction),
 				},
 			);
-			introduced++;
-			for (const [index, output] of outputs.entries())
-				values.set(output, inserted.outputs[index]!);
+			introduced += 2;
+			receiverDefinitions.push({ key, value: mappedValue });
 		}
+		if (inline.linear) linearTail = destination;
 		if (!inline.linear) {
 			const terminator = coreTerminatorInput(
 				inline.function,
@@ -5122,13 +5361,18 @@ function applyGuardedInline(
 	if (inline.linear) {
 		if (scalarizedReceiver) {
 			const initialValues = scalarLayout.initialValues.map((value) => values.get(value)!);
-			receiver = editor.appendInstruction(fast, "createObjectShaped", initialValues, {
-				attributes: { keyStringIndices: scalarLayout.keyStringIndices },
-				sourcePosition: callerPosition,
-			}).outputs[0]!;
+			receiver = editor.appendInstruction(
+				linearTail,
+				"createObjectShaped",
+				initialValues,
+				{
+					attributes: { keyStringIndices: scalarLayout.keyStringIndices },
+					sourcePosition: callerPosition,
+				},
+			).outputs[0]!;
 			introduced++;
 		}
-		emitReturn(fast, inline.returnValue);
+		emitReturn(linearTail, inline.returnValue);
 	}
 
 	const ownerChecks: Array<CoreBlockId> = [];
@@ -5162,12 +5406,9 @@ function applyGuardedInline(
 			checked = next;
 		}
 	} else if (fallback !== undefined) {
-		const keyStringIndices = scalarLayout?.keyStringIndices;
 		const guard = editor.appendInstruction(
 			block,
-			scalarLayout !== undefined && (scalarizedReceiver || receiverStoresElided)
-				? "guardBaseConstructorLayout"
-				: "guardFunctionIndex",
+			layoutKeys === undefined ? "guardFunctionIndex" : "guardBaseConstructorLayout",
 			[callee],
 			{
 				outputRepresentations: ["boolean"],
@@ -5179,9 +5420,7 @@ function applyGuardedInline(
 								methodStringIndex: consumerPlan.method.keyStringIndex,
 								methodFunctionIndex: consumerPlan.method.target,
 							}),
-					...(scalarLayout === undefined || (!scalarizedReceiver && !receiverStoresElided)
-						? {}
-						: { keyStringIndices }),
+					...(layoutKeys === undefined ? {} : { keyStringIndices: layoutKeys }),
 				},
 				sourcePosition: callerPosition,
 			},
@@ -5204,6 +5443,7 @@ function applyGuardedInline(
 		for (const guardedBlock of [
 			...clonedBlocks.values(),
 			...ownerChecks,
+			...receiverBlocks,
 			join,
 			...(fallback === undefined ? [] : [fallback]),
 		])
@@ -5230,7 +5470,12 @@ function applyGuardedInline(
 	}
 	return {
 		instructionsIntroduced: introduced,
-		blocksIntroduced: clonedBlocks.size + 1 + (guarded ? 1 : 0) + ownerChecks.length,
+		blocksIntroduced:
+			clonedBlocks.size +
+			1 +
+			(guarded ? 1 : 0) +
+			ownerChecks.length +
+			receiverBlocks.length,
 	};
 }
 

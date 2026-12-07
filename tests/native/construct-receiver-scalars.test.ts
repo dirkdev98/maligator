@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import type { ProgramImage } from "../../src/compiler/target/program-image.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -36,6 +38,8 @@ describe("class instances that only their own fields observe", () => {
 		({ compiled, interpreted, programImage } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "construct-receiver-scalars",
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
 		}));
 	}, 600_000);
@@ -50,6 +54,25 @@ describe("class instances that only their own fields observe", () => {
 			functionOpcodes(programImage, name).includes("CREATE_BASE_CONSTRUCT_RECEIVER"),
 		);
 		expect(allocating).toEqual([]);
+	});
+
+	it("allocates no receiver for constructor-body assignments read only as fields", () => {
+		const invocation = resolveHarnessExecutionInvocation(compiled);
+		const result = spawnSync(invocation.executable, invocation.args, {
+			env: {
+				...process.env,
+				CONSTRUCT_RECEIVER_CASE: "assigned",
+				MAL_GC_STATS: "1",
+				MAL_GC_AT_EXIT: "1",
+			},
+			encoding: "utf8",
+			timeout: 20_000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		const constructed = Number(result.stdout.match(/^assigned \d+ (\d+)$/m)?.[1]);
+		const receivers = Number(result.stderr.match(/object_slot_coallocations=(\d+)/)?.[1]);
+		expect(constructed).toBeGreaterThan(1000);
+		expect(receivers).toBeLessThan(constructed / 8);
 	});
 
 	it("matches Node on both backends, including escaping and early-read instances", () => {

@@ -122,11 +122,122 @@ function throwingInitializer(n) {
 	return [total, caught];
 }
 
-console.log("pairs", moduleLevelPairs(count), work);
-console.log("nested", nestedScenario(count).join());
-console.log("shadowed", shadowedField(count));
-console.log("chained", chainedFields(count));
-console.log("early", earlyRead(count));
-console.log("duplicate", duplicateField(count));
-console.log("escaping", escapingInstance(count).join(), work);
-console.log("throwing", throwingInitializer(count).join(), riskyCalls);
+class Task {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+		this.value = riskyFree(index);
+		work = (work + this.weight) | 0;
+	}
+}
+function riskyFree(index) {
+	return (index & 7) + count;
+}
+
+function assignedFields(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new Task(i).value) | 0;
+	return total;
+}
+
+let armAt = -1;
+let trapped = 0;
+function armSetter(index) {
+	if (index === armAt)
+		Object.defineProperty(Trap.prototype, "value", {
+			get() {
+				return -7;
+			},
+			set(value) {
+				trapped += value;
+			},
+			configurable: true,
+		});
+	return index & 3;
+}
+class Trap {
+	constructor(index) {
+		this.weight = index & 1;
+		this.value = armSetter(index);
+	}
+}
+
+function setterInstalledMidConstructor(n) {
+	armAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new Trap(i).value + new Trap(i).weight;
+	return [total, trapped];
+}
+
+let freezeAt = -1;
+function freezeLabel(index) {
+	if (index === freezeAt)
+		Object.defineProperty(Object.prototype, "label", {
+			value: "frozen",
+			writable: false,
+			configurable: true,
+		});
+	return String(index & 3);
+}
+class Labeled {
+	constructor(index) {
+		this.size = index & 1;
+		this.label = freezeLabel(index);
+	}
+}
+
+function readOnlyInstalledMidConstructor(n) {
+	freezeAt = n >> 1;
+	let text = "";
+	let rejected = 0;
+	for (let i = 0; i < n; i++) {
+		try {
+			text = new Labeled(i).label;
+		} catch (error) {
+			if (error instanceof TypeError) rejected++;
+		}
+	}
+	delete Object.prototype.label;
+	return [text, rejected];
+}
+
+let watched = 0;
+function watch(object) {
+	Object.defineProperty(object, "value", {
+		set(value) {
+			watched += value;
+		},
+		get() {
+			return 1;
+		},
+	});
+	return 0;
+}
+class Watched {
+	constructor(index) {
+		this.weight = watch(this);
+		this.value = index & 3;
+	}
+}
+
+function receiverEscapesBeforeStore(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total += new Watched(i).value;
+	return [total, watched];
+}
+
+if (process.env.CONSTRUCT_RECEIVER_CASE === "assigned") {
+	console.log("assigned", assignedFields(count), count);
+} else {
+	console.log("pairs", moduleLevelPairs(count), work);
+	console.log("nested", nestedScenario(count).join());
+	console.log("shadowed", shadowedField(count));
+	console.log("chained", chainedFields(count));
+	console.log("early", earlyRead(count));
+	console.log("duplicate", duplicateField(count));
+	console.log("escaping", escapingInstance(count).join(), work);
+	console.log("throwing", throwingInitializer(count).join(), riskyCalls);
+	console.log("assigned", assignedFields(count), work);
+	console.log("setter", setterInstalledMidConstructor(count).join());
+	console.log("read-only", readOnlyInstalledMidConstructor(count).join());
+	console.log("escapes-before-store", receiverEscapesBeforeStore(count).join());
+}

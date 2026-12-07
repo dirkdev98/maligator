@@ -960,7 +960,11 @@ describe("bounded Core cross-call transforms", () => {
 			},
 		);
 		const operations = coreOperations(coreFunctionNamed(optimized!, "hot")!);
-		expect(operations.some(({ opcode }) => opcode === "guardFunctionIndex")).toBe(true);
+		expect(
+			operations.some(({ opcode }) =>
+				["guardFunctionIndex", "guardBaseConstructorLayout"].includes(opcode),
+			),
+		).toBe(true);
 		expect(operations.some(({ opcode }) => opcode === "loadNewTarget")).toBe(false);
 		expect(
 			operations.some(({ opcode }) => opcode === "createBaseConstructReceiver"),
@@ -1198,7 +1202,7 @@ describe("bounded Core cross-call transforms", () => {
 		verifyCoreProgram(optimized!, { stage: "pre-target" });
 	});
 
-	it("retains receiver stores when a computed field can run user coercion", () => {
+	it("checks the constructor layout again after a computed field runs user coercion", () => {
 		let optimized: CoreProgram | undefined;
 		compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(
@@ -1220,12 +1224,10 @@ describe("bounded Core cross-call transforms", () => {
 			},
 		);
 		const operations = coreOperations(coreFunctionNamed(optimized!, "hot")!);
-		expect(operations.some(({ opcode }) => opcode === "guardBaseConstructorLayout")).toBe(
-			false,
-		);
 		expect(
-			operations.some(({ opcode }) => opcode === "createBaseConstructReceiver"),
-		).toBe(true);
+			operations.filter(({ opcode }) => opcode === "guardBaseConstructorLayout"),
+		).toHaveLength(2);
+		expect(operations.some(({ opcode }) => opcode === "storePropertyStatic")).toBe(true);
 		verifyCoreProgram(optimized!, { stage: "pre-target" });
 	});
 
