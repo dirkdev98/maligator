@@ -135,6 +135,7 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
     array->dense_has_head = false;
     mal_heap_cell_needs_finalizer(&array->object.header);
     array->capacity = needed;
+    MAL_PERF_COUNT(array_dense_raw_growths);
     mal_heap_layout_end(&array->object.header, layout);
     return true;
 }
@@ -173,6 +174,13 @@ bool mal_array_object_dense_reserve(MalArrayObject *array, u32 needed) {
         capacity = capacity == 0 ? 4 :
             (capacity > max_capacity / 2 ? max_capacity : capacity * 2);
     } while (capacity < needed);
+    // An array outgrowing its cell's inline slots has shown that it grows, and every
+    // RAW reallocation costs an allocation, a copy and a free. Its first RAW vector
+    // starts past the smallest size classes so short-lived growing arrays reallocate once.
+    if (needed > array->inline_capacity && capacity < MAL_ARRAY_FIRST_RAW_CAPACITY &&
+        (array->elements == nullptr || mal_array_object_elements_inline(array))) {
+        capacity = MAL_ARRAY_FIRST_RAW_CAPACITY;
+    }
     return mal_array_object_dense_grow(array, capacity, head);
 }
 

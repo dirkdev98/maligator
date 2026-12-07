@@ -20,6 +20,14 @@ let sum = 0;
 for (let i = 0; i < collected.length; i++) sum += collected[i].value;
 ok("gc rooted values", sum === (2999 * 3000) / 2);
 
+let growing = 0;
+for (let i = 0; i < 2000; i++) {
+	const values = [1, 2, 3];
+	for (let j = 0; j < 3; j++) values.push(i, j);
+	growing += values.length;
+}
+ok("growth past inline slots", growing === 2000 * 9);
+
 const wide = [];
 ok(
 	"bounded portable fallback",
@@ -139,5 +147,5 @@ ok(
 		inheritedSetter.length === 1,
 );
 
-ok("check count", checks === 17);
+ok("check count", checks === 18);
 console.log("array-push-direct PASS");

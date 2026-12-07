@@ -78,4 +78,19 @@ describe("guarded direct Array.prototype.push", () => {
 			expect(field(line ?? "", "push_direct_fallbacks")).toBeGreaterThanOrEqual(8);
 		}
 	});
+
+	it("moves an array outgrowing its inline slots to RAW storage once", () => {
+		const result = spawnSync(compiled, [], {
+			env: { ...process.env, MAL_PERF_STATS: "1" },
+			encoding: "utf-8",
+		});
+		expect(result.status, result.stderr || result.stdout).toBe(0);
+		const line = result.stderr
+			.split("\n")
+			.find((candidate) => candidate.startsWith("[perf-array-stats]"));
+		// The fixture grows 2000 three-element literals to nine elements each.
+		const growths = field(line ?? "", "dense_raw_growths");
+		expect(growths).toBeGreaterThanOrEqual(2000);
+		expect(growths).toBeLessThan(3000);
+	});
 });

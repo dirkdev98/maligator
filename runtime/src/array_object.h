@@ -111,6 +111,7 @@ static inline __attribute__((always_inline)) void mal_array_object_card(
     mal_gc_array_card_slow(owner, index, value);
 }
 #define MAL_ARRAY_INLINE_CAPACITY_MAX 14u
+#define MAL_ARRAY_FIRST_RAW_CAPACITY 16u
 
 static_assert(sizeof(MalArrayObject) <= 48, "MalArrayObject outgrew its 48-byte header");
 
