@@ -42,8 +42,9 @@ old reports provide context, not proof about the current tree.
   adapters, or parallel representations. Public API changes are allowed when they
   improve the design; update their documentation and consumers.
 - Use strict TypeScript with erasable syntax and `.ts` import extensions. Prefer
-  assertions and type guards that preserve type inference. Follow the configured
-  ESLint and formatting rules.
+  assertions and type guards that preserve type inference. Lint with oxlint and
+  format with oxfmt. In a shared checkout, format only your files with
+  `npx oxfmt <files>`, before cutting patches.
 - Test observable behavior and real integration. Structural assertions belong to
   explicit compiler, verifier, wire-format, or ABI contracts; avoid tautologies and
   tests that freeze incidental instruction order, register numbers, or generated text.
@@ -83,16 +84,18 @@ locally for extra confidence; push, or ask to, and let CI run them. Use bounded,
 one-shot commands: `npm test` and `npm run test:unit` run once by default, so pass
 `-- --watch` only when requested.
 
-| Purpose                                    | Command                                 |
-| ------------------------------------------ | --------------------------------------- |
-| Inspect the normal gate without running it | `npm run test:check -- --plan=json`     |
-| Focused unit tests                         | `npm run test:unit -- <file>`           |
-| Focused slow unit/integration test         | `npm run test:unit:full-only -- <file>` |
-| Focused native behavior                    | `npm run test:native -- <file>`         |
-| Native memory/UB checks                    | `npm run test:sanitize -- <file>`       |
-| Type checking                              | `npm run type-check`                    |
-| Lint and formatting without source edits   | `npm run lint:ci`                       |
-| CI result of a pushed commit               | `npm run ci:status -- <sha>`            |
+| Purpose                                                   | Command                                 |
+| --------------------------------------------------------- | --------------------------------------- |
+| Inspect the normal gate without running it                | `npm run test:check -- --plan=json`     |
+| Focused unit tests                                        | `npm run test:unit -- <file>`           |
+| Before pushing a planner, optimizer or host-object change | `npm run test:unit:fast`                |
+| Focused slow unit/integration test                        | `npm run test:unit:full-only -- <file>` |
+| Focused native behavior                                   | `npm run test:native -- <file>`         |
+| Native memory/UB checks                                   | `npm run test:sanitize -- <file>`       |
+| Type checking                                             | `npm run type-check`                    |
+| Lint and formatting without source edits                  | `npm run lint:ci`                       |
+| Format the files you changed                              | `npx oxfmt <files>`                     |
+| CI result of a pushed commit                              | `npm run ci:status -- <sha>`            |
 
 Documentation-only changes need formatting, links, and command checks; website
 changes also need relevant generation, routes, and behavior. Do not rebuild the
@@ -100,13 +103,15 @@ runtime for prose edits.
 
 CI owns acceptance. Every pull request and push runs the canonical check gate; every
 push to `main` also runs the native remainder, Extended CI (self-hosted checks, Wasm,
-slow unit tests, the primordial inventory) and, once CI passes, the full Test262
-corpus. Continue independent work while checks run. Acceptance stays pending until
-the required coverage succeeds. A red run doesn't hold back a push: keep watching
-CI and make the failure the next fix. A push to `main` replaces only a waiting run,
-never a running one. Check acceptance of a pushed commit with
-`npm run ci:status -- <sha>`. Open logs or artifacts only for a failure; don't
-download, hash or re-verify artifacts of green runs. Without push authority, report
+slow unit tests, the primordial inventory), the website deploy when the push changes
+what it builds, and, once CI passes, the full Test262 corpus. Continue independent
+work while checks run. Acceptance stays pending until the required coverage
+succeeds. A red run doesn't hold back a push: keep watching CI and make the failure
+the next fix. A push to `main` replaces only a waiting run, never a running one.
+Check acceptance of a pushed commit with `npm run ci:status -- <sha>`, and wait on
+one in the background with `npm run ci:status -- <sha> --wait` instead of a
+hand-written watcher. Open logs or artifacts only for a failure; don't download,
+hash or re-verify artifacts of green runs. Without push authority, report
 what ran locally and what remains for CI instead of substituting a local gate. Check
 is a curated gate, not every native fixture or the full standards corpus; use
 `test:help`, tier `--list`/`--plan=json`, the manifests and

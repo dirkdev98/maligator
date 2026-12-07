@@ -156,6 +156,13 @@ Add the affected pass's existing unit file to that command, such as
 cover registration uniqueness, analysis admission, profitability ownership, and
 analysis invalidation without requiring a native build.
 
+A planner, optimizer or host-object change reaches more unit files than the ones that
+name it. Many unit tests round-trip images through `deserializeCompilerArtifact`, whose
+storage validator recomputes every native plan and rejects a stale one, and
+`tests/host-result-contracts.test.ts` covers how host results specialize the optimizer.
+Before pushing such a change, run `npm run test:unit:fast`: the regular `tests/core-*`
+and `tests/native-*` unit files plus the host result contracts.
+
 Then run the fixture that observes the affected behavior. For example:
 
 ```sh
@@ -482,7 +489,7 @@ changing it or touching the issue.
 A run is named after the commit it tested, because a run started after CI records the
 `main` of that moment as its head, and the report job annotates it with the regression
 and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
-commit's CI, Native remainder, Extended CI and Test262 runs in one view.
+commit's push runs, Test262 included, in one view.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
 
 ## Worker budgets
