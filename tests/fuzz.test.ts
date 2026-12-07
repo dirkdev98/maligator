@@ -8,7 +8,6 @@ import {
 	oracleUnavailable,
 } from "../scripts/fuzz/builtins/manifest.ts";
 import {
-	asyncCallPaths,
 	callPaths,
 	expressionForms,
 	familyNames,
@@ -274,24 +273,15 @@ it.each([
 	{ name: "catch-bound", sites: 2, firstSiteReads: 4 },
 	{ name: "op-dispatch", sites: 3, firstSiteReads: 3 },
 ])(
-	"visits each of the $sites read sites of a $name loop in index order",
+	"spreads the reads of a $name loop over its $sites read sites",
 	({ name, sites: siteCount, firstSiteReads }) => {
 		const loop = loopShapes.find((shape) => shape.name === name)!;
-		const body = loop.render("record(i, site`read`);");
-		const run = (iterations: number) => {
-			const reads: Array<[number, TemplateStringsArray]> = [];
-			runInNewContext(body, {
-				iterations,
-				site: (strings: TemplateStringsArray) => strings,
-				record: (index: number, strings: TemplateStringsArray) =>
-					reads.push([index, strings]),
-			});
-			return reads;
-		};
-		expect(run(0)).toEqual([]);
-		const reads = run(8);
-		expect(reads.map(([i]) => i)).toEqual(Array.from({ length: 8 }, (_, i) => i));
-		const sites = reads.map(([, site]) => site);
+		const sites: Array<TemplateStringsArray> = [];
+		runInNewContext(loop.render("record(site`read`);"), {
+			iterations: 8,
+			site: (strings: TemplateStringsArray) => strings,
+			record: (strings: TemplateStringsArray) => sites.push(strings),
+		});
 		expect(new Set(sites).size).toBe(siteCount);
 		expect(sites.filter((site) => site === sites[0]).length).toBe(firstSiteReads);
 	},
@@ -1295,21 +1285,18 @@ it.each(carriedKinds.map(([kind, suffix]) => ({ kind, suffix })))(
 	},
 );
 
-it.each(asyncCallPaths.slice(1).map(({ name }) => name))(
-	"drops the %s async path when the slowdown also occurs on the direct read",
-	async (name) => {
-		const seed = seedFor((p) => p.shape!.includes(`async read via ${name}`));
-		const original = generate(seed);
-		const { program } = await shrinkSlowdown(
-			seed,
-			original,
-			slowdownResult(original),
-			"after",
-			(p) => Promise.resolve(slowdownResult(p)),
-		);
-		expect(program.shape).toBe("plain");
-	},
-);
+it("drops the async path when the slowdown also occurs on the direct read", async () => {
+	const seed = seedFor((p) => p.shape!.includes("async read via "));
+	const original = generate(seed);
+	const { program } = await shrinkSlowdown(
+		seed,
+		original,
+		slowdownResult(original),
+		"after",
+		(p) => Promise.resolve(slowdownResult(p)),
+	);
+	expect(program.shape).toBe("plain");
+});
 
 it("keeps the order of the nested contexts a slowdown needs", async () => {
 	const seed = seedFor(

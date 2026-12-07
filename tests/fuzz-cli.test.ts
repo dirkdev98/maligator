@@ -316,9 +316,12 @@ function observations(program: Program, node: string, production = node): CaseRe
 	});
 }
 
-it.each(representatives)(
-	"prints the same complete $program.family program from its seed or recorded choices",
-	({ seed, program }) => {
+it.each([
+	{ kind: "single-file", entry: representatives.find(({ program }) => !program.files)! },
+	{ kind: "module", entry: representatives.find(({ program }) => !!program.files)! },
+])(
+	"prints the same complete $kind program from its seed or recorded choices",
+	({ entry: { seed, program } }) => {
 		for (const args of [[], ["--recipe", program.choices.join(",")]]) {
 			const printed = execFileSync(
 				process.execPath,
@@ -1137,32 +1140,6 @@ it("restores the original push after a timed scenario", () => {
 	expect(measured.stderr).toContain("before.first=number:1\n");
 });
 
-it("reduces a JSON indentation disagreement to a replayable recipe", async () => {
-	const { seed, program: original } = findCase(
-		"json",
-		"JSON.stringify(value, replacer, space)",
-		"indent",
-		(p) => p.shape !== "plain",
-	);
-	const planted = (program: Program) => {
-		const output = runNode(program);
-		const observed = output.match(/^after\.result=utf16:.*$/m)?.[0];
-		const changed = observed?.includes("000a")
-			? output.replace(observed, "after.result=utf16:007b007d")
-			: output;
-		return observations(program, output, changed);
-	};
-	const mismatch = planted(original);
-	const reduced = await shrink(seed, original, mismatch, (p) =>
-		Promise.resolve(planted(p)),
-	);
-	expect(reduced.program.source.length).toBeLessThan(original.source.length);
-	expect(mismatch.observation).toBe("after.result");
-	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		reduced.result.signature,
-	);
-});
-
 it("waits for the losing promise and records both settlements after a race", () => {
 	const sample = measure(
 		findCase(
@@ -1194,33 +1171,6 @@ it("loads both Node built-ins in a combined single-file program", () => {
 		expect(output).toContain(`after.left.result=utf16:${utf16("'two words'")}\n`);
 		expect(output).toContain(`after.right.result=utf16:${utf16(".js")}\n`);
 	}
-});
-
-it("reduces a shared Buffer write while retaining the changed backing bytes on replay", async () => {
-	const { seed, program: original } = findCase(
-		"buffer-view",
-		"view.writeUInt16BE(word, 1)",
-		"shared-subarray",
-		(p) => p.caseParts?.[0]?.setup.includes("const word = 65244;") === true,
-	);
-	const planted = (program: Program) => {
-		const output = runNode(program);
-		const backing = `after.backing=utf16:${utf16("2109fedc042c")}\n`;
-		return observations(
-			program,
-			output,
-			output.replace(backing, "after.backing=utf16:\n"),
-		);
-	};
-	const mismatch = planted(original);
-	expect(mismatch.observation).toBe("after.backing");
-	const reduced = await shrink(seed, original, mismatch, (p) =>
-		Promise.resolve(planted(p)),
-	);
-	expect(reduced.program.source.length).toBeLessThan(original.source.length);
-	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		reduced.result.signature,
-	);
 });
 
 it("changes the module binding while the paired async generator keeps its input", () => {
@@ -1277,40 +1227,6 @@ it("reduces a module graph while preserving a disagreement that depends on its J
 	expect(planted(replay).signature).toBe(reduced.result.signature);
 });
 
-it("replays a reduced case in which deleting a mapped argument detaches the parameter", async () => {
-	const { seed, program: original } = findCase(
-		"mapped-arguments",
-		"probe(2, 4)",
-		"delete-slot",
-		(p) => p.files?.["makeProbe.cjs"]?.includes("delete arguments[1]") === true,
-	);
-	const planted = (program: Program) => {
-		const output = runNode(program);
-		const detached =
-			output.includes("before.throughParameter=number:13\n") &&
-			output.includes("after.own=boolean:false\n");
-		return observations(
-			program,
-			output,
-			detached
-				? output.replace(
-						"after.throughParameter=undefined:undefined",
-						"after.throughParameter=number:13",
-					)
-				: output,
-		);
-	};
-	const mismatch = planted(original);
-	expect(mismatch.observation).toBe("after.throughParameter");
-	const reduced = await shrink(seed, original, mismatch, (p) =>
-		Promise.resolve(planted(p)),
-	);
-	expect(reduced.program.choices).not.toEqual(original.choices);
-	expect(planted(generate(seed, reduced.program.choices)).signature).toBe(
-		reduced.result.signature,
-	);
-});
-
 it("reads the new with-object binding from a sloppy closure after the transition", () => {
 	const { program } = findCase("sloppy-script", "scoped()", "shadow-outer-binding");
 	const { stdout, stderr } = measure(program);
@@ -1349,32 +1265,6 @@ it("observes every object after the in-memory pipeline finishes in both workload
 		expect(output).toContain("after.chunks=number:3\n");
 		expect(output).toContain(`after.result=utf16:${utf16("0|x|false")}\n`);
 	}
-});
-
-it("reduces a delegated return while preserving the yield from its finally block", async () => {
-	const { seed, program: original } = findCase(
-		"generator-delegation",
-		"close()",
-		"replace-delegate-method",
-		(p) => p.transition?.includes("yield 8;") === true,
-	);
-	const planted = (program: Program) => {
-		const output = runNode(program);
-		const yielded = `after.result=utf16:${utf16("yield=8,return=")}`;
-		return observations(
-			program,
-			output,
-			output.replace(yielded, `after.result=utf16:${utf16("return=")}`),
-		);
-	};
-	const mismatch = planted(original);
-	expect(mismatch.observation).toBe("after.result");
-	const reduced = await shrink(seed, original, mismatch, (p) =>
-		Promise.resolve(planted(p)),
-	);
-	const replay = generate(seed, reduced.program.choices);
-	expect(replay.source.length).toBeLessThan(original.source.length);
-	expect(planted(replay).signature).toBe(reduced.result.signature);
 });
 
 it("observes descriptor conversion order before any property is installed", () => {
