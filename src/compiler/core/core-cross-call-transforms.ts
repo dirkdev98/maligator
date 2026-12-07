@@ -1644,6 +1644,9 @@ interface ConstructorMethodConsumer {
 	readonly keyStringIndex: number;
 	readonly target: CoreFunctionId;
 	readonly inline: InlineTarget;
+	/** Code that could reshape the prototype chain runs between the construct and the
+	 * lookup, so the guard must hold again before the lookup. */
+	readonly disturbed: boolean;
 }
 
 interface ConstructorConsumerPlan {
@@ -1682,10 +1685,69 @@ function valueUsesAreExactly(
  * of a guarded construct whose receiver it consumes. */
 const CONSTRUCTOR_METHOD_CONSUMER_INSTRUCTION_LIMIT = 32;
 
+/** The most caller instructions a guarded construct clones into its fast path. */
+const CONSTRUCTOR_CONSUMER_PREFIX_LIMIT = 12;
+
+function ownKeyRead(
+	fn: CoreFunctionStore,
+	instruction: CoreInstructionId,
+	receiver: CoreValueId,
+	ownKeys: ReadonlyArray<number>,
+): boolean {
+	const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+	const operands = materializeInstructionOperands(fn, instruction);
+	return (
+		fn.instructionOpcodeName(instruction) === "loadPropertyStatic" &&
+		operands.length === 1 &&
+		operands[0] === receiver &&
+		typeof stringIndex === "number" &&
+		ownKeys.includes(stringIndex)
+	);
+}
+
+/**
+ * The caller values a cloned consumer prefix hands to the join: those used after it.
+ * The join parameter replaces every use of such a value, so one the prefix uses as
+ * well, or a handler argument, which the fast path would have to define before the
+ * join, keeps the consumers out of the fast path.
+ */
+function consumerPrefixLiveOut(
+	fn: CoreFunctionStore,
+	prefix: ReadonlyArray<CoreInstructionId>,
+): Array<CoreValueId> | undefined {
+	const prefixSet = new Set(prefix);
+	const liveOut: Array<CoreValueId> = [];
+	for (const instruction of prefix) {
+		for (const output of materializeInstructionResults(fn, instruction)) {
+			if (fn.kernel.valueHandlerUseCount(output) !== 0) return undefined;
+			let internal = false;
+			let external = false;
+			for (
+				let use = fn.kernel.valueFirstUse(output);
+				use >= 0;
+				use = fn.kernel.useNext(use)
+			) {
+				if (fn.kernel.useLive(use) === 0) continue;
+				if (prefixSet.has(coreInstructionId(fn.kernel.useInstruction(use))))
+					internal = true;
+				else external = true;
+			}
+			if (external && internal) return undefined;
+			if (external) liveOut.push(output);
+		}
+	}
+	return liveOut;
+}
+
 /**
  * `new C(...).method()` where the guard proves `method` on the class prototype and the
  * receiver's own keys exclude it. With `scalarReads`, the method may only read the
  * receiver's keys and compute values from them, so the receiver needs no object.
+ *
+ * Reads of the receiver's own keys and code that never receives the receiver may come
+ * between the construct and the call; the fast path clones them in order. Such code
+ * cannot change the confined receiver, but it may reshape the prototype chain, which
+ * only `recheckable` callers accept, by checking the guard again before the lookup.
  *
  * The fast path calls the method as a closure created in the caller's scope. The guard
  * proves that the method on the prototype resolves each scope it captures as the
@@ -1701,16 +1763,27 @@ function constructorMethodConsumer(
 	ownKeys: ReadonlyArray<number>,
 	instanceMethodHints: CoreInstanceMethodHints,
 	scalarReads: boolean,
+	recheckable: boolean,
 ): ConstructorConsumerPlan | undefined {
-	if (tail.length < 2) return undefined;
-	const [lookup, call] = tail;
-	if (
-		lookup === undefined ||
-		call === undefined ||
-		fn.instructionOpcodeName(lookup) !== "loadPropertyStatic" ||
-		fn.instructionOpcodeName(call) !== "call"
-	)
-		return undefined;
+	const reads: Array<CoreInstructionId> = [];
+	let disturbed = false;
+	let lookupIndex = -1;
+	for (const [index, instruction] of tail.entries()) {
+		if (index >= CONSTRUCTOR_CONSUMER_PREFIX_LIMIT) return undefined;
+		if (!materializeInstructionOperands(fn, instruction).includes(callResult)) {
+			if (disturbsPrototypeChains(fn, instruction)) disturbed = true;
+			continue;
+		}
+		if (ownKeyRead(fn, instruction, callResult, ownKeys)) {
+			reads.push(instruction);
+			continue;
+		}
+		lookupIndex = index;
+		break;
+	}
+	if (lookupIndex < 0 || (disturbed && !recheckable)) return undefined;
+	const lookup = tail[lookupIndex]!;
+	if (fn.instructionOpcodeName(lookup) !== "loadPropertyStatic") return undefined;
 	const lookupInputs = materializeInstructionOperands(fn, lookup);
 	const lookupOutputs = materializeInstructionResults(fn, lookup);
 	const keyStringIndex = fn.instructionAttributes(lookup).stringIndex;
@@ -1723,6 +1796,22 @@ function constructorMethodConsumer(
 	)
 		return undefined;
 	const methodValue = lookupOutputs[0]!;
+	let callIndex = -1;
+	for (let index = lookupIndex + 1; index < tail.length; index++) {
+		if (index >= CONSTRUCTOR_CONSUMER_PREFIX_LIMIT) return undefined;
+		const instruction = tail[index]!;
+		const operands = materializeInstructionOperands(fn, instruction);
+		if (operands.includes(methodValue)) {
+			callIndex = index;
+			break;
+		}
+		if (!operands.includes(callResult)) continue;
+		if (!ownKeyRead(fn, instruction, callResult, ownKeys)) return undefined;
+		reads.push(instruction);
+	}
+	if (callIndex < 0) return undefined;
+	const call = tail[callIndex]!;
+	if (fn.instructionOpcodeName(call) !== "call") return undefined;
 	const descriptor = fn.registry.byId(fn.instructionOpcode(call));
 	const callInputs = materializeInstructionOperands(fn, call);
 	if (
@@ -1773,23 +1862,71 @@ function constructorMethodConsumer(
 		) ||
 		(scalarReads
 			? !methodOnlyReadsKeys(inline, ownKeys)
-			: inline.instructions.length > CONSTRUCTOR_METHOD_CONSUMER_INSTRUCTION_LIMIT)
+			: inline.instructions.length > CONSTRUCTOR_METHOD_CONSUMER_INSTRUCTION_LIMIT ||
+				!methodConfinesReceiver(inline, ownKeys))
 	)
 		return undefined;
 	if (
 		!valueUsesAreExactly(fn, callResult, [
+			...reads.map((read) => [read, 0] as const),
 			[lookup, 0],
 			[call, descriptor.callTransfer.receiverOperand],
 		]) ||
 		!valueUsesAreExactly(fn, methodValue, [[call, descriptor.callTransfer.calleeOperand]])
 	)
 		return undefined;
+	const prefix = tail.slice(0, callIndex + 1);
+	const liveOut = consumerPrefixLiveOut(fn, prefix);
+	if (liveOut === undefined) return undefined;
+	// The call's result always reaches the join, even when nothing uses it.
+	const joined = [
+		callOutputs[0]!,
+		...liveOut.filter((value) => value !== callOutputs[0]),
+	];
+	if (joined.length > 4) return undefined;
 	return {
-		prefix: Object.freeze([lookup, call]),
-		suffix: Object.freeze(tail.slice(2)),
-		liveOut: Object.freeze([callOutputs[0]!]),
-		method: { lookup, call, keyStringIndex, target, inline },
+		prefix: Object.freeze(prefix),
+		suffix: Object.freeze(tail.slice(callIndex + 1)),
+		liveOut: Object.freeze(joined),
+		method: { lookup, call, keyStringIndex, target, inline, disturbed },
 	};
+}
+
+/** The method uses its receiver only to read and assign the receiver's own keys, so
+ * scalar replacement can still remove it once the method is inlined. */
+function methodConfinesReceiver(
+	inline: InlineTarget,
+	keys: ReadonlyArray<number>,
+): boolean {
+	const fn = inline.function;
+	for (const instruction of inline.instructions) {
+		if (fn.instructionOpcodeName(instruction) !== "loadThis") continue;
+		for (const receiver of materializeInstructionResults(fn, instruction)) {
+			if (
+				fn.kernel.valueHandlerUseCount(receiver) !== 0 ||
+				inline.returnValues.includes(receiver)
+			)
+				return false;
+			for (
+				let use = fn.kernel.valueFirstUse(receiver);
+				use >= 0;
+				use = fn.kernel.useNext(use)
+			) {
+				if (fn.kernel.useLive(use) === 0) continue;
+				const user = coreInstructionId(fn.kernel.useInstruction(use));
+				const opcode = fn.instructionOpcodeName(user);
+				const stringIndex = fn.instructionAttributes(user).stringIndex;
+				if (
+					fn.kernel.useOperand(use) !== 0 ||
+					(opcode !== "loadPropertyStatic" && opcode !== "storePropertyStatic") ||
+					typeof stringIndex !== "number" ||
+					!keys.includes(stringIndex)
+				)
+					return false;
+			}
+		}
+	}
+	return true;
 }
 
 function methodOnlyReadsKeys(inline: InlineTarget, keys: ReadonlyArray<number>): boolean {
@@ -1909,7 +2046,8 @@ function constructorFieldConsumerPlan(
  * Consumers of a guarded construct's receiver that its field path clones into the fast
  * path: reads of its own keys, or a prototype method call. The guard proves the method
  * only while the receiver's own keys are known and nothing reshaped the chain since the
- * last check, which a class constructor can renew before the call.
+ * last check, which a class constructor can renew before the lookup: a recheck reads
+ * the receiver's chain through the class's non-writable `prototype`.
  */
 function constructorFieldConsumers(
 	program: CoreProgram,
@@ -1937,6 +2075,7 @@ function constructorFieldConsumers(
 					fieldKeys,
 					instanceMethodHints,
 					false,
+					inline.function.metadata.isClassConstructor,
 				)
 			: undefined) ??
 		constructorFieldConsumerPlan(fn, tail, callResult, originalTerminator, fieldKeys)
@@ -1964,6 +2103,7 @@ function constructorConsumerPlan(
 					layout.keyStringIndices,
 					instanceMethodHints,
 					true,
+					false,
 				)
 			: undefined) ??
 		constructorFieldConsumerPlan(
@@ -2178,23 +2318,27 @@ function appendConstructReceiver(
 	}).outputs[0]!;
 }
 
-function cloneConstructorConsumerPrefix(
+/**
+ * Clones consumer prefix instructions into `destination` in order, mapping caller
+ * values through `values` and recording the copies' results there. With
+ * `methodValue`, the plan's method lookup becomes that value and `methodCall` is the
+ * copy of its call.
+ */
+function cloneConstructorConsumers(
 	editor: CoreEditor,
 	fn: CoreFunctionStore,
 	destination: CoreBlockId,
 	plan: ConstructorConsumerPlan,
-	callResult: CoreValueId,
-	receiver: CoreValueId,
+	instructions: ReadonlyArray<CoreInstructionId>,
+	values: Map<CoreValueId, CoreValueId>,
 	methodValue?: CoreValueId,
 ): {
-	readonly liveOut: ReadonlyArray<CoreValueId>;
 	readonly methodCall?: CoreInstructionId;
 	readonly instructionsIntroduced: number;
 } {
-	const values = new Map<CoreValueId, CoreValueId>([[callResult, receiver]]);
 	let methodCall: CoreInstructionId | undefined;
 	let instructionsIntroduced = 0;
-	for (const instruction of plan.prefix) {
+	for (const instruction of instructions) {
 		if (instruction === plan.method?.lookup && methodValue !== undefined) {
 			const output = materializeInstructionResults(fn, instruction)[0];
 			if (output === undefined)
@@ -2223,11 +2367,7 @@ function cloneConstructorConsumerPrefix(
 		for (const [index, output] of outputs.entries())
 			values.set(output, inserted.outputs[index]!);
 	}
-	return {
-		liveOut: plan.liveOut.map((value) => values.get(value)!),
-		...(methodCall === undefined ? {} : { methodCall }),
-		instructionsIntroduced,
-	};
+	return { ...(methodCall === undefined ? {} : { methodCall }), instructionsIntroduced };
 }
 
 function callCarriesDirectCreatedFunction(
@@ -2251,12 +2391,6 @@ function guardedConstructorConsumerDuplication(
 	instanceMethodHints: CoreInstanceMethodHints,
 ): number {
 	if (inline === undefined || result === undefined) return 0;
-	const layout = scalarConstructorLayout(program, inline);
-	const fieldKeys =
-		layout === undefined && inline.construction
-			? constructorFieldKeys(program, inline)
-			: undefined;
-	if (layout === undefined && fieldKeys === undefined) return 0;
 	const block = fn.instructionBlock(site);
 	const terminator = fn.blockTerminator(block);
 	if (fn.instructionKind(terminator) === "guard") return 0;
@@ -2267,9 +2401,11 @@ function guardedConstructorConsumerDuplication(
 		instruction = fn.instructionNext(instruction)
 	)
 		tail.push(instruction);
-	const plan =
-		layout !== undefined
-			? constructorConsumerPlan(
+	const layout = scalarConstructorLayout(program, inline);
+	const scalarPlan =
+		layout === undefined
+			? undefined
+			: constructorConsumerPlan(
 					program,
 					fn,
 					inline.function,
@@ -2278,20 +2414,26 @@ function guardedConstructorConsumerDuplication(
 					terminator,
 					layout,
 					instanceMethodHints,
-				)
-			: fieldKeys === undefined
-				? undefined
-				: constructorFieldConsumers(
-						program,
-						fn,
-						inline,
-						constructorReceiverStores(program, inline),
-						fieldKeys,
-						tail,
-						result,
-						terminator,
-						instanceMethodHints,
-					);
+				);
+	const fieldKeys =
+		scalarPlan === undefined && layout?.returnsReceiver !== false && inline.construction
+			? constructorFieldKeys(program, inline)
+			: undefined;
+	const plan =
+		scalarPlan ??
+		(fieldKeys === undefined
+			? undefined
+			: constructorFieldConsumers(
+					program,
+					fn,
+					inline,
+					constructorReceiverStores(program, inline),
+					fieldKeys,
+					tail,
+					result,
+					terminator,
+					instanceMethodHints,
+				));
 	return plan === undefined
 		? 0
 		: plan.prefix.length +
@@ -4879,18 +5021,10 @@ function applyGuardedInline(
 	const receiverStoresElided =
 		scalarLayout !== undefined &&
 		constructorReturnMode(inline.function, inline.returnValue) === "returned";
-	const fieldsInView =
-		scalarLayout === undefined &&
-		inline.construction &&
-		guarded &&
-		environmentGuard === undefined;
-	const fieldKeys = fieldsInView ? constructorFieldKeys(program, inline) : undefined;
-	const receiverStores = fieldsInView
-		? constructorReceiverStores(program, inline)
-		: undefined;
-	const consumerPlan =
-		scalarLayout !== undefined
-			? constructorConsumerPlan(
+	const scalarConsumerPlan =
+		scalarLayout === undefined
+			? undefined
+			: constructorConsumerPlan(
 					program,
 					caller,
 					inline.function,
@@ -4899,21 +5033,42 @@ function applyGuardedInline(
 					originalTerminator,
 					scalarLayout,
 					coreInstanceMethodHints(program),
-				)
-			: fieldKeys === undefined
-				? undefined
-				: constructorFieldConsumers(
-						program,
-						caller,
-						inline,
-						receiverStores,
-						fieldKeys,
-						tail,
-						callResult,
-						originalTerminator,
-						coreInstanceMethodHints(program),
-					);
-	const scalarizedReceiver = scalarLayout !== undefined && consumerPlan !== undefined;
+				);
+	const scalarizedReceiver =
+		scalarLayout !== undefined && scalarConsumerPlan !== undefined;
+	// Consumers that keep the receiver, such as a method that writes other state, need
+	// an object, which the field path builds from definitions.
+	const fieldsInView =
+		!scalarizedReceiver &&
+		!receiverStoresElided &&
+		inline.construction &&
+		guarded &&
+		environmentGuard === undefined;
+	const fieldKeys = fieldsInView ? constructorFieldKeys(program, inline) : undefined;
+	const fieldStores = fieldsInView
+		? constructorReceiverStores(program, inline)
+		: undefined;
+	const fieldConsumerPlan =
+		fieldKeys === undefined
+			? undefined
+			: constructorFieldConsumers(
+					program,
+					caller,
+					inline,
+					fieldStores,
+					fieldKeys,
+					tail,
+					callResult,
+					originalTerminator,
+					coreInstanceMethodHints(program),
+				);
+	// A constructor that could have had a scalar receiver converts its stores only for
+	// consumers the fast path clones; without them its receiver escapes either way.
+	const receiverStores =
+		scalarLayout === undefined || fieldConsumerPlan !== undefined
+			? fieldStores
+			: undefined;
+	const consumerPlan = scalarConsumerPlan ?? fieldConsumerPlan;
 	const layoutKeys =
 		scalarLayout !== undefined && (scalarizedReceiver || receiverStoresElided)
 			? scalarLayout.keyStringIndices
@@ -5009,6 +5164,11 @@ function applyGuardedInline(
 	const values = new Map<CoreValueId, CoreValueId>();
 	let introduced = (guarded ? 1 : 0) + sunkFunctionCount;
 	let guardedMethodValue: CoreValueId | undefined;
+	// The guard proves the method only until code that could reshape the chain runs,
+	// in the constructor after its last check or in the consumers before the lookup.
+	const methodRecheck =
+		consumerPlan?.method !== undefined &&
+		(receiverStores?.disturbedAtEnd === true || consumerPlan.method.disturbed);
 	if (consumerPlan?.method !== undefined) {
 		guardedMethodValue = editor.appendInstruction(fast, "createFunction", [], {
 			attributes: { functionIndex: consumerPlan.method.target },
@@ -5134,26 +5294,67 @@ function applyGuardedInline(
 			}).outputs[0]!;
 			introduced++;
 		}
-		const clonedConsumer =
-			consumerPlan === undefined
-				? undefined
-				: cloneConstructorConsumerPrefix(
-						editor,
-						caller,
-						destination,
-						consumerPlan,
-						callResult,
-						result,
-						methodProven ? guardedMethodValue : undefined,
-					);
-		const arguments_ = clonedConsumer?.liveOut ?? [result];
-		introduced += clonedConsumer?.instructionsIntroduced ?? 0;
-		editor.setTerminator(destination, {
-			kind: "jump",
-			edge: { block: join, arguments: arguments_ },
-			sourcePosition: callerPosition,
-		});
-		if (clonedConsumer?.methodCall !== undefined && consumerPlan?.method !== undefined) {
+		if (consumerPlan === undefined) {
+			editor.setTerminator(destination, {
+				kind: "jump",
+				edge: { block: join, arguments: [result] },
+				sourcePosition: callerPosition,
+			});
+			return;
+		}
+		const consumerValues = new Map<CoreValueId, CoreValueId>([[callResult, result]]);
+		const methodValue = methodProven ? guardedMethodValue : undefined;
+		const lookupIndex =
+			consumerPlan.method === undefined
+				? consumerPlan.prefix.length
+				: consumerPlan.prefix.indexOf(consumerPlan.method.lookup);
+		introduced += cloneConstructorConsumers(
+			editor,
+			caller,
+			destination,
+			consumerPlan,
+			consumerPlan.prefix.slice(0, lookupIndex),
+			consumerValues,
+		).instructionsIntroduced;
+		const joinConsumers = (block: CoreBlockId, valueMap: Map<CoreValueId, CoreValueId>) =>
+			editor.setTerminator(block, {
+				kind: "jump",
+				edge: {
+					block: join,
+					arguments: consumerPlan.liveOut.map((value) => valueMap.get(value)!),
+				},
+				sourcePosition: callerPosition,
+			});
+		let lookupBlock = destination;
+		if (methodValue !== undefined && methodRecheck)
+			lookupBlock = recheckReceiverLayout(destination, (materialized, object) => {
+				const materializedValues = new Map(consumerValues);
+				materializedValues.set(
+					callResult,
+					bridgeValue(materialized, object, callRepresentation, callerPosition),
+				);
+				introduced += cloneConstructorConsumers(
+					editor,
+					caller,
+					materialized,
+					consumerPlan,
+					consumerPlan.prefix.slice(lookupIndex),
+					materializedValues,
+				).instructionsIntroduced;
+				joinConsumers(materialized, materializedValues);
+			});
+		const clonedConsumer = cloneConstructorConsumers(
+			editor,
+			caller,
+			lookupBlock,
+			consumerPlan,
+			consumerPlan.prefix.slice(lookupIndex),
+			consumerValues,
+			methodValue,
+		);
+		introduced += clonedConsumer.instructionsIntroduced;
+		joinConsumers(lookupBlock, consumerValues);
+		if (clonedConsumer.methodCall !== undefined && consumerPlan.method !== undefined) {
 			const applied = applyLinearInline(
 				program,
 				{
@@ -5363,12 +5564,12 @@ function applyGuardedInline(
 				}),
 		...(layoutKeys === undefined ? {} : { keyStringIndices: layoutKeys }),
 	};
-	// A failed check materializes the receiver from the definitions so far and runs the
-	// rest of the body, its stores as ordinary [[Set]], on that object. Its consumers look
-	// the method up again, since the check may have failed on the method.
+	// A failed check materializes the receiver from the definitions so far, and `resume`
+	// continues on that object: the rest of the body runs its stores as ordinary [[Set]],
+	// and the consumers look the method up again, since the check may have failed on it.
 	const recheckReceiverLayout = (
 		destination: CoreBlockId,
-		remaining: ReadonlyArray<CoreInstructionId>,
+		resume: (materialized: CoreBlockId, object: CoreValueId) => void,
 	): CoreBlockId => {
 		if (receiver === undefined || layoutKeys === undefined)
 			throw new Error("Validated receiver store has no guarded receiver");
@@ -5409,12 +5610,7 @@ function applyGuardedInline(
 			);
 			introduced++;
 		}
-		const materializedValues = new Map(values);
-		for (const [key, value] of materializedValues)
-			if (value === receiver) materializedValues.set(key, object);
-		for (const instruction of remaining)
-			emitInlineInstruction(materialized, instruction, materializedValues, object);
-		emitReturn(materialized, inline.returnValue, object, materializedValues, false);
+		resume(materialized, object);
 		return next;
 	};
 	let linearTail = fast;
@@ -5462,10 +5658,14 @@ function applyGuardedInline(
 				continue;
 			}
 			if (store.recheck)
-				destination = recheckReceiverLayout(
-					destination,
-					inlineBlock.instructions.slice(position),
-				);
+				destination = recheckReceiverLayout(destination, (materialized, object) => {
+					const materializedValues = new Map(values);
+					for (const [key, value] of materializedValues)
+						if (value === receiver) materializedValues.set(key, object);
+					for (const remaining of inlineBlock.instructions.slice(position))
+						emitInlineInstruction(materialized, remaining, materializedValues, object);
+					emitReturn(materialized, inline.returnValue, object, materializedValues, false);
+				});
 			const [object, value] = materializeInstructionOperands(
 				inline.function,
 				instruction,
@@ -5537,8 +5737,6 @@ function applyGuardedInline(
 		}
 	}
 	if (inline.linear) {
-		if (consumerPlan?.method !== undefined && receiverStores?.disturbedAtEnd === true)
-			linearTail = recheckReceiverLayout(linearTail, []);
 		if (scalarizedReceiver) {
 			const initialValues = scalarLayout.initialValues.map((value) => values.get(value)!);
 			receiver = editor.appendInstruction(

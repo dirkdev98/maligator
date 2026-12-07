@@ -400,12 +400,60 @@ function methodGraftedFromAnotherCall(n) {
 	return [total, local, donor.call({ index: 1 })];
 }
 
+// The instance stays in a local while code that never sees it updates captured state,
+// which may run user code that replaces the method or throws before the call.
+function heldSettledScenario(n, swapAt, throwAt) {
+	let local = 0;
+	let extra = 0;
+	class Job {
+		constructor(index) {
+			this.index = index & 7;
+			local = (local + 1) | 0;
+		}
+		settle() {
+			local = (local + this.index) | 0;
+			return this.index;
+		}
+	}
+	const swapper = {
+		valueOf() {
+			Object.defineProperty(Job.prototype, "settle", {
+				value() {
+					return 100 + this.index;
+				},
+			});
+			return 0;
+		},
+	};
+	const thrower = {
+		valueOf() {
+			throw new RangeError("held");
+		},
+	};
+	function hold(index) {
+		const job = new Job(index);
+		local = (local + extra + (job.index & 1)) | 0;
+		return job.settle();
+	}
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		extra = i === swapAt ? swapper : i === throwAt ? thrower : 0;
+		try {
+			total = (total + hold(i)) | 0;
+		} catch (error) {
+			total = (total + error.message.length) | 0;
+		}
+	}
+	return [total, local];
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
 	settled: settledMethods,
 	"nested-settled": (n) => nestedSettledScenario(n)[0],
 	initialized: initializedFields,
+	"held-settled": (n) => heldSettledScenario(n, -1, -1)[0],
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -431,4 +479,6 @@ if (allocationCase !== undefined) {
 	console.log("method-grafted", methodGraftedFromAnotherCall(count).join());
 	console.log("initialized", initializedFields(count));
 	console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
+	console.log("held-settled", heldSettledScenario(count, -1, -1).join());
+	console.log("held-swapped", heldSettledScenario(count, count >> 1, count >> 2).join());
 }

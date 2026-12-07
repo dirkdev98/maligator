@@ -97,6 +97,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("initialized");
 	});
 
+	it("allocates no receiver for a held instance whose method runs after other code", () => {
+		expectFewReceivers("held-settled");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);
