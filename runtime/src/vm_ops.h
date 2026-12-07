@@ -429,8 +429,10 @@ static inline bool mal_vm_callee_has_index(MalVm *vm, MalValue callee, i32 funct
  * owner. Scope chains never relink, so a copy of the closure's body that resolves
  * the owner from the frame then reaches the bindings the call would. A closure
  * holding copied capture values names no scope and never matches.
+ * Forced inline: guarded inline copies of closures check it on every call, and clang
+ * otherwise keeps one out-of-line copy per program whose call costs more than the check.
  */
-static inline bool mal_vm_guard_closure_environment(
+static inline __attribute__((always_inline)) bool mal_vm_guard_closure_environment(
     MalVm *vm, MalValue callee, i32 function_index, i32 owner_function_index, MalEnv *scope
 ) {
     if (scope == nullptr || !mal_vm_callee_has_index(vm, callee, function_index)) return false;
@@ -5197,8 +5199,12 @@ static inline i32 mal_vm_private_hint_slot(const MalObject *object, MalValue key
     return index < shape->inline_count && shape->props[index].key == key ? (i32) index : -1;
 }
 
-/** Noncollecting hinted PrivateGet; a miss leaves the full lookup and its throw to the op. */
-static inline bool mal_vm_private_try_load(
+/**
+ * Noncollecting hinted PrivateGet; a miss leaves the full lookup and its throw to the op.
+ * Forced inline: generated loops call it per private read, and clang otherwise keeps
+ * one out-of-line copy per program whose call costs more than the hint check.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_private_try_load(
     MalValue object_value, MalValue key_value, MalValue *out
 ) {
     MAL_PERF_COUNT(private_load_attempts);
