@@ -497,6 +497,25 @@ it("replays a mixed helper-calling scaffolded read, two-helper, two-operation re
 	);
 });
 
+it("replays a block-function, rest-parameter, keyed-tally recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		4055616904,
+		[
+			46, 0, 3, 0, 41, 23, 0, 4, 13, 0, 1, 0, 0, 0, 0, 4, 0, 4, 28, 1, 0, 0, 0, 0, 1, 1,
+			0, 0, 2, 1, 1,
+		],
+	);
+	expect(program.shape).toBe(
+		"left read in block-function, called via rest-parameters, consumed by keyed-tally, in a catch-bound loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"415aa79b1efb991dff731dd58031e137c2e24dc71a0a0640a1353fee669a626c",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"69850f61bf890e569c967b98fe5eac0b3d01ba5c7fca502ad47094412269d072",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

@@ -5170,9 +5170,12 @@ export const callPaths: ReadonlyArray<CallPath> = [
 
 // Call paths a choice drawn after all others puts in place of a non-plain call path, like
 // `laterReadContexts`. Index 0 keeps the earlier path. A constructor function called with
-// and without `new`, a derived constructor, `super` in an object literal method and a
+// and without `new`, a derived constructor, a base class constructor that assigns the
+// read's value and other fields in its body, `super` in an object literal method and a
 // generator delegating through `yield*` stay out: each passed the warm slowdown bar on
 // its own, because Maligator constructs and calls them several times slower than Node.
+// A base class declared in the case's function still allocates every instance, even when
+// the caller only reads a field back.
 export const laterCallPaths: ReadonlyArray<CallPath> = [
 	callPaths[0]!,
 	{
