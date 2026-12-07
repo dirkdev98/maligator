@@ -8701,7 +8701,18 @@ static void mal_ic_try_record_inherited(
             }
             return;
         }
-        if (mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic)) return;
+        if (mal_ic_try_record_inherited_getter(receiver, key_value, resolution, ic)) {
+            // Shared getter rows are probed for ordinary receivers' script getters only.
+            if (!fill_shared || object->header.type != MAL_HEAP_OBJECT ||
+                !mal_value_is_function_object(resolution.desc.getter)) {
+                return;
+            }
+            MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
+            if (stub != nullptr && stub != ic) {
+                (void) mal_ic_try_record_inherited_getter(receiver, key_value, resolution, stub);
+            }
+            return;
+        }
     }
     if (resolution.own ||
         (resolution.desc.flags & MAL_PROPERTY_ACCESSOR) ||
@@ -8838,6 +8849,32 @@ static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
 }
 
 /**
+ * The shared inherited row holding a script getter for this ordinary receiver's layout.
+ * A site keeps one row, so a site that reads an own field from most receivers and an
+ * inherited getter from others would refill that row, with its chain registration, on
+ * every alternation. The shared row answers the getter receivers and leaves the site's
+ * own-slot row in place, as the shared value rows do for inherited data.
+ */
+static const MalInlineCache *mal_vm_inherited_getter_stub_row(
+    const MalVm *vm, MalValue object_value, MalValue key_value
+) {
+    if (vm->inherited_property_stub == nullptr ||
+        !mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT)) {
+        return nullptr;
+    }
+    const MalObject *object = mal_value_to_object(object_value);
+    const MalInlineCache *row = &vm->inherited_property_stub[mal_inherited_stub_hash(
+        object->shape, mal_object_prototype(object), key_value)];
+    for (int way = 0; way < 2; way++, row += MAL_INHERITED_STUB_CACHE_SET_COUNT) {
+        if (row->mode == MAL_IC_MODE_INHERITED_GETTER &&
+            mal_vm_inherited_accessor_row_holds(object_value, key_value, row)) {
+            return row;
+        }
+    }
+    return nullptr;
+}
+
+/**
  * Call the getter of a getter row that still holds for the receiver. Getters run user
  * code, so these rows hit only on slow paths, after the caller rooted its operands.
  */
@@ -8881,6 +8918,13 @@ static MalValue mal_vm_op_load_property_ic_keyed(
     MalValue getter_value;
     if (mal_ic_is_getter_row(ic) &&
         mal_vm_getter_row_try_load(vm, object_value, key_value, ic, &getter_value)) {
+        return getter_value;
+    }
+    // The static miss front already probed the shared getter rows.
+    const MalInlineCache *getter_stub = static_probe_missed
+        ? nullptr : mal_vm_inherited_getter_stub_row(vm, object_value, key_value);
+    if (getter_stub != nullptr &&
+        mal_vm_getter_row_try_load(vm, object_value, key_value, getter_stub, &getter_value)) {
         return getter_value;
     }
     MalValue special_value;
@@ -9463,6 +9507,13 @@ __attribute__((noinline)) MalValue MAL_PROFILE_PROPERTY_LOAD_HELPER(mal_vm_op_lo
     if (mal_ic_is_getter_row(ic) &&
         mal_vm_getter_row_try_load(vm, object_value, key_value, ic, &result)) {
         return result;
+    }
+    const MalInlineCache *getter_stub = mal_vm_inherited_getter_stub_row(vm, object_value, key_value);
+    if (getter_stub != nullptr) {
+        MAL_PERF_COUNT(ic_load_inherited_getter_hits);
+        MalCompletion completion =
+            mal_vm_call_cached_checked(vm, getter_stub->value, object_value, nullptr, 0);
+        return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
     return mal_vm_op_load_property_ic_static_miss_general(
         vm, object_value, atom, ic MAL_PROFILE_PROPERTY_LOAD_ARG(profile_site_id));

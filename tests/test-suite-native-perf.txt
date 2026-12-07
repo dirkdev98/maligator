@@ -49,6 +49,7 @@ tests/native/gc-raw-realloc.test.ts
 tests/native/group-by-deferred-array.test.ts
 tests/native/grouped-hash-index.test.ts
 tests/native/inherited-builtin-receiver-cache.test.ts
+tests/native/inherited-getter-cache.test.ts
 tests/native/inherited-method-cache.test.ts
 tests/native/interpreter-call-cache-p1-item9.test.ts
 tests/native/interpreter-number-fast-paths.test.ts

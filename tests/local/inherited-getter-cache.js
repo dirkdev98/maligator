@@ -143,4 +143,49 @@ for (const [name, change] of chainChanges) {
 	lines.push(`${name} ${rounds}`);
 }
 
+// One site reads an own field from most records and an inherited getter from one record
+// whose field was deleted and whose prototype was replaced. Every read still calls the
+// current getter once with that record as the receiver, also after its chain changes.
+const records = [{ value: 1 }, { value: 2 }, { value: 3 }, { value: 4 }];
+const getterRecord = records[3];
+let recordGetterCalls = 0;
+let wrongRecordReceivers = 0;
+delete getterRecord.value;
+Object.setPrototypeOf(getterRecord, {
+	get value() {
+		recordGetterCalls++;
+		if (this !== getterRecord) wrongRecordReceivers++;
+		return 7;
+	},
+});
+function sumRecords() {
+	let total = 0;
+	for (let index = 0; index < records.length; index++) total += records[index].value;
+	return total;
+}
+const alternatingRounds = 5000;
+let alternating = 0;
+for (let round = 0; round < alternatingRounds; round++) alternating += sumRecords();
+lines.push(
+	`alternating ${alternating} calls ${recordGetterCalls} wrong ${wrongRecordReceivers}`,
+);
+Object.defineProperty(Object.getPrototypeOf(getterRecord), "value", {
+	get() {
+		recordGetterCalls++;
+		return 70;
+	},
+	configurable: true,
+});
+lines.push(
+	`alternating redefined ${sumRecords()} ${sumRecords()} calls ${recordGetterCalls}`,
+);
+Object.defineProperty(getterRecord, "value", { value: 100, configurable: true });
+lines.push(`alternating own ${sumRecords()} ${sumRecords()}`);
+delete getterRecord.value;
+lines.push(`alternating deleted ${sumRecords()} ${sumRecords()}`);
+Object.setPrototypeOf(getterRecord, { value: 1000 });
+lines.push(
+	`alternating data prototype ${sumRecords()} ${sumRecords()} calls ${recordGetterCalls}`,
+);
+
 console.log(lines.join("\n"));
