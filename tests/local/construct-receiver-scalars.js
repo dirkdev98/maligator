@@ -756,6 +756,74 @@ function defaultForwardsEveryArgument(n) {
 	return total;
 }
 
+let prefixRuns = 0;
+function recordPrefix(index) {
+	prefixRuns++;
+	if (index % 97 === 13) throw new RangeError("rejected " + index);
+	return index & 7;
+}
+class PrefixBase {
+	constructor(weight, mark) {
+		this.weight = weight;
+		this.mark = mark;
+	}
+}
+class Prefixed extends PrefixBase {
+	constructor(index) {
+		const mark = recordPrefix(index);
+		super((index & 3) + 1, mark + "x");
+		this.value = this.weight + this.mark.length;
+	}
+}
+
+class OtherPrefixBase {
+	constructor(weight, mark) {
+		this.weight = -weight;
+		this.mark = mark + "!";
+	}
+}
+
+function prefixedFields(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		try {
+			total = (total + new Prefixed(i).value) | 0;
+		} catch (error) {
+			if (error instanceof RangeError) total = (total + 1000) | 0;
+		}
+	}
+	return total;
+}
+
+function prefixedParentSwappedMidLoop(n) {
+	prefixRuns = 0;
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) Object.setPrototypeOf(Prefixed, OtherPrefixBase);
+		try {
+			const swapped = new Prefixed(i);
+			total = (total + swapped.value + (swapped instanceof PrefixBase ? 1 : 0)) | 0;
+		} catch (error) {
+			if (error instanceof RangeError) total = (total + 1000) | 0;
+		}
+	}
+	return [total, prefixRuns];
+}
+
+function prefixedParentNotConstructor(n) {
+	prefixRuns = 0;
+	Object.setPrototypeOf(Prefixed, {});
+	let thrown = 0;
+	for (let i = 0; i < n; i++) {
+		try {
+			new Prefixed(i);
+		} catch (error) {
+			thrown += error instanceof TypeError ? 1 : 1000;
+		}
+	}
+	return [thrown, prefixRuns];
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
@@ -767,6 +835,7 @@ const allocationCases = {
 	"stored-unread": storedUnread,
 	derived: derivedFields,
 	defaulted: defaultedFields,
+	prefixed: prefixedFields,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -805,6 +874,12 @@ if (allocationCase !== undefined) {
 	console.log("defaulted", defaultedFields(count));
 	console.log("default-parent-swapped", defaultParentSwappedMidLoop(count));
 	console.log("default-forwards", defaultForwardsEveryArgument(count));
+	console.log("prefixed", prefixedFields(count), prefixRuns);
+	console.log("prefix-parent-swapped", prefixedParentSwappedMidLoop(count).join());
+	console.log(
+		"prefix-parent-not-constructor",
+		prefixedParentNotConstructor(count).join(),
+	);
 }
 
 // The module calls this writer before the binding's declaration runs, so it throws.

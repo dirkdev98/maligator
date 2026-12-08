@@ -190,6 +190,7 @@ import type {
 	CoreProgramValueKindState,
 } from "./core-ir-value-kinds.ts";
 import type {
+	CoreAttributeValue,
 	CoreBlockId,
 	CoreEdge,
 	CoreFunctionId,
@@ -1485,9 +1486,12 @@ function constructorReturnMode(
 /**
  * How a guarded inline of a derived class constructor runs its super call. The copy
  * has no receiver before `superSite`, which constructs the parent's copy for the
- * derived new.target and binds its result as `this`. A super call elsewhere means the
- * class's [[Prototype]] changed since its definition; the copy then takes the generic
- * construct, which is sound because nothing before any super call has an effect.
+ * derived new.target and binds its result as `this`. A super call elsewhere, or a
+ * failed check on the parent, means the class's [[Prototype]] changed since its
+ * definition. When nothing before any super call has an effect, the copy then takes
+ * the generic construct of the derived class, which reruns nothing observable.
+ * Otherwise `genericSites` constructs the actual parent at that super call and runs
+ * the rest of the body on its result, so the code before it runs exactly once.
  */
 interface DerivedConstructPlan {
 	readonly superSite: CoreInstructionId;
@@ -1499,6 +1503,15 @@ interface DerivedConstructPlan {
 	readonly afterInstructions?: ReadonlyArray<CoreInstructionId>;
 	/** The value that path returns. */
 	readonly afterReturn?: CoreValueId;
+	/** Each super call's continuation, when code before the super calls has effects. */
+	readonly genericSites?: ReadonlyMap<CoreInstructionId, DerivedSuperContinuation>;
+	/** Whether code before the super call could reshape prototype chains. */
+	readonly prefixDisturbs: boolean;
+}
+
+interface DerivedSuperContinuation {
+	readonly instructions: ReadonlyArray<CoreInstructionId>;
+	readonly returnValue: CoreValueId;
 }
 
 const SUPER_CONSTRUCT_OPCODES: ReadonlySet<string> = new Set([
@@ -1602,9 +1615,9 @@ function derivedConstructPlan(
 		DERIVED_INLINE_SUPER_OPCODES.has(fn.instructionOpcodeName(site))
 			? proofs.parents.get(materializeInstructionOperands(fn, site)[0]!)
 			: undefined;
-	// Code before the super call reruns in the generic construct when the parent
-	// changed, so it may only read: the heritage and class bindings, a class's
-	// [[Prototype]], and their identity comparison.
+	// Code that only reads the heritage and class bindings, a class's [[Prototype]] and
+	// their identity may rerun in the generic construct of the derived class when the
+	// parent changed. Other code before the super call must run exactly once.
 	const pure = (instruction: CoreInstructionId): boolean => {
 		const opcode = fn.instructionOpcodeName(instruction);
 		if (
@@ -1631,6 +1644,42 @@ function derivedConstructPlan(
 			fn.kernel.terminatorEdgeBlock(start + index),
 		);
 	};
+	// The code after a super call, when it runs as one path to a return that keeps the
+	// receiver for an undefined completion.
+	const continuation = (
+		site: CoreInstructionId,
+	): DerivedSuperContinuation | undefined => {
+		const instructions: Array<CoreInstructionId> = [];
+		const chain = new Set<CoreBlockId>();
+		let block = fn.instructionBlock(site);
+		let reached = false;
+		for (;;) {
+			for (const instruction of fn.bodyInstructionIds(block)) {
+				if (!reached) {
+					reached = instruction === site;
+					continue;
+				}
+				if (SUPER_CONSTRUCT_OPCODES.has(fn.instructionOpcodeName(instruction)))
+					return undefined;
+				instructions.push(instruction);
+			}
+			const terminator = fn.blockTerminator(block);
+			const kind = fn.instructionKind(terminator);
+			if (kind === "return") {
+				const returnValue = fn.kernel.operandAt(
+					fn.kernel.instructionOperandStart(terminator),
+				);
+				return derivedReturnKeepsReceiver(fn, returnValue)
+					? { instructions: Object.freeze(instructions), returnValue }
+					: undefined;
+			}
+			if (kind !== "jump") return undefined;
+			const next = successors(block)![0]!;
+			if (chain.has(next) || fn.kernel.blockParameterCount(next) !== 0) return undefined;
+			chain.add(next);
+			block = next;
+		}
+	};
 	const compute = (): DerivedConstructPlan | undefined => {
 		if (!fn.metadata.isDerivedConstructor || !fn.metadata.strict) return undefined;
 		let superSite: CoreInstructionId | undefined;
@@ -1639,6 +1688,8 @@ function derivedConstructPlan(
 		const blocks = new Set<CoreBlockId>();
 		const before = new Set<CoreBlockId>();
 		const active = new Set<CoreBlockId>();
+		let prefixEffects = false;
+		let prefixDisturbs = false;
 		const visitBefore = (block: CoreBlockId): boolean => {
 			if (active.has(block)) return false;
 			if (before.has(block)) return true;
@@ -1656,7 +1707,16 @@ function derivedConstructPlan(
 					active.delete(block);
 					return true;
 				}
-				if (!pure(instruction)) return false;
+				if (pure(instruction)) continue;
+				// `this` is unbound until super() returns, which the copy has no value for.
+				if (opcode === "loadThis" || opcode === "setThis") return false;
+				prefixEffects = true;
+				if (disturbsPrototypeChains(fn, instruction)) prefixDisturbs = true;
+			}
+			// The cloned throw inherits the call site's handler, as the construct's would.
+			if (fn.instructionKind(fn.blockTerminator(block)) === "throw") {
+				active.delete(block);
+				return true;
 			}
 			const next = successors(block);
 			if (next === undefined || !next.every(visitBefore)) return false;
@@ -1664,6 +1724,15 @@ function derivedConstructPlan(
 			return true;
 		};
 		if (!visitBefore(fn.entry) || superSite === undefined) return undefined;
+		let genericSites: Map<CoreInstructionId, DerivedSuperContinuation> | undefined;
+		if (prefixEffects) {
+			genericSites = new Map();
+			for (const other of [superSite, ...otherSuperSites]) {
+				const path = continuation(other);
+				if (path === undefined) return undefined;
+				genericSites.set(other, path);
+			}
+		}
 		// Everything after the super call runs with `this` bound exactly once.
 		const site = superSite;
 		const after = new Set<CoreBlockId>();
@@ -1726,6 +1795,8 @@ function derivedConstructPlan(
 			superTarget: superTarget!,
 			otherSuperSites,
 			blocks,
+			prefixDisturbs,
+			...(genericSites === undefined ? {} : { genericSites }),
 			...(linearAfter
 				? {
 						afterInstructions: Object.freeze(afterInstructions),
@@ -2526,6 +2597,8 @@ function constructorReceiverSegmentStores(
 	program: CoreProgram,
 	segments: ReadonlyArray<ConstructorReceiverSegment>,
 	classConstructor: boolean,
+	// Whether code between the guard and the first segment could reshape the chain.
+	disturbedAtStart = false,
 ): ConstructorReceiverSegmentStores | undefined {
 	const ownKeys = new Set<number>();
 	const segmentStores = segments.map(
@@ -2533,7 +2606,7 @@ function constructorReceiverSegmentStores(
 	);
 	const segmentOwnStores = segments.map(() => new Set<CoreInstructionId>());
 	let storeCount = 0;
-	let disturbed = false;
+	let disturbed = disturbedAtStart;
 	let confined = true;
 	for (const [index, segment] of segments.entries()) {
 		const fn = segment.function;
@@ -2681,7 +2754,12 @@ function derivedReceiverStores(
 		{ function: parent.function, instructions: parent.instructions },
 		{ function: inline.function, instructions: plan.afterInstructions, receivers: bound },
 	];
-	const stores = constructorReceiverSegmentStores(program, segments, true);
+	const stores = constructorReceiverSegmentStores(
+		program,
+		segments,
+		true,
+		plan.prefixDisturbs,
+	);
 	if (
 		stores === undefined ||
 		[...stores.stores[1]!].some(
@@ -6150,6 +6228,60 @@ function applyGuardedInline(
 			throw new Error("Validated super call has no caller value");
 		return superArguments as ReadonlyArray<CoreValueId>;
 	};
+	// Constructs the actual parent at a super call for this new.target and runs the rest
+	// of the derived body on its result. The copy has no `this` binding of its own, so
+	// the result binds through a fresh cell, as for a super call in an arrow function.
+	const emitGenericSuper = (destination: CoreBlockId, site: CoreInstructionId): void => {
+		const continuation = derivedPlan?.genericSites?.get(site);
+		const parent = values.get(materializeInstructionOperands(inline.function, site)[0]!);
+		if (continuation === undefined || parent === undefined)
+			throw new Error("Validated derived inline has no generic super plan");
+		const position = sourcePositions.get(site);
+		const append = (
+			opcode: string,
+			inputs: ReadonlyArray<CoreValueId>,
+			attributes: Readonly<Record<string, CoreAttributeValue>> = {},
+		): CoreValueId | undefined => {
+			introduced++;
+			return editor.appendInstruction(destination, opcode, inputs, {
+				attributes,
+				sourcePosition: position,
+			}).outputs[0];
+		};
+		const list = append("createArray", [], { length: 0 })!;
+		for (const [index, argument] of superArgumentsOf(site).entries()) {
+			const element = bridgeValue(destination, argument, "boxed", position);
+			const elementKey = append("createNumber", [], { value: index })!;
+			append("defineProperty", [list, elementKey, element], { enumerable: true });
+		}
+		const cell = append("createObject", [])!;
+		const key = append("createNumber", [], { value: 0 })!;
+		append("defineProperty", [cell, key, append("createEmpty", [])!], {
+			enumerable: true,
+		});
+		const bound = editor.appendInstruction(
+			destination,
+			"constructSuperExplicit",
+			[parent, list, callee, cell, key],
+			{ outputRepresentations: ["boxed"], sourcePosition: position },
+		).outputs[0]!;
+		introduced++;
+		const genericValues = new Map(values);
+		const output = materializeInstructionResults(inline.function, site)[0];
+		if (output !== undefined)
+			genericValues.set(
+				output,
+				bridgeValue(
+					destination,
+					bound,
+					inline.function.valueRepresentation(output),
+					position,
+				),
+			);
+		for (const instruction of continuation.instructions)
+			emitInlineInstruction(destination, instruction, genericValues, bound);
+		emitReturn(destination, continuation.returnValue, bound, genericValues, false);
+	};
 	// The parent's copy creates the receiver for this new.target, and its result is the
 	// `this` that the rest of the derived body reads.
 	const emitSuperConstruct = (
@@ -6179,11 +6311,17 @@ function applyGuardedInline(
 		).outputs[0]!;
 		const constructed = editor.createBlock();
 		superBlocks.push(constructed);
+		let changed = fallback;
+		if (derivedPlan.genericSites !== undefined) {
+			changed = editor.createBlock();
+			superBlocks.push(changed);
+			emitGenericSuper(changed, site);
+		}
 		editor.setTerminator(destination, {
 			kind: "branch",
 			condition: matches,
 			consequent: { block: constructed, arguments: [] },
-			alternate: { block: fallback, arguments: [] },
+			alternate: { block: changed, arguments: [] },
 			sourcePosition: position,
 		});
 		const object = appendConstructReceiver(
@@ -6388,11 +6526,14 @@ function applyGuardedInline(
 		let fellBack = false;
 		for (const [position, instruction] of inlineBlock.instructions.entries()) {
 			if (derivedPlan?.otherSuperSites.has(instruction) === true) {
-				editor.setTerminator(destination, {
-					kind: "jump",
-					edge: { block: fallback!, arguments: [] },
-					sourcePosition: callerPosition,
-				});
+				if (derivedPlan.genericSites !== undefined)
+					emitGenericSuper(destination, instruction);
+				else
+					editor.setTerminator(destination, {
+						kind: "jump",
+						edge: { block: fallback!, arguments: [] },
+						sourcePosition: callerPosition,
+					});
 				fellBack = true;
 				break;
 			}
