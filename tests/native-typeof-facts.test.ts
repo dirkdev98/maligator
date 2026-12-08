@@ -191,3 +191,28 @@ describe("typeof of an operand whose kind decides the result", () => {
 		expect(typeofResults("flag?{}:function(){}")).toContain(undefined);
 	});
 });
+
+describe("typeof of a captured Array's length", () => {
+	function lengthTypeofFolds(declaration: string, update = ""): boolean {
+		const out = inspectStaticValueFunction(
+			`function make(seed){${declaration};function compute(){return typeof value.length;}globalThis.update=function(next){${update}};return compute;}globalThis.compute=make(globalThis.seed);`,
+			"compute",
+		);
+		return !out.fn.instructions.some(
+			(instruction) =>
+				instruction.opcode === "UNARY" && instruction.operator === "typeof",
+		);
+	}
+
+	it("folds to number for a const Array", () => {
+		expect(lengthTypeofFolds("const value=[seed,seed]", "value.push(next);")).toBe(true);
+	});
+
+	it("keeps the classifier for a binding a non-Array may replace", () => {
+		expect(lengthTypeofFolds("let value=[seed,seed]", "value=next;")).toBe(false);
+	});
+
+	it("keeps the classifier for a Proxy around an Array", () => {
+		expect(lengthTypeofFolds("const value=new Proxy([seed],{})")).toBe(false);
+	});
+});

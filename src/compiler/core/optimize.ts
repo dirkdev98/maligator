@@ -6,6 +6,8 @@ import {
 	forwardCoreCapturedLoads,
 	pruneCoreCaptureLiveness,
 } from "./core-capture-liveness.ts";
+import { installCoreCapturedCellBrands } from "./core-captured-cell-brand-facts.ts";
+import { analyzeCoreCapturedCellBrands } from "./core-captured-cell-brands.ts";
 import { deferCapturedAllocations } from "./core-captured-materialization.ts";
 import type { ConstructedCoreCompilation, CoreCompilation } from "./core-compilation.ts";
 import { CORE_LOOP_VERSIONING_PASSES } from "./core-control-flow-passes.ts";
@@ -262,6 +264,10 @@ export function optimizeCore(
 		installCoreGlobalSlotBrands(
 			compilation.program,
 			analyzeCoreGlobalSlotBrands(compilation.program, compilation.context),
+		);
+		installCoreCapturedCellBrands(
+			compilation.program,
+			analyzeCoreCapturedCellBrands(compilation.program, compilation.context),
 		);
 	}
 	measurePhase(

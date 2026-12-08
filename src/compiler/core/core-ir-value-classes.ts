@@ -1,5 +1,7 @@
 import { exactBuiltinCallDescriptor } from "../shared/builtin-registry.ts";
 import { getPrimordialCatalog } from "../shared/primordial-catalog-data.ts";
+import { coreCapturedCellBrands } from "./core-captured-cell-brand-facts.ts";
+import { coreInitializedCapturedReadMembership } from "./core-compilation.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { coreGlobalSlotBrands } from "./core-global-slot-facts.ts";
 import {
@@ -301,6 +303,17 @@ export function analyzeCoreValueClasses(
 	}
 	const fields = corePrivateFieldFacts(program);
 	const globals = coreGlobalSlotBrands(program);
+	const captured = coreCapturedCellBrands(program);
+	const initializedReads =
+		captured === undefined || context === undefined
+			? undefined
+			: coreInitializedCapturedReadMembership(context);
+	const capturedBrand = (load: CoreInstructionId): CoreExactHeapBrand | undefined => {
+		if (initializedReads === undefined) return undefined;
+		const attributes = fn.instructionAttributes(load);
+		const cell = `${attributes.functionIndex as number}:${attributes.index as number}`;
+		return initializedReads.has(`${fn.id}:${cell}`) ? captured?.get(cell) : undefined;
+	};
 	const isArrayIntrinsic = (value: CoreValueId): boolean => {
 		const root = roots.get(value) ?? value;
 		if (fn.kernel.valueDefinitionKind(root) !== 1) return false;
@@ -329,7 +342,9 @@ export function analyzeCoreValueClasses(
 					? fields?.field(fn, fn.kernel.operandAt(operandStart + 1))?.brand
 					: opcode === Op.loadGlobal
 						? globals?.get(fn.instructionAttributes(instruction).index as number)
-						: undefined;
+						: opcode === Op.loadCaptured
+							? capturedBrand(instruction)
+							: undefined;
 		if (brand === undefined) continue;
 		const output = fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction));
 		brands.set(roots.get(output) ?? output, brand);

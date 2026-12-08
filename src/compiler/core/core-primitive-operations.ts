@@ -19,6 +19,7 @@ import {
 	CORE_CONTROL_FLOW_BUNDLE_ANALYSIS,
 	coreTerminatorInput,
 } from "./core-ir-control-flow.ts";
+import { CORE_LOCAL_FACT_BUNDLE_ANALYSIS } from "./core-ir-provenance.ts";
 import { CORE_LOCAL_VALUE_KIND_ANALYSIS } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
 import { coreBlockId, coreInstructionId, coreRepresentationCanWiden } from "./core-ir.ts";
@@ -360,7 +361,11 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 					["===", "!==", "==", "!="].includes(attributes.operator as string)
 				)
 					return true;
-				if (opcode === Op.loadPropertyStatic && !attributes.primitiveStringLength) {
+				if (
+					opcode === Op.loadPropertyStatic &&
+					!attributes.primitiveStringLength &&
+					!attributes.exactArrayLength
+				) {
 					const units = program.stringConstants[attributes.stringIndex as number];
 					if (
 						units?.length === 6 &&
@@ -375,7 +380,11 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 	stage: "memory",
 	requiredFunctionOpcodesAny: PRIMITIVE_OPERATION_CANDIDATES,
 	candidates: { dependencies: ["body"], opcodes: PRIMITIVE_OPERATION_CANDIDATES },
-	requiredAnalyses: [CORE_STATIC_VALUE_ANALYSIS, CORE_LOCAL_VALUE_KIND_ANALYSIS],
+	requiredAnalyses: [
+		CORE_STATIC_VALUE_ANALYSIS,
+		CORE_LOCAL_VALUE_KIND_ANALYSIS,
+		CORE_LOCAL_FACT_BUNDLE_ANALYSIS,
+	],
 	wakesOn: ["body", "cfg", "memoryEffects", "facts", "normalResults", "representations"],
 	changes: { cfg: true, calls: true, facts: true, representations: false },
 	budget: CORE_O2_PASS_BUDGETS["provenance-escape-scalar-replacement"],
@@ -439,11 +448,29 @@ export const lowerPrimitiveOperations: CoreFunctionPass = {
 				const attributes = fn.instructionAttributes(instruction);
 				if (
 					attributes.primitiveStringLength ||
+					attributes.exactArrayLength ||
 					analysis.string(attributes.stringIndex as number) !== "length"
 				)
 					continue;
 				const input = fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction)),
 					fact = analysis.queryAt(input, instruction);
+				// An exact Array brand rules out a Proxy, and an Array's `length` is a
+				// non-configurable own data property that no prototype or accessor can intercept.
+				if (
+					context
+						.analysis(CORE_LOCAL_FACT_BUNDLE_ANALYSIS)
+						.valueClasses.exactHeapBrand(input) === "Array"
+				) {
+					plans.push({
+						instruction,
+						operation: {
+							opcode: "loadPropertyStatic",
+							inputs: [input],
+							attributes: { ...attributes, exactArrayLength: true },
+						},
+					});
+					continue;
+				}
 				if (
 					(fact.kind === "known" && fact.brand === "string") ||
 					(kinds ??= context.analysis(CORE_LOCAL_VALUE_KIND_ANALYSIS)).kindMask(input) ===
