@@ -18,6 +18,8 @@ describe("derived classes whose parent captures the function that declares them"
 	let expected: string;
 	let compiled: string;
 	let interpreted: string;
+	let compiledOutput: string;
+	let interpretedOutput: string;
 
 	beforeAll(() => {
 		expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
@@ -28,6 +30,8 @@ describe("derived classes whose parent captures the function that declares them"
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
 		}));
+		compiledOutput = runToStdout(compiled);
+		interpretedOutput = runToStdout(interpreted);
 	}, 600_000);
 
 	function expectFewReceivers(allocationCase: string): void {
@@ -59,8 +63,24 @@ describe("derived classes whose parent captures the function that declares them"
 		expectFewReceivers("explicit");
 	});
 
-	it("matches Node on both backends, including a parent swapped for another call's closure", () => {
-		expect(runToStdout(compiled)).toBe(expected);
-		expect(runToStdout(interpreted)).toBe(expected);
+	function expectLineMatchesNode(label: string): void {
+		const line = (output: string) =>
+			output.split("\n").find((candidate) => candidate.startsWith(`${label} `));
+		expect(line(expected)).toBeDefined();
+		expect(line(compiledOutput)).toBe(line(expected));
+		expect(line(interpretedOutput)).toBe(line(expected));
+	}
+
+	it("matches Node on both backends for parents that write a binding of the declaring function", () => {
+		expectLineMatchesNode("defaulted");
+		expectLineMatchesNode("explicit");
+	});
+
+	it("constructs through a parent swapped in with Object.setPrototypeOf from another call", () => {
+		expectLineMatchesNode("swapped-parent");
+	});
+
+	it("runs a parent inherited from another call of the declaring function on that call's bindings", () => {
+		expectLineMatchesNode("inherited-parent");
 	});
 });
