@@ -1484,6 +1484,10 @@ interface DerivedConstructPlan {
 	readonly otherSuperSites: ReadonlySet<CoreInstructionId>;
 	/** Blocks the copy keeps: those after another super site are unreachable in it. */
 	readonly blocks: ReadonlySet<CoreBlockId>;
+	/** The code after the super call in order, when it runs as one path to a return. */
+	readonly afterInstructions?: ReadonlyArray<CoreInstructionId>;
+	/** The value that path returns. */
+	readonly afterReturn?: CoreValueId;
 }
 
 const SUPER_CONSTRUCT_OPCODES: ReadonlySet<string> = new Set([
@@ -1672,11 +1676,45 @@ function derivedConstructPlan(
 			return next !== undefined && next.every((successor) => visitAfter(successor));
 		};
 		if (!visitAfter(fn.instructionBlock(site), site)) return undefined;
+		const afterInstructions: Array<CoreInstructionId> = [];
+		const chain = new Set<CoreBlockId>();
+		let block = fn.instructionBlock(site);
+		let reached = false;
+		let linearAfter = false;
+		for (;;) {
+			for (const instruction of fn.bodyInstructionIds(block)) {
+				if (reached) afterInstructions.push(instruction);
+				else reached = instruction === site;
+			}
+			const terminator = fn.blockTerminator(block);
+			const kind = fn.instructionKind(terminator);
+			if (kind !== "jump") {
+				linearAfter = kind === "return" && chain.size === after.size;
+				break;
+			}
+			const next = successors(block)![0]!;
+			if (
+				chain.has(next) ||
+				!after.has(next) ||
+				fn.kernel.blockParameterCount(next) !== 0
+			)
+				break;
+			chain.add(next);
+			block = next;
+		}
 		return {
 			superSite: site,
 			superTarget: superTarget!,
 			otherSuperSites,
 			blocks,
+			...(linearAfter
+				? {
+						afterInstructions: Object.freeze(afterInstructions),
+						afterReturn: fn.kernel.operandAt(
+							fn.kernel.instructionOperandStart(fn.blockTerminator(block)),
+						),
+					}
+				: {}),
 		};
 	};
 	return compute();
@@ -2433,83 +2471,134 @@ function constructorReceiverStores(
 	inline: InlineTarget,
 ): ConstructorReceiverStores | undefined {
 	if (!inline.construction || !inline.linear) return undefined;
-	const fn = inline.function;
-	const receivers = new Set<CoreValueId>();
+	const segments = constructorReceiverSegmentStores(
+		program,
+		[{ function: inline.function, instructions: inline.instructions }],
+		inline.function.metadata.isClassConstructor,
+	);
+	return segments === undefined
+		? undefined
+		: { ...segments, stores: segments.stores[0]!, ownStores: segments.ownStores[0]! };
+}
+
+/** Code that runs on one receiver in order, such as a parent constructor's and then the
+ * rest of a derived one. */
+interface ConstructorReceiverSegment {
+	readonly function: CoreFunctionStore;
+	readonly instructions: ReadonlyArray<CoreInstructionId>;
+	/** Values that hold the receiver from the segment's start. */
+	readonly receivers?: ReadonlyArray<CoreValueId>;
+}
+
+interface ConstructorReceiverSegmentStores {
+	readonly stores: ReadonlyArray<
+		ReadonlyMap<CoreInstructionId, ConstructorReceiverStore>
+	>;
+	readonly ownStores: ReadonlyArray<ReadonlySet<CoreInstructionId>>;
+	readonly confined: boolean;
+	readonly disturbedAtEnd: boolean;
+}
+
+/**
+ * `constructorReceiverStores` over consecutive segments that share one receiver. A
+ * recheck reads the chain through `classConstructor`, the guarded callee's kind.
+ */
+function constructorReceiverSegmentStores(
+	program: CoreProgram,
+	segments: ReadonlyArray<ConstructorReceiverSegment>,
+	classConstructor: boolean,
+): ConstructorReceiverSegmentStores | undefined {
 	const ownKeys = new Set<number>();
-	const stores = new Map<CoreInstructionId, ConstructorReceiverStore>();
-	const ownStores = new Set<CoreInstructionId>();
+	const segmentStores = segments.map(
+		() => new Map<CoreInstructionId, ConstructorReceiverStore>(),
+	);
+	const segmentOwnStores = segments.map(() => new Set<CoreInstructionId>());
+	let storeCount = 0;
 	let disturbed = false;
 	let confined = true;
-	for (const instruction of inline.instructions) {
-		const opcode = fn.instructionOpcodeName(instruction);
-		const operands = materializeInstructionOperands(fn, instruction);
-		if (opcode === "loadThis") {
-			for (const output of materializeInstructionResults(fn, instruction)) {
-				// The materializing continuation rebinds exactly the receiver's own value.
-				if (fn.valueRepresentation(output) !== "boxed") return undefined;
-				receivers.add(output);
-			}
-			continue;
-		}
-		const stringIndex = fn.instructionAttributes(instruction).stringIndex;
-		if (operands.some((value) => receivers.has(value))) {
-			if (
-				opcode === "storePropertyStatic" &&
-				operands.length === 2 &&
-				receivers.has(operands[0]!) &&
-				!receivers.has(operands[1]!) &&
-				typeof stringIndex === "number"
-			) {
-				if (ownKeys.has(stringIndex)) {
-					ownStores.add(instruction);
-					continue;
+	for (const [index, segment] of segments.entries()) {
+		const fn = segment.function;
+		const receivers = new Set<CoreValueId>(segment.receivers);
+		const stores = segmentStores[index]!;
+		const ownStores = segmentOwnStores[index]!;
+		for (const instruction of segment.instructions) {
+			const opcode = fn.instructionOpcodeName(instruction);
+			const operands = materializeInstructionOperands(fn, instruction);
+			if (opcode === "loadThis") {
+				for (const output of materializeInstructionResults(fn, instruction)) {
+					// The materializing continuation rebinds exactly the receiver's own value.
+					if (fn.valueRepresentation(output) !== "boxed") return undefined;
+					receivers.add(output);
 				}
-				if (
-					constructorKeyIsNamed(program, stringIndex) &&
-					stores.size < 8 &&
-					(!disturbed || fn.metadata.isClassConstructor)
-				) {
-					stores.set(instruction, { stringIndex, recheck: disturbed });
-					ownKeys.add(stringIndex);
-					disturbed = false;
-					continue;
-				}
-			}
-			if (
-				opcode === "loadPropertyStatic" &&
-				operands.length === 1 &&
-				typeof stringIndex === "number" &&
-				ownKeys.has(stringIndex)
-			)
 				continue;
-			const [object, key, value] = operands;
-			if (
-				opcode === "defineProperty" &&
-				object !== undefined &&
-				receivers.has(object) &&
-				value !== undefined &&
-				!receivers.has(value) &&
-				key !== undefined &&
-				fn.kernel.valueDefinitionKind(key) === 1
-			) {
-				const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
-				const keyIndex = fn.instructionAttributes(definition).stringIndex;
-				if (
-					fn.instructionOpcodeName(definition) === "createString" &&
-					typeof keyIndex === "number"
-				) {
-					ownKeys.add(keyIndex);
-					continue;
-				}
 			}
-			confined = false;
-			break;
+			const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+			if (operands.some((value) => receivers.has(value))) {
+				if (
+					opcode === "storePropertyStatic" &&
+					operands.length === 2 &&
+					receivers.has(operands[0]!) &&
+					!receivers.has(operands[1]!) &&
+					typeof stringIndex === "number"
+				) {
+					if (ownKeys.has(stringIndex)) {
+						ownStores.add(instruction);
+						continue;
+					}
+					if (
+						constructorKeyIsNamed(program, stringIndex) &&
+						storeCount < 8 &&
+						(!disturbed || classConstructor)
+					) {
+						stores.set(instruction, { stringIndex, recheck: disturbed });
+						storeCount++;
+						ownKeys.add(stringIndex);
+						disturbed = false;
+						continue;
+					}
+				}
+				if (
+					opcode === "loadPropertyStatic" &&
+					operands.length === 1 &&
+					typeof stringIndex === "number" &&
+					ownKeys.has(stringIndex)
+				)
+					continue;
+				const [object, key, value] = operands;
+				if (
+					opcode === "defineProperty" &&
+					object !== undefined &&
+					receivers.has(object) &&
+					value !== undefined &&
+					!receivers.has(value) &&
+					key !== undefined &&
+					fn.kernel.valueDefinitionKind(key) === 1
+				) {
+					const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
+					const keyIndex = fn.instructionAttributes(definition).stringIndex;
+					if (
+						fn.instructionOpcodeName(definition) === "createString" &&
+						typeof keyIndex === "number"
+					) {
+						ownKeys.add(keyIndex);
+						continue;
+					}
+				}
+				confined = false;
+				break;
+			}
+			if (disturbsPrototypeChains(fn, instruction)) disturbed = true;
 		}
-		if (disturbsPrototypeChains(fn, instruction)) disturbed = true;
+		if (!confined) break;
 	}
-	return stores.size === 0
+	return storeCount === 0
 		? undefined
-		: { stores, ownStores, confined, disturbedAtEnd: disturbed };
+		: {
+				stores: segmentStores,
+				ownStores: segmentOwnStores,
+				confined,
+				disturbedAtEnd: disturbed,
+			};
 }
 
 interface DerivedConstructParts {
@@ -2539,12 +2628,109 @@ function derivedConstructParts(
 	return parent?.linear === true ? { plan, parent } : undefined;
 }
 
+interface DerivedReceiverStores {
+	readonly parent: ConstructorReceiverStores;
+	readonly derived: ConstructorReceiverStores;
+	/** The converted stores' keys in the order the two bodies run them. */
+	readonly layoutKeys: ReadonlyArray<number>;
+	/** Every own key the receiver has when the derived constructor returns. */
+	readonly fieldKeys: ReadonlyArray<number>;
+}
+
+/**
+ * The stores a derived construct's copy runs as definitions under one layout guard on
+ * the derived class: its receiver's chain starts at the derived prototype and covers the
+ * parent's keys too. A failed recheck resumes on a materialized receiver: in the parent's
+ * copy through the rest of both bodies, which run as one path, and in the derived body
+ * only from its returning block, where that resumption ends.
+ */
+function derivedReceiverStores(
+	program: CoreProgram,
+	inline: InlineTarget,
+	parts: DerivedConstructParts,
+): DerivedReceiverStores | undefined {
+	const { plan, parent } = parts;
+	if (
+		plan.afterInstructions === undefined ||
+		constructorReturnMode(parent.function, parent.returnValue) !== "receiver"
+	)
+		return undefined;
+	const bound = materializeInstructionResults(inline.function, plan.superSite);
+	const segments: ReadonlyArray<ConstructorReceiverSegment> = [
+		{ function: parent.function, instructions: parent.instructions },
+		{ function: inline.function, instructions: plan.afterInstructions, receivers: bound },
+	];
+	const stores = constructorReceiverSegmentStores(program, segments, true);
+	if (
+		stores === undefined ||
+		[...stores.stores[1]!].some(
+			([instruction, store]) =>
+				store.recheck &&
+				inline.function.instructionKind(
+					inline.function.blockTerminator(inline.function.instructionBlock(instruction)),
+				) !== "return",
+		)
+	)
+		return undefined;
+	const layoutKeys = stores.stores.flatMap((segment) =>
+		[...segment.values()].map((store) => store.stringIndex),
+	);
+	const fieldKeys: Array<number> = [];
+	for (const segment of segments) {
+		const fn = segment.function;
+		const receivers = new Set(segment.receivers);
+		for (const instruction of segment.instructions) {
+			const opcode = fn.instructionOpcodeName(instruction);
+			if (opcode === "loadThis") {
+				for (const output of materializeInstructionResults(fn, instruction))
+					receivers.add(output);
+				continue;
+			}
+			if (opcode !== "defineProperty") continue;
+			const [object, key] = materializeInstructionOperands(fn, instruction);
+			if (
+				object === undefined ||
+				key === undefined ||
+				!receivers.has(object) ||
+				fn.kernel.valueDefinitionKind(key) !== 1
+			)
+				continue;
+			const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
+			const stringIndex = fn.instructionAttributes(definition).stringIndex;
+			if (
+				fn.instructionOpcodeName(definition) === "createString" &&
+				typeof stringIndex === "number"
+			)
+				fieldKeys.push(stringIndex);
+		}
+	}
+	const segmentStores = (index: number): ConstructorReceiverStores => ({
+		stores: stores.stores[index]!,
+		ownStores: stores.ownStores[index]!,
+		confined: stores.confined,
+		disturbedAtEnd: stores.disturbedAtEnd,
+	});
+	return {
+		parent: segmentStores(0),
+		derived: segmentStores(1),
+		layoutKeys: Object.freeze(layoutKeys),
+		fieldKeys: Object.freeze([...fieldKeys, ...layoutKeys]),
+	};
+}
+
 /** Whether `guardBaseConstructorLayout` would let a guarded inline of this constructor
  * run stores as definitions or replace its receiver with scalars. */
 function constructorLayoutGuardConverts(
 	program: CoreProgram,
+	caller: CoreFunctionStore,
 	inline: InlineTarget,
 ): boolean {
+	if (inline.function.metadata.isDerivedConstructor) {
+		const parts = derivedConstructParts(program, caller, inline);
+		return (
+			parts !== undefined && derivedReceiverStores(program, inline, parts) !== undefined
+		);
+	}
 	return (
 		scalarConstructorLayout(program, inline) !== undefined ||
 		constructorReceiverStores(program, inline) !== undefined
@@ -2636,13 +2822,7 @@ function guardedConstructorConsumerDuplication(
 	result: CoreValueId | undefined,
 	instanceMethodHints: CoreInstanceMethodHints,
 ): number {
-	// A derived receiver only exists inside its parent's copy, where no consumer plan reaches.
-	if (
-		inline === undefined ||
-		result === undefined ||
-		inline.function.metadata.isDerivedConstructor
-	)
-		return 0;
+	if (inline === undefined || result === undefined) return 0;
 	const block = fn.instructionBlock(site);
 	const terminator = fn.blockTerminator(block);
 	if (fn.instructionKind(terminator) === "guard") return 0;
@@ -2653,6 +2833,16 @@ function guardedConstructorConsumerDuplication(
 		instruction = fn.instructionNext(instruction)
 	)
 		tail.push(instruction);
+	if (inline.function.metadata.isDerivedConstructor) {
+		const parts = derivedConstructParts(program, fn, inline);
+		const stores =
+			parts === undefined ? undefined : derivedReceiverStores(program, inline, parts);
+		const plan =
+			stores === undefined
+				? undefined
+				: constructorFieldConsumerPlan(fn, tail, result, terminator, stores.fieldKeys);
+		return plan?.prefix.length ?? 0;
+	}
 	const layout = scalarConstructorLayout(program, inline);
 	const scalarPlan =
 		layout === undefined
@@ -3498,7 +3688,7 @@ function offerFunctionCandidates(
 			guardedTarget ||
 			(inline?.construction === true &&
 				constructorConsumers > 0 &&
-				constructorLayoutGuardConverts(program, inline));
+				constructorLayoutGuardConverts(program, fn, inline));
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
 			(globalTargetUses.get(target) ?? 0) < 2;
@@ -5315,24 +5505,38 @@ function applyGuardedInline(
 		guarded &&
 		environmentGuard === undefined &&
 		derivedPlan === undefined;
-	const fieldKeys = fieldsInView ? constructorFieldKeys(program, inline) : undefined;
+	const derivedStores =
+		derivedParts !== undefined && guarded
+			? derivedReceiverStores(program, inline, derivedParts)
+			: undefined;
+	const fieldKeys = fieldsInView
+		? constructorFieldKeys(program, inline)
+		: derivedStores?.fieldKeys;
 	const fieldStores = fieldsInView
 		? constructorReceiverStores(program, inline)
-		: undefined;
+		: derivedStores?.derived;
 	const fieldConsumerPlan =
 		fieldKeys === undefined
 			? undefined
-			: constructorFieldConsumers(
-					program,
-					caller,
-					inline,
-					fieldStores,
-					fieldKeys,
-					tail,
-					callResult,
-					originalTerminator,
-					coreInstanceMethodHints(program),
-				);
+			: derivedStores !== undefined
+				? constructorFieldConsumerPlan(
+						caller,
+						tail,
+						callResult,
+						originalTerminator,
+						derivedStores.fieldKeys,
+					)
+				: constructorFieldConsumers(
+						program,
+						caller,
+						inline,
+						fieldStores,
+						fieldKeys,
+						tail,
+						callResult,
+						originalTerminator,
+						coreInstanceMethodHints(program),
+					);
 	// A constructor that could have had a scalar receiver converts its stores only for
 	// consumers the fast path clones; without them its receiver escapes either way.
 	const receiverStores =
@@ -5343,11 +5547,12 @@ function applyGuardedInline(
 	const layoutKeys =
 		scalarLayout !== undefined && (scalarizedReceiver || receiverStoresElided)
 			? scalarLayout.keyStringIndices
-			: receiverStores === undefined
-				? undefined
-				: Object.freeze(
-						[...receiverStores.stores.values()].map((store) => store.stringIndex),
-					);
+			: (derivedStores?.layoutKeys ??
+				(receiverStores === undefined
+					? undefined
+					: Object.freeze(
+							[...receiverStores.stores.values()].map((store) => store.stringIndex),
+						)));
 	const handlerBlock = caller.kernel.blockHandlerBlock(block);
 	const handlerArguments: Array<CoreValueId> = [];
 	const handlerArgumentStart = caller.kernel.blockHandlerArgumentStart(block);
@@ -5963,7 +6168,7 @@ function applyGuardedInline(
 		);
 		receiver = object;
 		introduced += 2;
-		const current = constructed;
+		let current = constructed;
 		const parentPositions = inlineSourcePositions(
 			program,
 			editor,
@@ -5996,14 +6201,19 @@ function applyGuardedInline(
 			);
 			introduced++;
 		}
-		for (const parentBlock of derivedParent.blocks) {
-			for (const [parameter, incoming] of parentBlock.parameters) {
-				const value = parentValues.get(incoming);
-				if (value === undefined)
-					throw new Error("Validated super inline edge has no caller value");
-				parentValues.set(parameter, value);
-			}
-			for (const instruction of parentBlock.instructions)
+		const parentInstructions = derivedParent.blocks.flatMap((parentBlock) =>
+			parentBlock.instructions.map((instruction) => ({ parentBlock, instruction })),
+		);
+		for (const [index, { parentBlock, instruction }] of parentInstructions.entries()) {
+			if (parentBlock.instructions[0] === instruction)
+				for (const [parameter, incoming] of parentBlock.parameters) {
+					const value = parentValues.get(incoming);
+					if (value === undefined)
+						throw new Error("Validated super inline edge has no caller value");
+					parentValues.set(parameter, value);
+				}
+			const store = derivedStores?.parent.stores.get(instruction);
+			if (store === undefined) {
 				emitInlineInstruction(
 					current,
 					instruction,
@@ -6013,6 +6223,102 @@ function applyGuardedInline(
 					mappedArguments,
 					parentPositions,
 				);
+				if (derivedStores === undefined) continue;
+				const opcode = derivedParent.function.instructionOpcodeName(instruction);
+				const [target, key, value] = materializeInstructionOperands(
+					derivedParent.function,
+					instruction,
+				);
+				if (
+					opcode === "defineProperty" &&
+					target !== undefined &&
+					key !== undefined &&
+					value !== undefined &&
+					parentValues.get(target) === object
+				)
+					receiverDefinitions.push({
+						key: parentValues.get(key)!,
+						value: parentValues.get(value)!,
+					});
+				if (derivedStores.parent.ownStores.has(instruction)) {
+					const ownKey = editor.appendInstruction(current, "createString", [], {
+						attributes: {
+							stringIndex:
+								derivedParent.function.instructionAttributes(instruction).stringIndex,
+						},
+						sourcePosition: parentPositions.get(instruction),
+					}).outputs[0]!;
+					introduced++;
+					receiverDefinitions.push({ key: ownKey, value: parentValues.get(key!)! });
+				}
+				continue;
+			}
+			if (store.recheck)
+				current = recheckReceiverLayout(current, (materialized, materializedObject) => {
+					const plan = derivedPlan;
+					if (plan.afterInstructions === undefined || plan.afterReturn === undefined)
+						throw new Error("Validated derived recheck has no continuation");
+					const materializedParent = new Map(parentValues);
+					for (const [key, value] of materializedParent)
+						if (value === object) materializedParent.set(key, materializedObject);
+					for (const remaining of parentInstructions.slice(index))
+						emitInlineInstruction(
+							materialized,
+							remaining.instruction,
+							materializedParent,
+							materializedObject,
+							derivedParent,
+							mappedArguments,
+							parentPositions,
+						);
+					const materializedValues = new Map(values);
+					const bound = materializeInstructionResults(inline.function, site)[0];
+					if (bound !== undefined)
+						materializedValues.set(
+							bound,
+							bridgeValue(
+								materialized,
+								materializedObject,
+								inline.function.valueRepresentation(bound),
+								position,
+							),
+						);
+					for (const remaining of plan.afterInstructions)
+						emitInlineInstruction(
+							materialized,
+							remaining,
+							materializedValues,
+							materializedObject,
+						);
+					emitReturn(
+						materialized,
+						plan.afterReturn,
+						materializedObject,
+						materializedValues,
+						false,
+					);
+				});
+			const [stored, value] = materializeInstructionOperands(
+				derivedParent.function,
+				instruction,
+			);
+			const mappedValue = value === undefined ? undefined : parentValues.get(value);
+			if (
+				stored === undefined ||
+				parentValues.get(stored) !== object ||
+				mappedValue === undefined
+			)
+				throw new Error("Validated parent receiver store has no caller value");
+			const key = editor.appendInstruction(current, "createString", [], {
+				attributes: { stringIndex: store.stringIndex },
+				sourcePosition: parentPositions.get(instruction),
+			}).outputs[0]!;
+			editor.appendInstruction(current, "defineProperty", [object, key, mappedValue], {
+				attributes: { enumerable: true },
+				sourcePosition: parentPositions.get(instruction),
+			});
+			introduced += 2;
+			receiverDefinitions.push({ key, value: mappedValue });
 		}
 		const returnMode = constructorReturnMode(
 			derivedParent.function,
@@ -6108,7 +6414,20 @@ function applyGuardedInline(
 						if (value === receiver) materializedValues.set(key, object);
 					for (const remaining of inlineBlock.instructions.slice(position))
 						emitInlineInstruction(materialized, remaining, materializedValues, object);
-					emitReturn(materialized, inline.returnValue, object, materializedValues, false);
+					// A derived copy rechecks only in its returning block.
+					const terminator = coreTerminatorInput(
+						inline.function,
+						inline.function.blockTerminator(inlineBlock.id),
+					);
+					emitReturn(
+						materialized,
+						derivedPlan !== undefined && terminator.kind === "return"
+							? terminator.value
+							: inline.returnValue,
+						object,
+						materializedValues,
+						false,
+					);
 				});
 			const [object, value] = materializeInstructionOperands(
 				inline.function,

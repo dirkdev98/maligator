@@ -594,6 +594,42 @@ function parentSetterInstalledMidLoop(n) {
 	return [total, parentTrapped];
 }
 
+let derivedArmAt = -1;
+let derivedTrapped = 0;
+function armDerivedSetter(index) {
+	if (index === derivedArmAt)
+		Object.defineProperty(ArmedDerived.prototype, "late", {
+			get() {
+				return -5;
+			},
+			set(value) {
+				derivedTrapped += value;
+			},
+			configurable: true,
+		});
+	return index & 7;
+}
+class ArmedBase {
+	constructor(index) {
+		this.early = armDerivedSetter(index);
+		this.late = index & 3;
+	}
+}
+class ArmedDerived extends ArmedBase {
+	extra = 1;
+	constructor(index) {
+		super(index);
+		this.value = this.early + this.late + this.extra;
+	}
+}
+
+function derivedSetterInstalledInParent(n) {
+	derivedArmAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new ArmedDerived(i).value) | 0;
+	return [total, derivedTrapped];
+}
+
 class ReplacingBase {
 	constructor(index) {
 		if ((index & 7) === 0) return { replaced: index };
@@ -669,6 +705,7 @@ const allocationCases = {
 	"held-settled": (n) => heldSettledScenario(n, -1, -1)[0],
 	"switched-settled": (n) => switchedSettledScenario(n, -1)[0],
 	"stored-unread": storedUnread,
+	derived: derivedFields,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -702,6 +739,7 @@ if (allocationCase !== undefined) {
 	console.log("derived", derivedFields(count));
 	console.log("parent-swapped", parentSwappedMidLoop(count));
 	console.log("parent-setter", parentSetterInstalledMidLoop(count).join());
+	console.log("setter-in-parent", derivedSetterInstalledInParent(count).join());
 	console.log("derived-returns", derivedReturns(count).join());
 }
 

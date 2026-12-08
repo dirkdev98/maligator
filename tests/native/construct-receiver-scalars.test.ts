@@ -56,12 +56,6 @@ describe("class instances that only their own fields observe", () => {
 		expect(allocating).toEqual([]);
 	});
 
-	it("constructs a derived instance inside the caller of its constructor", () => {
-		expect(functionOpcodes(programImage, "derivedFields")).toContain(
-			"CREATE_BASE_CONSTRUCT_RECEIVER",
-		);
-	});
-
 	function expectFewReceivers(allocationCase: string): void {
 		const invocation = resolveHarnessExecutionInvocation(compiled);
 		const result = spawnSync(invocation.executable, invocation.args, {
@@ -113,6 +107,10 @@ describe("class instances that only their own fields observe", () => {
 
 	it("allocates no receiver for an instance stored to a module binding nothing reads", () => {
 		expectFewReceivers("stored-unread");
+	});
+
+	it("allocates no receiver for a derived instance read only through its fields", () => {
+		expectFewReceivers("derived");
 	});
 
 	it("matches Node on both backends, including escaping and early-read instances", () => {
