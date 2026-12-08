@@ -8220,7 +8220,14 @@ bool mal_vm_guard_base_constructor_layout(
             .kind = MAL_KEY_STRING,
             .value = mal_value_from_string(vm->string_constant_atoms[method_string_index]),
         };
-        MalPropertyLookup method = mal_object_get_own(prototype, method_key);
+        // A derived class inherits the method from its parent's prototype. The cache
+        // below depends on every object of the chain, so the holder is covered too.
+        MalPropertyLookup method = {0};
+        for (MalObject *cursor = prototype; cursor != nullptr && !method.present;
+             cursor = mal_object_prototype(cursor)) {
+            if (cursor->header.type != MAL_HEAP_OBJECT) return false;
+            method = mal_object_get_own(cursor, method_key);
+        }
         if (!method.present || (method.desc.flags & MAL_PROPERTY_ACCESSOR) ||
             !mal_vm_callee_has_index(vm, method.desc.value, method_function_index) ||
             !mal_vm_method_shares_constructor_scopes(

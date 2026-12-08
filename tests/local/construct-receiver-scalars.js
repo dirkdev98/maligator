@@ -824,6 +824,41 @@ function prefixedParentNotConstructor(n) {
 	return [thrown, prefixRuns];
 }
 
+class InheritedMethodBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+	weighted() {
+		return this.weight * 10 + this.value;
+	}
+}
+class InheritedMethod extends InheritedMethodBase {
+	constructor(index) {
+		super(index);
+		this.value = index & 7;
+	}
+}
+
+function inheritedMethodConsumers(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new InheritedMethod(i).weighted()) | 0;
+	return total;
+}
+
+function inheritedMethodReplacedMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1)
+			Object.defineProperty(InheritedMethodBase.prototype, "weighted", {
+				value() {
+					return -this.value;
+				},
+			});
+		total = (total + new InheritedMethod(i).weighted()) | 0;
+	}
+	return total;
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
@@ -836,6 +871,7 @@ const allocationCases = {
 	derived: derivedFields,
 	defaulted: defaultedFields,
 	prefixed: prefixedFields,
+	"inherited-method": inheritedMethodConsumers,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -880,6 +916,8 @@ if (allocationCase !== undefined) {
 		"prefix-parent-not-constructor",
 		prefixedParentNotConstructor(count).join(),
 	);
+	console.log("inherited-method", inheritedMethodConsumers(count));
+	console.log("inherited-method-replaced", inheritedMethodReplacedMidLoop(count));
 }
 
 // The module calls this writer before the binding's declaration runs, so it throws.

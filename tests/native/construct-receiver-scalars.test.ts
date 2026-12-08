@@ -121,6 +121,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("prefixed");
 	});
 
+	it("allocates no receiver for a derived instance that its parent's method consumes", () => {
+		expectFewReceivers("inherited-method");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);

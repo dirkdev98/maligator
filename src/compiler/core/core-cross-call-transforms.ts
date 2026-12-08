@@ -2429,6 +2429,51 @@ function constructorFieldConsumers(
 	);
 }
 
+/**
+ * Consumers of a derived construct's receiver that its field path clones into the fast
+ * path. The layout guard looks a consumed prototype method up from the derived
+ * prototype, so it proves one inherited from the parent's prototype as well.
+ */
+function derivedConstructorConsumers(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	inline: InlineTarget,
+	parts: DerivedConstructParts,
+	stores: DerivedReceiverStores,
+	tail: ReadonlyArray<CoreInstructionId>,
+	callResult: CoreValueId,
+	originalTerminator: CoreInstructionId,
+	instanceMethodHints: CoreInstanceMethodHints,
+): ConstructorConsumerPlan | undefined {
+	const returned = parts.plan.afterReturn;
+	const methodProvable =
+		stores.derived.confined &&
+		returned !== undefined &&
+		constructorReturnMode(inline.function, returned) === "receiver";
+	return (
+		(methodProvable
+			? constructorMethodConsumer(
+					program,
+					fn,
+					inline.function,
+					tail,
+					callResult,
+					stores.fieldKeys,
+					instanceMethodHints,
+					false,
+					true,
+				)
+			: undefined) ??
+		constructorFieldConsumerPlan(
+			fn,
+			tail,
+			callResult,
+			originalTerminator,
+			stores.fieldKeys,
+		)
+	);
+}
+
 function constructorConsumerPlan(
 	program: CoreProgram,
 	fn: CoreFunctionStore,
@@ -2937,9 +2982,19 @@ function guardedConstructorConsumerDuplication(
 		const stores =
 			parts === undefined ? undefined : derivedReceiverStores(program, inline, parts);
 		const plan =
-			stores === undefined
+			parts === undefined || stores === undefined
 				? undefined
-				: constructorFieldConsumerPlan(fn, tail, result, terminator, stores.fieldKeys);
+				: derivedConstructorConsumers(
+						program,
+						fn,
+						inline,
+						parts,
+						stores,
+						tail,
+						result,
+						terminator,
+						instanceMethodHints,
+					);
 		return plan?.prefix.length ?? 0;
 	}
 	const layout = scalarConstructorLayout(program, inline);
@@ -5617,13 +5672,17 @@ function applyGuardedInline(
 	const fieldConsumerPlan =
 		fieldKeys === undefined
 			? undefined
-			: derivedStores !== undefined
-				? constructorFieldConsumerPlan(
+			: derivedParts !== undefined && derivedStores !== undefined
+				? derivedConstructorConsumers(
+						program,
 						caller,
+						inline,
+						derivedParts,
+						derivedStores,
 						tail,
 						callResult,
 						originalTerminator,
-						derivedStores.fieldKeys,
+						coreInstanceMethodHints(program),
 					)
 				: constructorFieldConsumers(
 						program,
