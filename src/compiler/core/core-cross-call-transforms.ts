@@ -2741,8 +2741,10 @@ function constructorFieldKeys(
 		)
 			keys.push(stringIndex);
 	}
-	for (const store of constructorReceiverStores(program, inline)?.stores.values() ?? [])
-		keys.push(store.stringIndex);
+	const stores = constructorReceiverStores(program, inline);
+	for (const key of stores?.deferred?.keys ??
+		[...(stores?.stores.values() ?? [])].map((store) => store.stringIndex))
+		if (!keys.includes(key)) keys.push(key);
 	return keys.length === 0 ? undefined : keys;
 }
 
@@ -2763,6 +2765,26 @@ interface ConstructorReceiverStores {
 	readonly confined: boolean;
 	/** Code that could reshape the prototype chain ran after the last layout guard. */
 	readonly disturbedAtEnd: boolean;
+	readonly deferred?: DeferredReceiverStores;
+}
+
+/**
+ * How a branching constructor's converted stores run: each one only records its value,
+ * and its one returning block defines them all in `keys` order. Every path to that block
+ * stores the same keys in the same order, so a real run gives its receiver that order
+ * too, and the confined receiver cannot observe that its definitions come later. A
+ * block entered with recorded values takes them as parameters after its own, in its
+ * `entryKeys` order, so each key has one definition that dominates every read.
+ */
+interface DeferredReceiverStores {
+	readonly keys: ReadonlyArray<number>;
+	/** Every key a store records on some path, which a path that throws may add. */
+	readonly guardKeys: ReadonlyArray<number>;
+	readonly entryKeys: ReadonlyMap<CoreBlockId, ReadonlyArray<number>>;
+	/** The representation a recorded value takes across blocks. */
+	readonly representations: ReadonlyMap<number, CoreRepresentation>;
+	/** Reads of a recorded key, which take the recorded value. */
+	readonly reads: ReadonlySet<CoreInstructionId>;
 }
 
 function disturbsPrototypeChains(fn: CoreFunctionStore, instruction: CoreInstructionId) {
@@ -2801,7 +2823,8 @@ function constructorReceiverStores(
 	program: CoreProgram,
 	inline: InlineTarget,
 ): ConstructorReceiverStores | undefined {
-	if (!inline.construction || !inline.linear) return undefined;
+	if (!inline.construction) return undefined;
+	if (!inline.linear) return branchingReceiverStores(program, inline);
 	const segments = constructorReceiverSegmentStores(
 		program,
 		[{ function: inline.function, instructions: inline.instructions }],
@@ -2810,6 +2833,240 @@ function constructorReceiverStores(
 	return segments === undefined
 		? undefined
 		: { ...segments, stores: segments.stores[0]!, ownStores: segments.ownStores[0]! };
+}
+
+/**
+ * `constructorReceiverStores` for a base constructor whose body branches and joins
+ * again before its one return, under `DeferredReceiverStores`.
+ */
+function branchingReceiverStores(
+	program: CoreProgram,
+	inline: InlineTarget,
+): ConstructorReceiverStores | undefined {
+	const fn = inline.function;
+	if (
+		inline.loops ||
+		inline.returnValues.length !== 1 ||
+		inline.restArguments.size > 0 ||
+		fn.metadata.isDerivedConstructor
+	)
+		return undefined;
+	return deferredReceiverStores(program, fn, inline.blocks, {
+		block: fn.entry,
+		position: 0,
+		receivers: [],
+		disturbed: false,
+		definedKeys: new Set(),
+	});
+}
+
+/**
+ * The receiver stores of the blocks reachable from `start`, recorded under
+ * `DeferredReceiverStores`. Deferring needs the receiver confined on every path. A
+ * first store of a key after code that could reshape the chain checks the guard again;
+ * a store to a recorded key only replaces the value of an own writable data property,
+ * which runs no code. The receiver already defines `definedKeys` when `start` runs:
+ * reads of them stay loads, and a store to one keeps the generic path.
+ */
+function deferredReceiverStores(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	blocks: InlineTarget["blocks"],
+	start: {
+		readonly block: CoreBlockId;
+		readonly position: number;
+		readonly receivers: ReadonlyArray<CoreValueId>;
+		readonly disturbed: boolean;
+		readonly definedKeys: ReadonlySet<number>;
+	},
+): ConstructorReceiverStores | undefined {
+	const exits = new Map<
+		CoreBlockId,
+		{ readonly keys: ReadonlyArray<number>; readonly disturbed: boolean }
+	>();
+	const entryKeys = new Map<CoreBlockId, ReadonlyArray<number>>();
+	const incoming = new Map<CoreBlockId, Array<CoreBlockId>>();
+	const stores = new Map<CoreInstructionId, ConstructorReceiverStore>();
+	const reads = new Set<CoreInstructionId>();
+	const storedRepresentations = new Map<number, Set<CoreRepresentation>>();
+	const loadRepresentations = new Map<number, Set<CoreRepresentation>>();
+	const receivers = new Set<CoreValueId>(start.receivers);
+	const definedKeys = new Set(start.definedKeys);
+	const guardKeys: Array<number> = [];
+	let returned: { readonly block: CoreBlockId; readonly disturbed: boolean } | undefined;
+	let started = false;
+	// Blocks come in reverse postorder, so every predecessor of a block precedes it.
+	for (const { id: block, instructions } of blocks) {
+		started ||= block === start.block;
+		const predecessors = incoming.get(block) ?? [];
+		if (!started || (block !== start.block && predecessors.length === 0)) continue;
+		if (fn.kernel.blockHandlerBlock(block) !== undefined) return undefined;
+		let keys: Array<number> = [];
+		let disturbed = start.disturbed;
+		if (block !== start.block) {
+			keys = [...exits.get(predecessors[0]!)!.keys];
+			disturbed = false;
+			for (const predecessor of predecessors) {
+				const exit = exits.get(predecessor)!;
+				if (
+					exit.keys.length !== keys.length ||
+					exit.keys.some((key, index) => key !== keys[index])
+				)
+					return undefined;
+				disturbed ||= exit.disturbed;
+			}
+		}
+		entryKeys.set(block, Object.freeze([...keys]));
+		for (const instruction of block === start.block
+			? instructions.slice(start.position)
+			: instructions) {
+			const opcode = fn.instructionOpcodeName(instruction);
+			if (opcode === "loadThis") {
+				for (const output of materializeInstructionResults(fn, instruction)) {
+					if (fn.valueRepresentation(output) !== "boxed") return undefined;
+					receivers.add(output);
+				}
+				continue;
+			}
+			const operands = materializeInstructionOperands(fn, instruction);
+			if (operands.some((value) => receivers.has(value))) {
+				const [object, key, value] = operands;
+				// A field initializer defines its key before the body's first store, on
+				// every path, so it stays a definition that dominates the rest.
+				if (
+					opcode === "defineProperty" &&
+					block === start.block &&
+					keys.length === 0 &&
+					receivers.has(object!) &&
+					key !== undefined &&
+					value !== undefined &&
+					!receivers.has(value) &&
+					fn.kernel.valueDefinitionKind(key) === 1
+				) {
+					const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(key));
+					const keyIndex = fn.instructionAttributes(definition).stringIndex;
+					if (
+						fn.instructionOpcodeName(definition) === "createString" &&
+						typeof keyIndex === "number" &&
+						fn.instructionAttributes(instruction).privateArrayStore === undefined
+					) {
+						definedKeys.add(keyIndex);
+						continue;
+					}
+				}
+				const stringIndex = fn.instructionAttributes(instruction).stringIndex;
+				if (typeof stringIndex !== "number" || !receivers.has(operands[0]!))
+					return undefined;
+				if (
+					opcode === "storePropertyStatic" &&
+					operands.length === 2 &&
+					!receivers.has(operands[1]!) &&
+					!definedKeys.has(stringIndex)
+				) {
+					const recheck = disturbed && !keys.includes(stringIndex);
+					if (!keys.includes(stringIndex)) {
+						if (
+							(disturbed && !fn.metadata.isClassConstructor) ||
+							!constructorKeyIsNamed(program, stringIndex)
+						)
+							return undefined;
+						keys.push(stringIndex);
+						if (!guardKeys.includes(stringIndex)) guardKeys.push(stringIndex);
+						if (guardKeys.length + definedKeys.size > 8) return undefined;
+						disturbed = false;
+					}
+					stores.set(instruction, { stringIndex, recheck });
+					const stored = storedRepresentations.get(stringIndex) ?? new Set();
+					stored.add(fn.valueRepresentation(operands[1]!));
+					storedRepresentations.set(stringIndex, stored);
+					continue;
+				}
+				if (opcode === "loadPropertyStatic" && operands.length === 1) {
+					if (definedKeys.has(stringIndex)) continue;
+					if (!keys.includes(stringIndex)) return undefined;
+					const outputs = materializeInstructionResults(fn, instruction);
+					if (outputs.length !== 1) return undefined;
+					reads.add(instruction);
+					const loaded = loadRepresentations.get(stringIndex) ?? new Set();
+					loaded.add(fn.valueRepresentation(outputs[0]!));
+					loadRepresentations.set(stringIndex, loaded);
+					continue;
+				}
+				return undefined;
+			}
+			if (disturbsPrototypeChains(fn, instruction)) disturbed = true;
+		}
+		const terminator = fn.blockTerminator(block);
+		const kind = fn.instructionKind(terminator);
+		if (kind === "return") {
+			const value = fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator));
+			if (
+				returned !== undefined ||
+				(receivers.has(value) && constructorReturnMode(fn, value) !== "receiver")
+			)
+				return undefined;
+			returned = { block, disturbed };
+		} else if (kind === "jump" || kind === "branch" || kind === "switch") {
+			const edgeStart = fn.kernel.terminatorEdgeStart(terminator);
+			for (let index = 0; index < fn.kernel.terminatorEdgeCount(terminator); index++) {
+				const edge = edgeStart + index;
+				const argumentStart = fn.kernel.terminatorEdgeArgumentStart(edge);
+				for (
+					let offset = 0;
+					offset < fn.kernel.terminatorEdgeArgumentCount(edge);
+					offset++
+				)
+					if (receivers.has(fn.kernel.operandAt(argumentStart + offset)))
+						return undefined;
+				const next = fn.kernel.terminatorEdgeBlock(edge);
+				const list = incoming.get(next) ?? [];
+				if (!list.includes(block)) list.push(block);
+				incoming.set(next, list);
+			}
+			if (
+				kind !== "jump" &&
+				receivers.has(fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)))
+			)
+				return undefined;
+		} else if (kind !== "throw") return undefined;
+		exits.set(block, { keys, disturbed });
+	}
+	if (returned === undefined || stores.size === 0) return undefined;
+	const keys = exits.get(returned.block)!.keys;
+	const representations = new Map<number, CoreRepresentation>();
+	for (const key of guardKeys) {
+		const stored = [...(storedRepresentations.get(key) ?? [])];
+		const merged: CoreRepresentation =
+			stored.length === 1
+				? stored[0]!
+				: stored.every(
+							(representation) => representation === "i32" || representation === "f64",
+					  )
+					? "f64"
+					: "boxed";
+		if (
+			[...(loadRepresentations.get(key) ?? [])].some(
+				(loaded) =>
+					!canBridgeInlineResult(merged, loaded) ||
+					stored.some((representation) => !canBridgeInlineResult(representation, loaded)),
+			)
+		)
+			return undefined;
+		representations.set(key, merged);
+	}
+	return {
+		stores,
+		ownStores: new Set(),
+		confined: true,
+		disturbedAtEnd: returned.disturbed,
+		deferred: {
+			keys: Object.freeze([...keys]),
+			guardKeys: Object.freeze(guardKeys),
+			entryKeys,
+			representations,
+			reads,
+		},
+	};
 }
 
 /** Code that runs on one receiver in order, such as a parent constructor's and then the
@@ -5904,6 +6161,7 @@ function applyGuardedInline(
 		scalarLayout !== undefined && (scalarizedReceiver || receiverStoresElided)
 			? scalarLayout.keyStringIndices
 			: (derivedStores?.layoutKeys ??
+				receiverStores?.deferred?.guardKeys ??
 				(receiverStores === undefined
 					? undefined
 					: Object.freeze(
@@ -6030,6 +6288,8 @@ function applyGuardedInline(
 		}).outputs[0]!;
 	};
 	const clonedBlocks = new Map<CoreBlockId, CoreBlockId>([[inline.function.entry, fast]]);
+	const deferred = receiverStores?.deferred;
+	const deferredParameters = new Map<CoreBlockId, ReadonlyArray<CoreValueId>>();
 	if (!inline.linear) {
 		for (const inlineBlock of inline.blocks) {
 			if (
@@ -6042,15 +6302,27 @@ function applyGuardedInline(
 				{ length: inline.function.kernel.blockParameterCount(inlineBlock.id) },
 				(_, index) => inline.function.kernel.blockParameterValue(start + index),
 			);
-			const created = editor.createBlock(
-				parameters.map((value, index) => ({
+			const recorded = deferred?.entryKeys.get(inlineBlock.id) ?? [];
+			const created = editor.createBlock([
+				...parameters.map((value, index) => ({
 					representation: inline.function.valueRepresentation(value),
 					role: inline.function.blockParameterRole(
 						inline.function.kernel.blockParameterStart(inlineBlock.id) + index,
 					),
 				})),
-			);
+				...recorded.map((key) => ({
+					representation: deferred!.representations.get(key)!,
+				})),
+			]);
 			clonedBlocks.set(inlineBlock.id, created);
+			deferredParameters.set(
+				inlineBlock.id,
+				recorded.map((_, index) =>
+					caller.kernel.blockParameterValue(
+						caller.kernel.blockParameterStart(created) + parameters.length + index,
+					),
+				),
+			);
 			for (const [index, value] of parameters.entries())
 				values.set(
 					value,
@@ -6430,6 +6702,10 @@ function applyGuardedInline(
 	const recheckReceiverLayout = (
 		destination: CoreBlockId,
 		resume: (materialized: CoreBlockId, object: CoreValueId) => void,
+		definitions: ReadonlyArray<{
+			readonly key: CoreValueId;
+			readonly value: CoreValueId;
+		}> = receiverDefinitions,
 	): CoreBlockId => {
 		if (receiver === undefined || layoutKeys === undefined)
 			throw new Error("Validated receiver store has no guarded receiver");
@@ -6461,7 +6737,7 @@ function applyGuardedInline(
 			callerPosition,
 		);
 		introduced += 2;
-		for (const definition of receiverDefinitions) {
+		for (const definition of definitions) {
 			editor.appendInstruction(
 				materialized,
 				"defineProperty",
@@ -6774,6 +7050,89 @@ function applyGuardedInline(
 			);
 		return current;
 	};
+	// A failed recheck in a branching body materializes the receiver and runs the rest of
+	// the graph from the store on that object, as the generic construct would: a copy
+	// whose stores stay [[Set]] and whose reads stay loads.
+	const resumeDeferredReceiver = (
+		materialized: CoreBlockId,
+		object: CoreValueId,
+		from: CoreBlockId,
+		position: number,
+	): void => {
+		const resumed = new Map(values);
+		for (const [key, value] of resumed) if (value === receiver) resumed.set(key, object);
+		const copies = new Map<CoreBlockId, CoreBlockId>([[from, materialized]]);
+		const copyOf = (id: CoreBlockId): CoreBlockId => {
+			const known = copies.get(id);
+			if (known !== undefined) return known;
+			const start = inline.function.kernel.blockParameterStart(id);
+			const count = inline.function.kernel.blockParameterCount(id);
+			const created = editor.createBlock(
+				Array.from({ length: count }, (_, index) => ({
+					representation: inline.function.valueRepresentation(
+						inline.function.kernel.blockParameterValue(start + index),
+					),
+					role: inline.function.blockParameterRole(start + index),
+				})),
+			);
+			for (let index = 0; index < count; index++)
+				resumed.set(
+					inline.function.kernel.blockParameterValue(start + index),
+					caller.kernel.blockParameterValue(
+						caller.kernel.blockParameterStart(created) + index,
+					),
+				);
+			copies.set(id, created);
+			receiverBlocks.push(created);
+			return created;
+		};
+		let started = false;
+		for (const inlineBlock of inline.blocks) {
+			started ||= inlineBlock.id === from;
+			const destination = copies.get(inlineBlock.id);
+			if (!started || destination === undefined) continue;
+			for (const instruction of inlineBlock.instructions.slice(
+				inlineBlock.id === from ? position : 0,
+			))
+				emitInlineInstruction(destination, instruction, resumed, object);
+			const terminator = coreTerminatorInput(
+				inline.function,
+				inline.function.blockTerminator(inlineBlock.id),
+			);
+			const edge = (source: CoreEdge): CoreEdge => ({
+				block: copyOf(source.block),
+				arguments: source.arguments.map((value) => resumed.get(value)!),
+			});
+			if (terminator.kind === "return")
+				emitReturn(destination, terminator.value, object, resumed, false);
+			else if (terminator.kind === "jump")
+				editor.setTerminator(destination, { kind: "jump", edge: edge(terminator.edge) });
+			else if (terminator.kind === "branch")
+				editor.setTerminator(destination, {
+					kind: "branch",
+					condition: resumed.get(terminator.condition)!,
+					consequent: edge(terminator.consequent),
+					alternate: edge(terminator.alternate),
+				});
+			else if (terminator.kind === "switch")
+				editor.setTerminator(destination, {
+					kind: "switch",
+					discriminant: resumed.get(terminator.discriminant)!,
+					cases: terminator.cases.map((entry) => ({
+						value: entry.value,
+						edge: edge(entry.edge),
+					})),
+					default: edge(terminator.default),
+				});
+			else if (terminator.kind === "throw")
+				editor.setTerminator(destination, {
+					kind: "throw",
+					value: resumed.get(terminator.value)!,
+					sourcePosition: callerPosition,
+				});
+			else throw new Error("Validated inline graph has an unsupported terminator");
+		}
+	};
 	let linearTail = fast;
 	for (const inlineBlock of inline.blocks) {
 		if (derivedPlan?.blocks.has(inlineBlock.id) === false) continue;
@@ -6808,6 +7167,9 @@ function applyGuardedInline(
 			destination = holds;
 		}
 		let fellBack = false;
+		const recorded = new Map<number, CoreValueId>();
+		for (const [index, key] of (deferred?.entryKeys.get(inlineBlock.id) ?? []).entries())
+			recorded.set(key, deferredParameters.get(inlineBlock.id)![index]!);
 		for (const [position, instruction] of inlineBlock.instructions.entries()) {
 			if (derivedPlan?.restSpread?.skipped.has(instruction) === true) continue;
 			if (derivedPlan?.otherSuperSites.has(instruction) === true) {
@@ -6827,6 +7189,50 @@ function applyGuardedInline(
 				continue;
 			}
 			const store = receiverStores?.stores.get(instruction);
+			if (deferred !== undefined && store !== undefined) {
+				if (store.recheck) {
+					const definitions = [
+						...receiverDefinitions,
+						...[...recorded].map(([key, value]) => {
+							introduced++;
+							return {
+								key: editor.appendInstruction(destination, "createString", [], {
+									attributes: { stringIndex: key },
+									sourcePosition: callerPosition,
+								}).outputs[0]!,
+								value,
+							};
+						}),
+					];
+					const resumedBlock = inlineBlock;
+					destination = recheckReceiverLayout(
+						destination,
+						(materialized, object) =>
+							resumeDeferredReceiver(materialized, object, resumedBlock.id, position),
+						definitions,
+					);
+				}
+				const [, written] = materializeInstructionOperands(inline.function, instruction);
+				recorded.set(store.stringIndex, values.get(written!)!);
+				continue;
+			}
+			if (deferred?.reads.has(instruction) === true) {
+				const output = materializeInstructionResults(inline.function, instruction)[0]!;
+				const key = inline.function.instructionAttributes(instruction).stringIndex;
+				const value = typeof key === "number" ? recorded.get(key) : undefined;
+				if (value === undefined)
+					throw new Error("Validated deferred receiver read has no recorded value");
+				values.set(
+					output,
+					bridgeValue(
+						destination,
+						value,
+						inline.function.valueRepresentation(output),
+						sourcePositions.get(instruction),
+					),
+				);
+				continue;
+			}
 			if (store === undefined) {
 				emitInlineInstruction(destination, instruction, values, receiver);
 				const [object, key, value] = materializeInstructionOperands(
@@ -6922,10 +7328,43 @@ function applyGuardedInline(
 						);
 			const edge = (source: CoreEdge): CoreEdge => ({
 				block: clonedBlocks.get(source.block)!,
-				arguments: source.arguments.map((value) => values.get(value)!),
+				arguments: [
+					...source.arguments.map((value) => values.get(value)!),
+					...(deferred?.entryKeys.get(source.block) ?? []).map((key) =>
+						bridgeValue(
+							destination,
+							recorded.get(key)!,
+							deferred!.representations.get(key)!,
+							callerPosition,
+						),
+					),
+				],
 			});
-			if (terminator.kind === "return") emitReturn(destination, terminator.value);
-			else if (terminator.kind === "jump")
+			if (terminator.kind === "return") {
+				const definedBefore = receiverDefinitions.length;
+				for (const key of deferred?.keys ?? []) {
+					const keyValue = editor.appendInstruction(destination, "createString", [], {
+						attributes: { stringIndex: key },
+						sourcePosition: callerPosition,
+					}).outputs[0]!;
+					const value = recorded.get(key)!;
+					editor.appendInstruction(
+						destination,
+						"defineProperty",
+						[receiver!, keyValue, value],
+						{
+							attributes: { enumerable: true },
+							sourcePosition: callerPosition,
+						},
+					);
+					introduced += 2;
+					receiverDefinitions.push({ key: keyValue, value });
+				}
+				emitReturn(destination, terminator.value);
+				// A block copied later, such as one that throws, is not dominated by the
+				// returning block's definitions.
+				receiverDefinitions.length = definedBefore;
+			} else if (terminator.kind === "jump")
 				editor.setTerminator(destination, {
 					kind: "jump",
 					edge: edge(terminator.edge),
