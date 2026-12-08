@@ -5603,9 +5603,10 @@ export const resultConsumers: ReadonlyArray<ResultConsumer> = [
 // Consumers a choice drawn after all others puts in place of a non-plain consumer, like
 // `laterReadContexts`. Index 0 keeps the earlier consumer. A running total per result
 // type, which `ctxTotals[typeof value] += n` updates in a record the sample declares with
-// every type's key, stays out: it passed the warm slowdown bar on its own, because
-// Maligator updates a property of such a record at over twice Node's cost, through a
-// computed or a constant key alike.
+// every type's key, stays out: it passed both slowdown bars on its own on array
+// operations, at 2.8 to 4.7 times Node. Maligator folds `typeof` and updates the record
+// faster than Node only when it proves the result's type; for a number it can't prove,
+// such as an array's `length`, the computed key costs it 9 to 10 ns against 3 for Node.
 export const laterConsumers: ReadonlyArray<ResultConsumer> = [
 	resultConsumers[0]!,
 	{
