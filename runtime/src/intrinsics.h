@@ -18,9 +18,13 @@ typedef struct MalAsciiAtomCacheEntry {
 } MalAsciiAtomCacheEntry;
 
 #define MAL_STATIC_SLOT_CACHE_CAPACITY 1024
+/** Entries per set: two hot reads that hash to one set keep both positions. */
+#define MAL_STATIC_SLOT_CACHE_WAYS 2
 static_assert(
-    (MAL_STATIC_SLOT_CACHE_CAPACITY & (MAL_STATIC_SLOT_CACHE_CAPACITY - 1)) == 0,
-    "static slot cache capacity must be a power of two");
+    (MAL_STATIC_SLOT_CACHE_CAPACITY & (MAL_STATIC_SLOT_CACHE_CAPACITY - 1)) == 0 &&
+        (MAL_STATIC_SLOT_CACHE_WAYS & (MAL_STATIC_SLOT_CACHE_WAYS - 1)) == 0 &&
+        MAL_STATIC_SLOT_CACHE_WAYS <= MAL_STATIC_SLOT_CACHE_CAPACITY,
+    "static slot cache capacity and ways must be powers of two");
 
 /** Where a static runtime name sits in one shape; -1 records that the shape lacks it. */
 typedef struct MalStaticSlotCacheEntry {

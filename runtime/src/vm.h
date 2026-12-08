@@ -2737,9 +2737,17 @@ static inline MalBigInt *mal_vm_bigint_constant(const MalVm *vm, i32 index) {
     return &page[offset & (MAL_CONSTANT_PAGE_SIZE - 1)];
 }
 
-static inline u32 mal_static_slot_cache_index(const MalShape *shape, const byte *name) {
-    return (u32) ((((uptr) name ^ ((uptr) shape >> 4)) * 0x9E3779B97F4A7C15ull) >> 32) &
-        (MAL_STATIC_SLOT_CACHE_CAPACITY - 1);
+/**
+ * The first entry of the static slot cache set for `name` in `shape`. Both addresses
+ * come from the process layout, so which reads share a set differs between builds
+ * and platforms; the second way keeps one such pair from evicting each other.
+ */
+static inline MalStaticSlotCacheEntry *mal_static_slot_cache_set(
+    MalVm *vm, const MalShape *shape, const byte *name
+) {
+    u32 index = (u32) ((((uptr) name ^ ((uptr) shape >> 4)) * 0x9E3779B97F4A7C15ull) >> 32) &
+        (MAL_STATIC_SLOT_CACHE_CAPACITY - MAL_STATIC_SLOT_CACHE_WAYS);
+    return &vm->static_slot_cache[index];
 }
 
 /**
@@ -2752,15 +2760,17 @@ static inline MalPropertyLookup mal_object_get_own_static(
     MalVm *vm, const MalObject *object, const byte *name
 ) {
     const MalShape *shape = object->shape;
-    const MalStaticSlotCacheEntry *entry =
-        &vm->static_slot_cache[mal_static_slot_cache_index(shape, name)];
-    if (entry->name == name && entry->shape == shape && entry->index >= 0) {
-        const MalShapeProp *prop = &shape->props[entry->index];
-        return (MalPropertyLookup) {
-            .present = true,
-            .entry = nullptr,
-            .desc = mal_object_shaped_descriptor(object, prop),
-        };
+    const MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, name);
+    for (u32 way = 0; way < MAL_STATIC_SLOT_CACHE_WAYS; way++) {
+        const MalStaticSlotCacheEntry *entry = &set[way];
+        if (entry->name == name && entry->shape == shape && entry->index >= 0) {
+            const MalShapeProp *prop = &shape->props[entry->index];
+            return (MalPropertyLookup) {
+                .present = true,
+                .entry = nullptr,
+                .desc = mal_object_shaped_descriptor(object, prop),
+            };
+        }
     }
     return mal_object_get_own_static_resolve(vm, object, name);
 }

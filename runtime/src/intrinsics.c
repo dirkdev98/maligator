@@ -399,11 +399,15 @@ MalPropertyLookup mal_object_get_own_static_resolve(
     MalVm *vm, const MalObject *object, const byte *name
 ) {
     const MalShape *shape = object->shape;
-    MalStaticSlotCacheEntry *entry =
-        &vm->static_slot_cache[mal_static_slot_cache_index(shape, name)];
+    MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, name);
     // Shapes never change their props, but an overflow table can still hold the name.
     bool shape_only = mal_object_overflow(object) == nullptr || object->overflow_private_only;
-    if (entry->name == name && entry->shape == shape && (entry->index >= 0 || shape_only)) {
+    MalStaticSlotCacheEntry *existing = nullptr;
+    for (u32 way = 0; way < MAL_STATIC_SLOT_CACHE_WAYS; way++) {
+        MalStaticSlotCacheEntry *entry = &set[way];
+        if (entry->name != name || entry->shape != shape) continue;
+        existing = entry;
+        if (entry->index < 0 && !shape_only) break;
         if (entry->index < 0) return (MalPropertyLookup) {.present = false, .entry = nullptr};
         const MalShapeProp *prop = &shape->props[entry->index];
         return (MalPropertyLookup) {
@@ -415,7 +419,16 @@ MalPropertyLookup mal_object_get_own_static_resolve(
     MalKey key = mal_intrinsic_static_string_key(vm, name);
     if (object->header.type != MAL_HEAP_ARRAY_OBJECT && shape != mal_shape_dictionary_empty()) {
         i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
-        if (index >= 0 || shape_only) *entry = (MalStaticSlotCacheEntry) {name, shape, index};
+        if (index >= 0 || shape_only) {
+            // A new pair takes the first way and moves the previous one to the second.
+            if (existing == nullptr) {
+                for (u32 way = MAL_STATIC_SLOT_CACHE_WAYS - 1; way > 0; way--) {
+                    set[way] = set[way - 1];
+                }
+                existing = &set[0];
+            }
+            *existing = (MalStaticSlotCacheEntry) {name, shape, index};
+        }
     }
     return mal_object_get_own(object, key);
 }
