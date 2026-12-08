@@ -662,6 +662,50 @@ it("replays a var-hoisted, private-accessor, unrolled recipe with its recorded s
 	);
 });
 
+it("replays a class-static, derived-constructor recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		648208758,
+		[14, 5, 6, 14, 22, 0, 0, 0, 2, 2, 0, 0, 0, 0, 5, 1, 1, 0, 1, 0, 0, 10, 0, 3],
+	);
+	expect(program.shape).toBe("read in class-static, called via derived-constructor");
+	expect(digest(programText(program))).toBe(
+		"bbac1df0ff7c990afa677130ef8e2b7dc98edfb0ed732821087cd9fafe0fe45d",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"7dd88133012d310b60b6a7195363c996fe8f3d4174379fae5cbef58ed7ab7e35",
+	);
+});
+
+it("replays a block-function, derived-prefix, labeled-rows recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		2845525184,
+		[75, 0, 2, 40, 16, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 3, 0, 1, 0, 0, 0, 2, 11, 1, 0],
+	);
+	expect(program.shape).toBe(
+		"read in block-function, called via derived-prefix, in a labeled-rows loop",
+	);
+	expect(digest(programText(program))).toBe(
+		"05bd23cf796f151ca518d7823f4c4e876270145b9e2393406ec63fde7e577e3d",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"85e10cdcff6d7df2ef4e03c4aea68848193f989e783d8067c8f6c793b083dc06",
+	);
+});
+
+it("replays a derived-method, string-concat recipe with its recorded source and phase signature", () => {
+	const program = generate(
+		2858864944,
+		[40, 16, 0, 0, 18, 3, 0, 0, 1, 0, 0, 0, 5, 2, 5, 6, 5, 1, 0, 1, 1, 0, 0, 1, 12, 0, 3],
+	);
+	expect(program.shape).toBe("called via derived-method, with string-concat work");
+	expect(digest(programText(program))).toBe(
+		"8dcc55c96dae9c505548256427c04aa50dc7368ee370cdc53bcebcadd37734a9",
+	);
+	expect(perfSignature(program, "after")).toBe(
+		"4f7802cf5bfd3381d58b07ec7ecb18c2e1698a31663fd5826a8b8d2af2d2de84",
+	);
+});
+
 it("keeps every program size step within its ceiling", () => {
 	for (const [bound, step] of Object.entries(programSize))
 		expect(step, bound).toBeLessThanOrEqual(

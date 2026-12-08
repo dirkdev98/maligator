@@ -897,6 +897,21 @@ it.each([
 		behavior: "scales the index by the class's static field",
 		next: (work: number, i: number) => (work + 2 * (i & 7)) | 0,
 	},
+	{
+		name: "derived-constructor",
+		behavior: "adds the weight the base constructor assigns under each derived order",
+		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+	},
+	{
+		name: "derived-prefix",
+		behavior: "counts odd indices before super and adds the weight after it",
+		next: (work: number, i: number) => (work + (i & 1) + (i & 3) + 1) | 0,
+	},
+	{
+		name: "derived-method",
+		behavior: "adds the weight each derived item's inherited method reads back",
+		next: (work: number, i: number) => (work + (i & 3) + 1) | 0,
+	},
 ])("$behavior on every read called via a later $name path", ({ name, next }) => {
 	const rows = execute(laterShaped(1, name, completesEveryRead), [
 		"measure",

@@ -5171,9 +5171,16 @@ export const callPaths: ReadonlyArray<CallPath> = [
 
 // Call paths a choice drawn after all others puts in place of a non-plain call path, like
 // `laterReadContexts`. Index 0 keeps the earlier path. A constructor function called with
-// and without `new`, a derived constructor, `super` in an object literal method and a
-// generator delegating through `yield*` stay out: each passed the warm slowdown bar on
-// its own, because Maligator constructs and calls them several times slower than Node.
+// and without `new`, `super` in an object literal method and a generator delegating
+// through `yield*` stay out: each passed the warm slowdown bar on its own, because
+// Maligator constructs and calls them several times slower than Node.
+// So do a class that extends a derived class and a derived class whose base or own
+// constructor branches, at 32 to 49 ns per construct against 1 to 4 for Node, and a
+// derived class without a constructor of its own, which passed the warm bar on its own
+// at up to 4 times Node: its default constructor costs Maligator 27 ns per construct
+// when the case's function declares the class, against 4 at top level. `super(...rest)`
+// stays out because spreading the rest calls the array iterator, which an operation may
+// replace.
 // So does a helper that also stores into a static field of its class on every call, at 5
 // to 11 times Node, or reads a second one, at up to 3 times on a fresh binary: Maligator
 // loads and stores static fields through slower paths than Node's inline caches.
@@ -5379,6 +5386,84 @@ export const laterCallPaths: ReadonlyArray<CallPath> = [
 				)
 				.join("\n  "),
 		call: (_, part) => `ctxGauge${part}.run(i)`,
+	},
+	{
+		// The derived constructor reads only after `super` returns and adds the weight the
+		// base constructor assigned after the read, so a read that throws leaves `ctxWork`
+		// unchanged.
+		name: "derived-constructor",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxBaseOrder${i} {
+    constructor(index) {
+      this.weight = (index & 3) + 1;
+    }
+  }
+  class CtxOrder${i} extends CtxBaseOrder${i} {
+    constructor(index) {
+      super(index);
+      this.value = ${target}();
+      ctxWork = (ctxWork + this.weight) | 0;
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxOrder${part}(i).value`,
+	},
+	{
+		// The derived constructor counts odd indices before `super` and reads only after it
+		// returns, so a read that throws still adds the count but not the weight.
+		name: "derived-prefix",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxBaseStep${i} {
+    constructor(weight) {
+      this.weight = weight;
+    }
+  }
+  class CtxStep${i} extends CtxBaseStep${i} {
+    constructor(index) {
+      ctxWork = (ctxWork + (index & 1)) | 0;
+      super((index & 3) + 1);
+      this.value = ${target}();
+      ctxWork = (ctxWork + this.weight) | 0;
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxStep${part}(i).value`,
+	},
+	{
+		// The derived class inherits the method from its base, which reads back the field
+		// the derived constructor assigned, so a read that throws never reaches it and
+		// leaves `ctxWork` unchanged.
+		name: "derived-method",
+		work: true,
+		setup: (targets) =>
+			targets
+				.map(
+					(target, i) => `class CtxBaseItem${i} {
+    constructor(index) {
+      this.weight = (index & 3) + 1;
+    }
+    total() {
+      ctxWork = (ctxWork + this.weight) | 0;
+      return this.value;
+    }
+  }
+  class CtxItem${i} extends CtxBaseItem${i} {
+    constructor(index) {
+      super(index);
+      this.value = ${target}();
+    }
+  }`,
+				)
+				.join("\n  "),
+		call: (_, part) => `new CtxItem${part}(i).total()`,
 	},
 ];
 
