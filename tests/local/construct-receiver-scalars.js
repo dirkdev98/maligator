@@ -512,6 +512,154 @@ function storedUnread(n) {
 	return total;
 }
 
+class Base {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+	total() {
+		return this.weight + (this.extra ?? 0);
+	}
+}
+class Derived extends Base {
+	extra = 2;
+	constructor(index) {
+		super(index);
+		this.value = this.weight * this.extra + (index & 1);
+	}
+}
+
+function derivedFields(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new Derived(i).value) | 0;
+	return total;
+}
+
+class OtherBase {
+	constructor(index) {
+		this.weight = -index;
+		this.other = true;
+	}
+}
+class Reparented extends Base {
+	constructor(index) {
+		super(index);
+		this.value = this.weight + (this.other === true ? 100 : 0);
+	}
+}
+
+function parentSwappedMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) Object.setPrototypeOf(Reparented, OtherBase);
+		const swapped = new Reparented(i);
+		total = (total + swapped.value + (swapped instanceof Base ? 1 : 0)) | 0;
+	}
+	return total;
+}
+
+let parentArmAt = -1;
+let parentTrapped = 0;
+function armParentSetter(index) {
+	if (index === parentArmAt)
+		Object.defineProperty(TrapBase.prototype, "value", {
+			get() {
+				return -3;
+			},
+			set(value) {
+				parentTrapped += value;
+			},
+			configurable: true,
+		});
+	return index & 3;
+}
+class TrapBase {
+	constructor(index) {
+		this.weight = index & 1;
+	}
+}
+class TrapDerived extends TrapBase {
+	constructor(index) {
+		super(index);
+		this.value = armParentSetter(index);
+	}
+}
+
+function parentSetterInstalledMidLoop(n) {
+	parentArmAt = n >> 1;
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const trapped = new TrapDerived(i);
+		total = (total + trapped.value + trapped.weight) | 0;
+	}
+	return [total, parentTrapped];
+}
+
+class ReplacingBase {
+	constructor(index) {
+		if ((index & 7) === 0) return { replaced: index };
+		this.weight = index;
+	}
+}
+class OnReplaced extends ReplacingBase {
+	constructor(index) {
+		super(index);
+		this.value = (this.weight ?? 0) + (this.replaced ?? 0);
+	}
+}
+class ReturnsObject extends Base {
+	constructor(index) {
+		super(index);
+		if ((index & 3) === 0) return { value: -index };
+		this.value = this.weight;
+	}
+}
+class ReturnsPrimitive extends Base {
+	constructor(index) {
+		super(index);
+		this.value = index;
+		if (index % 5 === 0) return 7;
+	}
+}
+class Targets extends Base {
+	constructor(index) {
+		super(index);
+		this.value = new.target === Targets ? this.weight : -1;
+	}
+}
+class Branded extends Base {
+	#secret = 3;
+	constructor(index) {
+		super(index);
+		this.value = this.#secret + this.weight;
+	}
+	static has(object) {
+		return #secret in object;
+	}
+}
+
+function derivedReturns(n) {
+	let replaced = 0;
+	let returned = 0;
+	let thrown = 0;
+	let targets = 0;
+	let branded = 0;
+	for (let i = 0; i < n; i++) {
+		const instance = new OnReplaced(i);
+		replaced = (replaced + instance.value + (instance instanceof OnReplaced ? 1 : 0)) | 0;
+		returned = (returned + new ReturnsObject(i).value) | 0;
+		try {
+			returned = (returned + new ReturnsPrimitive(i).value) | 0;
+		} catch (error) {
+			if (error instanceof TypeError) thrown++;
+		}
+		targets =
+			(targets + new Targets(i).value + Reflect.construct(Targets, [i], Base).value) | 0;
+		const brand = new Branded(i);
+		branded = (branded + brand.value + (Branded.has(brand) ? 1 : 0) + brand.total()) | 0;
+	}
+	return [replaced, returned, thrown, targets, branded];
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
@@ -551,6 +699,10 @@ if (allocationCase !== undefined) {
 	console.log("switched-settled", switchedSettledScenario(count, -1).join());
 	console.log("switched-swapped", switchedSettledScenario(count, count >> 1).join());
 	console.log("stored-unread", storedUnread(count), work);
+	console.log("derived", derivedFields(count));
+	console.log("parent-swapped", parentSwappedMidLoop(count));
+	console.log("parent-setter", parentSetterInstalledMidLoop(count).join());
+	console.log("derived-returns", derivedReturns(count).join());
 }
 
 // The module calls this writer before the binding's declaration runs, so it throws.

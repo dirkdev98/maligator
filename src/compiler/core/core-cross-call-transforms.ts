@@ -75,7 +75,10 @@ import { planCoreCapturedPrefix } from "./core-captured-prefix-inline.ts";
 import type { CoreCapturedPrefix } from "./core-captured-prefix-inline.ts";
 import type { CoreCompilationContext } from "./core-compilation.ts";
 import { CORE_CONDITIONAL_VALUE_KIND_ANALYSIS } from "./core-conditional-value-kinds.ts";
-import { coreConstructorSlotReserve } from "./core-constructor-layout.ts";
+import {
+	CORE_MAX_SHAPED_OBJECT_SLOTS,
+	coreConstructorSlotReserve,
+} from "./core-constructor-layout.ts";
 import { CoreEditor } from "./core-editor.ts";
 import type { CoreNormalResultFacts } from "./core-editor.ts";
 import {
@@ -1130,7 +1133,9 @@ function inlineTarget(
 		fn.isAsync ||
 		(invocation === "call" && fn.metadata.isClassConstructor) ||
 		(invocation === "construct" &&
-			(!fn.metadata.hasPrototype || fn.metadata.isDerivedConstructor)) ||
+			(!fn.metadata.hasPrototype ||
+				(fn.metadata.isDerivedConstructor &&
+					derivedConstructPlan(program, target) === undefined))) ||
 		fn.metadata.capturedCount !== 0
 	)
 		return undefined;
@@ -1464,6 +1469,217 @@ function constructorReturnMode(
 	)
 		return "returned";
 	return "dynamic";
+}
+
+/**
+ * How a guarded inline of a derived class constructor runs its super call. The copy
+ * has no receiver before `superSite`, which constructs the parent's copy for the
+ * derived new.target and binds its result as `this`. A super call elsewhere means the
+ * class's [[Prototype]] changed since its definition; the copy then takes the generic
+ * construct, which is sound because nothing before any super call has an effect.
+ */
+interface DerivedConstructPlan {
+	readonly superSite: CoreInstructionId;
+	readonly superTarget: CoreFunctionId;
+	readonly otherSuperSites: ReadonlySet<CoreInstructionId>;
+	/** Blocks the copy keeps: those after another super site are unreachable in it. */
+	readonly blocks: ReadonlySet<CoreBlockId>;
+}
+
+const SUPER_CONSTRUCT_OPCODES: ReadonlySet<string> = new Set([
+	"constructSuper",
+	"constructSuperForward",
+	"constructSuperSpread",
+	"constructSuperExplicit",
+]);
+
+/**
+ * What the call graph proved about a derived constructor's values when candidates were
+ * discovered: super-call parents that are always one base constructor, and values that
+ * are always closures of one function, whose [[GetPrototypeOf]] runs no code. Value ids
+ * stay bound to their definitions while the function store lives, so the proofs hold
+ * through edits to the rest of the body, and the plan is rebuilt from the current body.
+ */
+interface DerivedConstructProofs {
+	readonly function: CoreFunctionStore;
+	readonly parents: ReadonlyMap<CoreValueId, CoreFunctionId>;
+	readonly closures: ReadonlySet<CoreValueId>;
+}
+
+// Each discovery resets this.
+const discoveredDerivedConstructs = new WeakMap<
+	CoreProgram,
+	Map<CoreFunctionId, DerivedConstructProofs>
+>();
+
+function discoverDerivedConstructProofs(
+	program: CoreProgram,
+	summaries: CoreProgramSummaries,
+	target: CoreFunctionId,
+): void {
+	let proofs = discoveredDerivedConstructs.get(program);
+	if (proofs === undefined) {
+		proofs = new Map();
+		discoveredDerivedConstructs.set(program, proofs);
+	}
+	const fn = program.function(target);
+	if (proofs.get(target)?.function === fn) return;
+	const parents = new Map<CoreValueId, CoreFunctionId>();
+	const closures = new Set<CoreValueId>();
+	const constructSuper = program.registry.get("constructSuper")?.id;
+	const loadPrototype = program.registry.get("loadPrototype")?.id;
+	for (const opcode of [constructSuper, loadPrototype]) {
+		if (opcode === undefined) continue;
+		for (const instruction of fn.opcodeSites().instructions([opcode])) {
+			const value = materializeInstructionOperands(fn, instruction)[0];
+			if (value === undefined) continue;
+			const single = coreCalleeTargetsSingleFunction(
+				summaries.targets.targets(target, value),
+			);
+			if (single === undefined) continue;
+			if (opcode === loadPrototype) {
+				closures.add(value);
+				continue;
+			}
+			const metadata = program.function(single).metadata;
+			if (metadata.hasPrototype && !metadata.isDerivedConstructor)
+				parents.set(value, single);
+		}
+	}
+	proofs.set(target, { function: fn, parents, closures });
+}
+
+/**
+ * A derived return keeps `this` for `undefined`, so only an undefined or object
+ * completion stays exact without the TypeError of another primitive.
+ */
+function derivedReturnKeepsReceiver(fn: CoreFunctionStore, value: CoreValueId): boolean {
+	const mode = constructorReturnMode(fn, value);
+	if (mode === "returned") return true;
+	if (mode !== "receiver") return false;
+	let root = value;
+	for (;;) {
+		if (fn.kernel.valueDefinitionKind(root) !== 1) return false;
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(root));
+		const opcode = fn.instructionOpcodeName(definition);
+		if (opcode === "createUndefined" || opcode === "loadThis") return true;
+		if (opcode !== "move") return false;
+		root = materializeInstructionOperands(fn, definition)[0]!;
+	}
+}
+
+function derivedConstructPlan(
+	program: CoreProgram,
+	target: CoreFunctionId,
+): DerivedConstructPlan | undefined {
+	const fn = program.function(target);
+	const proofs = discoveredDerivedConstructs.get(program)?.get(target);
+	if (proofs?.function !== fn) return undefined;
+	const superTargetOf = (site: CoreInstructionId): CoreFunctionId | undefined =>
+		fn.instructionOpcodeName(site) === "constructSuper"
+			? proofs.parents.get(materializeInstructionOperands(fn, site)[0]!)
+			: undefined;
+	// Code before the super call reruns in the generic construct when the parent
+	// changed, so it may only read: the heritage and class bindings, a class's
+	// [[Prototype]], and their identity comparison.
+	const pure = (instruction: CoreInstructionId): boolean => {
+		const opcode = fn.instructionOpcodeName(instruction);
+		if (
+			INLINE_CODELESS_OPCODES.has(opcode) ||
+			opcode === "loadGlobal" ||
+			opcode === "move"
+		)
+			return true;
+		if (opcode === "binary") {
+			const operator = fn.instructionAttributes(instruction).operator;
+			return operator === "===" || operator === "!==";
+		}
+		return (
+			opcode === "loadPrototype" &&
+			proofs.closures.has(materializeInstructionOperands(fn, instruction)[0]!)
+		);
+	};
+	const successors = (block: CoreBlockId): Array<CoreBlockId> | undefined => {
+		const terminator = fn.blockTerminator(block);
+		const kind = fn.instructionKind(terminator);
+		if (kind !== "jump" && kind !== "branch") return undefined;
+		const start = fn.kernel.terminatorEdgeStart(terminator);
+		return Array.from({ length: fn.kernel.terminatorEdgeCount(terminator) }, (_, index) =>
+			fn.kernel.terminatorEdgeBlock(start + index),
+		);
+	};
+	const compute = (): DerivedConstructPlan | undefined => {
+		if (!fn.metadata.isDerivedConstructor || !fn.metadata.strict) return undefined;
+		let superSite: CoreInstructionId | undefined;
+		let superTarget: CoreFunctionId | undefined;
+		const otherSuperSites = new Set<CoreInstructionId>();
+		const blocks = new Set<CoreBlockId>();
+		const before = new Set<CoreBlockId>();
+		const active = new Set<CoreBlockId>();
+		const visitBefore = (block: CoreBlockId): boolean => {
+			if (active.has(block)) return false;
+			if (before.has(block)) return true;
+			before.add(block);
+			blocks.add(block);
+			active.add(block);
+			for (const instruction of fn.bodyInstructionIds(block)) {
+				const opcode = fn.instructionOpcodeName(instruction);
+				if (SUPER_CONSTRUCT_OPCODES.has(opcode)) {
+					const parent = superTargetOf(instruction);
+					if (parent !== undefined && superSite === undefined) {
+						superSite = instruction;
+						superTarget = parent;
+					} else otherSuperSites.add(instruction);
+					active.delete(block);
+					return true;
+				}
+				if (!pure(instruction)) return false;
+			}
+			const next = successors(block);
+			if (next === undefined || !next.every(visitBefore)) return false;
+			active.delete(block);
+			return true;
+		};
+		if (!visitBefore(fn.entry) || superSite === undefined) return undefined;
+		// Everything after the super call runs with `this` bound exactly once.
+		const site = superSite;
+		const after = new Set<CoreBlockId>();
+		const visitAfter = (block: CoreBlockId, from?: CoreInstructionId): boolean => {
+			if (from === undefined) {
+				if (after.has(block)) return true;
+				if (before.has(block)) return false;
+				after.add(block);
+				blocks.add(block);
+			}
+			let reached = from === undefined;
+			for (const instruction of fn.bodyInstructionIds(block)) {
+				if (!reached) {
+					reached = instruction === from;
+					continue;
+				}
+				if (SUPER_CONSTRUCT_OPCODES.has(fn.instructionOpcodeName(instruction)))
+					return false;
+			}
+			const terminator = fn.blockTerminator(block);
+			const kind = fn.instructionKind(terminator);
+			if (kind === "throw") return true;
+			if (kind === "return")
+				return derivedReturnKeepsReceiver(
+					fn,
+					fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)),
+				);
+			const next = successors(block);
+			return next !== undefined && next.every((successor) => visitAfter(successor));
+		};
+		if (!visitAfter(fn.instructionBlock(site), site)) return undefined;
+		return {
+			superSite: site,
+			superTarget: superTarget!,
+			otherSuperSites,
+			blocks,
+		};
+	};
+	return compute();
 }
 
 interface ScalarConstructorLayout {
@@ -2296,6 +2512,33 @@ function constructorReceiverStores(
 		: { stores, ownStores, confined, disturbedAtEnd: disturbed };
 }
 
+interface DerivedConstructParts {
+	readonly plan: DerivedConstructPlan;
+	/** The parent's copy, which runs where the derived constructor calls super(). */
+	readonly parent: InlineTarget;
+}
+
+function derivedConstructParts(
+	program: CoreProgram,
+	caller: CoreFunctionStore,
+	inline: InlineTarget,
+): DerivedConstructParts | undefined {
+	if (!inline.construction || !inline.function.metadata.isDerivedConstructor)
+		return undefined;
+	const plan = derivedConstructPlan(program, inline.function.id);
+	if (plan === undefined) return undefined;
+	const parent = inlineTarget(
+		program,
+		caller,
+		plan.superTarget,
+		"construct",
+		undefined,
+		undefined,
+		positionalArgumentCount(inline.function, plan.superSite),
+	);
+	return parent?.linear === true ? { plan, parent } : undefined;
+}
+
 /** Whether `guardBaseConstructorLayout` would let a guarded inline of this constructor
  * run stores as definitions or replace its receiver with scalars. */
 function constructorLayoutGuardConverts(
@@ -2393,7 +2636,13 @@ function guardedConstructorConsumerDuplication(
 	result: CoreValueId | undefined,
 	instanceMethodHints: CoreInstanceMethodHints,
 ): number {
-	if (inline === undefined || result === undefined) return 0;
+	// A derived receiver only exists inside its parent's copy, where no consumer plan reaches.
+	if (
+		inline === undefined ||
+		result === undefined ||
+		inline.function.metadata.isDerivedConstructor
+	)
+		return 0;
 	const block = fn.instructionBlock(site);
 	const terminator = fn.blockTerminator(block);
 	if (fn.instructionKind(terminator) === "guard") return 0;
@@ -3104,6 +3353,11 @@ function offerFunctionCandidates(
 			hintedTarget ??
 			(elementHints.length === 1 ? elementHints[0] : undefined);
 		if (target === undefined) continue;
+		if (
+			invocation === "construct" &&
+			program.function(target).metadata.isDerivedConstructor
+		)
+			discoverDerivedConstructProofs(program, summaries, target);
 		const accessor = summaries.summary(target)?.readAccessor;
 		let readAccessor =
 			readAccessors &&
@@ -4246,6 +4500,7 @@ export function discoverCoreCrossCallCandidates(
 	const fieldEntryNominees = nativeFieldEntryNominees(program, liveFunctions);
 	discoveredCapturedCellWrites.delete(program);
 	discoveredSingleActivations.delete(program);
+	discoveredDerivedConstructs.delete(program);
 	const singleActivations = () => {
 		let once = discoveredSingleActivations.get(program);
 		if (once === undefined) {
@@ -4955,16 +5210,28 @@ function applyGuardedInline(
 			positionalArgumentCount(caller, candidate.site),
 		);
 	if (inline === undefined) return undefined;
+	const derivedParts = derivedConstructParts(program, caller, inline);
 	if (
 		inline.construction &&
-		inline.function.metadata.strict !== caller.metadata.strict &&
-		inline.instructions.some((instruction) =>
-			[
-				"deleteProperty",
-				"storeProperty",
-				"storePropertyStatic",
-				"storeSuperProperty",
-			].includes(inline.function.instructionOpcodeName(instruction)),
+		inline.function.metadata.isDerivedConstructor &&
+		!derivedParts
+	)
+		return undefined;
+	const derivedPlan = derivedParts?.plan;
+	const derivedParent = derivedParts?.parent;
+	if (
+		inline.construction &&
+		[inline, ...(derivedParent === undefined ? [] : [derivedParent])].some(
+			(source) =>
+				source.function.metadata.strict !== caller.metadata.strict &&
+				source.instructions.some((instruction) =>
+					[
+						"deleteProperty",
+						"storeProperty",
+						"storePropertyStatic",
+						"storeSuperProperty",
+					].includes(source.function.instructionOpcodeName(instruction)),
+				),
 		)
 	)
 		return undefined;
@@ -5010,7 +5277,7 @@ function applyGuardedInline(
 	)
 		tail.push(instruction);
 	const candidateScalarLayout =
-		guarded && environmentGuard === undefined
+		guarded && environmentGuard === undefined && derivedPlan === undefined
 			? scalarConstructorLayout(program, inline)
 			: undefined;
 	const scalarLayout =
@@ -5046,7 +5313,8 @@ function applyGuardedInline(
 		!receiverStoresElided &&
 		inline.construction &&
 		guarded &&
-		environmentGuard === undefined;
+		environmentGuard === undefined &&
+		derivedPlan === undefined;
 	const fieldKeys = fieldsInView ? constructorFieldKeys(program, inline) : undefined;
 	const fieldStores = fieldsInView
 		? constructorReceiverStores(program, inline)
@@ -5089,7 +5357,9 @@ function applyGuardedInline(
 	const callAttributes = caller.instructionAttributes(candidate.site);
 	const callRefinement = caller.instructionEffectRefinement(candidate.site);
 	const fast = editor.createBlock();
-	const fallback = guarded ? editor.createBlock() : undefined;
+	// A derived copy also takes the generic construct when its parent changed.
+	const fallback =
+		guarded || derivedPlan !== undefined ? editor.createBlock() : undefined;
 	const joinValues = consumerPlan?.liveOut ?? [callResult];
 	const join = editor.createBlock(
 		joinValues.map((value) => ({
@@ -5201,7 +5471,11 @@ function applyGuardedInline(
 	const clonedBlocks = new Map<CoreBlockId, CoreBlockId>([[inline.function.entry, fast]]);
 	if (!inline.linear) {
 		for (const inlineBlock of inline.blocks) {
-			if (inlineBlock.id === inline.function.entry) continue;
+			if (
+				inlineBlock.id === inline.function.entry ||
+				derivedPlan?.blocks.has(inlineBlock.id) === false
+			)
+				continue;
 			const start = inline.function.kernel.blockParameterStart(inlineBlock.id);
 			const parameters = Array.from(
 				{ length: inline.function.kernel.blockParameterCount(inlineBlock.id) },
@@ -5246,7 +5520,12 @@ function applyGuardedInline(
 		values.set(parameter, created.outputs[0]!);
 		introduced++;
 	}
-	if (inline.construction && !receiverStoresElided && !scalarizedReceiver) {
+	if (
+		inline.construction &&
+		!receiverStoresElided &&
+		!scalarizedReceiver &&
+		derivedPlan === undefined
+	) {
 		// A guarded ordinary `new` makes the matched base constructor its own new.target.
 		receiver = appendConstructReceiver(
 			editor,
@@ -5385,32 +5664,41 @@ function applyGuardedInline(
 		instruction: CoreInstructionId,
 		valueMap: Map<CoreValueId, CoreValueId>,
 		thisValue: CoreValueId | undefined,
+		source: InlineTarget = inline,
+		sourceArguments: ReadonlyArray<CoreValueId> = arguments_,
+		positions: ReadonlyMap<CoreInstructionId, number | undefined> = sourcePositions,
 	): void => {
-		const opcode = inline.function.instructionOpcodeName(instruction);
-		const captured = inline.captureValues.get(instruction);
+		const opcode = source.function.instructionOpcodeName(instruction);
+		const captured = source.captureValues.get(instruction);
 		if (captured !== undefined) {
-			const output = materializeInstructionResults(inline.function, instruction)[0]!;
+			const output = materializeInstructionResults(source.function, instruction)[0]!;
 			valueMap.set(
 				output,
 				bridgeValue(
 					destination,
 					captured,
-					inline.function.valueRepresentation(output),
-					sourcePositions.get(instruction),
+					source.function.valueRepresentation(output),
+					positions.get(instruction),
 				),
 			);
 			return;
 		}
 		if (
+			source === inline &&
 			scalarLayout !== undefined &&
 			(scalarizedReceiver || receiverStoresElided) &&
 			scalarLayout.stores.has(instruction)
 		)
 			return;
-		if (opcode === "loadThis" && (scalarizedReceiver || receiverStoresElided)) return;
+		if (
+			source === inline &&
+			opcode === "loadThis" &&
+			(scalarizedReceiver || receiverStoresElided)
+		)
+			return;
 		if (opcode === "loadArgument") {
-			const output = materializeInstructionResults(inline.function, instruction)[0];
-			const index = inline.function.instructionAttributes(instruction).index;
+			const output = materializeInstructionResults(source.function, instruction)[0];
+			const index = source.function.instructionAttributes(instruction).index;
 			if (
 				output === undefined ||
 				typeof index !== "number" ||
@@ -5418,33 +5706,33 @@ function applyGuardedInline(
 				index < 0
 			)
 				throw new Error("Validated guarded inline argument snapshot is invalid");
-			const argument = arguments_[index];
+			const argument = sourceArguments[index];
 			if (argument !== undefined) {
 				valueMap.set(
 					output,
 					bridgeValue(
 						destination,
 						argument,
-						inline.function.valueRepresentation(output),
-						sourcePositions.get(instruction),
+						source.function.valueRepresentation(output),
+						positions.get(instruction),
 					),
 				);
 				return;
 			}
 			const created = editor.appendInstruction(destination, "createUndefined", [], {
-				sourcePosition: sourcePositions.get(instruction),
+				sourcePosition: positions.get(instruction),
 			});
 			valueMap.set(output, created.outputs[0]!);
 			introduced++;
 			return;
 		}
 		if (opcode === "loadArgumentCount") {
-			const output = materializeInstructionResults(inline.function, instruction)[0];
+			const output = materializeInstructionResults(source.function, instruction)[0];
 			if (output === undefined)
 				throw new Error("Validated guarded inline argument count is invalid");
 			const created = editor.appendInstruction(destination, "createNumber", [], {
-				attributes: { value: arguments_.length },
-				sourcePosition: sourcePositions.get(instruction),
+				attributes: { value: sourceArguments.length },
+				sourcePosition: positions.get(instruction),
 			});
 			valueMap.set(output, created.outputs[0]!);
 			introduced++;
@@ -5452,14 +5740,14 @@ function applyGuardedInline(
 		}
 		if (opcode === "loadStaticArgument") {
 			const [output, fallback] = materializeInstructionResults(
-				inline.function,
+				source.function,
 				instruction,
 			);
 			const [direct, unmade] = materializeInstructionOperands(
-				inline.function,
+				source.function,
 				instruction,
 			);
-			const index = inline.function.instructionAttributes(instruction).index;
+			const index = source.function.instructionAttributes(instruction).index;
 			const value = direct === undefined ? undefined : valueMap.get(direct);
 			const state = unmade === undefined ? undefined : valueMap.get(unmade);
 			if (
@@ -5468,7 +5756,7 @@ function applyGuardedInline(
 				value === undefined ||
 				state === undefined ||
 				typeof index !== "number" ||
-				index >= arguments_.length
+				index >= sourceArguments.length
 			)
 				throw new Error("Validated guarded inline static argument is invalid");
 			valueMap.set(
@@ -5476,15 +5764,15 @@ function applyGuardedInline(
 				bridgeValue(
 					destination,
 					value,
-					inline.function.valueRepresentation(output),
-					sourcePositions.get(instruction),
+					source.function.valueRepresentation(output),
+					positions.get(instruction),
 				),
 			);
 			valueMap.set(fallback, state);
 			return;
 		}
 		if (opcode === "loadNewTarget") {
-			const output = materializeInstructionResults(inline.function, instruction)[0];
+			const output = materializeInstructionResults(source.function, instruction)[0];
 			if (output === undefined)
 				throw new Error("Validated guarded inline new.target is unavailable");
 			valueMap.set(
@@ -5492,18 +5780,18 @@ function applyGuardedInline(
 				bridgeValue(
 					destination,
 					callee,
-					inline.function.valueRepresentation(output),
-					sourcePositions.get(instruction),
+					source.function.valueRepresentation(output),
+					positions.get(instruction),
 				),
 			);
 			return;
 		}
 		if (opcode === "loadThis") {
 			const output =
-				inline.function.kernel.instructionResultCount(instruction) === 0
+				source.function.kernel.instructionResultCount(instruction) === 0
 					? undefined
-					: inline.function.kernel.resultAt(
-							inline.function.kernel.instructionResultStart(instruction),
+					: source.function.kernel.resultAt(
+							source.function.kernel.instructionResultStart(instruction),
 						);
 			if (output === undefined || thisValue === undefined)
 				throw new Error("Validated guarded inline receiver is unavailable");
@@ -5512,40 +5800,40 @@ function applyGuardedInline(
 				bridgeValue(
 					destination,
 					thisValue,
-					inline.function.valueRepresentation(output),
-					sourcePositions.get(instruction),
+					source.function.valueRepresentation(output),
+					positions.get(instruction),
 				),
 			);
 			return;
 		}
-		const inputStart = inline.function.kernel.instructionOperandStart(instruction);
-		const inputCount = inline.function.kernel.instructionOperandCount(instruction);
+		const inputStart = source.function.kernel.instructionOperandStart(instruction);
+		const inputCount = source.function.kernel.instructionOperandCount(instruction);
 		const inputs: Array<CoreValueId | undefined> = [];
 		for (let index = 0; index < inputCount; index++)
-			inputs.push(valueMap.get(inline.function.kernel.operandAt(inputStart + index)));
+			inputs.push(valueMap.get(source.function.kernel.operandAt(inputStart + index)));
 		if (inputs.some((value) => value === undefined))
 			throw new Error("Validated guarded inline input has no caller value");
 		const forwarding =
 			opcode === "callRestArguments" || opcode === "constructRestArguments";
-		const outputs = materializeInstructionResults(inline.function, instruction);
+		const outputs = materializeInstructionResults(source.function, instruction);
 		const inserted = editor.appendInstruction(
 			destination,
 			opcode,
 			forwarding
-				? [...(inputs as ReadonlyArray<CoreValueId>), ...arguments_]
+				? [...(inputs as ReadonlyArray<CoreValueId>), ...sourceArguments]
 				: (inputs as ReadonlyArray<CoreValueId>),
 			{
 				outputCount: outputs.length,
 				outputRepresentations: outputs.map((value) =>
-					inline.function.valueRepresentation(value),
+					source.function.valueRepresentation(value),
 				),
 				attributes: {
 					...coreUnscopedInstructionAttributes(
-						inline.function.instructionAttributes(instruction),
+						source.function.instructionAttributes(instruction),
 					),
-					...(forwarding ? { sourceArgumentCount: arguments_.length } : {}),
+					...(forwarding ? { sourceArgumentCount: sourceArguments.length } : {}),
 				},
-				sourcePosition: sourcePositions.get(instruction),
+				sourcePosition: positions.get(instruction),
 			},
 		);
 		introduced++;
@@ -5557,6 +5845,14 @@ function applyGuardedInline(
 		readonly value: CoreValueId;
 	}> = [];
 	const receiverBlocks: Array<CoreBlockId> = [];
+	const receiverSlotReserve =
+		derivedParent === undefined
+			? coreConstructorSlotReserve(inline.function)
+			: Math.min(
+					coreConstructorSlotReserve(derivedParent.function) +
+						coreConstructorSlotReserve(inline.function),
+					CORE_MAX_SHAPED_OBJECT_SLOTS,
+				);
 	const layoutGuardAttributes = {
 		functionIndex: target,
 		...(consumerPlan?.method === undefined
@@ -5600,7 +5896,7 @@ function applyGuardedInline(
 			editor,
 			materialized,
 			callee,
-			coreConstructorSlotReserve(inline.function),
+			receiverSlotReserve,
 			callerPosition,
 		);
 		introduced += 2;
@@ -5616,16 +5912,161 @@ function applyGuardedInline(
 		resume(materialized, object);
 		return next;
 	};
+	const superBlocks: Array<CoreBlockId> = [];
+	// The parent's copy creates the receiver for this new.target, and its result is the
+	// `this` that the rest of the derived body reads.
+	const emitSuperConstruct = (
+		destination: CoreBlockId,
+		site: CoreInstructionId,
+	): CoreBlockId => {
+		if (
+			derivedPlan === undefined ||
+			derivedParent === undefined ||
+			fallback === undefined
+		)
+			throw new Error("Validated derived inline has no super plan");
+		const [parentOperand, ...superOperands] = materializeInstructionOperands(
+			inline.function,
+			site,
+		);
+		const parent = parentOperand === undefined ? undefined : values.get(parentOperand);
+		const superArguments = superOperands.map((value) => values.get(value));
+		if (parent === undefined || superArguments.some((value) => value === undefined))
+			throw new Error("Validated super call has no caller value");
+		const mappedArguments = superArguments as ReadonlyArray<CoreValueId>;
+		const position = sourcePositions.get(site);
+		const matches = editor.appendInstruction(
+			destination,
+			"guardFunctionIndex",
+			[parent],
+			{
+				outputRepresentations: ["boolean"],
+				attributes: { functionIndex: derivedPlan.superTarget },
+				sourcePosition: position,
+			},
+		).outputs[0]!;
+		const constructed = editor.createBlock();
+		superBlocks.push(constructed);
+		editor.setTerminator(destination, {
+			kind: "branch",
+			condition: matches,
+			consequent: { block: constructed, arguments: [] },
+			alternate: { block: fallback, arguments: [] },
+			sourcePosition: position,
+		});
+		const object = appendConstructReceiver(
+			editor,
+			constructed,
+			callee,
+			receiverSlotReserve,
+			position,
+		);
+		receiver = object;
+		introduced += 2;
+		const current = constructed;
+		const parentPositions = inlineSourcePositions(
+			program,
+			editor,
+			derivedPlan.superTarget,
+			position,
+			derivedParent.instructions,
+			derivedParent.function,
+		);
+		const parentValues = new Map<CoreValueId, CoreValueId>();
+		for (let index = 0; index < derivedParent.function.parameterCount; index++) {
+			const parameter = derivedParent.function.kernel.functionParameter(index);
+			const argument = mappedArguments[index];
+			if (argument !== undefined) {
+				parentValues.set(
+					parameter,
+					bridgeValue(
+						constructed,
+						argument,
+						derivedParent.function.valueRepresentation(parameter),
+						position,
+					),
+				);
+				continue;
+			}
+			parentValues.set(
+				parameter,
+				editor.appendInstruction(constructed, "createUndefined", [], {
+					sourcePosition: position,
+				}).outputs[0]!,
+			);
+			introduced++;
+		}
+		for (const parentBlock of derivedParent.blocks) {
+			for (const [parameter, incoming] of parentBlock.parameters) {
+				const value = parentValues.get(incoming);
+				if (value === undefined)
+					throw new Error("Validated super inline edge has no caller value");
+				parentValues.set(parameter, value);
+			}
+			for (const instruction of parentBlock.instructions)
+				emitInlineInstruction(
+					current,
+					instruction,
+					parentValues,
+					object,
+					derivedParent,
+					mappedArguments,
+					parentPositions,
+				);
+		}
+		const returnMode = constructorReturnMode(
+			derivedParent.function,
+			derivedParent.returnValue,
+		);
+		let bound =
+			returnMode === "receiver" ? object : parentValues.get(derivedParent.returnValue);
+		if (bound === undefined) throw new Error("Validated super inline has no result");
+		if (returnMode === "dynamic") {
+			bound = editor.appendInstruction(current, "baseConstructResult", [object, bound], {
+				outputRepresentations: ["boxed"],
+				sourcePosition: position,
+			}).outputs[0]!;
+			introduced++;
+		}
+		receiver = bound;
+		const output = materializeInstructionResults(inline.function, site)[0];
+		if (output !== undefined)
+			values.set(
+				output,
+				bridgeValue(
+					current,
+					bound,
+					inline.function.valueRepresentation(output),
+					position,
+				),
+			);
+		return current;
+	};
 	let linearTail = fast;
 	for (const inlineBlock of inline.blocks) {
-		let destination = inline.linear ? fast : clonedBlocks.get(inlineBlock.id)!;
+		if (derivedPlan?.blocks.has(inlineBlock.id) === false) continue;
+		let destination = inline.linear ? linearTail : clonedBlocks.get(inlineBlock.id)!;
 		for (const [parameter, incoming] of inlineBlock.parameters) {
 			const value = values.get(incoming);
 			if (value === undefined)
 				throw new Error("Validated guarded inline edge has no caller value");
 			values.set(parameter, value);
 		}
+		let fellBack = false;
 		for (const [position, instruction] of inlineBlock.instructions.entries()) {
+			if (derivedPlan?.otherSuperSites.has(instruction) === true) {
+				editor.setTerminator(destination, {
+					kind: "jump",
+					edge: { block: fallback!, arguments: [] },
+					sourcePosition: callerPosition,
+				});
+				fellBack = true;
+				break;
+			}
+			if (instruction === derivedPlan?.superSite) {
+				destination = emitSuperConstruct(destination, instruction);
+				continue;
+			}
 			const store = receiverStores?.stores.get(instruction);
 			if (store === undefined) {
 				emitInlineInstruction(destination, instruction, values, receiver);
@@ -5697,6 +6138,7 @@ function applyGuardedInline(
 			introduced += 2;
 			receiverDefinitions.push({ key, value: mappedValue });
 		}
+		if (fellBack) continue;
 		if (inline.linear) linearTail = destination;
 		if (!inline.linear) {
 			const terminator = coreTerminatorInput(
@@ -5786,7 +6228,7 @@ function applyGuardedInline(
 			if (next !== fast) ownerChecks.push(next);
 			checked = next;
 		}
-	} else if (fallback !== undefined) {
+	} else if (fallback !== undefined && guarded) {
 		const guard = editor.appendInstruction(
 			block,
 			layoutKeys === undefined ? "guardFunctionIndex" : "guardBaseConstructorLayout",
@@ -5816,6 +6258,7 @@ function applyGuardedInline(
 			...clonedBlocks.values(),
 			...ownerChecks,
 			...receiverBlocks,
+			...superBlocks,
 			join,
 			...(fallback === undefined ? [] : [fallback]),
 		])
@@ -5845,9 +6288,10 @@ function applyGuardedInline(
 		blocksIntroduced:
 			clonedBlocks.size +
 			1 +
-			(guarded ? 1 : 0) +
+			(fallback === undefined ? 0 : 1) +
 			ownerChecks.length +
-			receiverBlocks.length,
+			receiverBlocks.length +
+			superBlocks.length,
 	};
 }
 
