@@ -127,6 +127,18 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
+- [ ] Build production output with a clang profile (PGO). A profile trained on the
+      small self-compile input and the in-process Express benchmark, applied to both
+      the runtime and the generated C, cut the full self-compile's wall time 12.7%
+      (81.2 to 70.9 s) and its cycles 12.8%, and raised Express throughput 28%. The
+      runtime's share alone gave 6.4% and 22.5%, and left javascript-v1, which was not
+      in the training set, unchanged. Start with a runtime profile trained in CI on
+      the benchmark set, passed with `-fprofile-instr-use` when production builds
+      compile the embedded runtime sources. The indexed profile format and function
+      hashes follow the LLVM version, so cover Apple clang, LLVM clang and `zig cc`,
+      and build without the profile when the compiler cannot read it. Then add an
+      opt-in training build that profiles the application's generated code.
+
 - [ ] Inline more of self-compile's class-method calls. Accessor programs without a
       named read and with at most one element read now expand at their class-cell sites,
       and a site right after the class-cell load of its method takes that load's guard;
@@ -1331,10 +1343,18 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 ## Generational GC workers
 
-- [ ] Measure the 256 MiB nursery cap on app-batch and on an HTTP workload whose live
-      set exceeds 128 MiB; native self-compile kept its time, and small HTTP heaps never
-      reach the cap. Peak storage there follows the nursery increment, not major debt:
-      halving the major trigger cost time without lowering the footprint.
+- [ ] Let the nursery and the major cadence grow with large live heaps. A minor runs
+      after twice the live set of allocation, capped at 256 MiB, and a major once
+      promotions since the last major reach its live size. On the full native
+      self-compile (1.8 GB peak live, 312 collections, 13 to 15 majors), a 1 GiB cap
+      with a fixed one-in-32 major cadence ran 184 to 190 collections and 8 majors:
+      cycles -5.6%, wall time 82.4 to 78.9 s and GC pauses 6.6 to 5.4 s, but peak RSS
+      4.7 to 6.0 GB. On the large input each knob alone saved about 2.7% of cycles, the
+      fixed cadence alone also lowered peak RSS in one run, and a 64 MiB cap cost 2%.
+      Derive both from the live heap so small heaps keep their footprint; small HTTP
+      heaps never reach the cap. Also measure app-batch and an HTTP workload whose live
+      set exceeds 128 MiB. Keep it at 3% or more on the full self-compile with less
+      RSS growth than the fixed experiment.
 
 - [ ] Stop stale native-stack words from keeping finished data alive. In
       `bench/javascript-v2.mjs`, a codegen change in the records phase left its 2,048
