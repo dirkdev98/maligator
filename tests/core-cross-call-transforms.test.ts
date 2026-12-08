@@ -2610,6 +2610,39 @@ describe("bounded Core cross-call transforms", () => {
 		).toBe(true);
 	});
 
+	it("guards and inlines a chain of super getters outside a loop", () => {
+		let optimized: CoreProgram | undefined;
+		compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`const read = (() => {
+					let suffix = "!";
+					class Base { get label() { return "base" + suffix; } }
+					class Middle extends Base { get label() { return "middle>" + super.label; } }
+					class Leaf extends Middle { get label() { return "leaf>" + super.label; } }
+					const leaf = new Leaf();
+					return function read() { return leaf.label; };
+				})();
+				read();`,
+				"core-super-getter-inline.js",
+			),
+			{
+				afterCoreOptimization(program) {
+					optimized = program;
+				},
+			},
+		);
+		const operations = coreOperations(coreFunctionNamed(optimized!, "read")!);
+		const getters = ["Base", "Middle", "Leaf"];
+		const guards = operations.filter(
+			({ opcode }) => opcode === "guardClosureEnvironment",
+		);
+		const calls = operations.filter(({ opcode }) => opcode === "call");
+		expect(guards).toHaveLength(getters.length);
+		expect(calls).toHaveLength(getters.length);
+		for (const call of calls)
+			expect(call.attributes[CORE_GUARDED_INLINE_FALLBACK_ATTRIBUTE]).toBe(true);
+	});
+
 	it("plans guarded direct dispatch for a unique captured instance method", () => {
 		let optimized: CoreProgram | undefined;
 		let plan: CoreOptimizationPlan | undefined;

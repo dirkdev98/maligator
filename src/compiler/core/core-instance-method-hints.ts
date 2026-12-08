@@ -1165,8 +1165,11 @@ export function coreAccessorHints(program: CoreProgram): CoreAccessorHints {
 	};
 }
 
-/** The getter lookup base can differ from the call receiver for a super reference. */
-function methodProbeTargets(
+/**
+ * The accessors a `probeRead` result can be, when `value` is one. The getter lookup
+ * base can differ from the call receiver for a super reference.
+ */
+export function coreProbedAccessorTargets(
 	fn: CoreFunctionStore,
 	value: CoreValueId,
 ): ReadonlyArray<CoreFunctionId> | undefined {
@@ -1286,7 +1289,7 @@ export function coreInstanceMethodTargets(
 	hints: CoreInstanceMethodHints,
 	literalFunctions = false,
 ): ReadonlyArray<CoreFunctionId> | undefined {
-	const probed = methodProbeTargets(fn, callee);
+	const probed = coreProbedAccessorTargets(fn, callee);
 	if (probed !== undefined) return probed;
 	const calleeCell = movedDefinition(fn, callee);
 	const cellFunction =

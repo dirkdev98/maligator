@@ -136,6 +136,7 @@ import {
 	coreInstanceMethodHint,
 	coreInstanceMethodHints,
 	coreInstanceMethodTargets,
+	coreProbedAccessorTargets,
 } from "./core-instance-method-hints.ts";
 import type { CoreInstanceMethodHints } from "./core-instance-method-hints.ts";
 import {
@@ -4260,11 +4261,15 @@ function offerFunctionCandidates(
 		}
 		const exactTarget =
 			site.targets.functions.length === 1 ? site.targets.functions[0] : undefined;
+		// Outside a loop a hint is only worth a guarded copy when it is likely right. A
+		// probed accessor's single candidate is the getter or setter its class defines,
+		// and a chain of `super` getters otherwise pays one native frame per level.
 		const hintedTarget =
 			exactTarget === undefined &&
 			site.targets.functions.length === 0 &&
 			coreCalleeTargetsAreOpen(site.targets) &&
 			(inLoop ||
+				coreProbedAccessorTargets(fn, site.callee)?.length === 1 ||
 				(readAccessors &&
 					coreInstanceMethodHintsForAccessor(
 						fn,
