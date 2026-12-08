@@ -352,10 +352,7 @@ static generated-code size and helper counts do not establish runtime cost.
       a parent that branches, since nothing on that path defines the parent's recorded
       keys. A method call on a derived instance whose body branches after `super()`
       isn't inlined, because the consumer proof needs one straight path. Derived
-      classes that share one base binding fail the parent proof. `typeof` of a known
-      Array's `length` doesn't fold: Core has no Array value-kind fact for a captured
-      `const` and resolves `length` to a number only for String receivers, so a
-      running total keyed by it costs 9 to 10 ns against Node's 3 to 4 ns.
+      classes that share one base binding fail the parent proof.
 
 ## Interpreted development images
 
