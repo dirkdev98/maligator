@@ -1345,6 +1345,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       reach the cap. Peak storage there follows the nursery increment, not major debt:
       halving the major trigger cost time without lowering the footprint.
 
+- [ ] Stop stale native-stack words from keeping finished data alive. In
+      `bench/javascript-v2.mjs`, a codegen change in the records phase left its 2,048
+      records (about 280 KB) live through the only major collection and until exit:
+      +1.5% peak RSS and +0.07 ms max pause, with identical allocation. Scrubbing the
+      stack below `main` before the next phase did not release them, so the word sits
+      in a frame that stays live across the `await`, such as the job loop or coroutine
+      resume. Find that slot, then clear it or make the frame's roots precise.
+
 - [ ] Validate native worker capacity under live constrained and nested CPU quotas.
       Synthetic v1/v2 mounted-path and visible-ancestor fixtures pass; hidden
       namespace ancestors cannot be inferred. Keep the inline capacity fallback.
