@@ -2444,163 +2444,177 @@ export const CORE_LOCAL_VALUE_KIND_ANALYSIS: CoreAnalysisDefinition<CoreValueKin
 		contextIdentity: (context) => context,
 		compute({ program, context, request, get, runOwner, recordResult }) {
 			if (request.scope !== "function") throw new Error("Expected function analysis");
-			const fn = program.function(request.function);
-			const cfg = get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, request).exceptional();
-			let numericArrayLoad: ((load: CoreInstructionId) => boolean) | undefined;
-			const fields = corePrivateFieldFacts(program);
-			const elementLoadMask =
-				fields === undefined
-					? undefined
-					: (instruction: CoreInstructionId) => fields.elementMask(fn, instruction);
-			// Memory planning records the receiver's exact TypedArray kind on the load itself.
-			const typedElementLoadMask = (instruction: CoreInstructionId) =>
-				fn.instructionOpcode(instruction) === Op.loadProperty &&
-				coreNumericTypedArrayKind(
-					fn.instructionAttributes(instruction)[CORE_EXACT_TYPED_ARRAY_KIND_ATTRIBUTE],
-				) !== undefined
-					? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
-					: undefined;
-			let capturedCells: CoreCapturedCellKinds | undefined;
-			const operationResultMask = (instruction: CoreInstructionId) => {
-				const opcode = fn.instructionOpcode(instruction) | 0;
-				if (opcode === Op.loadPrivate) return fields?.readMask(fn, instruction);
-				if (opcode === Op.loadCaptured)
-					return (capturedCells ??= get(CORE_CAPTURED_CELL_KIND_ANALYSIS, {
-						scope: "program",
-					})).loadKind(fn, instruction);
-				if (opcode !== Op.loadProperty) return undefined;
-				return (numericArrayLoad ??= privateNumericArrayLoadQuery(
-					program,
-					fn,
-					cfg,
-					context,
-				))(instruction)
-					? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
-					: undefined;
-			};
-			const evaluatorGlobals = coreEvaluatorGlobalWrites(program, context, fn);
-			const operationResultAlternatives = (
-				instruction: CoreInstructionId,
-			): CoreValueAlternatives | undefined => {
-				if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
-				const index = fn.instructionAttributes(instruction).index;
-				if (typeof index !== "number") return undefined;
-				const cell = evaluatorGlobals.get(index);
-				return cell !== undefined &&
-					coreModuleGlobalLoadInitialized(fn, cfg, cell, instruction)
-					? { values: cell.stores, hasNormalResult: true }
-					: undefined;
-			};
-			if (context.data.singleAssignmentGlobalSlots.length === 0) {
-				return analyzeCoreValueKinds(program, fn, cfg, {
-					operationResultMask,
-					operationResultAlternatives,
-					elementLoadMask,
-					typedElementLoadMask,
-					runOwner,
-					onIntegerWork: integerWorkRecorder(recordResult),
-				});
-			}
-			const closedGlobals = coreClosedGlobalSlotMembership(context);
-			const stores = new Map<
-				number,
-				{
-					readonly instruction: CoreInstructionId;
-					readonly value: CoreValueId;
-				} | null
-			>();
-			const emptyInitialization = (value: CoreValueId): boolean => {
-				if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
-				const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
-				const opcode = fn.instructionOpcode(definition) | 0;
-				if (opcode === Op.createEmpty) return true;
-				const source =
-					fn.kernel.instructionOperandCount(definition) === 0
-						? undefined
-						: fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
-				return opcode === Op.move && source !== undefined && emptyInitialization(source);
-			};
-			let storesIndexed = false;
-			const indexStores = () => {
-				if (storesIndexed) return;
-				const storeGlobalOpcode = fn.registry.get("storeGlobal")?.id;
-				for (
-					let instructionIndex = 0;
-					storeGlobalOpcode !== undefined && instructionIndex < fn.instructionCapacity;
-					instructionIndex++
-				) {
-					const instruction = instructionIndex as CoreInstructionId;
-					if (
-						fn.kernel.instructionLive(instruction) === 0 ||
-						fn.kernel.instructionOpcode(instruction) !== storeGlobalOpcode
-					)
-						continue;
-					const index = fn.instructionAttributes(instruction).index;
-					const value =
-						fn.kernel.instructionOperandCount(instruction) === 0
-							? undefined
-							: fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
-					if (
-						typeof index !== "number" ||
-						value === undefined ||
-						!closedGlobals.has(index) ||
-						emptyInitialization(value)
-					)
-						continue;
-					stores.set(index, stores.has(index) ? null : { instruction, value });
-				}
-				storesIndexed = true;
-			};
-			let instructionOrder: Int32Array | undefined;
-			const getInstructionOrder = (): Int32Array => {
-				if (instructionOrder !== undefined) return instructionOrder;
-				const positions = new Int32Array(fn.instructionCapacity);
-				positions.fill(-1);
-				for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
-					const block = blockIndex as CoreBlockId;
-					if (fn.kernel.blockLive(block) === 0) continue;
-					let order = 0;
-					for (
-						let instructionIndex = fn.kernel.blockFirstInstruction(block);
-						instructionIndex >= 0;
-						instructionIndex = fn.kernel.instructionNext(
-							instructionIndex as CoreInstructionId,
-						)
-					) {
-						positions[instructionIndex] = order++;
-					}
-				}
-				return (instructionOrder = positions);
-			};
-			const operationResultValue = (
-				instruction: CoreInstructionId,
-			): CoreValueId | undefined => {
-				if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
-				const index = fn.instructionAttributes(instruction).index;
-				if (typeof index !== "number" || !closedGlobals.has(index)) return undefined;
-				indexStores();
-				const store = stores.get(index);
-				if (store === undefined || store === null) return undefined;
-				const storeBlock = fn.instructionBlock(store.instruction);
-				const loadBlock = fn.instructionBlock(instruction);
-				const dominates =
-					storeBlock === loadBlock
-						? getInstructionOrder()[store.instruction]! <
-							getInstructionOrder()[instruction]!
-						: cfg.instructionDominatesBlock(storeBlock, loadBlock);
-				return dominates ? store.value : undefined;
-			};
-			return analyzeCoreValueKinds(program, fn, cfg, {
-				operationResultMask,
-				operationResultAlternatives,
-				elementLoadMask,
-				typedElementLoadMask,
-				operationResultValue,
-				runOwner,
-				onIntegerWork: integerWorkRecorder(recordResult),
-			});
+			return analyzeCoreLocalValueKinds(
+				program,
+				program.function(request.function),
+				get(CORE_CONTROL_FLOW_BUNDLE_ANALYSIS, request).exceptional(),
+				context,
+				() => get(CORE_CAPTURED_CELL_KIND_ANALYSIS, { scope: "program" }),
+				{ runOwner, onIntegerWork: integerWorkRecorder(recordResult) },
+			);
 		},
 	};
+
+/**
+ * The value kinds of `fn` under the facts its compilation context proves about module
+ * bindings, captured cells and private fields. Specialization discovery outside the
+ * analysis manager, such as plan verification, takes the same facts, since a candidate
+ * whose shape depends on a kind must come out the same in planning and verification.
+ */
+export function analyzeCoreLocalValueKinds(
+	program: CoreProgram,
+	fn: CoreFunctionStore,
+	cfg: CoreControlFlow,
+	context: CoreCompilationContext,
+	capturedCellKinds: () => CoreCapturedCellKinds,
+	reporting?: Pick<CoreValueKindInputs, "runOwner" | "onIntegerWork">,
+): CoreValueKindAnalysis {
+	let numericArrayLoad: ((load: CoreInstructionId) => boolean) | undefined;
+	const fields = corePrivateFieldFacts(program);
+	const elementLoadMask =
+		fields === undefined
+			? undefined
+			: (instruction: CoreInstructionId) => fields.elementMask(fn, instruction);
+	// Memory planning records the receiver's exact TypedArray kind on the load itself.
+	const typedElementLoadMask = (instruction: CoreInstructionId) =>
+		fn.instructionOpcode(instruction) === Op.loadProperty &&
+		coreNumericTypedArrayKind(
+			fn.instructionAttributes(instruction)[CORE_EXACT_TYPED_ARRAY_KIND_ATTRIBUTE],
+		) !== undefined
+			? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
+			: undefined;
+	let capturedCells: CoreCapturedCellKinds | undefined;
+	const operationResultMask = (instruction: CoreInstructionId) => {
+		const opcode = fn.instructionOpcode(instruction) | 0;
+		if (opcode === Op.loadPrivate) return fields?.readMask(fn, instruction);
+		if (opcode === Op.loadCaptured)
+			return (capturedCells ??= capturedCellKinds()).loadKind(fn, instruction);
+		if (opcode !== Op.loadProperty) return undefined;
+		return (numericArrayLoad ??= privateNumericArrayLoadQuery(program, fn, cfg, context))(
+			instruction,
+		)
+			? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
+			: undefined;
+	};
+	const evaluatorGlobals = coreEvaluatorGlobalWrites(program, context, fn);
+	const operationResultAlternatives = (
+		instruction: CoreInstructionId,
+	): CoreValueAlternatives | undefined => {
+		if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
+		const index = fn.instructionAttributes(instruction).index;
+		if (typeof index !== "number") return undefined;
+		const cell = evaluatorGlobals.get(index);
+		return cell !== undefined &&
+			coreModuleGlobalLoadInitialized(fn, cfg, cell, instruction)
+			? { values: cell.stores, hasNormalResult: true }
+			: undefined;
+	};
+	if (context.data.singleAssignmentGlobalSlots.length === 0) {
+		return analyzeCoreValueKinds(program, fn, cfg, {
+			operationResultMask,
+			operationResultAlternatives,
+			elementLoadMask,
+			typedElementLoadMask,
+			...reporting,
+		});
+	}
+	const closedGlobals = coreClosedGlobalSlotMembership(context);
+	const stores = new Map<
+		number,
+		{
+			readonly instruction: CoreInstructionId;
+			readonly value: CoreValueId;
+		} | null
+	>();
+	const emptyInitialization = (value: CoreValueId): boolean => {
+		if (fn.kernel.valueDefinitionKind(value) !== 1) return false;
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		const opcode = fn.instructionOpcode(definition) | 0;
+		if (opcode === Op.createEmpty) return true;
+		const source =
+			fn.kernel.instructionOperandCount(definition) === 0
+				? undefined
+				: fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition));
+		return opcode === Op.move && source !== undefined && emptyInitialization(source);
+	};
+	let storesIndexed = false;
+	const indexStores = () => {
+		if (storesIndexed) return;
+		const storeGlobalOpcode = fn.registry.get("storeGlobal")?.id;
+		for (
+			let instructionIndex = 0;
+			storeGlobalOpcode !== undefined && instructionIndex < fn.instructionCapacity;
+			instructionIndex++
+		) {
+			const instruction = instructionIndex as CoreInstructionId;
+			if (
+				fn.kernel.instructionLive(instruction) === 0 ||
+				fn.kernel.instructionOpcode(instruction) !== storeGlobalOpcode
+			)
+				continue;
+			const index = fn.instructionAttributes(instruction).index;
+			const value =
+				fn.kernel.instructionOperandCount(instruction) === 0
+					? undefined
+					: fn.kernel.operandAt(fn.kernel.instructionOperandStart(instruction));
+			if (
+				typeof index !== "number" ||
+				value === undefined ||
+				!closedGlobals.has(index) ||
+				emptyInitialization(value)
+			)
+				continue;
+			stores.set(index, stores.has(index) ? null : { instruction, value });
+		}
+		storesIndexed = true;
+	};
+	let instructionOrder: Int32Array | undefined;
+	const getInstructionOrder = (): Int32Array => {
+		if (instructionOrder !== undefined) return instructionOrder;
+		const positions = new Int32Array(fn.instructionCapacity);
+		positions.fill(-1);
+		for (let blockIndex = 0; blockIndex < fn.blockCapacity; blockIndex++) {
+			const block = blockIndex as CoreBlockId;
+			if (fn.kernel.blockLive(block) === 0) continue;
+			let order = 0;
+			for (
+				let instructionIndex = fn.kernel.blockFirstInstruction(block);
+				instructionIndex >= 0;
+				instructionIndex = fn.kernel.instructionNext(
+					instructionIndex as CoreInstructionId,
+				)
+			) {
+				positions[instructionIndex] = order++;
+			}
+		}
+		return (instructionOrder = positions);
+	};
+	const operationResultValue = (
+		instruction: CoreInstructionId,
+	): CoreValueId | undefined => {
+		if (fn.instructionOpcode(instruction) !== Op.loadGlobal) return undefined;
+		const index = fn.instructionAttributes(instruction).index;
+		if (typeof index !== "number" || !closedGlobals.has(index)) return undefined;
+		indexStores();
+		const store = stores.get(index);
+		if (store === undefined || store === null) return undefined;
+		const storeBlock = fn.instructionBlock(store.instruction);
+		const loadBlock = fn.instructionBlock(instruction);
+		const dominates =
+			storeBlock === loadBlock
+				? getInstructionOrder()[store.instruction]! < getInstructionOrder()[instruction]!
+				: cfg.instructionDominatesBlock(storeBlock, loadBlock);
+		return dominates ? store.value : undefined;
+	};
+	return analyzeCoreValueKinds(program, fn, cfg, {
+		operationResultMask,
+		operationResultAlternatives,
+		elementLoadMask,
+		typedElementLoadMask,
+		operationResultValue,
+		...reporting,
+	});
+}
 
 export interface CoreProgramFunctionValueKinds extends Pick<
 	CoreValueKindAnalysis,

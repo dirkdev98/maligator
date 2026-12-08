@@ -55,6 +55,8 @@ import { analyzeCoreValueClasses } from "./core-ir-value-classes.ts";
 import type { CoreValueClassAnalysis } from "./core-ir-value-classes.ts";
 import {
 	CORE_LOCAL_VALUE_KIND_ANALYSIS,
+	analyzeCoreCapturedCellKinds,
+	analyzeCoreLocalValueKinds,
 	analyzeCoreValueKinds,
 } from "./core-ir-value-kinds.ts";
 import type { CoreValueKindAnalysis } from "./core-ir-value-kinds.ts";
@@ -5534,7 +5536,12 @@ export function discoverCoreLocalSpecializationCandidates(
 	let valueKinds: CoreValueKindAnalysis | undefined;
 	let valueClasses: CoreValueClassAnalysis | undefined;
 	const getValueKinds = () =>
-		(valueKinds ??= analyzeCoreValueKinds(program, fn, control));
+		(valueKinds ??=
+			context === undefined
+				? analyzeCoreValueKinds(program, fn, control)
+				: analyzeCoreLocalValueKinds(program, fn, control, context, () =>
+						analyzeCoreCapturedCellKinds(program, context),
+					));
 	return discoverCandidates(
 		program,
 		functionId,
