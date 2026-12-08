@@ -23,7 +23,7 @@ export const confirmationPairs = 4;
 const minimumNodeMs = 1;
 // The warm phase is the steady state of an unchanged program and holds the stricter
 // bar; the phase after a transition may legitimately leave a specialized path.
-export const slowdownThresholds: PhaseValues = { before: 2, after: 3 };
+export const slowdownThresholds: PhaseValues = { before: 1.8, after: 2.8 };
 
 export function validIterations(counts: PhaseValues | undefined): boolean {
 	return (

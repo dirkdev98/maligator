@@ -1040,8 +1040,8 @@ compare the decompressed bytes because valid encoders can produce different stre
 String results record UTF-16 code units so a lone surrogate stays distinguishable from a
 replacement character.
 
-Each phase has a production/Node bar: 2x for the warm phase before the transition,
-the steady state of an unchanged program, and 3x for the phase after it. A ratio at
+Each phase has a production/Node bar: 1.8x for the warm phase before the transition,
+the steady state of an unchanged program, and 2.8x for the phase after it. A ratio at
 the bar screens the phase for four fresh pairs with alternating execution order.
 Each Node sample must reach 1 ms. All four ratios must reach the bar, and each
 engine's longest sample must be within 1.5x of its shortest, unless the fastest
