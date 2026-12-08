@@ -89,9 +89,9 @@ bool mal_vm_deferred_values_begin(
  * the skipped %SetIterator% or %MapIterator% then has the intrinsic next and no
  * inherited `return`. Only a caller that closes the cursor on every exit that does
  * not reach done may admit a collection; mal_vm_deferred_values_close releases the
- * storage pin.
+ * storage pin. Callers use the inline mal_vm_deferred_iterable_values_begin.
  */
-bool mal_vm_deferred_iterable_values_begin(
+bool mal_vm_deferred_iterable_values_begin_slow(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor);
 
 /**

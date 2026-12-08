@@ -626,7 +626,7 @@ bool mal_vm_deferred_values_begin(
 static bool mal_vm_default_iterator_kind(
     MalVm *vm, MalValue value, MalIteratorKind *kind_out, MalValue *own_method);
 
-bool mal_vm_deferred_iterable_values_begin(
+bool mal_vm_deferred_iterable_values_begin_slow(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
     MalIteratorKind kind;

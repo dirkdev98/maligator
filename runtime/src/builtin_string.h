@@ -180,13 +180,8 @@ bool mal_builtin_string_char_code_at_try(
     MalStringLeafReadCache *leaf_cache, MalValue *out
 );
 
-/**
- * Guarded native-backend dispatch for a direct `.charCodeAt(...)` site.
- * Primitive strings with the live builtin callback and an absent or numeric position
- * read their UTF-16 code unit directly; every guard miss uses the ordinary
- * per-site cached call path unchanged.
- */
-MalCompletion mal_builtin_string_char_code_at_direct(
+/** Every case of `mal_builtin_string_char_code_at_direct` off its inline flat read. */
+MalCompletion mal_builtin_string_char_code_at_direct_slow(
     MalVm *vm,
     MalValue callee,
     MalValue this_value,
@@ -194,6 +189,34 @@ MalCompletion mal_builtin_string_char_code_at_direct(
     i32 arg_count,
     MalStringLeafReadCache *leaf_cache
 );
+
+/**
+ * Guarded native-backend dispatch for a direct `.charCodeAt(...)` site.
+ * Primitive strings with the live builtin callback and an absent or numeric position
+ * read their UTF-16 code unit directly; every guard miss uses the ordinary
+ * per-site cached call path unchanged. An in-range read of a flat string stays inline,
+ * so a site whose callee is only known at run time, as under mutable primordials,
+ * costs no call.
+ */
+static inline __attribute__((always_inline)) MalCompletion mal_builtin_string_char_code_at_direct(
+    MalVm *vm,
+    MalValue callee,
+    MalValue this_value,
+    const MalValue *args,
+    i32 arg_count,
+    MalStringLeafReadCache *leaf_cache
+) {
+    MalValue result;
+    if (arg_count >= 1 && mal_value_is_string(this_value) && mal_ops_is_number(args[0]) &&
+        mal_value_is_native_function_object(callee) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
+            mal_builtin_string_char_code_at_callback &&
+        mal_builtin_string_char_code_at_flat(this_value, mal_ops_number_as_f64(args[0]), &result)) {
+        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
+    }
+    return mal_builtin_string_char_code_at_direct_slow(
+        vm, callee, this_value, args, arg_count, leaf_cache);
+}
 
 /** Guarded direct dispatch whose Core certificate proves the raw f64 position is
  * an exact non-negative integer below the same primitive String receiver length.

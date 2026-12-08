@@ -1265,7 +1265,7 @@ bool mal_builtin_string_char_code_at_try(
     return false;
 }
 
-MalCompletion mal_builtin_string_char_code_at_direct(
+MalCompletion mal_builtin_string_char_code_at_direct_slow(
     MalVm *vm, MalValue callee,
     MalValue this_value, const MalValue *args, i32 arg_count,
     MalStringLeafReadCache *leaf_cache
