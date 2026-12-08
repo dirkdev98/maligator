@@ -743,34 +743,6 @@ distinct when measuring text work.
       controls retain the fresh-path gain but show mixed complex-path costs. Measure
       repeated record/list/query routes with matched layout before changing admission.
 
-- [ ] Close the in-process Express gap. `bench/http/express-in-process.cjs` in raw mode
-      retires about 123.7k instructions per request on the shared laptop, against
-      Node's 93.5k and Bun's 101.1k. Reusing the cached child shape before key
-      conversion saves about 2.3k instructions per request. Before the shared read and store shortcuts,
-      property reads and table operations took about 17.2k, row searches and
-      misses 4.1k, and property writes and growth 11.4k. Missing rows cover
-      alternate receiver shapes under one prototype proof. Of the 27 loads per
-      request that reach the shared row search, 14.45 hit an alternate own slot
-      and 5.4 read function metadata without building the full frame. Size the 5.5 remaining own-shape fallback
-      hits, including 2.4 where the alternate rows miss. The Express app accounts
-      for 16.2 callable table reads per request. Trace where copying descriptors
-      moves it to table storage before changing the layout. Own getters such
-      as `debug.enabled` still call their getter about
-      9 times per request. Generated code
-      takes about 37k, spread thinly over more than 40 functions: cached property
-      hits are a fifth of it (19 instructions per hit), function entry and exit
-      another fifth (about 50 per call, 146 calls per request), call sites a sixth.
-      Inlining inherited-method lookups at the 697 call loads costs about 0.9%
-      generated code. A one-compare own-slot check that tagged
-      non-slot rows shortened hits to 16 instructions and shrank generated code 6.6%,
-      but Express and self-compile each retired about 0.65% more instructions. Take
-      loop counts from production perf builds, since `--profile=compiler` plans no
-      loop regions. Two lighter-entry candidates stayed within image variation on
-      Express and JS v2: publishing the static function index in the frame
-      descriptor, and checking a sufficient argument count once for multi-parameter
-      bodies, which also grew Express generated code and added about three
-      instructions per short call.
-
 - [ ] Reduce option reads and callback dispatch in the two-field form parser.
       `normalizeParseOptions` takes about 2.6k instructions per call against
       Node's 0.38k and Bun's 0.49k, about 1.5% of an in-process form request. Its
