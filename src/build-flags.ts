@@ -265,6 +265,22 @@ export function sanitizerMode(env: NodeJS.ProcessEnv = process.env): SanitizerMo
 	return "none";
 }
 
+export type RuntimeProfileMode = "use" | "generate" | "off";
+
+/**
+ * How production builds treat the runtime's training profile. By default they compile
+ * the runtime with it; `MAL_RUNTIME_PROFILE=off` compiles without it, for comparisons,
+ * and `MAL_RUNTIME_PROFILE=generate` instruments the runtime to record a new one.
+ */
+export function runtimeProfileMode(
+	env: NodeJS.ProcessEnv = process.env,
+): RuntimeProfileMode {
+	const value = env.MAL_RUNTIME_PROFILE;
+	if (value === undefined || value === "") return "use";
+	if (value === "generate" || value === "off") return value;
+	throw new Error(`MAL_RUNTIME_PROFILE must be "generate" or "off", got "${value}"`);
+}
+
 /**
  * Sanitizer flags per mode; appear on BOTH compile and link (the link pulls in
  * the sanitizer runtimes). Reports are fatal so a diagnostic cannot leave the

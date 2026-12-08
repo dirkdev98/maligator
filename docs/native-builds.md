@@ -115,6 +115,29 @@ continues with a valid `-O2` executable. Missing required C2x or C++ link capabi
 is a hard error. Stripping does not remove Maligator's own JavaScript source-position
 tables.
 
+### Runtime profile
+
+Production builds compile the handwritten runtime with clang profile-guided
+optimization. `runtime/profile/runtime.proftext` holds counts from the benchmark
+programs in LLVM's text format, which every LLVM release reads. A build converts it
+with the `llvm-profdata` of the selected clang's release, checks that the runtime's
+compiler reads the result, and caches both outcomes. Without such a tool, or when
+the check fails, the runtime compiles as it would without a profile; `doctor` lists
+the missing tool. Generated application code never uses the profile.
+
+Clang names a static function's profile record after the file it compiles, so the
+runtime compiles each preprocessed source under a name derived from its logical path,
+the same in every installation. Functions edited since the last training keep their
+static heuristics until the profile is retrained.
+
+`MAL_RUNTIME_PROFILE=off` builds without the profile, for comparisons.
+`MAL_RUNTIME_PROFILE=generate` instruments the runtime of a production build instead,
+and its binaries write counts to `LLVM_PROFILE_FILE` when they exit through `exit(3)`.
+`node scripts/runtime-profile.ts train` builds and runs the training programs this
+way and rewrites the profile. The `Runtime profile` workflow does that weekly on Linux
+and macOS and commits the merged profile to `main`; dispatch it to refresh the
+profile before a release.
+
 ## Builtin lookup
 
 Use a literal specifier in a `process.getBuiltinModule` call in your application

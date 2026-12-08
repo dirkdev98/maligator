@@ -24,7 +24,7 @@ import {
 import type { FetchZigArchive, ZigDownload } from "./toolchain-fetch.ts";
 
 const CACHE_SCHEMA = 2;
-const INSPECTION_SCHEMA = 4;
+const INSPECTION_SCHEMA = 5;
 /** The environment that selects tools or changes what they report. */
 const INSPECTION_ENVIRONMENT = [
 	"PATH",
@@ -66,6 +66,8 @@ export interface ToolchainTools {
 	rustc?: ToolExecutable;
 	strip?: ToolExecutable;
 	zig?: ToolExecutable;
+	/** Converts the runtime's text profile into the indexed format `cc` reads. */
+	profdata?: ToolExecutable;
 }
 
 export interface ToolchainProbes {
@@ -625,6 +627,31 @@ function compile(
 	return run(cc.path, toolArguments(cc, args), { cwd, env }).ok;
 }
 
+/**
+ * The `llvm-profdata` of the selected clang's LLVM release. A compiler rejects indexed
+ * profiles in a newer format than its own, so a tool from another release is skipped.
+ */
+function inspectProfdata(
+	cc: ToolExecutable,
+	clangMajor: string,
+	searchPath: string,
+	rootDir: string,
+	env: NodeJS.ProcessEnv,
+): ToolExecutable | undefined {
+	const driverPath = [cc.installedDir, path.dirname(cc.path), searchPath]
+		.filter((directory) => directory !== undefined)
+		.join(path.delimiter);
+	for (const name of [`llvm-profdata-${clangMajor}`, "llvm-profdata"]) {
+		const executable = resolveExecutable(name, driverPath, rootDir);
+		if (executable === undefined) continue;
+		const result = run(executable, ["--version"], { cwd: rootDir, env });
+		const version = /\bLLVM version (\d+)[\w.-]*/.exec(result.stdout);
+		if (result.ok && version?.[1] === clangMajor)
+			return { path: executable, version: version[0] };
+	}
+	return undefined;
+}
+
 function lldCandidates(
 	tools: ToolchainTools,
 	searchPath: string,
@@ -993,6 +1020,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		rustc: undefined,
 		strip: undefined,
 		zig: undefined,
+		profdata: undefined,
 	};
 	let crossTarget: ZigCrossTarget | undefined;
 	if (options.target !== undefined) {
@@ -1142,6 +1170,18 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		if (strip === undefined)
 			addMissingIssue(issues, "strip", "symbol stripping is unavailable", false);
 		else tools.strip = strip;
+
+		if (cc !== undefined && clangMajor !== undefined) {
+			const profdata = inspectProfdata(cc, clangMajor, searchPath, rootDir, env);
+			if (profdata === undefined)
+				addMissingIssue(
+					issues,
+					"profdata",
+					`llvm-profdata ${clangMajor} was not found; production builds compile the runtime without its training profile`,
+					false,
+				);
+			else tools.profdata = profdata;
+		}
 	}
 
 	const cc = tools.cc;
@@ -1541,6 +1581,7 @@ export function formatToolchainReport(
 		"cargo",
 		"rustc",
 		"strip",
+		"profdata",
 	] as const) {
 		const tool = report.tools[name];
 		if (tool !== undefined)
@@ -1576,7 +1617,8 @@ export function formatToolchainReport(
 		);
 	}
 	for (const issue of report.issues) {
-		if (issue.tool === "strip" || issue.tool === "lto") continue;
+		if (issue.tool === "strip" || issue.tool === "lto" || issue.tool === "profdata")
+			continue;
 		const representedByTool = [
 			"zig",
 			"cc",

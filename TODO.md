@@ -127,17 +127,19 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
-- [ ] Build production output with a clang profile (PGO). A profile trained on the
-      small self-compile input and the in-process Express benchmark, applied to both
-      the runtime and the generated C, cut the full self-compile's wall time 12.7%
-      (81.2 to 70.9 s) and its cycles 12.8%, and raised Express throughput 28%. The
-      runtime's share alone gave 6.4% and 22.5%, and left javascript-v1, which was not
-      in the training set, unchanged. Start with a runtime profile trained in CI on
-      the benchmark set, passed with `-fprofile-instr-use` when production builds
-      compile the embedded runtime sources. The indexed profile format and function
-      hashes follow the LLVM version, so cover Apple clang, LLVM clang and `zig cc`,
-      and build without the profile when the compiler cannot read it. Then add an
-      opt-in training build that profiles the application's generated code.
+- [ ] Let an application train a clang profile for its own generated code. Production
+      builds compile only the runtime with the committed profile. Applied to the
+      generated C as well, a profile cut the full self-compile's wall time 12.7%
+      (81.2 to 70.9 s) instead of 6.4%, and raised in-process Express throughput 28%
+      instead of 22.5%. Add an opt-in instrumented production build that the
+      application runs on its own workload, and a build option that compiles its
+      generated units with the result. Generated function and unit names must stay
+      stable between the two builds.
+
+- [ ] Compile the runtime of cross builds with its profile. Zig ships no
+      `llvm-profdata`, so `--target` builds, including the release CLI, compile the
+      runtime without it. A host `llvm-profdata` from Zig's LLVM release or an older
+      one writes a format Zig's clang reads.
 
 - [ ] Inline more of self-compile's class-method calls. Accessor programs without a
       named read and with at most one element read now expand at their class-cell sites,

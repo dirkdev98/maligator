@@ -43,6 +43,12 @@ import {
 	RUNTIME_ARCHIVES,
 } from "./prebuilt-runtime.ts";
 import {
+	resolveRuntimeProfile,
+	runtimeProfileCompileArguments,
+	runtimeProfileLinkArguments,
+} from "./runtime-profile.ts";
+import type { RuntimeProfile } from "./runtime-profile.ts";
+import {
 	ensureRustArtifacts,
 	portableRustSourceDigest,
 	RUST_PRODUCER,
@@ -198,6 +204,7 @@ export interface NativeArtifacts {
 interface RuntimeLayout {
 	sourceDigest: string;
 	flags: Array<string>;
+	profile: RuntimeProfile;
 	includeArguments: Array<string>;
 	sqliteIncludeArguments: Array<string>;
 	cacheKey: string;
@@ -255,10 +262,12 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		normalizeRuntimeBuildArgument(context.runtimeDirectory, flag),
 	);
 	const source = runtimeSourceSnapshot(context.runtimeDirectory, context.cacheDirectory);
+	const profile = resolveRuntimeProfile(context);
 	const compileArguments = [
 		"-std=c2x",
 		...identityFlags,
 		...runtimeOptimizationFlags(context.environment),
+		...runtimeProfileCompileArguments(profile, true),
 		...includeArguments.map((argument) =>
 			normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 		),
@@ -276,6 +285,7 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 	});
 	return {
 		flags,
+		profile,
 		includeArguments,
 		sqliteIncludeArguments,
 		cacheKey,
@@ -467,6 +477,17 @@ function runtimeSourceCompileFlags(
 		: [...layout.flags, ...runtimeOptimizationFlags(context.environment)];
 }
 
+/** Generated overlay units are not handwritten runtime code, so the profile skips them. */
+function runtimeSourceProfileArguments(
+	layout: RuntimeLayout,
+	source: RuntimeSource,
+	identity = false,
+): Array<string> {
+	return source.objectStage === "compiler-overlay-object"
+		? []
+		: runtimeProfileCompileArguments(layout.profile, identity);
+}
+
 function runtimeObjectCodegenArguments(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
@@ -483,6 +504,7 @@ function runtimeObjectCodegenArguments(
 			.map((argument) =>
 				normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 			),
+		...runtimeSourceProfileArguments(layout, source, true),
 	];
 }
 
@@ -496,11 +518,13 @@ function projectRuntimeSources(
 	const startedAt = performance.now();
 	const preprocessedDirectory = path.join(directory, "preprocessed");
 	mkdirSync(preprocessedDirectory, { recursive: true });
+	// Clang names a static function's profile record after the file it compiles, so the
+	// projection is named after the logical path every installation shares.
 	const outputs = sources.map((source) => ({
 		source,
 		path: path.join(
 			preprocessedDirectory,
-			`${artifactDigest(source.path).slice(0, 12)}.i`,
+			`${artifactDigest(source.logicalPath).slice(0, 12)}.i`,
 		),
 	}));
 	runNativeCommands(
@@ -596,6 +620,7 @@ function ensureRuntimeObjects(
 				args: toolArguments(compiler, [
 					"-std=c2x",
 					...runtimeSourceCompileFlags(context, layout, source),
+					...runtimeSourceProfileArguments(layout, source),
 					// Expansion loses macro provenance, so Clang warns on intentional macro parentheses.
 					...(clangVersion === undefined ? [] : ["-Wno-parentheses-equality"]),
 					// Older Clang expands high #embed bytes as large unsigned integers;
@@ -890,6 +915,11 @@ export function ensureNativeArtifacts(
 		...(evalComponent === undefined ? {} : { eval: evalComponent.archive }),
 		rust,
 		// The component precedes the archives that resolve its runtime references.
-		linkArgs: [...(evalComponent?.linkArgs ?? []), ...c.linkArgs, ...rust.linkArgs],
+		linkArgs: [
+			...(evalComponent?.linkArgs ?? []),
+			...c.linkArgs,
+			...rust.linkArgs,
+			...runtimeProfileLinkArguments(layout.profile),
+		],
 	};
 }

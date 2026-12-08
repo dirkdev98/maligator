@@ -1,0 +1,149 @@
+name: Runtime profile
+
+# Retrains the clang profile production builds compile the runtime with, on Linux and
+# macOS, and lands the merged profile on main. Dispatch it before a release to cut the
+# release from a fresh profile.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-profile
+  cancel-in-progress: false
+
+jobs:
+  revision:
+    name: Resolve main
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.main.outputs.sha }}
+    steps:
+      - name: Resolve the newest main
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" >> "$GITHUB_OUTPUT"
+
+  train:
+    name: Train on ${{ matrix.platform }}
+    needs: revision
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # The cache-line save step deletes the snapshot it superseded.
+      actions: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-26.04
+          - platform: darwin
+            runner: macos-15
+    steps:
+      - name: Check out the trained revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Linux
+        if: matrix.platform == 'linux'
+        uses: ./.github/actions/setup-linux
+        with:
+          native-cache: linux-runtime-profile
+
+      - name: Set up macOS
+        if: matrix.platform == 'darwin'
+        uses: ./.github/actions/setup-macos
+        with:
+          native-cache: darwin-runtime-profile
+
+      - name: Check the runner environment
+        run: npm run env:check -- --json
+
+      - name: Train the runtime profile
+        run: node scripts/runtime-profile.ts train --output .cache/runtime-profile/${{ matrix.platform }}.proftext
+
+      - name: Retain the profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-profile-${{ matrix.platform }}-${{ github.run_id }}
+          path: .cache/runtime-profile/${{ matrix.platform }}.proftext
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
+
+      - name: Retain native libraries for later runs
+        if: always()
+        uses: ./.github/actions/save-native-cache
+
+  refresh:
+    name: Refresh the profile
+    needs: [revision, train]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      # Commits the refreshed profile and starts CI for that commit.
+      contents: write
+      actions: write
+    steps:
+      - name: Check out the trained revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.revision.outputs.sha }}
+
+      - name: Set up Linux
+        uses: ./.github/actions/setup-linux
+
+      - name: Download the platform profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: runtime-profile-*-${{ github.run_id }}
+          path: .cache/runtime-profile
+          merge-multiple: true
+
+      # Platform-specific functions hash differently, so each keeps its own platform's counts.
+      - name: Merge the platform profiles
+        run: >-
+          node scripts/runtime-profile.ts merge runtime/profile/runtime.proftext
+          .cache/runtime-profile/linux.proftext .cache/runtime-profile/darwin.proftext
+
+      # A refresh of an older main still lands; functions changed since then keep their
+      # static heuristics until the next run.
+      - name: Commit the refresh
+        id: commit
+        env:
+          TRAINED: ${{ needs.revision.outputs.sha }}
+        shell: bash
+        run: |
+          git add -- runtime/profile/runtime.proftext
+          if git diff --cached --quiet; then
+            echo "The trained profile matches the committed one."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --message "perf(runtime): retrain the runtime profile on ${TRAINED:0:8}"
+          git fetch --quiet origin main
+          if ! git rebase --quiet origin/main; then
+            git rebase --abort
+            echo "main changed the profile after ${TRAINED:0:8}; the next run retrains it."
+            exit 0
+          fi
+          git push origin HEAD:main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      # Pushes made with the workflow token start no workflows, so CI is requested explicitly.
+      - name: Verify the refreshed main
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci.yml --ref main

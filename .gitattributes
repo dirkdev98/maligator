@@ -1,0 +1,2 @@
+# A retrained profile rewrites most counts; its diff is noise in logs and reviews.
+runtime/profile/runtime.proftext -diff linguist-generated=true

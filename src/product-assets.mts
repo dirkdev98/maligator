@@ -11,6 +11,7 @@ export const runtime = embedDirectory("../runtime", {
 		"fragment_main.c",
 		"host_main.c",
 		"test262_main.c",
+		"profile/runtime.proftext",
 		"src/**",
 		"rust/Cargo.toml",
 		"rust/Cargo.lock",
