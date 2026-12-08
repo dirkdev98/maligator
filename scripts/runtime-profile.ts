@@ -256,6 +256,25 @@ function build(program: Program, work: string, environment: NodeJS.ProcessEnv): 
 	return path.join(artifact, "bin", manifest.name);
 }
 
+/**
+ * Sums every counter of a profile through LLVM's text format, which reads the same in
+ * every release; the summary `show` prints differs between them.
+ */
+function totalCount(profdata: ToolExecutable, file: string, work: string): number {
+	const text = path.join(work, `${path.basename(file)}.proftext`);
+	runTool(profdata, ["merge", "--text", "-o", text, file]);
+	const lines = readFileSync(text, "utf8").split("\n");
+	let total = 0;
+	for (let index = 0; index < lines.length; index++) {
+		if (lines[index] !== "# Num Counters:") continue;
+		const counters = Number(lines[index + 1]);
+		// The values follow the count's own line and the "# Counter Values:" header.
+		for (let counter = 0; counter < counters; counter++)
+			total += Number(lines[index + 3 + counter]);
+	}
+	return total;
+}
+
 async function train(output: string): Promise<void> {
 	const profdata = profileTool();
 	const work = mkdtempSync(path.join(os.tmpdir(), "mal-runtime-profile-"));
@@ -277,9 +296,7 @@ async function train(output: string): Promise<void> {
 			if (profiles.length === 0) fail(`${program.name} wrote no profile`);
 			const merged = path.join(work, `${program.name}.profdata`);
 			runTool(profdata, ["merge", "--sparse", "-o", merged, ...profiles]);
-			const total = Number(
-				/^Total count: (\d+)$/m.exec(runTool(profdata, ["show", merged]))?.[1],
-			);
+			const total = totalCount(profdata, merged, work);
 			if (!(total > 0)) fail(`${program.name} recorded no runtime counts`);
 			weighted.push({ name: program.name, file: merged, total });
 			console.log(
