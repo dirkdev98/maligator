@@ -3195,23 +3195,61 @@ interface DerivedConstructParts {
 	readonly plan: DerivedConstructPlan;
 	/** The parent's copy, which runs where the derived constructor calls super(). */
 	readonly parent: InlineTarget;
+	/**
+	 * The scopes the parent captures, which the copy checks the parent's closure for
+	 * before it runs the parent's copy in the caller's scope chain.
+	 */
+	readonly parentOwners: ReadonlyArray<number>;
 }
 
 function derivedConstructParts(
 	program: CoreProgram,
 	caller: CoreFunctionStore,
 	inline: InlineTarget,
+	site: CoreInstructionId,
 ): DerivedConstructParts | undefined {
 	if (!inline.construction || !inline.function.metadata.isDerivedConstructor)
 		return undefined;
 	const plan = derivedConstructPlan(program, inline.function.id);
 	if (plan === undefined) return undefined;
+	// A parent declared in a function reads and writes that function's bindings. Its copy
+	// resolves them through the caller's scope chain, which reaches the same scopes only
+	// when the parent's closure was created in them; the super call checks that.
+	const parentFunction = program.function(plan.superTarget);
+	const parentOwners = [...coreCaptureOwners(parentFunction)].sort(
+		(left, right) => left - right,
+	);
+	let captureContext: InlineCaptureContext | undefined;
+	if (parentOwners.length > 0) {
+		const cells = discoveredCapturedCellWrites.get(program);
+		const callerOwners = coreCaptureOwners(caller);
+		const descriptor = caller.registry.byId(caller.instructionOpcode(site));
+		const callee =
+			descriptor.callTransfer === undefined
+				? undefined
+				: materializeInstructionOperands(caller, site)[
+						descriptor.callTransfer.calleeOperand
+					];
+		// A closure created in the copy would bind the caller's scope, not the parent's.
+		if (
+			cells === undefined ||
+			callee === undefined ||
+			coreCreatesFunctions(parentFunction) ||
+			parentOwners.some((owner) =>
+				owner === caller.id
+					? caller.metadata.capturedCount === 0 || cells.rebinding.has(caller.id)
+					: owner < 0 || !callerOwners.has(owner),
+			)
+		)
+			return undefined;
+		captureContext = { caller, callee, site };
+	}
 	const parent = inlineTarget(
 		program,
 		caller,
 		plan.superTarget,
 		"construct",
-		undefined,
+		captureContext,
 		undefined,
 		inline.function.instructionOpcodeName(plan.superSite) === "constructSuperForward"
 			? inline.argumentCount
@@ -3219,7 +3257,7 @@ function derivedConstructParts(
 				? Math.max(0, inline.argumentCount - plan.restSpread.startIndex)
 				: positionalArgumentCount(inline.function, plan.superSite),
 	);
-	return parent?.linear === true ? { plan, parent } : undefined;
+	return parent?.linear === true ? { plan, parent, parentOwners } : undefined;
 }
 
 interface DerivedReceiverStores {
@@ -3392,9 +3430,10 @@ function constructorLayoutGuardConverts(
 	program: CoreProgram,
 	caller: CoreFunctionStore,
 	inline: InlineTarget,
+	site: CoreInstructionId,
 ): boolean {
 	if (inline.function.metadata.isDerivedConstructor) {
-		const parts = derivedConstructParts(program, caller, inline);
+		const parts = derivedConstructParts(program, caller, inline, site);
 		return (
 			parts !== undefined && derivedReceiverStores(program, inline, parts) !== undefined
 		);
@@ -3502,7 +3541,7 @@ function guardedConstructorConsumerDuplication(
 	)
 		tail.push(instruction);
 	if (inline.function.metadata.isDerivedConstructor) {
-		const parts = derivedConstructParts(program, fn, inline);
+		const parts = derivedConstructParts(program, fn, inline, site);
 		const stores =
 			parts === undefined ? undefined : derivedReceiverStores(program, inline, parts);
 		const plan =
@@ -4366,7 +4405,7 @@ function offerFunctionCandidates(
 			guardedTarget ||
 			(inline?.construction === true &&
 				constructorConsumers > 0 &&
-				constructorLayoutGuardConverts(program, fn, inline));
+				constructorLayoutGuardConverts(program, fn, inline, site.instruction));
 		const singleUseGlobal =
 			coreValueIsLoadedGlobalProperty(fn, site.callee) &&
 			(globalTargetUses.get(target) ?? 0) < 2;
@@ -6078,7 +6117,7 @@ function applyGuardedInline(
 			positionalArgumentCount(caller, candidate.site),
 		);
 	if (inline === undefined) return undefined;
-	const derivedParts = derivedConstructParts(program, caller, inline);
+	const derivedParts = derivedConstructParts(program, caller, inline, candidate.site);
 	if (
 		inline.construction &&
 		inline.function.metadata.isDerivedConstructor &&
@@ -6923,9 +6962,30 @@ function applyGuardedInline(
 			superBlocks.push(changed);
 			emitGenericSuper(changed, site);
 		}
-		editor.setTerminator(destination, {
+		// A parent from another scope instance takes the generic super as well.
+		let checked = destination;
+		let condition = matches;
+		for (const owner of derivedParts!.parentOwners) {
+			const next = editor.createBlock();
+			superBlocks.push(next);
+			editor.setTerminator(checked, {
+				kind: "branch",
+				condition,
+				consequent: { block: next, arguments: [] },
+				alternate: { block: changed, arguments: [] },
+				sourcePosition: position,
+			});
+			condition = editor.appendInstruction(next, "guardClosureEnvironment", [parent], {
+				outputRepresentations: ["boolean"],
+				attributes: { functionIndex: derivedPlan.superTarget, ownerFunctionIndex: owner },
+				sourcePosition: position,
+			}).outputs[0]!;
+			introduced++;
+			checked = next;
+		}
+		editor.setTerminator(checked, {
 			kind: "branch",
-			condition: matches,
+			condition,
 			consequent: { block: constructed, arguments: [] },
 			alternate: { block: changed, arguments: [] },
 			sourcePosition: position,
