@@ -179,7 +179,7 @@ export interface NativeFastEntryInput {
 	readonly stringIndex: (index: number) => string;
 	readonly stringValue: (index: number) => string;
 	readonly lengthProperty: (stringIndex: number) => boolean;
-	/** Non-allocating statements that bind what `capturedLoad` reads. */
+	/** Non-allocating statements that bind the scopes `capturedLoad` and call environments read. */
 	readonly capturePrologue: ReadonlyArray<string>;
 	readonly capturedLoad: (ownerFunctionIndex: number, index: number) => string;
 	/** The fast body a CALL's proven exact target exports, if any, and its environment argument. */
@@ -192,6 +192,10 @@ export interface NativeFastEntryInput {
 				readonly environment: string;
 				readonly guard?: string;
 				readonly abi: NativeFastTryAbi;
+				/** The call reads the callee value, not only the target it is proven to be. */
+				readonly readsCallee: boolean;
+				/** `environment` reads a scope `capturePrologue` binds. */
+				readonly readsCaptures: boolean;
 		  }
 		| undefined;
 	readonly f64Literal: (value: number) => string;
@@ -364,6 +368,7 @@ export function renderNativeFastEntry(
 	const registers = new Set<number>();
 	for (const { reads, writes } of accesses.values())
 		for (const register of [...reads, ...writes]) registers.add(register);
+	const calleeLoads = calleeOnlyCaptureLoads(input, graph, accesses, rejected);
 	const result = exported ? undefined : directEntry;
 	const targets = new Set<number>();
 	const body: Array<readonly [number, string]> = [];
@@ -495,7 +500,7 @@ export function renderNativeFastEntry(
 			body.push([ip, "goto __full;"]);
 			continue;
 		}
-		if (elided.has(ip)) {
+		if (elided.has(ip) || calleeLoads.has(ip)) {
 			body.push([ip, ""]);
 			continue;
 		}
@@ -567,7 +572,11 @@ export function renderNativeFastEntry(
 			)
 		)
 			loadsProperties = true;
-		if (op.opcode === "LOAD_CAPTURED") loadsCaptures = true;
+		if (
+			op.opcode === "LOAD_CAPTURED" ||
+			(op.opcode === "CALL" && input.calleeTry(ip, `__fast_r${op.callee}`)?.readsCaptures)
+		)
+			loadsCaptures = true;
 		const snapshotWrite =
 			ip < fn.argumentSnapshotCount && line.length > 0
 				? "MAL_PERF_COUNT(argument_snapshot_destination_writes); "
@@ -726,6 +735,48 @@ export function renderNativeFastEntry(
 		full,
 		"}",
 	]);
+}
+
+/**
+ * Capture loads whose value only names the proven target of calls. The fast entry hands
+ * such a call its target's scope instead of the callee, so these loads need no code.
+ */
+function calleeOnlyCaptureLoads(
+	input: NativeFastEntryInput,
+	graph: ReadonlyMap<number, ReadonlyArray<number>>,
+	accesses: ReadonlyMap<number, { readonly reads: ReadonlyArray<number> }>,
+	rejected: ReadonlySet<number>,
+): ReadonlySet<number> {
+	const { fn } = input;
+	const readers = new Map<number, Array<number>>();
+	for (const [ip, { reads }] of accesses)
+		for (const register of reads) {
+			const ips = readers.get(register);
+			if (ips === undefined) readers.set(register, [ip]);
+			else ips.push(ip);
+		}
+	const namesTarget = (ip: number, register: number): boolean => {
+		const op = fn.instructions[ip]!;
+		const plan = input.instructions[ip];
+		return (
+			op.opcode === "CALL" &&
+			op.callee === register &&
+			op.thisValue !== register &&
+			!op.arguments.slice(0, op.argumentCount).includes(register) &&
+			plan?.kind === "call" &&
+			plan.guardedBuiltinCall === undefined &&
+			input.calleeTry(ip, `__fast_r${register}`)?.readsCallee === false
+		);
+	};
+	const loads = new Set<number>();
+	for (const ip of graph.keys()) {
+		const op = fn.instructions[ip]!;
+		if (op.opcode !== "LOAD_CAPTURED" || rejected.has(ip)) continue;
+		const ips = readers.get(op.dst);
+		if (ips !== undefined && ips.every((reader) => namesTarget(reader, op.dst)))
+			loads.add(ip);
+	}
+	return loads;
 }
 
 function fastEntryGraph(

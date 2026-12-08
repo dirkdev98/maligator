@@ -40,7 +40,15 @@ export function selectNativeCaptureAccess(
 	const owners = new Set<number>();
 	const localScopes = new Set<number>();
 	let ownsEnvironment = fn.capturedCount > 0;
-	for (const instruction of fn.instructions) {
+	const callOwners = new Set<number>();
+	for (const [ip, instruction] of fn.instructions.entries()) {
+		const call = native.instructions[ip];
+		if (
+			call?.kind === "call" &&
+			call.directClosureOwner !== undefined &&
+			call.directClosureOwner !== functionIndex
+		)
+			callOwners.add(call.directClosureOwner);
 		if (
 			(instruction.opcode === "LOAD_CAPTURED" ||
 				instruction.opcode === "STORE_CAPTURED" ||
@@ -71,13 +79,18 @@ export function selectNativeCaptureAccess(
 	// An incoming per-iteration scope keeps its identity for the whole call. A
 	// local loop scope can be replaced and must be resolved at each access.
 	for (const scope of localScopes) owners.delete(scope);
+	const knownLayout =
+		layout !== undefined && layout.length <= 16 && !fn.isGenerator && !fn.isAsync
+			? layout
+			: undefined;
+	const inLayout = (owner: number) => knownLayout?.includes(owner) === true;
+	// A direct call passes its closure the scope that would have created it. Where the
+	// entry resolves its owners from their known layout, resolving that scope with them
+	// keeps each call from walking the chain and costs an entry without the call little.
+	if ([...owners, ...callOwners].every(inLayout))
+		for (const owner of callOwners) owners.add(owner);
 	const completeLayout =
-		owners.size > 0 &&
-		layout !== undefined &&
-		layout.length <= 16 &&
-		!fn.isGenerator &&
-		!fn.isAsync &&
-		[...owners].every((owner) => layout.includes(owner));
+		owners.size > 0 && [...owners].every(inLayout) ? knownLayout : undefined;
 	return {
 		ownsEnvironment,
 		copiedClosureIps:
@@ -109,8 +122,8 @@ export function selectNativeCaptureAccess(
 				lookupIndex: layout?.indexOf(ownerFunctionIndex) ?? -1,
 			})),
 		copiedValues,
-		initialization: completeLayout ? "complete-layout" : "lookup",
-		layout: completeLayout ? layout : [],
+		initialization: completeLayout === undefined ? "lookup" : "complete-layout",
+		layout: completeLayout ?? [],
 		fallback: "owner-lookup",
 	};
 }

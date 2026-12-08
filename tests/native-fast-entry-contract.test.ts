@@ -48,7 +48,6 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_vm_guard_semantic_epoch",
 	"mal_object_leaf_field_load_shaped",
 	"mal_vm_leaf_stack_available",
-	"mal_gc_poll_requested_in",
 	"mal_vm_deferred_array_values_try_begin",
 	"mal_value_is_array_object",
 	"mal_value_to_array_object",
@@ -1318,6 +1317,8 @@ function fastEntry(
 							? { symbol: entry, abi: { result: { kind: "boxed" as const } } }
 							: entry),
 						environment: `mal_value_to_function_object(${callee})->creation_env`,
+						readsCallee: true,
+						readsCaptures: false,
 					};
 		},
 		signature: directEntry

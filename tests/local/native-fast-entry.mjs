@@ -1291,6 +1291,39 @@ const shrinkingSum = indexedSummer(shrinking);
 log.push(`fast indexed loop shrinking ${shrinkingSum()}`);
 shrinking.length = 1;
 log.push(`fast indexed loop shrunk ${shrinkingSum()}`);
+const siblings = (() => {
+	const values = [1, 2];
+	let calls = 0;
+	function sum() {
+		let total = 0;
+		for (const value of values) total += value;
+		return total;
+	}
+	function read() {
+		return sum();
+	}
+	function nested() {
+		const inner = () => sum() + calls;
+		return inner();
+	}
+	return {
+		read,
+		nested,
+		values,
+		count() {
+			calls++;
+		},
+	};
+})();
+const siblingResults = [siblings.read(), siblings.nested()];
+siblings.values.push(4.5);
+siblings.count();
+siblingResults.push(siblings.read(), siblings.nested());
+for (let index = 0; index < 40; index++) siblings.values.push(index);
+siblingResults.push(siblings.read(), siblings.nested());
+siblings.values.push("x");
+siblingResults.push(siblings.read());
+log.push(`fast sibling loop ${siblingResults.join(" ")}`);
 const arrayIterator = Array.prototype[Symbol.iterator];
 Array.prototype[Symbol.iterator] = function () {
 	const inner = arrayIterator.call(this);

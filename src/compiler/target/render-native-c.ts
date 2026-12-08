@@ -634,7 +634,14 @@ export function nativeDirectClosureKey(target: number, creator: number): string 
 	return `${target}:${creator}`;
 }
 
-/** The C environment argument for an exact call, or undefined when it reads the callee. */
+interface NativeClosureEnvironmentArgument {
+	readonly expression: string;
+	readonly readsCallee: boolean;
+	/** The expression reads a scope the function's capture prologue resolves. */
+	readonly readsCaptureOwner: boolean;
+}
+
+/** The C environment argument for an exact call, or undefined when it is the callee's own. */
 function directClosureEnvironment(
 	plan: NativeInstructionPlan | undefined,
 	directClosures: ReadonlyMap<string, NativeDirectClosureEnvironment> | undefined,
@@ -642,7 +649,7 @@ function directClosureEnvironment(
 	fixedCaptureOwners: ReadonlySet<number> | undefined,
 	relocation: NativeRelocationExpressions,
 	callee: string,
-): string | undefined {
+): NativeClosureEnvironmentArgument | undefined {
 	if (plan?.kind !== "call" || plan.directClosureOwner === undefined) return undefined;
 	const owner = plan.directClosureOwner;
 	const environment =
@@ -650,24 +657,40 @@ function directClosureEnvironment(
 			? undefined
 			: directClosures?.get(nativeDirectClosureKey(plan.directFunctionIndex, owner));
 	if (environment === undefined) return undefined;
-	if (environment.kind === "none") return "nullptr";
+	if (environment.kind === "none")
+		return { expression: "nullptr", readsCallee: false, readsCaptureOwner: false };
+	const readsCaptureOwner =
+		owner !== functionIndex && fixedCaptureOwners?.has(owner) === true;
 	const scope =
 		owner === functionIndex
 			? "env"
-			: fixedCaptureOwners?.has(owner) === true
+			: readsCaptureOwner
 				? captureOwnerName(relocation, owner)
 				: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+	const argument = (expression: string, readsCallee = false) => ({
+		expression,
+		readsCallee,
+		readsCaptureOwner,
+	});
 	switch (environment.kind) {
 		case "scope":
-			return scope;
+			return argument(scope);
 		case "owner":
-			return `mal_env_tag_single_owner(${scope})`;
+			return argument(`mal_env_tag_single_owner(${scope})`);
 		case "ancestor":
-			return `mal_env_tag_single_owner(mal_vm_capture_owner_at(${scope}, ${relocation.ownerFunctionIndex(environment.owner)}, 0))`;
+			return argument(
+				`mal_env_tag_single_owner(mal_vm_capture_owner_at(${scope}, ${relocation.ownerFunctionIndex(environment.owner)}, 0))`,
+			);
 		case "chain":
-			return `(mal_value_is_empty(${callee}) ? ${scope} : mal_value_to_function_object(${callee})->creation_env)`;
+			return argument(
+				`(mal_value_is_empty(${callee}) ? ${scope} : mal_value_to_function_object(${callee})->creation_env)`,
+				true,
+			);
 		case "outer-chain":
-			return `(mal_value_is_empty(${callee}) ? mal_vm_capture_owner_at(${scope}, ${relocation.ownerFunctionIndex(environment.owner)}, 0) : mal_value_to_function_object(${callee})->creation_env)`;
+			return argument(
+				`(mal_value_is_empty(${callee}) ? mal_vm_capture_owner_at(${scope}, ${relocation.ownerFunctionIndex(environment.owner)}, 0) : mal_value_to_function_object(${callee})->creation_env)`,
+				true,
+			);
 	}
 }
 
@@ -3430,6 +3453,12 @@ function emitNumericLoopRegion(
 		`${id}_${mode}${dispatch === undefined ? "" : `_d${dispatch.copy}`}_L${ip}`;
 	// Iterations restart from their saved start, so a guard never resumes mid-iteration.
 	const restart = `{ ${id}_exit = 0; break; }`;
+	// A region admitted for a few iterations ends before a safepoint request waits long,
+	// and in a frameless entry a poll could only restart the whole call.
+	const backEdgePoll =
+		iterationLimit === undefined
+			? ` if (mal_gc_poll_requested_in(${id}_isolate)) ${restart}`
+			: "";
 	// The completed iteration is the new start, so a return leaves like a restart.
 	const bounceExit = plan.exits.length + 1;
 	const bounce =
@@ -3447,7 +3476,7 @@ function emitNumericLoopRegion(
 				...stored.map((index) => `${slotStart(index)} = ${slot(index)};`),
 			].join(
 				" ",
-			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce} if (mal_gc_poll_requested_in(${id}_isolate)) ${restart} continue;`;
+			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce}${backEdgePoll} continue;`;
 		if (innerHeaders.has(ip))
 			return `${position.get(ip)! <= position.get(from)! ? `if (mal_gc_poll_requested_in(${id}_isolate)) { ${id}_exit = ${exitIndex.get(ip)}; break; } ` : ""}goto ${label(mode, ip)};`;
 		const exit = exitIndex.get(ip);
@@ -3985,7 +4014,9 @@ function emitNumericLoopRegion(
 				? ["    MAL_PERF_COUNT(loop_builtin_call_region_admissions);"]
 				: []),
 			// Region instructions make no calls, so the thread's isolate cannot change inside.
-			`    MalIsolateLocals *${id}_isolate = vm->isolate;`,
+			...(backEdgePoll === "" && innerHeaders.size === 0
+				? []
+				: [`    MalIsolateLocals *${id}_isolate = vm->isolate;`]),
 		];
 		const body = [
 			"    for (;;) {",
@@ -5725,26 +5756,30 @@ function emitCompiledVariant(
 							if (probeComplete || emitsRelocation) onFastTryLookup(target);
 							else (probeLookups ??= []).push({ ip, target });
 						}
-						return target !== undefined && fastTryTargets.has(target)
-							? {
-									symbol: `mal_compiled_${relocation.stem(target)}${suffix}_try`,
-									abi: fastTryTargets.get(target)!,
-									...(plan?.kind === "call" && plan.directFunctionIndex === undefined
-										? {
-												guard: `mal_vm_callee_has_index(vm, ${callee}, ${relocation.functionIndex(target)})`,
-											}
-										: {}),
-									environment:
-										directClosureEnvironment(
-											plan,
-											directClosures,
-											index,
-											analysis.stableCaptureOwners,
-											relocation,
-											callee,
-										) ?? `mal_value_to_function_object(${callee})->creation_env`,
-								}
-							: undefined;
+						if (target === undefined || !fastTryTargets.has(target)) return undefined;
+						const guard =
+							plan?.kind === "call" && plan.directFunctionIndex === undefined
+								? `mal_vm_callee_has_index(vm, ${callee}, ${relocation.functionIndex(target)})`
+								: undefined;
+						const closure = directClosureEnvironment(
+							plan,
+							directClosures,
+							index,
+							analysis.stableCaptureOwners,
+							relocation,
+							callee,
+						);
+						return {
+							symbol: `mal_compiled_${relocation.stem(target)}${suffix}_try`,
+							abi: fastTryTargets.get(target)!,
+							...(guard === undefined ? {} : { guard }),
+							environment:
+								closure?.expression ??
+								`mal_value_to_function_object(${callee})->creation_env`,
+							readsCallee:
+								guard !== undefined || closure === undefined || closure.readsCallee,
+							readsCaptures: closure?.readsCaptureOwner === true,
+						};
 					},
 					// These overlays retain the bytecode a frameless entry proves independently.
 					// A fast loop's region also replaces what an indexed loop or a cursor
@@ -5798,13 +5833,18 @@ function emitCompiledVariant(
 					stringIndex: (string) => relocation.stringIndex(string),
 					stringValue: (string) => relocation.stringValue(string),
 					lengthProperty: (string) => isLengthPropertyName(stringConstants[string]),
-					capturePrologue: [
-						...initializeFixedCaptureOwners(analysis.captures, relocation, true, "env"),
-						...initializeCopiedCaptureValues(analysis.captures, relocation),
-					],
+					capturePrologue: initializeFixedCaptureOwners(
+						analysis.captures,
+						relocation,
+						true,
+						"env",
+					),
+					// A fast entry often reads a copied value only to name an exact callee, which
+					// it then never loads, so the value is read where it is used.
 					capturedLoad: (owner, slot) => {
 						const copied = analysis.copiedCaptures.get(captureValueKey(owner, slot));
-						if (copied !== undefined) return `__capture_value_${copied}`;
+						if (copied !== undefined)
+							return `mal_vm_load_captured_value_at(env, ${relocation.ownerFunctionIndex(owner)}, ${slot}, ${copied})`;
 						if (!analysis.stableCaptureOwners.has(owner))
 							return `mal_vm_load_captured(env, ${relocation.ownerFunctionIndex(owner)}, ${slot})`;
 						const name = captureOwnerName(relocation, owner);
@@ -18428,7 +18468,7 @@ class NativeInstructionEmission {
 					this.context.fixedCaptureOwners,
 					this.context.relocation,
 					directCallee,
-				) ?? `mal_value_to_function_object(${directCallee})->creation_env`;
+				)?.expression ?? `mal_value_to_function_object(${directCallee})->creation_env`;
 			if (directEntry !== undefined && transport !== undefined) {
 				const directValue = `__direct_value_${this.ip}`;
 				const recordCall = this.context.recordCall;

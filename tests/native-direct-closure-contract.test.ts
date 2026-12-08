@@ -215,4 +215,31 @@ describe("native direct closures", () => {
 			expect(output).toContain(`mal_vm_op_create_function(vm, ${escapes},`);
 		}
 	});
+
+	it("hand a sibling's fast entry their shared scope without loading or resolving the callee", () => {
+		const image = compile(`
+const read = (() => {
+	const values = [1, 2];
+	function sum() {
+		let total = 0;
+		for (const value of values) total += value;
+		return total;
+	}
+	function read() {
+		return sum();
+	}
+	return read;
+})();
+let total = 0;
+for (let round = 0; round < 3; round++) total += read();
+console.log(total);
+`);
+		const read = functionNamed(image, "read");
+		const entry = new RegExp(
+			`bool mal_compiled_${read}_try\\([^\\n]+\\) \\{\\n([\\s\\S]*?)^\\}`,
+			"m",
+		).exec(emitProgramImage(image))?.[1];
+		expect(entry).toContain(`mal_compiled_${functionNamed(image, "sum")}_try(`);
+		expect(entry).not.toMatch(/mal_vm_capture_owner|mal_vm_load_captured/);
+	});
 });
