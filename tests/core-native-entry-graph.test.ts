@@ -362,8 +362,9 @@ describe("connected native entry contracts", () => {
 		);
 	});
 
-	it("reuses canonical boxed-input scalar proofs across cells and callbacks", () => {
+	it("charges a boxed-input scalar result proof as discovery unless it reuses the canonical body", () => {
 		let canonicalScalarEntries = 0;
+		let resultOnlyEntries = 0;
 		for (const fixture of ["own-capture-forwarding", "captured-callback-inlining"]) {
 			compileEntrypoint(resolve(`tests/local/${fixture}.js`), {
 				buildConfig: resolveBuildConfig({
@@ -376,15 +377,20 @@ describe("connected native entry contracts", () => {
 							entry.parameterRepresentations.every((value) => value === "boxed") &&
 							entry.resultRepresentation !== "boxed"
 						) {
-							expect(entry.valueRepresentations).toBeUndefined();
-							expect(entry.cost.compilerWork).toBeGreaterThan(0);
-							canonicalScalarEntries++;
+							if (entry.valueRepresentations === undefined) {
+								expect(entry.cost.compilerWork).toBeGreaterThan(0);
+								canonicalScalarEntries++;
+							} else {
+								expect(entry.cost.compilerWork).toBe(0);
+								resultOnlyEntries++;
+							}
 						}
 					}
 				},
 			});
 		}
 		expect(canonicalScalarEntries).toBeGreaterThan(0);
+		expect(resultOnlyEntries).toBeGreaterThan(0);
 	});
 
 	it("converges through a long call chain and keeps denied targets generic", () => {
