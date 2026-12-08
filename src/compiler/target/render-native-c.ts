@@ -1968,7 +1968,7 @@ function emitRecordIterationRegion(
 	fn: BytecodeFunction,
 	plan: Extract<NativeNumericLoopRegionPlan, { kind: "array-iteration" }>,
 	reps: ReadonlyArray<VmRegisterRepresentation>,
-	propertyCache: string,
+	propertyCache: () => string,
 	poll: (ip: number, spill: string, isolate: string) => string,
 	// The C statement that performs the entry load at an instruction.
 	entryLoad: (ip: number) => string,
@@ -2147,7 +2147,7 @@ function emitRecordIterationRegion(
 				if (op.opcode !== "LOAD_PROPERTY_STATIC" && op.opcode !== "STORE_PROPERTY_STATIC")
 					throw new Error("Invalid record column field");
 				lines.push(
-					`          if (!mal_vm_number_record_field_value(&${owner(node)}, &${propertyCache}[${op.icIndex}], &${id}_s${field}, &${handle(field)}, &${id}_v${field})) goto ${id}_pack_failed;`,
+					`          if (!mal_vm_number_record_field_value(&${owner(node)}, &${propertyCache()}[${op.icIndex}], &${id}_s${field}, &${handle(field)}, &${id}_v${field})) goto ${id}_pack_failed;`,
 				);
 				if (descriptor.kind !== "reference")
 					lines.push(
@@ -2238,7 +2238,7 @@ function emitRecordIterationRegion(
 				if (op.opcode !== "LOAD_PROPERTY_STATIC" && op.opcode !== "STORE_PROPERTY_STATIC")
 					throw new Error("Invalid record iteration field");
 				lines.push(
-					`    if (!mal_vm_number_record_field_value(&${owner(node)}, &${propertyCache}[${op.icIndex}], &${id}_s${field}, &${handle(field)}, &${id}_v${field})) goto ${declined};`,
+					`    if (!mal_vm_number_record_field_value(&${owner(node)}, &${propertyCache()}[${op.icIndex}], &${id}_s${field}, &${handle(field)}, &${id}_v${field})) goto ${declined};`,
 				);
 				if (descriptor.kind !== "reference")
 					lines.push(
@@ -2445,7 +2445,7 @@ function emitNumericLoopRegion(
 	source: BytecodeFunction,
 	plan: NativeNumericLoopRegionPlan,
 	reps: ReadonlyArray<VmRegisterRepresentation>,
-	propertyCache: string,
+	propertyCache: () => string,
 	// The C statement that performs the entry load or callee check at an instruction.
 	entryLoad: (ip: number) => string,
 	// The C lvalue of a global slot.
@@ -3196,7 +3196,7 @@ function emitNumericLoopRegion(
 						...sharedLengths,
 						...(lengthLoad?.opcode === "LOAD_PROPERTY_STATIC" && !textBound
 							? [
-									`mal_vm_admit_numeric_typed_array_length(vm, r${boundObject}, &${propertyCache}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
+									`mal_vm_admit_numeric_typed_array_length(vm, r${boundObject}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
 								]
 							: []),
 					];
@@ -3454,7 +3454,7 @@ function emitNumericLoopRegion(
 				// Admission already proved the method its code unit read ignores.
 				if (callMethods.has(ip) || entry.loads.has(ip)) return "";
 				if (op.opcode === "LOAD_PROPERTY_STATIC" && records.has(op.object)) {
-					const row = `${propertyCache}[${op.icIndex}]`;
+					const row = `${propertyCache()}[${op.icIndex}]`;
 					const cached = [
 						`if (${id}_o->shape == ${id}_shape${op.icIndex} || mal_shape_slot_holds_data_key(${id}_o->shape, ${id}_slot${op.icIndex}, ${id}_key${op.icIndex})) {`,
 						`  ${id}_f = mal_object_field_load_shaped(${id}_o, ${id}_slot${op.icIndex});`,
@@ -3860,13 +3860,13 @@ function emitNumericLoopRegion(
 					`    const struct MalShape *${id}_class${layout} = vm->class_cells[${layout}].ic.shape;`,
 			),
 			...fieldCaches.flatMap((cache) => [
-				`    const struct MalShape *${id}_shape${cache} = ${propertyCache}[${cache}].mode == MAL_IC_MODE_SHAPE ? ${propertyCache}[${cache}].shape : nullptr;`,
-				`    u8 ${id}_slot${cache} = ${propertyCache}[${cache}].slot;`,
+				`    const struct MalShape *${id}_shape${cache} = ${propertyCache()}[${cache}].mode == MAL_IC_MODE_SHAPE ? ${propertyCache()}[${cache}].shape : nullptr;`,
+				`    u8 ${id}_slot${cache} = ${propertyCache()}[${cache}].slot;`,
 				// Records built by different branches, such as `{ value, left }` and
 				// `{ value, right }`, keep a shared field at one slot. The site's slot-key
 				// row admits them, so they stay in the region instead of leaving it; an
 				// undefined key, which no shape holds, disables that row.
-				`    MalValue ${id}_key${cache} = ${propertyCache}[${cache}].mode == MAL_IC_MODE_SHAPE && ${propertyCache}[${cache}].prim_kind == 0 ? ${propertyCache}[${cache}].key : MAL_VALUE_UNDEFINED;`,
+				`    MalValue ${id}_key${cache} = ${propertyCache()}[${cache}].mode == MAL_IC_MODE_SHAPE && ${propertyCache()}[${cache}].prim_kind == 0 ? ${propertyCache()}[${cache}].key : MAL_VALUE_UNDEFINED;`,
 			]),
 			...plan.carried.map(
 				(register) => `    ${cType(register)} ${start(register)} = ${local(register)};`,
@@ -4096,7 +4096,7 @@ function emitNumberRecordRegion(
 	fn: BytecodeFunction,
 	plan: NativeNumberRecordRegionPlan,
 	reps: ReadonlyArray<VmRegisterRepresentation>,
-	propertyCache: string,
+	propertyCache: () => string,
 	shapeSnapshots: Set<number> | undefined,
 	facts: NativeFunctionPlan["facts"],
 ): ReadonlyArray<string> {
@@ -4133,7 +4133,7 @@ function emitNumberRecordRegion(
 			shapeSnapshots === undefined
 				? "&(MalShapeSnapshot) {0}"
 				: `&${shapeSnapshotName(icIndex)}`;
-		const inputs = `&${id}, &${propertyCache}[${icIndex}], ${snapshot}, &${id}_f${index}, &${id}_v${index}`;
+		const inputs = `&${id}, &${propertyCache()}[${icIndex}], ${snapshot}, &${id}_f${index}, &${id}_v${index}`;
 		guards.push(
 			written
 				? `mal_vm_number_record_field(${inputs})`
@@ -10997,7 +10997,7 @@ function emitBody(
 					fn,
 					integerLoop,
 					reps,
-					nativeBodyReference(resources, "propertyCache"),
+					() => nativeBodyReference(resources, "propertyCache"),
 					(bindingIp) => {
 						const binding = fn.instructions[bindingIp]!;
 						if (binding.opcode === "LOAD_GLOBAL")
@@ -11091,7 +11091,7 @@ function emitBody(
 					fn,
 					numberRecord,
 					reps,
-					nativeBodyReference(resources, "propertyCache"),
+					() => nativeBodyReference(resources, "propertyCache"),
 					loopInstructions[ip] === 1 ? shapeSnapshots : undefined,
 					nativeFacts,
 				))
