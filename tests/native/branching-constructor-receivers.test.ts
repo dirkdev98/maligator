@@ -69,6 +69,10 @@ describe("class constructors whose bodies branch before storing their fields", (
 		expectFewReceivers("with-field");
 	});
 
+	it("allocates no receiver when a derived body stores a field in either arm after super()", () => {
+		expectFewReceivers("derived-if-else");
+	});
+
 	it("matches Node on both backends, including arms that store different keys or orders and setters installed mid-loop", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);

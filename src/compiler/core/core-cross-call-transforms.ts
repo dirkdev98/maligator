@@ -3244,12 +3244,11 @@ function derivedReceiverStores(
 	parts: DerivedConstructParts,
 ): DerivedReceiverStores | undefined {
 	const { plan, parent } = parts;
-	if (
-		plan.afterInstructions === undefined ||
-		constructorReturnMode(parent.function, parent.returnValue) !== "receiver"
-	)
+	if (constructorReturnMode(parent.function, parent.returnValue) !== "receiver")
 		return undefined;
 	const bound = materializeInstructionResults(inline.function, plan.superSite);
+	if (plan.afterInstructions === undefined)
+		return branchingDerivedReceiverStores(program, inline, parts, bound);
 	const segments: ReadonlyArray<ConstructorReceiverSegment> = [
 		{ function: parent.function, instructions: parent.instructions },
 		{ function: inline.function, instructions: plan.afterInstructions, receivers: bound },
@@ -3314,6 +3313,76 @@ function derivedReceiverStores(
 		derived: segmentStores(1),
 		layoutKeys: Object.freeze(layoutKeys),
 		fieldKeys: Object.freeze([...fieldKeys, ...layoutKeys]),
+	};
+}
+
+/**
+ * `derivedReceiverStores` for a derived body that branches after super(). The parent's
+ * copy runs in the super call's block and defines its keys there, before any branch;
+ * the derived body's stores are recorded and defined at its return under
+ * `DeferredReceiverStores`, so the receiver gets the parent's keys and then the derived
+ * ones in the order every path stores them.
+ */
+function branchingDerivedReceiverStores(
+	program: CoreProgram,
+	inline: InlineTarget,
+	parts: DerivedConstructParts,
+	bound: ReadonlyArray<CoreValueId>,
+): DerivedReceiverStores | undefined {
+	const { plan, parent } = parts;
+	const fn = inline.function;
+	if (inline.loops || inline.restArguments.size > 0 || plan.restSpread !== undefined)
+		return undefined;
+	const parentStores = constructorReceiverSegmentStores(
+		program,
+		[{ function: parent.function, instructions: parent.instructions }],
+		true,
+		plan.prefixDisturbs,
+	);
+	if (parentStores === undefined || !parentStores.confined) return undefined;
+	const parentKeys = [...parentStores.stores[0]!.values()].map(
+		(store) => store.stringIndex,
+	);
+	const definedKeys = new Set(parentKeys);
+	const receivers = new Set<CoreValueId>();
+	for (const instruction of parent.instructions) {
+		const opcode = parent.function.instructionOpcodeName(instruction);
+		if (opcode === "loadThis") {
+			for (const output of materializeInstructionResults(parent.function, instruction))
+				receivers.add(output);
+			continue;
+		}
+		if (opcode !== "defineProperty") continue;
+		const [object, key] = materializeInstructionOperands(parent.function, instruction);
+		if (object === undefined || key === undefined || !receivers.has(object)) continue;
+		const definition = coreInstructionId(
+			parent.function.kernel.valueDefinitionOwner(key),
+		);
+		const stringIndex = parent.function.instructionAttributes(definition).stringIndex;
+		if (typeof stringIndex === "number") definedKeys.add(stringIndex);
+	}
+	const siteBlock = fn.instructionBlock(plan.superSite);
+	const siteInstructions = inline.blocks.find(({ id }) => id === siteBlock)?.instructions;
+	if (siteInstructions === undefined) return undefined;
+	const derived = deferredReceiverStores(program, fn, inline.blocks, {
+		block: siteBlock,
+		position: siteInstructions.indexOf(plan.superSite) + 1,
+		receivers: bound,
+		disturbed: parentStores.disturbedAtEnd,
+		definedKeys,
+	});
+	if (derived?.deferred === undefined) return undefined;
+	const layoutKeys = [...parentKeys, ...derived.deferred.guardKeys];
+	return {
+		parent: {
+			stores: parentStores.stores[0]!,
+			ownStores: parentStores.ownStores[0]!,
+			confined: true,
+			disturbedAtEnd: parentStores.disturbedAtEnd,
+		},
+		derived,
+		layoutKeys: Object.freeze(layoutKeys),
+		fieldKeys: Object.freeze([...definedKeys, ...derived.deferred.keys]),
 	};
 }
 
@@ -6958,8 +7027,6 @@ function applyGuardedInline(
 			if (store.recheck)
 				current = recheckReceiverLayout(current, (materialized, materializedObject) => {
 					const plan = derivedPlan;
-					if (plan.afterInstructions === undefined || plan.afterReturn === undefined)
-						throw new Error("Validated derived recheck has no continuation");
 					const materializedParent = new Map(parentValues);
 					for (const [key, value] of materializedParent)
 						if (value === object) materializedParent.set(key, materializedObject);
@@ -6985,6 +7052,20 @@ function applyGuardedInline(
 								position,
 							),
 						);
+					if (plan.afterInstructions === undefined || plan.afterReturn === undefined) {
+						const siteBlock = inline.function.instructionBlock(site);
+						const siteInstructions = inline.blocks.find(
+							({ id }) => id === siteBlock,
+						)!.instructions;
+						resumeDeferredReceiver(
+							materialized,
+							materializedObject,
+							siteBlock,
+							siteInstructions.indexOf(site) + 1,
+							materializedValues,
+						);
+						return;
+					}
 					for (const remaining of plan.afterInstructions)
 						emitInlineInstruction(
 							materialized,
@@ -7058,8 +7139,9 @@ function applyGuardedInline(
 		object: CoreValueId,
 		from: CoreBlockId,
 		position: number,
+		base: ReadonlyMap<CoreValueId, CoreValueId> = values,
 	): void => {
-		const resumed = new Map(values);
+		const resumed = new Map(base);
 		for (const [key, value] of resumed) if (value === receiver) resumed.set(key, object);
 		const copies = new Map<CoreBlockId, CoreBlockId>([[from, materialized]]);
 		const copyOf = (id: CoreBlockId): CoreBlockId => {

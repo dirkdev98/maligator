@@ -97,6 +97,102 @@ class SetterFromValueOf {
 	}
 }
 
+// Each derived class follows its own base, so its heritage is that base's binding.
+class IfElseBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class DerivedIfElse extends IfElseBase {
+	constructor(index) {
+		super(index);
+		if (index & 1) this.value = this.weight;
+		else this.value = 4;
+		this.extra = 1;
+	}
+}
+
+class SwitchBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class DerivedSwitch extends SwitchBase {
+	constructor(index) {
+		super(index);
+		switch (index & 3) {
+			case 0:
+				this.value = 4;
+				break;
+			case 1:
+				this.value = 6;
+				break;
+			default:
+				this.value = 8;
+		}
+	}
+}
+
+class OneArmBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class DerivedOneArmOnly extends OneArmBase {
+	constructor(index) {
+		super(index);
+		if (index & 2) this.extra = index;
+		this.value = 2;
+	}
+}
+
+class SwapBase {
+	constructor(index) {
+		this.weight = index & 3;
+	}
+}
+class OtherSwapBase {
+	constructor(index) {
+		this.weight = -(index & 3);
+		this.label = "other";
+	}
+}
+class DerivedSwapped extends SwapBase {
+	constructor(index) {
+		super(index);
+		if (index & 1) this.value = 1;
+		else this.value = 2;
+	}
+}
+
+class SetterBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class DerivedSetterMidLoop extends SetterBase {
+	constructor(index) {
+		super(index);
+		if (index & 1) this.value = 3;
+		else this.value = 5;
+	}
+}
+
+// The parent's store converts its argument first, which may install a setter for the
+// derived body's key between the layout guard and the derived stores.
+class ConvertingBase {
+	constructor(index) {
+		this.weight = index & 3;
+	}
+}
+class DerivedSetterFromValueOf extends ConvertingBase {
+	constructor(index) {
+		super(index);
+		if (this.weight & 1) this.value = 3;
+		else this.value = 5;
+	}
+}
+
 function ifElse(n) {
 	let total = 0;
 	for (let i = 0; i < n; i++)
@@ -229,11 +325,99 @@ function setterFromValueOf(n) {
 	);
 }
 
+function derivedIfElse(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new DerivedIfElse(i).value) | 0;
+	return total;
+}
+
+function derivedSwitch(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) total = (total + new DerivedSwitch(i).value) | 0;
+	return total;
+}
+
+function derivedKeys(n) {
+	let total = 0;
+	let keys = "";
+	for (let i = 0; i < n; i++) {
+		const instance = new DerivedIfElse(i);
+		const partial = new DerivedOneArmOnly(i);
+		total = (total + instance.value + partial.value) | 0;
+		if (i < 4)
+			keys +=
+				Object.keys(instance).join(",") + "/" + Object.keys(partial).join(",") + ";";
+	}
+	return total + " " + keys;
+}
+
+function derivedParentSwapped(n) {
+	let total = 0;
+	let labels = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) Object.setPrototypeOf(DerivedSwapped, OtherSwapBase);
+		const instance = new DerivedSwapped(i);
+		total = (total + instance.weight + instance.value) | 0;
+		if (instance.label === "other") labels++;
+	}
+	return total + " " + labels;
+}
+
+let valueWrites = 0;
+function installValueSetter(target) {
+	Object.defineProperty(target.prototype, "value", {
+		configurable: true,
+		get() {
+			return -1;
+		},
+		set(value) {
+			valueWrites = (valueWrites + value) | 0;
+		},
+	});
+}
+
+function derivedSetterMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) installValueSetter(DerivedSetterMidLoop);
+		const instance = new DerivedSetterMidLoop(i);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return (
+		total + " " + valueWrites + " " + Object.keys(new DerivedSetterMidLoop(1)).join(",")
+	);
+}
+
+function derivedSetterFromValueOf(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const index =
+			i === n >> 1
+				? {
+						valueOf() {
+							installValueSetter(DerivedSetterFromValueOf);
+							return 1;
+						},
+					}
+				: i;
+		const instance = new DerivedSetterFromValueOf(index);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return (
+		total +
+		" " +
+		valueWrites +
+		" " +
+		Object.keys(new DerivedSetterFromValueOf(1)).join(",")
+	);
+}
+
 const allocationCases = {
 	"if-else": ifElse,
 	conditional,
 	switch: switching,
 	"with-field": withField,
+	"derived-if-else": derivedIfElse,
 };
 const selected = process.env.BRANCHING_CONSTRUCTOR_CASE;
 if (allocationCases[selected] !== undefined) {
@@ -250,4 +434,10 @@ if (allocationCases[selected] !== undefined) {
 	console.log("throwing-after-store", throwingAfterStore(count));
 	console.log("setter-mid-loop", setterMidLoop(count));
 	console.log("setter-from-value-of", setterFromValueOf(count));
+	console.log("derived-if-else", derivedIfElse(count));
+	console.log("derived-switch", derivedSwitch(count));
+	console.log("derived-keys", derivedKeys(count));
+	console.log("derived-parent-swapped", derivedParentSwapped(count));
+	console.log("derived-setter-mid-loop", derivedSetterMidLoop(count));
+	console.log("derived-setter-from-value-of", derivedSetterFromValueOf(count));
 }
