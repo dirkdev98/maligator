@@ -198,6 +198,7 @@ import type {
 	CoreInstructionEffects,
 	CoreOpcodeId,
 	CoreRepresentation,
+	CoreTerminatorInput,
 	CoreValueId,
 } from "./core-ir.ts";
 import { coreInstructionId, coreOpcodeId } from "./core-ir.ts";
@@ -1131,14 +1132,19 @@ function inlineTarget(
 		synchronousCallback.bodyVersion === fn.version("body");
 	// A closure whose only use is this call moves its body here rather than copying it.
 	const moved = captureContext?.moved === true;
+	const derivedPlan =
+		invocation === "construct" && fn.metadata.isDerivedConstructor
+			? derivedConstructPlan(program, target)
+			: undefined;
+	// The copy leaves a spread rest's iteration out, as its plan describes.
+	const restSpread = argumentCount === undefined ? undefined : derivedPlan?.restSpread;
 	if (
 		fn.isGenerator ||
 		fn.isAsync ||
 		(invocation === "call" && fn.metadata.isClassConstructor) ||
 		(invocation === "construct" &&
 			(!fn.metadata.hasPrototype ||
-				(fn.metadata.isDerivedConstructor &&
-					derivedConstructPlan(program, target) === undefined))) ||
+				(fn.metadata.isDerivedConstructor && derivedPlan === undefined))) ||
 		fn.metadata.capturedCount !== 0
 	)
 		return undefined;
@@ -1214,7 +1220,11 @@ function inlineTarget(
 			instructionRow = kernel.instructionNext(instructionRow as CoreInstructionId)
 		) {
 			const instruction = instructionRow as CoreInstructionId;
-			if (kernel.instructionOpcode(instruction) < 0) continue;
+			if (
+				kernel.instructionOpcode(instruction) < 0 ||
+				restSpread?.skipped.has(instruction) === true
+			)
+				continue;
 			const opcode = fn.instructionOpcodeName(instruction);
 			// Stores and deletes take the executing frame's mode, so they cannot move
 			// across a mode boundary. User code the body calls cannot see that boundary:
@@ -1307,7 +1317,9 @@ function inlineTarget(
 			returns.push(fn.kernel.operandAt(fn.kernel.instructionOperandStart(terminator)));
 		// The cloned throw inherits the call site's handler, as the call's exception would.
 		else if (kind === "throw") linear = false;
-		else if (kind === "jump" || kind === "branch" || kind === "switch") {
+		else if (block === restSpread?.entry) {
+			if (!visit(restSpread.exit)) return false;
+		} else if (kind === "jump" || kind === "branch" || kind === "switch") {
 			if (kind !== "jump") linear = false;
 			const start = fn.kernel.terminatorEdgeStart(terminator);
 			for (let index = 0; index < fn.kernel.terminatorEdgeCount(terminator); index++) {
@@ -1507,6 +1519,7 @@ interface DerivedConstructPlan {
 	readonly genericSites?: ReadonlyMap<CoreInstructionId, DerivedSuperContinuation>;
 	/** Whether code before the super call could reshape prototype chains. */
 	readonly prefixDisturbs: boolean;
+	readonly restSpread?: DerivedRestSpread;
 }
 
 interface DerivedSuperContinuation {
@@ -1562,9 +1575,11 @@ function discoverDerivedConstructProofs(
 	const parents = new Map<CoreValueId, CoreFunctionId>();
 	const closures = new Set<CoreValueId>();
 	const loadPrototype = program.registry.get("loadPrototype")?.id;
-	const opcodes = [...DERIVED_INLINE_SUPER_OPCODES, "loadPrototype"].flatMap(
-		(name) => program.registry.get(name)?.id ?? [],
-	);
+	const opcodes = [
+		...DERIVED_INLINE_SUPER_OPCODES,
+		"constructSuperSpread",
+		"loadPrototype",
+	].flatMap((name) => program.registry.get(name)?.id ?? []);
 	for (const opcode of opcodes) {
 		for (const instruction of fn.opcodeSites().instructions([opcode])) {
 			const value = materializeInstructionOperands(fn, instruction)[0];
@@ -1604,6 +1619,168 @@ function derivedReturnKeepsReceiver(fn: CoreFunctionStore, value: CoreValueId): 
 	}
 }
 
+/**
+ * `super(...rest)` over a rest parameter that nothing else reads copies the rest through
+ * the array iterator into a fresh list. While that protocol is intact, the list holds
+ * the construct site's arguments from the rest's start, so a derived construct's copy
+ * skips the loop behind the protocol's guard and passes those arguments on.
+ */
+interface DerivedRestSpread {
+	readonly list: CoreValueId;
+	readonly startIndex: number;
+	/** The rest, the list and the iterator, which the copy leaves out. */
+	readonly skipped: ReadonlySet<CoreInstructionId>;
+	/** The block that enters the loop, which the copy sends to the loop's exit. */
+	readonly entry: CoreBlockId;
+	readonly exit: CoreBlockId;
+	readonly loop: ReadonlySet<CoreBlockId>;
+}
+
+function derivedRestSpread(fn: CoreFunctionStore): DerivedRestSpread | undefined {
+	const usesOf = (value: CoreValueId) => {
+		if (fn.kernel.valueHandlerUseCount(value) !== 0) return undefined;
+		const found: Array<{ instruction: CoreInstructionId; position: number }> = [];
+		for (let use = fn.kernel.valueFirstUse(value); use >= 0; use = fn.kernel.useNext(use))
+			if (fn.kernel.useLive(use) !== 0)
+				found.push({
+					instruction: coreInstructionId(fn.kernel.useInstruction(use)),
+					position: fn.kernel.useOperand(use),
+				});
+		return found;
+	};
+	const only = (
+		value: CoreValueId,
+		instruction: CoreInstructionId,
+		position?: number,
+	) => {
+		const found = usesOf(value);
+		return (
+			found?.length === 1 &&
+			found[0]!.instruction === instruction &&
+			(position === undefined || found[0]!.position === position)
+		);
+	};
+	const resultOf = (instruction: CoreInstructionId, index = 0) =>
+		fn.kernel.resultAt(fn.kernel.instructionResultStart(instruction) + index);
+	const constant = (value: CoreValueId | undefined, expected: number) => {
+		if (value === undefined || fn.kernel.valueDefinitionKind(value) !== 1) return false;
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		const opcode = fn.instructionOpcodeName(definition);
+		return (
+			(opcode === "createNumber" || opcode === "createF64") &&
+			fn.instructionAttributes(definition).value === expected
+		);
+	};
+	const rests = [...fn.instructionIds()].filter(
+		(instruction) =>
+			fn.instructionKind(instruction) === "operation" &&
+			fn.instructionOpcodeName(instruction) === "createRestArguments",
+	);
+	if (rests.length !== 1) return undefined;
+	const rest = rests[0]!;
+	const startIndex = fn.instructionAttributes(rest).startIndex;
+	if (typeof startIndex !== "number") return undefined;
+	const restUses = usesOf(resultOf(rest));
+	const initialize = restUses?.[0]?.instruction;
+	if (
+		restUses?.length !== 1 ||
+		restUses[0]!.position !== 0 ||
+		initialize === undefined ||
+		fn.instructionOpcodeName(initialize) !== "getIterator" ||
+		fn.kernel.instructionResultCount(initialize) !== 2
+	)
+		return undefined;
+	const stepUses = usesOf(resultOf(initialize, 1));
+	const step = stepUses?.[0]?.instruction;
+	if (
+		step === undefined ||
+		!only(resultOf(initialize, 1), step, 1) ||
+		!only(resultOf(initialize), step, 0) ||
+		fn.instructionOpcodeName(step) !== "iteratorStep" ||
+		fn.kernel.instructionResultCount(step) !== 2
+	)
+		return undefined;
+	const header = fn.instructionBlock(step);
+	const entry = fn.instructionBlock(initialize);
+	if (
+		header === entry ||
+		[...fn.bodyInstructionIds(header)][0] !== step ||
+		fn.kernel.blockParameterCount(header) !== 1
+	)
+		return undefined;
+	const index = fn.kernel.blockParameterValue(fn.kernel.blockParameterStart(header));
+	const test = coreTerminatorInput(fn, fn.blockTerminator(header));
+	const enter = coreTerminatorInput(fn, fn.blockTerminator(entry));
+	if (
+		test.kind !== "branch" ||
+		test.condition !== resultOf(step, 1) ||
+		!only(resultOf(step, 1), fn.blockTerminator(header)) ||
+		test.consequent.arguments.length !== 0 ||
+		test.alternate.arguments.length !== 0 ||
+		fn.kernel.blockParameterCount(test.consequent.block) !== 0 ||
+		enter.kind !== "jump" ||
+		enter.edge.block !== header ||
+		!constant(enter.edge.arguments[0], 0)
+	)
+		return undefined;
+	const body = test.alternate.block;
+	const [store, increment] = [...fn.bodyInstructionIds(body)];
+	const advance = coreTerminatorInput(fn, fn.blockTerminator(body));
+	if (
+		store === undefined ||
+		increment === undefined ||
+		[...fn.bodyInstructionIds(body)].length !== 2 ||
+		fn.instructionOpcodeName(store) !== "defineProperty" ||
+		fn.instructionAttributes(store).enumerable !== true ||
+		fn.instructionOpcodeName(increment) !== "binary" ||
+		fn.instructionAttributes(increment).operator !== "+" ||
+		advance.kind !== "jump" ||
+		advance.edge.block !== header ||
+		advance.edge.arguments[0] !== resultOf(increment) ||
+		!only(resultOf(increment), fn.blockTerminator(body)) ||
+		!only(resultOf(step), store, 2)
+	)
+		return undefined;
+	const [list, key] = materializeInstructionOperands(fn, store);
+	const [counted, one] = materializeInstructionOperands(fn, increment);
+	const indexUses = usesOf(index);
+	if (
+		list === undefined ||
+		key !== index ||
+		counted !== index ||
+		!constant(one, 1) ||
+		indexUses?.length !== 2 ||
+		!indexUses.some((use) => use.instruction === store && use.position === 1) ||
+		!indexUses.some((use) => use.instruction === increment && use.position === 0) ||
+		fn.kernel.valueDefinitionKind(list) !== 1
+	)
+		return undefined;
+	const allocation = coreInstructionId(fn.kernel.valueDefinitionOwner(list));
+	const listUses = usesOf(list);
+	if (
+		fn.instructionOpcodeName(allocation) !== "createArray" ||
+		fn.instructionAttributes(allocation).length !== 0 ||
+		listUses === undefined ||
+		listUses.some(
+			(use) =>
+				!(use.instruction === store && use.position === 0) &&
+				!(
+					fn.instructionOpcodeName(use.instruction) === "constructSuperSpread" &&
+					use.position === 1
+				),
+		)
+	)
+		return undefined;
+	return {
+		list,
+		startIndex,
+		skipped: new Set([rest, allocation, initialize]),
+		entry,
+		exit: test.consequent.block,
+		loop: new Set([header, body]),
+	};
+}
+
 function derivedConstructPlan(
 	program: CoreProgram,
 	target: CoreFunctionId,
@@ -1611,10 +1788,14 @@ function derivedConstructPlan(
 	const fn = program.function(target);
 	const proofs = discoveredDerivedConstructs.get(program)?.get(target);
 	if (proofs?.function !== fn) return undefined;
-	const superTargetOf = (site: CoreInstructionId): CoreFunctionId | undefined =>
-		DERIVED_INLINE_SUPER_OPCODES.has(fn.instructionOpcodeName(site))
-			? proofs.parents.get(materializeInstructionOperands(fn, site)[0]!)
+	const restSpread = derivedRestSpread(fn);
+	const superTargetOf = (site: CoreInstructionId): CoreFunctionId | undefined => {
+		const [parent, list] = materializeInstructionOperands(fn, site);
+		return DERIVED_INLINE_SUPER_OPCODES.has(fn.instructionOpcodeName(site)) ||
+			(restSpread !== undefined && list === restSpread.list)
+			? proofs.parents.get(parent!)
 			: undefined;
+	};
 	// Code that only reads the heritage and class bindings, a class's [[Prototype]] and
 	// their identity may rerun in the generic construct of the derived class when the
 	// parent changed. Other code before the super call must run exactly once.
@@ -1691,12 +1872,13 @@ function derivedConstructPlan(
 		let prefixEffects = false;
 		let prefixDisturbs = false;
 		const visitBefore = (block: CoreBlockId): boolean => {
-			if (active.has(block)) return false;
+			if (active.has(block) || restSpread?.loop.has(block) === true) return false;
 			if (before.has(block)) return true;
 			before.add(block);
 			blocks.add(block);
 			active.add(block);
 			for (const instruction of fn.bodyInstructionIds(block)) {
+				if (restSpread?.skipped.has(instruction) === true) continue;
 				const opcode = fn.instructionOpcodeName(instruction);
 				if (SUPER_CONSTRUCT_OPCODES.has(opcode)) {
 					const parent = superTargetOf(instruction);
@@ -1709,7 +1891,13 @@ function derivedConstructPlan(
 				}
 				if (pure(instruction)) continue;
 				// `this` is unbound until super() returns, which the copy has no value for.
-				if (opcode === "loadThis" || opcode === "setThis") return false;
+				// The copy has no list of the site's arguments for a rest it keeps.
+				if (
+					opcode === "loadThis" ||
+					opcode === "setThis" ||
+					opcode === "createRestArguments"
+				)
+					return false;
 				prefixEffects = true;
 				if (disturbsPrototypeChains(fn, instruction)) prefixDisturbs = true;
 			}
@@ -1718,12 +1906,19 @@ function derivedConstructPlan(
 				active.delete(block);
 				return true;
 			}
-			const next = successors(block);
+			const next = block === restSpread?.entry ? [restSpread.exit] : successors(block);
 			if (next === undefined || !next.every(visitBefore)) return false;
 			active.delete(block);
 			return true;
 		};
-		if (!visitBefore(fn.entry) || superSite === undefined) return undefined;
+		// The copy checks the iteration protocol on entry, which code with effects before
+		// the spread could change.
+		if (
+			!visitBefore(fn.entry) ||
+			superSite === undefined ||
+			(prefixEffects && restSpread !== undefined)
+		)
+			return undefined;
 		let genericSites: Map<CoreInstructionId, DerivedSuperContinuation> | undefined;
 		if (prefixEffects) {
 			genericSites = new Map();
@@ -1796,6 +1991,7 @@ function derivedConstructPlan(
 			otherSuperSites,
 			blocks,
 			prefixDisturbs,
+			...(restSpread === undefined ? {} : { restSpread }),
 			...(genericSites === undefined ? {} : { genericSites }),
 			...(linearAfter
 				? {
@@ -2762,7 +2958,9 @@ function derivedConstructParts(
 		undefined,
 		inline.function.instructionOpcodeName(plan.superSite) === "constructSuperForward"
 			? inline.argumentCount
-			: positionalArgumentCount(inline.function, plan.superSite),
+			: plan.restSpread !== undefined && inline.argumentCount !== undefined
+				? Math.max(0, inline.argumentCount - plan.restSpread.startIndex)
+				: positionalArgumentCount(inline.function, plan.superSite),
 	);
 	return parent?.linear === true ? { plan, parent } : undefined;
 }
@@ -6277,12 +6475,16 @@ function applyGuardedInline(
 	};
 	const superBlocks: Array<CoreBlockId> = [];
 	const superArgumentsOf = (site: CoreInstructionId): ReadonlyArray<CoreValueId> => {
+		const opcode = inline.function.instructionOpcodeName(site);
+		const restSpread = derivedPlan?.restSpread;
 		const superArguments =
-			inline.function.instructionOpcodeName(site) === "constructSuperForward"
+			opcode === "constructSuperForward"
 				? arguments_
-				: materializeInstructionOperands(inline.function, site)
-						.slice(1)
-						.map((value) => values.get(value));
+				: opcode === "constructSuperSpread" && restSpread !== undefined
+					? arguments_.slice(restSpread.startIndex)
+					: materializeInstructionOperands(inline.function, site)
+							.slice(1)
+							.map((value) => values.get(value));
 		if (superArguments.some((value) => value === undefined))
 			throw new Error("Validated super call has no caller value");
 		return superArguments as ReadonlyArray<CoreValueId>;
@@ -6582,8 +6784,32 @@ function applyGuardedInline(
 				throw new Error("Validated guarded inline edge has no caller value");
 			values.set(parameter, value);
 		}
+		if (
+			inlineBlock.id === inline.function.entry &&
+			derivedPlan?.restSpread !== undefined
+		) {
+			// The copy leaves the rest's iteration out, which only an intact protocol
+			// keeps unobservable; otherwise the generic construct runs it.
+			const intact = editor.appendInstruction(destination, "guardSemanticEpoch", [], {
+				outputRepresentations: ["boolean"],
+				attributes: { family: "array-iteration" },
+				sourcePosition: callerPosition,
+			}).outputs[0]!;
+			const holds = editor.createBlock();
+			superBlocks.push(holds);
+			editor.setTerminator(destination, {
+				kind: "branch",
+				condition: intact,
+				consequent: { block: holds, arguments: [] },
+				alternate: { block: fallback!, arguments: [] },
+				sourcePosition: callerPosition,
+			});
+			introduced++;
+			destination = holds;
+		}
 		let fellBack = false;
 		for (const [position, instruction] of inlineBlock.instructions.entries()) {
+			if (derivedPlan?.restSpread?.skipped.has(instruction) === true) continue;
 			if (derivedPlan?.otherSuperSites.has(instruction) === true) {
 				if (derivedPlan.genericSites !== undefined)
 					emitGenericSuper(destination, instruction);
@@ -6687,10 +6913,13 @@ function applyGuardedInline(
 		if (fellBack) continue;
 		if (inline.linear) linearTail = destination;
 		if (!inline.linear) {
-			const terminator = coreTerminatorInput(
-				inline.function,
-				inline.function.blockTerminator(inlineBlock.id),
-			);
+			const terminator: CoreTerminatorInput =
+				inlineBlock.id === derivedPlan?.restSpread?.entry
+					? { kind: "jump", edge: { block: derivedPlan.restSpread.exit, arguments: [] } }
+					: coreTerminatorInput(
+							inline.function,
+							inline.function.blockTerminator(inlineBlock.id),
+						);
 			const edge = (source: CoreEdge): CoreEdge => ({
 				block: clonedBlocks.get(source.block)!,
 				arguments: source.arguments.map((value) => values.get(value)!),
@@ -6812,7 +7041,7 @@ function applyGuardedInline(
 	}
 	for (const inlineBlock of inline.blocks) {
 		const handler = inline.function.kernel.blockHandlerBlock(inlineBlock.id);
-		if (handler === undefined) continue;
+		if (handler === undefined || !clonedBlocks.has(inlineBlock.id)) continue;
 		const start = inline.function.kernel.blockHandlerArgumentStart(inlineBlock.id);
 		const args = Array.from(
 			{ length: inline.function.kernel.blockHandlerArgumentCount(inlineBlock.id) },
