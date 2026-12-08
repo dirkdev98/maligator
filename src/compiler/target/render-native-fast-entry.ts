@@ -116,6 +116,8 @@ export interface NativeFastLoopNames {
 	/** The label of an instruction; restarting in the full entry is `__full`. */
 	readonly label: (ip: number) => string;
 	readonly propertyCache: () => string;
+	/** The fast form of a load the region performs at entry. */
+	readonly entryLoad: (ip: number) => string;
 }
 
 /**
@@ -130,12 +132,17 @@ export interface NativeFastLoop {
 	readonly claimedIps: ReadonlyArray<number>;
 	/** Where the region continues once the loop has finished. */
 	readonly exitTargets: ReadonlyArray<number>;
+	/** Claimed loads the region performs once at entry, as the fast entry lowers them. */
+	readonly entryLoads: ReadonlyArray<number>;
 	readonly reads: ReadonlyArray<number>;
 	readonly writes: ReadonlyArray<number>;
 	/** State the region keeps, declared ahead of the fast body. */
 	readonly declarations: ReadonlyArray<string>;
 	/** The fast form of instructions outside the region that set up its state. */
-	readonly setup: ReadonlyMap<number, (names: NativeFastLoopNames) => string>;
+	readonly setup: ReadonlyMap<
+		number,
+		(names: Pick<NativeFastLoopNames, "register">) => string
+	>;
 	readonly render: (names: NativeFastLoopNames) => ReadonlyArray<string>;
 }
 
@@ -288,6 +295,27 @@ export function renderNativeFastEntry(
 		)
 			rejected.add(ip);
 	}
+	// A loop restarts where the fast entry cannot load a binding its region reads.
+	for (const loop of loops.values())
+		if (
+			loop.entryLoads.some(
+				(ip) =>
+					fastInstruction(
+						fn.instructions[ip]!,
+						ip,
+						input,
+						fieldLoads,
+						new Set(),
+						exported,
+						candidateConstants,
+						stringComparisons.get(ip),
+						new Set(),
+						new Set(),
+						undefined,
+					) === undefined,
+			)
+		)
+			rejected.add(loop.entryIp);
 	let graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected, loops);
 	input.onProbeReachability?.(graph);
 	const cyclicHeaders = cyclicFastEntryHeaders(graph);
@@ -346,8 +374,10 @@ export function renderNativeFastEntry(
 			: `MAL_PERF_ADD(argument_snapshot_logical_values, ${fn.argumentSnapshotCount}); `;
 	let loadsProperties = false;
 	let loadsCaptures = false;
+	// A loop stands for the loads its region performs at entry.
 	const instructions = [...graph.keys()]
-		.filter((ip) => !elided.has(ip) && !rejected.has(ip) && !loops.has(ip))
+		.filter((ip) => !elided.has(ip) && !rejected.has(ip))
+		.flatMap((ip) => loops.get(ip)?.entryLoads ?? [ip])
 		.map((ip) => fn.instructions[ip]!);
 	const constants = numberConstantRegisters(instructions, registers);
 	const integers = int32ResultRegisters(instructions, fn.parameterCount, registers);
@@ -447,7 +477,7 @@ export function renderNativeFastEntry(
 			cachedNumbers.add(register);
 	}
 	for (const parameter of bitwiseParameters) integers.add(parameter);
-	const loopNames: NativeFastLoopNames = {
+	const loopNames: Omit<NativeFastLoopNames, "entryLoad"> = {
 		register: (register) => `__fast_r${register}`,
 		label: (ip) => {
 			if (!graph.has(ip) || rejected.has(ip)) return "__full";
@@ -471,7 +501,35 @@ export function renderNativeFastEntry(
 		}
 		const loop = loops.get(ip);
 		if (loop !== undefined) {
-			body.push([ip, [...loop.render(loopNames), "goto __full;"].join("\n    ")]);
+			const loads = new Map<number, string>();
+			for (const load of loop.entryLoads) {
+				const line = fastInstruction(
+					fn.instructions[load]!,
+					load,
+					input,
+					fieldLoads,
+					targets,
+					exported,
+					constants,
+					stringComparisons.get(load),
+					integers,
+					cachedNumbers,
+					tryParameters,
+					tryAbi.result,
+				);
+				if (line === undefined) return undefined;
+				if (fn.instructions[load]!.opcode === "LOAD_CAPTURED") loadsCaptures = true;
+				loads.set(load, line);
+			}
+			const names: NativeFastLoopNames = {
+				...loopNames,
+				entryLoad: (load) => {
+					const line = loads.get(load);
+					if (line === undefined) throw new Error("Undeclared fast loop entry load");
+					return line;
+				},
+			};
+			body.push([ip, [...loop.render(names), "goto __full;"].join("\n    ")]);
 			continue;
 		}
 		const setup = loopSetups.get(ip);

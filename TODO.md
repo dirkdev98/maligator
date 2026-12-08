@@ -534,14 +534,6 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       loop copy without the handler, so keep this for a workload whose nested loops gain
       from canonical analysis beyond what the dense region gives.
 
-- [ ] Cut the per-call cost of a short indexed loop the way the fast entry now runs a
-      short read-only `for...of`. Summing a captured two-element Array by index costs
-      251 retired instructions per call against 219 for the `for...of`: Core plans no
-      numeric region for it, and the fast entry declines its cycle. Either plan the
-      region and reuse the fast loop, or let the fast entry run its own lowered loop
-      under the same iteration budget, which needs its constant and int32 analyses to
-      hold across back edges.
-
 - [ ] Give a named function expression its fast entry. Its unused self-binding still
       emits `LOAD_CALLEE`, which the fast entry declines, so
       `globalThis.f = function f(a) { return a + 1; }` gets none while the anonymous

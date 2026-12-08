@@ -3677,6 +3677,17 @@ static inline bool mal_vm_admit_numeric_typed_array_length(
         !mal_typed_array_is_bigint((*out)->kind);
 }
 
+/**
+ * mal_vm_admit_numeric_typed_array_length for code that may not allocate: it declines
+ * instead of resolving a cache the receiver's `length` has not filled yet.
+ */
+static inline bool mal_vm_try_numeric_typed_array_length(
+    MalValue receiver, const MalInlineCache *ic, MalTypedArrayObject **out, u32 *length
+) {
+    return mal_vm_try_typed_array_length(receiver, ic, out, length) &&
+        !mal_typed_array_is_bigint((*out)->kind);
+}
+
 static inline byte *mal_vm_typed_array_fixed_data(
     const MalTypedArrayObject *array, u32 index
 ) {

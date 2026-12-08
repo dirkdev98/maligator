@@ -1744,9 +1744,9 @@ const INTEGER_RANGE_ROUNDS = 8;
 const ARRAY_ITERATION_INTEGER_BOUNCES = 4;
 // Returns from a loop's original code to its numeric region per loop entry.
 const NUMERIC_LOOP_REGION_REENTRIES = 4;
-// Iterations a fast entry's loop runs before restarting in the full entry. A restart
-// repeats them, so the bound caps what a late restart wastes, while a loop this short
-// still pays most of its cost in entering the full entry's frame and region.
+// Iterations a fast entry's loop may run, as known when it starts. A restart in the full
+// entry repeats them, so the bound caps what a late restart wastes, while a loop this
+// short still pays most of its cost in entering the full entry's frame and region.
 const FAST_LOOP_ITERATIONS = 32;
 const DATA_VIEW_INTEGER_RANGES: Readonly<
 	Record<NativeDataViewCall["type"], IntegerRange | undefined>
@@ -2470,49 +2470,25 @@ interface NumericLoopRegionContext {
 	readonly registerName: (register: number) => string;
 	/** The C label of the code that runs an instruction. */
 	readonly label: (ip: number) => string;
-	/** A condition, tested at each back edge with the poll, that restarts like a poll. */
-	readonly restartCheck?: string;
+	/**
+	 * Admit the region only when its loop runs at most this many iterations, as known at
+	 * entry from its counter's range or the elements left, so a restart repeats few.
+	 */
+	readonly iterationLimit?: number;
+	/** The region runs in a frameless entry, which may read caches but not fill them. */
+	readonly frameless?: true;
 }
 
-// Forward block flags preserve whole-label splitting while both loop modes retain their original fallback.
-function emitNumericLoopRegion(
-	context: NumericLoopRegionContext,
+/**
+ * What a numeric loop region's code derives from its plan under the given register
+ * storage, or nothing where the region cannot keep its values in that storage.
+ */
+function numericLoopRegionAnalysis(
+	{ source, reps, nativeInstructions }: NumericLoopRegionContext,
 	plan: NativeNumericLoopRegionPlan,
-	arrayArithmetic?: "number" | "checked-integer",
-	// Whether restarts continue in the double-arithmetic copy that follows this one.
-	numberRestart = arrayArithmetic === "checked-integer",
-	// The counter of returns from an Array for-of's doubles copy to its integer copy,
-	// whose loop encloses both copies; `<counter>_armed` holds whether the integer copy
-	// restarted into doubles since the last return.
-	bounces?: string,
-): ReadonlyArray<string> {
-	const {
-		source,
-		reps,
-		propertyCache,
-		entryLoad,
-		globalSlot,
-		captureOwner,
-		facts,
-		nativeInstructions,
-		classLayouts,
-		poll,
-		registerName: r,
-		label: bodyLabel,
-		restartCheck,
-	} = context;
+) {
 	const builtin = numericLoopRegionBuiltinCalls(source, plan, nativeInstructions);
 	const fn = numericLoopElidedView(builtin.fn, plan.elided);
-	if (plan.kind === "array-iteration" && plan.recordGraph !== undefined)
-		return emitRecordIterationRegion(
-			fn,
-			plan,
-			reps,
-			propertyCache,
-			poll,
-			entryLoad,
-			builtin.guards,
-		);
 	const members = new Set(plan.claimedIps.filter((ip) => ip !== plan.entryIp));
 	const entry = {
 		loads: new Set(plan.invariantLoads ?? []),
@@ -2591,10 +2567,91 @@ function emitNumericLoopRegion(
 					entry,
 					frameCopies,
 				);
-	const callMethods =
-		order === undefined
-			? new Set<number>()
-			: numericLoopCallMethods(fn, order, codeUnitReads, dataViewCalls);
+	if (order === undefined || flow === undefined) return undefined;
+	return {
+		builtin,
+		fn,
+		members,
+		entry,
+		passed,
+		chains,
+		dispatchChecks,
+		order,
+		dataViewCalls,
+		foreignCalls,
+		codeUnitReads,
+		frameCopies,
+		slots,
+		slotSites,
+		flow,
+	};
+}
+
+// Forward block flags preserve whole-label splitting while both loop modes retain their original fallback.
+function emitNumericLoopRegion(
+	context: NumericLoopRegionContext,
+	plan: NativeNumericLoopRegionPlan,
+	arrayArithmetic?: "number" | "checked-integer",
+	// Whether restarts continue in the double-arithmetic copy that follows this one.
+	numberRestart = arrayArithmetic === "checked-integer",
+	// The counter of returns from an Array for-of's doubles copy to its integer copy,
+	// whose loop encloses both copies; `<counter>_armed` holds whether the integer copy
+	// restarted into doubles since the last return.
+	bounces?: string,
+): ReadonlyArray<string> {
+	const {
+		source,
+		reps,
+		propertyCache,
+		entryLoad,
+		globalSlot,
+		captureOwner,
+		facts,
+		nativeInstructions,
+		classLayouts,
+		poll,
+		registerName: r,
+		label: bodyLabel,
+		iterationLimit,
+	} = context;
+	if (plan.kind === "array-iteration" && plan.recordGraph !== undefined) {
+		const builtin = numericLoopRegionBuiltinCalls(source, plan, nativeInstructions);
+		return emitRecordIterationRegion(
+			numericLoopElidedView(builtin.fn, plan.elided),
+			plan,
+			reps,
+			propertyCache,
+			poll,
+			entryLoad,
+			builtin.guards,
+		);
+	}
+	const analysis = numericLoopRegionAnalysis(context, plan);
+	if (analysis === undefined) throw new Error("Invalid native integer loop region");
+	if (
+		iterationLimit !== undefined &&
+		plan.kind !== "array-iteration" &&
+		(plan.kind !== "fixed-numeric" || plan.counter === undefined)
+	)
+		throw new Error("Numeric loop region has no iteration count to limit");
+	const {
+		builtin,
+		fn,
+		members,
+		entry,
+		passed,
+		chains,
+		dispatchChecks,
+		order,
+		dataViewCalls,
+		foreignCalls,
+		codeUnitReads,
+		frameCopies,
+		slots,
+		slotSites,
+		flow,
+	} = analysis;
+	const callMethods = numericLoopCallMethods(fn, order, codeUnitReads, dataViewCalls);
 	// A getter's result range, or none for a fractional one; other calls read code units.
 	const callRanges = new Map([
 		...[...dataViewCalls.values()].map(
@@ -2610,8 +2667,6 @@ function emitNumericLoopRegion(
 			],
 		),
 	]);
-	if (order === undefined || flow === undefined)
-		throw new Error("Invalid native integer loop region");
 	const floating =
 		plan.kind === "integer"
 			? arrayArithmetic === "number"
@@ -3220,7 +3275,9 @@ function emitNumericLoopRegion(
 						boundObject !== undefined &&
 						!textBound
 							? [
-									`mal_vm_admit_numeric_typed_array_length(vm, ${r(boundObject)}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
+									context.frameless === true
+										? `mal_vm_try_numeric_typed_array_length(${r(boundObject)}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`
+										: `mal_vm_admit_numeric_typed_array_length(vm, ${r(boundObject)}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
 								]
 							: []),
 					];
@@ -3284,6 +3341,10 @@ function emitNumericLoopRegion(
 		);
 		guards.length = 0;
 		guards.push(range);
+		if (iterationLimit !== undefined)
+			guards.push(
+				`fabs(${last} - (f64) ${index}) <= ${cF64Literal((iterationLimit - 1) * stride)}`,
+			);
 		// Amortize the entry scan across the remaining iterations.
 		if (int32Prefix !== undefined)
 			arrayViewGuards.push(
@@ -3369,7 +3430,6 @@ function emitNumericLoopRegion(
 		`${id}_${mode}${dispatch === undefined ? "" : `_d${dispatch.copy}`}_L${ip}`;
 	// Iterations restart from their saved start, so a guard never resumes mid-iteration.
 	const restart = `{ ${id}_exit = 0; break; }`;
-	const polled = `mal_gc_poll_requested_in(${id}_isolate)${restartCheck === undefined ? "" : ` || ${restartCheck}`}`;
 	// The completed iteration is the new start, so a return leaves like a restart.
 	const bounceExit = plan.exits.length + 1;
 	const bounce =
@@ -3387,9 +3447,9 @@ function emitNumericLoopRegion(
 				...stored.map((index) => `${slotStart(index)} = ${slot(index)};`),
 			].join(
 				" ",
-			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce} if (${polled}) ${restart} continue;`;
+			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce} if (mal_gc_poll_requested_in(${id}_isolate)) ${restart} continue;`;
 		if (innerHeaders.has(ip))
-			return `${position.get(ip)! <= position.get(from)! ? `if (${polled}) { ${id}_exit = ${exitIndex.get(ip)}; break; } ` : ""}goto ${label(mode, ip)};`;
+			return `${position.get(ip)! <= position.get(from)! ? `if (mal_gc_poll_requested_in(${id}_isolate)) { ${id}_exit = ${exitIndex.get(ip)}; break; } ` : ""}goto ${label(mode, ip)};`;
 		const exit = exitIndex.get(ip);
 		if (exit !== undefined) return `{ ${id}_exit = ${exit}; break; }`;
 		return innerHeaders.size > 0 ? `goto ${label(mode, ip)};` : `${id}_b${ip} = true;`;
@@ -4075,7 +4135,14 @@ function emitNumericLoopRegion(
 					? `  MalValue ${local(register)} = MAL_VALUE_UNDEFINED;`
 					: `  ${cType(register)} ${local(register)} = ${initial.get(register) ?? (kind === "boolean" ? "false" : "0")};`,
 			),
-			`  if (${[`${cursor}_active`, `mal_vm_dense_number_storage(${r(plan.iterator)}, false, &${id}_a)`, ...guards].join(" && ")}) {`,
+			`  if (${[
+				`${cursor}_active`,
+				`mal_vm_dense_number_storage(${r(plan.iterator)}, false, &${id}_a)`,
+				...(iterationLimit === undefined
+					? []
+					: [`(u64) ${id}_a.length <= ${cursor}.index + ${iterationLimit}`]),
+				...guards,
+			].join(" && ")}) {`,
 			...arrayBody(),
 			"  }",
 			"}",
@@ -4535,6 +4602,12 @@ function fastEntryOverlay(
 		region.kind === "iterator-result-virtualization"
 	)
 		return true;
+	// The fast entry runs a claimed instruction only inside its loop's region, which reads
+	// lengths and elements its own way, and restarts wherever else it reaches one.
+	if (region.kind === "indexed-length-loop")
+		return region.claimedIps.every((ip) =>
+			loops.some((loop) => loop.claimedIps.includes(ip)),
+		);
 	if (region.kind !== "array-values-iterator-cursor") return false;
 	return loops.some(
 		(loop) =>
@@ -5674,8 +5747,8 @@ function emitCompiledVariant(
 							: undefined;
 					},
 					// These overlays retain the bytecode a frameless entry proves independently.
-					// A fast loop begins and steps its own cursor, and the entry restarts at
-					// that overlay's closes.
+					// A fast loop's region also replaces what an indexed loop or a cursor
+					// overlay claims in its loop.
 					specialized:
 						worker !== undefined ||
 						(nativeContract.literalSwitches?.length ?? 0) > 0 ||
@@ -10947,8 +11020,9 @@ function emitBody(
 	};
 	// A region that writes nothing but registers can also run in the frameless fast entry,
 	// which restarts the call in this body wherever the region would leave its loop
-	// unfinished. The region is this body's own, so it needs every register it touches
-	// boxed, as the fast entry keeps them.
+	// unfinished. The fast entry keeps every register boxed, so its copy of the region
+	// converts inputs and outputs as one over boxed registers does.
+	const boxedReps = reps.map((): VmRegisterRepresentation => "boxed");
 	const fastLoops = fastPathPlans.numericLoopRegions.flatMap(
 		(plan): Array<NativeFastLoop> => {
 			const initializeIp =
@@ -10968,9 +11042,15 @@ function emitBody(
 				),
 			);
 			if (plan.kind === "array-iteration") reads.add(plan.iterator);
+			const claimed = new Set(plan.claimedIps);
 			if (
 				unreachable.has(plan.entryIp) ||
 				elided.has(plan.entryIp) ||
+				// The entry has to know how many iterations remain, which an inner loop's
+				// do not tell.
+				plan.kind === "integer" ||
+				(plan.kind === "fixed-numeric" && plan.counter === undefined) ||
+				plan.exits.some((exit) => claimed.has(exit.targetIp)) ||
 				(plan.invariantLoads?.length ?? 0) > 0 ||
 				(plan.calleeGuards?.length ?? 0) > 0 ||
 				(plan.builtinCalls?.length ?? 0) > 0 ||
@@ -10988,10 +11068,10 @@ function emitBody(
 						cursorRegion?.kind !== "array-values-iterator-cursor" ||
 						begin?.opcode !== "GET_ITERATOR" ||
 						begin.source < 0)) ||
-				[...reads, ...writes].some((register) => reps[register] !== "boxed")
+				numericLoopRegionAnalysis({ ...bodyRegionContext, reps: boxedReps }, plan) ===
+					undefined
 			)
 				return [];
-			const iterations = `__fast_loop_${plan.id}_iterations`;
 			const cursor =
 				initializeIp === undefined ? undefined : `__iter_deferred_${initializeIp}`;
 			return [
@@ -11006,32 +11086,45 @@ function emitBody(
 							: []),
 					],
 					exitTargets: [...new Set(plan.exits.map((exit) => exit.targetIp))],
+					// With invariant loads and slots declined, the region's other entry loads
+					// read bindings.
+					entryLoads: plan.claimedIps.filter((ip) => {
+						const opcode = fn.instructions[ip]!.opcode;
+						return (
+							opcode === "LOAD_GLOBAL" ||
+							opcode === "LOAD_CAPTURED" ||
+							opcode === "LOAD_THIS"
+						);
+					}),
 					reads: [...reads],
 					writes: [...writes],
-					declarations: [
-						`u32 ${iterations} = ${FAST_LOOP_ITERATIONS};`,
-						...(cursor === undefined
+					declarations:
+						cursor === undefined
 							? []
-							: [`MalDeferredValuesCursor ${cursor};`, `bool ${cursor}_active = false;`]),
-					],
+							: [`MalDeferredValuesCursor ${cursor};`, `bool ${cursor}_active = false;`],
 					setup:
 						initializeIp === undefined || begin?.opcode !== "GET_ITERATOR"
 							? new Map()
 							: new Map([
 									[
 										initializeIp,
+										// A longer Array fails the region's admission anyway, so it restarts
+										// before beginning a cursor.
 										({ register }) =>
-											`if (!mal_vm_deferred_array_values_try_begin(vm, ${register(begin.source)}, &${cursor})) goto __full; ${cursor}_active = true; ${register(begin.iteratorDst)} = ${register(begin.source)}; ${register(begin.nextDst)} = MAL_VALUE_UNDEFINED;`,
+											`if (!mal_value_is_array_object(${register(begin.source)}) || mal_value_to_array_object(${register(begin.source)})->length > ${FAST_LOOP_ITERATIONS} || !mal_vm_deferred_array_values_try_begin(vm, ${register(begin.source)}, &${cursor})) goto __full; ${cursor}_active = true; ${register(begin.iteratorDst)} = ${register(begin.source)}; ${register(begin.nextDst)} = MAL_VALUE_UNDEFINED;`,
 									],
 								]),
-					render: ({ register, label, propertyCache }) =>
+					render: ({ register, label, propertyCache, entryLoad }) =>
 						emitNumericLoopRegion(
 							{
 								...bodyRegionContext,
+								reps: boxedReps,
 								propertyCache,
+								entryLoad,
 								registerName: register,
 								label,
-								restartCheck: `--${iterations} == 0`,
+								iterationLimit: FAST_LOOP_ITERATIONS,
+								frameless: true,
 							},
 							plan,
 						),

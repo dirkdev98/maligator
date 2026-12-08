@@ -5968,6 +5968,7 @@ export function analyzeNativeFastPaths(
 										builtinCalls.has(candidate))
 								) &&
 								kind !== "primitive-string-length" &&
+								kind !== "exact-array-length" &&
 								// Layout proofs choose a field read's lowering; the entry guards its own,
 								// and an element's field read checks the same class cells first.
 								!(

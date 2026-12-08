@@ -50,9 +50,16 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_vm_leaf_stack_available",
 	"mal_gc_poll_requested_in",
 	"mal_vm_deferred_array_values_try_begin",
+	"mal_value_is_array_object",
+	"mal_value_to_array_object",
 	"mal_vm_dense_number_storage",
 	"mal_ops_loop_number_tag_limits",
 	"mal_ops_try_number_as_f64_with_limits",
+	"mal_vm_fixed_numeric_storage",
+	"mal_vm_fixed_numeric_load",
+	"mal_vm_try_numeric_typed_array_length",
+	"mal_scalar_load_native_u64",
+	"mal_scalar_f64_from_bits",
 	"mal_value_is_undefined",
 	"mal_value_is_object",
 	"mal_value_is_null",
@@ -319,25 +326,29 @@ it("keeps function identity guards noncollecting inside a fast entry", () => {
 	expect(lines.join("\n")).toContain("mal_vm_callee_has_index(vm, __fast_r0, 7)");
 });
 
-it("runs a short for-of sum in a fast entry that cannot collect", () => {
+it.each([
+	["a for-of", "for (const value of values) total += value;"],
+	["an indexed", "for (let i = 0; i < values.length; i++) total += values[i];"],
+])("runs %s sum loop in a fast entry that cannot collect", (_, loop) => {
 	const image = lowerNativeStorage(
 		compileSemanticProgramToProgramImage(
 			analyzeSourceAndRunSemanticAnalysis(
-				`"use strict"; const values = [1, 2]; function sum() { let total = 0; for (const value of values) total += value; return total; } globalThis.sum = sum;`,
+				`"use strict"; const values = [1, 2]; function sum() { let total = 0; ${loop} return total; } globalThis.sum = sum;`,
 				"/fast-loop.js",
 			),
 		),
 	);
 	const index = image.runtime.functions.findIndex(
 		(fn) =>
-			fn.parameterCount === 0 &&
-			fn.instructions.some((op) => op.opcode === "GET_ITERATOR"),
+			String.fromCharCode(
+				...(image.runtime.stringConstants[fn.nameStringIndex] ?? []),
+			) === "sum",
 	);
 	const entry = new RegExp(
 		`bool mal_compiled_${index}_try\\([^\\n]+\\) \\{\\n([\\s\\S]*?)^\\}`,
 		"m",
 	).exec(emitProgramImage(image, { compiled: true }))?.[1];
-	expect(entry).toContain("mal_vm_deferred_array_values_try_begin(vm,");
+	expect(entry).toContain("mal_vm_dense_number_storage(");
 	expect(unexpectedHelpers([entry!])).toEqual([]);
 });
 

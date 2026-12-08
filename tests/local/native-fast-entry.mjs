@@ -1210,10 +1210,11 @@ for (const values of [
 }
 const growing = [];
 const growingSum = arraySummer(growing);
+const growingIndexedSum = indexedSummer(growing);
 let growingTotal = 0;
 for (let index = 0; index < 70; index++) {
 	growing.push(index);
-	growingTotal += growingSum();
+	growingTotal += growingSum() + growingIndexedSum();
 }
 log.push(`fast loop growing ${growingTotal}`);
 const totals = { sum: 0 };
@@ -1223,6 +1224,73 @@ function storingSum() {
 	return totals.sum;
 }
 log.push(`fast loop stores ${storingSum()} ${storingSum()}`);
+let loopScale = 2;
+function scaledSum(values) {
+	let sum = 0;
+	for (const value of values) {
+		sum += value;
+		sum += loopScale;
+	}
+	return sum;
+}
+function capturedScaledSum(values) {
+	let scale = 3;
+	const sum = () => {
+		let total = 0;
+		for (const value of values) {
+			total += value;
+			total += scale;
+		}
+		return total;
+	};
+	const first = sum();
+	scale = "x";
+	return `${first} ${sum()}`;
+}
+log.push(`fast loop bindings ${scaledSum([1, 2])} ${capturedScaledSum([1, 2])}`);
+loopScale = undefined;
+log.push(`fast loop bindings changed ${scaledSum([1, 2])}`);
+function indexedSummer(values) {
+	return () => {
+		let sum = 0;
+		for (let index = 0; index < values.length; index++) sum += values[index];
+		return sum;
+	};
+}
+function indexedSum(values) {
+	let sum = 0;
+	for (let index = 0; index < values.length; index++) sum += values[index];
+	return sum;
+}
+for (const values of [
+	[1, 2],
+	[],
+	[0.5, -0, 2 ** 31],
+	[1, "2", 3],
+	[1, , 3],
+	Array.from({ length: 100 }, (_, index) => index),
+	new Float64Array([1.5, 2.5]),
+	new Int8Array([-1, 2, 3]),
+	new Uint32Array([2 ** 32 - 1, 1]),
+	new BigInt64Array([1n, 2n]),
+	"12",
+	{ length: 2, 0: 4, 1: 5 },
+]) {
+	const sum = indexedSummer(values);
+	const results = [];
+	for (const read of [sum, sum, () => indexedSum(values)])
+		try {
+			results.push(String(read()));
+		} catch (error) {
+			results.push(error.name);
+		}
+	log.push(`fast indexed loop ${results.join(" ")}`);
+}
+const shrinking = [1, 2, 3];
+const shrinkingSum = indexedSummer(shrinking);
+log.push(`fast indexed loop shrinking ${shrinkingSum()}`);
+shrinking.length = 1;
+log.push(`fast indexed loop shrunk ${shrinkingSum()}`);
 const arrayIterator = Array.prototype[Symbol.iterator];
 Array.prototype[Symbol.iterator] = function () {
 	const inner = arrayIterator.call(this);
