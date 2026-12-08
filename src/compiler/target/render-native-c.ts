@@ -256,7 +256,7 @@ import type {
 	VmSemanticProtectorFact,
 } from "./program-image.ts";
 import { classAccessorFunction } from "./render-class-accessors.ts";
-import type { NativeFastTryAbi } from "./render-native-fast-entry.ts";
+import type { NativeFastLoop, NativeFastTryAbi } from "./render-native-fast-entry.ts";
 import { renderNativeFastEntry } from "./render-native-fast-entry.ts";
 import {
 	computeArgumentRetentionLimit,
@@ -1744,6 +1744,10 @@ const INTEGER_RANGE_ROUNDS = 8;
 const ARRAY_ITERATION_INTEGER_BOUNCES = 4;
 // Returns from a loop's original code to its numeric region per loop entry.
 const NUMERIC_LOOP_REGION_REENTRIES = 4;
+// Iterations a fast entry's loop runs before restarting in the full entry. A restart
+// repeats them, so the bound caps what a late restart wastes, while a loop this short
+// still pays most of its cost in entering the full entry's frame and region.
+const FAST_LOOP_ITERATIONS = 32;
 const DATA_VIEW_INTEGER_RANGES: Readonly<
 	Record<NativeDataViewCall["type"], IntegerRange | undefined>
 > = {
@@ -2447,22 +2451,33 @@ function numericLoopRegionBuiltinCalls(
 
 type NumericLoopBodyMode = "f64" | "typed" | "integer" | "expected" | "array" | "text";
 
+/** What a numeric loop region needs from the code it is emitted into. */
+interface NumericLoopRegionContext {
+	readonly source: BytecodeFunction;
+	readonly reps: ReadonlyArray<VmRegisterRepresentation>;
+	readonly propertyCache: () => string;
+	/** The C statement that performs the entry load or callee check at an instruction. */
+	readonly entryLoad: (ip: number) => string;
+	/** The C lvalue of a global slot. */
+	readonly globalSlot: (index: number) => string;
+	readonly captureOwner: (index: number) => string;
+	readonly facts: NativeFunctionPlan["facts"];
+	readonly nativeInstructions: NativeFunctionPlan["instructions"];
+	/** Whether the image's class cells exist, which an overlay's ordinals do not name. */
+	readonly classLayouts: boolean;
+	readonly poll: (ip: number, spill: string, isolate: string) => string;
+	/** The C lvalue that holds a function register. */
+	readonly registerName: (register: number) => string;
+	/** The C label of the code that runs an instruction. */
+	readonly label: (ip: number) => string;
+	/** A condition, tested at each back edge with the poll, that restarts like a poll. */
+	readonly restartCheck?: string;
+}
+
 // Forward block flags preserve whole-label splitting while both loop modes retain their original fallback.
 function emitNumericLoopRegion(
-	source: BytecodeFunction,
+	context: NumericLoopRegionContext,
 	plan: NativeNumericLoopRegionPlan,
-	reps: ReadonlyArray<VmRegisterRepresentation>,
-	propertyCache: () => string,
-	// The C statement that performs the entry load or callee check at an instruction.
-	entryLoad: (ip: number) => string,
-	// The C lvalue of a global slot.
-	globalSlot: (index: number) => string,
-	captureOwner: (index: number) => string,
-	facts: NativeFunctionPlan["facts"],
-	nativeInstructions: NativeFunctionPlan["instructions"],
-	// Whether the image's class cells exist, which an overlay's ordinals do not name.
-	classLayouts: boolean,
-	poll: (ip: number, spill: string, isolate: string) => string,
 	arrayArithmetic?: "number" | "checked-integer",
 	// Whether restarts continue in the double-arithmetic copy that follows this one.
 	numberRestart = arrayArithmetic === "checked-integer",
@@ -2471,6 +2486,21 @@ function emitNumericLoopRegion(
 	// restarted into doubles since the last return.
 	bounces?: string,
 ): ReadonlyArray<string> {
+	const {
+		source,
+		reps,
+		propertyCache,
+		entryLoad,
+		globalSlot,
+		captureOwner,
+		facts,
+		nativeInstructions,
+		classLayouts,
+		poll,
+		registerName: r,
+		label: bodyLabel,
+		restartCheck,
+	} = context;
 	const builtin = numericLoopRegionBuiltinCalls(source, plan, nativeInstructions);
 	const fn = numericLoopElidedView(builtin.fn, plan.elided);
 	if (plan.kind === "array-iteration" && plan.recordGraph !== undefined)
@@ -2867,36 +2897,37 @@ function emitNumericLoopRegion(
 		if (flow.taggedOutputs.has(register)) {
 			initial.set(
 				register,
-				representation === "boxed"
-					? `r${register}`
-					: `mal_ops_number_value(r${register})`,
+				representation === "boxed" ? r(register) : `mal_ops_number_value(${r(register)})`,
 			);
 			continue;
 		}
 		if (kindOf(register) === "boolean") {
 			if (representation !== "boolean")
 				throw new Error("Native integer loop Boolean input is not unboxed");
-			initial.set(register, `r${register}`);
+			initial.set(register, r(register));
 			continue;
 		}
 		if (representation === "int32" && !floating) {
-			initial.set(register, `(i64) r${register}`);
+			initial.set(register, `(i64) ${r(register)}`);
 			continue;
 		}
 		if (representation === "boxed" && arrayArithmetic === "checked-integer") {
-			admit(register, `mal_safe_integer_value_admit(r${register}, &${local(register)})`);
+			admit(
+				register,
+				`mal_safe_integer_value_admit(${r(register)}, &${local(register)})`,
+			);
 			continue;
 		}
 		const value =
 			representation === "boxed"
-				? `mal_ops_number_as_f64(r${register})`
-				: `(f64) r${register}`;
-		if (representation === "boxed") admit(register, `mal_ops_is_number(r${register})`);
+				? `mal_ops_number_as_f64(${r(register)})`
+				: `(f64) ${r(register)}`;
+		if (representation === "boxed") admit(register, `mal_ops_is_number(${r(register)})`);
 		if (integral.has(register)) {
 			const range = pinned.get(register) ?? ADMITTED_INPUT_RANGE;
 			const low = cF64Literal(Math.max(ADMITTED_INPUT_RANGE.low, range.low));
 			const high = cF64Literal(Math.min(ADMITTED_INPUT_RANGE.high, range.high));
-			const admitted = `${representation === "boxed" ? `mal_ops_is_number(r${register}) && ` : ""}${value} == trunc(${value}) && ${value} >= ${low} && ${value} <= ${high} && (${value} != 0.0 || !signbit(${value}))`;
+			const admitted = `${representation === "boxed" ? `mal_ops_is_number(${r(register)}) && ` : ""}${value} == trunc(${value}) && ${value} >= ${low} && ${value} <= ${high} && (${value} != 0.0 || !signbit(${value}))`;
 			admit(register, `(${admitted})`);
 			initial.set(register, `(${admitted}) ? (i64) ${value} : 0`);
 			continue;
@@ -2905,7 +2936,7 @@ function emitNumericLoopRegion(
 			initial.set(
 				register,
 				representation === "boxed"
-					? `mal_ops_is_number(r${register}) ? ${value} : NAN`
+					? `mal_ops_is_number(${r(register)}) ? ${value} : NAN`
 					: value,
 			);
 		else admit(register, `mal_safe_integer_admit(${value}, &${local(register)})`);
@@ -2964,23 +2995,7 @@ function emitNumericLoopRegion(
 		arithmetic: "number" | "checked-integer" | undefined,
 		restartInNumbers: boolean,
 		bounceCounter?: string,
-	) =>
-		emitNumericLoopRegion(
-			source,
-			plan,
-			reps,
-			propertyCache,
-			entryLoad,
-			globalSlot,
-			captureOwner,
-			facts,
-			nativeInstructions,
-			classLayouts,
-			poll,
-			arithmetic,
-			restartInNumbers,
-			bounceCounter,
-		);
+	) => emitNumericLoopRegion(context, plan, arithmetic, restartInNumbers, bounceCounter);
 	// Integer-heavy Array bodies first try safe-integer locals; an iteration that leaves
 	// them restarts in the doubles copy that follows.
 	if (
@@ -3099,7 +3114,7 @@ function emitNumericLoopRegion(
 		if (numericLoopEntryCheck(op) && entry.guards.has(ip)) {
 			const chain = chains.get(ip);
 			if (chain !== undefined)
-				guards.unshift(`(${chain.map((check) => `r${check}`).join(" || ")})`);
+				guards.unshift(`(${chain.map((check) => r(check)).join(" || ")})`);
 			return [`  ${entryLoad(ip)}`];
 		}
 		if (
@@ -3119,7 +3134,7 @@ function emitNumericLoopRegion(
 			slots.has(numericLoopSlotKey(op))
 		)
 			return [];
-		admit(op.dst, `!mal_value_is_empty(r${op.dst})`, true);
+		admit(op.dst, `!mal_value_is_empty(${r(op.dst)})`, true);
 		return [`  ${entryLoad(ip)}`];
 	});
 	if (dispatchChecks.length > 0)
@@ -3128,7 +3143,7 @@ function emitNumericLoopRegion(
 				.map((check, copy) => {
 					const admitted = candidateGuards[copy]!.join(" && ") || "true";
 					return copy < dispatchChecks.length - 1
-						? `r${check} ? (${admitted}) : `
+						? `${r(check)} ? (${admitted}) : `
 						: `(${admitted})`;
 				})
 				.join("")})`,
@@ -3164,7 +3179,7 @@ function emitNumericLoopRegion(
 	if (textViews.length > 0)
 		rangePrelude.push(
 			`  bool ${id}_text = ${textViews
-				.map((view) => `mal_string_unit_span(r${view.object}, &${id}_s${view.object})`)
+				.map((view) => `mal_string_unit_span(${r(view.object)}, &${id}_s${view.object})`)
 				.join(" && ")};`,
 		);
 	// A primitive string's length is its own, so the string's admission proves the bound.
@@ -3188,22 +3203,24 @@ function emitNumericLoopRegion(
 				: [
 						...elementViews.map(
 							(view) =>
-								`mal_vm_fixed_numeric_storage(r${view.object}, 0, ${view.writable}, &${id}_v${view.object})`,
+								`mal_vm_fixed_numeric_storage(${r(view.object)}, 0, ${view.writable}, &${id}_v${view.object})`,
 						),
 						// Admission proves the accessors intrinsic, which nothing inside can change.
 						...dataViews.map(
 							(view) =>
-								`mal_vm_fixed_data_view_storage(vm, r${view.object}, ${view.writable}, &${id}_d${view.object})`,
+								`mal_vm_fixed_data_view_storage(vm, ${r(view.object)}, ${view.writable}, &${id}_d${view.object})`,
 						),
 						// Nothing inside runs JavaScript, so lent storage stays attached throughout.
 						...lentViews.map(
 							(view) =>
-								`mal_typed_array_lend(r${view.object}, MAL_TA_${view.lend!.slice(0, -"Array".length).toUpperCase()}, ${view.writable}, &${id}_l${view.object}, &${id}_n${view.object})`,
+								`mal_typed_array_lend(${r(view.object)}, MAL_TA_${view.lend!.slice(0, -"Array".length).toUpperCase()}, ${view.writable}, &${id}_l${view.object}, &${id}_n${view.object})`,
 						),
 						...sharedLengths,
-						...(lengthLoad?.opcode === "LOAD_PROPERTY_STATIC" && !textBound
+						...(lengthLoad?.opcode === "LOAD_PROPERTY_STATIC" &&
+						boundObject !== undefined &&
+						!textBound
 							? [
-									`mal_vm_admit_numeric_typed_array_length(vm, r${boundObject}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
+									`mal_vm_admit_numeric_typed_array_length(vm, ${r(boundObject)}, &${propertyCache()}[${lengthLoad.icIndex}], &${id}_lt, &${id}_ll)`,
 								]
 							: []),
 					];
@@ -3213,7 +3230,7 @@ function emitNumericLoopRegion(
 				? [`  MalTypedArrayObject *${id}_lt = nullptr;`, `  u32 ${id}_ll = 0;`]
 				: []),
 			`  bool ${id}_typed = ${typedAdmissions.join(" && ")};`,
-			`  bool ${id}_array = ${arrayAlternative ? `!${id}_typed && ${elementViews.map((view) => `mal_vm_dense_number_storage(r${view.object}, ${view.writable}, &${id}_a${view.object})`).join(" && ")}` : "false"};`,
+			`  bool ${id}_array = ${arrayAlternative ? `!${id}_typed && ${elementViews.map((view) => `mal_vm_dense_number_storage(${r(view.object)}, ${view.writable}, &${id}_a${view.object})`).join(" && ")}` : "false"};`,
 		);
 		if (counter !== undefined && boundObject !== undefined && !textBound)
 			rangePrelude.push(
@@ -3312,10 +3329,10 @@ function emitNumericLoopRegion(
 	const materialize = (register: number, value: string) => {
 		const representation = reps[register];
 		if (flow.taggedOutputs.has(register))
-			return `r${register} = ${representation === "boxed" ? value : `mal_ops_number_as_f64(${value})`};`;
+			return `${r(register)} = ${representation === "boxed" ? value : `mal_ops_number_as_f64(${value})`};`;
 		if (kindOf(register) === "boolean")
-			return `r${register} = ${representation === "boolean" ? value : `mal_value_new_boolean(${value})`};`;
-		return `r${register} = ${
+			return `${r(register)} = ${representation === "boolean" ? value : `mal_value_new_boolean(${value})`};`;
+		return `${r(register)} = ${
 			representation === "number"
 				? `(f64) ${value}`
 				: representation === "int32"
@@ -3352,6 +3369,7 @@ function emitNumericLoopRegion(
 		`${id}_${mode}${dispatch === undefined ? "" : `_d${dispatch.copy}`}_L${ip}`;
 	// Iterations restart from their saved start, so a guard never resumes mid-iteration.
 	const restart = `{ ${id}_exit = 0; break; }`;
+	const polled = `mal_gc_poll_requested_in(${id}_isolate)${restartCheck === undefined ? "" : ` || ${restartCheck}`}`;
 	// The completed iteration is the new start, so a return leaves like a restart.
 	const bounceExit = plan.exits.length + 1;
 	const bounce =
@@ -3369,9 +3387,9 @@ function emitNumericLoopRegion(
 				...stored.map((index) => `${slotStart(index)} = ${slot(index)};`),
 			].join(
 				" ",
-			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce} if (mal_gc_poll_requested_in(${id}_isolate)) ${restart} continue;`;
+			)}${cursor === undefined ? "" : ` ${id}_si = ${id}_ci;`}${arrayArithmetic === "checked-integer" ? " MAL_PERF_COUNT(dense_array_integer_region_back_edges);" : ""}${bounce} if (${polled}) ${restart} continue;`;
 		if (innerHeaders.has(ip))
-			return `${position.get(ip)! <= position.get(from)! ? `if (mal_gc_poll_requested_in(${id}_isolate)) { ${id}_exit = ${exitIndex.get(ip)}; break; } ` : ""}goto ${label(mode, ip)};`;
+			return `${position.get(ip)! <= position.get(from)! ? `if (${polled}) { ${id}_exit = ${exitIndex.get(ip)}; break; } ` : ""}goto ${label(mode, ip)};`;
 		const exit = exitIndex.get(ip);
 		if (exit !== undefined) return `{ ${id}_exit = ${exit}; break; }`;
 		return innerHeaders.size > 0 ? `goto ${label(mode, ip)};` : `${id}_b${ip} = true;`;
@@ -3655,7 +3673,7 @@ function emitNumericLoopRegion(
 			case "CREATE_BOOLEAN":
 				return `${local(op.dst)} = ${op.value};`;
 			case "MOVE":
-				if (frameCopies.has(ip)) return `r${op.dst} = r${op.src};`;
+				if (frameCopies.has(ip)) return `${r(op.dst)} = ${r(op.src)};`;
 				if (flow.taggedOutputs.has(op.dst)) {
 					const value = flow.taggedOutputs.has(op.src)
 						? local(op.src)
@@ -3829,9 +3847,9 @@ function emitNumericLoopRegion(
 			dispatch = undefined;
 			return [
 				copy === 0
-					? `    if (r${check}) {`
+					? `    if (${r(check)}) {`
 					: copy < checks.length - 1
-						? `    } else if (r${check}) {`
+						? `    } else if (${r(check)}) {`
 						: "    } else {",
 				...body,
 			];
@@ -3961,7 +3979,7 @@ function emitNumericLoopRegion(
 				);
 			for (const index of stored)
 				lines.push(`      ${publishSlot(index, boxSlot(slot(index)))}`);
-			lines.push(`      goto L${exit.targetIp};`, "    }");
+			lines.push(`      goto ${bodyLabel(exit.targetIp)};`, "    }");
 		}
 		for (const register of plan.carried)
 			lines.push(`    ${materialize(register, start(register))}`);
@@ -3980,7 +3998,7 @@ function emitNumericLoopRegion(
 		// A copy that restarts in doubles ends here, so control leaves it, like a declined
 		// entry, for the doubles copy that follows: a label inside one instruction's code
 		// would keep the function from being split.
-		if (!numberRestart) lines.push(`    goto L${plan.id};`);
+		if (!numberRestart) lines.push(`    goto ${bodyLabel(plan.id)};`);
 		integral = baseIntegral;
 		return lines;
 	};
@@ -4057,7 +4075,7 @@ function emitNumericLoopRegion(
 					? `  MalValue ${local(register)} = MAL_VALUE_UNDEFINED;`
 					: `  ${cType(register)} ${local(register)} = ${initial.get(register) ?? (kind === "boolean" ? "false" : "0")};`,
 			),
-			`  if (${[`${cursor}_active`, `mal_vm_dense_number_storage(r${plan.iterator}, false, &${id}_a)`, ...guards].join(" && ")}) {`,
+			`  if (${[`${cursor}_active`, `mal_vm_dense_number_storage(${r(plan.iterator)}, false, &${id}_a)`, ...guards].join(" && ")}) {`,
 			...arrayBody(),
 			"  }",
 			"}",
@@ -4504,6 +4522,24 @@ function nativeHasBackwardEdge(fn: BytecodeFunction): boolean {
 				(instruction.opcode === "JUMP" || instruction.opcode === "JUMP_IF") &&
 				instruction.targetIp <= ip,
 		)
+	);
+}
+
+/** Whether a fast entry can run a body under this overlay without proving it again. */
+function fastEntryOverlay(
+	region: VmRegion,
+	loops: ReadonlyArray<NativeFastLoop>,
+): boolean {
+	if (
+		region.kind === "numeric-fusion" ||
+		region.kind === "iterator-result-virtualization"
+	)
+		return true;
+	if (region.kind !== "array-values-iterator-cursor") return false;
+	return loops.some(
+		(loop) =>
+			loop.setup.has(region.initializeIp) &&
+			region.stepIps.every((ip) => loop.claimedIps.includes(ip)),
 	);
 }
 
@@ -5566,6 +5602,7 @@ function emitCompiledVariant(
 		directEntry?.recordParameters === undefined
 			? renderNativeFastEntry({
 					fn,
+					loops: body.fastLoops,
 					onTryAbi: (abi) => {
 						tryAbi = abi;
 					},
@@ -5637,21 +5674,18 @@ function emitCompiledVariant(
 							: undefined;
 					},
 					// These overlays retain the bytecode a frameless entry proves independently.
+					// A fast loop begins and steps its own cursor, and the entry restarts at
+					// that overlay's closes.
 					specialized:
 						worker !== undefined ||
 						(nativeContract.literalSwitches?.length ?? 0) > 0 ||
 						nativeContract.specializations.some(
-							(region) =>
-								region.kind !== "numeric-fusion" &&
-								region.kind !== "iterator-result-virtualization",
+							(region) => !fastEntryOverlay(region, body.fastLoops),
 						) ||
-						nativeContract.regionActions.some(
-							(action) =>
-								nativeContract.specializations[action.regionIndex]?.kind !==
-									"numeric-fusion" &&
-								nativeContract.specializations[action.regionIndex]?.kind !==
-									"iterator-result-virtualization",
-						) ||
+						nativeContract.regionActions.some((action) => {
+							const region = nativeContract.specializations[action.regionIndex];
+							return region === undefined || !fastEntryOverlay(region, body.fastLoops);
+						}) ||
 						storage.numberRecordRegions.length > 0 ||
 						storage.propertyReadRegions.length > 0 ||
 						storage.propertyReadPairs.length > 0 ||
@@ -8552,6 +8586,8 @@ interface EmittedBody extends NativeCallCoverage {
 	readonly sourceMap?: ReadonlyArray<NativeSourceRange>;
 	readonly invocationPreamble: Array<string>;
 	readonly resources: ReadonlySet<NativeBodyResource>;
+	/** Loops the fast entry can run in place of this body. */
+	readonly fastLoops: ReadonlyArray<NativeFastLoop>;
 }
 
 const NATIVE_BODY_REFERENCES: Readonly<Record<NativeBodyResource, string>> = {
@@ -10819,6 +10855,190 @@ function emitBody(
 	const unitIps: Array<number> | undefined =
 		debug !== false && debug.captureSourceMap ? [] : undefined;
 	// Separate the loop so V8 optimizes it independently of preparation and finalization.
+	const bodyRegionContext: NumericLoopRegionContext = {
+		source: fn,
+		reps,
+		propertyCache: () => nativeBodyReference(resources, "propertyCache"),
+		entryLoad: (bindingIp) => {
+			const binding = fn.instructions[bindingIp]!;
+			if (binding.opcode === "LOAD_GLOBAL")
+				return `r${binding.dst} = vm->globals[${relocation.globalIndex(binding.index)}];`;
+			if (binding.opcode === "LOAD_CAPTURED")
+				return renderCapturedLoad(
+					binding,
+					bindingIp,
+					instructionContext,
+					relocation,
+				).join(" ");
+			// Only an ordinary function's `this` is an entry load.
+			if (binding.opcode === "LOAD_THIS") return `r${binding.dst} = this_value;`;
+			if (binding.opcode === "LOAD_GLOBAL_PROPERTY")
+				return `r${binding.dst} = mal_vm_loop_invariant_global(vm, ${relocation.stringIndex(binding.nameStringIndex)});`;
+			if (binding.opcode === "LOAD_PROPERTY_STATIC") {
+				const load = `r${binding.dst} = mal_vm_loop_invariant_load(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}]);`;
+				// A class layout serves the original load without filling its cache row.
+				const layout = nativeInstructions[bindingIp];
+				if (
+					layout?.kind !== "class-layout" ||
+					layout.site.kind === "accessor" ||
+					relocation.relative
+				)
+					return load;
+				const object = `__loop_co_${bindingIp}`;
+				return [
+					`{ MalObject *${object} = mal_class_receiver(r${binding.object});`,
+					...classLayoutAccess(
+						layout.site.kind,
+						layout.site.candidates,
+						object,
+						`r${binding.object}`,
+						(candidate) =>
+							`r${binding.dst} = ${
+								layout.site.kind === "method"
+									? `vm->class_cells[${candidate.layout}].methods[${candidate.index}]`
+									: `mal_object_field_load_shaped(${object}, ${candidate.index})`
+							};`,
+						[load],
+					),
+					"}",
+				].join(" ");
+			}
+			if (binding.opcode === "GUARD_FUNCTION_INDEX")
+				return `r${binding.dst} = mal_vm_callee_has_index(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)});`;
+			if (binding.opcode === "GUARD_BOUND_FUNCTION")
+				return `r${binding.dst} = mal_vm_guard_bound_function(r${binding.callee}, ${binding.boundArgumentCount});`;
+			if (binding.opcode === "GUARD_CLOSURE_ENVIRONMENT") {
+				const owner = binding.ownerFunctionIndex;
+				const scope = instructionContext.fixedCaptureOwners?.has(owner)
+					? captureOwnerName(relocation, owner)
+					: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
+				return `r${binding.dst} = mal_vm_guard_closure_environment(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)}, ${relocation.ownerFunctionIndex(owner)}, ${scope});`;
+			}
+			if (binding.opcode === "PROBE_READ" && binding.readKind === "getter") {
+				const value = `__loop_probe_${bindingIp}`;
+				return `{ MalValue ${value}; r${binding.success} = mal_vm_probe_accessor_read(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}], false, &${value}); r${binding.dst} = ${value}; }`;
+			}
+			// Read from anything but a bound function, a slot is undefined, which
+			// the entry's bound function check declines.
+			if (binding.opcode === "LOAD_BOUND_FUNCTION_SLOT")
+				return `r${binding.dst} = mal_vm_load_bound_function_slot(r${binding.callee}, ${binding.slot});`;
+			throw new Error("Invalid numeric loop binding load");
+		},
+		globalSlot: (index) => `vm->globals[${relocation.globalIndex(index)}]`,
+		captureOwner: (owner) =>
+			instructionContext.fixedCaptureOwners?.has(owner)
+				? captureOwnerName(relocation, owner)
+				: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`,
+		facts: nativeFacts,
+		nativeInstructions: nativeInstructions,
+		classLayouts: !relocation.relative,
+		poll: (branchIp, spill, isolate) => {
+			if (gcSafepointKinds.get(branchIp) !== "loop-backedge") return "";
+			const handler = handlerTargets[branchIp];
+			const mask = inactiveRootMasks.get(branchIp);
+			const onThrow =
+				handler === undefined
+					? nativeBodyReference(resources, "throwExit")
+					: `L${handler}`;
+			return `if (mal_gc_poll_requested_in(${isolate})) { MAL_PERF_COUNT(record_columns_polls); ${spill} ${cVirtualRestRootPublication(virtualRestRootCounts, branchIp, "outgoing")} ${cPrivateRootPublication(rootPublication, branchIp, "outgoing").join(" ")} ${mask === undefined ? "" : `${cInactiveRootMaskPublication(mask, inactiveRootMaskStatements)};`} mal_gc_safepoint(vm); if (mal_gc_poll_termination(vm)) goto ${onThrow}; }`;
+		},
+		registerName: (register) => `r${register}`,
+		label: (ip) => `L${ip}`,
+	};
+	// A region that writes nothing but registers can also run in the frameless fast entry,
+	// which restarts the call in this body wherever the region would leave its loop
+	// unfinished. The region is this body's own, so it needs every register it touches
+	// boxed, as the fast entry keeps them.
+	const fastLoops = fastPathPlans.numericLoopRegions.flatMap(
+		(plan): Array<NativeFastLoop> => {
+			const initializeIp =
+				plan.kind === "array-iteration" ? plan.initializeIp : undefined;
+			const begin =
+				initializeIp === undefined ? undefined : fn.instructions[initializeIp];
+			const cursorRegion =
+				initializeIp === undefined
+					? undefined
+					: nativeIteratorCursorActionByIp.get(initializeIp)?.cursor;
+			const reads = new Set(
+				plan.claimedIps.flatMap((ip) => vmInstructionReadRegisters(fn.instructions[ip]!)),
+			);
+			const writes = new Set(
+				plan.claimedIps.flatMap((ip) =>
+					vmInstructionWriteRegisters(fn.instructions[ip]!),
+				),
+			);
+			if (plan.kind === "array-iteration") reads.add(plan.iterator);
+			if (
+				unreachable.has(plan.entryIp) ||
+				elided.has(plan.entryIp) ||
+				(plan.invariantLoads?.length ?? 0) > 0 ||
+				(plan.calleeGuards?.length ?? 0) > 0 ||
+				(plan.builtinCalls?.length ?? 0) > 0 ||
+				(plan.slotSites?.length ?? 0) > 0 ||
+				plan.claimedIps.some((ip) => fn.instructions[ip]!.opcode.startsWith("STORE_")) ||
+				(plan.kind === "fixed-numeric" &&
+					(plan.views.some((view) => view.writable) ||
+						(plan.foreignCalls?.length ?? 0) > 0 ||
+						(plan.records?.length ?? 0) > 0)) ||
+				(plan.kind === "array-iteration" &&
+					(plan.recordGraph !== undefined ||
+						(plan.records?.length ?? 0) > 0 ||
+						plan.privateColumns !== undefined ||
+						!deferredIteratorCursors.has(plan.initializeIp) ||
+						cursorRegion?.kind !== "array-values-iterator-cursor" ||
+						begin?.opcode !== "GET_ITERATOR" ||
+						begin.source < 0)) ||
+				[...reads, ...writes].some((register) => reps[register] !== "boxed")
+			)
+				return [];
+			const iterations = `__fast_loop_${plan.id}_iterations`;
+			const cursor =
+				initializeIp === undefined ? undefined : `__iter_deferred_${initializeIp}`;
+			return [
+				{
+					entryIp: plan.entryIp,
+					// The cursor overlay also closes the iterator its way, which the fast entry
+					// leaves to the full entry.
+					claimedIps: [
+						...plan.claimedIps,
+						...(cursorRegion?.kind === "array-values-iterator-cursor"
+							? cursorRegion.closeIps
+							: []),
+					],
+					exitTargets: [...new Set(plan.exits.map((exit) => exit.targetIp))],
+					reads: [...reads],
+					writes: [...writes],
+					declarations: [
+						`u32 ${iterations} = ${FAST_LOOP_ITERATIONS};`,
+						...(cursor === undefined
+							? []
+							: [`MalDeferredValuesCursor ${cursor};`, `bool ${cursor}_active = false;`]),
+					],
+					setup:
+						initializeIp === undefined || begin?.opcode !== "GET_ITERATOR"
+							? new Map()
+							: new Map([
+									[
+										initializeIp,
+										({ register }) =>
+											`if (!mal_vm_deferred_array_values_try_begin(vm, ${register(begin.source)}, &${cursor})) goto __full; ${cursor}_active = true; ${register(begin.iteratorDst)} = ${register(begin.source)}; ${register(begin.nextDst)} = MAL_VALUE_UNDEFINED;`,
+									],
+								]),
+					render: ({ register, label, propertyCache }) =>
+						emitNumericLoopRegion(
+							{
+								...bodyRegionContext,
+								propertyCache,
+								registerName: register,
+								label,
+								restartCheck: `--${iterations} == 0`,
+							},
+							plan,
+						),
+				},
+			];
+		},
+	);
 	function emitBodyInstructions(): boolean {
 		for (let ip = 0; ip < fn.instructions.length; ip++) {
 			// Give up before an over-budget body is complete, let alone joined into one string.
@@ -11010,95 +11230,7 @@ function emitBody(
 				(integerLoop.kind !== "array-iteration" ||
 					deferredIteratorCursors.has(integerLoop.initializeIp))
 			)
-				for (const line of emitNumericLoopRegion(
-					fn,
-					integerLoop,
-					reps,
-					() => nativeBodyReference(resources, "propertyCache"),
-					(bindingIp) => {
-						const binding = fn.instructions[bindingIp]!;
-						if (binding.opcode === "LOAD_GLOBAL")
-							return `r${binding.dst} = vm->globals[${relocation.globalIndex(binding.index)}];`;
-						if (binding.opcode === "LOAD_CAPTURED")
-							return renderCapturedLoad(
-								binding,
-								bindingIp,
-								instructionContext,
-								relocation,
-							).join(" ");
-						// Only an ordinary function's `this` is an entry load.
-						if (binding.opcode === "LOAD_THIS") return `r${binding.dst} = this_value;`;
-						if (binding.opcode === "LOAD_GLOBAL_PROPERTY")
-							return `r${binding.dst} = mal_vm_loop_invariant_global(vm, ${relocation.stringIndex(binding.nameStringIndex)});`;
-						if (binding.opcode === "LOAD_PROPERTY_STATIC") {
-							const load = `r${binding.dst} = mal_vm_loop_invariant_load(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}]);`;
-							// A class layout serves the original load without filling its cache row.
-							const layout = nativeInstructions[bindingIp];
-							if (
-								layout?.kind !== "class-layout" ||
-								layout.site.kind === "accessor" ||
-								relocation.relative
-							)
-								return load;
-							const object = `__loop_co_${bindingIp}`;
-							return [
-								`{ MalObject *${object} = mal_class_receiver(r${binding.object});`,
-								...classLayoutAccess(
-									layout.site.kind,
-									layout.site.candidates,
-									object,
-									`r${binding.object}`,
-									(candidate) =>
-										`r${binding.dst} = ${
-											layout.site.kind === "method"
-												? `vm->class_cells[${candidate.layout}].methods[${candidate.index}]`
-												: `mal_object_field_load_shaped(${object}, ${candidate.index})`
-										};`,
-									[load],
-								),
-								"}",
-							].join(" ");
-						}
-						if (binding.opcode === "GUARD_FUNCTION_INDEX")
-							return `r${binding.dst} = mal_vm_callee_has_index(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)});`;
-						if (binding.opcode === "GUARD_BOUND_FUNCTION")
-							return `r${binding.dst} = mal_vm_guard_bound_function(r${binding.callee}, ${binding.boundArgumentCount});`;
-						if (binding.opcode === "GUARD_CLOSURE_ENVIRONMENT") {
-							const owner = binding.ownerFunctionIndex;
-							const scope = instructionContext.fixedCaptureOwners?.has(owner)
-								? captureOwnerName(relocation, owner)
-								: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`;
-							return `r${binding.dst} = mal_vm_guard_closure_environment(vm, r${binding.callee}, ${relocation.functionIndex(binding.functionIndex)}, ${relocation.ownerFunctionIndex(owner)}, ${scope});`;
-						}
-						if (binding.opcode === "PROBE_READ" && binding.readKind === "getter") {
-							const value = `__loop_probe_${bindingIp}`;
-							return `{ MalValue ${value}; r${binding.success} = mal_vm_probe_accessor_read(vm, r${binding.object}, ${relocation.stringIndex(binding.stringIndex)}, &${nativeBodyReference(resources, "propertyCache")}[${binding.icIndex}], false, &${value}); r${binding.dst} = ${value}; }`;
-						}
-						// Read from anything but a bound function, a slot is undefined, which
-						// the entry's bound function check declines.
-						if (binding.opcode === "LOAD_BOUND_FUNCTION_SLOT")
-							return `r${binding.dst} = mal_vm_load_bound_function_slot(r${binding.callee}, ${binding.slot});`;
-						throw new Error("Invalid numeric loop binding load");
-					},
-					(index) => `vm->globals[${relocation.globalIndex(index)}]`,
-					(owner) =>
-						instructionContext.fixedCaptureOwners?.has(owner)
-							? captureOwnerName(relocation, owner)
-							: `mal_vm_capture_owner(env, ${relocation.ownerFunctionIndex(owner)})`,
-					nativeFacts,
-					nativeInstructions,
-					!relocation.relative,
-					(branchIp, spill, isolate) => {
-						if (gcSafepointKinds.get(branchIp) !== "loop-backedge") return "";
-						const handler = handlerTargets[branchIp];
-						const mask = inactiveRootMasks.get(branchIp);
-						const onThrow =
-							handler === undefined
-								? nativeBodyReference(resources, "throwExit")
-								: `L${handler}`;
-						return `if (mal_gc_poll_requested_in(${isolate})) { MAL_PERF_COUNT(record_columns_polls); ${spill} ${cVirtualRestRootPublication(virtualRestRootCounts, branchIp, "outgoing")} ${cPrivateRootPublication(rootPublication, branchIp, "outgoing").join(" ")} ${mask === undefined ? "" : `${cInactiveRootMaskPublication(mask, inactiveRootMaskStatements)};`} mal_gc_safepoint(vm); if (mal_gc_poll_termination(vm)) goto ${onThrow}; }`;
-					},
-				))
+				for (const line of emitNumericLoopRegion(bodyRegionContext, integerLoop))
 					lines.push(`    ${line}`);
 			// Every admitted copy leaves through a jump, so only a declined entry gets here.
 			if (reentry !== undefined) lines.push(`    ${reentry}_budget = 0;`);
@@ -11677,6 +11809,7 @@ function emitBody(
 				}),
 		resources,
 		invocationPreamble,
+		fastLoops,
 		emittedInstructions,
 		directEntryCalls,
 	};

@@ -1165,5 +1165,78 @@ for (const id of [6, 10, 11, 12])
 	log.push(`accessor prototype ${id} ${accessorRead(accessorStore, id)}`);
 delete Array.prototype[10];
 
+// A for-of the fast entry runs restarts in the full entry wherever it cannot finish
+// the loop, and a loop that stores never runs there, since a restart would repeat it.
+function arraySummer(values) {
+	return () => {
+		let sum = 0;
+		for (const value of values) sum += value;
+		return sum;
+	};
+}
+function boundedSummer(values) {
+	return () => {
+		let sum = 0;
+		for (const value of values) {
+			if (value > 2) break;
+			sum += value;
+		}
+		return sum;
+	};
+}
+const ownIterator = [1, 2];
+ownIterator[Symbol.iterator] = function* () {
+	yield 10;
+	yield 20;
+};
+class Numbers extends Array {}
+for (const values of [
+	[1, 2],
+	[],
+	[1.5, -0, 2 ** 31, -(2 ** 31)],
+	[1, "2", 3],
+	[1, undefined, 2],
+	[1, , 3],
+	[1, NaN],
+	Array.from({ length: 100 }, (_, index) => index * 0.5),
+	ownIterator,
+	Numbers.from([4, 5]),
+	new Set([6, 7]),
+	"89",
+]) {
+	const sum = arraySummer(values);
+	const bounded = boundedSummer(values);
+	log.push(`fast loop ${String(sum())} ${String(sum())} ${String(bounded())}`);
+}
+const growing = [];
+const growingSum = arraySummer(growing);
+let growingTotal = 0;
+for (let index = 0; index < 70; index++) {
+	growing.push(index);
+	growingTotal += growingSum();
+}
+log.push(`fast loop growing ${growingTotal}`);
+const totals = { sum: 0 };
+const longValues = Array.from({ length: 100 }, (_, index) => index);
+function storingSum() {
+	for (const value of longValues) totals.sum += value;
+	return totals.sum;
+}
+log.push(`fast loop stores ${storingSum()} ${storingSum()}`);
+const arrayIterator = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function () {
+	const inner = arrayIterator.call(this);
+	log.push("patched iterator");
+	return {
+		next: () => inner.next(),
+		return: () => {
+			log.push("patched return");
+			return {};
+		},
+	};
+};
+log.push(`fast loop patched ${arraySummer([1, 2])()} ${boundedSummer([1, 5, 2])()}`);
+Array.prototype[Symbol.iterator] = arrayIterator;
+
 if (globalThis.gc) globalThis.gc();
 console.log(log.join("\n"));

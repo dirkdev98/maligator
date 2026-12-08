@@ -110,8 +110,38 @@ export function nativeFastTryParameterList(abi: NativeFastTryAbi): string {
 	].join(", ");
 }
 
+/** How a fast loop's C names what the fast entry owns. */
+export interface NativeFastLoopNames {
+	readonly register: (register: number) => string;
+	/** The label of an instruction; restarting in the full entry is `__full`. */
+	readonly label: (ip: number) => string;
+	readonly propertyCache: () => string;
+}
+
+/**
+ * A loop the fast entry runs as one step. Its region claims the loop and writes only
+ * registers, so a declined admission or an exit that leaves the region unfinished,
+ * such as a poll or an element of another type, restarts the call in the full entry.
+ */
+export interface NativeFastLoop {
+	/** The instruction whose code the region replaces. */
+	readonly entryIp: number;
+	/** Instructions only the region runs; reaching one any other way restarts. */
+	readonly claimedIps: ReadonlyArray<number>;
+	/** Where the region continues once the loop has finished. */
+	readonly exitTargets: ReadonlyArray<number>;
+	readonly reads: ReadonlyArray<number>;
+	readonly writes: ReadonlyArray<number>;
+	/** State the region keeps, declared ahead of the fast body. */
+	readonly declarations: ReadonlyArray<string>;
+	/** The fast form of instructions outside the region that set up its state. */
+	readonly setup: ReadonlyMap<number, (names: NativeFastLoopNames) => string>;
+	readonly render: (names: NativeFastLoopNames) => ReadonlyArray<string>;
+}
+
 export interface NativeFastEntryInput {
 	readonly onSourceMap?: (ranges: ReadonlyArray<NativeSourceRange>) => void;
+	readonly loops?: ReadonlyArray<NativeFastLoop>;
 	readonly onTryAbi?: (abi: NativeFastTryAbi) => void;
 	readonly onProbeReachability?: (reachable: Pick<ReadonlySet<number>, "has">) => void;
 	readonly fn: BytecodeFunction;
@@ -188,6 +218,11 @@ export function renderNativeFastEntry(
 	input: NativeFastEntryInput,
 ): ReadonlyArray<string> | undefined {
 	const { fn, directEntry } = input;
+	const loops = new Map(input.loops?.map((loop) => [loop.entryIp, loop]));
+	const loopSetups = new Map(input.loops?.flatMap((loop) => [...loop.setup]));
+	const claimed = new Set(
+		input.loops?.flatMap((loop) => loop.claimedIps.filter((ip) => ip !== loop.entryIp)),
+	);
 	const unreachable = new Set(input.controlFlow?.unreachableIps);
 	const elided = new Set(input.elidedPureIps);
 	const branches = new Map(
@@ -228,7 +263,13 @@ export function renderNativeFastEntry(
 		new Set(fn.instructions.flatMap(vmInstructionWriteRegisters)),
 	);
 	for (const [ip, op] of fn.instructions.entries()) {
-		if (unreachable.has(ip) || elided.has(ip)) continue;
+		if (unreachable.has(ip) || elided.has(ip) || loops.has(ip) || loopSetups.has(ip))
+			continue;
+		// Only the region runs its loop, so reaching it any other way restarts.
+		if (claimed.has(ip)) {
+			rejected.add(ip);
+			continue;
+		}
 		const target = branches.get(ip);
 		if (
 			fastInstruction(
@@ -247,16 +288,16 @@ export function renderNativeFastEntry(
 		)
 			rejected.add(ip);
 	}
-	let graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected);
+	let graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected, loops);
 	input.onProbeReachability?.(graph);
 	const cyclicHeaders = cyclicFastEntryHeaders(graph);
 	for (const header of cyclicHeaders) rejected.add(header);
 	if (cyclicHeaders.size > 0)
-		graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected);
+		graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected, loops);
 	const returning = returningFastEntryInstructions(fn.instructions, graph, rejected);
 	if (fn.instructions.length !== 0 && !returning.has(0)) return undefined;
 	for (const ip of graph.keys()) if (!returning.has(ip)) rejected.add(ip);
-	graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected);
+	graph = fastEntryGraph(fn.instructions, branches, unreachable, rejected, loops);
 	if (
 		graph.size > FAST_ENTRY_GRAPH_INSTRUCTION_LIMIT ||
 		coreOptimizationPolicy.fastEntry({
@@ -280,7 +321,7 @@ export function renderNativeFastEntry(
 	const accesses = new Map(
 		[...graph.keys()].map((ip) => [
 			ip,
-			{
+			loops.get(ip) ?? {
 				reads:
 					branches.has(ip) || elided.has(ip) || rejected.has(ip)
 						? []
@@ -306,7 +347,7 @@ export function renderNativeFastEntry(
 	let loadsProperties = false;
 	let loadsCaptures = false;
 	const instructions = [...graph.keys()]
-		.filter((ip) => !elided.has(ip) && !rejected.has(ip))
+		.filter((ip) => !elided.has(ip) && !rejected.has(ip) && !loops.has(ip))
 		.map((ip) => fn.instructions[ip]!);
 	const constants = numberConstantRegisters(instructions, registers);
 	const integers = int32ResultRegisters(instructions, fn.parameterCount, registers);
@@ -385,6 +426,13 @@ export function renderNativeFastEntry(
 		if (!initialized.has(register)) integers.delete(register);
 	for (const register of cachedNumbers)
 		if (!initialized.has(register)) cachedNumbers.delete(register);
+	// A region writes only the boxed register, which may hold any Number.
+	for (const ip of graph.keys())
+		for (const register of loops.get(ip)?.writes ?? []) {
+			constants.delete(register);
+			integers.delete(register);
+			cachedNumbers.delete(register);
+		}
 	// Direct entries receive these Numbers in native registers. Keep that value available
 	// while the parameter remains unchanged.
 	const scalarParameters =
@@ -399,6 +447,18 @@ export function renderNativeFastEntry(
 			cachedNumbers.add(register);
 	}
 	for (const parameter of bitwiseParameters) integers.add(parameter);
+	const loopNames: NativeFastLoopNames = {
+		register: (register) => `__fast_r${register}`,
+		label: (ip) => {
+			if (!graph.has(ip) || rejected.has(ip)) return "__full";
+			targets.add(ip);
+			return `F${ip}`;
+		},
+		propertyCache: () => {
+			loadsProperties = true;
+			return "__fast_ic";
+		},
+	};
 	for (const [ip, op] of fn.instructions.entries()) {
 		if (!graph.has(ip)) continue;
 		if (rejected.has(ip)) {
@@ -407,6 +467,16 @@ export function renderNativeFastEntry(
 		}
 		if (elided.has(ip)) {
 			body.push([ip, ""]);
+			continue;
+		}
+		const loop = loops.get(ip);
+		if (loop !== undefined) {
+			body.push([ip, [...loop.render(loopNames), "goto __full;"].join("\n    ")]);
+			continue;
+		}
+		const setup = loopSetups.get(ip);
+		if (setup !== undefined) {
+			body.push([ip, setup(loopNames)]);
 			continue;
 		}
 		const target = branches.get(ip);
@@ -489,6 +559,11 @@ export function renderNativeFastEntry(
 				]
 			: []),
 		...(loadsCaptures ? input.capturePrologue.map((line) => `    ${line}`) : []),
+		...(input.loops ?? []).flatMap((loop) =>
+			graph.has(loop.entryIp) || [...loop.setup.keys()].some((ip) => graph.has(ip))
+				? loop.declarations.map((line) => `    ${line}`)
+				: [],
+		),
 		...locals.flatMap((register) =>
 			register < fn.parameterCount
 				? [
@@ -600,6 +675,7 @@ function fastEntryGraph(
 	branches: ReadonlyMap<number, number>,
 	unreachable: ReadonlySet<number>,
 	rejected: ReadonlySet<number>,
+	loops: ReadonlyMap<number, NativeFastLoop>,
 ): ReadonlyMap<number, ReadonlyArray<number>> {
 	const graph = new Map<number, ReadonlyArray<number>>();
 	const pending = [0];
@@ -608,24 +684,27 @@ function fastEntryGraph(
 		const op = instructions[ip];
 		if (op === undefined || unreachable.has(ip) || graph.has(ip)) continue;
 		const target = branches.get(ip);
+		const loop = loops.get(ip);
 		const next = rejected.has(ip)
 			? []
-			: target !== undefined
-				? [target]
-				: op.opcode === "RETURN"
-					? []
-					: op.opcode === "JUMP"
-						? [op.targetIp]
-						: op.opcode === "JUMP_IF"
-							? [op.targetIp, ip + 1]
-							: [ip + 1];
+			: loop !== undefined
+				? loop.exitTargets
+				: target !== undefined
+					? [target]
+					: op.opcode === "RETURN"
+						? []
+						: op.opcode === "JUMP"
+							? [op.targetIp]
+							: op.opcode === "JUMP_IF"
+								? [op.targetIp, ip + 1]
+								: [ip + 1];
 		graph.set(ip, next);
 		pending.push(...next);
 	}
 	return graph;
 }
 
-// Loops need a poll and frame; a pure prefix may return before one or restart there.
+// Other loops need a poll and frame; a pure prefix may return before one or restart there.
 function cyclicFastEntryHeaders(
 	graph: ReadonlyMap<number, ReadonlyArray<number>>,
 ): ReadonlySet<number> {

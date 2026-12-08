@@ -20,6 +20,8 @@ import {
 	COMPILER_INT32_RANGE,
 	COMPILER_UINT32_RANGE,
 } from "../src/compiler/shared/integer-range.ts";
+import { emitProgramImage } from "../src/compiler/target/emit-program-image.ts";
+import { lowerNativeStorage } from "../src/compiler/target/lower-native-storage.ts";
 import { analyzeNativeBodyFacts } from "../src/compiler/target/native-body-facts.ts";
 import type { NativeControlFlowPlan } from "../src/compiler/target/native-control-flow.ts";
 import { selectNativeStringComparisons } from "../src/compiler/target/native-string-comparisons.ts";
@@ -46,6 +48,11 @@ const NONCOLLECTING_HELPERS = new Set([
 	"mal_vm_guard_semantic_epoch",
 	"mal_object_leaf_field_load_shaped",
 	"mal_vm_leaf_stack_available",
+	"mal_gc_poll_requested_in",
+	"mal_vm_deferred_array_values_try_begin",
+	"mal_vm_dense_number_storage",
+	"mal_ops_loop_number_tag_limits",
+	"mal_ops_try_number_as_f64_with_limits",
 	"mal_value_is_undefined",
 	"mal_value_is_object",
 	"mal_value_is_null",
@@ -310,6 +317,28 @@ it("keeps function identity guards noncollecting inside a fast entry", () => {
 	expect(lines).toBeDefined();
 	expect(unexpectedHelpers(lines)).toEqual([]);
 	expect(lines.join("\n")).toContain("mal_vm_callee_has_index(vm, __fast_r0, 7)");
+});
+
+it("runs a short for-of sum in a fast entry that cannot collect", () => {
+	const image = lowerNativeStorage(
+		compileSemanticProgramToProgramImage(
+			analyzeSourceAndRunSemanticAnalysis(
+				`"use strict"; const values = [1, 2]; function sum() { let total = 0; for (const value of values) total += value; return total; } globalThis.sum = sum;`,
+				"/fast-loop.js",
+			),
+		),
+	);
+	const index = image.runtime.functions.findIndex(
+		(fn) =>
+			fn.parameterCount === 0 &&
+			fn.instructions.some((op) => op.opcode === "GET_ITERATOR"),
+	);
+	const entry = new RegExp(
+		`bool mal_compiled_${index}_try\\([^\\n]+\\) \\{\\n([\\s\\S]*?)^\\}`,
+		"m",
+	).exec(emitProgramImage(image, { compiled: true }))?.[1];
+	expect(entry).toContain("mal_vm_deferred_array_values_try_begin(vm,");
+	expect(unexpectedHelpers([entry!])).toEqual([]);
 });
 
 describe("frameless C identifier hygiene", () => {

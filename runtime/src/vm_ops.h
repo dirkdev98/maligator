@@ -4699,28 +4699,37 @@ static inline void mal_vm_deferred_string_code_point_step(
 }
 
 /**
- * mal_vm_deferred_iterable_values_begin_slow, with the common case inline: an Array that
- * inherits from %Array.prototype% and has no own named property cannot hold an own
- * @@iterator, so the array iteration protector alone admits it. A loop over a short
- * array then pays no call to start.
+ * The common case of mal_vm_deferred_iterable_values_begin, which makes no call: an
+ * Array that inherits from %Array.prototype% and has no own named property cannot hold
+ * an own @@iterator, so the array iteration protector alone admits it. Declining
+ * leaves `cursor` unset.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_deferred_array_values_try_begin(
+    MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
+) {
+    if (!mal_value_is_array_object(source)) return false;
+    MalArrayObject *array = mal_value_to_array_object(source);
+    const MalObject *object = &array->object;
+    if (!mal_vm_array_iteration_intact(vm) || object->shape->inline_count != 0 ||
+        mal_object_overflow(object) != nullptr ||
+        mal_object_prototype(object) !=
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]))
+        return false;
+    *cursor = (MalDeferredValuesCursor) {.index = 0, .active = true};
+    MAL_PERF_COUNT(iterator_deferred_array_begins);
+    mal_perf_collection_iteration_start(array);
+    return true;
+}
+
+/**
+ * mal_vm_deferred_iterable_values_begin_slow, with the common Array case inline, so a
+ * loop over a short array pays no call to start.
  */
 static inline __attribute__((always_inline)) bool mal_vm_deferred_iterable_values_begin(
     MalVm *vm, MalValue source, MalDeferredValuesCursor *cursor
 ) {
-    if (mal_value_is_array_object(source)) {
-        MalArrayObject *array = mal_value_to_array_object(source);
-        const MalObject *object = &array->object;
-        if (mal_vm_array_iteration_intact(vm) && object->shape->inline_count == 0 &&
-            mal_object_overflow(object) == nullptr &&
-            mal_object_prototype(object) ==
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-            *cursor = (MalDeferredValuesCursor) {.index = 0, .active = true};
-            MAL_PERF_COUNT(iterator_deferred_array_begins);
-            mal_perf_collection_iteration_start(array);
-            return true;
-        }
-    }
-    return mal_vm_deferred_iterable_values_begin_slow(vm, source, cursor);
+    return mal_vm_deferred_array_values_try_begin(vm, source, cursor) ||
+        mal_vm_deferred_iterable_values_begin_slow(vm, source, cursor);
 }
 
 /**
