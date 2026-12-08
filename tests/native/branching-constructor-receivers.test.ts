@@ -77,7 +77,11 @@ describe("class constructors whose bodies branch before storing their fields", (
 		expectFewReceivers("derived-branching-parent");
 	});
 
-	it("matches Node on both backends, including arms that store different keys or orders and setters installed mid-loop", () => {
+	it("allocates no receiver for two derived classes that extend one parent", () => {
+		expectFewReceivers("shared-parent");
+	});
+
+	it("matches Node on both backends, including arms that store different keys or orders, setters installed mid-loop and one of two subclasses of a parent swapped mid-loop", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);
 	});

@@ -1829,6 +1829,10 @@ export const CORE_PROGRAM_FLOW_CALL_TARGET_SEMANTICS: CoreProgramFlowCallTargetS
 			for (const index of context.data.initializedModuleGlobalSlots ?? []) {
 				if (!shared.has(index)) cells.add(globalCellId(identities, index));
 			}
+			// A private module lexical cell holds the empty TDZ marker until a Core store
+			// initializes it, and nothing outside Core writes it after that.
+			for (const { slot } of context.data.moduleLexicalSlots ?? [])
+				if (!shared.has(slot)) cells.add(globalCellId(identities, slot));
 		}
 		for (const { owner, index } of coreClosedCapturedValueSlots(program, context)) {
 			cells.add(capturedCellId(identities, owner, index));

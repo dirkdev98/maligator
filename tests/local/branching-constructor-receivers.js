@@ -582,6 +582,128 @@ function derivedFieldsAfterBranchingParent(n) {
 	return total + " " + Object.keys(new DerivedFieldsAfterParent(3)).join(",");
 }
 
+class SharedShape {
+	constructor(index) {
+		this.id = index & 15;
+	}
+}
+
+class OtherSharedShape {
+	constructor(index) {
+		this.id = -(index & 15);
+		this.label = "other";
+	}
+}
+
+class SharedCircle extends SharedShape {
+	constructor(index) {
+		super(index);
+		if (index & 1) this.radius = 2;
+		else this.radius = (index & 7) + 1;
+	}
+}
+
+class SharedSquare extends SharedShape {
+	constructor(index) {
+		super(index);
+		this.side = (index & 3) + 2;
+	}
+}
+
+function sharedParent(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const circle = new SharedCircle(i);
+		total = (total + circle.id + circle.radius) | 0;
+		const square = new SharedSquare(i);
+		total = (total + square.id + square.side) | 0;
+	}
+	return total;
+}
+
+class SwapShape {
+	constructor(index) {
+		this.id = index & 15;
+	}
+}
+
+class SwapCircle extends SwapShape {
+	constructor(index) {
+		super(index);
+		this.radius = (index & 7) + 1;
+	}
+}
+
+class SwapSquare extends SwapShape {
+	constructor(index) {
+		super(index);
+		this.side = (index & 3) + 2;
+	}
+}
+
+function sharedParentOneSwapped(n) {
+	let total = 0;
+	let labels = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) Object.setPrototypeOf(SwapSquare, OtherSharedShape);
+		const circle = new SwapCircle(i);
+		const square = new SwapSquare(i);
+		total = (total + circle.id + circle.radius + square.id + square.side) | 0;
+		if (circle.label === "other") labels += 1000;
+		if (square.label === "other") labels++;
+	}
+	return total + " " + labels + " " + Object.keys(new SwapSquare(3)).join(",");
+}
+
+class SharedSetterShape {
+	constructor(index) {
+		this.id = index & 15;
+	}
+}
+
+class SharedSetterCircle extends SharedSetterShape {
+	constructor(index) {
+		super(index);
+		this.radius = (index & 7) + 1;
+	}
+}
+
+class SharedSetterSquare extends SharedSetterShape {
+	constructor(index) {
+		super(index);
+		this.side = (index & 3) + 2;
+	}
+}
+
+let sharedIdWrites = 0;
+function sharedParentSetterMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1)
+			Object.defineProperty(SharedSetterShape.prototype, "id", {
+				configurable: true,
+				get() {
+					return 100;
+				},
+				set(value) {
+					sharedIdWrites = (sharedIdWrites + value) | 0;
+				},
+			});
+		const circle = new SharedSetterCircle(i);
+		const square = new SharedSetterSquare(i);
+		total = (total + circle.id + circle.radius + square.id + square.side) | 0;
+	}
+	return (
+		total +
+		" " +
+		sharedIdWrites +
+		" " +
+		Object.keys(new SharedSetterCircle(1)).join(",") +
+		" " +
+		Object.keys(new SharedSetterSquare(1)).join(",")
+	);
+}
+
 const allocationCases = {
 	"if-else": ifElse,
 	conditional,
@@ -589,6 +711,7 @@ const allocationCases = {
 	"with-field": withField,
 	"derived-if-else": derivedIfElse,
 	"derived-branching-parent": derivedBranchingParent,
+	"shared-parent": sharedParent,
 };
 const selected = process.env.BRANCHING_CONSTRUCTOR_CASE;
 if (allocationCases[selected] !== undefined) {
@@ -625,4 +748,7 @@ if (allocationCases[selected] !== undefined) {
 		"derived-fields-after-branching-parent",
 		derivedFieldsAfterBranchingParent(count),
 	);
+	console.log("shared-parent", sharedParent(count));
+	console.log("shared-parent-one-swapped", sharedParentOneSwapped(count));
+	console.log("shared-parent-setter-mid-loop", sharedParentSetterMidLoop(count));
 }
