@@ -225,6 +225,8 @@ function runTool(tool: ToolExecutable, args: ReadonlyArray<string>): string {
 function build(program: Program, work: string, environment: NodeJS.ProcessEnv): string {
 	const artifact = path.join(work, "artifacts", program.name);
 	const args = [
+		// Building the self-compiler outgrows Node's default heap on smaller hosts.
+		"--max-old-space-size=8192",
 		path.join(root, "src/index.ts"),
 		"build",
 		program.entry(work),
