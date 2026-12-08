@@ -159,9 +159,15 @@ static inline f64 mal_number_min_max(f64 left, f64 right, bool maximum) {
  * inlines in hot loops. Everything else defers to fmod.
  */
 static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64 b) {
+    // This test comes first: a running total kept below its modulus, such as
+    // `sum = (sum + x) % MOD`, then carries no integer conversion or division on its
+    // loop-carried path, only a predictable compare.
+    if (fabs(a) < fabs(b)) {
+        return a;
+    }
     // Emitted code divides by constants such as `x % 4`. A positive int32 constant
     // lets an int32-valued dividend take a 32-bit remainder, which cannot overflow;
-    // a zero result keeps the dividend's sign, so -4 % 4 and -0 % 4 are -0.
+    // a zero result keeps the dividend's sign, so -4 % 4 is -0.
     if (__builtin_constant_p(b) && b >= 1.0 && b <= INT32_MAX && b == (f64) (i32) b &&
         a >= INT32_MIN && a <= INT32_MAX) {
         i32 integer = (i32) a;
@@ -169,9 +175,6 @@ static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64
             i32 remainder = integer % (i32) b;
             return remainder == 0 ? (signbit(a) ? -0.0 : 0.0) : (f64) remainder;
         }
-    }
-    if (fabs(a) < fabs(b)) {
-        return a;
     }
     if (b != 0.0 && a >= -9007199254740992.0 && a <= 9007199254740992.0 && b >= -9007199254740992.0 &&
         b <= 9007199254740992.0) {
