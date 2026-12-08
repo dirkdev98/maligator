@@ -281,6 +281,107 @@ function throwingAfterStore(n) {
 }
 
 let setterWrites = 0;
+// A parent whose constructor branches before its stores, under derived bodies that
+// branch after super().
+class BranchingParent {
+	constructor(index) {
+		if (index & 1) this.weight = 3;
+		else this.weight = (index & 3) + 1;
+	}
+}
+class DerivedBranchingParent extends BranchingParent {
+	constructor(index) {
+		super(index);
+		switch (index & 3) {
+			case 0:
+				this.value = 4;
+				break;
+			case 1:
+				this.value = 6;
+				break;
+			default:
+				this.value = this.weight;
+		}
+	}
+}
+
+class OneArmParent {
+	constructor(index) {
+		if (index & 2) this.extra = index;
+		this.weight = 1;
+	}
+}
+class DerivedOneArmParent extends OneArmParent {
+	constructor(index) {
+		super(index);
+		if (index & 1) this.value = 1;
+		else this.value = 2;
+	}
+}
+
+class OrderByArmParent {
+	constructor(index) {
+		if (index & 1) {
+			this.first = index;
+			this.second = 1;
+		} else {
+			this.second = 2;
+			this.first = index;
+		}
+	}
+}
+class DerivedOrderByArmParent extends OrderByArmParent {
+	constructor(index) {
+		super(index);
+		if (index & 2) this.value = 1;
+		else this.value = 2;
+	}
+}
+
+class SetterParent {
+	constructor(index) {
+		if (index & 1) this.weight = 3;
+		else this.weight = (index & 3) + 1;
+	}
+}
+class DerivedSetterParent extends SetterParent {
+	constructor(index) {
+		super(index);
+		if (index & 2) this.value = this.weight;
+		else this.value = 5;
+	}
+}
+
+class ConvertingParent {
+	constructor(index) {
+		if (index & 1) this.weight = 3;
+		else this.weight = (index & 3) + 1;
+	}
+}
+class DerivedConvertingParent extends ConvertingParent {
+	constructor(index) {
+		super(index);
+		if (index & 2) this.value = this.weight;
+		else this.value = 5;
+	}
+}
+
+class FieldsAfterParent {
+	constructor(index) {
+		if (index & 1) this.weight = 3;
+		else this.weight = 1;
+	}
+}
+class DerivedFieldsAfterParent extends FieldsAfterParent {
+	label = "field";
+	size = this.weight * 2;
+	constructor(index) {
+		super(index);
+		if (index & 2) this.value = this.size;
+		else this.value = this.label.length;
+	}
+}
+
 function installWeightSetter(target) {
 	Object.defineProperty(target.prototype, "weight", {
 		configurable: true,
@@ -412,12 +513,82 @@ function derivedSetterFromValueOf(n) {
 	);
 }
 
+function derivedBranchingParent(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const instance = new DerivedBranchingParent(i);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return total;
+}
+
+function derivedBranchingParentKeys(n) {
+	let total = 0;
+	let keys = "";
+	for (let i = 0; i < n; i++) {
+		const partial = new DerivedOneArmParent(i);
+		const ordered = new DerivedOrderByArmParent(i);
+		total = (total + partial.weight + partial.value + ordered.value) | 0;
+		if (i < 4)
+			keys += Object.keys(partial).join(",") + "/" + Object.keys(ordered).join(",") + ";";
+	}
+	return total + " " + keys;
+}
+
+function derivedBranchingParentSetterMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) installWeightSetter(SetterParent);
+		const instance = new DerivedSetterParent(i);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return (
+		total + " " + setterWrites + " " + Object.keys(new DerivedSetterParent(1)).join(",")
+	);
+}
+
+// The parent's branch condition converts its operand, which installs the setter between
+// the layout guard and the parent's first store.
+function derivedBranchingParentSetterFromValueOf(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const index =
+			i === n >> 1
+				? {
+						valueOf() {
+							installWeightSetter(ConvertingParent);
+							return 2;
+						},
+					}
+				: i;
+		const instance = new DerivedConvertingParent(index);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return (
+		total +
+		" " +
+		setterWrites +
+		" " +
+		Object.keys(new DerivedConvertingParent(1)).join(",")
+	);
+}
+
+function derivedFieldsAfterBranchingParent(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const instance = new DerivedFieldsAfterParent(i);
+		total = (total + instance.size + instance.value) | 0;
+	}
+	return total + " " + Object.keys(new DerivedFieldsAfterParent(3)).join(",");
+}
+
 const allocationCases = {
 	"if-else": ifElse,
 	conditional,
 	switch: switching,
 	"with-field": withField,
 	"derived-if-else": derivedIfElse,
+	"derived-branching-parent": derivedBranchingParent,
 };
 const selected = process.env.BRANCHING_CONSTRUCTOR_CASE;
 if (allocationCases[selected] !== undefined) {
@@ -440,4 +611,18 @@ if (allocationCases[selected] !== undefined) {
 	console.log("derived-parent-swapped", derivedParentSwapped(count));
 	console.log("derived-setter-mid-loop", derivedSetterMidLoop(count));
 	console.log("derived-setter-from-value-of", derivedSetterFromValueOf(count));
+	console.log("derived-branching-parent", derivedBranchingParent(count));
+	console.log("derived-branching-parent-keys", derivedBranchingParentKeys(count));
+	console.log(
+		"derived-branching-parent-setter-mid-loop",
+		derivedBranchingParentSetterMidLoop(count),
+	);
+	console.log(
+		"derived-branching-parent-setter-from-value-of",
+		derivedBranchingParentSetterFromValueOf(count),
+	);
+	console.log(
+		"derived-fields-after-branching-parent",
+		derivedFieldsAfterBranchingParent(count),
+	);
 }

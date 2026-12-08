@@ -3257,7 +3257,16 @@ function derivedConstructParts(
 				? Math.max(0, inline.argumentCount - plan.restSpread.startIndex)
 				: positionalArgumentCount(inline.function, plan.superSite),
 	);
-	return parent?.linear === true ? { plan, parent, parentOwners } : undefined;
+	// A branching parent's stores are recorded and defined at its one return, as for a
+	// branching base constructor; one with a loop, several returns or rest arguments stays
+	// generic.
+	return parent !== undefined &&
+		(parent.linear ||
+			(!parent.loops &&
+				parent.returnValues.length === 1 &&
+				parent.restArguments.size === 0))
+		? { plan, parent, parentOwners }
+		: undefined;
 }
 
 interface DerivedReceiverStores {
@@ -3287,6 +3296,9 @@ function derivedReceiverStores(
 	const bound = materializeInstructionResults(inline.function, plan.superSite);
 	if (plan.afterInstructions === undefined)
 		return branchingDerivedReceiverStores(program, inline, parts, bound);
+	// A linear derived body returns from the super call's block, where nothing defines a
+	// branching parent's recorded keys.
+	if (!parent.linear) return undefined;
 	const segments: ReadonlyArray<ConstructorReceiverSegment> = [
 		{ function: parent.function, instructions: parent.instructions },
 		{ function: inline.function, instructions: plan.afterInstructions, receivers: bound },
@@ -3371,16 +3383,35 @@ function branchingDerivedReceiverStores(
 	const fn = inline.function;
 	if (inline.loops || inline.restArguments.size > 0 || plan.restSpread !== undefined)
 		return undefined;
-	const parentStores = constructorReceiverSegmentStores(
-		program,
-		[{ function: parent.function, instructions: parent.instructions }],
-		true,
-		plan.prefixDisturbs,
-	);
+	let parentStores: ConstructorReceiverStores | undefined;
+	if (parent.linear) {
+		const segments = constructorReceiverSegmentStores(
+			program,
+			[{ function: parent.function, instructions: parent.instructions }],
+			true,
+			plan.prefixDisturbs,
+		);
+		parentStores =
+			segments === undefined
+				? undefined
+				: {
+						stores: segments.stores[0]!,
+						ownStores: segments.ownStores[0]!,
+						confined: segments.confined,
+						disturbedAtEnd: segments.disturbedAtEnd,
+					};
+	} else
+		parentStores = deferredReceiverStores(program, parent.function, parent.blocks, {
+			block: parent.function.entry,
+			position: 0,
+			receivers: [],
+			disturbed: plan.prefixDisturbs,
+			definedKeys: new Set(),
+		});
 	if (parentStores === undefined || !parentStores.confined) return undefined;
-	const parentKeys = [...parentStores.stores[0]!.values()].map(
-		(store) => store.stringIndex,
-	);
+	const parentKeys =
+		parentStores.deferred?.keys ??
+		[...parentStores.stores.values()].map((store) => store.stringIndex);
 	const definedKeys = new Set(parentKeys);
 	const receivers = new Set<CoreValueId>();
 	for (const instruction of parent.instructions) {
@@ -3410,14 +3441,14 @@ function branchingDerivedReceiverStores(
 		definedKeys,
 	});
 	if (derived?.deferred === undefined) return undefined;
-	const layoutKeys = [...parentKeys, ...derived.deferred.guardKeys];
+	const parentGuardKeys = parentStores.deferred?.guardKeys ?? parentKeys;
+	// A key the parent stores only on a path that throws is not defined when the derived
+	// body runs, and a derived store to it would list it twice in the layout.
+	if (derived.deferred.guardKeys.some((key) => parentGuardKeys.includes(key)))
+		return undefined;
+	const layoutKeys = [...parentGuardKeys, ...derived.deferred.guardKeys];
 	return {
-		parent: {
-			stores: parentStores.stores[0]!,
-			ownStores: parentStores.ownStores[0]!,
-			confined: true,
-			disturbedAtEnd: parentStores.disturbedAtEnd,
-		},
+		parent: parentStores,
 		derived,
 		layoutKeys: Object.freeze(layoutKeys),
 		fieldKeys: Object.freeze([...definedKeys, ...derived.deferred.keys]),
@@ -6226,6 +6257,8 @@ function applyGuardedInline(
 		derivedParts !== undefined && guarded
 			? derivedReceiverStores(program, inline, derivedParts)
 			: undefined;
+	// Only recorded stores give a branching parent's copy the graph it runs as.
+	if (derivedParent?.linear === false && derivedStores === undefined) return undefined;
 	const fieldKeys = fieldsInView
 		? constructorFieldKeys(program, inline)
 		: derivedStores?.fieldKeys;
@@ -7032,136 +7065,156 @@ function applyGuardedInline(
 			);
 			introduced++;
 		}
-		const parentInstructions = derivedParent.blocks.flatMap((parentBlock) =>
-			parentBlock.instructions.map((instruction) => ({ parentBlock, instruction })),
-		);
-		for (const [index, { parentBlock, instruction }] of parentInstructions.entries()) {
-			if (parentBlock.instructions[0] === instruction)
-				for (const [parameter, incoming] of parentBlock.parameters) {
-					const value = parentValues.get(incoming);
-					if (value === undefined)
-						throw new Error("Validated super inline edge has no caller value");
-					parentValues.set(parameter, value);
-				}
-			const store = derivedStores?.parent.stores.get(instruction);
-			if (store === undefined) {
-				emitInlineInstruction(
-					current,
-					instruction,
-					parentValues,
-					object,
-					derivedParent,
-					mappedArguments,
-					parentPositions,
+		// Runs the derived body from the super call on a receiver a failed recheck in the
+		// parent's copy materialized, as the generic construct would.
+		const resumeDerivedBody = (
+			materialized: CoreBlockId,
+			materializedObject: CoreValueId,
+		): void => {
+			const plan = derivedPlan;
+			const materializedValues = new Map(values);
+			const bound = materializeInstructionResults(inline.function, site)[0];
+			if (bound !== undefined)
+				materializedValues.set(
+					bound,
+					bridgeValue(
+						materialized,
+						materializedObject,
+						inline.function.valueRepresentation(bound),
+						position,
+					),
 				);
-				if (derivedStores === undefined) continue;
-				const opcode = derivedParent.function.instructionOpcodeName(instruction);
-				const [target, key, value] = materializeInstructionOperands(
+			if (plan.afterInstructions === undefined || plan.afterReturn === undefined) {
+				const siteBlock = inline.function.instructionBlock(site);
+				const siteInstructions = inline.blocks.find(
+					({ id }) => id === siteBlock,
+				)!.instructions;
+				resumeDeferredReceiver(
+					materialized,
+					materializedObject,
+					siteBlock,
+					siteInstructions.indexOf(site) + 1,
+					materializedValues,
+				);
+				return;
+			}
+			for (const remaining of plan.afterInstructions)
+				emitInlineInstruction(
+					materialized,
+					remaining,
+					materializedValues,
+					materializedObject,
+				);
+			emitReturn(
+				materialized,
+				plan.afterReturn,
+				materializedObject,
+				materializedValues,
+				false,
+			);
+		};
+		if (!derivedParent.linear)
+			current = emitBranchingParent(
+				constructed,
+				object,
+				parentValues,
+				mappedArguments,
+				parentPositions,
+				position,
+				resumeDerivedBody,
+			);
+		else {
+			const parentInstructions = derivedParent.blocks.flatMap((parentBlock) =>
+				parentBlock.instructions.map((instruction) => ({ parentBlock, instruction })),
+			);
+			for (const [index, { parentBlock, instruction }] of parentInstructions.entries()) {
+				if (parentBlock.instructions[0] === instruction)
+					for (const [parameter, incoming] of parentBlock.parameters) {
+						const value = parentValues.get(incoming);
+						if (value === undefined)
+							throw new Error("Validated super inline edge has no caller value");
+						parentValues.set(parameter, value);
+					}
+				const store = derivedStores?.parent.stores.get(instruction);
+				if (store === undefined) {
+					emitInlineInstruction(
+						current,
+						instruction,
+						parentValues,
+						object,
+						derivedParent,
+						mappedArguments,
+						parentPositions,
+					);
+					if (derivedStores === undefined) continue;
+					const opcode = derivedParent.function.instructionOpcodeName(instruction);
+					const [target, key, value] = materializeInstructionOperands(
+						derivedParent.function,
+						instruction,
+					);
+					if (
+						opcode === "defineProperty" &&
+						target !== undefined &&
+						key !== undefined &&
+						value !== undefined &&
+						parentValues.get(target) === object
+					)
+						receiverDefinitions.push({
+							key: parentValues.get(key)!,
+							value: parentValues.get(value)!,
+						});
+					if (derivedStores.parent.ownStores.has(instruction)) {
+						const ownKey = editor.appendInstruction(current, "createString", [], {
+							attributes: {
+								stringIndex:
+									derivedParent.function.instructionAttributes(instruction).stringIndex,
+							},
+							sourcePosition: parentPositions.get(instruction),
+						}).outputs[0]!;
+						introduced++;
+						receiverDefinitions.push({ key: ownKey, value: parentValues.get(key!)! });
+					}
+					continue;
+				}
+				if (store.recheck)
+					current = recheckReceiverLayout(current, (materialized, materializedObject) => {
+						const materializedParent = new Map(parentValues);
+						for (const [key, value] of materializedParent)
+							if (value === object) materializedParent.set(key, materializedObject);
+						for (const remaining of parentInstructions.slice(index))
+							emitInlineInstruction(
+								materialized,
+								remaining.instruction,
+								materializedParent,
+								materializedObject,
+								derivedParent,
+								mappedArguments,
+								parentPositions,
+							);
+						resumeDerivedBody(materialized, materializedObject);
+					});
+				const [stored, value] = materializeInstructionOperands(
 					derivedParent.function,
 					instruction,
 				);
+				const mappedValue = value === undefined ? undefined : parentValues.get(value);
 				if (
-					opcode === "defineProperty" &&
-					target !== undefined &&
-					key !== undefined &&
-					value !== undefined &&
-					parentValues.get(target) === object
+					stored === undefined ||
+					parentValues.get(stored) !== object ||
+					mappedValue === undefined
 				)
-					receiverDefinitions.push({
-						key: parentValues.get(key)!,
-						value: parentValues.get(value)!,
-					});
-				if (derivedStores.parent.ownStores.has(instruction)) {
-					const ownKey = editor.appendInstruction(current, "createString", [], {
-						attributes: {
-							stringIndex:
-								derivedParent.function.instructionAttributes(instruction).stringIndex,
-						},
-						sourcePosition: parentPositions.get(instruction),
-					}).outputs[0]!;
-					introduced++;
-					receiverDefinitions.push({ key: ownKey, value: parentValues.get(key!)! });
-				}
-				continue;
-			}
-			if (store.recheck)
-				current = recheckReceiverLayout(current, (materialized, materializedObject) => {
-					const plan = derivedPlan;
-					const materializedParent = new Map(parentValues);
-					for (const [key, value] of materializedParent)
-						if (value === object) materializedParent.set(key, materializedObject);
-					for (const remaining of parentInstructions.slice(index))
-						emitInlineInstruction(
-							materialized,
-							remaining.instruction,
-							materializedParent,
-							materializedObject,
-							derivedParent,
-							mappedArguments,
-							parentPositions,
-						);
-					const materializedValues = new Map(values);
-					const bound = materializeInstructionResults(inline.function, site)[0];
-					if (bound !== undefined)
-						materializedValues.set(
-							bound,
-							bridgeValue(
-								materialized,
-								materializedObject,
-								inline.function.valueRepresentation(bound),
-								position,
-							),
-						);
-					if (plan.afterInstructions === undefined || plan.afterReturn === undefined) {
-						const siteBlock = inline.function.instructionBlock(site);
-						const siteInstructions = inline.blocks.find(
-							({ id }) => id === siteBlock,
-						)!.instructions;
-						resumeDeferredReceiver(
-							materialized,
-							materializedObject,
-							siteBlock,
-							siteInstructions.indexOf(site) + 1,
-							materializedValues,
-						);
-						return;
-					}
-					for (const remaining of plan.afterInstructions)
-						emitInlineInstruction(
-							materialized,
-							remaining,
-							materializedValues,
-							materializedObject,
-						);
-					emitReturn(
-						materialized,
-						plan.afterReturn,
-						materializedObject,
-						materializedValues,
-						false,
-					);
+					throw new Error("Validated parent receiver store has no caller value");
+				const key = editor.appendInstruction(current, "createString", [], {
+					attributes: { stringIndex: store.stringIndex },
+					sourcePosition: parentPositions.get(instruction),
+				}).outputs[0]!;
+				editor.appendInstruction(current, "defineProperty", [object, key, mappedValue], {
+					attributes: { enumerable: true },
+					sourcePosition: parentPositions.get(instruction),
 				});
-			const [stored, value] = materializeInstructionOperands(
-				derivedParent.function,
-				instruction,
-			);
-			const mappedValue = value === undefined ? undefined : parentValues.get(value);
-			if (
-				stored === undefined ||
-				parentValues.get(stored) !== object ||
-				mappedValue === undefined
-			)
-				throw new Error("Validated parent receiver store has no caller value");
-			const key = editor.appendInstruction(current, "createString", [], {
-				attributes: { stringIndex: store.stringIndex },
-				sourcePosition: parentPositions.get(instruction),
-			}).outputs[0]!;
-			editor.appendInstruction(current, "defineProperty", [object, key, mappedValue], {
-				attributes: { enumerable: true },
-				sourcePosition: parentPositions.get(instruction),
-			});
-			introduced += 2;
-			receiverDefinitions.push({ key, value: mappedValue });
+				introduced += 2;
+				receiverDefinitions.push({ key, value: mappedValue });
+			}
 		}
 		const returnMode = constructorReturnMode(
 			derivedParent.function,
@@ -7191,35 +7244,268 @@ function applyGuardedInline(
 			);
 		return current;
 	};
+	// A branching parent's copy runs as a graph of its own between the super call and the
+	// block that continues the derived body. Its stores record their values, which cross
+	// its joins as block parameters, and its returning block defines the recorded keys in
+	// the order every path stores them. Returns that block.
+	const emitBranchingParent = (
+		entry: CoreBlockId,
+		object: CoreValueId,
+		parentValues: Map<CoreValueId, CoreValueId>,
+		mappedArguments: ReadonlyArray<CoreValueId>,
+		parentPositions: ReadonlyMap<CoreInstructionId, number | undefined>,
+		position: number | undefined,
+		resumeDerivedBody: (materialized: CoreBlockId, object: CoreValueId) => void,
+	): CoreBlockId => {
+		const source = derivedParent!;
+		const parentFunction = source.function;
+		const parentStores = derivedStores?.parent;
+		const deferredParent = parentStores?.deferred;
+		if (parentStores === undefined || deferredParent === undefined)
+			throw new Error("Validated branching super inline has no recorded stores");
+		const copies = new Map<CoreBlockId, CoreBlockId>([[parentFunction.entry, entry]]);
+		const entryRecords = new Map<CoreBlockId, ReadonlyArray<CoreValueId>>();
+		const copyOf = (id: CoreBlockId): CoreBlockId => {
+			const known = copies.get(id);
+			if (known !== undefined) return known;
+			const start = parentFunction.kernel.blockParameterStart(id);
+			const count = parentFunction.kernel.blockParameterCount(id);
+			const keys = deferredParent.entryKeys.get(id) ?? [];
+			const created = editor.createBlock([
+				...Array.from({ length: count }, (_, index) => ({
+					representation: parentFunction.valueRepresentation(
+						parentFunction.kernel.blockParameterValue(start + index),
+					),
+					role: parentFunction.blockParameterRole(start + index),
+				})),
+				...keys.map((key) => ({
+					representation: deferredParent.representations.get(key)!,
+				})),
+			]);
+			const createdStart = caller.kernel.blockParameterStart(created);
+			for (let index = 0; index < count; index++)
+				parentValues.set(
+					parentFunction.kernel.blockParameterValue(start + index),
+					caller.kernel.blockParameterValue(createdStart + index),
+				);
+			entryRecords.set(
+				id,
+				keys.map((_, index) =>
+					caller.kernel.blockParameterValue(createdStart + count + index),
+				),
+			);
+			copies.set(id, created);
+			superBlocks.push(created);
+			return created;
+		};
+		let returned: CoreBlockId | undefined;
+		for (const parentBlock of source.blocks) {
+			let destination = copies.get(parentBlock.id);
+			if (destination === undefined) continue;
+			const recorded = new Map<number, CoreValueId>();
+			for (const [index, key] of (
+				deferredParent.entryKeys.get(parentBlock.id) ?? []
+			).entries())
+				recorded.set(key, entryRecords.get(parentBlock.id)![index]!);
+			for (const [index, instruction] of parentBlock.instructions.entries()) {
+				const store = parentStores.stores.get(instruction);
+				if (store !== undefined) {
+					if (store.recheck) {
+						const definitions = [
+							...receiverDefinitions,
+							...[...recorded].map(([key, value]) => {
+								introduced++;
+								return {
+									key: editor.appendInstruction(destination!, "createString", [], {
+										attributes: { stringIndex: key },
+										sourcePosition: position,
+									}).outputs[0]!,
+									value,
+								};
+							}),
+						];
+						// The materialized receiver runs the rest of the parent's graph and then
+						// the derived body from the super call.
+						destination = recheckReceiverLayout(
+							destination,
+							(materialized, materializedObject) =>
+								resumeDeferredReceiver(
+									materialized,
+									materializedObject,
+									parentBlock.id,
+									index,
+									parentValues,
+									{
+										source,
+										sourceArguments: mappedArguments,
+										positions: parentPositions,
+										returned: resumeDerivedBody,
+									},
+								),
+							definitions,
+						);
+					}
+					const [, written] = materializeInstructionOperands(parentFunction, instruction);
+					const value = written === undefined ? undefined : parentValues.get(written);
+					if (value === undefined)
+						throw new Error("Validated parent receiver store has no caller value");
+					recorded.set(store.stringIndex, value);
+					continue;
+				}
+				if (deferredParent.reads.has(instruction)) {
+					const output = materializeInstructionResults(parentFunction, instruction)[0]!;
+					const key = parentFunction.instructionAttributes(instruction).stringIndex;
+					const value = typeof key === "number" ? recorded.get(key) : undefined;
+					if (value === undefined)
+						throw new Error("Validated deferred receiver read has no recorded value");
+					parentValues.set(
+						output,
+						bridgeValue(
+							destination,
+							value,
+							parentFunction.valueRepresentation(output),
+							parentPositions.get(instruction),
+						),
+					);
+					continue;
+				}
+				emitInlineInstruction(
+					destination,
+					instruction,
+					parentValues,
+					object,
+					source,
+					mappedArguments,
+					parentPositions,
+				);
+				const [target, key, value] = materializeInstructionOperands(
+					parentFunction,
+					instruction,
+				);
+				// Field initializers run before the first store on every path, so their
+				// definitions dominate the rest of the construct.
+				if (
+					parentFunction.instructionOpcodeName(instruction) === "defineProperty" &&
+					target !== undefined &&
+					key !== undefined &&
+					value !== undefined &&
+					parentValues.get(target) === object
+				)
+					receiverDefinitions.push({
+						key: parentValues.get(key)!,
+						value: parentValues.get(value)!,
+					});
+			}
+			const terminator = coreTerminatorInput(
+				parentFunction,
+				parentFunction.blockTerminator(parentBlock.id),
+			);
+			const edge = (target: CoreEdge): CoreEdge => {
+				const block = copyOf(target.block);
+				return {
+					block,
+					arguments: [
+						...target.arguments.map((value) => parentValues.get(value)!),
+						...(deferredParent.entryKeys.get(target.block) ?? []).map((key) =>
+							bridgeValue(
+								destination,
+								recorded.get(key)!,
+								deferredParent.representations.get(key)!,
+								position,
+							),
+						),
+					],
+				};
+			};
+			if (terminator.kind === "return") {
+				for (const key of deferredParent.keys) {
+					const keyValue = editor.appendInstruction(destination, "createString", [], {
+						attributes: { stringIndex: key },
+						sourcePosition: position,
+					}).outputs[0]!;
+					const value = recorded.get(key)!;
+					editor.appendInstruction(
+						destination,
+						"defineProperty",
+						[object, keyValue, value],
+						{
+							attributes: { enumerable: true },
+							sourcePosition: position,
+						},
+					);
+					introduced += 2;
+					receiverDefinitions.push({ key: keyValue, value });
+				}
+				returned = destination;
+			} else if (terminator.kind === "jump")
+				editor.setTerminator(destination, { kind: "jump", edge: edge(terminator.edge) });
+			else if (terminator.kind === "branch")
+				editor.setTerminator(destination, {
+					kind: "branch",
+					condition: parentValues.get(terminator.condition)!,
+					consequent: edge(terminator.consequent),
+					alternate: edge(terminator.alternate),
+				});
+			else if (terminator.kind === "switch")
+				editor.setTerminator(destination, {
+					kind: "switch",
+					discriminant: parentValues.get(terminator.discriminant)!,
+					cases: terminator.cases.map((entry) => ({
+						value: entry.value,
+						edge: edge(entry.edge),
+					})),
+					default: edge(terminator.default),
+				});
+			else if (terminator.kind === "throw")
+				editor.setTerminator(destination, {
+					kind: "throw",
+					value: parentValues.get(terminator.value)!,
+					sourcePosition: position,
+				});
+			else throw new Error("Validated inline graph has an unsupported terminator");
+		}
+		if (returned === undefined)
+			throw new Error("Validated branching parent has no return");
+		return returned;
+	};
 	// A failed recheck in a branching body materializes the receiver and runs the rest of
 	// the graph from the store on that object, as the generic construct would: a copy
-	// whose stores stay [[Set]] and whose reads stay loads.
+	// whose stores stay [[Set]] and whose reads stay loads. In a branching parent's copy
+	// that graph is the parent's, and the derived body continues where it returns.
 	const resumeDeferredReceiver = (
 		materialized: CoreBlockId,
 		object: CoreValueId,
 		from: CoreBlockId,
 		position: number,
 		base: ReadonlyMap<CoreValueId, CoreValueId> = values,
+		parentCopy?: {
+			readonly source: InlineTarget;
+			readonly sourceArguments: ReadonlyArray<CoreValueId>;
+			readonly positions: ReadonlyMap<CoreInstructionId, number | undefined>;
+			/** Continues on the receiver where the parent's copy returns. */
+			readonly returned: (block: CoreBlockId, object: CoreValueId) => void;
+		},
 	): void => {
+		const source = parentCopy?.source ?? inline;
 		const resumed = new Map(base);
 		for (const [key, value] of resumed) if (value === receiver) resumed.set(key, object);
 		const copies = new Map<CoreBlockId, CoreBlockId>([[from, materialized]]);
 		const copyOf = (id: CoreBlockId): CoreBlockId => {
 			const known = copies.get(id);
 			if (known !== undefined) return known;
-			const start = inline.function.kernel.blockParameterStart(id);
-			const count = inline.function.kernel.blockParameterCount(id);
+			const start = source.function.kernel.blockParameterStart(id);
+			const count = source.function.kernel.blockParameterCount(id);
 			const created = editor.createBlock(
 				Array.from({ length: count }, (_, index) => ({
-					representation: inline.function.valueRepresentation(
-						inline.function.kernel.blockParameterValue(start + index),
+					representation: source.function.valueRepresentation(
+						source.function.kernel.blockParameterValue(start + index),
 					),
-					role: inline.function.blockParameterRole(start + index),
+					role: source.function.blockParameterRole(start + index),
 				})),
 			);
 			for (let index = 0; index < count; index++)
 				resumed.set(
-					inline.function.kernel.blockParameterValue(start + index),
+					source.function.kernel.blockParameterValue(start + index),
 					caller.kernel.blockParameterValue(
 						caller.kernel.blockParameterStart(created) + index,
 					),
@@ -7229,25 +7515,35 @@ function applyGuardedInline(
 			return created;
 		};
 		let started = false;
-		for (const inlineBlock of inline.blocks) {
+		for (const inlineBlock of source.blocks) {
 			started ||= inlineBlock.id === from;
 			const destination = copies.get(inlineBlock.id);
 			if (!started || destination === undefined) continue;
 			for (const instruction of inlineBlock.instructions.slice(
 				inlineBlock.id === from ? position : 0,
 			))
-				emitInlineInstruction(destination, instruction, resumed, object);
+				emitInlineInstruction(
+					destination,
+					instruction,
+					resumed,
+					object,
+					source,
+					parentCopy?.sourceArguments,
+					parentCopy?.positions,
+				);
 			const terminator = coreTerminatorInput(
-				inline.function,
-				inline.function.blockTerminator(inlineBlock.id),
+				source.function,
+				source.function.blockTerminator(inlineBlock.id),
 			);
 			const edge = (source: CoreEdge): CoreEdge => ({
 				block: copyOf(source.block),
 				arguments: source.arguments.map((value) => resumed.get(value)!),
 			});
-			if (terminator.kind === "return")
-				emitReturn(destination, terminator.value, object, resumed, false);
-			else if (terminator.kind === "jump")
+			if (terminator.kind === "return") {
+				if (parentCopy === undefined)
+					emitReturn(destination, terminator.value, object, resumed, false);
+				else parentCopy.returned(destination, object);
+			} else if (terminator.kind === "jump")
 				editor.setTerminator(destination, { kind: "jump", edge: edge(terminator.edge) });
 			else if (terminator.kind === "branch")
 				editor.setTerminator(destination, {
