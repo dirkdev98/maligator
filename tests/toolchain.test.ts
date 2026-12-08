@@ -39,6 +39,8 @@ import {
 } from "../src/native-build-context.ts";
 import type { NativeBuildContext } from "../src/native-build-context.ts";
 import { nativeBuildJobs, runNativeCommands } from "../src/native-command.ts";
+import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
+import type { ProgramProfileRequest } from "../src/native-profile.ts";
 import {
 	compilerNativeOverlayEnabled,
 	ensureNativeArtifacts,
@@ -46,7 +48,6 @@ import {
 	runtimeArtifactKey,
 	runtimeHeaderHash,
 } from "../src/runtime-build.ts";
-import { RUNTIME_PROFILE_FILE } from "../src/runtime-profile.ts";
 import {
 	ensureRustArtifacts,
 	resolveRustArtifacts,
@@ -565,7 +566,7 @@ describe("production toolchain selection", () => {
 
 /**
  * A clang-reporting fake with an `llvm-profdata` of the given release and a committed
- * text profile in a minimal runtime.
+ * text profile in a minimal runtime. `buildBinary` compiles two generated units.
  */
 function createProfilingToolchain(
 	options: { compilerReadsProfile?: boolean; profdataVersion?: string } = {},
@@ -605,26 +606,138 @@ printf 'indexed' > "$out"
 					production,
 				}),
 			),
+		buildBinary: (name: string, programProfile?: ProgramProfileRequest) => {
+			const generatedObjects: Array<string> = [];
+			const { artifacts } = buildLocalBinary({
+				context: resolveNativeBuildContext({
+					toolchain,
+					runtimeDirectory,
+					cacheDirectory: path.join(fake.root, "cache"),
+					environment: fake.env,
+					features: { evalEnabled: false, usesHost: false },
+					production: true,
+					programProfile,
+				}),
+				name,
+				cSource: [
+					"int app_value(void) { return 1; }",
+					"int app_other(void) { return 2; }",
+				],
+				verbose: false,
+				outDir: path.join(fake.root, "output"),
+				onGeneratedObject: (object) => {
+					if (object.role === "generated") generatedObjects.push(object.path);
+				},
+			});
+			// The fake compiler writes its invocation into the object it produces.
+			const generatedUnitCompiles = generatedObjects.map((object) =>
+				readFileSync(object, "utf8"),
+			);
+			return { artifacts, generatedUnitCompiles };
+		},
 		runtimeObjectCompiles: () =>
 			readFileSync(fake.logPath, "utf8")
 				.split("\n")
 				.filter((line) => / -c \S+\.i -o /.test(line)),
+		writeFile: (name: string, contents: string) => {
+			const file = path.join(fake.root, name);
+			writeFileSync(file, contents);
+			return file;
+		},
 		dispose: () => rmSync(fake.root, { recursive: true, force: true }),
 	};
 }
 
-describe("runtime training profile", () => {
+function compiledSourceName(line: string): string {
+	return path.basename(/ -c (\S+\.c) -o /.exec(line)![1]!);
+}
+
+function profileUsedBy(line: string): string | undefined {
+	const file = / -fprofile-instr-use=(\S+)/.exec(line)?.[1];
+	return file === undefined ? undefined : readFileSync(file, "utf8");
+}
+
+describe("clang profiles", () => {
 	it("compiles production runtime objects with the converted profile", () => {
 		const profiling = createProfilingToolchain();
 		try {
 			profiling.build();
 			const compiles = profiling.runtimeObjectCompiles();
 			expect(compiles.length).toBeGreaterThan(0);
-			for (const line of compiles) {
-				const profile = / -fprofile-instr-use=(\S+)/.exec(line)?.[1];
-				expect(profile).toBeDefined();
-				expect(readFileSync(profile!, "utf8")).toBe("indexed");
-			}
+			for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("leaves generated units without the runtime's own profile", () => {
+		const profiling = createProfilingToolchain();
+		try {
+			const compiles = profiling.buildBinary("app").generatedUnitCompiles;
+			expect(compiles.length).toBe(2);
+			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("compiles the runtime and generated units with an application's profile", () => {
+		const profiling = createProfilingToolchain();
+		try {
+			const profile = profiling.writeFile("app.profraw", "raw counts\n");
+			const { generatedUnitCompiles } = profiling.buildBinary("app", {
+				kind: "use",
+				path: profile,
+			});
+			expect(generatedUnitCompiles.length).toBe(2);
+			for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
+				expect(profileUsedBy(line)).toBe("indexed");
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("instruments the runtime, generated units and the link of a training build", () => {
+		const profiling = createProfilingToolchain();
+		try {
+			const { artifacts, generatedUnitCompiles } = profiling.buildBinary("app", {
+				kind: "generate",
+			});
+			expect(generatedUnitCompiles.length).toBe(2);
+			for (const line of [...profiling.runtimeObjectCompiles(), ...generatedUnitCompiles])
+				expect(line).toContain(" -fprofile-instr-generate ");
+			expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("names generated units alike in training and profiled builds of different executables", () => {
+		const profiling = createProfilingToolchain();
+		try {
+			const trained = profiling
+				.buildBinary("app-training", { kind: "generate" })
+				.generatedUnitCompiles.map(compiledSourceName)
+				.sort();
+			const profile = profiling.writeFile("app.profraw", "raw counts\n");
+			const profiled = profiling
+				.buildBinary("app", { kind: "use", path: profile })
+				.generatedUnitCompiles.map(compiledSourceName)
+				.sort();
+			expect(trained.length).toBe(2);
+			expect(profiled).toEqual(trained);
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("fails a build whose application profile the compiler cannot read", () => {
+		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
+		try {
+			const profile = profiling.writeFile("app.profraw", "raw counts\n");
+			expect(() => profiling.buildBinary("app", { kind: "use", path: profile })).toThrow(
+				"the compiler cannot use the profile",
+			);
 		} finally {
 			profiling.dispose();
 		}

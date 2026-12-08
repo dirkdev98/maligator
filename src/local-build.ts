@@ -55,6 +55,8 @@ import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
 import { runNativeCommand, runNativeCommands } from "./native-command.ts";
 import type { NativeCommandMeasurement } from "./native-command.ts";
+import { generatedProfileCompileArguments } from "./native-profile.ts";
+import type { NativeProfile } from "./native-profile.ts";
 import {
 	packagedRuntimeDirectory,
 	PREBUILT_RUNTIME_MANIFEST,
@@ -639,10 +641,23 @@ interface GeneratedObject {
 	measurement: GeneratedObjectMeasurement;
 }
 
+/**
+ * Clang names a static function's profile record after the file it compiles. Generated
+ * files carry the executable's name, so a profiled unit compiles from a copy named
+ * after its unit id, which a training build and a profiled build share.
+ */
+function profiledUnitSource(directory: string, input: GeneratedObjectInput): string {
+	const file = path.join(directory, "units", `${input.unitId}.c`);
+	mkdirSync(path.dirname(file), { recursive: true });
+	copyFileSync(input.sourcePath, file, constants.COPYFILE_FICLONE);
+	return file;
+}
+
 function ensureGeneratedObjects(
 	context: NativeBuildContext,
 	inputs: ReadonlyArray<GeneratedObjectInput>,
 	compileArguments: Array<string>,
+	profile: NativeProfile,
 	verbose: boolean,
 	cacheVariant: string | undefined,
 	onObject?: (event: GeneratedObjectMeasurement) => void,
@@ -655,11 +670,14 @@ function ensureGeneratedObjects(
 	const normalizedCompileArguments = compileArguments.map((argument) =>
 		normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 	);
+	// Library units bring their own arguments; the profile covers the program's own code.
+	const profileArguments = generatedProfileCompileArguments(profile);
+	const profileIdentity = generatedProfileCompileArguments(profile, true);
 	const argumentsOf = (input: GeneratedObjectInput): ReadonlyArray<string> =>
-		input.compileArguments ?? compileArguments;
+		input.compileArguments ?? [...compileArguments, ...profileArguments];
 	const normalizedArgumentsOf = (input: GeneratedObjectInput): ReadonlyArray<string> =>
 		input.compileArguments === undefined
-			? normalizedCompileArguments
+			? [...normalizedCompileArguments, ...profileIdentity]
 			: input.compileArguments.map((argument) =>
 					normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 				);
@@ -778,7 +796,10 @@ function ensureGeneratedObjects(
 			costKey,
 			temporaryObject: path.join(temporaryDirectory, `${String(index)}.o`),
 			compileArguments: argumentsOf(input),
-			sourcePath: input.sourcePath,
+			sourcePath:
+				profileArguments.length > 0 && input.role === "generated"
+					? profiledUnitSource(temporaryDirectory, input)
+					: input.sourcePath,
 			logicalSourcePath: logicalSourcePath(input),
 			sourceBytes,
 			scheduleCost: scheduledCompileDurationMs ?? sourceBytes,
@@ -1293,6 +1314,7 @@ function linkLocalBinary(
 			},
 		],
 		compileArguments,
+		artifacts.profile,
 		options.verbose,
 		options.objectCacheVariant,
 		options.onGeneratedObject,

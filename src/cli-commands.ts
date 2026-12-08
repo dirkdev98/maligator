@@ -1160,6 +1160,7 @@ function prepareCommandState(
 			plan,
 			runtimeDirectory: context.installation.runtimeDirectory,
 			features: derivation.features,
+			programProfile: command.kind === "build" ? command.pgo : undefined,
 			compilerBake:
 				derivation.features.evalEnabled &&
 				!(command.kind === "build" && command.internal.emitC)

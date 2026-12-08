@@ -12,7 +12,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
-import { RUNTIME_PROFILE_FILE } from "../src/runtime-profile.ts";
+import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import type { ToolExecutable } from "../src/toolchain.ts";
 import { waitForHttpPort } from "./bench-http-ordinary.ts";

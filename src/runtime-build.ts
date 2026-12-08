@@ -36,18 +36,19 @@ import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
 import { runNativeCommand, runNativeCommands } from "./native-command.ts";
 import {
+	generatedProfileCompileArguments,
+	profileCompileArguments,
+	profileLinkArguments,
+	resolveNativeProfile,
+} from "./native-profile.ts";
+import type { NativeProfile } from "./native-profile.ts";
+import {
 	importPrebuiltRuntimeAction,
 	prebuiltRuntimeDirectory,
 	prebuiltRuntimeIdentity,
 	readPrebuiltRuntime,
 	RUNTIME_ARCHIVES,
 } from "./prebuilt-runtime.ts";
-import {
-	resolveRuntimeProfile,
-	runtimeProfileCompileArguments,
-	runtimeProfileLinkArguments,
-} from "./runtime-profile.ts";
-import type { RuntimeProfile } from "./runtime-profile.ts";
 import {
 	ensureRustArtifacts,
 	portableRustSourceDigest,
@@ -199,12 +200,14 @@ export interface NativeArtifacts {
 	rust: RustArtifacts;
 	/** Complete final-link order, including Rust and its platform libraries. */
 	linkArgs: Array<string>;
+	/** The profile the runtime compiled with, which generated units share when it covers them. */
+	profile: NativeProfile;
 }
 
 interface RuntimeLayout {
 	sourceDigest: string;
 	flags: Array<string>;
-	profile: RuntimeProfile;
+	profile: NativeProfile;
 	includeArguments: Array<string>;
 	sqliteIncludeArguments: Array<string>;
 	cacheKey: string;
@@ -262,12 +265,12 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		normalizeRuntimeBuildArgument(context.runtimeDirectory, flag),
 	);
 	const source = runtimeSourceSnapshot(context.runtimeDirectory, context.cacheDirectory);
-	const profile = resolveRuntimeProfile(context);
+	const profile = resolveNativeProfile(context);
 	const compileArguments = [
 		"-std=c2x",
 		...identityFlags,
 		...runtimeOptimizationFlags(context.environment),
-		...runtimeProfileCompileArguments(profile, true),
+		...profileCompileArguments(profile, true),
 		...includeArguments.map((argument) =>
 			normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 		),
@@ -477,15 +480,18 @@ function runtimeSourceCompileFlags(
 		: [...layout.flags, ...runtimeOptimizationFlags(context.environment)];
 }
 
-/** Generated overlay units are not handwritten runtime code, so the profile skips them. */
+/**
+ * The eval compiler's overlay units are generated code, which only an application's
+ * profile covers.
+ */
 function runtimeSourceProfileArguments(
 	layout: RuntimeLayout,
 	source: RuntimeSource,
 	identity = false,
 ): Array<string> {
 	return source.objectStage === "compiler-overlay-object"
-		? []
-		: runtimeProfileCompileArguments(layout.profile, identity);
+		? generatedProfileCompileArguments(layout.profile, identity)
+		: profileCompileArguments(layout.profile, identity);
 }
 
 function runtimeObjectCodegenArguments(
@@ -919,7 +925,8 @@ export function ensureNativeArtifacts(
 			...(evalComponent?.linkArgs ?? []),
 			...c.linkArgs,
 			...rust.linkArgs,
-			...runtimeProfileLinkArguments(layout.profile),
+			...profileLinkArguments(layout.profile),
 		],
+		profile: layout.profile,
 	};
 }

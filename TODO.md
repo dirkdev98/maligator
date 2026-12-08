@@ -127,15 +127,6 @@ Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
 
-- [ ] Let an application train a clang profile for its own generated code. Production
-      builds compile only the runtime with the committed profile. Applied to the
-      generated C as well, a profile cut the full self-compile's wall time 12.7%
-      (81.2 to 70.9 s) instead of 6.4%, and raised in-process Express throughput 28%
-      instead of 22.5%. Add an opt-in instrumented production build that the
-      application runs on its own workload, and a build option that compiles its
-      generated units with the result. Generated function and unit names must stay
-      stable between the two builds.
-
 - [ ] Compile the runtime of cross builds with its profile. Zig ships no
       `llvm-profdata`, so `--target` builds, including the release CLI, compile the
       runtime without it. A host `llvm-profdata` from Zig's LLVM release or an older

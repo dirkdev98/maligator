@@ -1,6 +1,7 @@
 export { MALIGATOR_VERSION } from "./version.ts";
 
 import type { CoreInstrumentationMode } from "./compiler/core/core-optimization-report.ts";
+import type { ProgramProfileRequest } from "./native-profile.ts";
 
 export interface InternalBuildOptions {
 	name?: string;
@@ -20,6 +21,7 @@ export interface BuildCommand {
 	artifactDirectory?: string;
 	production: boolean;
 	compileConcurrency?: number;
+	pgo?: ProgramProfileRequest;
 	profile: boolean;
 	profileCompiler?: boolean;
 	internal: InternalBuildOptions;
@@ -442,6 +444,25 @@ const COMMAND_HELP = {
 					command.artifactDirectory = directory;
 				},
 			),
+			flag(
+				"--pgo-generate",
+				"Instrument a production build to record a clang profile",
+				(command) => {
+					if (command.pgo !== undefined)
+						throw new CliUsageError("--pgo-generate cannot be combined with --pgo");
+					command.pgo = { kind: "generate" };
+				},
+			),
+			value(
+				"--pgo",
+				"path",
+				"Compile a production build with a clang profile file or directory",
+				(command, file) => {
+					if (command.pgo !== undefined)
+						throw new CliUsageError("--pgo cannot be combined with --pgo-generate");
+					command.pgo = { kind: "use", path: file };
+				},
+			),
 			profile,
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.internal.verbose = true;
@@ -708,6 +729,12 @@ function parseBuild(args: Array<string>): CliCommand {
 
 	if (command.compileConcurrency !== undefined && !command.production)
 		throw new CliUsageError("build --compile-concurrency requires --production");
+	if (command.pgo !== undefined && !command.production)
+		throw new CliUsageError(
+			`build ${command.pgo.kind === "generate" ? "--pgo-generate" : "--pgo"} requires --production`,
+		);
+	if (command.pgo !== undefined && command.target !== undefined)
+		throw new CliUsageError("profile-guided builds compile for the host; drop --target");
 	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))
 		throw new CliUsageError(
 			"parallel build compilation requires --production without --profile",

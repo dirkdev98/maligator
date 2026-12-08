@@ -24,19 +24,22 @@ Reports the compiler, planned Zig download, and packaged Rust archive availabili
 maligator build [entry] [--config path] [--name name]
   [--production] [--compile-concurrency 1..3]
   [--artifact directory] [--target rust-triple]
+  [--pgo-generate | --pgo path]
   [--profile[=compiler]] [--verbose] [--core-report mode]
 ```
 
 Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. See [toolchain setup](/guides/native-toolchain) for how builds find their compiler and runtime archives.
 
-| Flag                    | Behavior                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `--production`          | Enable production optimization and link-time optimization when supported.                                          |
-| `--compile-concurrency` | Production total job limit, integer 1..3. Default is at most 3, bounded by host CPU capacity. Profiling is serial. |
-| `--artifact`            | Write a deployable directory; requires production and an absent or empty destination.                              |
-| `--target`              | Select a cross-build target in Rust triple syntax. Uses Zig for C compilation and linking.                         |
-| `--core-report`         | `phases`, `counters`, or `full` compiler diagnostics.                                                              |
-| `--verbose`             | Print build diagnostics.                                                                                           |
+| Flag                    | Behavior                                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `--production`          | Enable production optimization and link-time optimization when supported.                                                              |
+| `--compile-concurrency` | Production total job limit, integer 1..3. Default is at most 3, bounded by host CPU capacity. Profiling is serial.                     |
+| `--artifact`            | Write a deployable directory; requires production and an absent or empty destination.                                                  |
+| `--target`              | Select a cross-build target in Rust triple syntax. Uses Zig for C compilation and linking.                                             |
+| `--pgo-generate`        | Instrument a production build to record a clang profile. See [training profiles](/guides/production#optimize-with-a-training-profile). |
+| `--pgo`                 | Compile a production build with a recorded profile file, or a directory of `.profraw`, `.profdata` and `.proftext` files.              |
+| `--core-report`         | `phases`, `counters`, or `full` compiler diagnostics.                                                                                  |
+| `--verbose`             | Print build diagnostics.                                                                                                               |
 
 Artifacts include the executable in `bin/`, a manifest, checksums, and license files. Profiling adds `profile.jsonl`. See [Build for production](/guides/production).
 

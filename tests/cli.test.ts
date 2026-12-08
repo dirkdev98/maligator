@@ -191,6 +191,43 @@ describe("parseCliArgs", () => {
 		});
 	});
 
+	it("parses profile-guided training and profiled production builds", () => {
+		expect(
+			parseCliArgs(["build", "app.ts", "--production", "--pgo-generate"]),
+		).toMatchObject({
+			pgo: { kind: "generate" },
+		});
+		expect(
+			parseCliArgs(["build", "app.ts", "--production", "--pgo", "profiles"]),
+		).toMatchObject({ pgo: { kind: "use", path: "profiles" } });
+	});
+
+	it("rejects profile-guided builds other than one kind of host production build", () => {
+		expect(() => parseCliArgs(["build", "app.ts", "--pgo", "profiles"])).toThrow(
+			"requires --production",
+		);
+		expect(() =>
+			parseCliArgs([
+				"build",
+				"app.ts",
+				"--production",
+				"--pgo-generate",
+				"--pgo",
+				"profiles",
+			]),
+		).toThrow("cannot be combined");
+		expect(() =>
+			parseCliArgs([
+				"build",
+				"app.ts",
+				"--production",
+				"--pgo-generate",
+				"--target",
+				"x86_64-unknown-linux-gnu",
+			]),
+		).toThrow("drop --target");
+	});
+
 	it("preserves run arguments after the separator verbatim", () => {
 		expect(
 			parseCliArgs(["run", "src/main.ts", "--", "--flag", "two words", "-x"]),
