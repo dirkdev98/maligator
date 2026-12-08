@@ -347,6 +347,17 @@ static generated-code size and helper counts do not establish runtime cost.
       methods: admitting them everywhere grew it by 2.6%. A 2x cross-call budget
       inlined the two busiest misses with no Express gain and cost 7.6% more code.
 
+- [ ] Extend the guarded construct inline to the class shapes it still refuses. A
+      parent constructor that branches keeps the generic super path, since only the
+      derived body after `super()` records its stores across joins: a derived class
+      over a branching parent takes about 34 ns per construct against Node's 3 ns.
+      A method call on a derived instance whose body branches after `super()` isn't
+      inlined, because the consumer proof needs one straight path. Derived classes
+      that share one base binding fail the parent proof. `typeof` of a known Array's
+      `length` doesn't fold: Core has no Array value-kind fact for a captured `const`
+      and resolves `length` to a number only for String receivers, so a running total
+      keyed by it costs 9 to 10 ns against Node's 3 to 4 ns.
+
 ## Interpreted development images
 
 `run`, `test` and `dev` interpret development images, so interpreter dispatch and
@@ -501,6 +512,11 @@ Runtime eval may remove source closure without invalidating authority closure.
 - [ ] Measure a single numeric discriminator per target instruction, deriving names
       for diagnostics and readers that need them. Storing both fields cut frozen
       self-compile instructions by 0.2%, below the 0.7% landing threshold.
+
+- [ ] Shrink the largest function in the native build of
+      `tests/local/native-root-planner.js`: one generated C function of about 4 MiB.
+      The test's build sits near its 600 s hook budget on Linux CI runners. Measure
+      the share of clang time that unit takes before splitting it.
 
 ## Iteration and loop regions
 
