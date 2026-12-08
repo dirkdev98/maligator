@@ -94,24 +94,24 @@ export function analyzeCoreNativeEntry(
 					: COMPILER_VALUE_KIND_TOP;
 	let capturedCells: CoreCapturedCellKinds | undefined;
 	let usesCapturedKindProof = false;
+	const provenCapturedCells = (instruction: CoreInstructionId) =>
+		fn.instructionOpcode(instruction) === Op.loadCaptured &&
+		analyses !== undefined &&
+		program.editingFunctions.size === 0
+			? (capturedCells ??= analyses.get(CORE_CAPTURED_CELL_KIND_ANALYSIS, {
+					scope: "program",
+				}))
+			: undefined;
 	const kindInputs: CoreValueKindInputs = {
 		parameterMasks: parameters.map(mask),
 		operationResultMask(instruction, result) {
 			const exact = exactOperationResultMasks.get(instruction);
 			if (exact !== undefined) return exact;
 			const opcode = fn.instructionOpcode(instruction) | 0;
-			if (
-				opcode === Op.loadCaptured &&
-				analyses !== undefined &&
-				program.editingFunctions.size === 0
-			) {
-				const kind = (capturedCells ??= analyses.get(CORE_CAPTURED_CELL_KIND_ANALYSIS, {
-					scope: "program",
-				})).loadKind(fn, instruction);
-				if (kind !== undefined) {
-					usesCapturedKindProof = true;
-					return kind;
-				}
+			const kind = provenCapturedCells(instruction)?.loadKind(fn, instruction);
+			if (kind !== undefined) {
+				usesCapturedKindProof = true;
+				return kind;
 			}
 			if (fields !== undefined) {
 				const field = fields.loads.find((load) => load.instruction === instruction);
@@ -126,6 +126,12 @@ export function analyzeCoreNativeEntry(
 			if (opcode === Op.loadArgument || opcode === Op.loadStaticArgument)
 				return mask(arguments_[fn.instructionAttributes(instruction).index as number]);
 			return undefined;
+		},
+		operationResultInt32(instruction) {
+			if (provenCapturedCells(instruction)?.loadInt32(fn, instruction) !== true)
+				return false;
+			usesCapturedKindProof = true;
+			return true;
 		},
 	};
 	let kinds = analyzeCoreValueKinds(program, fn, cfg, kindInputs);

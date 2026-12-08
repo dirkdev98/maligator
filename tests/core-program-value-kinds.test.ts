@@ -231,6 +231,81 @@ it.each([
 	},
 );
 
+it.each([
+	["|", 0, "an int32"],
+	[">>", 1, "an int32"],
+	["-", 1, "a Number"],
+	[">>>", 0, "a Number"],
+	["+", 1, "unknown"],
+] as const)(
+	"reads a captured counter updated by `(counter + unknown) %s %d` as %s",
+	(operator, operand, expected) => {
+		const program = analysisProgram();
+		const cell = { functionIndex: -1, index: 0 };
+		const initializer = new CoreFunctionBuilder(program);
+		const start = initializer.createBlock();
+		const [zero] = initializer.appendInstruction(start, "createNumber", [], {
+			attributes: { value: 0 },
+		});
+		initializer.appendInstruction(start, "storeCaptured", [zero!], { attributes: cell });
+		initializer.setTerminator(start, { kind: "return", value: zero! });
+		initializer.finish(start);
+		const writer = new CoreFunctionBuilder(program);
+		const entry = writer.createBlock();
+		const [counter] = writer.appendInstruction(entry, "loadCaptured", [], {
+			attributes: cell,
+		});
+		const [unknown] = writer.appendInstruction(entry, "loadGlobal", [], {
+			attributes: { index: 1 },
+		});
+		const [sum] = writer.appendInstruction(entry, "binary", [counter!, unknown!], {
+			attributes: { operator: "+" },
+		});
+		const [constant] = writer.appendInstruction(entry, "createNumber", [], {
+			attributes: { value: operand },
+		});
+		const [updated] = writer.appendInstruction(entry, "binary", [sum!, constant!], {
+			attributes: { operator },
+		});
+		writer.appendInstruction(entry, "storeCaptured", [updated!], { attributes: cell });
+		writer.setTerminator(entry, { kind: "return", value: updated! });
+		const writerId = writer.finish(entry).function;
+		const reader = new CoreFunctionBuilder(program);
+		const block = reader.createBlock();
+		const [loaded] = reader.appendInstruction(block, "loadCaptured", [], {
+			attributes: cell,
+		});
+		reader.setTerminator(block, { kind: "return", value: loaded! });
+		const readerId = reader.finish(block).function;
+		const base = programAnalysisContext();
+		const manager = new CoreAnalysisManager(
+			program,
+			{
+				...base,
+				data: {
+					...base.data,
+					initializedCapturedReads: [writerId, readerId].map((function_) => ({
+						function: function_,
+						owner: -1,
+						index: 0,
+					})),
+				},
+			},
+			new CoreOptimizationReportBuilder(program),
+		);
+		const kinds = manager.get(CORE_LOCAL_VALUE_KIND_ANALYSIS, {
+			scope: "function",
+			function: readerId,
+		});
+		expect(kinds.kindMask(loaded!)).toBe(
+			expected === "unknown" ? COMPILER_VALUE_KIND_TOP : COMPILER_VALUE_KIND_NUMBER,
+		);
+		expect(kinds.exactScalar(loaded!)).toBe(
+			expected === "an int32" ? "int32" : expected === "a Number" ? "number" : undefined,
+		);
+	},
+);
+
 it("revisits callers when a return brand changes without changing the Object kind", () => {
 	const program = analysisProgram();
 	const builder = new CoreFunctionBuilder(program);

@@ -5376,6 +5376,8 @@ function discoverCandidates(
 		{ readonly user: CoreInstructionId; readonly truncating: boolean }
 	>();
 	const numericFinishes = new Set<CoreInstructionId>();
+	// Sums of int32 operands whose single use is another such sum, keyed by that use.
+	const truncatingSums = new Map<CoreInstructionId, CoreInstructionId>();
 	const numberInputsPossible = (instruction: CoreInstructionId): boolean => {
 		const operator = fn.instructionAttributes(instruction).operator as string;
 		return [0, 1].every(
@@ -5422,33 +5424,58 @@ function discoverCandidates(
 			)
 		)
 			continue;
-		const truncating =
-			["+", "-"].includes(fn.instructionAttributes(instruction).operator as string) &&
-			["&", "|", "^", "<<", ">>"].includes(
-				fn.instructionAttributes(user).operator as string,
-			) &&
+		const sum = ["+", "-"].includes(
+			fn.instructionAttributes(instruction).operator as string,
+		);
+		const userOperator = fn.instructionAttributes(user).operator as string;
+		const int32Operands =
+			sum &&
 			[0, 1].every((index) =>
 				int32Operand(instructionOperand(fn, instruction, index)!),
 			) &&
 			int32Operand(
 				instructionOperand(fn, user, instructionOperand(fn, user, 0) === output ? 1 : 0)!,
 			);
-		if (!truncating && fn.valueRepresentation(output) !== "boxed") continue;
+		const truncating =
+			int32Operands && ["&", "|", "^", "<<", ">>"].includes(userOperator);
 		if (!numberInputsPossible(instruction) || !numberInputsPossible(user)) continue;
+		if (int32Operands && ["+", "-"].includes(userOperator))
+			truncatingSums.set(user, instruction);
+		if (!truncating && fn.valueRepresentation(output) !== "boxed") continue;
 		numericPairs.set(instruction, { user, truncating });
 		if (!truncating) numericFinishes.add(user);
 	}
+	// A truncating pair extends backwards over the sums of int32 operands that feed it,
+	// so `(a + b + c) | 0` adds in integers until its bitwise operator truncates.
+	const truncatingLinks = new Set<CoreInstructionId>();
 	for (const [instruction, { user, truncating }] of numericPairs) {
-		if (truncating) {
-			addNumeric(instruction, [instruction, user], "binary-pairs-truncating-i32");
-			continue;
+		if (!truncating) continue;
+		const chain = [instruction, user];
+		for (
+			let sum = truncatingSums.get(instruction);
+			sum !== undefined && chain.length < NUMERIC_FUSION_CHAIN_LIMIT;
+			sum = truncatingSums.get(sum)
+		) {
+			truncatingLinks.add(sum);
+			chain.unshift(sum);
 		}
+		addNumeric(chain[0]!, chain, "binary-pairs-truncating-i32");
+	}
+	for (const [instruction, { user, truncating }] of numericPairs) {
 		// A chain starts where no fused pair ends, so its interior never starts a shorter one.
-		if (numericFinishes.has(instruction)) continue;
+		if (
+			truncating ||
+			truncatingLinks.has(instruction) ||
+			numericFinishes.has(instruction)
+		)
+			continue;
 		const chain = [instruction, user];
 		for (
 			let next = numericPairs.get(user);
-			next !== undefined && !next.truncating && chain.length < NUMERIC_FUSION_CHAIN_LIMIT;
+			next !== undefined &&
+			!next.truncating &&
+			!truncatingLinks.has(chain.at(-1)!) &&
+			chain.length < NUMERIC_FUSION_CHAIN_LIMIT;
 			next = numericPairs.get(next.user)
 		)
 			chain.push(next.user);

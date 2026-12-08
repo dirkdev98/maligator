@@ -818,11 +818,17 @@ function verifySpecialization(
 						),
 					].sort((left, right) => left - right);
 		const wrapping = selection.representation === "bigint-wrap-u64";
+		const truncating = selection.representation === "binary-pairs-truncating-i32";
+		// A truncating chain sums until its last instruction truncates the sum to int32.
+		const truncatingOperators = (instruction: CoreInstructionId, index: number) =>
+			(index + 1 === selection.claimedInstructions.length
+				? ["&", "|", "^", "<<", ">>"]
+				: ["+", "-"]
+			).includes(fn.instructionAttributes(instruction).operator as string);
 		if (
 			selection.anchors.length !== 1 ||
 			selection.claimedInstructions.length < 2 ||
-			(selection.representation === "binary-pairs-truncating-i32" &&
-				selection.claimedInstructions.length !== 2) ||
+			(truncating && !selection.claimedInstructions.every(truncatingOperators)) ||
 			selection.composition !== "overlay" ||
 			(selection.representation !== "binary-pairs-f64" &&
 				selection.representation !== "binary-pairs-truncating-i32" &&

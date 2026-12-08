@@ -196,6 +196,8 @@ export interface CoreValueKindInputs {
 		instruction: CoreInstructionId,
 		result: CoreValueId,
 	) => CompilerValueKindMask | undefined;
+	/** Whether an operation whose result is a Number always produces an int32. */
+	readonly operationResultInt32?: (instruction: CoreInstructionId) => boolean;
 	readonly operationResultAlternatives?: (
 		instruction: CoreInstructionId,
 		result: CoreValueId,
@@ -1592,7 +1594,8 @@ function solveCoreValueKinds(
 			fn.valueRepresentation(output) === "i32" ||
 			compilerIntegerRangeIsInt32(coreInstructionResultIntegerRange(fn, instruction)) ||
 			((opcode === Op.createNumber || opcode === Op.createF64) &&
-				numberIsExactInt32(attributes.value))
+				numberIsExactInt32(attributes.value)) ||
+			inputs?.operationResultInt32?.(instruction) === true
 		) {
 			integerRecipes[output] = INTEGER_PROOF_EXACT;
 		} else if (preservedInput !== undefined) {
@@ -1896,6 +1899,8 @@ export interface CoreCapturedCellKinds {
 		fn: CoreFunctionStore,
 		load: CoreInstructionId,
 	): CompilerValueKindMask | undefined;
+	/** Whether a `loadCaptured` of a proven Number cell always reads an int32. */
+	loadInt32(fn: CoreFunctionStore, load: CoreInstructionId): boolean;
 }
 
 /**
@@ -1912,6 +1917,13 @@ interface CapturedKindStore {
 	readonly cell: CapturedCell;
 	readonly number: ReadonlyArray<CapturedCell> | null;
 	readonly string: ReadonlyArray<CapturedCell> | null;
+	readonly int32: CapturedInt32Requirements | null;
+}
+
+/** A stored int32 needs the Number proof of some cells and the int32 proof of others. */
+interface CapturedInt32Requirements {
+	readonly numbers: ReadonlyArray<CapturedCell>;
+	readonly int32: ReadonlyArray<CapturedCell>;
 }
 
 /** One function's part of the proof. */
@@ -1927,6 +1939,8 @@ type InitializedCapturedReads = ReadonlyMap<number, ReadonlySet<CapturedCell>>;
 interface ProvenCapturedCellKinds {
 	readonly numbers: ReadonlySet<CapturedCell>;
 	readonly strings: ReadonlySet<CapturedCell>;
+	/** The Number cells that hold only int32 values. */
+	readonly int32: ReadonlySet<CapturedCell>;
 	readonly cells: CoreCapturedCellKinds;
 }
 
@@ -1949,10 +1963,12 @@ interface CapturedCellKindProof {
 
 const NO_CAPTURED_CELL_KINDS: CoreCapturedCellKinds = Object.freeze({
 	loadKind: () => undefined,
+	loadInt32: () => false,
 });
 const NO_PROVEN_CAPTURED_CELL_KINDS: ProvenCapturedCellKinds = Object.freeze({
 	numbers: new Set<CapturedCell>(),
 	strings: new Set<CapturedCell>(),
+	int32: new Set<CapturedCell>(),
 	cells: NO_CAPTURED_CELL_KINDS,
 });
 // Both limits lie far beyond any program the compiler can hold, and keep the packed cell exact.
@@ -2007,6 +2023,15 @@ function sameRequirements(
 	return left === null || right === null ? left === right : sameCells(left, right);
 }
 
+function sameInt32Requirements(
+	left: CapturedInt32Requirements | null,
+	right: CapturedInt32Requirements | null,
+): boolean {
+	return left === null || right === null
+		? left === right
+		: sameCells(left.numbers, right.numbers) && sameCells(left.int32, right.int32);
+}
+
 function sameCapturedKindContribution(
 	left: CapturedKindContribution,
 	right: CapturedKindContribution,
@@ -2020,7 +2045,8 @@ function sameCapturedKindContribution(
 			return (
 				store.cell === other.cell &&
 				sameRequirements(store.number, other.number) &&
-				sameRequirements(store.string, other.string)
+				sameRequirements(store.string, other.string) &&
+				sameInt32Requirements(store.int32, other.int32)
 			);
 		})
 	);
@@ -2151,12 +2177,82 @@ function capturedKindRequirements(
 						: null;
 		else if (opcode === Op.binary && typeof operator === "string") {
 			if (operator === ">>>") result = [];
-			else if (NUMBER_PRESERVING_BINARY_OPERATORS.has(operator)) {
+			else if (operator === "+") {
 				const left = operand(0);
 				const right = left === null ? null : operand(1);
 				result = left === null || right === null ? null : [...left, ...right];
-			}
+			} else if (NUMBER_PRESERVING_BINARY_OPERATORS.has(operator))
+				result = eitherCapturedRequirement(operand(0), operand(1));
 		}
+	}
+	memo.set(value, result);
+	return result;
+}
+
+/**
+ * Every arithmetic and bitwise operator but `+` throws a TypeError when it mixes a
+ * BigInt with a Number, so one Number operand proves a Number result.
+ */
+function eitherCapturedRequirement(
+	left: ReadonlyArray<CapturedCell> | null,
+	right: ReadonlyArray<CapturedCell> | null,
+): ReadonlyArray<CapturedCell> | null {
+	if (left === null) return right;
+	return right === null || left.length <= right.length ? left : right;
+}
+
+/**
+ * What a stored value's int32 Number depends on, or `null` when no cell proof can
+ * give it one. A signed bitwise result is an int32 whenever it is a Number.
+ */
+function capturedInt32Requirements(
+	fn: CoreFunctionStore,
+	value: CoreValueId,
+	initializedReads: InitializedCapturedReads,
+	numberMemo: Map<CoreValueId, ReadonlyArray<CapturedCell> | null>,
+	memo: Map<CoreValueId, CapturedInt32Requirements | null>,
+): CapturedInt32Requirements | null {
+	const known = memo.get(value);
+	if (known !== undefined) return known;
+	let result: CapturedInt32Requirements | null = null;
+	if (fn.kernel.valueDefinitionKind(value) === 1) {
+		const definition = coreInstructionId(fn.kernel.valueDefinitionOwner(value));
+		const opcode = fn.instructionOpcode(definition) | 0;
+		const operandValue = (index: number) =>
+			fn.kernel.operandAt(fn.kernel.instructionOperandStart(definition) + index);
+		const numbers = (index: number) =>
+			capturedKindRequirements(
+				fn,
+				operandValue(index),
+				COMPILER_VALUE_KIND_NUMBER,
+				initializedReads,
+				numberMemo,
+			);
+		const attributes = fn.instructionAttributes(definition);
+		const operator = attributes.operator;
+		const bitwise = (requirement: ReadonlyArray<CapturedCell> | null) =>
+			requirement === null ? null : { numbers: requirement, int32: [] };
+		if (opcode === Op.createNumber || opcode === Op.createF64)
+			result = numberIsExactInt32(attributes.value) ? { numbers: [], int32: [] } : null;
+		else if (opcode === Op.move)
+			result = capturedInt32Requirements(
+				fn,
+				operandValue(0),
+				initializedReads,
+				numberMemo,
+				memo,
+			);
+		else if (opcode === Op.loadCaptured)
+			result = capturedLoadInitialized(fn, definition, initializedReads)
+				? { numbers: [], int32: [capturedCell(fn, definition)] }
+				: null;
+		else if (opcode === Op.unary && operator === "~") result = bitwise(numbers(0));
+		else if (
+			opcode === Op.binary &&
+			typeof operator === "string" &&
+			SIGNED_INT32_BINARY_OPERATORS.has(operator)
+		)
+			result = bitwise(eitherCapturedRequirement(numbers(0), numbers(1)));
 	}
 	memo.set(value, result);
 	return result;
@@ -2173,6 +2269,7 @@ function capturedKindContribution(
 	const stores: Array<CapturedKindStore> = [];
 	const numberMemo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
 	const stringMemo = new Map<CoreValueId, ReadonlyArray<CapturedCell> | null>();
+	const int32Memo = new Map<CoreValueId, CapturedInt32Requirements | null>();
 	const sites = fn.opcodeSites();
 	for (const opcode of sites.opcodes)
 		if (fn.registry.byId(opcode).opcode.startsWith("with")) dynamicScope = true;
@@ -2204,6 +2301,13 @@ function capturedKindContribution(
 					initializedReads,
 					stringMemo,
 				),
+				int32: capturedInt32Requirements(
+					fn,
+					value,
+					initializedReads,
+					numberMemo,
+					int32Memo,
+				),
 			});
 		}
 	}
@@ -2214,11 +2318,12 @@ function capturedKindContribution(
 
 /**
  * Prove captured cells whose every store holds a Number, or every store a String,
- * assuming the same of the cells those stores read and dropping cells until the
- * assumption holds. A closed source exposes every store as Core `storeCaptured`,
- * apart from mapped arguments, private-name slots and `with` scopes, which
- * disqualify. Before its first store a cell holds the TDZ marker or `undefined`;
- * neither is a heap value, and initialized reads never observe them.
+ * and the Number cells whose every store holds an int32, assuming the same of the
+ * cells those stores read and dropping cells until the assumption holds. A closed
+ * source exposes every store as Core `storeCaptured`, apart from mapped arguments,
+ * private-name slots and `with` scopes, which disqualify. Before its first store a
+ * cell holds the TDZ marker or `undefined`; neither is a heap value, and initialized
+ * reads never observe them.
  */
 export function analyzeCoreCapturedCellKinds(
 	program: CoreProgram,
@@ -2331,21 +2436,22 @@ function checkCapturedCellKindProof(
 			);
 	if (
 		!sameCellSet(proof.proven.numbers, fresh.proven.numbers) ||
-		!sameCellSet(proof.proven.strings, fresh.proven.strings)
+		!sameCellSet(proof.proven.strings, fresh.proven.strings) ||
+		!sameCellSet(proof.proven.int32, fresh.proven.int32)
 	)
 		throw new Error("Captured-cell kind proof differs from a full recomputation");
 }
 
 function proveCapturedCellKind(
 	contributions: ReadonlyArray<CapturedKindContribution>,
-	aliased: ReadonlySet<CapturedCell>,
-	kind: CompilerValueKindMask,
+	excluded: (cell: CapturedCell) => boolean,
+	requirements: (store: CapturedKindStore) => ReadonlyArray<CapturedCell> | null,
 ): Set<CapturedCell> {
 	const stores = new Map<CapturedCell, Array<ReadonlyArray<CapturedCell>>>();
 	const rejected = new Set<CapturedCell>();
 	for (const scan of contributions)
 		for (const store of scan.stores) {
-			const requires = kind === COMPILER_VALUE_KIND_NUMBER ? store.number : store.string;
+			const requires = requirements(store);
 			if (requires === null) rejected.add(store.cell);
 			else {
 				const cellStores = stores.get(store.cell) ?? [];
@@ -2355,7 +2461,7 @@ function proveCapturedCellKind(
 		}
 	const proven = new Set<CapturedCell>();
 	for (const cell of stores.keys())
-		if (!rejected.has(cell) && !aliased.has(cell)) proven.add(cell);
+		if (!rejected.has(cell) && !excluded(cell)) proven.add(cell);
 	for (let changed = true; changed;) {
 		changed = false;
 		for (const cell of proven)
@@ -2381,20 +2487,30 @@ function proveCapturedCellKinds(
 		if (scan.dynamicScope) return NO_PROVEN_CAPTURED_CELL_KINDS;
 		for (const cell of scan.aliased) aliased.add(cell);
 	}
+	const isAliased = (cell: CapturedCell) => aliased.has(cell);
 	const numbers = proveCapturedCellKind(
 		contributions,
-		aliased,
-		COMPILER_VALUE_KIND_NUMBER,
+		isAliased,
+		(store) => store.number,
 	);
 	const strings = proveCapturedCellKind(
 		contributions,
-		aliased,
-		COMPILER_VALUE_KIND_STRING,
+		isAliased,
+		(store) => store.string,
 	);
 	if (numbers.size === 0 && strings.size === 0) return NO_PROVEN_CAPTURED_CELL_KINDS;
+	const int32 = proveCapturedCellKind(
+		contributions,
+		(cell) => !numbers.has(cell),
+		({ int32 }) =>
+			int32 === null || !int32.numbers.every((cell) => numbers.has(cell))
+				? null
+				: int32.int32,
+	);
 	return Object.freeze({
 		numbers,
 		strings,
+		int32,
 		cells: Object.freeze({
 			loadKind(fn: CoreFunctionStore, load: CoreInstructionId) {
 				if (
@@ -2409,6 +2525,13 @@ function proveCapturedCellKinds(
 					: strings.has(cell)
 						? COMPILER_VALUE_KIND_STRING
 						: undefined;
+			},
+			loadInt32(fn: CoreFunctionStore, load: CoreInstructionId) {
+				return (
+					fn.instructionOpcode(load) === Op.loadCaptured &&
+					capturedLoadInitialized(fn, load, initializedReads) &&
+					int32.has(capturedCell(fn, load))
+				);
 			},
 		}),
 	});
@@ -2484,6 +2607,9 @@ export function analyzeCoreLocalValueKinds(
 			? COMPILER_VALUE_KIND_NUMBER | COMPILER_VALUE_KIND_UNDEFINED
 			: undefined;
 	let capturedCells: CoreCapturedCellKinds | undefined;
+	const operationResultInt32 = (instruction: CoreInstructionId) =>
+		fn.instructionOpcode(instruction) === Op.loadCaptured &&
+		(capturedCells ??= capturedCellKinds()).loadInt32(fn, instruction);
 	const operationResultMask = (instruction: CoreInstructionId) => {
 		const opcode = fn.instructionOpcode(instruction) | 0;
 		if (opcode === Op.loadPrivate) return fields?.readMask(fn, instruction);
@@ -2512,6 +2638,7 @@ export function analyzeCoreLocalValueKinds(
 	if (context.data.singleAssignmentGlobalSlots.length === 0) {
 		return analyzeCoreValueKinds(program, fn, cfg, {
 			operationResultMask,
+			operationResultInt32,
 			operationResultAlternatives,
 			elementLoadMask,
 			typedElementLoadMask,
@@ -2608,6 +2735,7 @@ export function analyzeCoreLocalValueKinds(
 	};
 	return analyzeCoreValueKinds(program, fn, cfg, {
 		operationResultMask,
+		operationResultInt32,
 		operationResultAlternatives,
 		elementLoadMask,
 		typedElementLoadMask,

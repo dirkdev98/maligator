@@ -4478,8 +4478,6 @@ function lowerExecutionFunctionToNativePlan(
 				payloadIps.every((ip) => resolvedClaimedIps.includes(ip)) &&
 				region.cost.score === resolvedPairs.length &&
 				region.cost.metadataOperations === payloadIps.length &&
-				(region.representation !== "binary-pairs-truncating-i32" ||
-					resolvedPairs.length === 1) &&
 				resolvedPairs.every(
 					(pair, index) =>
 						index === 0 || pair.firstIp === resolvedPairs[index - 1]!.finishIp,
@@ -4507,7 +4505,11 @@ function lowerExecutionFunctionToNativePlan(
 					!finishOperators.has(finish.operator) ||
 					(region.representation === "binary-pairs-truncating-i32" &&
 						(!["+", "-"].includes(first.operator) ||
-							!["&", "|", "^", "<<", ">>"].includes(finish.operator))) ||
+							!(
+								index + 1 === resolvedPairs.length
+									? ["&", "|", "^", "<<", ">>"]
+									: ["+", "-"]
+							).includes(finish.operator))) ||
 					(pair.firstUsePosition !== 1 && pair.firstUsePosition !== 2) ||
 					(pair.firstUsePosition === 1 ? finish.left : finish.right) !== first.dst ||
 					pair.firstIp >= pair.finishIp

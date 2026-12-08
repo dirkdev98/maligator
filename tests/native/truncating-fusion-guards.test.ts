@@ -16,19 +16,18 @@ const fixture = "tests/local/truncating-fusion-guards.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-truncating-fusion-guards-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-function selectsTruncatingPair(image: ProgramImage, name: string): boolean {
+function truncatingPairCounts(image: ProgramImage, name: string): Array<number> {
 	const native = image.native.functions.find(
 		(fn) =>
 			String.fromCharCode(
 				...(image.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
 			) === name,
 	);
-	return (
-		native?.specializations.some(
-			(region) =>
-				region.kind === "numeric-fusion" &&
-				region.representation === "binary-pairs-truncating-i32",
-		) ?? false
+	return (native?.specializations ?? []).flatMap((region) =>
+		region.kind === "numeric-fusion" &&
+		region.representation === "binary-pairs-truncating-i32"
+			? [region.pairs.length]
+			: [],
 	);
 }
 
@@ -58,13 +57,18 @@ describe("truncating fusion over unproved Numbers", () => {
 			"productOr",
 			"powerDifference",
 		])
-			expect(selectsTruncatingPair(pair.programImage, name), name).toBe(true);
+			expect(truncatingPairCounts(pair.programImage, name), name).toContain(1);
+		for (const name of ["sumPairs", "mixPairs", "powerSum"])
+			expect(
+				Math.max(0, ...truncatingPairCounts(pair.programImage, name)),
+				name,
+			).toBeGreaterThan(1);
 		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 	}, 600000);
 
-	it("wraps integer sums beyond int32 without the cold conversion", () => {
+	it("wraps integer sums and chains beyond int32 without the cold conversion", () => {
 		const env = {
 			...process.env,
 			MAL_PERF_STATS: "1",

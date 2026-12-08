@@ -1674,8 +1674,15 @@ function positiveInt32Range(range: CompilerIntegerRange | undefined): boolean {
 	return range !== undefined && range.minimum >= 1 && range.maximum <= 2 ** 31 - 1;
 }
 
-function exactSumOperand(range: CompilerIntegerRange | undefined): boolean {
-	return range !== undefined && range.minimum >= -(2 ** 52) && range.maximum <= 2 ** 52;
+function exactSumOperand(
+	range: CompilerIntegerRange | undefined,
+	exponent = 52,
+): boolean {
+	return (
+		range !== undefined &&
+		range.minimum >= -(2 ** exponent) &&
+		range.maximum <= 2 ** exponent
+	);
 }
 
 function numberToInt32(value: string, range?: CompilerIntegerRange): string {
@@ -8508,6 +8515,8 @@ interface NativeNumericFusionAction {
 	readonly truncating: boolean;
 	/** The chain computes modulo 2^64 for its final width or Number conversion. */
 	readonly wrapping: boolean;
+	/** The pairs in the action's chain. */
+	readonly pairs: number;
 	readonly id: number;
 	/** The start, whose result the chain carries unboxed in its temporaries. */
 	readonly first: Extract<BytecodeInstruction, { opcode: "BINARY" | "CALL" }>;
@@ -8827,6 +8836,7 @@ function analyzeNativeRegionTopology(
 			first,
 			truncating: region.representation === "binary-pairs-truncating-i32",
 			wrapping,
+			pairs: region.pairs.length,
 		};
 		numericFusionCandidates.push({
 			instructionIp: action.ip,
@@ -9137,7 +9147,7 @@ function mathCallFusionCandidates(
 			if (registerLiveAt(fn, body, consumerIp + 1, call.dst)) continue;
 		}
 		finishes.add(consumerIp);
-		const action = { id: ip, first: call, truncating: false, wrapping: false };
+		const action = { id: ip, first: call, truncating: false, wrapping: false, pairs: 1 };
 		candidates.push(
 			{ instructionIp: ip, finishIp: consumerIp, action: { ...action, role: "start" } },
 			{
@@ -9483,8 +9493,14 @@ function emitBody(
 			continue;
 		}
 		const instruction = fn.instructions[ip];
-		if (incoming.truncating || start.truncating || instruction?.opcode !== "BINARY")
+		if (incoming.truncating !== start.truncating || instruction?.opcode !== "BINARY")
 			throw new Error("Invalid numeric-fusion region");
+		// A truncating chain carries its sum in its temporaries whatever the representations.
+		if (incoming.truncating) {
+			numericFusionActionByIp.set(ip, { ...incoming, role: "link" });
+			chainHeads.set(ip, incoming.id);
+			continue;
+		}
 		// Each pair keeps its value unmaterialized only while its start's result is boxed.
 		const incomingFused = reps[incoming.first.dst] === "boxed";
 		if (incomingFused && reps[instruction.dst] === "boxed") {
@@ -10119,6 +10135,7 @@ function emitBody(
 			}
 			if (fusion.truncating) {
 				lines.push(`i32 __nf_${id}_integer = 0;`);
+				if (fusion.pairs > 1) lines.push(`bool __nf_${id}_exact = false;`);
 			}
 			lines.push(`bool __nf_${id}_ok = false;`);
 			lines.push(`f64 __nf_${id}_value = 0.0;`);
@@ -12888,7 +12905,11 @@ class NativeInstructionEmission {
 			const register = decoded.register;
 			if (this.reps[register] === "int32") return this.inputValue(register);
 			if (instructionInputIsInt32(this.context.facts, register))
-				return `((i32) ${this.nativeNumberOperand(operand)!})`;
+				// Producers of a proven int32 box it with the int32 tag, so a branch on the tag
+				// predicts well and keeps the double conversion off the dependency chain.
+				return this.reps[register] === "boxed"
+					? `mal_ops_int32_tagged_number_to_i32(${this.boxedOperand(operand)})`
+					: `((i32) ${this.nativeNumberOperand(operand)!})`;
 			if (this.reps[register] === "number") {
 				const value = this.inputValue(register);
 				return numberToInt32(
@@ -14227,6 +14248,7 @@ class NativeInstructionEmission {
 			];
 		if (this.context.numericFusionAction?.truncating) {
 			const fusion = this.context.numericFusionAction;
+			const temporaries = `__nf_${fusion.id}`;
 			const integer = (register: number): string =>
 				this.reps[register] === "int32"
 					? `r${register}`
@@ -14242,72 +14264,124 @@ class NativeInstructionEmission {
 					: this.reps[register] === "number"
 						? `(r${register} >= -2147483648.0 && r${register} <= 2147483647.0 && r${register} == trunc(r${register}))`
 						: `mal_value_is_int32(${this.boxed(register)})`;
+			const unboxed = (register: number): boolean =>
+				this.reps[register] === "int32" ||
+				this.reps[register] === "number" ||
+				instructionInputIsInt32(this.context.facts, register);
+			// Summands within 2^exponent keep every partial sum of the chain an exact integer
+			// in doubles, and ToInt32 of an exact integer is its value modulo 2^32, so the low
+			// words of the integer path wrap to the same result. A recurrence such as
+			// `h * 3 + i | 0` overflows int32 on most iterations and would otherwise take the
+			// cold side unpredictably.
+			const exponent = 53 - Math.ceil(Math.log2(fusion.pairs + 1));
+			const exact = (register: number): boolean =>
+				this.reps[register] === "number" &&
+				!instructionInputIsInt32(this.context.facts, register);
+			const low = (register: number): string =>
+				exact(register)
+					? `(u32)(u64)(i64)(${this.typedNumber(register)})`
+					: `(u32)(${integer(register)})`;
+			const guard = (register: number): string => {
+				if (!exact(register)) return integerGuard(register);
+				if (
+					exactSumOperand(
+						instructionInputIntegerRange(this.context.facts, register),
+						exponent,
+					)
+				)
+					return "true";
+				return `(r${register} == trunc(r${register}) && fabs(r${register}) <= 0x1p${exponent})`;
+			};
+			// The double of an operand that passed its integer guard, or else of any Number.
+			const fastNumber = (register: number): string =>
+				this.reps[register] === "number"
+					? this.typedNumber(register)
+					: `(f64)(${integer(register)})`;
+			const number = (register: number): string =>
+				unboxed(register)
+					? fastNumber(register)
+					: `mal_ops_number_as_f64(${this.boxed(register)})`;
+			// A Number that fails its integer guard still sums in doubles, and its finish
+			// reads ToInt32 of that sum from the cold side out of line; only another kind
+			// takes the generic instruction.
+			const numberGuard = (register: number): string =>
+				unboxed(register) || this.operandKind(register) === COMPILER_VALUE_KIND_NUMBER
+					? ""
+					: `mal_ops_is_number(${this.boxed(register)})`;
+			const chain = fusion.pairs > 1;
+			const cold = (sum: string): ReadonlyArray<string> => [
+				`  ${temporaries}_value = ${sum};`,
+				`  MAL_PERF_COUNT(truncating_fusion_cold_conversions);`,
+				`  ${temporaries}_integer = mal_ops_number_to_i32_cold(${temporaries}_value);`,
+				...(chain ? [`  ${temporaries}_exact = false;`] : []),
+			];
 			if (fusion.role === "start") {
-				const unboxed = (register: number): boolean =>
-					this.reps[register] === "int32" ||
-					this.reps[register] === "number" ||
-					instructionInputIsInt32(this.context.facts, register);
-				if (unboxed(left) && unboxed(right)) {
-					// Unboxed Numbers need no generic fallback: the finish's bitwise operator
-					// reads only ToInt32 of this sum, which the cold side computes out of line
-					// so the select-free integer side stays the loop's only dependency.
-					const number = (register: number): string =>
-						this.reps[register] === "number"
-							? this.typedNumber(register)
-							: `(f64)(${integer(register)})`;
-					// Integers within 2^52 add and subtract exactly in doubles, and ToInt32 of
-					// an exact integer is its value modulo 2^32, so their low words wrap to the
-					// same result. A recurrence such as `h * 3 + i | 0` overflows int32 on most
-					// iterations and would otherwise take the cold side unpredictably.
-					const exact = (register: number): boolean =>
-						this.reps[register] === "number" &&
-						!instructionInputIsInt32(this.context.facts, register);
-					const low = (register: number): string =>
-						exact(register)
-							? `(u32)(u64)(i64)(${this.typedNumber(register)})`
-							: `(u32)(${integer(register)})`;
-					const guard = (register: number): string => {
-						if (!exact(register)) return integerGuard(register);
-						if (
-							exactSumOperand(instructionInputIntegerRange(this.context.facts, register))
-						)
-							return "true";
-						return `(r${register} == trunc(r${register}) && fabs(r${register}) <= 0x1p52)`;
-					};
+				const integerPath = `${guard(left)} && ${guard(right)}`;
+				// The double result stays in the temporaries for a later guard that fails.
+				const fast = [
+					`  ${temporaries}_integer = mal_scalar_i32_from_bits(${low(left)} ${operator} ${low(right)});`,
+					`  ${temporaries}_value = ${fastNumber(left)} ${operator} ${fastNumber(right)};`,
+					...(chain ? [`  ${temporaries}_exact = true;`] : []),
+				];
+				const slow = cold(`${number(left)} ${operator} ${number(right)}`);
+				const numbers = [numberGuard(left), numberGuard(right)].filter(
+					(check) => check !== "",
+				);
+				if (numbers.length === 0)
 					return [
-						`__nf_${fusion.id}_ok = ${guard(left)} && ${guard(right)};`,
-						`if (__builtin_expect(__nf_${fusion.id}_ok, 1)) {`,
-						`  __nf_${fusion.id}_integer = mal_scalar_i32_from_bits(${low(left)} ${operator} ${low(right)});`,
-						`  __nf_${fusion.id}_value = ${number(left)} ${operator} ${number(right)};`,
+						`${temporaries}_ok = true;`,
+						`if (__builtin_expect(${integerPath}, 1)) {`,
+						...fast,
 						`} else {`,
-						`  __nf_${fusion.id}_value = ${number(left)} ${operator} ${number(right)};`,
-						`  MAL_PERF_COUNT(truncating_fusion_cold_conversions);`,
-						`  __nf_${fusion.id}_integer = mal_ops_number_to_i32_cold(__nf_${fusion.id}_value);`,
-						`  __nf_${fusion.id}_ok = true;`,
+						...slow,
 						`}`,
 					];
-				}
 				const fallback = this.emitGenericInstruction();
 				if (fallback === null) return null;
-				// Retain the exact Number result for a failed finish guard, including restored artifacts.
 				return [
-					`__nf_${fusion.id}_ok = ${integerGuard(left)} && ${integerGuard(right)};`,
-					`if (__nf_${fusion.id}_ok) {`,
-					`  __nf_${fusion.id}_integer = mal_scalar_i32_from_bits((u32)(${integer(left)}) ${operator} (u32)(${integer(right)}));`,
-					`  __nf_${fusion.id}_value = (f64)(${integer(left)}) ${operator} (f64)(${integer(right)});`,
+					`${temporaries}_ok = true;`,
+					`if (__builtin_expect(${integerPath}, 1)) {`,
+					...fast,
+					`} else if (${numbers.join(" && ")}) {`,
+					...slow,
 					`} else {`,
+					`  ${temporaries}_ok = false;`,
 					...fallback.map((line) => `  ${line}`),
 					`}`,
 				];
 			}
-			const temporary = `__nf_${fusion.id}_integer`;
+			const firstOnLeft = left === fusion.first.dst;
+			const external = firstOnLeft ? right : left;
+			if (fusion.role === "link") {
+				const combine = (sum: string, operand: string) =>
+					firstOnLeft ? `${sum} ${operator} ${operand}` : `${operand} ${operator} ${sum}`;
+				const numberCheck = numberGuard(external);
+				const fallback = this.emitGenericInstruction();
+				if (fallback === null) return null;
+				return [
+					`if (${temporaries}_ok${numberCheck === "" ? "" : ` && ${numberCheck}`}) {`,
+					`  if (__builtin_expect(${temporaries}_exact && ${guard(external)}, 1)) {`,
+					`    ${temporaries}_integer = mal_scalar_i32_from_bits(${combine(`(u32)${temporaries}_integer`, low(external))});`,
+					`    ${temporaries}_value = ${combine(`${temporaries}_value`, fastNumber(external))};`,
+					`  } else {`,
+					...cold(combine(`${temporaries}_value`, number(external))).map(
+						(line) => `  ${line}`,
+					),
+					`  }`,
+					`} else {`,
+					`  if (${temporaries}_ok) ${this.storeNumber(fusion.first.dst, `${temporaries}_value`)}`,
+					`  ${temporaries}_ok = false;`,
+					...fallback.map((line) => `  ${line}`),
+					`}`,
+				];
+			}
+			const temporary = `${temporaries}_integer`;
 			const expression = nativeInt32Expr(
 				operator,
-				left === fusion.first.dst ? temporary : integer(left),
-				right === fusion.first.dst ? temporary : integer(right),
+				firstOnLeft ? temporary : integer(left),
+				firstOnLeft ? integer(right) : temporary,
 			);
 			if (expression === null) throw new Error("Invalid truncating integer fusion");
-			const external = left === fusion.first.dst ? right : left;
 			const fallback = this.emitGenericInstruction();
 			if (fallback === null) return null;
 			return [

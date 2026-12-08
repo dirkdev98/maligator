@@ -38,6 +38,41 @@ function powerDifference(x, y, z) {
 	return (Math.pow(x, y) - Math.pow(x, z)) >> 1;
 }
 
+function sumPairs(values) {
+	let hash = 7;
+	for (let index = 0; index + 1 < values.length; index++)
+		hash = (hash + values[index] + values[index + 1]) | 0;
+	return hash;
+}
+
+function mixPairs(values) {
+	let hash = 0;
+	for (let index = 0; index + 1 < values.length; index++)
+		hash = (values[index] - hash + values[index + 1] - index) ^ 0x5bd1e995;
+	return hash;
+}
+
+function powerSum(x, y, z) {
+	return (Math.pow(x, y) + Math.pow(x, z) + 1) | 0;
+}
+
+function counterSteps(count) {
+	let work = 0;
+	let caught = 0;
+	function step(index) {
+		const previous = work & 7;
+		work = (work + index + previous) | 0;
+	}
+	for (let index = 0; index < count; index++) {
+		try {
+			step(index * 65_521);
+		} catch {
+			caught++;
+		}
+	}
+	return [work, caught];
+}
+
 function multiplicationResults(x, y) {
 	const left = x | 0;
 	const right = y | 0;
@@ -68,9 +103,20 @@ globalThis.shiftTrunc = shiftTrunc;
 globalThis.powerPlusOne = powerPlusOne;
 globalThis.productOr = productOr;
 globalThis.powerDifference = powerDifference;
+globalThis.sumPairs = sumPairs;
+globalThis.mixPairs = mixPairs;
+globalThis.powerSum = powerSum;
+globalThis.counterSteps = counterSteps;
 
 if (process.env.TRUNCATING_FUSION_CASE === "exact-integers") {
-	console.log(powerPlusOne(3, 30), powerPlusOne(-3, 31), powerDifference(3, 25, 2));
+	console.log(
+		powerPlusOne(3, 30),
+		powerPlusOne(-3, 31),
+		powerDifference(3, 25, 2),
+		powerSum(3, 30, 31),
+		powerSum(-2, 51, 50),
+		counterSteps(4096),
+	);
 	process.exit(0);
 }
 
@@ -103,8 +149,27 @@ for (const [left, right] of [
 	outputs.push(multiplicationResults(left, right));
 }
 for (const values of [integers, wrapping, numbers, coercive, traces, []]) {
-	outputs.push(hashElements(values), mixElements(values));
+	outputs.push(
+		hashElements(values),
+		mixElements(values),
+		sumPairs(values),
+		mixPairs(values),
+	);
 }
+for (const [x, y, z] of [
+	[2, 51, 51],
+	[2, 52, 52],
+	[-2, 52, 51],
+	[2, 53, 0],
+	[2, 53, 1],
+	[3, 33, 2],
+	[1.5, 2, 1],
+	[NaN, 1, 0],
+	[2, 1024, 0],
+]) {
+	outputs.push(powerSum(x, y, z));
+}
+outputs.push(counterSteps(70_000));
 for (const [value, count] of [
 	[3, 4],
 	[2.75, 1],

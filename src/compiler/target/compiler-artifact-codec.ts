@@ -3904,8 +3904,6 @@ function validateNumericFusionRegion(
 		region.runtimeGuard !== VM_NUMERIC_FUSION_GUARDS[region.representation] ||
 		region.pairs.length === 0 ||
 		region.pairs.length > 32 ||
-		(region.representation === "binary-pairs-truncating-i32" &&
-			region.pairs.length !== 1) ||
 		region.pairs.some(
 			(pair, index) => index > 0 && pair.firstIp !== region.pairs[index - 1]!.finishIp,
 		) ||
@@ -3937,7 +3935,9 @@ function validateNumericFusionRegion(
 				!finishOperators.has(finish.operator) ||
 				(region.representation === "binary-pairs-truncating-i32" &&
 					(!["+", "-"].includes(first.operator) ||
-						!["&", "|", "^", "<<", ">>"].includes(finish.operator))) ||
+						!(
+							index + 1 === region.pairs.length ? ["&", "|", "^", "<<", ">>"] : ["+", "-"]
+						).includes(finish.operator))) ||
 				(pair.firstUsePosition !== 1 && pair.firstUsePosition !== 2) ||
 				(pair.firstUsePosition === 1 ? finish.left : finish.right) !== first.dst ||
 				pair.firstIp >= pair.finishIp
