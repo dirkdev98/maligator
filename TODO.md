@@ -348,10 +348,8 @@ static generated-code size and helper counts do not establish runtime cost.
       inlined the two busiest misses with no Express gain and cost 7.6% more code.
 
 - [ ] Extend the guarded construct inline to the class shapes it still refuses. A
-      derived body that runs as one path after `super()` keeps the generic path under
-      a parent that branches, since nothing on that path defines the parent's recorded
-      keys. A method call on a derived instance whose body branches after `super()`
-      isn't inlined, because the consumer proof needs one straight path. When two
+      method call on a derived instance whose body branches after `super()` isn't
+      inlined, because the consumer proof needs one straight path. When two
       derived instances are alive at once in one loop iteration, one of their
       receivers is still allocated per iteration.
 

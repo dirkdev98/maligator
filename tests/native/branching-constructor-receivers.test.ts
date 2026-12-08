@@ -77,6 +77,10 @@ describe("class constructors whose bodies branch before storing their fields", (
 		expectFewReceivers("derived-branching-parent");
 	});
 
+	it("allocates no receiver when a derived body runs as one path after a branching parent", () => {
+		expectFewReceivers("derived-linear-after-branching-parent");
+	});
+
 	it("allocates no receiver for two derived classes that extend one parent", () => {
 		expectFewReceivers("shared-parent");
 	});

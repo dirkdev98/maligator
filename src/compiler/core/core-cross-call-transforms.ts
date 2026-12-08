@@ -3294,11 +3294,11 @@ function derivedReceiverStores(
 	if (constructorReturnMode(parent.function, parent.returnValue) !== "receiver")
 		return undefined;
 	const bound = materializeInstructionResults(inline.function, plan.superSite);
-	if (plan.afterInstructions === undefined)
+	// A branching parent defines its recorded keys in its own returning block, after the
+	// super call's block, so a derived body that runs as one path after it records its
+	// stores too, as a graph of one block that continues from there.
+	if (plan.afterInstructions === undefined || !parent.linear)
 		return branchingDerivedReceiverStores(program, inline, parts, bound);
-	// A linear derived body returns from the super call's block, where nothing defines a
-	// branching parent's recorded keys.
-	if (!parent.linear) return undefined;
 	const segments: ReadonlyArray<ConstructorReceiverSegment> = [
 		{ function: parent.function, instructions: parent.instructions },
 		{ function: inline.function, instructions: plan.afterInstructions, receivers: bound },
@@ -3367,8 +3367,9 @@ function derivedReceiverStores(
 }
 
 /**
- * `derivedReceiverStores` for a derived body that branches after super(). The parent's
- * copy runs in the super call's block and defines its keys there, before any branch;
+ * `derivedReceiverStores` for a derived body that branches after super() or follows a
+ * branching parent. A linear parent's copy runs in the super call's block and defines
+ * its keys there, before any branch, and a branching parent's in its returning block;
  * the derived body's stores are recorded and defined at its return under
  * `DeferredReceiverStores`, so the receiver gets the parent's keys and then the derived
  * ones in the order every path stores them.

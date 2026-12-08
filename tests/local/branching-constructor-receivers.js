@@ -573,6 +573,58 @@ function derivedBranchingParentSetterFromValueOf(n) {
 	);
 }
 
+class LinearAfterParent {
+	constructor(index) {
+		if (index & 1) this.weight = 1;
+		else this.weight = 2;
+		this.id = index;
+	}
+}
+class DerivedLinearAfterParent extends LinearAfterParent {
+	constructor(index) {
+		super(index);
+		this.value = index & 7;
+	}
+}
+class LinearSetterParent {
+	constructor(index) {
+		if (index & 1) this.weight = 3;
+		else this.weight = (index & 3) + 1;
+		this.id = index;
+	}
+}
+class DerivedLinearSetterParent extends LinearSetterParent {
+	constructor(index) {
+		super(index);
+		this.value = this.weight + 1;
+	}
+}
+
+function derivedLinearAfterBranchingParent(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const instance = new DerivedLinearAfterParent(i);
+		total = (total + instance.weight + instance.value) | 0;
+	}
+	return total;
+}
+
+function derivedLinearAfterBranchingParentSetterMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) installWeightSetter(LinearSetterParent);
+		const instance = new DerivedLinearSetterParent(i);
+		total = (total + instance.weight + instance.value + instance.id) | 0;
+	}
+	return (
+		total +
+		" " +
+		setterWrites +
+		" " +
+		Object.keys(new DerivedLinearSetterParent(1)).join(",")
+	);
+}
+
 function derivedFieldsAfterBranchingParent(n) {
 	let total = 0;
 	for (let i = 0; i < n; i++) {
@@ -711,6 +763,7 @@ const allocationCases = {
 	"with-field": withField,
 	"derived-if-else": derivedIfElse,
 	"derived-branching-parent": derivedBranchingParent,
+	"derived-linear-after-branching-parent": derivedLinearAfterBranchingParent,
 	"shared-parent": sharedParent,
 };
 const selected = process.env.BRANCHING_CONSTRUCTOR_CASE;
@@ -747,6 +800,15 @@ if (allocationCases[selected] !== undefined) {
 	console.log(
 		"derived-fields-after-branching-parent",
 		derivedFieldsAfterBranchingParent(count),
+	);
+	console.log(
+		"derived-linear-after-branching-parent",
+		derivedLinearAfterBranchingParent(count),
+		Object.keys(new DerivedLinearAfterParent(1)).join(","),
+	);
+	console.log(
+		"derived-linear-after-branching-parent-setter-mid-loop",
+		derivedLinearAfterBranchingParentSetterMidLoop(count),
 	);
 	console.log("shared-parent", sharedParent(count));
 	console.log("shared-parent-one-swapped", sharedParentOneSwapped(count));
