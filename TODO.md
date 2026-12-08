@@ -826,6 +826,19 @@ distinct when measuring text work.
       or cyclic initializers needs a repeated consumer. Preserve closure and
       captured-object identity, TDZ, exceptional initialization and mutation.
 
+- [ ] Give closures a compact capture layout, then extend value copies to closures that
+      create other closures. Copies now carry a full environment header and a layout
+      pointer, which grows a closure from 48 to 96 bytes. Store the values right after
+      the function object and let the GC find them through the function's definition.
+      Hand-edited C for a `range(8)` iterator removed both environments and ran 8.4%
+      faster with 4% fewer allocated bytes; the same copies in the current layout gained
+      5.3% and allocated 4% more. Removing an environment saves about 9 ns, an estimated
+      0.6% on Express and 1% on the self-compiler, and RSS doesn't move because
+      environments die young. About half of the self-compiler's function environments
+      hold only copyable captures; hoisted function declarations that read a later
+      `const` block another 6.7%. Take this up with a workload where environment
+      allocation dominates.
+
 - [ ] Reduce stream state allocation. With shared options, the `node-stream-events`
       runtime-gap cases measured about 528 bytes per Readable and 576 per Writable.
       Construction plus a high-water mark read still cost about 156 and 162 ns more
