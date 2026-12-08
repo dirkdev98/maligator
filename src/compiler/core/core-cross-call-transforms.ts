@@ -314,6 +314,8 @@ interface InlineTarget {
 	readonly restArguments: ReadonlyMap<CoreInstructionId, number>;
 	readonly restExpansionCost: number;
 	readonly argumentSnapshots: boolean;
+	/** The site's positional argument count that `arguments` reads resolved against. */
+	readonly argumentCount?: number;
 	readonly construction: boolean;
 	readonly linear: boolean;
 	readonly loops: boolean;
@@ -1244,6 +1246,14 @@ function inlineTarget(
 				++instructionCount > instructionLimit ||
 				(INLINE_UNSUPPORTED_OPCODES.has(opcode) &&
 					!restArguments.has(instruction) &&
+					// A derived construct's copy replaces each super call by its plan and reads
+					// the forwarded arguments from the site.
+					!(
+						opcode === "constructSuperForward" &&
+						invocation === "construct" &&
+						argumentCount !== undefined &&
+						fn.metadata.isDerivedConstructor
+					) &&
 					!(
 						(opcode === "callRestArguments" || opcode === "constructRestArguments") &&
 						restArguments.has(
@@ -1394,6 +1404,7 @@ function inlineTarget(
 			0,
 		),
 		argumentSnapshots: hasArgumentSnapshots || restArguments.size > 0,
+		...(argumentCount === undefined ? {} : { argumentCount }),
 		construction: invocation === "construct",
 		function: fn,
 		linear,
@@ -1497,6 +1508,13 @@ const SUPER_CONSTRUCT_OPCODES: ReadonlySet<string> = new Set([
 	"constructSuperExplicit",
 ]);
 
+// Super calls whose arguments a construct site supplies: listed, or the derived
+// constructor's own, which a default constructor forwards without iterating them.
+const DERIVED_INLINE_SUPER_OPCODES: ReadonlySet<string> = new Set([
+	"constructSuper",
+	"constructSuperForward",
+]);
+
 /**
  * What the call graph proved about a derived constructor's values when candidates were
  * discovered: super-call parents that are always one base constructor, and values that
@@ -1530,10 +1548,11 @@ function discoverDerivedConstructProofs(
 	if (proofs.get(target)?.function === fn) return;
 	const parents = new Map<CoreValueId, CoreFunctionId>();
 	const closures = new Set<CoreValueId>();
-	const constructSuper = program.registry.get("constructSuper")?.id;
 	const loadPrototype = program.registry.get("loadPrototype")?.id;
-	for (const opcode of [constructSuper, loadPrototype]) {
-		if (opcode === undefined) continue;
+	const opcodes = [...DERIVED_INLINE_SUPER_OPCODES, "loadPrototype"].flatMap(
+		(name) => program.registry.get(name)?.id ?? [],
+	);
+	for (const opcode of opcodes) {
 		for (const instruction of fn.opcodeSites().instructions([opcode])) {
 			const value = materializeInstructionOperands(fn, instruction)[0];
 			if (value === undefined) continue;
@@ -1580,7 +1599,7 @@ function derivedConstructPlan(
 	const proofs = discoveredDerivedConstructs.get(program)?.get(target);
 	if (proofs?.function !== fn) return undefined;
 	const superTargetOf = (site: CoreInstructionId): CoreFunctionId | undefined =>
-		fn.instructionOpcodeName(site) === "constructSuper"
+		DERIVED_INLINE_SUPER_OPCODES.has(fn.instructionOpcodeName(site))
 			? proofs.parents.get(materializeInstructionOperands(fn, site)[0]!)
 			: undefined;
 	// Code before the super call reruns in the generic construct when the parent
@@ -2623,7 +2642,9 @@ function derivedConstructParts(
 		"construct",
 		undefined,
 		undefined,
-		positionalArgumentCount(inline.function, plan.superSite),
+		inline.function.instructionOpcodeName(plan.superSite) === "constructSuperForward"
+			? inline.argumentCount
+			: positionalArgumentCount(inline.function, plan.superSite),
 	);
 	return parent?.linear === true ? { plan, parent } : undefined;
 }
@@ -6118,6 +6139,17 @@ function applyGuardedInline(
 		return next;
 	};
 	const superBlocks: Array<CoreBlockId> = [];
+	const superArgumentsOf = (site: CoreInstructionId): ReadonlyArray<CoreValueId> => {
+		const superArguments =
+			inline.function.instructionOpcodeName(site) === "constructSuperForward"
+				? arguments_
+				: materializeInstructionOperands(inline.function, site)
+						.slice(1)
+						.map((value) => values.get(value));
+		if (superArguments.some((value) => value === undefined))
+			throw new Error("Validated super call has no caller value");
+		return superArguments as ReadonlyArray<CoreValueId>;
+	};
 	// The parent's copy creates the receiver for this new.target, and its result is the
 	// `this` that the rest of the derived body reads.
 	const emitSuperConstruct = (
@@ -6130,15 +6162,10 @@ function applyGuardedInline(
 			fallback === undefined
 		)
 			throw new Error("Validated derived inline has no super plan");
-		const [parentOperand, ...superOperands] = materializeInstructionOperands(
-			inline.function,
-			site,
-		);
+		const parentOperand = materializeInstructionOperands(inline.function, site)[0];
 		const parent = parentOperand === undefined ? undefined : values.get(parentOperand);
-		const superArguments = superOperands.map((value) => values.get(value));
-		if (parent === undefined || superArguments.some((value) => value === undefined))
-			throw new Error("Validated super call has no caller value");
-		const mappedArguments = superArguments as ReadonlyArray<CoreValueId>;
+		if (parent === undefined) throw new Error("Validated super call has no caller value");
+		const mappedArguments = superArgumentsOf(site);
 		const position = sourcePositions.get(site);
 		const matches = editor.appendInstruction(
 			destination,

@@ -696,6 +696,66 @@ function derivedReturns(n) {
 	return [replaced, returned, thrown, targets, branded];
 }
 
+class DefaultedBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class Defaulted extends DefaultedBase {
+	extra = 3;
+}
+
+function defaultedFields(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const instance = new Defaulted(i);
+		total = (total + instance.weight * instance.extra) | 0;
+	}
+	return total;
+}
+
+class DefaultSwapBase {
+	constructor(index) {
+		this.weight = (index & 3) + 1;
+	}
+}
+class DefaultReparented extends DefaultSwapBase {
+	tag = 5;
+}
+
+function defaultParentSwappedMidLoop(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		if (i === n >> 1) Object.setPrototypeOf(DefaultReparented, OtherBase);
+		const swapped = new DefaultReparented(i);
+		total =
+			(total +
+				swapped.weight +
+				swapped.tag +
+				(swapped.other === true ? 100 : 0) +
+				(swapped instanceof DefaultSwapBase ? 1 : 0)) |
+			0;
+	}
+	return total;
+}
+
+class CountingBase {
+	constructor(index) {
+		this.weight = index & 3;
+		this.passed = arguments.length;
+	}
+}
+class CountingDefault extends CountingBase {}
+
+function defaultForwardsEveryArgument(n) {
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		const forwarded = new CountingDefault(i, i + 1, "extra");
+		total = (total + forwarded.weight + forwarded.passed) | 0;
+	}
+	return total;
+}
+
 const allocationCases = {
 	assigned: assignedFields,
 	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
@@ -706,6 +766,7 @@ const allocationCases = {
 	"switched-settled": (n) => switchedSettledScenario(n, -1)[0],
 	"stored-unread": storedUnread,
 	derived: derivedFields,
+	defaulted: defaultedFields,
 };
 const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
 if (allocationCase !== undefined) {
@@ -741,6 +802,9 @@ if (allocationCase !== undefined) {
 	console.log("parent-setter", parentSetterInstalledMidLoop(count).join());
 	console.log("setter-in-parent", derivedSetterInstalledInParent(count).join());
 	console.log("derived-returns", derivedReturns(count).join());
+	console.log("defaulted", defaultedFields(count));
+	console.log("default-parent-swapped", defaultParentSwappedMidLoop(count));
+	console.log("default-forwards", defaultForwardsEveryArgument(count));
 }
 
 // The module calls this writer before the binding's declaration runs, so it throws.

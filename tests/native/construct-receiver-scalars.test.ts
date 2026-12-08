@@ -113,6 +113,10 @@ describe("class instances that only their own fields observe", () => {
 		expectFewReceivers("derived");
 	});
 
+	it("allocates no receiver for an instance of a derived class without a constructor", () => {
+		expectFewReceivers("defaulted");
+	});
+
 	it("matches Node on both backends, including escaping and early-read instances", () => {
 		expect(runToStdout(compiled)).toBe(expected);
 		expect(runToStdout(interpreted)).toBe(expected);
