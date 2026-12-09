@@ -1224,9 +1224,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       fields, issuerCertificate, and the DEP0179/DEP0181 warnings of the Hash and Hmac
       constructors and DEP0031 of ECDH's setPublicKey.
 
-- [ ] tls and https: Implement `setDefaultCACertificates`, PKCS#12 (`pfx`) and
-      Node's remaining `ERR_OSSL_*` codes for malformed credentials. Complete TLS
-      options on HTTPS Agents. Support TLSSocket construction around an unconnected
+- [ ] tls and https: Implement `setDefaultCACertificates` and Node's remaining
+      `ERR_OSSL_*` codes for malformed credentials. Trust a `pfx` file's CA
+      certificates and list them as client CAs as Node does, and keep one `pfx`
+      identity per key type. Complete TLS options on HTTPS Agents. Support
+      TLSSocket construction around an unconnected
       socket or a user-supplied Duplex. Include issuers found only in the trust
       store, public-key metadata, `ext_key_usage` and `infoAccess` in peer
       certificates. rootCertificates uses the system store rather than Node's NSS

@@ -18,6 +18,8 @@ use std::io::{self, Cursor, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod pfx;
+
 pub const MAL_TLS_STATUS_OK: i32 = 0;
 pub const MAL_TLS_STATUS_INVALID_ARGUMENT: i32 = -1;
 pub const MAL_TLS_STATUS_ERROR: i32 = -2;

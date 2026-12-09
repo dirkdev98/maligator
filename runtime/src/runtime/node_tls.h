@@ -17,6 +17,9 @@ bool mal_node_tls_pem(MalVm *vm, MalValue value, const char *name, MalValue *out
 
 /** Normalize scalar TLS key credentials with Node's optional string passphrase. */
 bool mal_node_tls_private_key(MalVm *vm, MalValue options, MalValue *key);
+/** Replace `cert` and `key` with the PEM of Node's PKCS#12 `pfx` option when it is set.
+ * Node loads `pfx` after `cert` and `key`, so its identity wins. Both slots must be rooted. */
+bool mal_node_tls_pfx(MalVm *vm, MalValue options, MalValue *cert, MalValue *key);
 
 typedef struct MalTlsClient MalTlsClient;
 MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session, bool detailed);

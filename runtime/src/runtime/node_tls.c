@@ -61,7 +61,7 @@ static bool node_tls_utf8(
  * the only answer that cannot be mistaken for success.
  */
 static const char *const NODE_TLS_UNSUPPORTED_OPTIONS[] = {
-    "pfx", "clientCertEngine", "privateKeyEngine",
+    "clientCertEngine", "privateKeyEngine",
     "crl", "ciphers", "sigalgs", "ecdhCurve", "dhparam", "minVersion",
     "maxVersion", "secureProtocol",
     "session", "sessionIdContext", "requestOCSP", "psk", "pskCallback",
@@ -105,6 +105,138 @@ static bool node_tls_reject_unsupported(MalVm *vm, MalValue options) {
 }
 
 static MalValue node_tls_string(MalVm *vm, const char *text, usize length);
+
+// Node's toBuf: strings become UTF-8 bytes, ArrayBuffer views are copied, anything else fails.
+static bool node_tls_pfx_bytes(MalVm *vm, MalValue value, bool passphrase, byte **bytes, usize *length) {
+    if (mal_value_is_string(value)) return node_tls_utf8(vm, value, bytes, length);
+    MalBufferSourceSpan span;
+    if ((mal_value_is_typed_array_object(value) || mal_value_is_data_view_object(value))
+        && mal_buffer_source_span(value, &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
+        *bytes = malloc(span.length == 0 ? 1 : span.length);
+        if (*bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        mal_buffer_source_span_read(&span, 0, *bytes, span.length);
+        *length = span.length;
+        return true;
+    }
+    if (passphrase) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Pass phrase must be a buffer", "ERR_INVALID_ARG_TYPE");
+    } else {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Unable to load PFX certificate", "ERR_CRYPTO_OPERATION_FAILED");
+    }
+    return false;
+}
+
+static void node_tls_throw_pfx_error(MalVm *vm, intptr_t status) {
+    switch (status) {
+        case MAL_TLS_STATUS_PFX_TRUNCATED:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "not enough data");
+            break;
+        case MAL_TLS_STATUS_PFX_MALFORMED:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "wrong tag");
+            break;
+        case MAL_TLS_STATUS_PFX_MAC:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "mac verify failure");
+            break;
+        case MAL_TLS_STATUS_PFX_DECRYPT:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "bad decrypt");
+            break;
+        case MAL_TLS_STATUS_PFX_UNSUPPORTED:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Unsupported PKCS12 PFX data", "ERR_CRYPTO_UNSUPPORTED_OPERATION");
+            break;
+        case MAL_TLS_STATUS_PFX_NO_KEY:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Unable to load private key from PFX data", "ERR_CRYPTO_OPERATION_FAILED");
+            break;
+        case MAL_TLS_STATUS_PFX_NO_CERT:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "Unable to load certificate from PFX data", "ERR_CRYPTO_OPERATION_FAILED");
+            break;
+        default:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown error");
+            break;
+    }
+}
+
+/* Node's SecureContext.loadPKCS12. `passphrase` is used unless it is `nullptr`. */
+static bool node_tls_load_pfx(MalVm *vm, MalValue pfx, const MalValue *passphrase, MalValue *cert, MalValue *key) {
+    byte *bytes = nullptr;
+    byte *pass = nullptr;
+    byte *pem = nullptr;
+    usize length = 0;
+    usize pass_length = 0;
+    usize key_length = 0;
+    bool ok = node_tls_pfx_bytes(vm, pfx, false, &bytes, &length)
+        && (passphrase == nullptr || node_tls_pfx_bytes(vm, *passphrase, true, &pass, &pass_length));
+    // The PEM is about 4/3 of the DER the file holds, so the first buffer almost always fits.
+    usize capacity = length * 2 + 4096;
+    intptr_t produced = -1;
+    while (ok) {
+        pem = malloc(capacity);
+        if (pem == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            ok = false;
+            break;
+        }
+        produced = mal_tls_pfx_decode(bytes, length, pass, pass_length, pem, capacity, &key_length);
+        if (produced < 0 || (usize) produced <= capacity) break;
+        free(pem);
+        pem = nullptr;
+        capacity = (usize) produced;
+    }
+    if (ok && produced < 0) {
+        node_tls_throw_pfx_error(vm, produced);
+        ok = false;
+    }
+    if (ok) {
+        *key = node_tls_string(vm, (const char *) pem, key_length);
+        ok = vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    if (ok) {
+        *cert = node_tls_string(vm, (const char *) pem + key_length, (usize) produced - key_length);
+        ok = vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    free(bytes);
+    free(pass);
+    free(pem);
+    return ok;
+}
+
+bool mal_node_tls_pfx(MalVm *vm, MalValue options, MalValue *cert, MalValue *key) {
+    if (!mal_value_is_object(options)) return true;
+    // [0] options [1] pfx [2] passphrase [3] entry [4] entry passphrase
+    MalValue roots[] = {options, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = node_tls_get(vm, roots[0], "pfx", &roots[1]) && node_tls_get(vm, roots[0], "passphrase", &roots[2]);
+    if (ok && !mal_value_is_nil(roots[1]) && !mal_value_is_array_object(roots[1])) {
+        ok = node_tls_load_pfx(vm, roots[1], mal_value_is_truthy(roots[2]) ? &roots[2] : nullptr, cert, key);
+    } else if (ok && mal_value_is_array_object(roots[1])) {
+        // Entries are `buf` or `{buf, passphrase}`. Each replaces the previous identity, as
+        // OpenSSL does for files whose keys share a type.
+        u32 count = mal_array_object_length(mal_value_to_array_object(roots[1]));
+        for (u32 i = 0; ok && i < count; i++) {
+            roots[4] = mal_value_new_undefined();
+            ok = mal_vm_get_property(vm, roots[1], mal_key_index(i), &roots[3]);
+            if (ok && mal_value_is_object(roots[3])) {
+                MalValue buf;
+                ok = node_tls_get(vm, roots[3], "passphrase", &roots[4]) && node_tls_get(vm, roots[3], "buf", &buf);
+                if (ok && mal_value_is_truthy(buf)) roots[3] = buf;
+            }
+            if (!ok) break;
+            if (!mal_value_is_truthy(roots[4])) roots[4] = roots[2];
+            ok = node_tls_load_pfx(vm, roots[3], mal_value_is_undefined(roots[4]) ? nullptr : &roots[4], cert, key);
+        }
+    }
+    mal_gc_unroot(&root);
+    return ok;
+}
 
 /*
  * ALPNProtocols in TLS wire format (each name behind a one-byte length), as a
@@ -275,7 +407,8 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
     }
     if (!mal_value_is_truthy(roots[2]))
         roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "localhost"));
-    if (!mal_node_tls_private_key(vm, roots[0], &roots[9]) || !node_tls_reject_unsupported(vm, roots[0])
+    if (!mal_node_tls_private_key(vm, roots[0], &roots[9]) || !mal_node_tls_pfx(vm, roots[0], &roots[8], &roots[9])
+        || !node_tls_reject_unsupported(vm, roots[0])
         || !node_tls_alpn_wire(vm, roots[5], &roots[7])) {
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
@@ -958,7 +1091,7 @@ static bool node_tls_credential_values(MalVm *vm, MalValue options, MalValue *va
             return false;
         }
     }
-    return mal_node_tls_private_key(vm, options, &values[1]);
+    return mal_node_tls_private_key(vm, options, &values[1]) && mal_node_tls_pfx(vm, options, &values[0], &values[1]);
 }
 
 bool mal_node_tls_throw_credential_error(MalVm *vm, int status) {

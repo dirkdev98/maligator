@@ -19,6 +19,14 @@ extern "C" {
 #define MAL_TLS_STATUS_KEY_MISMATCH -5
 #define MAL_TLS_STATUS_BAD_CA -6
 #define MAL_TLS_STATUS_NAME_MISMATCH -7
+/* PKCS#12 failures, each one OpenSSL reason Node reports. */
+#define MAL_TLS_STATUS_PFX_TRUNCATED -8
+#define MAL_TLS_STATUS_PFX_MALFORMED -9
+#define MAL_TLS_STATUS_PFX_MAC -10
+#define MAL_TLS_STATUS_PFX_UNSUPPORTED -11
+#define MAL_TLS_STATUS_PFX_DECRYPT -12
+#define MAL_TLS_STATUS_PFX_NO_KEY -13
+#define MAL_TLS_STATUS_PFX_NO_CERT -14
 
 #define MAL_TLS_INFO_ALPN 0
 #define MAL_TLS_INFO_PROTOCOL 1
@@ -66,6 +74,13 @@ intptr_t mal_tls_session_info(
 /* Indexed DER from the transmitted chain. Returns -1 at its end; optional issuer_index is SIZE_MAX without an issuer. */
 intptr_t mal_tls_session_peer_certificate(
     const MalTlsClient *handle, size_t index, size_t *issuer_index, uint8_t *output, size_t output_len);
+/* Decodes a PKCS#12 file into the PKCS#8 key PEM followed by the certificate chain PEM, leaf
+ * first, and stores the key's length in `out_key_len`. Returns the full length, writing
+ * nothing when it exceeds `output_len`, or a negative MAL_TLS_STATUS_* failure. An empty
+ * passphrase also tries the absent password, as OpenSSL does. */
+intptr_t mal_tls_pfx_decode(
+    const uint8_t *pfx, size_t pfx_len, const uint8_t *passphrase, size_t passphrase_len,
+    uint8_t *output, size_t output_len, size_t *out_key_len);
 /* MalX509Record records (S subject, I issuer, F string, B Buffer) describing a DER certificate the way
  * Node's getPeerCertificate does; returns the full length or -1 for malformed DER. */
 intptr_t mal_tls_x509_describe(

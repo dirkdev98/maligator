@@ -79,6 +79,12 @@ rustls = { version = "0.23.46", default-features = false, features = [
 	"std",
 	"tls12",
 ], optional = true }
+# Block ciphers for node:tls's PKCS#12 (`pfx`) files: AES-CBC and 3DES, the encryptions
+# Node's OpenSSL 3 default provider loads. RC2 and RC4 stay unsupported, as in Node.
+des = { version = "0.9.0", default-features = false, optional = true }
+cbc = { version = "0.2.1", default-features = false, features = [
+	"block-padding",
+], optional = true }
 # Argon2 (RFC 9106) for node:crypto's argon2/argon2Sync. `sru-systems/rust-argon2`
 # rather than RustCrypto's `argon2`: the latter caps associated data at 32 bytes
 # (Params::MAX_DATA_LEN), while Node accepts up to 2^32-1, which would be a
@@ -172,7 +178,7 @@ temporal = ["std", "dep:temporal_capi", "temporal_capi/compiled_data"]
 
 # node:zlib flat codec primitives (deflate, gzip and Brotli, both directions).
 zlib = ["dep:zlib-rs", "dep:brotli-decompressor", "dep:brotli"]
-tls = ["std", "dep:rustls", "dep:ring"]
+tls = ["std", "dep:rustls", "dep:ring", "dep:aes", "dep:des", "dep:cbc"]
 node-argon2 = ["std", "dep:rust-argon2"]
 node-crypto = [
 	"dep:aes",

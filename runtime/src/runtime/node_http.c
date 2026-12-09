@@ -8008,7 +8008,15 @@ static bool http_client_tls_options(MalVm *vm, MalValue *roots, MalNodeHttpClien
         if (!mal_value_is_undefined(roots[4])
             && !http_client_replace_string(vm, roots[4], pem[i], lengths[i])) return false;
     }
-    return true;
+    MalValue identity[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, identity, countof(identity));
+    bool ok = mal_node_tls_pfx(vm, options, &identity[0], &identity[1])
+        && (mal_value_is_undefined(identity[0])
+            || (http_client_replace_string(vm, identity[0], &state->cert, &state->cert_len)
+                && http_client_replace_string(vm, identity[1], &state->key, &state->key_len)));
+    mal_gc_unroot(&root);
+    return ok;
 }
 
 static const MalNodeHttpTlsRequest http_tls_request = {
