@@ -14,7 +14,7 @@ function refusal(options) {
 	}
 }
 
-for (const option of ["pfx", "minVersion", "ciphers"]) {
+for (const option of ["crl", "dhparam", "psk"]) {
 	const message = refusal({ [option]: "x" });
 	check(`${option} is refused`, message !== null && message.includes(option));
 }
