@@ -1031,6 +1031,14 @@ completions.
       fd-reuse safety and avoid idle spin; accept only lower end-to-end CPU or request
       latency with stable throughput and bounded registrations.
 
+- [ ] node:sqlite: add `backup(sourceDb, path, options)`, stepping on the
+      blocking-work pool, reporting progress through the macrotask drain and keeping
+      `close()` safe while a step is in flight. Then Node 26's async `Database` and
+      `Statement` with a worker queue per connection, `DatabaseSync.createModule`
+      for JS virtual tables with cursor rooting across callbacks, and
+      `enableLoadExtension`/`loadExtension` on dynamically linked targets (static and
+      Wasm targets reject them).
+
 ## Embedded assets
 
 - [ ] Let `EmbeddedFile.bytes()` view embedded storage in place. ArrayBuffers cannot

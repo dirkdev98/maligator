@@ -209,7 +209,7 @@ interface RuntimeLayout {
 	flags: Array<string>;
 	profile: NativeProfile;
 	includeArguments: Array<string>;
-	sqliteIncludeArguments: Array<string>;
+	sqliteSourceArguments: Array<string>;
 	cacheKey: string;
 	compileArguments: Array<string>;
 	sourceVersion: string;
@@ -249,6 +249,15 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 	const llhttpRoot = path.join(context.runtimeDirectory, "vendor/llhttp");
 	const sqliteRoot = path.join(context.runtimeDirectory, "vendor/sqlite");
 	const sqliteIncludeArguments = existsSync(sqliteRoot) ? ["-I", sqliteRoot] : [];
+	// The amalgamation reads its options from a runtime header rather than -D flags,
+	// so the runtime units that include sqlite3.h see the same declarations.
+	const sqliteSourceArguments = existsSync(sqliteRoot)
+		? [
+				...sqliteIncludeArguments,
+				"-include",
+				path.join(sourceRoot, "host", "sqlite_options.h"),
+			]
+		: [];
 	const includeArguments = [
 		"-I",
 		sourceRoot,
@@ -271,7 +280,7 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		...identityFlags,
 		...runtimeOptimizationFlags(context.environment),
 		...profileCompileArguments(profile, true),
-		...includeArguments.map((argument) =>
+		...[...includeArguments, ...sqliteSourceArguments].map((argument) =>
 			normalizeRuntimeBuildArgument(context.runtimeDirectory, argument),
 		),
 		"-c",
@@ -290,7 +299,7 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		flags,
 		profile,
 		includeArguments,
-		sqliteIncludeArguments,
+		sqliteSourceArguments,
 		cacheKey,
 		compileArguments,
 		sourceDigest: source.digest,
@@ -426,7 +435,7 @@ function runtimeSources(
 			path: sqliteSource,
 			layer: "host",
 			layerDirectory: path.join(sourceRoot, "host"),
-			includeArguments: layout.sqliteIncludeArguments,
+			includeArguments: layout.sqliteSourceArguments,
 			logicalPath: path.posix.join("<runtime>", "vendor", "sqlite", "sqlite3.c"),
 		});
 	}

@@ -1594,7 +1594,7 @@ const ZLIB: HostModuleSpec = {
 
 const SQLITE: HostModuleSpec = {
 	id: "node:sqlite",
-	named: ["DatabaseSync", "StatementSync"],
+	named: ["DatabaseSync", "Session", "StatementSync", "constants"],
 	hasDefault: true,
 	installer: hostInstallerSymbol("node:sqlite"),
 };

@@ -1996,6 +1996,7 @@ const tty = exportsWithContracts(
 const sqlite = exportsWithContracts(
 	[nativeConstructor("DatabaseSync"), "DatabaseSync"],
 	[neverReturns("Statements are created by DatabaseSync.prepare."), "StatementSync"],
+	[neverReturns("Sessions are created by DatabaseSync.createSession."), "Session"],
 );
 
 const http = exportsWithContracts(
@@ -2999,6 +3000,7 @@ export type HostObjectKind =
 	| "ReadableStreamIterator"
 	| "StreamReadResult"
 	| "StatementSync"
+	| "SqliteSession"
 	| "StringDecoder"
 	| "TextDecoder"
 	| "TextDecoderStream"
@@ -4589,9 +4591,28 @@ export const HOST_OBJECT_RESULTS: {
 				"subarray",
 			],
 		),
-		DatabaseSync: exportsWithContracts(
-			[returned(UNDEFINED), "close", "exec"],
-			[hostObject("StatementSync"), "prepare"],
+		DatabaseSync: withInputs(
+			exportsWithContracts(
+				[
+					returned(UNDEFINED),
+					"close",
+					"exec",
+					"function",
+					"aggregate",
+					"enableDefensive",
+					"open",
+					"deserialize",
+					"setAuthorizer",
+					"[Symbol.dispose]",
+				],
+				[hostObject("StatementSync"), "prepare"],
+				[hostObject("SqliteSession"), "createSession"],
+				[returned(OBJECT), "createTagStore"],
+				[returned(BOOLEAN), "applyChangeset"],
+				[returned(STRING | NULL), "location"],
+				[returned(OBJECT, "Uint8Array"), "serialize"],
+			),
+			[validates(input(0, BOOLEAN)), "enableDefensive"],
 		),
 		DOMException: exportsWithContracts(),
 		Event: eventMethods,
@@ -4647,9 +4668,31 @@ export const HOST_OBJECT_RESULTS: {
 					}),
 					"run",
 				],
-				[returned(UNDEFINED), "setReturnArrays", "setReadBigInts"],
+				[returned(OBJECT), "iterate"],
+				[denseArray({ mask: OBJECT }), "columns"],
+				[int32, "stat"],
+				[
+					returned(UNDEFINED),
+					"setReturnArrays",
+					"setReadBigInts",
+					"setAllowBareNamedParameters",
+					"setAllowUnknownNamedParameters",
+					"resetStats",
+					"close",
+					"[Symbol.dispose]",
+				],
 			),
-			[validates(input(0, BOOLEAN)), "setReturnArrays", "setReadBigInts"],
+			[
+				validates(input(0, BOOLEAN)),
+				"setReturnArrays",
+				"setReadBigInts",
+				"setAllowBareNamedParameters",
+				"setAllowUnknownNamedParameters",
+			],
+		),
+		SqliteSession: exportsWithContracts(
+			[returned(OBJECT, "Uint8Array"), "changeset", "patchset"],
+			[returned(UNDEFINED), "close"],
 		),
 		StringDecoder: exportsWithContracts([returned(STRING), "write", "end"]),
 		TextDecoder: withInputs(exportsWithContracts([returned(STRING), "decode"]), [
@@ -5144,6 +5187,7 @@ export const HOST_OBJECT_RESULTS: {
 		Blob: blobProperties,
 		Buffer: exportsWithContracts([returned(OBJECT), "parent"], [uint32, "offset"]),
 		DatabaseSync: exportsWithContracts([returned(BOOLEAN), "isOpen", "isTransaction"]),
+		StatementSync: exportsWithContracts([returned(STRING), "sourceSQL", "expandedSQL"]),
 		DOMException: exportsWithContracts(
 			[returned(STRING), "name", "message"],
 			[integerResult(compilerIntegerRange(0, 25)), "code"],

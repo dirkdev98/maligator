@@ -543,6 +543,12 @@ typedef enum MalHeapType : u8 {
     MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT,
     /** node:sqlite StatementSync instances. See runtime/node_sqlite_object.h. */
     MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT,
+    /** node:sqlite StatementSync.iterate() iterators. See runtime/node_sqlite_object.h. */
+    MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT,
+    /** node:sqlite Session instances. See runtime/node_sqlite_object.h. */
+    MAL_HEAP_NODE_SQLITE_SESSION_OBJECT,
+    /** node:sqlite SQLTagStore instances. See runtime/node_sqlite_object.h. */
+    MAL_HEAP_NODE_SQLITE_TAG_STORE_OBJECT,
     /** node:fs/promises FileHandle instances. See runtime/node_fs_object.h. */
     MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT,
     /** Handles to C library resources. See runtime/mal_ffi.c. */

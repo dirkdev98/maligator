@@ -5534,6 +5534,9 @@ static inline bool mal_ic_builtin_storage_receiver(MalHeapType type) {
         case MAL_HEAP_NODE_ZLIB_OBJECT:
         case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
         case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
+        case MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT:
+        case MAL_HEAP_NODE_SQLITE_SESSION_OBJECT:
+        case MAL_HEAP_NODE_SQLITE_TAG_STORE_OBJECT:
         case MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT:
             return true;
         default:
