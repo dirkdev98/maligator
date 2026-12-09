@@ -568,6 +568,9 @@ struct MalH2Session {
     MalHpackDecoder *decoder;
     MalHpackEncoder *encoder;
     u32 max_header_block;
+    /* The last header list limit we stated, or the unadvertised default. */
+    u32 max_header_list;
+    bool header_list_advertised;
 
     H2Stream *buckets[H2_STREAM_BUCKETS];
     usize stream_count;
@@ -624,12 +627,12 @@ MalH2Options mal_h2_default_options(bool server) {
     MalH2Settings settings = mal_h2_default_settings();
     settings.enable_push = 0;
     settings.max_concurrent_streams = server ? 100 : MAL_H2_UNLIMITED;
-    settings.max_header_list_size = 64 * 1024;
     return (MalH2Options) {
         .server = server,
         .settings = settings,
         .connection_window = MAL_H2_DEFAULT_WINDOW,
         .max_header_block = 256 * 1024,
+        .max_header_list = 64 * 1024,
     };
 }
 
@@ -833,6 +836,12 @@ static bool h2_write_settings(MalH2Session *session, const MalH2Settings *settin
         length += 6;
     }
     if (!h2_frame(session, H2_SETTINGS, 0, 0, payload, length)) return false;
+    // The stated limit binds our own decoding at once, so a lowered limit never waits
+    // for the peer's acknowledgement.
+    if (mask & (1u << MAL_H2_SETTING_MAX_HEADER_LIST_SIZE)) {
+        session->max_header_list = settings->max_header_list_size;
+        session->header_list_advertised = true;
+    }
     H2PendingSettings *pending = calloc(1, sizeof(*pending));
     if (pending == nullptr) return false;
     pending->settings = *settings;
@@ -887,6 +896,7 @@ MalH2Session *mal_h2_session_new(const MalH2Options *options) {
     session->receive_target = options->connection_window < MAL_H2_DEFAULT_WINDOW
         ? MAL_H2_DEFAULT_WINDOW : options->connection_window;
     session->max_header_block = options->max_header_block;
+    session->max_header_list = options->max_header_list;
     session->decoder = mal_hpack_decoder_new(options->settings.header_table_size);
     session->encoder = mal_hpack_encoder_new(4096);
     MalH2Settings settings = options->settings;
@@ -1142,8 +1152,8 @@ static bool h2_finish_block(MalH2Session *session) {
     MalH2Field *fields = nullptr;
     usize count = 0;
     bool oversized = false;
-    u32 limit = session->local.max_header_list_size;
-    if (!mal_hpack_decode(session->decoder, session->block, session->block_length, limit, &fields, &count, &oversized))
+    if (!mal_hpack_decode(session->decoder, session->block, session->block_length, session->max_header_list, &fields,
+            &count, &oversized))
         return h2_connection_error(session, MAL_H2_COMPRESSION_ERROR, "header block decoding failed");
     session->block_length = 0;
     if (type == H2_PUSH_PROMISE) {
@@ -1203,8 +1213,11 @@ static bool h2_finish_block(MalH2Session *session) {
         return h2_stream_error(session, stream_id, MAL_H2_STREAM_CLOSED, "HEADERS after END_STREAM");
     }
     if (oversized) {
+        // Node refuses a list past its unadvertised default as REFUSED_STREAM, and one
+        // past a limit it stated as ENHANCE_YOUR_CALM.
         free(fields);
-        return h2_stream_error(session, stream_id, MAL_H2_PROTOCOL_ERROR, "header list too large");
+        return h2_stream_error(session, stream_id,
+            session->header_list_advertised ? MAL_H2_ENHANCE_YOUR_CALM : MAL_H2_REFUSED_STREAM, "header list too large");
     }
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_HEADERS, stream_id);
     if (event == nullptr) {

@@ -641,6 +641,7 @@ static MalValue node_tls_new_socket(MalVm *vm, MalValue prototype) {
     mal_intrinsic_define_data(vm, socket, "secureConnecting", mal_value_new_boolean(true), TLS_VISIBLE);
     mal_intrinsic_define_data(vm, socket, "authorized", mal_value_new_boolean(false), TLS_VISIBLE);
     mal_intrinsic_define_data(vm, socket, "authorizationError", mal_value_new_null(), TLS_VISIBLE);
+    mal_intrinsic_define_data(vm, socket, "servername", mal_value_new_null(), TLS_VISIBLE);
     mal_gc_unroot(&root);
     return wrapper.value;
 }
@@ -829,7 +830,7 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    mal_node_net_tls_identity(roots[6], roots[0], roots[2]);
+    mal_node_net_tls_identity(roots[6], roots[0], roots[2], !omit_sni);
     MalValue result = roots[6];
     mal_gc_unroot(&root);
     return result;

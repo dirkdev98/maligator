@@ -1278,11 +1278,6 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       Node passes the raw socket. https.Server needs 'connection' and TLSSocket-like
       sockets for 'tlsClientError'.
 
-- [ ] net and tls: emit a socket's `close` only after it is destroyed, as Node does.
-      node:http2 saw `close` while `destroyed` was still false and the writable side
-      had ended; its flush guards against that, but the ordering belongs in the
-      socket layer.
-
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.
 
@@ -1309,20 +1304,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       native HTTP client. `undici.fetch` also calls `performance.markResourceTiming`,
       which is missing.
 
-- [ ] node:http2: advertise `maxHeaderListSize` only when the user sets it, as Node
-      does, while still refusing oversized header lists per stream with code 7. The
-      host advertises and enforces the same 64 KiB default, so `remoteSettings`
-      shows 65535 where Node shows 4294967295. `Http2Stream#close()` destroys the
-      stream at once; in Node, `destroyed` stays false until the session reports the
-      stream closed.
-
-- [ ] tls: give `tls.connect` sockets `servername`. node:http2's `originSet` falls
-      back to the remote address without it.
-
-- [ ] fetch over HTTP/2: check whether a request whose DNS lookup finishes after its
-      connection reached the peer's stream limit misses the queue. http2-load's
-      "queues requests at the server's stream limit" failed twice under heavy load
-      and passed 50 of 50 runs on an idle export.
+- [ ] streams: emit 'finish' when a Writable's `_final` completed before `destroy()`,
+      as Node 26 does ('finish' with `destroyed` true, then 'close').
+      Http2Stream#close() shows it; Node also emits 'end' there after the stream is
+      destroyed.
 
 - [ ] errors: use V8's TypeError messages for property reads on null or undefined
       ("Cannot read properties of undefined (reading 'x')") and for iterating a

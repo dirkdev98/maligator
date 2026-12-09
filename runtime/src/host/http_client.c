@@ -624,7 +624,8 @@ void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddr
         client->attempts = calloc(count, sizeof(*client->attempts));
         if (client->attempts == nullptr) { client_fail(client, "Failed to allocate HTTP connection attempts"); return; }
     }
-    if (h2_join(client)) return;
+    // A parked exchange connects with these addresses only if its leader releases it.
+    if (client->h2_parked || h2_join(client)) return;
     client_connect_next(client);
 }
 
@@ -1553,6 +1554,18 @@ static MalHttp2Connection *h2_find(MalHttpClient *client) {
 }
 
 static void h2_attach(MalHttp2Connection *conn, MalHttpClient *client) {
+    // The exchange no longer needs its own lookup. A JS lookup kept the loop alive
+    // in its place, so the exchange now retains the work itself.
+    if (client->awaiting_addresses) {
+        client->awaiting_addresses = false;
+        if (client->resolution != nullptr) {
+            client->resolution->client = nullptr;
+            mal_dns_cancel(client->host, client->resolution->operation);
+            client->resolution = nullptr;
+        }
+        if (!client->retained_work && !client->read_op.unreferenced)
+            client->retained_work = mal_reactor_retain_work(&client->host->reactor);
+    }
     // An exchange whose lookup finished late still queues behind earlier ones.
     MalHttpClient **link = &conn->clients;
     while (*link != nullptr && (*link)->sequence < client->sequence) link = &(*link)->h2_next;
@@ -1567,9 +1580,12 @@ static void h2_attach(MalHttp2Connection *conn, MalHttpClient *client) {
     h2_kick(conn);
 }
 
+/* A leader is still resolving or already connecting; either way its connection is
+ * the one the origin's exchanges share. */
 static bool h2_park(MalHttpClient *client) {
     for (MalHttpClient *leader = client->host->http_clients; leader != nullptr; leader = leader->next) {
-        if (leader == client || !leader->h2_offered || leader->h2_parked || leader->fd < 0 || !leader->keep_alive
+        if (leader == client || !leader->h2_offered || leader->h2_parked
+            || (leader->fd < 0 && !leader->awaiting_addresses) || !leader->keep_alive
             || leader->port != client->port || strcmp(leader->host_name, client->host_name) != 0
             || !client->tls_operations->can_reuse(client->tls, leader->tls))
             continue;
@@ -1596,6 +1612,18 @@ static void h2_release_followers(MalHttpClient *leader) {
     }
 }
 
+static void h2_attach_followers(MalHttp2Connection *conn, MalHttpClient *leader) {
+    while (leader->h2_followers != nullptr) {
+        MalHttpClient *follower = leader->h2_followers;
+        leader->h2_followers = follower->h2_next;
+        follower->h2_parked = false;
+        follower->h2_leader = nullptr;
+        follower->h2_offered = false;
+        client_release_tls(follower);
+        h2_attach(conn, follower);
+    }
+}
+
 /* Before connecting, an exchange that offered h2 joins its origin's pooled
  * connection, or waits for the one another exchange is establishing. */
 static bool h2_join(MalHttpClient *client) {
@@ -1605,6 +1633,8 @@ static bool h2_join(MalHttpClient *client) {
     client_release_tls(client);
     client->h2_offered = false;
     h2_attach(shared, client);
+    // A leader whose lookup ended after another exchange pooled the origin brings its waiters.
+    h2_attach_followers(shared, client);
     return true;
 }
 
@@ -1615,7 +1645,9 @@ static void h2_unpark(MalHttpClient *client) {
         client_connect_next(client);
         return;
     }
-    // Only an IP literal parks without resolved addresses.
+    // Its own lookup connects it once it ends.
+    if (client->awaiting_addresses) return;
+    // Only an IP literal parks without resolved addresses or a running lookup.
     struct sockaddr_storage address;
     socklen_t address_length;
     if (!mal_net_parse_ip(client->host_name, client->port, &address, &address_length)) {
@@ -1700,15 +1732,7 @@ static void h2_adopt(MalHttpClient *client) {
     conn->clients = client;
     client->h2 = conn;
     client->h2_next = nullptr;
-    while (client->h2_followers != nullptr) {
-        MalHttpClient *follower = client->h2_followers;
-        client->h2_followers = follower->h2_next;
-        follower->h2_parked = false;
-        follower->h2_leader = nullptr;
-        follower->h2_offered = false;
-        client_release_tls(follower);
-        h2_attach(conn, follower);
-    }
+    h2_attach_followers(conn, client);
     // The server may have sent its SETTINGS in the flight that ended the handshake.
     // A protocol error surfaces as a connection error event.
     if (client->read_length != 0)
@@ -2267,6 +2291,13 @@ byte *mal_http_client_encode_head(const byte *request_head, usize request_head_l
     return head_bytes;
 }
 
+/* An exchange that offered h2 waits behind its origin's leader from its start rather
+ * than from the end of its own lookup, so a slow lookup cannot reorder the streams
+ * the shared connection opens. The lookup still runs in case the leader releases it. */
+static void client_queue_behind_leader(MalHttpClient *client) {
+    if (client->h2_offered && client->keep_alive) (void) h2_park(client);
+}
+
 static bool client_queue_head(MalHttpClient *client, const byte *request_head, usize request_head_len,
     i64 content_length, bool keep_alive) {
     MalHttpClientWireWrite *head = calloc(1, sizeof(*head));
@@ -2394,8 +2425,10 @@ static bool client_start(
         client->awaiting_addresses = true;
         mal_reactor_release_work(&host->reactor);
         client->retained_work = false;
+        client_queue_behind_leader(client);
     } else {
         client->awaiting_addresses = true;
+        client_queue_behind_leader(client);
         MalHttpClientDns *resolution = calloc(1, sizeof(*resolution));
         if (resolution == nullptr) goto fail_linked;
         char service[6];

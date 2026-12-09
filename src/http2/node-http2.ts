@@ -824,6 +824,8 @@ class SessionCore {
 	readonly sending = new Set<StreamCore>();
 	/** Client requests that wait for the connection or for stream capacity. */
 	waiting: Array<StreamCore> = [];
+	/** Streams reset by `close()`; each closes once its RST_STREAM is written. */
+	readonly resetting = new Set<StreamCore>();
 	connecting: boolean;
 	closed = false;
 	destroyed = false;
@@ -855,7 +857,13 @@ class SessionCore {
 		this.server = server;
 		this.socket = socket;
 		const local: Settings = { ...getDefaultSettings(), ...options.settings };
-		if (options.settings?.maxHeaderSize === undefined) delete local.maxHeaderSize;
+		// As in Node, a header list limit is advertised only when the user sets one;
+		// the host enforces its own default without stating it.
+		if (options.settings?.maxHeaderSize === undefined) {
+			delete local.maxHeaderSize;
+			if (options.settings?.maxHeaderListSize === undefined)
+				delete local.maxHeaderListSize;
+		}
 		if (server) delete local.enablePush;
 		this.handle = openHandle(server, packSettings(settingEntries(local)), 65535);
 		this.localSettings = unpackHandleSettings(this.handle, false);
@@ -900,6 +908,11 @@ class SessionCore {
 			stream.send();
 		}
 		this.flush();
+		// Node destroys a stream reset by close() only once the session reports it closed.
+		for (const stream of this.resetting) {
+			this.resetting.delete(stream);
+			stream.onClosed(stream.rstCode);
+		}
 		// Submissions queue events too, such as a stream closing once both ends finish.
 		const events = receive(this.handle, undefined);
 		if (events !== undefined) {
@@ -919,15 +932,10 @@ class SessionCore {
 	}
 
 	flush(): void {
-		// The socket's writable side can end before its close reaches the session, as
-		// when the peer ends the connection first; writing then throws.
-		if (
-			this.handle === 0 ||
-			this.connecting ||
-			this.socket.destroyed ||
-			!this.socket.writable
-		)
-			return;
+		// Output after the socket's writable side ended, as when the peer ends the
+		// connection first, has nowhere to go: the write would destroy the socket with
+		// ERR_STREAM_WRITE_AFTER_END before its close reaches the session.
+		if (this.handle === 0 || this.connecting || !this.socket.writable) return;
 		for (;;) {
 			const bytes = takeOutput(this.handle);
 			if (bytes === undefined) return;
@@ -951,7 +959,7 @@ class SessionCore {
 	openWaiting(): void {
 		while (this.waiting.length > 0 && this.query(QUERY_CAN_OPEN) === 1) {
 			const stream = this.waiting.shift()!;
-			if (stream.owner.destroyed) continue;
+			if (stream.owner.destroyed || stream.closed) continue;
 			stream.open();
 		}
 	}
@@ -1503,6 +1511,8 @@ class StreamCore {
 	localEnded = false;
 	remoteEnded = false;
 	closed = false;
+	/** Closed with NO_ERROR while ending: queued DATA still goes out before the reset. */
+	draining = false;
 	aborted = false;
 	rstCode = NO_ERROR;
 	headersSent = false;
@@ -1580,7 +1590,7 @@ class StreamCore {
 	}
 
 	final(callback: (error?: Error | null) => void): void {
-		if (this.localEnded || this.closed) {
+		if (this.localEnded || (this.closed && !this.draining)) {
 			callback();
 			return;
 		}
@@ -1636,7 +1646,7 @@ class StreamCore {
 			ending();
 			return;
 		}
-		if (!this.localEnded && !this.closed && this.id !== undefined)
+		if (!this.localEnded && (!this.closed || this.draining) && this.id !== undefined)
 			this.session.submit(OP_DATA, this.id, 1);
 		this.localEnded = true;
 		ending();
@@ -1709,6 +1719,14 @@ class StreamCore {
 		if (this.remoteEnded) return;
 		this.remoteEnded = true;
 		this.owner.push(null);
+	}
+
+	/** Sends RST_STREAM; the stream closes once the session wrote it. */
+	reset(code: number): void {
+		this.draining = false;
+		if (this.id !== undefined) this.session.submit(OP_RESET, this.id, code);
+		this.session.resetting.add(this);
+		this.session.schedule();
 	}
 
 	/** Marks the stream closed with `code`; the writable side ends with it. */
@@ -1840,9 +1858,16 @@ class Http2Stream extends Duplex {
 		if (typeof callback === "function") this.once("close", callback);
 		const core = this[kCore];
 		if (core.closed || this.destroyed) return;
+		const ending = this.writableEnded;
 		core.markClosed(code, true);
-		if (core.id !== undefined) core.session.submit(OP_RESET, core.id, code);
-		core.onClosed(code);
+		// Like Node, a stream that is already ending finishes its writes before a
+		// NO_ERROR reset.
+		if (ending && !this.writableFinished && code === NO_ERROR) {
+			core.draining = true;
+			this.once("finish", () => core.reset(code));
+		} else {
+			core.reset(code);
+		}
 	}
 
 	priority(): void {}
@@ -1879,7 +1904,7 @@ class Http2Stream extends Duplex {
 		callback: (error?: Error | null) => void,
 	): void {
 		const core = this[kCore];
-		if (core.closed) {
+		if (core.closed && !core.draining) {
 			callback();
 			return;
 		}
@@ -1920,6 +1945,15 @@ class Http2Stream extends Duplex {
 
 	protected beforeEnd(): void {}
 }
+
+// Node's `closed` reports whether the HTTP/2 stream closed, before the Duplex is
+// destroyed. Duplex declares it as a field, which a class accessor cannot override.
+Object.defineProperty(Http2Stream.prototype, "closed", {
+	configurable: true,
+	get(this: Http2Stream): boolean {
+		return this[kCore].closed;
+	},
+});
 
 class ClientHttp2Stream extends Http2Stream {
 	constructor(session: ClientHttp2Session, pushed: boolean) {

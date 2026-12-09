@@ -69,3 +69,5 @@ tests/native/http-assets.test.ts
 tests/native/http-watch-proxy.test.ts
 tests/native/fetch-client.test.ts
 tests/native/node-http2-stream-surface.test.ts
+tests/native/node-socket-lifecycle.test.ts
+tests/native/node-http2-stream-close.test.ts

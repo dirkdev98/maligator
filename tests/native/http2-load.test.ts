@@ -370,6 +370,7 @@ const variants: Array<Variant> = [];
 const fetchRuns: Array<FetchResults> = [];
 const clientRuns: Array<ClientResults> = [];
 const serverRuns: Array<ServerResults> = [];
+let lateLookup: { lookups: number; results: Array<Arrival> };
 let optOut: { fetch: string; http2: string };
 let identity: { identity: { authorized: boolean; subject: string } };
 
@@ -405,6 +406,7 @@ beforeAll(async () => {
 		);
 		serverRuns.push(await runServer(variant));
 	}
+	lateLookup = await run<typeof lateLookup>(compiled, ["late-lookup", limitedBase]);
 	optOut = await run<typeof optOut>(
 		compiled,
 		["versions", base, tls("localhost-cert.pem")],
@@ -568,6 +570,19 @@ describe.each(RUNS)("node:http2 server under load ($label)", ({ index }) => {
 	it("stops sending to a client that withholds its window", () => {
 		expect(results().stalled.sent).toBeLessThan(STALL_BOUND);
 		expect(results().slow).toEqual(pattern(SIZE));
+	});
+});
+
+describe("fetch over HTTP/2 with a late lookup", () => {
+	it("keeps a request whose lookup ends last in start order at the stream limit", () => {
+		const { lookups, results } = lateLookup;
+		expect(results.map((entry) => entry.n)).toEqual(
+			Array.from({ length: 8 }, (_, n) => n),
+		);
+		const arrived = results.map((entry) => entry.arrival);
+		expect(arrived).toEqual(arrived.toSorted((a, b) => a - b));
+		expect(new Set(results.map((entry) => entry.session)).size).toBe(1);
+		expect(lookups).toBeGreaterThan(1);
 	});
 });
 

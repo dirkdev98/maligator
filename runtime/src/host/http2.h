@@ -135,6 +135,9 @@ typedef struct MalH2Options {
     u32 connection_window;
     /* Upper bound on a received header block before decoding, in bytes. */
     u32 max_header_block;
+    /* The header list limit enforced until SETTINGS advertise one. A longer list
+     * is refused per stream; peers see no limit, as with Node's default. */
+    u32 max_header_list;
 } MalH2Options;
 
 MalH2Options mal_h2_default_options(bool server);

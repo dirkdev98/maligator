@@ -2,10 +2,12 @@
 // HTTP/2 under load and through connection lifecycle events, against the Node.js
 // servers in tests/native/http2-load.test.ts. Every mode prints one JSON line.
 //   fetch <base> <limited>      fetch: large bodies, cancellation, GOAWAY, closes, limits
+//   late-lookup <limited>       fetch: a request whose lookup ends last keeps its place
 //   versions <base> <ca>        the protocol fetch and node:http2 negotiate
 //   client <base> <limited> <ca> [cert key]   node:http2 connect: the same, plus mTLS
 //   server <key> <cert>         a node:http2 server: prints its port, serves until /shutdown
 import { createHash } from "node:crypto";
+import dns from "node:dns";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -211,6 +213,21 @@ async function viaFetch(base: string, limited: string) {
 		),
 	);
 	console.log(JSON.stringify(results));
+}
+
+/** The second request's lookup ends after the others reached the server's stream limit. */
+async function lateLookup(limited: string) {
+	const lookup = dns.lookup as (...args: Array<unknown>) => void;
+	let calls = 0;
+	(dns as { lookup: unknown }).lookup = (...args: Array<unknown>) => {
+		setTimeout(() => lookup(...args), calls++ === 1 ? 300 : 0);
+	};
+	const results = await Promise.all(
+		Array.from({ length: 8 }, (_, n) =>
+			settle(fetch(`${limited}/order?n=${n}`).then((r) => r.json())),
+		),
+	);
+	console.log(JSON.stringify({ lookups: calls, results }));
 }
 
 async function versions(base: string, caFile: string) {
@@ -436,6 +453,7 @@ async function server(keyFile: string, certFile: string) {
 
 const [mode, ...args] = process.argv.slice(2);
 if (mode === "fetch") await viaFetch(args[0]!, args[1]!);
+else if (mode === "late-lookup") await lateLookup(args[0]!);
 else if (mode === "versions") await versions(args[0]!, args[1]!);
 else if (mode === "client") await client(args[0]!, args[1]!, args[2]!, args[3], args[4]);
 else if (mode === "server") await server(args[0]!, args[1]!);
