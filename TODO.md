@@ -1298,10 +1298,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       so polyfills such as reflect-metadata only run with mutable primordials.
 
 - [ ] undici as an npm package (apns2, the Elasticsearch client): its HTTP/2 path
-      works. Add zstd to node:zlib (the `ZSTD_*` constants exist, the streams and
-      one-shot functions don't). Its HTTP/1 parser ships only as WebAssembly:
-      implement the WebAssembly JS API or resolve `undici` to a module backed by the
-      native HTTP client.
+      works. Its HTTP/1 parser ships only as WebAssembly: implement the WebAssembly
+      JS API or resolve `undici` to a module backed by the native HTTP client.
 
 - [ ] fetch: record a native fetch's resource timing entry once the consumer finishes
       reading the body, as Node does, instead of when the network body completes, and
@@ -1321,7 +1319,14 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       transport. dns.Resolver instances share the module's servers and lack the
       `timeout`/`tries` options and cancel(); queries send no EDNS0.
 
-- [ ] zlib zstd and the zip archive APIs.
+- [ ] zlib: the zip archive APIs.
+
+- [ ] zlib: pass zlib's own data error messages ("incorrect header check"), as Node
+      does, instead of "invalid compressed data". Decide whether the decoders-only
+      installer should provide the Fetch members like the other zlib installers.
+
+- [ ] fetch: decode stacked content codings such as `gzip, zstd`, and link only
+      libzstd's decoder for fetch (zstd decoding adds 82,768 B to a fetch program).
 
 - [ ] Give Node Event instances a prototype-only `isTrusted` descriptor while
       preserving the required own accessor for the web conformance host.
