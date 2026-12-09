@@ -76,6 +76,7 @@ export const IMPLICITLY_CALLED_METHOD_NAMES: ReadonlySet<string> = new Set([
 	"getName",
 	"getReader",
 	"getWriter",
+	"listenerCount",
 	"listeners",
 	"on",
 	"once",
