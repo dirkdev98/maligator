@@ -5110,7 +5110,11 @@ static void crypto_define_ascii(MalVm *vm, MalObject *object, const char *name, 
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
-static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key) {
+static void crypto_web_jwk_header(MalVm *vm, MalObject *jwk, MalValue web_key);
+
+/* A WebCrypto export passes its CryptoKey as `web_key`, which leads the JWK with Node's
+ * key_ops, ext and alg members; KeyObject exports pass undefined. */
+static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key, MalValue web_key) {
     static const char *const RSA_FIELDS[] = {"n", "e", "d", "p", "q", "dp", "dq", "qi"};
     static const char *const EC_FIELDS[] = {"x", "y", "d"};
     u32 kind = mal_pkey_kind(key);
@@ -5128,6 +5132,10 @@ static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key) {
     usize count = kind == MAL_PKEY_RSA ? (private_key ? 8 : 2) : (private_key ? 3 : 2);
     // Node orders EC members x, y, crv, d and OKP members crv, x, d.
     usize crv_before = kind == MAL_PKEY_RSA ? SIZE_MAX : kind == MAL_PKEY_ED25519 ? 0 : 2;
+    if (mal_value_is_object(web_key)) {
+        crypto_web_jwk_header(vm, jwk, web_key);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return roots[0]; }
+    }
     crypto_define_ascii(vm, jwk, "kty", kty);
     for (usize i = 0; i <= count; i++) {
         if (i == crv_before) crypto_define_ascii(vm, jwk, "crv", crv);
@@ -5159,7 +5167,7 @@ static MalValue mal_node_crypto_pkey_export(
     if (key == nullptr) return mal_value_new_undefined();
     bool private_key = mal_pkey_is_private(key);
     if (crypto_string_is(format, "jwk")) {
-        MalValue result = crypto_pkey_jwk(vm, key);
+        MalValue result = crypto_pkey_jwk(vm, key, mal_value_new_undefined());
         mal_pkey_free(key);
         return result;
     }
@@ -5629,7 +5637,7 @@ done:
 static MalValue crypto_generated_key(MalVm *vm, MalPkey *key, CryptoKeyEncoding encoding) {
     if (!encoding.encoded) return crypto_new_pkey_object(vm, key);
     if (encoding.jwk) {
-        MalValue value = crypto_pkey_jwk(vm, key);
+        MalValue value = crypto_pkey_jwk(vm, key, mal_value_new_undefined());
         mal_pkey_free(key);
         return value;
     }
@@ -6034,6 +6042,44 @@ static void crypto_web_sign_asym(MalVm *vm, MalValue promise, CryptoWebAsym algo
     mal_gc_unroot(&root);
 }
 
+/* The JWK `alg` registered for a CryptoKey's algorithm, or null when JWA names none. */
+static const char *crypto_web_jwk_alg(MalVm *vm, MalValue algorithm, bool *ok) {
+    CryptoWebAsym kind = crypto_web_asym(vm, algorithm, ok);
+    if (!*ok) return nullptr;
+    if (kind == CRYPTO_WEB_ED25519) return "Ed25519";
+    if (kind != CRYPTO_WEB_RSASSA && kind != CRYPTO_WEB_RSA_PSS) return nullptr;
+    MalNodeCryptoStateKind hash;
+    if (!crypto_web_param_hash(vm, algorithm, &hash)) {
+        *ok = vm->completion.kind != MAL_COMPLETION_THROW;
+        return nullptr;
+    }
+    static const char *const RS[] = {"RS1", "RS256", "RS384", "RS512"};
+    static const char *const PS[] = {"PS1", "PS256", "PS384", "PS512"};
+    usize index = hash == MAL_NODE_CRYPTO_SHA1 ? 0 : hash == MAL_NODE_CRYPTO_SHA256 ? 1
+        : hash == MAL_NODE_CRYPTO_SHA384 ? 2 : 3;
+    return kind == CRYPTO_WEB_RSASSA ? RS[index] : PS[index];
+}
+
+static void crypto_web_jwk_header(MalVm *vm, MalObject *jwk, MalValue web_key) {
+    MalValue roots[] = {web_key, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = true;
+    roots[1] = crypto_get(vm, web_key, "usages", &ok);
+    if (ok && mal_value_is_array_object(roots[1])) {
+        MalArrayObject *source = mal_value_to_array_object(roots[1]);
+        roots[2] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), source->elements,
+            source->elements == nullptr ? 0 : source->dense_count));
+        crypto_set(vm, mal_value_from_object(jwk), "key_ops", roots[2]);
+    }
+    if (ok) crypto_set(vm, mal_value_from_object(jwk), "ext", mal_value_new_boolean(true));
+    if (ok) roots[1] = crypto_get(vm, web_key, "algorithm", &ok);
+    const char *alg = ok ? crypto_web_jwk_alg(vm, roots[1], &ok) : nullptr;
+    if (alg != nullptr) crypto_define_ascii(vm, jwk, "alg", alg);
+    mal_gc_unroot(&root);
+}
+
 static MalValue mal_node_crypto_subtle_export_key(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
@@ -6076,21 +6122,10 @@ static MalValue mal_node_crypto_subtle_export_key(
         if (!ok) crypto_settle_with_completion(vm, roots[0]);
         else crypto_web_reject_dom(vm, roots[0], "key is not extractable", "InvalidAccessError");
     } else if (crypto_string_is(format, "jwk")) {
-        roots[1] = crypto_pkey_jwk(vm, key);
+        roots[1] = crypto_pkey_jwk(vm, key, key_value);
         mal_pkey_free(key);
-        MalValue usages = crypto_get(vm, key_value, "usages", &ok);
-        if (mal_value_is_array_object(usages)) {
-            MalArrayObject *source = mal_value_to_array_object(usages);
-            MalValue copied = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), source->elements,
-                source->elements == nullptr ? 0 : source->dense_count));
-            MalRootSpan copied_root;
-            mal_gc_root(&copied_root, &copied, 1);
-            crypto_set(vm, roots[1], "key_ops", copied);
-            mal_gc_unroot(&copied_root);
-        }
-        crypto_set(vm, roots[1], "ext", mal_value_new_boolean(true));
-        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) crypto_settle_with_completion(vm, roots[0]);
+        else mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[1]);
     } else if (crypto_string_is(format, "raw") && !mal_pkey_is_private(key) && mal_pkey_kind(key) != MAL_PKEY_RSA) {
         u8 point[97];
         usize length = 0;
@@ -6151,6 +6186,18 @@ static bool crypto_web_usage_has(MalValue usages, const char *name) {
     return false;
 }
 
+/* Whether every entry of `usages` is `first` or `second`. */
+static bool crypto_web_usages_within(MalValue usages, const char *first, const char *second) {
+    if (!mal_value_is_array_object(usages)) return true;
+    MalArrayObject *array = mal_value_to_array_object(usages);
+    for (u32 i = 0; i < mal_array_object_length(array); i++) {
+        MalValue entry;
+        if (!mal_array_object_dense_get(array, i, &entry)) return false;
+        if (!crypto_string_is(entry, first) && !crypto_string_is(entry, second)) return false;
+    }
+    return true;
+}
+
 static void crypto_web_split_usages(MalVm *vm, MalValue public_key, MalValue private_key, MalValue usages) {
     MalValue roots[] = {public_key, private_key, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -6171,18 +6218,148 @@ static void crypto_web_split_usages(MalVm *vm, MalValue public_key, MalValue pri
     mal_gc_unroot(&root);
 }
 
+static MalValue crypto_web_empty_array(MalVm *vm) {
+    return mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
+}
+
+/* Fulfills `promise` with a CryptoKeyPair made from both handles (consumed), or rejects. */
+static void crypto_web_settle_pair(MalVm *vm, MalValue promise, MalPkey *public_key, MalPkey *private_key,
+    CryptoWebAsym algorithm, MalNodeCryptoStateKind hash, bool extractable, MalValue usages) {
+    MalValue roots[] = {promise, usages, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    // Node splits the requested usages: verify on the public key, sign on the private one.
+    roots[2] = crypto_web_asym_key(vm, public_key, algorithm, hash, true, crypto_web_empty_array(vm));
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        roots[3] = crypto_web_asym_key(vm, private_key, algorithm, hash, extractable, crypto_web_empty_array(vm));
+    } else {
+        mal_pkey_free(private_key);
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        crypto_settle_with_completion(vm, roots[0]);
+    } else {
+        crypto_web_split_usages(vm, roots[2], roots[3], roots[1]);
+        roots[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        crypto_set(vm, roots[4], "publicKey", roots[2]);
+        crypto_set(vm, roots[4], "privateKey", roots[3]);
+        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[4]);
+    }
+    mal_gc_unroot(&root);
+}
+
+/* The generateKeyPair worker callback: slot 0 holds the promise, slot 1 the usages and
+ * slot 2 the packed algorithm, hash and extractable flag. */
+static MalValue crypto_web_rsa_generated(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt;
+    const MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
+    MalValue roots[] = {mal_native_function_object_get_slot(function, 0),
+        mal_native_function_object_get_slot(function, 1)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    u32 packed = (u32) mal_ops_number_as_f64(mal_native_function_object_get_slot(function, 2));
+    MalPkey *public_key = argc > 2 && mal_value_is_nil(args[0]) ? crypto_pkey_from_object(args[1]) : nullptr;
+    MalPkey *private_key = public_key != nullptr ? crypto_pkey_from_object(args[2]) : nullptr;
+    if (private_key == nullptr) {
+        mal_pkey_free(public_key);
+        crypto_web_reject_dom(vm, roots[0], "Key generation failed", "OperationError");
+    } else {
+        crypto_web_settle_pair(vm, roots[0], public_key, private_key, (CryptoWebAsym) (packed & 0xff),
+            (MalNodeCryptoStateKind) ((packed >> 8) & 0xff), (packed >> 16) != 0, roots[1]);
+    }
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+/* RSA generation takes long enough to run on the blocking-work pool, as generateKeyPair does. */
+static void crypto_web_generate_rsa(MalVm *vm, MalValue promise, MalValue parameters, CryptoWebAsym algorithm,
+    bool extractable, MalValue usages) {
+    MalValue roots[] = {promise, usages, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = true;
+    u32 modulus_bits = 0;
+    MalNodeCryptoStateKind hash = MAL_NODE_CRYPTO_SHA256;
+    MalBufferSourceSpan exponent = {0};
+    roots[2] = crypto_get(vm, parameters, "modulusLength", &ok);
+    if (ok) ok = crypto_web_uint32(vm, roots[2], &modulus_bits);
+    if (ok) roots[3] = crypto_get(vm, parameters, "publicExponent", &ok);
+    if (ok && !mal_value_is_typed_array_object(roots[3])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The \"publicExponent\" member must be a Uint8Array");
+        ok = false;
+    }
+    if (!ok) { crypto_settle_with_completion(vm, roots[0]); goto done; }
+    if (!crypto_web_param_hash(vm, parameters, &hash)) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) crypto_settle_with_completion(vm, roots[0]);
+        else crypto_web_reject_dom(vm, roots[0], "Unrecognized hash", "NotSupportedError");
+        goto done;
+    }
+    if (!crypto_web_usages_within(roots[1], "sign", "verify")) {
+        crypto_web_reject_dom(vm, roots[0], "Unsupported key usage for an RSA key", "SyntaxError");
+        goto done;
+    }
+    if (!crypto_web_usage_has(roots[1], "sign")) {
+        crypto_web_reject_dom(vm, roots[0], "Usages cannot be empty when creating a key.", "SyntaxError");
+        goto done;
+    }
+    // Hash normalization may run user getters that detach the exponent's buffer.
+    u64 public_exponent = 0;
+    if (mal_buffer_source_span(roots[3], &exponent) != MAL_BUFFER_SOURCE_SPAN_OK) exponent.length = 0;
+    for (usize i = 0; i < exponent.length && public_exponent <= UINT32_MAX; i++) {
+        public_exponent = (public_exponent << 8) | (u8) exponent.data[i];
+    }
+    if (public_exponent < 3 || public_exponent > UINT32_MAX || public_exponent % 2 == 0) {
+        crypto_web_reject_dom(vm, roots[0], "Bad public exponent", "OperationError");
+        goto done;
+    }
+    if (modulus_bits < 1024 || modulus_bits > 8192 || modulus_bits % 8 != 0) {
+        crypto_web_reject_dom(vm, roots[0], "Unsupported modulus length", "OperationError");
+        goto done;
+    }
+    if (!crypto_require_host(vm)) { crypto_settle_with_completion(vm, roots[0]); goto done; }
+    CryptoKeyPairJob *job = calloc(1, sizeof(*job));
+    if (job == nullptr) { mal_vm_throw_allocation_error(vm); crypto_settle_with_completion(vm, roots[0]); goto done; }
+    job->kind = MAL_PKEY_RSA;
+    job->modulus_bits = modulus_bits;
+    job->public_exponent = (u32) public_exponent;
+    MalValue slots[] = {roots[0], roots[1],
+        mal_ops_number_value((f64) ((u32) algorithm | ((u32) hash << 8) | ((u32) extractable << 16)))};
+    roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "generateKey"), 3, crypto_web_rsa_generated, slots, countof(slots)));
+    MalNodeCryptoAsync *state = crypto_async_new(vm, CRYPTO_ASYNC_KEY_PAIR, roots[2]);
+    MalBlockingWorkReservation reservation = {0};
+    MalHostHandle operation = 0;
+    if (state == nullptr
+        || !mal_blocking_work_reserve(mal_host(vm), sizeof(*job), &reservation)
+        || !mal_blocking_work_start(mal_host(vm), crypto_key_pair_run, job, crypto_key_pair_free,
+            &reservation, &operation, false)) {
+        mal_blocking_work_reservation_release(&reservation);
+        crypto_key_pair_free(job);
+        free(state);
+        crypto_web_reject_dom(vm, roots[0], "Key generation could not be scheduled", "OperationError");
+    } else {
+        crypto_async_link(state, operation);
+    }
+done:
+    mal_gc_unroot(&root);
+}
+
 static MalValue mal_node_crypto_subtle_generate_key(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
     MalValue parameters = argc > 0 ? args[0] : mal_value_new_undefined();
-    MalValue roots[] = {crypto_new_promise(vm), mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined()};
+    MalValue roots[] = {crypto_new_promise(vm), argc > 2 ? args[2] : mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool ok = true;
+    bool extractable = argc > 1 && mal_value_is_truthy(args[1]);
     CryptoWebAsym algorithm = crypto_web_asym(vm, parameters, &ok);
     u32 kind = MAL_PKEY_ED25519;
-    if (algorithm == CRYPTO_WEB_ECDSA) {
+    if (ok && algorithm == CRYPTO_WEB_ECDSA) {
         MalValue curve = crypto_get(vm, parameters, "namedCurve", &ok);
         kind = crypto_string_is(curve, "P-384") ? MAL_PKEY_EC_P384
             : crypto_string_is(curve, "P-256") ? MAL_PKEY_EC_P256 : 0;
@@ -6191,6 +6368,8 @@ static MalValue mal_node_crypto_subtle_generate_key(
     MalPkey *public_key = nullptr;
     if (!ok) {
         crypto_settle_with_completion(vm, roots[0]);
+    } else if (algorithm == CRYPTO_WEB_RSASSA || algorithm == CRYPTO_WEB_RSA_PSS) {
+        crypto_web_generate_rsa(vm, roots[0], parameters, algorithm, extractable, roots[1]);
     } else if ((algorithm != CRYPTO_WEB_ECDSA && algorithm != CRYPTO_WEB_ED25519) || kind == 0) {
         crypto_web_reject_dom(vm, roots[0], "Unrecognized algorithm name", "NotSupportedError");
     } else if (mal_pkey_generate(kind, 0, 0, &private_key) != MAL_PKEY_OK
@@ -6198,28 +6377,8 @@ static MalValue mal_node_crypto_subtle_generate_key(
         mal_pkey_free(private_key);
         crypto_web_reject_dom(vm, roots[0], "Key generation failed", "OperationError");
     } else {
-        MalValue usages = argc > 2 ? args[2] : mal_value_new_undefined();
-        bool extractable = argc > 1 && mal_value_is_truthy(args[1]);
-        // Node splits the requested usages: verify on the public key, sign on the private one.
-        roots[1] = crypto_web_asym_key(vm, public_key, algorithm, MAL_NODE_CRYPTO_SHA256, true,
-            mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0)));
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            roots[2] = crypto_web_asym_key(vm, private_key, algorithm, MAL_NODE_CRYPTO_SHA256, extractable,
-                mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
-                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0)));
-        } else {
-            mal_pkey_free(private_key);
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            crypto_settle_with_completion(vm, roots[0]);
-        } else {
-            crypto_web_split_usages(vm, roots[1], roots[2], usages);
-            roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
-            crypto_set(vm, roots[3], "publicKey", roots[1]);
-            crypto_set(vm, roots[3], "privateKey", roots[2]);
-            mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[3]);
-        }
+        crypto_web_settle_pair(vm, roots[0], public_key, private_key, algorithm, MAL_NODE_CRYPTO_SHA256,
+            extractable, roots[1]);
     }
     mal_gc_unroot(&root);
     return roots[0];

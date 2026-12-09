@@ -31,7 +31,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe.each(["compiled", "interpreted"] as const)(
 	"RSA generation in %s code",
 	(backend) => {
-		it.each(["sync", "async", "invalid", "node-import"])(
+		it.each(["sync", "async", "invalid", "node-import", "webcrypto"])(
 			"handles %s generation",
 			(selection) => {
 				for (const stress of [{}, STRESS_ENV])

@@ -123,6 +123,69 @@ if (selection === "sync") {
 			},
 		);
 	});
+} else if (selection === "webcrypto") {
+	const { subtle } = globalThis.crypto;
+	const message = new TextEncoder().encode("generated RSA key");
+	const publicExponent = new Uint8Array([1, 0, 1]);
+	for (const [name, hash, alg, signParams] of [
+		["RSASSA-PKCS1-v1_5", "SHA-256", "RS256", { name: "RSASSA-PKCS1-v1_5" }],
+		["RSA-PSS", "SHA-384", "PS384", { name: "RSA-PSS", saltLength: 48 }],
+	]) {
+		const storage = new AsyncLocalStorage();
+		const pending = storage.run("web-generation", () =>
+			subtle.generateKey({ name, modulusLength: 2048, publicExponent, hash }, true, [
+				"sign",
+				"verify",
+			]),
+		);
+		const { publicKey, privateKey } = await pending;
+		assert.equal(publicKey.type, "public");
+		assert.equal(privateKey.type, "private");
+		assert.equal(publicKey.extractable, true);
+		assert.deepEqual(publicKey.usages, ["verify"]);
+		assert.deepEqual(privateKey.usages, ["sign"]);
+		assert.equal(publicKey.algorithm.name, name);
+		assert.equal(publicKey.algorithm.modulusLength, 2048);
+		assert.deepEqual([...publicKey.algorithm.publicExponent], [1, 0, 1]);
+		assert.equal(privateKey.algorithm.hash.name, hash);
+		const signature = await subtle.sign(signParams, privateKey, message);
+		assert.equal(await subtle.verify(signParams, publicKey, signature, message), true);
+		const jwk = await subtle.exportKey("jwk", privateKey);
+		assert.equal(jwk.kty, "RSA");
+		assert.equal(jwk.alg, alg);
+		const imported = await subtle.importKey("jwk", jwk, { name, hash }, false, ["sign"]);
+		const again = await subtle.sign(signParams, imported, message);
+		assert.equal(await subtle.verify(signParams, publicKey, again, message), true);
+		const spki = await subtle.exportKey("spki", publicKey);
+		assert.equal(
+			createPublicKey({ key: Buffer.from(spki), format: "der", type: "spki" })
+				.asymmetricKeyDetails.modulusLength,
+			2048,
+		);
+	}
+	const hidden = await subtle.generateKey(
+		{ name: "RSASSA-PKCS1-v1_5", modulusLength: 1024, publicExponent, hash: "SHA-256" },
+		false,
+		["sign"],
+	);
+	assert.equal(hidden.privateKey.extractable, false);
+	assert.equal(hidden.publicKey.extractable, true);
+	assert.deepEqual(hidden.publicKey.usages, []);
+	const rejection = async (algorithm, usages, name) => {
+		await assert.rejects(subtle.generateKey(algorithm, true, usages), (error) => {
+			assert.equal(error.name, name);
+			return true;
+		});
+	};
+	const rsa = { name: "RSA-PSS", modulusLength: 1024, publicExponent, hash: "SHA-256" };
+	await rejection(rsa, ["verify"], "SyntaxError");
+	await rejection(rsa, ["sign", "encrypt"], "SyntaxError");
+	await rejection({ ...rsa, hash: "MD5" }, ["sign"], "NotSupportedError");
+	await rejection(
+		{ ...rsa, publicExponent: new Uint8Array([2]) },
+		["sign"],
+		"OperationError",
+	);
 } else {
 	throw new Error(`Unknown case: ${selection}`);
 }
