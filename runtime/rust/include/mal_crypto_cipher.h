@@ -1,5 +1,5 @@
 /*
- * mal_crypto_cipher.h - streaming AES-CBC/CTR/GCM and ChaCha20-Poly1305 for
+ * mal_crypto_cipher.h - streaming AES and Triple DES modes and ChaCha20-Poly1305 for
  * node:crypto's Cipheriv/Decipheriv (Rust backend, Cargo feature `node-crypto`).
  *
  * Contract:
@@ -30,15 +30,25 @@ enum {
     MAL_CIPHER_UNKNOWN = 6,
     MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH = 7,
     MAL_CIPHER_BUFFER_TOO_SMALL = 8,
+    MAL_CIPHER_INVALID_MESSAGE_LENGTH = 9,
 };
 
-/* Kinds 1-3 AES-128/192/256-CBC, 4-6 CTR, 7-9 GCM, 10 ChaCha20-Poly1305. */
+/* Kinds: 1-3 AES-128/192/256-CBC, 4-6 CTR, 7-9 GCM, 10 ChaCha20-Poly1305, 11-13 AES-ECB,
+ * 14-16 AES-CCM, 17-19 AES-CFB, 20-22 AES-CFB8, 23-25 AES-CFB1, 26-28 AES-OFB,
+ * 29-34 DES-EDE3 CBC, ECB, CFB, OFB, CFB8 and CFB1, 35-38 DES-EDE CBC, ECB, CFB and OFB.
+ * ECB takes an empty IV and CCM a 7 to 13 byte nonce. */
 typedef struct MalCipher MalCipher;
 
 size_t mal_cipher_state_size(void);
 int32_t mal_cipher_init(uint8_t *storage, size_t size, uint32_t kind, bool encrypt,
     const uint8_t *key, size_t key_len, const uint8_t *iv, size_t iv_len);
 int32_t mal_cipher_set_padding(MalCipher *cipher, bool padding);
+/* CCM only, before any data: the tag length (even, 4 to 16; 16 by default) and the message
+ * length, which must precede associated data. A length the nonce cannot count is
+ * MAL_CIPHER_INVALID_MESSAGE_LENGTH. CCM takes its message in one update(); a decryption
+ * whose tag does not match writes nothing and fails in final(). */
+int32_t mal_cipher_set_tag_length(MalCipher *cipher, size_t len);
+int32_t mal_cipher_set_message_length(MalCipher *cipher, uint64_t len);
 int32_t mal_cipher_set_aad(MalCipher *cipher, const uint8_t *aad, size_t len);
 int32_t mal_cipher_update(MalCipher *cipher, const uint8_t *input, size_t input_len,
     uint8_t *out, size_t out_cap, size_t *written);

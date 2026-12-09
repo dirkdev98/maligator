@@ -2114,6 +2114,8 @@ const crypto = exportsWithContracts(
 	[hostObject("Sign"), "createSign"],
 	[hostObject("Verify"), "createVerify"],
 	[hostObject("ECDH"), "createECDH"],
+	[hostObject("DiffieHellman"), "createDiffieHellman"],
+	[hostObject("DiffieHellmanGroup"), "createDiffieHellmanGroup", "getDiffieHellman"],
 	[hostObject("SecretKeyObject"), "createSecretKey"],
 	[hostObject("AsymmetricKeyObject"), "createPrivateKey", "createPublicKey"],
 	[installedObject("Crypto"), "webcrypto"],
@@ -2124,6 +2126,8 @@ const crypto = exportsWithContracts(
 			"Hmac",
 			"Cipheriv",
 			"Decipheriv",
+			"DiffieHellman",
+			"DiffieHellmanGroup",
 			"ECDH",
 			"Sign",
 			"Verify",
@@ -2131,7 +2135,8 @@ const crypto = exportsWithContracts(
 		] as const
 	).map((name) => [nativeConstructor(name), name] as const),
 	[returned(STRING), "randomUUID", "randomUUIDv7"],
-	[returned(BOOLEAN), "timingSafeEqual", "verify"],
+	[returned(BOOLEAN), "checkPrimeSync", "timingSafeEqual", "verify"],
+	[returned(OBJECT | BIGINT), "generatePrimeSync"],
 	[strings, "getCiphers", "getCurves", "getHashes"],
 	[returned(OBJECT | UNDEFINED), "diffieHellman", "getCipherInfo", "randomBytes"],
 	[
@@ -2154,6 +2159,7 @@ const crypto = exportsWithContracts(
 		"hkdfSync",
 		"randomFillSync",
 		"getRandomValues",
+		"secureHeapUsed",
 		"generateKeySync",
 		"generateKeyPairSync",
 	],
@@ -2171,6 +2177,8 @@ const crypto = exportsWithContracts(
 		"randomFill",
 		"generateKeyPair",
 		"generateKey",
+		"checkPrime",
+		"generatePrime",
 	],
 );
 withInputs(
@@ -2950,6 +2958,8 @@ export type HostObjectKind =
 	| "Sign"
 	| "Verify"
 	| "ECDH"
+	| "DiffieHellman"
+	| "DiffieHellmanGroup"
 	| "X509Certificate"
 	| "SecretKeyObject"
 	| "AsymmetricKeyObject"
@@ -4264,6 +4274,29 @@ export const HOST_OBJECT_RESULTS: {
 			],
 			[selected("return", { kind: "digest-encoding", argument: 2 }), "computeSecret"],
 			[hostObject("ECDH"), "setPrivateKey", "setPublicKey"],
+		),
+		DiffieHellman: exportsWithContracts(
+			[
+				selected("return", { kind: "digest-encoding", argument: 0 }),
+				"generateKeys",
+				"getGenerator",
+				"getPrime",
+				"getPublicKey",
+				"getPrivateKey",
+			],
+			[selected("return", { kind: "digest-encoding", argument: 2 }), "computeSecret"],
+			[hostObject("DiffieHellman"), "setPrivateKey", "setPublicKey"],
+		),
+		DiffieHellmanGroup: exportsWithContracts(
+			[
+				selected("return", { kind: "digest-encoding", argument: 0 }),
+				"generateKeys",
+				"getGenerator",
+				"getPrime",
+				"getPublicKey",
+				"getPrivateKey",
+			],
+			[selected("return", { kind: "digest-encoding", argument: 2 }), "computeSecret"],
 		),
 		X509Certificate: exportsWithContracts(
 			[returned(STRING), "toString", "toJSON"],

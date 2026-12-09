@@ -1084,10 +1084,10 @@ pub unsafe extern "C" fn mal_pkey_import_jwk(
 }
 
 /// ring's system randomness behind rand_core's traits, for RustCrypto key generation.
-struct SystemRng(SystemRandom);
+pub(crate) struct SystemRng(pub(crate) SystemRandom);
 
 #[derive(Debug)]
-struct SystemEntropyUnavailable;
+pub(crate) struct SystemEntropyUnavailable;
 
 impl core::fmt::Display for SystemEntropyUnavailable {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

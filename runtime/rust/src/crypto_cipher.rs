@@ -7,6 +7,7 @@
 
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit, KeyIvInit, StreamCipher};
 use aes::{Aes128, Aes192, Aes256};
+use des::{TdesEde2, TdesEde3};
 use chacha20::ChaCha20;
 use ghash::GHash;
 use poly1305::universal_hash::UniversalHash;
@@ -22,11 +23,14 @@ pub const MAL_CIPHER_INVALID_STATE: i32 = 5;
 pub const MAL_CIPHER_UNKNOWN: i32 = 6;
 pub const MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH: i32 = 7;
 pub const MAL_CIPHER_BUFFER_TOO_SMALL: i32 = 8;
+pub const MAL_CIPHER_INVALID_MESSAGE_LENGTH: i32 = 9;
 
 enum Block {
     A128(Aes128),
     A192(Aes192),
     A256(Aes256),
+    Ede3(TdesEde3),
+    Ede2(TdesEde2),
 }
 
 impl Block {
@@ -39,23 +43,45 @@ impl Block {
         }
     }
 
-    fn encrypt(&self, block: &mut [u8; 16]) {
-        let b = block.into();
+    fn new_des(key: &[u8]) -> Option<Block> {
+        match key.len() {
+            24 => TdesEde3::new_from_slice(key).ok().map(Block::Ede3),
+            16 => TdesEde2::new_from_slice(key).ok().map(Block::Ede2),
+            _ => None,
+        }
+    }
+
+    fn size(&self) -> usize {
         match self {
-            Block::A128(c) => c.encrypt_block(b),
-            Block::A192(c) => c.encrypt_block(b),
-            Block::A256(c) => c.encrypt_block(b),
+            Block::Ede3(_) | Block::Ede2(_) => 8,
+            _ => 16,
+        }
+    }
+
+    /// Encrypts the first `size()` bytes of `block`.
+    fn encrypt(&self, block: &mut [u8; 16]) {
+        match self {
+            Block::A128(c) => c.encrypt_block(block.into()),
+            Block::A192(c) => c.encrypt_block(block.into()),
+            Block::A256(c) => c.encrypt_block(block.into()),
+            Block::Ede3(c) => c.encrypt_block(half(block).into()),
+            Block::Ede2(c) => c.encrypt_block(half(block).into()),
         }
     }
 
     fn decrypt(&self, block: &mut [u8; 16]) {
-        let b = block.into();
         match self {
-            Block::A128(c) => c.decrypt_block(b),
-            Block::A192(c) => c.decrypt_block(b),
-            Block::A256(c) => c.decrypt_block(b),
+            Block::A128(c) => c.decrypt_block(block.into()),
+            Block::A192(c) => c.decrypt_block(block.into()),
+            Block::A256(c) => c.decrypt_block(block.into()),
+            Block::Ede3(c) => c.decrypt_block(half(block).into()),
+            Block::Ede2(c) => c.decrypt_block(half(block).into()),
         }
     }
+}
+
+fn half(block: &mut [u8; 16]) -> &mut [u8; 8] {
+    (&mut block[..8]).try_into().unwrap()
 }
 
 type Ctr128<C> = ctr::Ctr128BE<C>;
@@ -155,12 +181,15 @@ impl<H: UniversalHash> Mac<H> {
     }
 }
 
+/// A block-cipher mode with a feedback register; `pos` counts the keystream bytes used.
 enum Mode {
+    /// CBC, or ECB when `ecb` is set; both pad and buffer partial blocks.
     Cbc {
         block: Block,
         chain: [u8; 16],
         buffer: [u8; 16],
         buffered: usize,
+        ecb: bool,
     },
     Ctr(Ctr),
     Gcm {
@@ -172,6 +201,160 @@ enum Mode {
         stream: ChaCha20,
         mac: Mac<Poly1305>,
     },
+    /// Full-block CFB: the keystream is the encrypted previous ciphertext block.
+    Cfb {
+        block: Block,
+        feedback: [u8; 16],
+        keystream: [u8; 16],
+        pos: usize,
+    },
+    /// CFB with an 8-bit or 1-bit shift register.
+    CfbShift {
+        block: Block,
+        register: [u8; 16],
+        bits: u8,
+    },
+    Ofb {
+        block: Block,
+        keystream: [u8; 16],
+        pos: usize,
+    },
+    Ccm(Ccm),
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Cbc,
+    Ecb,
+    Cfb,
+    Cfb8,
+    Cfb1,
+    Ofb,
+    Ccm,
+}
+
+/// The mode and cipher of the kinds above 10, as mal_crypto_cipher.h numbers them.
+fn shape(kind: u32) -> Option<(Shape, bool)> {
+    use Shape::*;
+    Some(match kind {
+        11..=13 => (Ecb, false),
+        14..=16 => (Ccm, false),
+        17..=19 => (Cfb, false),
+        20..=22 => (Cfb8, false),
+        23..=25 => (Cfb1, false),
+        26..=28 => (Ofb, false),
+        29..=34 => ([Cbc, Ecb, Cfb, Ofb, Cfb8, Cfb1][(kind - 29) as usize], true),
+        35..=38 => ([Cbc, Ecb, Cfb, Ofb][(kind - 35) as usize], true),
+        _ => return None,
+    })
+}
+
+/// AES-CCM (RFC 3610) as OpenSSL runs it: the message length is fixed before the data,
+/// associated data arrives at most once and the message in a single update.
+struct Ccm {
+    block: Block,
+    nonce: [u8; 13],
+    nonce_len: usize,
+    tag_len: usize,
+    mac: [u8; 16],
+    message_len: Option<u64>,
+    started: bool,
+    aad_done: bool,
+    done: bool,
+    failed: bool,
+}
+
+impl Ccm {
+    /// The longest message the nonce's length field can count.
+    fn max_len(&self) -> u64 {
+        let width = 15 - self.nonce_len;
+        if width >= 8 {
+            u64::MAX
+        } else {
+            (1u64 << (8 * width)) - 1
+        }
+    }
+
+    fn start(&mut self, adata: bool, length: u64) {
+        let width = 15 - self.nonce_len;
+        let mut b0 = [0u8; 16];
+        b0[0] = (adata as u8) << 6 | (((self.tag_len - 2) / 2) as u8) << 3 | (width - 1) as u8;
+        b0[1..1 + self.nonce_len].copy_from_slice(&self.nonce[..self.nonce_len]);
+        b0[16 - width..].copy_from_slice(&length.to_be_bytes()[8 - width..]);
+        self.block.encrypt(&mut b0);
+        self.mac = b0;
+        self.started = true;
+    }
+
+    /// CBC-MACs `parts` as one section, zero-padded to a whole block.
+    fn absorb(&mut self, parts: &[&[u8]]) {
+        let mut filled = 0;
+        for &byte in parts.iter().flat_map(|part| part.iter()) {
+            self.mac[filled] ^= byte;
+            filled += 1;
+            if filled == 16 {
+                self.block.encrypt(&mut self.mac);
+                filled = 0;
+            }
+        }
+        if filled > 0 {
+            self.block.encrypt(&mut self.mac);
+        }
+    }
+
+    fn counter(&self, index: u64) -> [u8; 16] {
+        let width = 15 - self.nonce_len;
+        let mut block = [0u8; 16];
+        block[0] = (width - 1) as u8;
+        block[1..1 + self.nonce_len].copy_from_slice(&self.nonce[..self.nonce_len]);
+        block[16 - width..].copy_from_slice(&index.to_be_bytes()[8 - width..]);
+        self.block.encrypt(&mut block);
+        block
+    }
+
+    fn apply_ctr(&self, data: &mut [u8]) {
+        for (index, chunk) in data.chunks_mut(16).enumerate() {
+            let stream = self.counter(index as u64 + 1);
+            for (byte, key) in chunk.iter_mut().zip(stream.iter()) {
+                *byte ^= key;
+            }
+        }
+    }
+
+    fn tag(&self) -> [u8; 16] {
+        let mut tag = self.counter(0);
+        for (t, m) in tag.iter_mut().zip(self.mac.iter()) {
+            *t ^= m;
+        }
+        tag
+    }
+
+    fn set_aad(&mut self, aad: &[u8]) -> i32 {
+        if self.aad_done || self.done {
+            return MAL_CIPHER_INVALID_STATE;
+        }
+        self.aad_done = true;
+        if aad.is_empty() {
+            return MAL_CIPHER_OK;
+        }
+        self.start(true, self.message_len.unwrap_or(0));
+        let length = aad.len() as u64;
+        let mut prefix = [0u8; 10];
+        let prefix: &[u8] = if length < 0xff00 {
+            prefix[..2].copy_from_slice(&(length as u16).to_be_bytes());
+            &prefix[..2]
+        } else if length <= u32::MAX as u64 {
+            prefix[..2].copy_from_slice(&[0xff, 0xfe]);
+            prefix[2..6].copy_from_slice(&(length as u32).to_be_bytes());
+            &prefix[..6]
+        } else {
+            prefix[..2].copy_from_slice(&[0xff, 0xff]);
+            prefix[2..10].copy_from_slice(&length.to_be_bytes());
+            &prefix[..10]
+        };
+        self.absorb(&[prefix, aad]);
+        MAL_CIPHER_OK
+    }
 }
 
 pub struct MalCipher {
@@ -203,6 +386,85 @@ fn gcm_j0(iv: &[u8], h: &[u8; 16]) -> [u8; 16] {
     j0
 }
 
+/// The modes of kinds above 10.
+fn new_mode(kind: u32, key: &[u8], iv: &[u8]) -> Result<Mode, i32> {
+    let (shape, des) = shape(kind).ok_or(MAL_CIPHER_UNKNOWN)?;
+    let block = if des { Block::new_des(key) } else { Block::new(key) }.ok_or(MAL_CIPHER_INVALID_KEY)?;
+    let size = block.size();
+    let mut register = [0u8; 16];
+    match shape {
+        Shape::Ecb => {
+            if !iv.is_empty() {
+                return Err(MAL_CIPHER_INVALID_IV);
+            }
+        }
+        Shape::Ccm => {
+            if !(7..=13).contains(&iv.len()) {
+                return Err(MAL_CIPHER_INVALID_IV);
+            }
+            let mut nonce = [0u8; 13];
+            nonce[..iv.len()].copy_from_slice(iv);
+            return Ok(Mode::Ccm(Ccm {
+                block,
+                nonce,
+                nonce_len: iv.len(),
+                tag_len: 16,
+                mac: [0; 16],
+                message_len: None,
+                started: false,
+                aad_done: false,
+                done: false,
+                failed: false,
+            }));
+        }
+        _ => {
+            if iv.len() != size {
+                return Err(MAL_CIPHER_INVALID_IV);
+            }
+            register[..size].copy_from_slice(iv);
+        }
+    }
+    Ok(match shape {
+        Shape::Cbc | Shape::Ecb => Mode::Cbc {
+            block,
+            chain: register,
+            buffer: [0; 16],
+            buffered: 0,
+            ecb: matches!(shape, Shape::Ecb),
+        },
+        Shape::Cfb => Mode::Cfb {
+            block,
+            feedback: register,
+            keystream: [0; 16],
+            pos: 0,
+        },
+        Shape::Cfb8 | Shape::Cfb1 => Mode::CfbShift {
+            block,
+            register,
+            bits: if matches!(shape, Shape::Cfb8) { 8 } else { 1 },
+        },
+        Shape::Ofb => Mode::Ofb {
+            block,
+            keystream: register,
+            pos: 0,
+        },
+        Shape::Ccm => unreachable!(),
+    })
+}
+
+/// Shifts the first `size` bytes of `register` left by `bits` (1 or 8) and appends `value`'s low bits.
+fn shift_in(register: &mut [u8; 16], size: usize, bits: u8, value: u8) {
+    if bits == 8 {
+        register.copy_within(1..size, 0);
+        register[size - 1] = value;
+        return;
+    }
+    for i in 0..size {
+        let next = if i + 1 < size { register[i + 1] >> 7 } else { value & 1 };
+        register[i] = register[i] << 1 | next;
+    }
+}
+
 impl MalCipher {
     fn new(kind: u32, encrypt: bool, key: &[u8], iv: &[u8]) -> Result<MalCipher, i32> {
         let mode = match kind {
@@ -218,6 +480,7 @@ impl MalCipher {
                     chain,
                     buffer: [0; 16],
                     buffered: 0,
+                    ecb: false,
                 }
             }
             4..=6 => {
@@ -261,7 +524,7 @@ impl MalCipher {
                 );
                 Mode::Chacha { stream, mac }
             }
-            _ => return Err(MAL_CIPHER_UNKNOWN),
+            _ => new_mode(kind, key, iv)?,
         };
         Ok(MalCipher {
             mode,
@@ -284,6 +547,7 @@ impl MalCipher {
         match &mut self.mode {
             Mode::Gcm { mac, .. } => mac.absorb(aad),
             Mode::Chacha { mac, .. } => mac.absorb(aad),
+            Mode::Ccm(ccm) => return ccm.set_aad(aad),
             _ => return MAL_CIPHER_INVALID_STATE,
         }
         self.aad_len += aad.len() as u64;
@@ -302,6 +566,54 @@ impl MalCipher {
         }
     }
 
+    /// CCM processes its whole message at once. A failed decryption is not an error until
+    /// final(); its output is empty, as OpenSSL leaves it.
+    fn update_ccm(&mut self, input: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+        let encrypt = self.encrypt;
+        let Mode::Ccm(ccm) = &mut self.mode else {
+            return Err(MAL_CIPHER_INVALID_STATE);
+        };
+        let length = input.len() as u64;
+        if length > ccm.max_len() {
+            return Err(MAL_CIPHER_INVALID_MESSAGE_LENGTH);
+        }
+        if ccm.done || ccm.message_len.is_some_and(|expected| expected != length) {
+            if encrypt {
+                return Err(MAL_CIPHER_INVALID_STATE);
+            }
+            ccm.failed = true;
+            return Ok(0);
+        }
+        ccm.done = true;
+        if !ccm.started {
+            ccm.start(false, length);
+        }
+        let out = &mut out[..input.len()];
+        out.copy_from_slice(input);
+        if encrypt {
+            ccm.absorb(&[input]);
+            ccm.apply_ctr(out);
+            self.tag = ccm.tag();
+            return Ok(input.len());
+        }
+        ccm.apply_ctr(out);
+        ccm.absorb(&[out]);
+        let tag = ccm.tag();
+        let matches = self.tag_set
+            && self.expected_len == ccm.tag_len
+            && tag[..ccm.tag_len]
+                .iter()
+                .zip(&self.tag[..ccm.tag_len])
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        if !matches {
+            out.zeroize();
+            ccm.failed = true;
+            return Ok(0);
+        }
+        Ok(input.len())
+    }
+
     /// Writes at most `input.len() + 16` bytes.
     fn update(&mut self, input: &[u8], out: &mut [u8]) -> Result<usize, i32> {
         if self.finished {
@@ -309,6 +621,9 @@ impl MalCipher {
         }
         if out.len() < input.len() + 16 {
             return Err(MAL_CIPHER_BUFFER_TOO_SMALL);
+        }
+        if matches!(self.mode, Mode::Ccm(_)) {
+            return self.update_ccm(input, out);
         }
         self.begin_data();
         self.data_len += input.len() as u64;
@@ -320,11 +635,13 @@ impl MalCipher {
                 chain,
                 buffer,
                 buffered,
+                ecb,
             } => {
+                let size = block.size();
                 let total = *buffered + input.len();
-                let mut blocks = total / 16;
+                let mut blocks = total / size;
                 // A padded decrypt keeps its last whole block for final() to unpad.
-                if !encrypt && padding && total.is_multiple_of(16) && blocks > 0 {
+                if !encrypt && padding && total.is_multiple_of(size) && blocks > 0 {
                     blocks -= 1;
                 }
                 let mut consumed = 0usize;
@@ -333,13 +650,13 @@ impl MalCipher {
                     let mut current = [0u8; 16];
                     let from_buffer = *buffered;
                     current[..from_buffer].copy_from_slice(&buffer[..from_buffer]);
-                    let need = 16 - from_buffer;
-                    current[from_buffer..].copy_from_slice(&input[consumed..consumed + need]);
+                    let need = size - from_buffer;
+                    current[from_buffer..size].copy_from_slice(&input[consumed..consumed + need]);
                     consumed += need;
                     *buffered = 0;
-                    cbc_block(block, chain, &mut current, encrypt);
-                    out[written..written + 16].copy_from_slice(&current);
-                    written += 16;
+                    cbc_block(block, chain, &mut current, encrypt, *ecb);
+                    out[written..written + size].copy_from_slice(&current[..size]);
+                    written += size;
                 }
                 let rest = &input[consumed..];
                 buffer[*buffered..*buffered + rest.len()].copy_from_slice(rest);
@@ -373,6 +690,66 @@ impl MalCipher {
                 }
                 Ok(input.len())
             }
+            Mode::Cfb {
+                block,
+                feedback,
+                keystream,
+                pos,
+            } => {
+                let size = block.size();
+                for (byte, output) in input.iter().zip(out.iter_mut()) {
+                    if *pos == 0 {
+                        *keystream = *feedback;
+                        block.encrypt(keystream);
+                    }
+                    *output = byte ^ keystream[*pos];
+                    feedback[*pos] = if encrypt { *output } else { *byte };
+                    *pos = (*pos + 1) % size;
+                }
+                Ok(input.len())
+            }
+            Mode::CfbShift {
+                block,
+                register,
+                bits,
+            } => {
+                let size = block.size();
+                for (byte, output) in input.iter().zip(out.iter_mut()) {
+                    if *bits == 8 {
+                        let mut stream = *register;
+                        block.encrypt(&mut stream);
+                        *output = byte ^ stream[0];
+                        shift_in(register, size, 8, if encrypt { *output } else { *byte });
+                        continue;
+                    }
+                    *output = 0;
+                    for bit in (0..8).rev() {
+                        let mut stream = *register;
+                        block.encrypt(&mut stream);
+                        let in_bit = (byte >> bit) & 1;
+                        let out_bit = in_bit ^ (stream[0] >> 7);
+                        *output |= out_bit << bit;
+                        shift_in(register, size, 1, if encrypt { out_bit } else { in_bit });
+                    }
+                }
+                Ok(input.len())
+            }
+            Mode::Ofb {
+                block,
+                keystream,
+                pos,
+            } => {
+                let size = block.size();
+                for (byte, output) in input.iter().zip(out.iter_mut()) {
+                    if *pos == 0 {
+                        block.encrypt(keystream);
+                    }
+                    *output = byte ^ keystream[*pos];
+                    *pos = (*pos + 1) % size;
+                }
+                Ok(input.len())
+            }
+            Mode::Ccm(_) => unreachable!(),
         }
     }
 
@@ -396,7 +773,9 @@ impl MalCipher {
                 chain,
                 buffer,
                 buffered,
+                ecb,
             } => {
+                let size = block.size();
                 if encrypt {
                     if !padding {
                         return if *buffered == 0 {
@@ -405,14 +784,14 @@ impl MalCipher {
                             Err(MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH)
                         };
                     }
-                    let pad = (16 - *buffered) as u8;
+                    let pad = (size - *buffered) as u8;
                     let mut current = *buffer;
-                    for byte in current[*buffered..].iter_mut() {
+                    for byte in current[*buffered..size].iter_mut() {
                         *byte = pad;
                     }
-                    cbc_block(block, chain, &mut current, true);
-                    out[..16].copy_from_slice(&current);
-                    return Ok(16);
+                    cbc_block(block, chain, &mut current, true, *ecb);
+                    out[..size].copy_from_slice(&current[..size]);
+                    return Ok(size);
                 }
                 if !padding {
                     return if *buffered == 0 {
@@ -421,25 +800,25 @@ impl MalCipher {
                         Err(MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH)
                     };
                 }
-                if *buffered != 16 {
+                if *buffered != size {
                     return Err(MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH);
                 }
                 let mut current = *buffer;
-                cbc_block(block, chain, &mut current, false);
-                let pad = current[15] as usize;
-                let mut bad = (pad == 0) as u8 | (pad > 16) as u8;
+                cbc_block(block, chain, &mut current, false, *ecb);
+                let pad = current[size - 1] as usize;
+                let mut bad = (pad == 0) as u8 | (pad > size) as u8;
                 if bad == 0 {
-                    for &byte in &current[16 - pad..] {
+                    for &byte in &current[size - pad..size] {
                         bad |= (byte as usize != pad) as u8;
                     }
                 }
                 if bad != 0 {
                     return Err(MAL_CIPHER_BAD_DECRYPT);
                 }
-                out[..16 - pad].copy_from_slice(&current[..16 - pad]);
-                Ok(16 - pad)
+                out[..size - pad].copy_from_slice(&current[..size - pad]);
+                Ok(size - pad)
             }
-            Mode::Ctr(_) => Ok(0),
+            Mode::Ctr(_) | Mode::Cfb { .. } | Mode::CfbShift { .. } | Mode::Ofb { .. } => Ok(0),
             Mode::Gcm { mac, mask, .. } => {
                 let mut lengths = [0u8; 16];
                 lengths[..8].copy_from_slice(&(aad_len * 8).to_be_bytes());
@@ -456,6 +835,23 @@ impl MalCipher {
                 lengths[8..].copy_from_slice(&data_len.to_le_bytes());
                 let tag = mac.finish(&lengths);
                 self.seal_or_check(tag)
+            }
+            Mode::Ccm(ccm) => {
+                if ccm.failed {
+                    return Err(MAL_CIPHER_AUTH_FAILED);
+                }
+                // An encryption without update() seals the empty message.
+                if encrypt && !ccm.done {
+                    if ccm.message_len.is_some_and(|expected| expected != 0) {
+                        return Err(MAL_CIPHER_INVALID_STATE);
+                    }
+                    if !ccm.started {
+                        ccm.start(false, 0);
+                    }
+                    ccm.done = true;
+                    self.tag = ccm.tag();
+                }
+                Ok(0)
             }
         }
     }
@@ -480,8 +876,14 @@ impl MalCipher {
     }
 }
 
-fn cbc_block(block: &Block, chain: &mut [u8; 16], current: &mut [u8; 16], encrypt: bool) {
-    if encrypt {
+fn cbc_block(block: &Block, chain: &mut [u8; 16], current: &mut [u8; 16], encrypt: bool, ecb: bool) {
+    if ecb {
+        if encrypt {
+            block.encrypt(current);
+        } else {
+            block.decrypt(current);
+        }
+    } else if encrypt {
         for (c, p) in current.iter_mut().zip(chain.iter()) {
             *c ^= p;
         }
@@ -560,6 +962,39 @@ pub unsafe extern "C" fn mal_cipher_set_padding(cipher: *mut MalCipher, padding:
     }
     cipher.padding = padding;
     MAL_CIPHER_OK
+}
+
+/// Fixes a CCM cipher's tag length (4 to 16, even) before any data.
+///
+/// # Safety
+/// `cipher` is a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mal_cipher_set_tag_length(cipher: *mut MalCipher, len: usize) -> i32 {
+    let cipher = unsafe { &mut *cipher };
+    match &mut cipher.mode {
+        Mode::Ccm(ccm) if !ccm.started && (4..=16).contains(&len) && len % 2 == 0 => {
+            ccm.tag_len = len;
+            MAL_CIPHER_OK
+        }
+        _ => MAL_CIPHER_INVALID_STATE,
+    }
+}
+
+/// Fixes a CCM message's length before its associated data.
+///
+/// # Safety
+/// `cipher` is a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mal_cipher_set_message_length(cipher: *mut MalCipher, len: u64) -> i32 {
+    let cipher = unsafe { &mut *cipher };
+    match &mut cipher.mode {
+        Mode::Ccm(ccm) if len > ccm.max_len() => MAL_CIPHER_INVALID_MESSAGE_LENGTH,
+        Mode::Ccm(ccm) if !ccm.started && !ccm.done => {
+            ccm.message_len = Some(len);
+            MAL_CIPHER_OK
+        }
+        _ => MAL_CIPHER_INVALID_STATE,
+    }
 }
 
 /// # Safety

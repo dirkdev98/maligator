@@ -1225,19 +1225,24 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `node:module`; until then those calls report it as missing.
 
 - [ ] crypto: RSA keys above 8192 bits, signing with rsa-pss keys whose MGF1 hash
-      differs from the message hash, finite-field DiffieHellman (ssh2 uses the
-      group14/16 and group-exchange key exchanges), the OpenSSL curves getCurves
-      leaves out (brainpool, X448, Ed448), DSA, Ed448 and X448 key generation,
-      checkPrime and generatePrime, `crypto.Certificate` and `secureHeapUsed`.
-      Ciphers: aes-*-ecb, des-ede3-cbc, aes-ccm and aes-cfb/ofb in createCipheriv,
-      and key encryption with ciphers other than AES-CBC and DES-EDE3-CBC. Digests:
+      differs from the message hash, the OpenSSL curves getCurves leaves out
+      (brainpool, X448, Ed448), DSA, Ed448 and X448 key generation (the RustCrypto
+      `dsa` crate is stable; `ed448-goldilocks` and `x448` are pre-releases), 'dh'
+      KeyObjects (generateKeyPair('dh'), their PKCS#8 and SPKI encodings and
+      crypto.diffieHellman over them) and `crypto.Certificate`. Ciphers: getCipherInfo
+      for the legacy-provider ciphers (bf, cast, des, idea, rc2, rc4, seed), and key
+      encryption with ciphers other than AES-CBC and DES-EDE3-CBC. Digests:
       signatures over the SHA-3, SHA-512/t, RIPEMD-160 and SM3 digests, the
       KECCAK-KMAC digests and OID digest names, SHA-3 and cSHAKE in subtle.digest,
       the DEP0198 warning for SHAKE without outputLength and Node's XOF errors from
       pbkdf2 and hkdf. ML-DSA in WebCrypto and generateKeyPair, with
-      `SubtleCrypto.supports` (SimpleWebAuthn's post-quantum passkeys). Errors:
-      ERR_INVALID_ARG_VALUE for an unknown `type` or `format` in KeyObject.export,
-      and Node's code for certificate DER given as a public key.
+      `SubtleCrypto.supports` (SimpleWebAuthn's post-quantum passkeys). Errors: the
+      key argument names and type lists sign, verify and the RSA encrypt/decrypt
+      functions report (`privateKey.key`, `KeyObject, CryptoKey, or URL`), and
+      Node's code for certificate DER given as a public key.
+
+- [ ] crypto: run checkPrime and generatePrime on the blocking-work pool; the search
+      runs on the calling thread and only the callback waits.
 
 - [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
       `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3

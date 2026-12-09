@@ -23,6 +23,7 @@
 #include <arm_neon.h>
 #endif
 #include "builtin_data_view.h"
+#include "builtin_error.h"
 #include "builtin_json.h"
 #include "builtin_math.h"
 #include "builtin_promise.h"
@@ -55,6 +56,7 @@
 
 #include "mal_argon2.h"
 #include "mal_crypto_cipher.h"
+#include "mal_crypto_dh.h"
 #include "mal_crypto_digest.h"
 #include "mal_crypto_pkey.h"
 
@@ -1332,6 +1334,9 @@ static MAL_ISOLATE_LOCAL MalValue crypto_sign_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_verify_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_symbol;
+static MAL_ISOLATE_LOCAL MalValue crypto_dh_prototype;
+static MAL_ISOLATE_LOCAL MalValue crypto_dh_group_prototype;
+static MAL_ISOLATE_LOCAL MalValue crypto_dh_symbol;
 static MAL_ISOLATE_LOCAL bool crypto_keys_ready;
 
 static bool crypto_secret_key_bytes(MalValue value, const byte **data, usize *length) {
@@ -1826,6 +1831,9 @@ typedef enum {
     /* An operation that failed before it could be handed to a worker, carrying
      * only the reason. Shares the immediate payload and drain path below. */
     CRYPTO_ASYNC_FAILURE,
+    /* checkPrime and generatePrime: computed on the main thread, posted like randomInt. */
+    CRYPTO_ASYNC_CHECK_PRIME,
+    CRYPTO_ASYNC_GENERATE_PRIME,
 } CryptoAsyncKind;
 
 /* Payload for the entry points that need no worker: the value is produced on
@@ -1892,6 +1900,9 @@ static void crypto_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(crypto_verify_prototype);
         mal_gc_mark_value(crypto_ecdh_prototype);
         mal_gc_mark_value(crypto_ecdh_symbol);
+        mal_gc_mark_value(crypto_dh_prototype);
+        mal_gc_mark_value(crypto_dh_group_prototype);
+        mal_gc_mark_value(crypto_dh_symbol);
     }
     if (crypto_x509_ready) {
         mal_gc_mark_value(crypto_x509_symbol);
@@ -2008,12 +2019,15 @@ static const char *crypto_argon2_status_message(i32 status) {
 /* Build the (error, value) callback arguments for one completed operation.
  * `args[0]` is `null` for randomBytes/argon2 and `undefined` for randomInt —
  * an asymmetry Node really has. */
+static void crypto_prime_throw_status(MalVm *vm, i32 status);
+static MalValue crypto_prime_value(MalVm *vm, byte *bytes, usize length, bool bigint);
+
 static bool crypto_async_arguments(
     MalVm *vm, MalNodeCryptoAsync *state, const MalHostTask *task, void *data,
     MalValue *args) {
-    args[0] = state->kind == CRYPTO_ASYNC_RANDOM_INT
-        ? mal_value_new_undefined()
-        : mal_value_new_null();
+    bool undefined_error = state->kind == CRYPTO_ASYNC_RANDOM_INT || state->kind == CRYPTO_ASYNC_CHECK_PRIME
+        || state->kind == CRYPTO_ASYNC_GENERATE_PRIME;
+    args[0] = undefined_error ? mal_value_new_undefined() : mal_value_new_null();
     args[1] = mal_value_new_undefined();
     args[2] = mal_value_new_undefined();
     if (task->kind != MAL_HOST_TASK_TERMINAL || task->result == MAL_HOST_TERMINAL_CANCELLED) {
@@ -2066,6 +2080,10 @@ static bool crypto_async_arguments(
         return crypto_key_pair_result(vm, job, &args[1], &args[2]);
     }
     CryptoImmediateResult *result = data;
+    if (state->kind == CRYPTO_ASYNC_GENERATE_PRIME && result != nullptr && result->failed && result->error == nullptr) {
+        crypto_prime_throw_status(vm, (i32) result->number);
+        return false;
+    }
     if (result == nullptr || result->failed) {
         const char *message = "Crypto operation failed";
         if (result != nullptr) {
@@ -2081,6 +2099,18 @@ static bool crypto_async_arguments(
     if (state->kind == CRYPTO_ASYNC_RANDOM_FILL) {
         args[1] = state->value;
         return true;
+    }
+    if (state->kind == CRYPTO_ASYNC_CHECK_PRIME) {
+        args[1] = mal_value_new_boolean(result->number != 0);
+        return true;
+    }
+    if (state->kind == CRYPTO_ASYNC_GENERATE_PRIME) {
+        byte *bytes = result->bytes;
+        usize length = result->length;
+        result->bytes = nullptr;
+        result->length = 0;
+        args[1] = crypto_prime_value(vm, bytes, length, result->number != 0);
+        return vm->completion.kind != MAL_COMPLETION_THROW;
     }
     // from_owned_bytes consumes the allocation on both paths, so clear the
     // payload's pointer before the destructor can double-free it.
@@ -3014,7 +3044,7 @@ static bool crypto_kdf_copy(MalVm *vm, MalValue value, const char *name, u8 **re
     return true;
 }
 
-static bool crypto_int32_arg(MalVm *vm, MalValue value, const char *name, f64 minimum, u64 *out) {
+static bool crypto_int32_arg(MalVm *vm, MalValue value, const char *name, f64 minimum, i64 *out) {
     if (!mal_ops_is_number(value)) {
         crypto_throw_arg_type(vm, name, "of type number", value);
         return false;
@@ -3035,7 +3065,7 @@ static bool crypto_int32_arg(MalVm *vm, MalValue value, const char *name, f64 mi
         crypto_throw_out_of_range(vm, name, range, value);
         return false;
     }
-    *out = (u64) number;
+    *out = (i64) number;
     return true;
 }
 
@@ -3117,16 +3147,18 @@ static MalValue mal_node_crypto_pbkdf2(
     CryptoKdfJob *job = calloc(1, sizeof(*job));
     if (job == nullptr) { mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
     job->kind = CRYPTO_KDF_PBKDF2;
-    u64 length = 0;
+    i64 iterations = 0;
+    i64 length = 0;
     MalValue undefined = mal_value_new_undefined();
     if (!crypto_kdf_copy(vm, argc > 0 ? args[0] : undefined, "password", &job->password, &job->password_length)
         || !crypto_kdf_copy(vm, argc > 1 ? args[1] : undefined, "salt", &job->salt, &job->salt_length)
-        || !crypto_int32_arg(vm, argc > 2 ? args[2] : undefined, "iterations", 1, &job->iterations)
+        || !crypto_int32_arg(vm, argc > 2 ? args[2] : undefined, "iterations", 1, &iterations)
         || !crypto_int32_arg(vm, argc > 3 ? args[3] : undefined, "keylen", 0, &length)
         || !crypto_digest_arg(vm, argc > 4 ? args[4] : undefined, &job->digest)) {
         crypto_kdf_job_free(job);
         return mal_value_new_undefined();
     }
+    job->iterations = (u64) iterations;
     job->length = (usize) length;
     return crypto_kdf_finish(vm, job, callback);
 }
@@ -3149,7 +3181,7 @@ static MalValue crypto_scrypt_entry(MalVm *vm, const MalValue *args, i32 argc, b
     job->r = 8;
     job->p = 1;
     u64 maxmem = 32ull << 20;
-    u64 length = 0;
+    i64 length = 0;
     if (!crypto_kdf_copy(vm, argc > 0 ? args[0] : undefined, "password", &job->password, &job->password_length)
         || !crypto_kdf_copy(vm, argc > 1 ? args[1] : undefined, "salt", &job->salt, &job->salt_length)
         || !crypto_int32_arg(vm, argc > 2 ? args[2] : undefined, "keylen", 0, &length)) {
@@ -3225,7 +3257,7 @@ static MalValue crypto_hkdf_entry(MalVm *vm, const MalValue *args, i32 argc, boo
     CryptoKdfJob *job = calloc(1, sizeof(*job));
     if (job == nullptr) { mal_vm_throw_allocation_error(vm); return undefined; }
     job->kind = CRYPTO_KDF_HKDF;
-    u64 length = 0;
+    i64 length = 0;
     if (!crypto_digest_arg(vm, argc > 0 ? args[0] : undefined, &job->digest)
         || !crypto_kdf_copy(vm, argc > 1 ? args[1] : undefined, "ikm", &job->password, &job->password_length)
         || !crypto_kdf_copy(vm, argc > 2 ? args[2] : undefined, "salt", &job->salt, &job->salt_length)
@@ -3242,7 +3274,7 @@ static MalValue crypto_hkdf_entry(MalVm *vm, const MalValue *args, i32 argc, boo
         mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_OUT_OF_RANGE");
         return undefined;
     }
-    if (length > 255 * crypto_digest_size(job->digest)) {
+    if ((usize) length > 255 * crypto_digest_size(job->digest)) {
         crypto_kdf_job_free(job);
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key length",
             "ERR_CRYPTO_INVALID_KEYLEN");
@@ -3674,6 +3706,10 @@ static MalValue mal_node_crypto_key_export(
     if (!crypto_receiver_key(vm, receiver, &data, &length)) return mal_value_new_undefined();
     MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue format = mal_value_new_undefined();
+    if (!mal_value_is_undefined(options) && !mal_value_is_object(options)) {
+        crypto_throw_arg_type(vm, "options", "of type object", options);
+        return mal_value_new_undefined();
+    }
     if (mal_value_is_object(options) && !mal_vm_get_property(vm, options, mal_key_from_value(
             mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "format"))), &format)) {
         return mal_value_new_undefined();
@@ -3697,7 +3733,7 @@ static MalValue mal_node_crypto_key_export(
     }
     if (!mal_value_is_undefined(format) && !(mal_value_is_string(format)
             && mal_string_equals_ascii(mal_value_to_string(format), "buffer"))) {
-        crypto_throw_property_type(vm, "options.format", "one of: 'buffer', 'jwk'", format);
+        crypto_throw_invalid_value(vm, "The property 'options.format' must be one of: undefined, 'buffer', 'jwk'.", format);
         return mal_value_new_undefined();
     }
     byte *copy = malloc(length > 0 ? length : 1);
@@ -3726,6 +3762,7 @@ static MalValue mal_node_crypto_key_equals(
             && memcmp(data, other, length) == 0);
     }
     if (!crypto_receiver_key(vm, receiver, &data, &length)) return mal_value_new_undefined();
+    if (argc > 0 && crypto_pkey_der(args[0], &other, &other_length)) return mal_value_new_boolean(false);
     if (argc < 1 || !crypto_secret_key_bytes(args[0], &other, &other_length)) {
         crypto_throw_arg_type(vm, "otherKeyObject", "an instance of KeyObject",
             argc > 0 ? args[0] : mal_value_new_undefined());
@@ -5163,6 +5200,31 @@ static MalValue mal_node_crypto_subtle_verify(
     return roots[0];
 }
 
+/* OpenSSL errors carry the library and reason next to the code. */
+/* An error raised by OpenSSL inside Node's C++ layer: a plain Error with library, reason and code, in that order. */
+static MalValue crypto_openssl_error(MalVm *vm, const char *message, const char *code, const char *library,
+    const char *reason) {
+    MalValue roots[] = {mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) message)),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_builtin_new_error(
+        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]), roots[0], false);
+    if (mal_value_is_object(roots[1])) {
+        crypto_define_ascii(vm, mal_value_to_object(roots[1]), "library", library);
+        crypto_define_ascii(vm, mal_value_to_object(roots[1]), "reason", reason);
+        crypto_define_ascii(vm, mal_value_to_object(roots[1]), "code", code);
+    }
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
+static void crypto_throw_openssl(MalVm *vm, const char *message, const char *code, const char *library,
+    const char *reason) {
+    MalValue error = crypto_openssl_error(vm, message, code, library, reason);
+    if (mal_value_is_object(error)) vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
+}
+
 /* ---------------------------------------------------------------------------
  * Cipheriv / Decipheriv over the streaming Rust ciphers.
  * --------------------------------------------------------------------------- */
@@ -5178,19 +5240,71 @@ typedef struct {
     i32 nid;
 } CryptoCipherSpec;
 
-/* Sorted as Node's getCiphers() lists them. */
+/* Sorted as Node's getCiphers() lists them, aliases included; an alias names its cipher in
+ * info_name. An iv_length of 0 takes no IV. */
 static const CryptoCipherSpec CRYPTO_CIPHERS[] = {
     {"aes-128-cbc", "aes-128-cbc", "cbc", 1, 16, 16, 16, 419},
+    {"aes-128-ccm", "id-aes128-ccm", "ccm", 14, 16, 12, 1, 896},
+    {"aes-128-cfb", "aes-128-cfb", "cfb", 17, 16, 16, 1, 421},
+    {"aes-128-cfb1", "aes-128-cfb1", "cfb", 23, 16, 16, 1, 650},
+    {"aes-128-cfb8", "aes-128-cfb8", "cfb", 20, 16, 16, 1, 653},
     {"aes-128-ctr", "aes-128-ctr", "ctr", 4, 16, 16, 1, 904},
+    {"aes-128-ecb", "aes-128-ecb", "ecb", 11, 16, 0, 16, 418},
     {"aes-128-gcm", "id-aes128-gcm", "gcm", 7, 16, 12, 1, 895},
+    {"aes-128-ofb", "aes-128-ofb", "ofb", 26, 16, 16, 1, 420},
     {"aes-192-cbc", "aes-192-cbc", "cbc", 2, 24, 16, 16, 423},
+    {"aes-192-ccm", "id-aes192-ccm", "ccm", 15, 24, 12, 1, 899},
+    {"aes-192-cfb", "aes-192-cfb", "cfb", 18, 24, 16, 1, 425},
+    {"aes-192-cfb1", "aes-192-cfb1", "cfb", 24, 24, 16, 1, 651},
+    {"aes-192-cfb8", "aes-192-cfb8", "cfb", 21, 24, 16, 1, 654},
     {"aes-192-ctr", "aes-192-ctr", "ctr", 5, 24, 16, 1, 905},
+    {"aes-192-ecb", "aes-192-ecb", "ecb", 12, 24, 0, 16, 422},
     {"aes-192-gcm", "id-aes192-gcm", "gcm", 8, 24, 12, 1, 898},
+    {"aes-192-ofb", "aes-192-ofb", "ofb", 27, 24, 16, 1, 424},
     {"aes-256-cbc", "aes-256-cbc", "cbc", 3, 32, 16, 16, 427},
+    {"aes-256-ccm", "id-aes256-ccm", "ccm", 16, 32, 12, 1, 902},
+    {"aes-256-cfb", "aes-256-cfb", "cfb", 19, 32, 16, 1, 429},
+    {"aes-256-cfb1", "aes-256-cfb1", "cfb", 25, 32, 16, 1, 652},
+    {"aes-256-cfb8", "aes-256-cfb8", "cfb", 22, 32, 16, 1, 655},
     {"aes-256-ctr", "aes-256-ctr", "ctr", 6, 32, 16, 1, 906},
+    {"aes-256-ecb", "aes-256-ecb", "ecb", 13, 32, 0, 16, 426},
     {"aes-256-gcm", "id-aes256-gcm", "gcm", 9, 32, 12, 1, 901},
+    {"aes-256-ofb", "aes-256-ofb", "ofb", 28, 32, 16, 1, 428},
+    {"aes128", "aes-128-cbc", "cbc", 1, 16, 16, 16, 419},
+    {"aes192", "aes-192-cbc", "cbc", 2, 24, 16, 16, 423},
+    {"aes256", "aes-256-cbc", "cbc", 3, 32, 16, 16, 427},
     {"chacha20-poly1305", "chacha20-poly1305", "stream", 10, 32, 12, 0, 1018},
+    {"des-ede", "des-ede", "ecb", 36, 16, 0, 8, 32},
+    {"des-ede-cbc", "des-ede-cbc", "cbc", 35, 16, 8, 8, 43},
+    {"des-ede-cfb", "des-ede-cfb", "cfb", 37, 16, 8, 1, 60},
+    {"des-ede-ecb", "des-ede", "ecb", 36, 16, 0, 8, 32},
+    {"des-ede-ofb", "des-ede-ofb", "ofb", 38, 16, 8, 1, 62},
+    {"des-ede3", "des-ede3", "ecb", 30, 24, 0, 8, 33},
+    {"des-ede3-cbc", "des-ede3-cbc", "cbc", 29, 24, 8, 8, 44},
+    {"des-ede3-cfb", "des-ede3-cfb", "cfb", 31, 24, 8, 1, 61},
+    {"des-ede3-cfb1", "des-ede3-cfb1", "cfb", 34, 24, 8, 1, 658},
+    {"des-ede3-cfb8", "des-ede3-cfb8", "cfb", 33, 24, 8, 1, 659},
+    {"des-ede3-ecb", "des-ede3", "ecb", 30, 24, 0, 8, 33},
+    {"des-ede3-ofb", "des-ede3-ofb", "ofb", 32, 24, 8, 1, 63},
+    {"des3", "des-ede3-cbc", "cbc", 29, 24, 8, 8, 44},
+    {"id-aes128-ccm", "id-aes128-ccm", "ccm", 14, 16, 12, 1, 896},
+    {"id-aes128-gcm", "id-aes128-gcm", "gcm", 7, 16, 12, 1, 895},
+    {"id-aes192-ccm", "id-aes192-ccm", "ccm", 15, 24, 12, 1, 899},
+    {"id-aes192-gcm", "id-aes192-gcm", "gcm", 8, 24, 12, 1, 898},
+    {"id-aes256-ccm", "id-aes256-ccm", "ccm", 16, 32, 12, 1, 902},
+    {"id-aes256-gcm", "id-aes256-gcm", "gcm", 9, 32, 12, 1, 901},
 };
+
+/*
+ * OpenSSL 3 still knows these ciphers but keeps them in the legacy provider, which Node doesn't load: Node checks
+ * their IV length before initialisation fails as unsupported.
+ */
+typedef struct {
+    const char *name;
+    u8 iv_length;
+} CryptoLegacyCipher;
+
+static const CryptoLegacyCipher CRYPTO_LEGACY_CIPHERS[] = {{"bf", 8}, {"bf-cbc", 8}, {"bf-cfb", 8}, {"bf-ecb", 0}, {"bf-ofb", 8}, {"blowfish", 8}, {"cast", 8}, {"cast-cbc", 8}, {"cast5-cbc", 8}, {"cast5-cfb", 8}, {"cast5-ecb", 0}, {"cast5-ofb", 8}, {"des", 8}, {"des-cbc", 8}, {"des-cfb", 8}, {"des-cfb1", 8}, {"des-cfb8", 8}, {"des-ecb", 0}, {"des-ofb", 8}, {"desx", 8}, {"desx-cbc", 8}, {"idea", 8}, {"idea-cbc", 8}, {"idea-cfb", 8}, {"idea-ecb", 0}, {"idea-ofb", 8}, {"rc2", 8}, {"rc2-128", 8}, {"rc2-40-cbc", 8}, {"rc2-64-cbc", 8}, {"rc2-cbc", 8}, {"rc2-cfb", 8}, {"rc2-ecb", 0}, {"rc2-ofb", 8}, {"rc4", 0}, {"rc4-40", 0}, {"rc4-hmac-md5", 0}, {"seed", 16}, {"seed-cbc", 16}, {"seed-cfb", 16}, {"seed-ecb", 0}, {"seed-ofb", 16}};
 
 static const CryptoCipherSpec *crypto_cipher_spec(MalValue name) {
     if (!mal_value_is_string(name)) return nullptr;
@@ -5203,8 +5317,12 @@ static const CryptoCipherSpec *crypto_cipher_spec(MalValue name) {
     return nullptr;
 }
 
+static bool crypto_cipher_is_ccm(const CryptoCipherSpec *spec) {
+    return spec->kind >= 14 && spec->kind <= 16;
+}
+
 static bool crypto_cipher_is_aead(const CryptoCipherSpec *spec) {
-    return spec->kind >= 7;
+    return (spec->kind >= 7 && spec->kind <= 10) || crypto_cipher_is_ccm(spec);
 }
 
 /* Precedes the Rust state inside one sensitive ArrayBuffer; 64 keeps it aligned. */
@@ -5249,15 +5367,19 @@ static void crypto_cipher_throw_status(MalVm *vm, i32 status) {
             mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
             break;
         case MAL_CIPHER_BAD_DECRYPT:
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1C800064:Provider routines::bad decrypt",
-                "ERR_OSSL_BAD_DECRYPT");
+            crypto_throw_openssl(vm, "error:1C800064:Provider routines::bad decrypt", "ERR_OSSL_BAD_DECRYPT",
+                "Provider routines", "bad decrypt");
             break;
         case MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH:
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "error:1C80006B:Provider routines::wrong final block length", "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH");
+            crypto_throw_openssl(vm, "error:1C80006B:Provider routines::wrong final block length",
+                "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH", "Provider routines", "wrong final block length");
             break;
         case MAL_CIPHER_AUTH_FAILED:
             crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported state or unable to authenticate data");
+            break;
+        case MAL_CIPHER_INVALID_MESSAGE_LENGTH:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid message length",
+                "ERR_CRYPTO_INVALID_MESSAGELEN");
             break;
         default:
             mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid state", "ERR_CRYPTO_INVALID_STATE");
@@ -5294,18 +5416,43 @@ static bool crypto_gcm_tag_length_valid(u32 length) {
     return length == 4 || length == 8 || (length >= 12 && length <= 16);
 }
 
+static bool crypto_ccm_tag_length_valid(u32 length) {
+    return length >= 4 && length <= 16 && length % 2 == 0;
+}
+
 static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, bool encrypt) {
     MalValue undefined = mal_value_new_undefined();
     const CryptoCipherSpec *spec = crypto_cipher_spec(argc > 0 ? args[0] : undefined);
     if (spec == nullptr) {
         if (argc < 1 || !mal_value_is_string(args[0])) {
             crypto_throw_arg_type(vm, "cipher", "of type string", argc > 0 ? args[0] : undefined);
-        } else {
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown cipher", "ERR_CRYPTO_UNKNOWN_CIPHER");
+            return undefined;
         }
+        for (usize i = 0; i < countof(CRYPTO_LEGACY_CIPHERS); i++) {
+            if (!mal_string_equals_ascii_ci(mal_value_to_string(args[0]), CRYPTO_LEGACY_CIPHERS[i].name)) continue;
+            MalValue iv_value = argc > 2 ? args[2] : undefined;
+            usize iv_length = 0;
+            if (!mal_value_is_null(iv_value)) {
+                MalBufferSourceSpan iv;
+                byte *owned_iv = nullptr;
+                if (!crypto_cipher_bytes(vm, iv_value, undefined, "iv", &iv, &owned_iv)) return undefined;
+                iv_length = iv.length;
+                crypto_scrub_free(owned_iv, iv.length);
+            }
+            if (iv_length != CRYPTO_LEGACY_CIPHERS[i].iv_length) {
+                mal_node_throw_plain_code(
+                    vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
+                return undefined;
+            }
+            crypto_throw_openssl(vm, "error:0308010C:digital envelope routines::unsupported", "ERR_OSSL_EVP_UNSUPPORTED",
+                "digital envelope routines", "unsupported");
+            return undefined;
+        }
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown cipher", "ERR_CRYPTO_UNKNOWN_CIPHER");
         return undefined;
     }
     u32 tag_length = 16;
+    bool tag_length_given = false;
     MalValue options = argc > 3 ? args[3] : undefined;
     if (mal_value_is_object(options)) {
         bool ok;
@@ -5314,7 +5461,9 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
         if (!mal_value_is_undefined(requested) && crypto_cipher_is_aead(spec)) {
             f64 number = mal_ops_is_number(requested) ? mal_ops_number_as_f64(requested) : -1;
             bool valid = number >= 1 && number <= 16 && trunc(number) == number
-                && (spec->kind == 10 || crypto_gcm_tag_length_valid((u32) number));
+                && (spec->kind == 10
+                    || (crypto_cipher_is_ccm(spec) ? crypto_ccm_tag_length_valid((u32) number)
+                                                   : crypto_gcm_tag_length_valid((u32) number)));
             if (!valid) {
                 char text[64];
                 if (!crypto_number_text(vm, requested, text, sizeof(text))) return undefined;
@@ -5324,7 +5473,16 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
                 return undefined;
             }
             tag_length = (u32) number;
+            tag_length_given = true;
         }
+    }
+    if (crypto_cipher_is_ccm(spec) && !tag_length_given) {
+        char message[CRYPTO_MESSAGE_CAPACITY];
+        char name[64] = "";
+        crypto_copy_string(mal_value_to_string(args[0]), name, sizeof(name));
+        snprintf(message, sizeof(message), "authTagLength required for %s", name);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_AUTH_TAG");
+        return undefined;
     }
     MalBufferSourceSpan key;
     MalBufferSourceSpan iv;
@@ -5332,12 +5490,16 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
     byte *owned_iv = nullptr;
     if (!crypto_cipher_bytes(vm, argc > 1 ? args[1] : undefined, undefined, "key", &key, &owned_key)) return undefined;
     MalValue iv_value = argc > 2 ? args[2] : undefined;
-    if (mal_value_is_nil(iv_value)) {
+    // A cipher without an IV takes null in its place.
+    bool no_iv = spec->iv_length == 0 && mal_value_is_null(iv_value);
+    if (no_iv) {
+        iv = (MalBufferSourceSpan) {.data = nullptr, .length = 0};
+    } else if (mal_value_is_null(iv_value) || (mal_value_is_undefined(iv_value) && spec->iv_length != 0)) {
         crypto_scrub_free(owned_key, key.length);
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid initialization vector", "ERR_CRYPTO_INVALID_IV");
         return undefined;
     }
-    if (!crypto_cipher_bytes(vm, iv_value, undefined, "iv", &iv, &owned_iv)) {
+    if (!no_iv && !crypto_cipher_bytes(vm, iv_value, undefined, "iv", &iv, &owned_iv)) {
         crypto_scrub_free(owned_key, key.length);
         return undefined;
     }
@@ -5355,6 +5517,10 @@ static MalValue crypto_cipher_create(MalVm *vm, const MalValue *args, i32 argc, 
     i32 status = key.length != spec->key_length ? MAL_CIPHER_INVALID_KEY
         : mal_cipher_init((u8 *) storage + CRYPTO_CIPHER_HEADER_BYTES, mal_cipher_state_size(), spec->kind,
             encrypt, (const u8 *) key.data, key.length, (const u8 *) iv.data, iv.length);
+    if (status == MAL_CIPHER_OK && crypto_cipher_is_ccm(spec)) {
+        status = mal_cipher_set_tag_length(
+            (MalCipher *) ((u8 *) storage + CRYPTO_CIPHER_HEADER_BYTES), tag_length);
+    }
     crypto_scrub_free(owned_key, key.length);
     crypto_scrub_free(owned_iv, iv.length);
     if (status != MAL_CIPHER_OK) {
@@ -5466,7 +5632,11 @@ static MalValue mal_node_crypto_cipher_update(
     free(owned);
     if (status != MAL_CIPHER_OK) {
         free(out);
-        crypto_cipher_throw_status(vm, status);
+        if (status == MAL_CIPHER_INVALID_STATE) {
+            crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Trying to add data in unsupported state");
+        } else {
+            crypto_cipher_throw_status(vm, status);
+        }
         return mal_value_new_undefined();
     }
     return crypto_cipher_output(vm, header, out, carried + written, argc > 2 ? args[2] : mal_value_new_undefined(),
@@ -5534,11 +5704,44 @@ static MalValue mal_node_crypto_cipher_set_aad(
         crypto_throw_arg_type(vm, "buffer", "an instance of ArrayBuffer, Buffer, TypedArray, or DataView", data);
         return mal_value_new_undefined();
     }
+    // Node's getUIntOption: a present plaintextLength is a uint32; an absent one is -1.
+    f64 plaintext_length = -1;
+    MalValue options = argc > 1 ? args[1] : mal_value_new_undefined();
+    if (mal_value_is_object(options)) {
+        bool ok;
+        MalValue value = crypto_get(vm, options, "plaintextLength", &ok);
+        if (!ok) return mal_value_new_undefined();
+        if (!mal_value_is_nil(value)) {
+            f64 number = mal_ops_is_number(value) ? mal_ops_number_as_f64(value) : -1;
+            if (!(number >= 0 && number <= 4294967295.0 && trunc(number) == number)) {
+                crypto_throw_invalid_value(vm, "The property 'options.plaintextLength' is invalid.", value);
+                return mal_value_new_undefined();
+            }
+            plaintext_length = number;
+        }
+    }
+    MalCipher *state = crypto_cipher_state(header);
+    if (crypto_cipher_is_ccm(header->spec) && !header->finalized) {
+        if (plaintext_length < 0) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "options.plaintextLength required for CCM mode with AAD", "ERR_MISSING_ARGS");
+            return mal_value_new_undefined();
+        }
+        i32 status = mal_cipher_set_message_length(state, (u64) plaintext_length);
+        if (status == MAL_CIPHER_INVALID_MESSAGE_LENGTH) {
+            crypto_cipher_throw_status(vm, status);
+            return mal_value_new_undefined();
+        }
+        if (status != MAL_CIPHER_OK) {
+            crypto_cipher_invalid_state(vm, "setAAD");
+            return mal_value_new_undefined();
+        }
+    }
     MalBufferSourceSpan span;
     byte *owned = nullptr;
     if (!crypto_byte_source_span(vm, data, "buffer", &span, &owned)) return mal_value_new_undefined();
     i32 status = header->finalized || !crypto_cipher_is_aead(header->spec) ? MAL_CIPHER_INVALID_STATE
-        : mal_cipher_set_aad(crypto_cipher_state(header), (const u8 *) span.data, span.length);
+        : mal_cipher_set_aad(state, (const u8 *) span.data, span.length);
     free(owned);
     if (status != MAL_CIPHER_OK) {
         crypto_cipher_invalid_state(vm, "setAAD");
@@ -5576,6 +5779,7 @@ static MalValue mal_node_crypto_cipher_set_auth_tag(
     byte *owned = nullptr;
     if (!crypto_byte_source_span(vm, data, "buffer", &span, &owned)) return mal_value_new_undefined();
     bool valid_length = header->spec->kind == 10 ? span.length >= 1 && span.length <= 16
+        : crypto_cipher_is_ccm(header->spec) ? span.length == header->tag_length
         : crypto_gcm_tag_length_valid((u32) span.length);
     if (crypto_cipher_is_aead(header->spec) && !header->finalized && !header->tag_set && !valid_length) {
         free(owned);
@@ -5613,7 +5817,7 @@ static MalValue mal_node_crypto_get_cipher_info(
     crypto_set(vm, info, "nid", mal_value_from_i32(spec->nid));
     crypto_set(vm, info, "keyLength", mal_value_from_i32(spec->key_length));
     if (spec->block_size > 0) crypto_set(vm, info, "blockSize", mal_value_from_i32(spec->block_size));
-    crypto_set(vm, info, "ivLength", mal_value_from_i32(spec->iv_length));
+    if (spec->iv_length > 0) crypto_set(vm, info, "ivLength", mal_value_from_i32(spec->iv_length));
     mal_gc_unroot(&root);
     return info;
 }
@@ -5657,6 +5861,27 @@ static void crypto_install_ciphers(MalVm *vm, MalObject *module) {
     crypto_cipheriv_prototype = crypto_cipher_class(vm, module, "Cipheriv", mal_node_crypto_create_cipheriv, true);
     crypto_decipheriv_prototype = crypto_cipher_class(vm, module, "Decipheriv", mal_node_crypto_create_decipheriv,
         false);
+}
+
+/* Node built with OpenSSL's secure heap reports it unused unless --secure-heap sizes it; min is --secure-heap-min. */
+static MalValue mal_node_crypto_secure_heap_used(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
+    MalValue result = mal_value_from_object(
+        mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
+    MalRootSpan root;
+    mal_gc_root(&root, &result, 1);
+    static const struct {
+        const char *name;
+        f64 value;
+    } fields[] = {{"total", 0}, {"used", 0}, {"utilization", NAN}, {"min", 2}};
+    for (usize i = 0; i < countof(fields); i++) {
+        mal_intrinsic_define_data(vm, mal_value_to_object(result), (const byte *) fields[i].name,
+            mal_ops_number_value(fields[i].value), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE
+                | MAL_PROPERTY_CONFIGURABLE);
+    }
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue mal_node_crypto_get_ciphers(
@@ -5756,14 +5981,42 @@ static const struct { i32 status; const char *message; const char *code; } CRYPT
 };
 
 static void crypto_throw_pkcs1_only_rsa(MalVm *vm) {
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
         "The selected key encoding pkcs1 can only be used for RSA keys.", "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+}
+
+/*
+ * Node's parseKeyEncoding: an unknown type for the key's visibility is an invalid value; pkcs1 and sec1 then need
+ * an RSA or EC key.
+ */
+static bool crypto_key_encoding_type(
+    MalVm *vm, MalValue type, bool private_key, u32 kind, const char *property, u32 *out) {
+    if (crypto_string_is(type, "pkcs1")) *out = MAL_PKEY_TYPE_PKCS1;
+    else if (crypto_string_is(type, "pkcs8") && private_key) *out = MAL_PKEY_TYPE_PKCS8;
+    else if (crypto_string_is(type, "spki") && !private_key) *out = MAL_PKEY_TYPE_SPKI;
+    else if (crypto_string_is(type, "sec1") && private_key) *out = MAL_PKEY_TYPE_SEC1;
+    else {
+        char reason[CRYPTO_MESSAGE_CAPACITY];
+        snprintf(reason, sizeof(reason), "The property '%s' is invalid.", property);
+        crypto_throw_invalid_value(vm, reason, type);
+        return false;
+    }
+    if (*out == MAL_PKEY_TYPE_PKCS1 && kind != MAL_PKEY_RSA) {
+        crypto_throw_pkcs1_only_rsa(vm);
+        return false;
+    }
+    if (*out == MAL_PKEY_TYPE_SEC1 && crypto_curve_of_kind(kind) == nullptr) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "The selected key encoding sec1 can only be used for EC keys.", "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+        return false;
+    }
+    return true;
 }
 
 static void crypto_throw_unencryptable(MalVm *vm, const char *encoding) {
     char message[CRYPTO_MESSAGE_CAPACITY];
     snprintf(message, sizeof(message), "The selected key encoding %s does not support encryption.", encoding);
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
 }
 
 /* ERR_INVALID_ARG_VALUE: `reason` is the sentence before " Received <inspected value>". */
@@ -6029,16 +6282,23 @@ static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key, 
     return key;
 }
 
-/* Node's prepareAsymmetricKey: KeyObjects, PEM text/bytes and `{ key, format, type }`. */
-static MalPkey *crypto_pkey_from_input(MalVm *vm, MalValue input, bool private_key) {
+#define CRYPTO_PRIVATE_KEY_INPUT_TYPES "of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, or URL"
+
+/*
+ * Node's prepareAsymmetricKey: KeyObjects, PEM text/bytes and `{ key, format, type }`. `key_types` is the expected
+ * types for createPublicKey's or createPrivateKey's ERR_INVALID_ARG_TYPE; null leaves other callers to the generic
+ * byte-input error.
+ */
+static MalPkey *crypto_pkey_from_input(MalVm *vm, MalValue input, bool private_key, const char *key_types) {
     MalValue roots[] = {input, input, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalPkey *handle = nullptr;
     byte *bytes = nullptr, *password = nullptr;
     usize length = 0, password_length = 0;
-    if (mal_value_is_object(roots[0]) && !crypto_is_byte_source(roots[0])
-        && !crypto_pkey_der(roots[0], &(const byte *) {0}, &(usize) {0})) {
+    bool wrapped = mal_value_is_object(roots[0]) && !crypto_is_byte_source(roots[0])
+        && !crypto_pkey_der(roots[0], &(const byte *) {0}, &(usize) {0});
+    if (wrapped) {
         if (!crypto_option(vm, roots[0], "key", &roots[1]) || !crypto_option(vm, roots[0], "format", &roots[2])
             || !crypto_option(vm, roots[0], "type", &roots[3]) || !crypto_option(vm, roots[0], "passphrase", &roots[4])) goto done;
     }
@@ -6063,6 +6323,14 @@ static MalPkey *crypto_pkey_from_input(MalVm *vm, MalValue input, bool private_k
         else handle = crypto_pkey_from_jwk(vm, roots[1], private_key, false);
         goto done;
     }
+    if (key_types != nullptr && !mal_value_is_string(roots[1]) && !crypto_is_byte_source(roots[1])) {
+        if (wrapped) {
+            crypto_throw_property_type(vm, "key.key", key_types, roots[1]);
+        } else {
+            crypto_throw_arg_type(vm, "key", key_types, roots[1]);
+        }
+        goto done;
+    }
     u32 format_code = MAL_PKEY_FORMAT_PEM, type_code = 0;
     if (crypto_string_is(roots[2], "der")) {
         format_code = MAL_PKEY_FORMAT_DER;
@@ -6070,9 +6338,9 @@ static MalPkey *crypto_pkey_from_input(MalVm *vm, MalValue input, bool private_k
         else if (crypto_string_is(roots[3], "pkcs8")) type_code = MAL_PKEY_TYPE_PKCS8;
         else if (crypto_string_is(roots[3], "spki")) type_code = MAL_PKEY_TYPE_SPKI;
         else if (crypto_string_is(roots[3], "sec1")) type_code = MAL_PKEY_TYPE_SEC1;
-        else { crypto_throw_property_type(vm, "key.type", "one of: 'pkcs1', 'pkcs8', 'spki', 'sec1'", roots[3]); goto done; }
+        else { crypto_throw_invalid_value(vm, "The property 'key.type' is invalid.", roots[3]); goto done; }
     } else if (!mal_value_is_undefined(roots[2]) && !crypto_string_is(roots[2], "pem")) {
-        crypto_throw_property_type(vm, "key.format", "one of: 'pem', 'der', 'jwk'", roots[2]);
+        crypto_throw_invalid_value(vm, "The property 'key.format' is invalid.", roots[2]);
         goto done;
     }
     if (!crypto_input_bytes(vm, roots[1], mal_value_new_undefined(), "key", &bytes, &length)) goto done;
@@ -6101,7 +6369,7 @@ MalValue mal_node_crypto_private_key_pem(MalVm *vm, MalValue key, MalValue passp
     roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
     crypto_set(vm, roots[2], "key", roots[0]);
     crypto_set(vm, roots[2], "passphrase", roots[1]);
-    MalPkey *handle = crypto_pkey_from_input(vm, roots[2], true);
+    MalPkey *handle = crypto_pkey_from_input(vm, roots[2], true, nullptr);
     if (handle != nullptr) {
         byte *pem = nullptr;
         usize length = 0;
@@ -6122,18 +6390,18 @@ static MalValue mal_node_crypto_create_private_key(
     const byte *der;
     usize length;
     if (crypto_pkey_der(input, &der, &length)) {
-        crypto_throw_arg_type(vm, "key",
-            "of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, or URL", input);
+        crypto_throw_arg_type(vm, "key", CRYPTO_PRIVATE_KEY_INPUT_TYPES, input);
         return mal_value_new_undefined();
     }
-    MalPkey *key = crypto_pkey_from_input(vm, input, true);
+    MalPkey *key = crypto_pkey_from_input(vm, input, true, CRYPTO_PRIVATE_KEY_INPUT_TYPES);
     return key == nullptr ? mal_value_new_undefined() : crypto_new_pkey_object(vm, key);
 }
 
 static MalValue mal_node_crypto_create_public_key(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    MalPkey *key = crypto_pkey_from_input(vm, argc > 0 ? args[0] : mal_value_new_undefined(), false);
+    MalPkey *key = crypto_pkey_from_input(vm, argc > 0 ? args[0] : mal_value_new_undefined(), false,
+        "of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey");
     return key == nullptr ? mal_value_new_undefined() : crypto_new_pkey_object(vm, key);
 }
 
@@ -6308,23 +6576,12 @@ static MalValue mal_node_crypto_pkey_export(
     else if (crypto_string_is(format, "der")) format_code = MAL_PKEY_FORMAT_DER;
     else {
         mal_pkey_free(key);
-        crypto_throw_property_type(vm, "options.format", "one of: 'pem', 'der', 'jwk'", format);
+        crypto_throw_invalid_value(vm, "The property 'options.format' is invalid.", format);
         return mal_value_new_undefined();
     }
     u32 type_code;
-    if (crypto_string_is(type, "pkcs1") && mal_pkey_kind(key) != MAL_PKEY_RSA) {
+    if (!crypto_key_encoding_type(vm, type, private_key, mal_pkey_kind(key), "options.type", &type_code)) {
         mal_pkey_free(key);
-        crypto_throw_pkcs1_only_rsa(vm);
-        return mal_value_new_undefined();
-    }
-    if (crypto_string_is(type, "pkcs1")) type_code = MAL_PKEY_TYPE_PKCS1;
-    else if (crypto_string_is(type, "pkcs8") && private_key) type_code = MAL_PKEY_TYPE_PKCS8;
-    else if (crypto_string_is(type, "spki") && !private_key) type_code = MAL_PKEY_TYPE_SPKI;
-    else if (crypto_string_is(type, "sec1") && private_key) type_code = MAL_PKEY_TYPE_SEC1;
-    else {
-        mal_pkey_free(key);
-        crypto_throw_property_type(vm, "options.type",
-            private_key ? "one of: 'pkcs1', 'pkcs8', 'sec1'" : "one of: 'pkcs1', 'spki'", type);
         return mal_value_new_undefined();
     }
     CryptoKeyCipher cipher = {0};
@@ -6429,7 +6686,7 @@ static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status) {
 
 static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize length, MalValue key_input,
     MalValue encoding) {
-    MalPkey *key = crypto_pkey_from_input(vm, key_input, true);
+    MalPkey *key = crypto_pkey_from_input(vm, key_input, true, nullptr);
     if (key == nullptr) return mal_value_new_undefined();
     hash = crypto_default_hash(key, hash);
     CryptoSignOptions options;
@@ -6452,7 +6709,7 @@ static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usi
     byte *sig;
     usize sig_length;
     if (!crypto_input_bytes(vm, signature, encoding, "signature", &sig, &sig_length)) return mal_value_new_undefined();
-    MalPkey *key = crypto_pkey_from_input(vm, key_input, false);
+    MalPkey *key = crypto_pkey_from_input(vm, key_input, false, nullptr);
     if (key == nullptr) { free(sig); return mal_value_new_undefined(); }
     hash = crypto_default_hash(key, hash);
     CryptoSignOptions options;
@@ -6716,23 +6973,12 @@ static bool crypto_key_encoding(
     if (crypto_string_is(roots[1], "pem")) out->format = MAL_PKEY_FORMAT_PEM;
     else if (crypto_string_is(roots[1], "der")) out->format = MAL_PKEY_FORMAT_DER;
     else {
-        crypto_throw_property_type(vm, "options.format", "one of: 'pem', 'der', 'jwk'", roots[1]);
+        crypto_throw_invalid_value(vm, private_key ? "The property 'options.privateKeyEncoding.format' is invalid."
+            : "The property 'options.publicKeyEncoding.format' is invalid.", roots[1]);
         goto done;
     }
-    if (crypto_string_is(roots[2], "pkcs1") && kind != MAL_PKEY_RSA) {
-        crypto_throw_pkcs1_only_rsa(vm);
-        goto done;
-    }
-    if (crypto_string_is(roots[2], "pkcs1"))
-        out->type = MAL_PKEY_TYPE_PKCS1;
-    else if (crypto_string_is(roots[2], "pkcs8") && private_key)
-        out->type = MAL_PKEY_TYPE_PKCS8;
-    else if (crypto_string_is(roots[2], "spki") && !private_key)
-        out->type = MAL_PKEY_TYPE_SPKI;
-    else if (crypto_string_is(roots[2], "sec1") && private_key && crypto_curve_of_kind(kind) != nullptr)
-        out->type = MAL_PKEY_TYPE_SEC1;
-    else {
-        crypto_throw_property_type(vm, "options.type", "a key encoding for this algorithm", roots[2]);
+    if (!crypto_key_encoding_type(vm, roots[2], private_key, kind,
+            private_key ? "options.privateKeyEncoding.type" : "options.publicKeyEncoding.type", &out->type)) {
         goto done;
     }
     ok = !private_key || crypto_key_cipher_options(vm, roots[0], "options.privateKeyEncoding", out->format,
@@ -8254,9 +8500,9 @@ static MalValue mal_node_crypto_diffie_hellman(
             goto done;
         }
     }
-    private_key = crypto_pkey_from_input(vm, roots[2], true);
+    private_key = crypto_pkey_from_input(vm, roots[2], true, nullptr);
     if (private_key == nullptr) goto done;
-    public_key = crypto_pkey_from_input(vm, roots[3], false);
+    public_key = crypto_pkey_from_input(vm, roots[3], false, nullptr);
     if (public_key == nullptr) goto done;
     u32 kind = mal_pkey_kind(private_key), peer = mal_pkey_kind(public_key);
     bool ec = crypto_curve_of_kind(kind) != nullptr;
@@ -8641,6 +8887,886 @@ static MalValue crypto_ecdh_class(MalVm *vm, MalObject *module) {
     return roots[0];
 }
 
+/* A DiffieHellman object's state: a flags byte and the u32 lengths of the prime, generator,
+ * private key and public key, then those integers as minimal big-endian bytes. Every change
+ * stores a new buffer. A zero private key still counts as set, as an OpenSSL BIGNUM does. */
+enum { CRYPTO_DH_PRIME, CRYPTO_DH_GENERATOR, CRYPTO_DH_PRIVATE, CRYPTO_DH_PUBLIC, CRYPTO_DH_PARTS };
+enum { CRYPTO_DH_HAS_PRIVATE = 1, CRYPTO_DH_HAS_PUBLIC = 2 };
+enum { CRYPTO_DH_HEADER = 1 + 4 * CRYPTO_DH_PARTS };
+// OpenSSL's DH_MIN_MODULUS_BITS and OPENSSL_DH_MAX_MODULUS_BITS.
+enum { CRYPTO_DH_MIN_BITS = 512, CRYPTO_DH_MAX_BITS = 10000 };
+
+typedef struct CryptoDh {
+    u8 flags;
+    const u8 *part[CRYPTO_DH_PARTS];
+    usize length[CRYPTO_DH_PARTS];
+} CryptoDh;
+
+static void crypto_dh_trim(const u8 **bytes, usize *length) {
+    while (*length > 0 && **bytes == 0) {
+        (*bytes)++;
+        (*length)--;
+    }
+}
+
+static usize crypto_dh_bits(const u8 *bytes, usize length) {
+    crypto_dh_trim(&bytes, &length);
+    if (length == 0) return 0;
+    usize bits = (length - 1) * 8;
+    for (u8 top = bytes[0]; top != 0; top >>= 1) bits++;
+    return bits;
+}
+
+/* Compares two big-endian integers. */
+static int crypto_dh_compare(const u8 *a, usize a_length, const u8 *b, usize b_length) {
+    crypto_dh_trim(&a, &a_length);
+    crypto_dh_trim(&b, &b_length);
+    if (a_length != b_length) return a_length < b_length ? -1 : 1;
+    return a_length == 0 ? 0 : memcmp(a, b, a_length);
+}
+
+static bool crypto_dh_read(MalVm *vm, MalValue receiver, CryptoDh *dh) {
+    MalPropertyLookup lookup = {0};
+    if (mal_value_is_object(receiver) && mal_value_is_symbol(crypto_dh_symbol)) {
+        lookup = mal_object_get_own(mal_value_to_object(receiver),
+            (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_dh_symbol});
+    }
+    if (!lookup.present || !mal_value_is_array_buffer_object(lookup.desc.value)) {
+        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
+        return false;
+    }
+    const u8 *data = (const u8 *) mal_value_to_array_buffer_object(lookup.desc.value)->data;
+    dh->flags = data[0];
+    const u8 *cursor = data + CRYPTO_DH_HEADER;
+    for (usize i = 0; i < CRYPTO_DH_PARTS; i++) {
+        u32 length;
+        memcpy(&length, data + 1 + 4 * i, sizeof(length));
+        dh->part[i] = cursor;
+        dh->length[i] = length;
+        cursor += length;
+    }
+    return true;
+}
+
+/* Replaces the state of `object` with `dh`, whose parts may point into the old state. */
+static bool crypto_dh_write(MalVm *vm, MalValue object, const CryptoDh *dh) {
+    usize total = CRYPTO_DH_HEADER;
+    for (usize i = 0; i < CRYPTO_DH_PARTS; i++) total += dh->length[i];
+    if (total > UINT32_MAX) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    byte *storage = calloc(1, total);
+    if (storage == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    storage[0] = dh->flags;
+    byte *cursor = storage + CRYPTO_DH_HEADER;
+    for (usize i = 0; i < CRYPTO_DH_PARTS; i++) {
+        u32 length = (u32) dh->length[i];
+        memcpy(storage + 1 + 4 * i, &length, sizeof(length));
+        if (length > 0) memcpy(cursor, dh->part[i], length);
+        cursor += length;
+    }
+    MalValue buffer = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), storage, (u32) total, true));
+    MalRootSpan root;
+    mal_gc_root(&root, &buffer, 1);
+    mal_object_set(mal_value_to_object(object), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_dh_symbol}, buffer);
+    mal_gc_unroot(&root);
+    return true;
+}
+
+/* A new DiffieHellman (`group` false) or DiffieHellmanGroup over (prime, generator), with Node's
+ * read-only verifyError. */
+static MalValue crypto_dh_new(MalVm *vm, bool group, const u8 *prime, usize prime_length, const u8 *generator,
+    usize generator_length) {
+    crypto_dh_trim(&prime, &prime_length);
+    crypto_dh_trim(&generator, &generator_length);
+    i32 verify_error = mal_dh_check(prime, prime_length, generator, generator_length);
+    MalValue object = mal_value_from_object(mal_object_new(&vm->heap,
+        mal_value_to_object(group ? crypto_dh_group_prototype : crypto_dh_prototype)));
+    MalRootSpan root;
+    mal_gc_root(&root, &object, 1);
+    CryptoDh dh = {.part = {prime, generator}, .length = {prime_length, generator_length}};
+    bool ok = crypto_dh_write(vm, object, &dh);
+    if (ok) {
+        mal_intrinsic_define_data(vm, mal_value_to_object(object), (const byte *) "verifyError",
+            mal_value_from_f64((f64) verify_error), MAL_PROPERTY_ENUMERABLE);
+    }
+    mal_gc_unroot(&root);
+    return ok ? object : mal_value_new_undefined();
+}
+
+static void crypto_dh_throw_bad_generator(MalVm *vm) {
+    crypto_throw_openssl(vm, "error:02800065:Diffie-Hellman routines::bad generator", "ERR_OSSL_DH_BAD_GENERATOR",
+        "Diffie-Hellman routines", "bad generator");
+}
+
+static void crypto_dh_throw_modulus_too_small(MalVm *vm) {
+    crypto_throw_openssl(vm, "error:0280007E:Diffie-Hellman routines::modulus too small",
+        "ERR_OSSL_DH_MODULUS_TOO_SMALL", "Diffie-Hellman routines", "modulus too small");
+}
+
+static bool crypto_dh_truthy(MalValue value) {
+    return mal_value_leaf_truthiness(value) != 0;
+}
+
+/* Node's toBuf: strings decode with `encoding`, where 'buffer' or none means UTF-8. */
+static bool crypto_dh_to_buf(MalVm *vm, MalValue value, MalValue encoding, const char *name, byte **out,
+    usize *length) {
+    if (!crypto_dh_truthy(encoding) || crypto_string_is(encoding, "buffer")) encoding = mal_value_new_undefined();
+    return crypto_input_bytes(vm, value, encoding, name, out, length);
+}
+
+static bool crypto_dh_is_byte_source_or_string(MalValue value) {
+    return mal_value_is_string(value) || crypto_is_byte_source(value);
+}
+
+/* DiffieHellman(sizeOrKey[, keyEncoding][, generator][, generatorEncoding]), with or without `new`. */
+static MalValue mal_node_crypto_create_diffie_hellman(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue size_or_key = argc > 0 ? args[0] : mal_value_new_undefined();
+    MalValue key_encoding = argc > 1 ? args[1] : mal_value_new_undefined();
+    MalValue generator = argc > 2 ? args[2] : mal_value_new_undefined();
+    MalValue generator_encoding = argc > 3 ? args[3] : mal_value_new_undefined();
+    bool sized = mal_ops_is_number(size_or_key);
+    if (!sized && !crypto_dh_is_byte_source_or_string(size_or_key)) {
+        crypto_throw_arg_type(vm, "sizeOrKey",
+            "one of type number or string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView", size_or_key);
+        return mal_value_new_undefined();
+    }
+    i64 unused;
+    f64 requested_bits = 0;
+    if (sized) {
+        if (!crypto_int32_arg(vm, size_or_key, "sizeOrKey", -2147483648.0, &unused)) return mal_value_new_undefined();
+        requested_bits = mal_ops_number_as_f64(size_or_key);
+    }
+    if (crypto_dh_truthy(key_encoding) && !mal_node_buffer_encoding_is_known(key_encoding)
+        && !crypto_string_is(key_encoding, "buffer")) {
+        generator_encoding = generator;
+        generator = key_encoding;
+        key_encoding = mal_value_new_undefined();
+    }
+    f64 generator_number = 2;
+    bool generator_is_number = true;
+    if (!crypto_dh_truthy(generator)) {
+        generator_number = 2;
+    } else if (mal_ops_is_number(generator)) {
+        if (!crypto_int32_arg(vm, generator, "generator", -2147483648.0, &unused)) return mal_value_new_undefined();
+        generator_number = mal_ops_number_as_f64(generator);
+    } else if (crypto_dh_is_byte_source_or_string(generator)) {
+        generator_is_number = false;
+    } else {
+        crypto_throw_arg_type(vm, "generator",
+            "one of type number or string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView", generator);
+        return mal_value_new_undefined();
+    }
+    if (sized) {
+        if (requested_bits < 2) {
+            crypto_dh_throw_modulus_too_small(vm);
+            return mal_value_new_undefined();
+        }
+        if (!generator_is_number) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Second argument must be an int32",
+                "ERR_INVALID_ARG_TYPE");
+            return mal_value_new_undefined();
+        }
+        if (generator_number < 2) {
+            crypto_dh_throw_modulus_too_small(vm);
+            return mal_value_new_undefined();
+        }
+        if (requested_bits < CRYPTO_DH_MIN_BITS || requested_bits > CRYPTO_DH_MAX_BITS) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid DH parameters",
+                "ERR_INVALID_ARG_VALUE");
+            return mal_value_new_undefined();
+        }
+        u32 bits = (u32) requested_bits;
+        u8 prime[CRYPTO_DH_MAX_BITS / 8 + 1];
+        if (mal_dh_generate_prime(bits, (u32) generator_number, prime, (bits + 7) / 8) != MAL_DH_OK) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid DH parameters",
+                "ERR_INVALID_ARG_VALUE");
+            return mal_value_new_undefined();
+        }
+        u8 generator_bytes[4] = {(u8) ((u32) generator_number >> 24), (u8) ((u32) generator_number >> 16),
+            (u8) ((u32) generator_number >> 8), (u8) generator_number};
+        return crypto_dh_new(vm, false, prime, (bits + 7) / 8, generator_bytes, sizeof(generator_bytes));
+    }
+    byte *prime;
+    usize prime_length;
+    if (!crypto_dh_to_buf(vm, size_or_key, key_encoding, "sizeOrKey", &prime, &prime_length)) {
+        return mal_value_new_undefined();
+    }
+    byte *generator_bytes = nullptr;
+    usize generator_length = 0;
+    u8 number_bytes[4];
+    if (generator_is_number) {
+        if (generator_number < 2) {
+            free(prime);
+            crypto_dh_throw_bad_generator(vm);
+            return mal_value_new_undefined();
+        }
+        u32 value = (u32) generator_number;
+        number_bytes[0] = (u8) (value >> 24);
+        number_bytes[1] = (u8) (value >> 16);
+        number_bytes[2] = (u8) (value >> 8);
+        number_bytes[3] = (u8) value;
+    } else if (!crypto_dh_to_buf(vm, generator, generator_encoding, "generator", &generator_bytes,
+                   &generator_length)) {
+        free(prime);
+        return mal_value_new_undefined();
+    }
+    const u8 *g = generator_is_number ? number_bytes : (const u8 *) generator_bytes;
+    usize g_length = generator_is_number ? sizeof(number_bytes) : generator_length;
+    // OpenSSL refuses a generator of 0 or 1, and one that is not below a prime of usable size;
+    // smaller primes only report it through verifyError.
+    MalValue result = mal_value_new_undefined();
+    if (crypto_dh_bits(g, g_length) <= 1
+        || (crypto_dh_bits((const u8 *) prime, prime_length) >= CRYPTO_DH_MIN_BITS
+            && crypto_dh_compare(g, g_length, (const u8 *) prime, prime_length) >= 0)) {
+        crypto_dh_throw_bad_generator(vm);
+    } else {
+        result = crypto_dh_new(vm, false, (const u8 *) prime, prime_length, g, g_length);
+    }
+    free(prime);
+    free(generator_bytes);
+    return result;
+}
+
+static const char *const CRYPTO_DH_GROUPS[] = {"modp1", "modp2", "modp5", "modp14", "modp15", "modp16", "modp17",
+    "modp18"};
+
+/* DiffieHellmanGroup(name), with or without `new`; also getDiffieHellman and createDiffieHellmanGroup. */
+static MalValue mal_node_crypto_get_diffie_hellman(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue name = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_string(name)) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Group name must be a string",
+            "ERR_INVALID_ARG_TYPE");
+        return mal_value_new_undefined();
+    }
+    char text[16] = "";
+    crypto_copy_string(mal_value_to_string(name), text, sizeof(text));
+    for (usize i = 0; i < countof(CRYPTO_DH_GROUPS); i++) {
+        if (mal_string_length(mal_value_to_string(name)) != strlen(CRYPTO_DH_GROUPS[i])
+            || strcasecmp(text, CRYPTO_DH_GROUPS[i]) != 0) continue;
+        u8 prime[1024];
+        usize length = 0;
+        if (mal_dh_group_prime((u32) i, prime, sizeof(prime), &length) != MAL_DH_OK) break;
+        static const u8 generator = 2;
+        return crypto_dh_new(vm, true, prime, length, &generator, 1);
+    }
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown DH group", "ERR_CRYPTO_UNKNOWN_DH_GROUP");
+    return mal_value_new_undefined();
+}
+
+static MalValue crypto_dh_encode(MalVm *vm, const u8 *bytes, usize length, const MalValue *args, i32 argc, i32 index,
+    bool secret) {
+    return crypto_ecdh_encode(vm, bytes, length, argc > index ? args[index] : mal_value_new_undefined(), secret);
+}
+
+static void crypto_dh_throw_operation(MalVm *vm, const char *message) {
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_OPERATION_FAILED");
+}
+
+static MalValue mal_node_crypto_dh_generate_keys(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    CryptoDh dh;
+    if (!crypto_dh_read(vm, receiver, &dh)) return mal_value_new_undefined();
+    usize prime_length = dh.length[CRYPTO_DH_PRIME];
+    usize capacity = prime_length > 0 ? prime_length : 1;
+    u8 *private_key = nullptr;
+    u8 *public_key = malloc(capacity);
+    if (public_key == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    // OpenSSL keeps an existing private key and only refuses to draw one for an unusable prime.
+    if ((dh.flags & CRYPTO_DH_HAS_PRIVATE) == 0) {
+        usize bits = crypto_dh_bits(dh.part[CRYPTO_DH_PRIME], prime_length);
+        usize written = 0;
+        private_key = malloc(capacity);
+        if (private_key == nullptr || bits < CRYPTO_DH_MIN_BITS || bits > CRYPTO_DH_MAX_BITS
+            || mal_dh_generate_private(dh.part[CRYPTO_DH_PRIME], prime_length, dh.part[CRYPTO_DH_GENERATOR],
+                   dh.length[CRYPTO_DH_GENERATOR], private_key, capacity, &written) != MAL_DH_OK) {
+            free(private_key);
+            free(public_key);
+            crypto_dh_throw_operation(vm, "Key generation failed");
+            return mal_value_new_undefined();
+        }
+        dh.part[CRYPTO_DH_PRIVATE] = private_key;
+        dh.length[CRYPTO_DH_PRIVATE] = written;
+        crypto_dh_trim(&dh.part[CRYPTO_DH_PRIVATE], &dh.length[CRYPTO_DH_PRIVATE]);
+    }
+    MalValue result = mal_value_new_undefined();
+    if (mal_dh_mod_exp(dh.part[CRYPTO_DH_PRIME], prime_length, dh.part[CRYPTO_DH_GENERATOR],
+            dh.length[CRYPTO_DH_GENERATOR], dh.part[CRYPTO_DH_PRIVATE], dh.length[CRYPTO_DH_PRIVATE], public_key)
+        != MAL_DH_OK) {
+        crypto_dh_throw_operation(vm, "Key generation failed");
+    } else {
+        dh.part[CRYPTO_DH_PUBLIC] = public_key;
+        dh.length[CRYPTO_DH_PUBLIC] = prime_length;
+        crypto_dh_trim(&dh.part[CRYPTO_DH_PUBLIC], &dh.length[CRYPTO_DH_PUBLIC]);
+        dh.flags |= CRYPTO_DH_HAS_PRIVATE | CRYPTO_DH_HAS_PUBLIC;
+        if (crypto_dh_write(vm, receiver, &dh)) {
+            result = crypto_dh_encode(vm, dh.part[CRYPTO_DH_PUBLIC], dh.length[CRYPTO_DH_PUBLIC], args, argc, 0, false);
+        }
+    }
+    if (private_key != nullptr) crypto_scrub_free((byte *) private_key, capacity);
+    free(public_key);
+    return result;
+}
+
+static MalValue mal_node_crypto_dh_compute_secret(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    CryptoDh dh;
+    if (!crypto_dh_read(vm, receiver, &dh)) return mal_value_new_undefined();
+    byte *key;
+    usize key_length;
+    if (!crypto_dh_to_buf(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+            argc > 1 ? args[1] : mal_value_new_undefined(), "key", &key, &key_length)) {
+        return mal_value_new_undefined();
+    }
+    const u8 *prime = dh.part[CRYPTO_DH_PRIME];
+    usize prime_length = dh.length[CRYPTO_DH_PRIME];
+    // DH_check_pub_key's range: 1 < key < p - 1.
+    u8 *limit = malloc(prime_length > 0 ? prime_length : 1);
+    if (limit == nullptr) {
+        free(key);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    if (prime_length > 0) memcpy(limit, prime, prime_length);
+    for (usize i = prime_length; i > 0 && limit[i - 1]-- == 0; i--) {}
+    bool too_small = crypto_dh_bits((const u8 *) key, key_length) <= 1;
+    bool too_large = !too_small && (crypto_dh_bits(prime, prime_length) == 0
+        || crypto_dh_compare((const u8 *) key, key_length, limit, prime_length) >= 0);
+    free(limit);
+    if (too_small || too_large) {
+        free(key);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            too_small ? "Supplied key is too small" : "Supplied key is too large", "ERR_CRYPTO_INVALID_KEYLEN");
+        return mal_value_new_undefined();
+    }
+    usize bits = crypto_dh_bits(prime, prime_length);
+    u8 *secret = malloc(prime_length);
+    MalValue result = mal_value_new_undefined();
+    if (secret == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+    } else if ((dh.flags & CRYPTO_DH_HAS_PRIVATE) == 0 || bits < CRYPTO_DH_MIN_BITS || bits > CRYPTO_DH_MAX_BITS
+        || mal_dh_mod_exp(prime, prime_length, (const u8 *) key, key_length, dh.part[CRYPTO_DH_PRIVATE],
+               dh.length[CRYPTO_DH_PRIVATE], secret) != MAL_DH_OK) {
+        crypto_dh_throw_operation(vm, "Failed to compute shared secret");
+    } else {
+        // Node pads the secret to the prime's width.
+        result = crypto_dh_encode(vm, secret, prime_length, args, argc, 2, true);
+    }
+    if (secret != nullptr) crypto_scrub_free((byte *) secret, prime_length);
+    free(key);
+    return result;
+}
+
+static MalValue crypto_dh_get(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, usize part) {
+    CryptoDh dh;
+    if (!crypto_dh_read(vm, receiver, &dh)) return mal_value_new_undefined();
+    if (part == CRYPTO_DH_PRIVATE || part == CRYPTO_DH_PUBLIC) {
+        u8 flag = part == CRYPTO_DH_PRIVATE ? CRYPTO_DH_HAS_PRIVATE : CRYPTO_DH_HAS_PUBLIC;
+        // Node reads a zero key as no key: it encodes to no bytes.
+        if ((dh.flags & flag) == 0 || dh.length[part] == 0) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                part == CRYPTO_DH_PRIVATE ? "No private key - did you forget to generate one?"
+                                          : "No public key - did you forget to generate one?",
+                "ERR_CRYPTO_INVALID_STATE");
+            return mal_value_new_undefined();
+        }
+    }
+    return crypto_dh_encode(vm, dh.part[part], dh.length[part], args, argc, 0, part == CRYPTO_DH_PRIVATE);
+}
+
+static MalValue mal_node_crypto_dh_get_prime(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_get(vm, receiver, args, argc, CRYPTO_DH_PRIME);
+}
+
+static MalValue mal_node_crypto_dh_get_generator(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_get(vm, receiver, args, argc, CRYPTO_DH_GENERATOR);
+}
+
+static MalValue mal_node_crypto_dh_get_public_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_get(vm, receiver, args, argc, CRYPTO_DH_PUBLIC);
+}
+
+static MalValue mal_node_crypto_dh_get_private_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_get(vm, receiver, args, argc, CRYPTO_DH_PRIVATE);
+}
+
+static MalValue crypto_dh_set(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, usize part) {
+    CryptoDh dh;
+    if (!crypto_dh_read(vm, receiver, &dh)) return mal_value_new_undefined();
+    byte *key;
+    usize length;
+    if (!crypto_dh_to_buf(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+            argc > 1 ? args[1] : mal_value_new_undefined(), "key", &key, &length)) {
+        return mal_value_new_undefined();
+    }
+    dh.part[part] = (const u8 *) key;
+    dh.length[part] = length;
+    crypto_dh_trim(&dh.part[part], &dh.length[part]);
+    dh.flags |= part == CRYPTO_DH_PRIVATE ? CRYPTO_DH_HAS_PRIVATE : CRYPTO_DH_HAS_PUBLIC;
+    bool ok = crypto_dh_write(vm, receiver, &dh);
+    crypto_scrub_free(key, length);
+    return ok ? receiver : mal_value_new_undefined();
+}
+
+static MalValue mal_node_crypto_dh_set_public_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_set(vm, receiver, args, argc, CRYPTO_DH_PUBLIC);
+}
+
+static MalValue mal_node_crypto_dh_set_private_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    return crypto_dh_set(vm, receiver, args, argc, CRYPTO_DH_PRIVATE);
+}
+
+/* Defines `function` as an enumerable method, as Node's prototype assignments do. */
+static MalValue crypto_dh_method(MalVm *vm, MalObject *prototype, const char *key, const char *name, i32 length,
+    MalNativeFunctionCallback callback) {
+    MalValue function = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, (const byte *) name),
+        length, callback));
+    MalRootSpan root;
+    mal_gc_root(&root, &function, 1);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) key, function,
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_gc_unroot(&root);
+    return function;
+}
+
+/* A constructor exported on `module` under `export_name`, with a fresh prototype; returns the prototype. */
+static MalValue crypto_dh_class(MalVm *vm, MalObject *module, const char *name, i32 length,
+    MalNativeFunctionCallback callback) {
+    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, (const byte *) name),
+        length, callback);
+    mal_native_function_object_set_constructor(constructor);
+    roots[1] = mal_value_from_native_function_object(constructor);
+    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", roots[0], MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "constructor", roots[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, module, (const byte *) name, roots[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
+/* Exports DiffieHellman, DiffieHellmanGroup and their factories. The group class shares the
+ * methods but has no setters, as in Node. */
+static void crypto_install_diffie_hellman(MalVm *vm, MalObject *module) {
+    crypto_dh_prototype = mal_value_new_undefined();
+    crypto_dh_group_prototype = mal_value_new_undefined();
+    crypto_dh_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    crypto_dh_prototype = crypto_dh_class(vm, module, "DiffieHellman", 4, mal_node_crypto_create_diffie_hellman);
+    crypto_dh_group_prototype = crypto_dh_class(vm, module, "DiffieHellmanGroup", 1, mal_node_crypto_get_diffie_hellman);
+    static const struct {
+        const char *key;
+        const char *name;
+        i32 length;
+        MalNativeFunctionCallback callback;
+    } methods[] = {
+        {"generateKeys", "dhGenerateKeys", 1, mal_node_crypto_dh_generate_keys},
+        {"computeSecret", "dhComputeSecret", 3, mal_node_crypto_dh_compute_secret},
+        {"getPrime", "dhGetPrime", 1, mal_node_crypto_dh_get_prime},
+        {"getGenerator", "dhGetGenerator", 1, mal_node_crypto_dh_get_generator},
+        {"getPublicKey", "dhGetPublicKey", 1, mal_node_crypto_dh_get_public_key},
+        {"getPrivateKey", "dhGetPrivateKey", 1, mal_node_crypto_dh_get_private_key},
+    };
+    MalObject *prototype = mal_value_to_object(crypto_dh_prototype);
+    MalObject *group_prototype = mal_value_to_object(crypto_dh_group_prototype);
+    for (usize i = 0; i < countof(methods); i++) {
+        MalValue function = crypto_dh_method(vm, prototype, methods[i].key, methods[i].name, methods[i].length,
+            methods[i].callback);
+        MalRootSpan root;
+        mal_gc_root(&root, &function, 1);
+        mal_intrinsic_define_data(vm, group_prototype, (const byte *) methods[i].key, function,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_gc_unroot(&root);
+    }
+    (void) crypto_dh_method(vm, prototype, "setPublicKey", "setPublicKey", 2, mal_node_crypto_dh_set_public_key);
+    (void) crypto_dh_method(vm, prototype, "setPrivateKey", "setPrivateKey", 2, mal_node_crypto_dh_set_private_key);
+    // createDiffieHellmanGroup and getDiffieHellman are one function in Node.
+    MalValue group_factory = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "createDiffieHellmanGroup"), 1, mal_node_crypto_get_diffie_hellman));
+    MalRootSpan root;
+    mal_gc_root(&root, &group_factory, 1);
+    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    mal_intrinsic_define_data(vm, module, (const byte *) "createDiffieHellmanGroup", group_factory, flags);
+    mal_intrinsic_define_data(vm, module, (const byte *) "getDiffieHellman", group_factory, flags);
+    mal_gc_unroot(&root);
+}
+
+/* ---------------------------------------------------------------------------
+ * checkPrime and generatePrime. Node runs both on its thread pool; here the test
+ * or search runs on the calling thread and only the callback is deferred.
+ * --------------------------------------------------------------------------- */
+
+#define CRYPTO_PRIME_INPUT_TYPES "of type bigint or an instance of ArrayBuffer, TypedArray, Buffer, or DataView"
+
+static bool crypto_is_options_object(MalValue value) {
+    return mal_value_is_object(value) && !mal_value_is_callable(value) && !mal_value_is_array_object(value);
+}
+
+/* A prime input as Node's unsignedBigIntToBuffer or a buffer source gives it to OpenSSL: owned big-endian bytes. */
+static bool crypto_prime_input(MalVm *vm, MalValue value, const char *name, bool property, byte **out, usize *length) {
+    *out = nullptr;
+    *length = 0;
+    if (mal_value_is_bigint(value)) {
+        const MalBigInt *bigint = mal_value_to_bigint(value);
+        if (bigint->sign < 0) {
+            char text[CRYPTO_MESSAGE_CAPACITY / 2];
+            if (!crypto_number_text(vm, value, text, sizeof(text))) return false;
+            char message[CRYPTO_MESSAGE_CAPACITY];
+            snprintf(message, sizeof(message), "The value of \"%s\" is out of range. It must be >= 0. Received %sn",
+                name, text);
+            mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_OUT_OF_RANGE");
+            return false;
+        }
+        usize bytes = (usize) bigint->digit_count * 8;
+        byte *buffer = malloc(bytes == 0 ? 1 : bytes);
+        if (buffer == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        const u64 *digits = mal_bigint_digits(bigint);
+        for (usize i = 0; i < bytes; i++) buffer[bytes - 1 - i] = (byte) (digits[i / 8] >> (8 * (i % 8)));
+        *out = buffer;
+        *length = bytes;
+        return true;
+    }
+    MalBufferSourceSpan span;
+    if (!crypto_is_byte_source(value) || mal_buffer_source_span(value, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        if (property) {
+            crypto_throw_property_type(vm, name, CRYPTO_PRIME_INPUT_TYPES, value);
+        } else {
+            crypto_throw_arg_type(vm, name, CRYPTO_PRIME_INPUT_TYPES, value);
+        }
+        return false;
+    }
+    byte *buffer = malloc(span.length == 0 ? 1 : span.length);
+    if (buffer == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    if (span.length > 0) memcpy(buffer, span.data, span.length);
+    *out = buffer;
+    *length = span.length;
+    return true;
+}
+
+static void crypto_prime_throw_status(MalVm *vm, i32 status) {
+    if (status == MAL_PRIME_BITS_TOO_SMALL) {
+        crypto_throw_openssl(vm, "error:01800076:bignum routines::bits too small", "ERR_OSSL_BN_BITS_TOO_SMALL",
+            "bignum routines", "bits too small");
+    } else if (status == MAL_PRIME_DIV_BY_ZERO) {
+        crypto_throw_openssl(vm, "error:01800067:bignum routines::div by zero", "ERR_OSSL_BN_DIV_BY_ZERO",
+            "bignum routines", "div by zero");
+    } else if (status == MAL_DH_ENTROPY) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_ENTROPY_UNAVAILABLE);
+    } else {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Prime generation failed");
+    }
+}
+
+/* Consumes `bytes`: an ArrayBuffer of the prime, or a bigint when the caller asked for one. */
+static MalValue crypto_prime_value(MalVm *vm, byte *bytes, usize length, bool bigint) {
+    if (!bigint) {
+        return mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), bytes, (u32) length, true));
+    }
+    u32 count = (u32) ((length + 7) / 8);
+    u64 *digits = calloc(count == 0 ? 1 : count, sizeof(u64));
+    if (digits == nullptr) {
+        free(bytes);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    for (usize i = 0; i < length; i++) digits[i / 8] |= (u64) (u8) bytes[length - 1 - i] << (8 * (i % 8));
+    free(bytes);
+    while (count > 0 && digits[count - 1] == 0) count--;
+    MalBigInt *value = mal_bigint_from_digits(&vm->heap, count == 0 ? 0 : 1, digits, count);
+    free(digits);
+    return value == nullptr ? mal_value_new_undefined() : mal_value_from_bigint(value);
+}
+
+/* Node's validateObject plus `checks`, which OpenSSL's Miller-Rabin rounds use; Baillie-PSW needs no count. */
+static bool crypto_check_prime_options(MalVm *vm, MalValue options) {
+    if (mal_value_is_undefined(options)) return true;
+    if (!crypto_is_options_object(options)) {
+        crypto_throw_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    bool ok;
+    MalValue checks = crypto_get(vm, options, "checks", &ok);
+    if (!ok || mal_value_is_undefined(checks)) return ok;
+    if (!mal_ops_is_number(checks)) {
+        crypto_throw_property_type(vm, "options.checks", "of type number", checks);
+        return false;
+    }
+    i64 count;
+    return crypto_int32_arg(vm, checks, "options.checks", 0, &count);
+}
+
+static i32 crypto_check_prime_bytes(const byte *bytes, usize length) {
+    return mal_prime_check((const u8 *) bytes, length);
+}
+
+static MalValue mal_node_crypto_check_prime_sync(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue undefined = mal_value_new_undefined();
+    byte *candidate;
+    usize length;
+    if (!crypto_prime_input(vm, argc > 0 ? args[0] : undefined, "candidate", false, &candidate, &length)) {
+        return undefined;
+    }
+    if (!crypto_check_prime_options(vm, argc > 1 ? args[1] : undefined)) {
+        free(candidate);
+        return undefined;
+    }
+    bool prime = crypto_check_prime_bytes(candidate, length) != 0;
+    free(candidate);
+    return mal_value_new_boolean(prime);
+}
+
+static bool crypto_post_prime_result(MalVm *vm, CryptoAsyncKind kind, MalValue callback, CryptoImmediateResult *result) {
+    MalNodeCryptoAsync *state = crypto_async_new(vm, kind, callback);
+    if (state == nullptr || !crypto_complete_immediately(vm, state, result)) {
+        free(state);
+        crypto_immediate_destroy(result);
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    return true;
+}
+
+static MalValue mal_node_crypto_check_prime(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue undefined = mal_value_new_undefined();
+    byte *candidate;
+    usize length;
+    if (!crypto_prime_input(vm, argc > 0 ? args[0] : undefined, "candidate", false, &candidate, &length)) {
+        return undefined;
+    }
+    MalValue options = argc > 1 ? args[1] : undefined;
+    MalValue callback = argc > 2 ? args[2] : undefined;
+    if (mal_value_is_callable(options)) {
+        callback = options;
+        options = undefined;
+    }
+    if (!mal_value_is_undefined(options) && !crypto_is_options_object(options)) {
+        free(candidate);
+        crypto_throw_arg_type(vm, "options", "of type object", options);
+        return undefined;
+    }
+    if (!mal_value_is_callable(callback)) {
+        free(candidate);
+        crypto_throw_arg_type(vm, "callback", "of type function", callback);
+        return undefined;
+    }
+    if (!crypto_check_prime_options(vm, options) || !crypto_require_host(vm)) {
+        free(candidate);
+        return undefined;
+    }
+    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
+    if (result == nullptr) {
+        free(candidate);
+        mal_vm_throw_allocation_error(vm);
+        return undefined;
+    }
+    result->number = crypto_check_prime_bytes(candidate, length);
+    free(candidate);
+    crypto_post_prime_result(vm, CRYPTO_ASYNC_CHECK_PRIME, callback, result);
+    return undefined;
+}
+
+typedef struct {
+    u32 bits;
+    bool safe;
+    bool bigint;
+    byte *add;
+    usize add_length;
+    byte *rem;
+    usize rem_length;
+} CryptoPrimeRequest;
+
+static void crypto_prime_request_free(CryptoPrimeRequest *request) {
+    free(request->add);
+    free(request->rem);
+}
+
+static bool crypto_prime_flag(MalVm *vm, MalValue options, const char *key, const char *name, bool *out) {
+    bool ok;
+    MalValue value = crypto_get(vm, options, key, &ok);
+    if (!ok) return false;
+    if (mal_value_is_undefined(value)) return true;
+    if (!mal_value_is_boolean(value)) {
+        crypto_throw_property_type(vm, name, "of type boolean", value);
+        return false;
+    }
+    *out = mal_value_leaf_truthiness(value) != 0;
+    return true;
+}
+
+static bool crypto_prime_operand(MalVm *vm, MalValue options, const char *key, const char *name, byte **out,
+    usize *length) {
+    bool ok;
+    MalValue value = crypto_get(vm, options, key, &ok);
+    if (!ok) return false;
+    if (mal_value_is_undefined(value)) return true;
+    return crypto_prime_input(vm, value, name, true, out, length);
+}
+
+static usize crypto_prime_bit_length(const byte *bytes, usize length) {
+    for (usize i = 0; i < length; i++) {
+        if (bytes[i] != 0) return (length - i - 1) * 8 + (usize) (32 - __builtin_clz((u32) (u8) bytes[i]));
+    }
+    return 0;
+}
+
+static i32 crypto_prime_compare(const byte *left, usize left_length, const byte *right, usize right_length) {
+    while (left_length > 0 && *left == 0) left++, left_length--;
+    while (right_length > 0 && *right == 0) right++, right_length--;
+    if (left_length != right_length) return left_length < right_length ? -1 : 1;
+    i32 order = left_length == 0 ? 0 : memcmp(left, right, left_length);
+    return order < 0 ? -1 : order > 0;
+}
+
+/* createRandomPrimeJob's validation, then the C++ job's add/rem range checks. */
+static bool crypto_prime_request(MalVm *vm, MalValue size_value, MalValue options, CryptoPrimeRequest *request) {
+    *request = (CryptoPrimeRequest) {0};
+    i64 bits;
+    if (!crypto_int32_arg(vm, size_value, "size", 1, &bits)) return false;
+    request->bits = (u32) bits;
+    if (mal_value_is_undefined(options)) return true;
+    if (!crypto_is_options_object(options)) {
+        crypto_throw_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    bool has_add = false;
+    if (!crypto_prime_flag(vm, options, "safe", "options.safe", &request->safe)
+        || !crypto_prime_flag(vm, options, "bigint", "options.bigint", &request->bigint)
+        || !crypto_prime_operand(vm, options, "add", "options.add", &request->add, &request->add_length)
+        || !crypto_prime_operand(vm, options, "rem", "options.rem", &request->rem, &request->rem_length)) {
+        crypto_prime_request_free(request);
+        return false;
+    }
+    has_add = request->add != nullptr;
+    if (has_add && crypto_prime_bit_length(request->add, request->add_length) > request->bits) {
+        crypto_prime_request_free(request);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid options.add", "ERR_OUT_OF_RANGE");
+        return false;
+    }
+    if (has_add && request->rem != nullptr
+        && crypto_prime_compare(request->add, request->add_length, request->rem, request->rem_length) <= 0) {
+        crypto_prime_request_free(request);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid options.rem", "ERR_OUT_OF_RANGE");
+        return false;
+    }
+    return true;
+}
+
+/* Runs the search; on success `*out` owns the prime's bytes. */
+static i32 crypto_prime_generate(const CryptoPrimeRequest *request, byte **out, usize *length) {
+    usize capacity = request->bits / 8 + 1;
+    byte *buffer = malloc(capacity);
+    if (buffer == nullptr) return MAL_DH_INVALID;
+    bool has_add = request->add != nullptr;
+    i32 status = mal_prime_generate(request->bits, request->safe, (const u8 *) request->add, request->add_length,
+        has_add, (const u8 *) request->rem, request->rem_length, has_add && request->rem != nullptr, (u8 *) buffer,
+        capacity, length);
+    if (status != MAL_DH_OK) {
+        free(buffer);
+        return status;
+    }
+    *out = buffer;
+    return MAL_DH_OK;
+}
+
+static MalValue mal_node_crypto_generate_prime_sync(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue undefined = mal_value_new_undefined();
+    CryptoPrimeRequest request;
+    if (!crypto_prime_request(vm, argc > 0 ? args[0] : undefined, argc > 1 ? args[1] : undefined, &request)) {
+        return undefined;
+    }
+    byte *prime = nullptr;
+    usize length = 0;
+    i32 status = crypto_prime_generate(&request, &prime, &length);
+    crypto_prime_request_free(&request);
+    if (status != MAL_DH_OK) {
+        crypto_prime_throw_status(vm, status);
+        return undefined;
+    }
+    return crypto_prime_value(vm, prime, length, request.bigint);
+}
+
+static MalValue mal_node_crypto_generate_prime(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue undefined = mal_value_new_undefined();
+    MalValue size_value = argc > 0 ? args[0] : undefined;
+    i64 bits;
+    if (!crypto_int32_arg(vm, size_value, "size", 1, &bits)) return undefined;
+    MalValue options = argc > 1 ? args[1] : undefined;
+    MalValue callback = argc > 2 ? args[2] : undefined;
+    if (mal_value_is_callable(options)) {
+        callback = options;
+        options = undefined;
+    }
+    if (!mal_value_is_callable(callback)) {
+        crypto_throw_arg_type(vm, "callback", "of type function", callback);
+        return undefined;
+    }
+    CryptoPrimeRequest request;
+    if (!crypto_prime_request(vm, size_value, options, &request)) return undefined;
+    if (!crypto_require_host(vm)) {
+        crypto_prime_request_free(&request);
+        return undefined;
+    }
+    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
+    if (result == nullptr) {
+        crypto_prime_request_free(&request);
+        mal_vm_throw_allocation_error(vm);
+        return undefined;
+    }
+    i32 status = crypto_prime_generate(&request, &result->bytes, &result->length);
+    crypto_prime_request_free(&request);
+    // A failed search reaches the callback as OpenSSL's error; `number` carries its status.
+    result->failed = status != MAL_DH_OK;
+    result->number = result->failed ? status : request.bigint;
+    crypto_post_prime_result(vm, CRYPTO_ASYNC_GENERATE_PRIME, callback, result);
+    return undefined;
+}
+
 /* Returns Sign.prototype or Verify.prototype and exports the class on `module`. */
 static MalValue crypto_signer_class(MalVm *vm, MalObject *module, bool sign) {
     MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap,
@@ -8774,7 +9900,7 @@ static MalValue crypto_rsa_crypt(MalVm *vm, const MalValue *args, i32 argc, u32 
             roots[OPTIONS]);
         goto done;
     }
-    key = crypto_pkey_from_input(vm, roots[OPTIONS], private_operation);
+    key = crypto_pkey_from_input(vm, roots[OPTIONS], private_operation, nullptr);
     if (key == nullptr) goto done;
     if (mal_value_is_object(roots[OPTIONS]) && !crypto_is_byte_source(roots[OPTIONS])
         && (!crypto_option(vm, roots[OPTIONS], "padding", &roots[PADDING])
@@ -9778,6 +10904,12 @@ static const CryptoExport CRYPTO_EXPORTS[] = {
     {"generateKey", 3, mal_node_crypto_generate_key},
     {"generateKeySync", 2, mal_node_crypto_generate_key_sync},
     {"createECDH", 1, mal_node_crypto_create_ecdh},
+    {"createDiffieHellman", 4, mal_node_crypto_create_diffie_hellman},
+    {"checkPrime", 1, mal_node_crypto_check_prime},
+    {"checkPrimeSync", 1, mal_node_crypto_check_prime_sync},
+    {"generatePrime", 3, mal_node_crypto_generate_prime},
+    {"generatePrimeSync", 1, mal_node_crypto_generate_prime_sync},
+    {"secureHeapUsed", 0, mal_node_crypto_secure_heap_used},
     {"diffieHellman", 2, mal_node_crypto_diffie_hellman},
     {"publicEncrypt", 2, mal_node_crypto_public_encrypt},
     {"privateDecrypt", 2, mal_node_crypto_private_decrypt},
@@ -9807,6 +10939,7 @@ static void crypto_install_flat_exports(MalVm *vm, MalObject *module) {
 
 static void crypto_install_advanced_objects(MalVm *vm, MalObject *module) {
     crypto_install_asymmetric(vm, module);
+    crypto_install_diffie_hellman(vm, module);
     crypto_install_x509(vm, module);
     mal_node_crypto_key_brand = crypto_crypto_key_brand;
     crypto_install_webcrypto(vm, module);

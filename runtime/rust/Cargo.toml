@@ -114,6 +114,12 @@ rsa = { version = "0.10.0", default-features = false, features = [
 	"hazmat",
 	"pkcs1v15",
 ], optional = true }
+# Finite-field Diffie-Hellman and node:crypto's primes; both already in the tree through rsa.
+crypto-bigint = { version = "0.7.11", default-features = false, features = [
+	"alloc",
+	"zeroize",
+], optional = true }
+crypto-primes = { version = "0.7.2", default-features = false, optional = true }
 # SHA-1 for RSA-OAEP and RSA signatures; already in the tree through pkcs8.
 sha1 = { version = "0.11.0", default-features = false, features = [
 	"oid",
@@ -199,6 +205,8 @@ node-crypto = [
 	"dep:poly1305",
 	"dep:ring",
 	"dep:rsa",
+	"dep:crypto-bigint",
+	"dep:crypto-primes",
 	"dep:p256",
 	"dep:p384",
 	"dep:p521",
