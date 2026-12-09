@@ -202,14 +202,6 @@ interface SelfCompileMetrics {
 		readonly maligator: NativeRuntimeMetrics;
 		readonly nodePeakRssBytes: number;
 	};
-	cold: {
-		readonly node: SelfCompileSample;
-		readonly maligator: SelfCompileSample;
-	};
-	coldSamples: {
-		readonly node: ReadonlyArray<SelfCompileSample>;
-		readonly maligator: ReadonlyArray<SelfCompileSample>;
-	};
 	warm: {
 		readonly node: ReadonlyArray<SelfCompileSample>;
 		readonly maligator: ReadonlyArray<SelfCompileSample>;
@@ -246,7 +238,7 @@ interface SelfCompileExecutable {
 }
 
 interface SelfCompileCheckpoint {
-	readonly schema: 3;
+	readonly schema: 4;
 	readonly source: NonNullable<BenchmarkSnapshot["source"]>;
 	readonly runs: number;
 	readonly nativeCacheDirectory?: string;
@@ -255,10 +247,6 @@ interface SelfCompileCheckpoint {
 	readonly binary: string;
 	readonly nativeBuild: NativeOutputBuildMetrics;
 	readonly executable: SelfCompileExecutable;
-	readonly coldSamples: {
-		node: Array<SelfCompileSample>;
-		maligator: Array<SelfCompileSample>;
-	};
 	warmup?: {
 		readonly node: SelfCompileSample;
 		readonly maligator: SelfCompileSample;
@@ -1003,8 +991,6 @@ function assembleSelfCompileMetrics(input: {
 	readonly nativeBuild: NativeOutputBuildMetrics;
 	readonly executable: SelfCompileExecutable;
 	readonly emittedC: EmittedCSummary;
-	readonly cold: SelfCompileMetrics["cold"];
-	readonly coldSamples: SelfCompileMetrics["coldSamples"];
 	readonly warm: SelfCompileMetrics["warm"];
 	readonly phasesSample: SelfCompileMetrics["phasesSample"];
 	readonly countersSample: SelfCompileMetrics["countersSample"];
@@ -1033,8 +1019,6 @@ function assembleSelfCompileMetrics(input: {
 		executable: input.executable,
 		emittedC: input.emittedC,
 		runtime: input.runtime,
-		cold: input.cold,
-		coldSamples: input.coldSamples,
 		warm: input.warm,
 		phasesSample: input.phasesSample,
 		countersSample: input.countersSample,
@@ -1061,31 +1045,7 @@ function benchSelfCompile(
 	const root = mkdtempSync(path.join(os.tmpdir(), "mal-self-compile-"));
 	const maligatorRuns: Array<SelfCompileRun> = [];
 	const nodeRuns: Array<SelfCompileRun> = [];
-	const coldMaligatorRuns: Array<SelfCompileRun> = [];
-	const coldNodeRuns: Array<SelfCompileRun> = [];
 	try {
-		for (let index = 0; index < 3; index++) {
-			progress.detail(`self-compile cold pair ${index + 1}/3`);
-			const coldTarget = prepareSelfCompileSource(
-				path.join(root, `cold-source-${index}`),
-			);
-			const nodeOutput = path.join(root, `cold-node-${index}`);
-			const maligatorOutput = path.join(root, `cold-maligator-${index}`);
-			let node: SelfCompileRun;
-			let maligator: SelfCompileRun;
-			if (index % 2 === 0) {
-				maligator = runSelfCompile(binary, [coldTarget], maligatorOutput);
-				node = runSelfCompile(process.execPath, [fixture, coldTarget], nodeOutput);
-			} else {
-				node = runSelfCompile(process.execPath, [fixture, coldTarget], nodeOutput);
-				maligator = runSelfCompile(binary, [coldTarget], maligatorOutput);
-			}
-			assertComparableSelfCompile(node, maligator);
-			coldNodeRuns.push(node);
-			coldMaligatorRuns.push(maligator);
-		}
-		const coldNode = coldNodeRuns[0]!;
-		const coldMaligator = coldMaligatorRuns[0]!;
 		const target = prepareSelfCompileSource(path.join(root, "source"));
 		progress.detail("self-compile warmup");
 		const warmupNode = runSelfCompile(
@@ -1197,14 +1157,6 @@ function benchSelfCompile(
 			nativeBuild: nativeBuild.metrics("bench-self-compile"),
 			executable,
 			emittedC: warmupMaligator.emittedC!,
-			cold: {
-				node: selfCompileSample(coldNode),
-				maligator: selfCompileSample(coldMaligator),
-			},
-			coldSamples: {
-				node: Object.freeze(coldNodeRuns.map(selfCompileSample)),
-				maligator: Object.freeze(coldMaligatorRuns.map(selfCompileSample)),
-			},
 			warm: {
 				node: Object.freeze(nodeRuns.map(selfCompileSample)),
 				maligator: Object.freeze(maligatorRuns.map(selfCompileSample)),
@@ -1313,8 +1265,6 @@ function checkpointSelfCompileMetrics(
 	checkpoint: SelfCompileCheckpoint,
 ): SelfCompileMetrics {
 	if (
-		checkpoint.coldSamples.node.length !== 3 ||
-		checkpoint.coldSamples.maligator.length !== 3 ||
 		checkpoint.phasesSample === undefined ||
 		checkpoint.countersSample === undefined ||
 		checkpoint.ownerSample === undefined ||
@@ -1330,11 +1280,6 @@ function checkpointSelfCompileMetrics(
 		nativeBuild: checkpoint.nativeBuild,
 		executable: checkpoint.executable,
 		emittedC: checkpoint.warmup.maligator.emittedC,
-		cold: {
-			node: checkpoint.coldSamples.node[0]!,
-			maligator: checkpoint.coldSamples.maligator[0]!,
-		},
-		coldSamples: checkpoint.coldSamples,
 		warm: checkpoint.warm,
 		phasesSample: checkpoint.phasesSample,
 		countersSample: checkpoint.countersSample,
@@ -1372,7 +1317,7 @@ function benchSelfCompileCheckpoint(
 			throw error;
 		}
 		checkpoint = {
-			schema: 3,
+			schema: 4,
 			source,
 			runs,
 			nativeCacheDirectory,
@@ -1381,7 +1326,6 @@ function benchSelfCompileCheckpoint(
 			nativeBuild: nativeBuild.metrics("bench-self-compile"),
 			executable: selfCompileExecutable(binary),
 			coreOptimizationAblation,
-			coldSamples: { node: [], maligator: [] },
 			warm: { node: [], maligator: [] },
 		};
 		writeSelfCompileCheckpoint(checkpointPath, checkpoint);
@@ -1389,7 +1333,7 @@ function benchSelfCompileCheckpoint(
 	}
 
 	checkpoint = JSON.parse(readFileSync(checkpointPath, "utf8")) as SelfCompileCheckpoint;
-	if (checkpoint.schema !== 3) {
+	if (checkpoint.schema !== 4) {
 		throw new Error("unsupported self-compile checkpoint schema");
 	}
 	if (JSON.stringify(checkpoint.source) !== JSON.stringify(source)) {
@@ -1407,20 +1351,7 @@ function benchSelfCompileCheckpoint(
 		throw new Error(`self-compile checkpoint binary is missing: ${checkpoint.binary}`);
 	}
 
-	if (checkpoint.coldSamples.node.length < 3) {
-		const index = checkpoint.coldSamples.node.length;
-		progress.detail(`self-compile checkpoint stage: cold pair ${index + 1}/3`);
-		const target = preparedCheckpointTarget(checkpoint.root, `cold-source-${index}`);
-		const pair = runCheckpointSelfCompilePair(
-			checkpoint,
-			target,
-			`cold-${index}`,
-			"off",
-			index % 2 === 1,
-		);
-		checkpoint.coldSamples.node.push(selfCompileSample(pair.node));
-		checkpoint.coldSamples.maligator.push(selfCompileSample(pair.maligator));
-	} else if (checkpoint.warmup === undefined) {
+	if (checkpoint.warmup === undefined) {
 		progress.detail("self-compile checkpoint stage: warmup pair");
 		const target = preparedCheckpointTarget(checkpoint.root, "source");
 		const pair = runCheckpointSelfCompilePair(
@@ -1532,8 +1463,6 @@ function benchSelfCompileCheckpoint(
 		checkpoint.phasesSample !== undefined &&
 		checkpoint.countersSample !== undefined &&
 		checkpoint.ownerSample !== undefined &&
-		checkpoint.coldSamples.node.length === 3 &&
-		checkpoint.coldSamples.maligator.length === 3 &&
 		checkpoint.warm.node.length === runs &&
 		checkpoint.warm.maligator.length === runs
 	) {
@@ -1930,7 +1859,7 @@ Options:
   --max-pairs N       Cap adaptive paired comparison samples
   --budget-seconds N  Stop a comparison at its wall-clock budget; exit 2 if incomplete
   --resume DIR        Resume a retained comparison with the same source/options
-  --plan=json         Print selected work, including cold and diagnostic stages, then exit
+  --plan=json         Print selected work, including warmup and diagnostic stages, then exit
   --json-out PATH     Write the measured snapshot as JSON
   --native-cache-dir PATH
                       Isolate native artifacts for build-cost measurements

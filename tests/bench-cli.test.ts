@@ -110,7 +110,7 @@ describe("benchmark CLI", () => {
 			budgetSeconds: 600,
 			incompleteExitCode: 2,
 		});
-		expect(plan.perSnapshot.selfCompileStages).toContain("cold pair 3/3");
+		expect(plan.perSnapshot.selfCompileStages).toContain("warmup pair");
 		expect(plan.perSnapshot.selfCompileStages).toContain("runtime resource pair");
 		expect(result.stderr).toBe("");
 	});
@@ -168,15 +168,15 @@ describe("benchmark CLI", () => {
 		},
 	);
 
-	it("rejects retired lane names before starting benchmarks", () => {
-		const result = spawnSync(process.execPath, ["scripts/bench.ts", "language"], {
+	it("rejects unknown benchmark families before starting benchmarks", () => {
+		const result = spawnSync(process.execPath, ["scripts/bench.ts", "invented"], {
 			cwd: process.cwd(),
 			encoding: "utf8",
 		});
 
 		expect(result.status).not.toBe(0);
 		expect(result.stdout).not.toContain("[bench]");
-		expect(result.stderr).toContain("unknown benchmark family: language");
+		expect(result.stderr).toContain("unknown benchmark family: invented");
 	});
 
 	it("rejects unknown Core optimization-family ablations before benchmarking", () => {

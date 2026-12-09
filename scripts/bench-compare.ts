@@ -401,9 +401,6 @@ export interface ComparisonOptions {
 export function selfCompileStages(runs: number): Array<string> {
 	return [
 		"native build",
-		"cold pair 1/3",
-		"cold pair 2/3",
-		"cold pair 3/3",
 		"warmup pair",
 		...Array.from({ length: runs }, (_, index) => `measured pair ${index + 1}/${runs}`),
 		"phase instrumentation pair",

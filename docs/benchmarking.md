@@ -144,8 +144,8 @@ Families run independently under their declared budgets. JavaScript uses the
 production closed-compiled mode and HTTP uses one-second scenarios. Self-compile
 builds each exact revision's production compiler once, then runs the requested
 interleaved pairs over one frozen baseline source graph and requires each revision's
-native output to match its Node-hosted output. Self-compile cold-start,
-instrumentation, owner, and resource samples remain in the specialized command and
+native output to match its Node-hosted output. Self-compile instrumentation, owner,
+and resource samples remain in the specialized command and
 are not repeated inside portfolio samples. JavaScript and HTTP still use their full
 benchmark snapshots, including their resource probes; their family budgets include
 that work. Alternate modes and longer HTTP samples remain specialized diagnostics.
@@ -260,8 +260,8 @@ npm run bench -- self-compile --compare HEAD --runs 1 --max-pairs 1 --budget-sec
 ```
 
 Remove `--plan=json` to execute. `--runs` counts measured pairs; each comparison
-also warms both sources. A self-compile snapshot includes a native build, three
-cold pairs, a warmup pair, the requested measured pairs, phase/counter/owner
+also warms both sources. A self-compile snapshot includes a native build, a warmup
+pair, the requested measured pairs, phase/counter/owner
 instrumentation, and a resource pair. A one-pair comparison can therefore exceed
 ten minutes. The plan reports this additional work explicitly. Each snapshot also
 records the self-compiler executable and code-section sizes, and static counts from
