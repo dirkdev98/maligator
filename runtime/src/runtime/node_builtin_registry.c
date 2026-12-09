@@ -34,7 +34,6 @@
 #include "node_cluster.h"
 #include "node_domain.h"
 #include "node_events.h"
-#include "node_http2.h"
 #include "node_https.h"
 #include "node_inspector.h"
 #include "node_readline.h"

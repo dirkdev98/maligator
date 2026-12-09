@@ -106,4 +106,22 @@ createServer((_request, response) => {
 }).listen(3000, "127.0.0.1", () => ready());
 ```
 
+## Use node:http2
+
+`node:http2` provides Node’s HTTP/2 sessions and streams for clients and servers. `createSecureServer` negotiates `h2` through ALPN and, with `allowHTTP1: true`, answers HTTP/1.1 clients through the same request handler. `createServer` speaks cleartext HTTP/2 only, as in Node. Use `connect` when a service requires HTTP/2 itself or when you need streams, trailers or pushed responses on one session. Name the module with a literal specifier, such as `import http2 from "node:http2"` or `require("http2")`: a name computed at runtime doesn't reach it, which keeps its code out of programs that never use it.
+
+```typescript src/index.ts
+import { readFileSync } from "node:fs";
+import { createSecureServer } from "node:http2";
+import { ready } from "maligator:application";
+
+createSecureServer(
+	{ key: readFileSync("key.pem"), cert: readFileSync("cert.pem"), allowHTTP1: true },
+	(_request, response) => {
+		response.writeHead(200, { "content-type": "text/plain" });
+		response.end("hello");
+	},
+).listen(3000, "127.0.0.1", () => ready());
+```
+
 Use one of these examples at a time on port 3000. Consult [Compatibility](/compatibility) for supported Node and Web APIs before using a framework. Continue with [production builds](/guides/production) for packaging.

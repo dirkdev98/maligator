@@ -926,6 +926,22 @@ const modules = new Map<string, ReadonlyMap<string, HostInvocationContract>>([
 		]),
 	],
 	[
+		"mal_host_install_maligator_internal_http2",
+		calls([
+			{
+				unavailable:
+					"Calls advance a native protocol session and copy bytes out of caller-owned buffers.",
+			},
+			"open",
+			"close",
+			"receive",
+			"output",
+			"submit",
+			"query",
+			"settings",
+		]),
+	],
+	[
 		"mal_host_install_node_timers",
 		calls(
 			[

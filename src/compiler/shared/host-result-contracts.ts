@@ -2362,10 +2362,6 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_dns_promises", dnsPromises],
 	["mal_host_install_node_tty", tty],
 	["mal_host_install_node_sqlite", sqlite],
-	[
-		"mal_host_install_node_http2",
-		exportsWithContracts([neverReturns("HTTP/2 is unsupported."), "connect"]),
-	],
 	["mal_host_install_node_fs", fs],
 	["mal_host_install_node_fs_named", fs],
 	["mal_host_install_node_fs_read_file", fs],
@@ -2391,6 +2387,26 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 			[hostObject("NativeHttpServer"), "listen"],
 			[hostObject("Response", undefined, OBJECT | UNDEFINED), "assetResponse"],
 			[returned(STRING | UNDEFINED), "assetProxy"],
+		),
+	],
+	[
+		"mal_host_install_maligator_internal_http2",
+		exportsWithContracts(
+			[uint32, "open"],
+			// Stream identifiers, accepted DATA byte counts, or -1 when the session refuses.
+			[integerResult(compilerIntegerRange(-1, Number.MAX_SAFE_INTEGER)), "submit"],
+			// Flow-control windows go negative when a SETTINGS frame shrinks them.
+			[
+				integerResult(compilerIntegerRange(-0x8000_0000, Number.MAX_SAFE_INTEGER)),
+				"query",
+			],
+			[returned(UNDEFINED), "close"],
+			[
+				hostObject("Buffer", undefined, OBJECT | UNDEFINED),
+				"receive",
+				"output",
+				"settings",
+			],
 		),
 	],
 	[
@@ -2488,6 +2504,30 @@ export const NODE_TEST_EXPORT_TARGETS: ReadonlyMap<string, string> = new Map([
 ]);
 
 export const PLATFORM_SOURCE_EXPORTS = new Map([
+	[
+		"node:http2",
+		exportsWithContracts(
+			[
+				returned(OBJECT),
+				"connect",
+				"createServer",
+				"createSecureServer",
+				"performServerHandshake",
+				"getDefaultSettings",
+				"getPackedSettings",
+				"getUnpackedSettings",
+				"Http2ServerRequest",
+				"Http2ServerResponse",
+			],
+			[
+				neverReturns("The export is not callable, so a call throws."),
+				"constants",
+				"sensitiveHeaders",
+				"default",
+				"module.exports",
+			],
+		),
+	],
 	[
 		"node:test",
 		exportsWithContracts(

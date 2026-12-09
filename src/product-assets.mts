@@ -40,5 +40,12 @@ export const testHost = embedDirectory("./testing", {
 });
 /** Source platform modules the compiler reads from disk. */
 export const platformSources = embedDirectory(".", {
-	include: ["assets/**", "fs/**", "http/**", "workers/**", "testing/node-test.ts"],
+	include: [
+		"assets/**",
+		"fs/**",
+		"http/**",
+		"http2/**",
+		"workers/**",
+		"testing/node-test.ts",
+	],
 });

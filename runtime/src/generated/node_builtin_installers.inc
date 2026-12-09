@@ -36,7 +36,6 @@
         {"node:stream/web", mal_host_install_node_stream_web, true},
         {"node:http", mal_host_install_node_http, true},
         {"node:https", mal_host_install_node_https, true},
-        {"node:http2", mal_host_install_node_http2, true},
         {"node:inspector", mal_host_install_node_inspector, true},
         {"node:timers", mal_host_install_node_timers, true},
         {"node:timers/promises", mal_host_install_node_timers_promises, true},

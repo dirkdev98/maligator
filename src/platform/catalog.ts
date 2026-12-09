@@ -1293,6 +1293,51 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		],
 	},
 	{
+		kind: "native",
+		id: "maligator:internal/http2",
+		internal: true,
+		stability: "experimental",
+		evaluation: "side-effect-free",
+		installer: "mal_host_install_maligator_internal_http2",
+		declarationFile: "http2-host-api.d.ts",
+		description:
+			"The HTTP/2 framing and HPACK session behind `node:http2`. Header lists and events cross as length-prefixed byte records.",
+		types: [],
+		exports: [
+			workerExport(
+				"open",
+				"(server: boolean, settings: Uint8Array, connectionWindow: number) => number",
+				"Create a session that advertises the packed settings and queues its preface.",
+			),
+			workerExport("close", "(session: number) => void", "Free a session."),
+			workerExport(
+				"receive",
+				"(session: number, bytes: Uint8Array | undefined) => Buffer | undefined",
+				"Feed received bytes and return the queued event records.",
+			),
+			workerExport(
+				"output",
+				"(session: number) => Buffer | undefined",
+				"Take the bytes waiting for the transport.",
+			),
+			workerExport(
+				"submit",
+				"(session: number, op: number, stream: number, flags: number, payload: Uint8Array | undefined) => number",
+				"Queue a frame-producing operation; negative when the session refuses it.",
+			),
+			workerExport(
+				"query",
+				"(session: number, what: number, stream: number) => number",
+				"Read session or stream state.",
+			),
+			workerExport(
+				"settings",
+				"(session: number, remote: boolean) => Buffer | undefined",
+				"The local or remote settings, packed like `getPackedSettings`.",
+			),
+		],
+	},
+	{
 		kind: "source",
 		id: "maligator:fs",
 		stability: "experimental",

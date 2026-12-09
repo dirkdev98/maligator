@@ -1303,8 +1303,10 @@ function finishCoreProgram(program: CoreFrontendContext): ConstructedCoreCompila
 					?.dependencies ?? [])
 					if (dependency.resolvedPath !== null) pending.push(dependency.resolvedPath);
 			}
+			// Only built-ins the runtime loader can resolve load lazily; a provider's
+			// internal bindings install at startup like any other host module.
 			const imports = (runtimeBuiltinLoader ? program.hostModules : [])
-				.filter((host) => modules.has(host.specifier))
+				.filter((host) => modules.has(host.specifier) && HOST_MODULES.has(host.specifier))
 				.flatMap((host) =>
 					host.exports.flatMap((entry) => {
 						const location = program.bindingToStorage.get(entry.binding);

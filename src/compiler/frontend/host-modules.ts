@@ -1385,13 +1385,6 @@ const HTTPS: HostModuleSpec = {
 	requiresUrlParser: true,
 };
 
-const HTTP2: HostModuleSpec = {
-	id: "node:http2",
-	named: ["connect"],
-	hasDefault: true,
-	installer: hostInstallerSymbol("node:http2"),
-};
-
 const INSPECTOR: HostModuleSpec = {
 	id: "node:inspector",
 	named: ["Session", "close", "open", "url"],
@@ -1605,7 +1598,18 @@ const SQLITE: HostModuleSpec = {
 
 /** Source built-ins keep ordinary ESM evaluation. */
 export const SOURCE_HOST_MODULES: ReadonlyMap<string, string> = new Map([
+	["node:http2", "http2/node-http2.ts"],
 	["node:test", "testing/node-test.ts"],
+]);
+
+/**
+ * Source built-ins compiled in only when the program names them with a literal
+ * specifier. A program that can load built-ins by a computed name, such as one that
+ * imports `node:module`, otherwise carries every source built-in, and these are too
+ * large to add to all of them.
+ */
+export const LITERAL_ONLY_SOURCE_HOST_MODULES: ReadonlySet<string> = new Set([
+	"node:http2",
 ]);
 
 /** Native `node:*` built-ins, keyed by canonical specifier. */
@@ -1648,7 +1652,6 @@ export const HOST_MODULES: ReadonlyMap<string, HostModuleSpec> = new Map(
 		STREAM_WEB,
 		HTTP,
 		HTTPS,
-		HTTP2,
 		INSPECTOR,
 		TIMERS,
 		TIMERS_PROMISES,

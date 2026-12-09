@@ -34,6 +34,7 @@ import {
 	canonicalNodeBuiltinId,
 	canonicalNodeHostModuleId,
 	isNodeSpecifier,
+	LITERAL_ONLY_SOURCE_HOST_MODULES,
 	lookupHostModule,
 	SOURCE_HOST_MODULES,
 	supportedHostModuleIds,
@@ -948,6 +949,7 @@ export function buildModuleGraph(
 									if (
 										(platform as { internal?: boolean } | undefined)?.internal === true &&
 										lookupPlatformModule(filePath)?.kind !== "source" &&
+										!SOURCE_HOST_MODULES.has(filePath) &&
 										!catalogFiles.owned.has(filePath)
 									) {
 										throw resolutionError(
@@ -962,19 +964,22 @@ export function buildModuleGraph(
 											`Cannot import '${dependency.specifier}' as ${dependency.importType}: only files hold data modules`,
 										);
 									};
+									// A source built-in has one identity however Node lets it be spelled.
+									const sourceBuiltin =
+										canonicalHostId !== undefined &&
+										SOURCE_HOST_MODULES.has(canonicalHostId);
+									const moduleSpecifier = sourceBuiltin
+										? canonicalHostId
+										: aliasedSpecifier;
 									// A toolchain module an earlier image owns keeps its specifier identity.
-									if (
-										!SOURCE_HOST_MODULES.has(aliasedSpecifier) &&
-										options.externalModules?.has(aliasedSpecifier)
-									) {
+									if (!sourceBuiltin && options.externalModules?.has(aliasedSpecifier)) {
 										rejectDataImport();
 										resolvedThroughExternal = true;
 										return [{ ...dependency, resolvedPath: aliasedSpecifier }];
 									}
-									const toolchainModule = virtualModule(aliasedSpecifier);
+									const toolchainModule = virtualModule(moduleSpecifier);
 									if (toolchainModule !== undefined) {
 										rejectDataImport();
-										const sourceBuiltin = SOURCE_HOST_MODULES.has(aliasedSpecifier);
 										if (
 											(dependency.kind === "dynamic" &&
 												!sourceBuiltin &&
@@ -989,7 +994,7 @@ export function buildModuleGraph(
 												`Toolchain module '${dependency.specifier}' supports static ESM imports only`,
 											);
 										}
-										return [{ ...dependency, resolvedPath: aliasedSpecifier }];
+										return [{ ...dependency, resolvedPath: moduleSpecifier }];
 									}
 									const resolved = resolveSpecifier(
 										canonicalHostId ?? canonicalBuiltinId ?? aliasedSpecifier,
@@ -1264,14 +1269,16 @@ export function buildModuleGraph(
 		options.goalOverride ?? options.entryGoal ?? detectDependencyGoal(entry, ctx),
 		options.entrySource,
 	);
-	let loadAllSourceBuiltins = options.buildConfig?.engine.eval === true;
+	// Evaluated source can name any built-in, so it needs every one compiled in.
+	const evaluatesSource = options.buildConfig?.engine.eval === true;
+	let loadsBuiltinsByName = evaluatesSource;
 	const scannedSourceModules = new Set<string>();
 	const loadRuntimeSourceProviders = (): boolean => {
 		if (wasmTarget !== undefined) return false;
 		const count = modules.size;
 		const needed = new Set<string>();
 		for (const record of modules.values()) {
-			if (loadAllSourceBuiltins) break;
+			if (evaluatesSource) break;
 			if (
 				record.host !== undefined ||
 				SOURCE_HOST_MODULES.has(record.path) ||
@@ -1285,20 +1292,23 @@ export function buildModuleGraph(
 						dependency.resolvedPath === "node:module" ||
 						(dependency.specifier === null && dependency.kind === "dynamic"),
 				)
-			) {
-				loadAllSourceBuiltins = true;
-				break;
-			}
+			)
+				loadsBuiltinsByName = true;
+			// Literal names still matter once runtime loading is known: they are the only
+			// way to reach a literal-only source built-in.
 			traverseEstree(record.parsed.ast, (node) => {
 				if (node.type !== "CallExpression") return;
 				const specifier = literalBuiltinModuleCall(node);
-				if (specifier === "module" || specifier === "node:module")
-					loadAllSourceBuiltins = true;
-				else if (specifier !== undefined && SOURCE_HOST_MODULES.has(specifier))
-					needed.add(specifier);
+				const id =
+					specifier === undefined ? undefined : canonicalNodeHostModuleId(specifier);
+				if (id === "node:module") loadsBuiltinsByName = true;
+				else if (id !== undefined && SOURCE_HOST_MODULES.has(id)) needed.add(id);
 			});
 		}
-		for (const id of loadAllSourceBuiltins ? SOURCE_HOST_MODULES.keys() : needed) {
+		if (loadsBuiltinsByName)
+			for (const id of SOURCE_HOST_MODULES.keys())
+				if (evaluatesSource || !LITERAL_ONLY_SOURCE_HOST_MODULES.has(id)) needed.add(id);
+		for (const id of needed) {
 			if (modules.has(id)) continue;
 			const source = virtualModule(id)!;
 			load(id, source.goal ?? "module", source.source, true);

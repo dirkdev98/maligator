@@ -3,7 +3,12 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CommandProgress } from "../src/command-progress.ts";
-import { HOST_MODULES } from "../src/compiler/frontend/host-modules.ts";
+import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import {
+	HOST_MODULES,
+	SOURCE_HOST_MODULES,
+} from "../src/compiler/frontend/host-modules.ts";
+import { parseModule } from "../src/compiler/frontend/parser.ts";
 import { renderSiteTemplate } from "../website/templates/layout.ts";
 
 const TEST262_FILE = "scripts/test262.json";
@@ -484,7 +489,6 @@ function escapeHtml(value: string): string {
 const SHAPE_ONLY_NODE_MODULES = new Set([
 	"node:cluster",
 	"node:domain",
-	"node:http2",
 	"node:https",
 	"node:inspector",
 	"node:worker_threads",
@@ -495,8 +499,48 @@ const SHAPE_ONLY_NODE_APIS = new Set([
 	"node:crypto#publicEncrypt",
 ]);
 
+interface ModuleInventory {
+	id: string;
+	named: ReadonlyArray<string>;
+	hasDefault: boolean;
+}
+
+/** Source built-ins declare their surface as ordinary ESM exports. */
+function sourceModuleInventory(id: string, file: string): ModuleInventory {
+	const sourcePath = path.join("src", file);
+	const { ast } = parseModule(
+		stripCompactTypes(readFileSync(sourcePath, "utf8"), sourcePath),
+	);
+	const named: Array<string> = [];
+	let hasDefault = false;
+	for (const statement of ast.body) {
+		if (statement.type === "ExportDefaultDeclaration") hasDefault = true;
+		if (statement.type !== "ExportNamedDeclaration") continue;
+		const declaration = statement.declaration;
+		if (declaration?.type === "VariableDeclaration") {
+			for (const declarator of declaration.declarations)
+				if (declarator.id.type === "Identifier") named.push(declarator.id.name);
+		} else if (declaration?.id) {
+			named.push(declaration.id.name);
+		}
+		for (const specifier of statement.specifiers) {
+			const exported =
+				specifier.exported.type === "Identifier"
+					? specifier.exported.name
+					: String(specifier.exported.value);
+			// "module.exports" is the CommonJS view of the default export.
+			if (exported === "default" || exported === "module.exports") hasDefault = true;
+			else named.push(exported);
+		}
+	}
+	return { id, named, hasDefault };
+}
+
 function nodeCompatibilityHtml(): string {
-	return [...HOST_MODULES.values()]
+	const sourceModules = [...SOURCE_HOST_MODULES].map(([id, file]) =>
+		sourceModuleInventory(id, file),
+	);
+	return [...HOST_MODULES.values(), ...sourceModules]
 		.sort((a, b) => a.id.localeCompare(b.id))
 		.map((module) => {
 			const rows = module.named

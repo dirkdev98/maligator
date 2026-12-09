@@ -9,6 +9,7 @@
 #include "maligator_assets.h"
 #include "maligator_fs.h"
 #include "maligator_http.h"
+#include "maligator_http2.h"
 #include "mal_process.h"
 #include "language_components.h"
 #include "web_fetch_body.h"
@@ -31,7 +32,6 @@
 #include "node_legacy.h"
 #include "node_http.h"
 #include "node_https.h"
-#include "node_http2.h"
 #include "node_inspector.h"
 #include "node_module.h"
 #include "node_module_api.h"
@@ -81,6 +81,7 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_maligator_internal_fs_stream);
     MATCH_INSTALLER(mal_host_install_maligator_internal_fs_watch);
     MATCH_INSTALLER(mal_host_install_maligator_internal_http);
+    MATCH_INSTALLER(mal_host_install_maligator_internal_http2);
     MATCH_INSTALLER(mal_host_install_maligator_process);
     MATCH_INSTALLER(mal_host_install_maligator_internal_workers);
     MATCH_INSTALLER(mal_host_install_web_events);
@@ -130,7 +131,6 @@ MalHostInstaller mal_host_resolve_installer(const char *name, usize length) {
     MATCH_INSTALLER(mal_host_install_node_http_without_websocket);
     MATCH_INSTALLER(mal_host_install_node_http_server);
     MATCH_INSTALLER(mal_host_install_node_https);
-    MATCH_INSTALLER(mal_host_install_node_http2);
     MATCH_INSTALLER(mal_host_install_node_inspector);
     MATCH_INSTALLER(mal_host_install_node_module);
     MATCH_INSTALLER(mal_host_install_node_builtin_loader);

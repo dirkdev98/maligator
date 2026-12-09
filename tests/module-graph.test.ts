@@ -71,6 +71,36 @@ test("retains a literal source builtin without adding an eager evaluation edge",
 });
 
 test.each([
+	["bare-http2-import.mjs", 'import http2 from "http2"; globalThis.http2 = http2;'],
+	["bare-http2-require.cjs", 'module.exports = require("http2");'],
+	[
+		"bare-http2-create-require.mjs",
+		'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); globalThis.http2 = require("http2");',
+	],
+])("loads the bare http2 spelling as node:http2 through %s", (file, source) => {
+	write(file, source);
+	const graph = buildModuleGraph(path.join(root, file), {
+		buildConfig: defaultConfig,
+		stripTypes: stripCompactTypes,
+	});
+	expect(graph.modules.get("node:http2")?.sourcePath).toMatch(/http2\/node-http2\.ts$/);
+	expect(graph.modules.has("http2")).toBe(false);
+});
+
+test("leaves node:http2 out of a program that loads built-ins only by computed name", () => {
+	write(
+		"computed-builtin-loader.mjs",
+		'import { createRequire } from "node:module"; globalThis.load = (name) => createRequire(import.meta.url)(name);',
+	);
+	const graph = buildModuleGraph(path.join(root, "computed-builtin-loader.mjs"), {
+		buildConfig: defaultConfig,
+		stripTypes: stripCompactTypes,
+	});
+	expect(graph.sourceBuiltinProviders).toContain("node:test");
+	expect(graph.modules.has("node:http2")).toBe(false);
+});
+
+test.each([
 	["identity-static.mjs", 'import { test } from "node:test"; globalThis.test = test;'],
 	["identity-dynamic.mjs", 'globalThis.test = import("node:test");'],
 	["identity-required.cjs", 'module.exports = require("node:test");'],

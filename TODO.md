@@ -1190,9 +1190,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       changes as 'rename'), fs.openAsBlob, readdir's
       `encoding: "buffer"` and lchmod on macOS.
 
-- [ ] Support http2 servers. Apply local bind and BlockList options to outbound
-      sockets, including per-address bind and policy errors. Add dgram
-      source-specific membership and collection of sockets that are never closed.
+- [ ] Apply local bind and BlockList options to outbound sockets, including
+      per-address bind and policy errors. Add dgram source-specific membership and
+      collection of sockets that are never closed.
+
+- [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
+      emit the client session's 'altsvc' and 'origin' events and `originSet`. Load it
+      by computed name (`require(name)`, `import(name)`, `process.getBuiltinModule`)
+      once its compiled size allows adding it to every program that imports
+      `node:module`; until then those calls report it as missing.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
       signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted
