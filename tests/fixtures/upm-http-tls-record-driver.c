@@ -35,15 +35,15 @@ int main(void) {
     MalTlsClient *first = NULL;
     MalTlsClient *second = NULL;
     check(mal_tls_client_create((const uint8_t *)"localhost", 9, pem, length,
-        (const uint8_t *)"http/1.1", 8, NULL, 0, NULL, 0, 0, &first) == MAL_TLS_STATUS_OK, "first verified config");
+        (const uint8_t *)"\x08http/1.1", 9, NULL, 0, NULL, 0, 0, &first) == MAL_TLS_STATUS_OK, "first verified config");
     check(mal_tls_client_create((const uint8_t *)"other.example", 13, pem, length,
-        (const uint8_t *)"http/1.1", 8, NULL, 0, NULL, 0, 0, &second) == MAL_TLS_STATUS_OK, "same trust with separate hostname");
+        (const uint8_t *)"\x08http/1.1", 9, NULL, 0, NULL, 0, 0, &second) == MAL_TLS_STATUS_OK, "same trust with separate hostname");
     check(mal_tls_client_config_id(first) != 0
         && mal_tls_client_config_id(first) == mal_tls_client_config_id(second), "verified policy cache reuses identity");
     mal_tls_client_free(&second);
     pem[length] = '\n';
     check(mal_tls_client_create((const uint8_t *)"localhost", 9, pem, length + 1,
-        (const uint8_t *)"http/1.1", 8, NULL, 0, NULL, 0, 0, &second) == MAL_TLS_STATUS_OK, "changed trust input remains valid");
+        (const uint8_t *)"\x08http/1.1", 9, NULL, 0, NULL, 0, 0, &second) == MAL_TLS_STATUS_OK, "changed trust input remains valid");
     check(mal_tls_client_config_id(second) != mal_tls_client_config_id(first), "different trust bytes cannot alias policy identity");
     mal_tls_client_free(&first);
     mal_tls_client_free(&second);

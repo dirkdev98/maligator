@@ -73,15 +73,16 @@ intptr_t mal_tls_x509_describe(
 int32_t mal_tls_client_create(
     const uint8_t *server_name, size_t server_name_len,
     const uint8_t *ca_pem, size_t ca_pem_len,
-    const uint8_t *alpn, size_t alpn_len,
+    const uint8_t *alpn_wire, size_t alpn_wire_len,
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
     int32_t insecure, MalTlsClient **out_handle);
-/* A policy can create independent attempts before DNS or transport I/O. */
+/* A policy can create independent attempts before DNS or transport I/O.
+ * `alpn_wire` is the length-prefixed ALPN list in client preference order. */
 int32_t mal_tls_client_config_create(
     const uint8_t *server_name, size_t server_name_len,
     const uint8_t *ca_pem, size_t ca_pem_len,
-    const uint8_t *alpn, size_t alpn_len,
+    const uint8_t *alpn_wire, size_t alpn_wire_len,
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
     int32_t insecure, int32_t enable_sni, int32_t node_identity, int32_t agent_sessions,

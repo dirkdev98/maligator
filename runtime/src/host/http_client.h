@@ -31,6 +31,9 @@ typedef enum MalHttpClientFailure {
     /* The response head or trailers reached the request's header budget. */
     MAL_HTTP_CLIENT_FAILURE_HEADER_OVERFLOW,
     MAL_HTTP_CLIENT_FAILURE_TLS_NAME,
+    /* The peer never processed the request: an HTTP/2 server refused the stream or
+     * closed the connection before reaching it. Sending it again is safe. */
+    MAL_HTTP_CLIENT_FAILURE_UNPROCESSED,
 } MalHttpClientFailure;
 
 typedef struct MalHttpConnectFailure {
@@ -80,7 +83,9 @@ typedef enum MalHttpClientWriteResult {
     MAL_HTTP_CLIENT_WRITE_CLOSED,
 } MalHttpClientWriteResult;
 
-/* Start one streamed HTTP/1.1 request; secure transport verifies the hostname. The host takes
+/* Start one streamed HTTP request; secure transport verifies the hostname and offers
+ * HTTP/2 through ALPN, multiplexing requests to one origin over a shared connection
+ * when the server accepts it. The task protocol is the same for both versions. The host takes
  * ownership of request_head on success. A negative content length selects chunked
  * framing; nonnegative lengths are validated across accepted writes. keep_alive
  * permits bounded reuse only after a clean complete exchange; uploads are never replayed.

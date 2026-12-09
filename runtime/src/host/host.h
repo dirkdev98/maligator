@@ -28,6 +28,7 @@ typedef struct MalHost {
     MalBlockingWork blocking_work;
     struct MalHttpClient *http_clients;
     struct MalHttpClientIdle *http_idle_clients;
+    struct MalHttp2Connection *http2_connections;
     struct MalTcpConnection *tcp_connections;
     const struct MalNodeNetTls *node_net_tls;
     // Optional services attach their teardown when they acquire host resources.

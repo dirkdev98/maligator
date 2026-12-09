@@ -48,6 +48,9 @@
 #define FETCH_SEGMENT (64 * 1024)
 #define FETCH_CREDIT (64 * 1024)
 #define FETCH_MAX_REDIRECTS 20
+// Replays of a request the server never processed, such as one caught by an
+// HTTP/2 GOAWAY; each attempt opens or picks another connection.
+#define FETCH_MAX_REPLAYS 3
 
 typedef enum FetchRedirect { FETCH_FOLLOW, FETCH_ERROR, FETCH_MANUAL } FetchRedirect;
 
@@ -73,6 +76,7 @@ typedef struct FetchClient {
     bool stream_body;
     FetchRedirect redirect;
     u32 redirects;
+    u32 replays;
     bool drop_body_headers;
     bool drop_credentials;
     MalZlibStream *decoder;
@@ -894,6 +898,14 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
 
 static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *task, MalHttpClientResult *result) {
     client->operation = 0;
+    // A buffered body can be sent again; a streamed one was consumed by the first attempt.
+    if (!client->aborted && !client->head_seen && !client->stream_body && task->result == MAL_HOST_TERMINAL_ERROR
+        && result != nullptr && result->failure == MAL_HTTP_CLIENT_FAILURE_UNPROCESSED
+        && client->replays++ < FETCH_MAX_REPLAYS) {
+        if (fetch_start(vm, client)) fetch_upload_next(vm, client);
+        else fetch_free(vm, client);
+        return;
+    }
     if (!client->aborted && task->result != MAL_HOST_TERMINAL_OK) {
         const char *reason = result != nullptr && result->error != nullptr ? result->error
             : task->result == MAL_HOST_TERMINAL_CANCELLED ? "the request was cancelled" : "network error";

@@ -238,6 +238,20 @@ fn client_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<Option<ClientIdent
 static CONFIGS: OnceLock<Mutex<VecDeque<Arc<ClientPolicy>>>> = OnceLock::new();
 static NEXT_CONFIG_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Splits a length-prefixed ALPN list (the TLS wire format) into protocol names.
+fn alpn_protocols(mut wire: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+    let mut protocols = Vec::new();
+    while let Some((&length, rest)) = wire.split_first() {
+        let length = length as usize;
+        if length == 0 || length > rest.len() {
+            return Err(MAL_TLS_STATUS_INVALID_ARGUMENT);
+        }
+        protocols.push(rest[..length].to_vec());
+        wire = &rest[length..];
+    }
+    Ok(protocols)
+}
+
 fn client_config(
     ca_pem: &[u8],
     alpn: &[u8],
@@ -299,9 +313,7 @@ fn client_config(
         None => builder.with_no_client_auth(),
     };
     config.enable_sni = enable_sni;
-    if !alpn.is_empty() {
-        config.alpn_protocols.push(alpn.to_vec());
-    }
+    config.alpn_protocols = alpn_protocols(alpn)?;
     let id = if insecure && !node_identity {
         0
     } else {
@@ -811,15 +823,7 @@ fn server_config(
             .map_err(|_| MAL_TLS_STATUS_KEY_MISMATCH)?,
         _ => builder.with_cert_resolver(Arc::new(NoServerCertificate)),
     };
-    let mut wire = alpn_wire;
-    while let Some((&length, rest)) = wire.split_first() {
-        let length = length as usize;
-        if length == 0 || length > rest.len() {
-            return Err(MAL_TLS_STATUS_INVALID_ARGUMENT);
-        }
-        config.alpn_protocols.push(rest[..length].to_vec());
-        wire = &rest[length..];
-    }
+    config.alpn_protocols = alpn_protocols(alpn_wire)?;
     Ok((config, deferred))
 }
 

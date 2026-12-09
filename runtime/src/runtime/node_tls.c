@@ -104,46 +104,78 @@ static bool node_tls_reject_unsupported(MalVm *vm, MalValue options) {
     return true;
 }
 
+static MalValue node_tls_string(MalVm *vm, const char *text, usize length);
+
 /*
- * ALPNProtocols -> the single protocol the host ABI carries. Node accepts a
- * list, a string, and a wire-format buffer; only a one-element list and a bare
- * string can be honoured here, so the rest are refused rather than collapsed to
- * whatever this connector happens to support. `*selected` stays undefined when
- * the option is absent, which is "offer no ALPN".
+ * ALPNProtocols in TLS wire format (each name behind a one-byte length), as a
+ * string so it can sit on a server object. Node accepts an array of names or
+ * byte views, or a view that already holds the wire list. Names stay below 128
+ * bytes so every length prefix survives the UTF-8 round trip. `*out` stays
+ * undefined when the option is absent, which offers no ALPN.
  */
-static bool node_tls_alpn_protocol(MalVm *vm, MalValue value, MalValue *selected) {
-    *selected = mal_value_new_undefined();
-    if (mal_value_is_undefined(value)) {
-        return true;
-    }
-    if (mal_value_is_string(value)) {
-        *selected = value;
-    } else if (mal_value_is_array_object(value)
-               && mal_array_object_length(mal_value_to_array_object(value)) == 1) {
-        MalValue element;
-        if (!mal_vm_get_property(vm, value, mal_key_index(0), &element)) {
+static bool node_tls_alpn_wire(MalVm *vm, MalValue value, MalValue *out) {
+    *out = mal_value_new_undefined();
+    if (mal_value_is_nil(value)) return true;
+    byte wire[1024];
+    usize length = 0;
+    MalBufferSourceSpan span;
+    if (mal_value_is_typed_array_object(value) || mal_value_is_data_view_object(value)) {
+        if (mal_buffer_source_span(value, &span) != MAL_BUFFER_SOURCE_SPAN_OK || span.length > sizeof(wire)) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ALPNProtocols must be at most 1024 bytes");
             return false;
         }
-        if (!mal_value_is_string(element)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "tls.connect: ALPNProtocols entries must be strings");
+        mal_buffer_source_span_read(&span, 0, wire, span.length);
+        for (usize offset = 0, entry; offset < span.length; offset += 1 + entry) {
+            entry = (u8) wire[offset];
+            if (entry == 0 || entry > 127 || offset + 1 + entry > span.length) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                                   "ALPNProtocols must hold length-prefixed names of 1 to 127 bytes");
+                return false;
+            }
+        }
+        *out = node_tls_string(vm, (const char *) wire, span.length);
+        return vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    bool single = mal_value_is_string(value);
+    if (!single && !mal_value_is_array_object(value)) {
+        mal_node_throw_invalid_arg_type(vm, "options.ALPNProtocols",
+            "an instance of Array, Buffer, TypedArray, or DataView", value);
+        return false;
+    }
+    u32 count = single ? 1 : mal_array_object_length(mal_value_to_array_object(value));
+    for (u32 i = 0; i < count; i++) {
+        MalValue element = value;
+        if (!single && !mal_vm_get_property(vm, value, mal_key_index(i), &element)) return false;
+        byte *name = nullptr;
+        usize name_length = 0;
+        if (mal_value_is_string(element)) {
+            name = mal_string_to_utf8(mal_value_to_string(element), &name_length);
+        } else if ((mal_value_is_typed_array_object(element) || mal_value_is_data_view_object(element))
+                   && mal_buffer_source_span(element, &span) == MAL_BUFFER_SOURCE_SPAN_OK) {
+            name_length = span.length;
+            name = malloc(name_length == 0 ? 1 : name_length);
+            if (name != nullptr) mal_buffer_source_span_read(&span, 0, name, name_length);
+        } else {
+            mal_node_throw_invalid_arg_type(vm, "options.ALPNProtocols entries",
+                "of type string or an instance of Buffer, TypedArray, or DataView", element);
             return false;
         }
-        *selected = element;
-    } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "tls.connect: ALPNProtocols must be a string or a "
-                           "single-element array of strings");
-        return false;
+        if (name == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        if (name_length == 0 || name_length > 127 || length + 1 + name_length > sizeof(wire)) {
+            free(name);
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "ALPNProtocols entries must be 1 to 127 bytes");
+            return false;
+        }
+        wire[length++] = (byte) name_length;
+        memcpy(wire + length, name, name_length);
+        length += name_length;
+        free(name);
     }
-    // An empty or oversized name cannot go on the wire: ALPN encodes each
-    // protocol with a one-byte length.
-    if (mal_string_length(mal_value_to_string(*selected)) == 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "tls.connect: ALPNProtocols entries must not be empty");
-        return false;
-    }
-    return true;
+    *out = node_tls_string(vm, (const char *) wire, length);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 bool mal_node_tls_identity_options(MalVm *vm, MalValue options) {
@@ -244,7 +276,7 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
     if (!mal_value_is_truthy(roots[2]))
         roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "localhost"));
     if (!mal_node_tls_private_key(vm, roots[0], &roots[9]) || !node_tls_reject_unsupported(vm, roots[0])
-        || !node_tls_alpn_protocol(vm, roots[5], &roots[7])) {
+        || !node_tls_alpn_wire(vm, roots[5], &roots[7])) {
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
@@ -286,18 +318,6 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
         free(cert_pem);
         free(key_pem);
         free(ca_pem);
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
-    }
-    if (alpn_length > 255) {
-        free(server_name);
-        free(cert_pem);
-        free(key_pem);
-        free(ca_pem);
-        free(alpn);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                           "tls.connect: ALPNProtocols entries must be at most "
-                           "255 bytes");
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
@@ -1021,39 +1041,6 @@ static MalValue node_tls_create_secure_context(
         mal_vm_function_prototype(vm, constructor));
 }
 
-/* The server ALPN list in wire format; names stay below 128 bytes so the prefix is one UTF-8 unit. */
-static bool node_tls_server_alpn(MalVm *vm, MalValue value, MalValue *out) {
-    *out = mal_value_new_undefined();
-    if (mal_value_is_undefined(value)) return true;
-    if (!mal_value_is_array_object(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "tls.createServer: ALPNProtocols must be an array of strings");
-        return false;
-    }
-    u32 count = mal_array_object_length(mal_value_to_array_object(value));
-    byte wire[1024];
-    usize length = 0;
-    for (u32 i = 0; i < count; i++) {
-        MalValue element;
-        if (!mal_vm_get_property(vm, value, mal_key_index(i), &element)) return false;
-        byte *name = nullptr;
-        usize name_length = 0;
-        if (!node_tls_utf8(vm, element, &name, &name_length)) return false;
-        if (name_length == 0 || name_length > 127 || length + 1 + name_length > sizeof(wire)) {
-            free(name);
-            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                               "tls.createServer: ALPNProtocols entries must be 1 to 127 bytes");
-            return false;
-        }
-        wire[length++] = (byte) name_length;
-        memcpy(wire + length, name, name_length);
-        length += name_length;
-        free(name);
-    }
-    *out = node_tls_string(vm, (const char *) wire, length);
-    return vm->completion.kind != MAL_COMPLETION_THROW;
-}
-
 // Node's Server.prototype.addContext; the pattern stays a string that net_sni_matches reads.
 MalValue mal_node_tls_server_add_context(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
@@ -1127,7 +1114,7 @@ bool mal_node_tls_server_setup(MalVm *vm, MalValue server, MalValue options) {
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_sharedCreds", roots[2],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     if (mal_value_is_object(roots[1]) && !node_tls_get(vm, roots[1], "ALPNProtocols", &roots[3])) goto done;
-    if (!node_tls_server_alpn(vm, roots[3], &roots[3])) goto done;
+    if (!node_tls_alpn_wire(vm, roots[3], &roots[3])) goto done;
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_malAlpn", roots[3],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     bool request_cert = false;
@@ -1271,7 +1258,7 @@ static MalValue node_tls_socket_constructor(
     if (!node_tls_reject_unsupported(vm, roots[0]) || !node_tls_get(vm, roots[0], "secureContext", &roots[2])) goto done;
     if (!mal_value_is_object(roots[2])) roots[2] = node_tls_secure_context(vm, roots[0], mal_value_new_undefined());
     if (vm->completion.kind == MAL_COMPLETION_THROW || !node_tls_get(vm, roots[0], "ALPNProtocols", &roots[3])
-        || !node_tls_server_alpn(vm, roots[3], &roots[3])) goto done;
+        || !node_tls_alpn_wire(vm, roots[3], &roots[3])) goto done;
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "_malAlpn", roots[3], MAL_PROPERTY_CONFIGURABLE);
     roots[4] = node_tls_new_socket(vm, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;

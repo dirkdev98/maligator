@@ -90,7 +90,7 @@ const response = await fetch("http://127.0.0.1:3000/", {
 console.log(response.status, await response.text());
 ```
 
-As in Deno and Node, a server has no browser context: `fetch` enforces no CORS, keeps no cookies or HTTP cache, sends no referrer, and resolves `redirect: "manual"` with the 3xx response itself. A network failure rejects with a `TypeError` whose `cause` says what failed. Requests use HTTP/1.1, and `integrity` metadata is not verified yet, so a request that sets it rejects.
+As in Deno and Node, a server has no browser context: `fetch` enforces no CORS, keeps no cookies or HTTP cache, sends no referrer, and resolves `redirect: "manual"` with the 3xx response itself. A network failure rejects with a `TypeError` whose `cause` says what failed. HTTPS requests offer HTTP/2 and share one connection per origin when the server accepts it, and fall back to HTTP/1.1 otherwise; plain `http:` requests use HTTP/1.1. A request the server refused or never processed is sent again when its body is not a stream. `integrity` metadata is not verified yet, so a request that sets it rejects.
 
 ## Use node:http
 
