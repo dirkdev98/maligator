@@ -1292,14 +1292,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `module`, `exports`, `__filename`, `__dirname`). Maligator parses CommonJS
       without that wrapper, so such a file stays CommonJS.
 
-- [ ] primordials: let locked primordial objects accept new keys while their
-      existing properties stay locked. reflect-metadata (`Reflect.defineMetadata`,
-      `Reflect.decorate`), `Symbol.metadata ??=` and prototype polyfills throw
-      "Cannot define locked primordial property", so NestJS, TypeORM, inversify,
-      tsyringe and @simplewebauthn/server (through @peculiar/x509) fail at import
-      under the default build. First measure whether any optimization assumes a key
-      is absent from a locked primordial. Until then, name
-      `engine.primordials: "mutable"` in the error.
+- [ ] primordials: name `engine.primordials: "mutable"` in the "Cannot define
+      locked primordial property" error. Locked primordials stay closed to new keys,
+      so polyfills such as reflect-metadata only run with mutable primordials.
 
 - [ ] undici as an npm package (apns2, the Elasticsearch client): add zstd to
       node:zlib (the `ZSTD_*` constants exist, the streams and one-shot functions
