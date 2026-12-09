@@ -973,8 +973,8 @@ distinct when measuring text work.
       patterns and locale-specific unit-collapse data. Apply them after rounding
       both endpoints, preserving the source of each part.
 
-- [ ] Complete resource timing and event accessors. Browser storage and navigator services
-      need an explicit host scope.
+- [ ] Complete event accessors. Browser storage and navigator services need an explicit
+      host scope.
 
 - [ ] Rank Node-specific gaps by observable use in packages, prioritizing long-running servers.
       Private symbols and V8 debug hooks have lower priority.
@@ -1301,13 +1301,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       works. Add zstd to node:zlib (the `ZSTD_*` constants exist, the streams and
       one-shot functions don't). Its HTTP/1 parser ships only as WebAssembly:
       implement the WebAssembly JS API or resolve `undici` to a module backed by the
-      native HTTP client. `undici.fetch` also calls `performance.markResourceTiming`,
-      which is missing.
+      native HTTP client.
 
-- [ ] streams: emit 'finish' when a Writable's `_final` completed before `destroy()`,
-      as Node 26 does ('finish' with `destroyed` true, then 'close').
-      Http2Stream#close() shows it; Node also emits 'end' there after the stream is
-      destroyed.
+- [ ] fetch: record a native fetch's resource timing entry once the consumer finishes
+      reading the body, as Node does, instead of when the network body completes, and
+      count redirect response bodies in `encodedBodySize`.
 
 - [ ] errors: use V8's TypeError messages for property reads on null or undefined
       ("Cannot read properties of undefined (reading 'x')") and for iterating a
