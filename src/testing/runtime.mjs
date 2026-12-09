@@ -27,7 +27,7 @@ function sameValue(left, right) {
 	return Object.is(left, right);
 }
 
-function asymmetricMatch(pattern, received, seen) {
+function asymmetricMatch(pattern, received, path) {
 	if (!pattern || typeof pattern !== "object" || !(ASYMMETRIC in pattern)) {
 		return null;
 	}
@@ -50,12 +50,12 @@ function asymmetricMatch(pattern, received, seen) {
 					: pattern.pattern.test(received))
 			);
 		case "objectContaining":
-			return deepEqual(received, pattern.value, false, seen, true);
+			return deepEqual(received, pattern.value, false, path, true);
 		case "arrayContaining":
 			return (
 				Array.isArray(received) &&
 				pattern.value.every((expected) =>
-					received.some((item) => deepEqual(item, expected, false, seen)),
+					received.some((item) => deepEqual(item, expected, false, path)),
 				)
 			);
 		default:
@@ -63,17 +63,35 @@ function asymmetricMatch(pattern, received, seen) {
 	}
 }
 
-function deepEqual(received, expected, strict, seen = new Map(), subset = false) {
-	const asymmetric = asymmetricMatch(expected, received, seen);
+function deepEqual(
+	received,
+	expected,
+	strict,
+	path = { received: [], expected: [] },
+	subset = false,
+) {
+	const asymmetric = asymmetricMatch(expected, received, path);
 	if (asymmetric !== null) return asymmetric;
 	if (sameValue(received, expected)) return true;
 	if (primitive(received) || primitive(expected)) return false;
 	if (typeof received !== typeof expected) return false;
 
-	const prior = seen.get(expected);
-	if (prior !== undefined) return prior === received;
-	seen.set(expected, received);
+	// Only the pairs being compared on the current path decide a cycle, as in Jest's
+	// `equals`: a value either side repeats elsewhere, such as one object in two array
+	// slots, still compares structurally. A cycle matches only the same cycle.
+	for (let depth = path.expected.length - 1; depth >= 0; depth--) {
+		if (path.expected[depth] === expected) return path.received[depth] === received;
+		if (path.received[depth] === received) return false;
+	}
+	path.received.push(received);
+	path.expected.push(expected);
+	const equal = structurallyEqual(received, expected, strict, path, subset);
+	path.received.pop();
+	path.expected.pop();
+	return equal;
+}
 
+function structurallyEqual(received, expected, strict, path, subset) {
 	if (received instanceof Date || expected instanceof Date) {
 		return (
 			received instanceof Date &&
@@ -94,7 +112,7 @@ function deepEqual(received, expected, strict, seen = new Map(), subset = false)
 		if (received.length !== expected.length) return false;
 		for (let index = 0; index < expected.length; index++) {
 			if (strict && index in received !== index in expected) return false;
-			if (!deepEqual(received[index], expected[index], strict, seen, subset))
+			if (!deepEqual(received[index], expected[index], strict, path, subset))
 				return false;
 		}
 		return true;
@@ -107,7 +125,7 @@ function deepEqual(received, expected, strict, seen = new Map(), subset = false)
 	if (!subset && receivedKeys.length !== expectedKeys.length) return false;
 	for (const key of expectedKeys) {
 		if (!Object.prototype.hasOwnProperty.call(received, key)) return false;
-		if (!deepEqual(received[key], expected[key], strict, seen, subset)) return false;
+		if (!deepEqual(received[key], expected[key], strict, path, subset)) return false;
 	}
 	return true;
 }
@@ -250,7 +268,7 @@ function applyMatcher(
 					: expected instanceof RegExp && expected.test(received));
 			break;
 		case "toMatchObject":
-			pass = deepEqual(received, expected, false, new Map(), true);
+			pass = deepEqual(received, expected, false, undefined, true);
 			break;
 		case "toThrow": {
 			let thrown = rejectionValue;

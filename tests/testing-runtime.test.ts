@@ -269,6 +269,45 @@ describe("matchers", () => {
 		}).toThrow(/toMatchObject failed/);
 	});
 
+	test("compares a value repeated on either side structurally", () => {
+		const item = { sku: "fictional-1" };
+		void runtime
+			.expect([{ sku: "fictional-1" }, { sku: "fictional-1" }])
+			.toEqual([item, item]);
+		void runtime
+			.expect([item, item])
+			.toEqual([{ sku: "fictional-1" }, { sku: "fictional-1" }]);
+		void runtime
+			.expect({ first: { sku: "fictional-1" }, second: { sku: "fictional-1" } })
+			.toStrictEqual({ first: item, second: item });
+		void runtime
+			.expect({ rows: [{ sku: "fictional-1", extra: true }, { sku: "fictional-1" }] })
+			.toMatchObject({ rows: [item, item] });
+		void runtime
+			.expect([{ sku: "fictional-1" }, { sku: "fictional-1" }])
+			.toEqual([runtime.expect.objectContaining(item), item]);
+		expect(() => {
+			void runtime
+				.expect([{ sku: "fictional-1" }, { sku: "fictional-2" }])
+				.toEqual([item, item]);
+		}).toThrow(/toEqual failed/);
+	});
+
+	test("matches a cycle only against the same cycle", () => {
+		const cycle = (): Record<string, unknown> => {
+			const node: Record<string, unknown> = { name: "loop" };
+			node.self = node;
+			return node;
+		};
+		void runtime.expect(cycle()).toEqual(cycle());
+		void runtime.expect([cycle(), cycle()]).toStrictEqual([cycle(), cycle()]);
+
+		const unrolled = { name: "loop", self: { name: "loop", self: {} } };
+		expect(() => {
+			void runtime.expect(cycle()).toEqual(unrolled);
+		}).toThrow(/toEqual failed/);
+	});
+
 	test("supports resolves, rejects, and throw matching", async () => {
 		await runtime.expect(Promise.resolve({ answer: 42 })).resolves.toEqual({
 			answer: 42,
