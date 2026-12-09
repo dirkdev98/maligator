@@ -1,0 +1,1 @@
+d5811662b871664c206a7bdb0f9210cac2882f48 The self-compile benchmark builds its program with the production native plan from here on, with LTO and the committed runtime profile, like the release CLI. Earlier self-compile numbers came from development-plan builds and read about 11% slower than a production build.
