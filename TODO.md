@@ -1218,7 +1218,8 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       collection of sockets that are never closed.
 
 - [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
-      emit the client session's 'altsvc' and 'origin' events and `originSet`. Load it
+      emit the client session's 'altsvc' and 'origin' events, and add received ORIGIN
+      frames to `originSet`. Load it
       by computed name (`require(name)`, `import(name)`, `process.getBuiltinModule`)
       once its compiled size allows adding it to every program that imports
       `node:module`; until then those calls report it as missing.
@@ -1296,14 +1297,27 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       locked primordial property" error. Locked primordials stay closed to new keys,
       so polyfills such as reflect-metadata only run with mutable primordials.
 
-- [ ] undici as an npm package (apns2, the Elasticsearch client): add zstd to
-      node:zlib (the `ZSTD_*` constants exist, the streams and one-shot functions
-      don't); give Http2Stream `cork`/`uncork`, an `id` and `rstCode` from creation,
-      and `session.originSet`; expose Node-shaped `_readableState` (`buffer`,
-      `bufferIndex`, `flowing`, `pipes`, `errored`) and `_writableState` (`corked`,
-      `writing`), with `readableFlowing` null and `writableCorked` 0 by default.
-      Its HTTP/1 parser ships only as WebAssembly: implement the WebAssembly JS API
-      or resolve `undici` to a module backed by the native HTTP client.
+- [ ] undici as an npm package (apns2, the Elasticsearch client): its HTTP/2 path
+      works. Add zstd to node:zlib (the `ZSTD_*` constants exist, the streams and
+      one-shot functions don't). Its HTTP/1 parser ships only as WebAssembly:
+      implement the WebAssembly JS API or resolve `undici` to a module backed by the
+      native HTTP client. `undici.fetch` also calls `performance.markResourceTiming`,
+      which is missing.
+
+- [ ] node:http2: advertise `maxHeaderListSize` only when the user sets it, as Node
+      does, while still refusing oversized header lists per stream with code 7. The
+      host advertises and enforces the same 64 KiB default, so `remoteSettings`
+      shows 65535 where Node shows 4294967295. `Http2Stream#close()` destroys the
+      stream at once; in Node, `destroyed` stays false until the session reports the
+      stream closed.
+
+- [ ] tls: give `tls.connect` sockets `servername`. node:http2's `originSet` falls
+      back to the remote address without it.
+
+- [ ] fetch over HTTP/2: check whether a request whose DNS lookup finishes after its
+      connection reached the peer's stream limit misses the queue. http2-load's
+      "queues requests at the server's stream limit" failed twice under heavy load
+      and passed 50 of 50 runs on an idle export.
 
 - [ ] errors: use V8's TypeError messages for property reads on null or undefined
       ("Cannot read properties of undefined (reading 'x')") and for iterating a

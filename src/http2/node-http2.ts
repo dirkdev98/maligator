@@ -534,9 +534,21 @@ export function getUnpackedSettings(
 	return settings;
 }
 
+/** A session's settings as Node reports them: every field, in Node's order. */
 function unpackHandleSettings(handle: number, remote: boolean): Settings {
 	const packed = handleSettings(handle, remote);
-	return packed === undefined ? {} : getUnpackedSettings(packed);
+	if (packed === undefined) return {};
+	const values = getUnpackedSettings(packed);
+	return {
+		headerTableSize: values.headerTableSize,
+		enablePush: values.enablePush,
+		initialWindowSize: values.initialWindowSize,
+		maxFrameSize: values.maxFrameSize,
+		maxConcurrentStreams: values.maxConcurrentStreams,
+		maxHeaderListSize: values.maxHeaderListSize,
+		maxHeaderSize: values.maxHeaderListSize,
+		enableConnectProtocol: values.enableConnectProtocol,
+	};
 }
 
 type OutgoingHeaders = Record<
@@ -1240,8 +1252,19 @@ class Http2Session extends EventEmitter {
 		return this[kCore].server ? SESSION_SERVER : SESSION_CLIENT;
 	}
 
+	/** The connection's own origin; received ORIGIN frames are not parsed. */
 	get originSet(): Array<string> | undefined {
-		return undefined;
+		const core = this[kCore];
+		if (core.destroyed || core.connecting || !this.encrypted) return undefined;
+		const socket = core.socket as tls.TLSSocket & { servername?: string | false | null };
+		let host = socket.servername;
+		if (typeof host !== "string" || host === "")
+			host =
+				socket.remoteFamily === "IPv6"
+					? `[${socket.remoteAddress}]`
+					: (socket.remoteAddress ?? "");
+		const port = socket.remotePort === undefined ? "" : `:${socket.remotePort}`;
+		return [new URL(`https://${host}${port}`).origin];
 	}
 
 	get state(): Record<string, number> {
@@ -1429,7 +1452,10 @@ class ClientHttp2Session extends Http2Session {
 				stream.once("close", () => signal.removeEventListener("abort", abort));
 			}
 		}
-		core.waiting.push(streamCore);
+		// Like Node, a connected session submits the headers now, so the stream has its id.
+		if (!core.connecting && core.waiting.length === 0 && core.query(QUERY_CAN_OPEN) === 1)
+			streamCore.open();
+		else core.waiting.push(streamCore);
 		core.schedule();
 		return stream;
 	}
@@ -1761,9 +1787,8 @@ class Http2Stream extends Duplex {
 		return this[kCore].id === undefined;
 	}
 
-	get rstCode(): number | undefined {
-		const core = this[kCore];
-		return core.closed ? core.rstCode : undefined;
+	get rstCode(): number {
+		return this[kCore].rstCode;
 	}
 
 	get sentHeaders(): OutgoingHeaders | undefined {

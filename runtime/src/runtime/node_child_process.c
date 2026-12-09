@@ -1739,8 +1739,10 @@ static void mal_node_child_flush_stdio(MalVm *vm, MalNodeChild *child) {
     for (int i = 1; i < 3 && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
         MalValue stream = child->pipes[i].stream;
         if (mal_value_is_undefined(stream)) continue;
-        MalValue flowing;
-        if (!mal_vm_get_property(vm, stream, mal_ncp_name_key(vm, "_malFlowing"), &flowing)) return;
+        MalValue state, flowing = mal_value_new_undefined();
+        if (!mal_vm_get_property(vm, stream, mal_ncp_name_key(vm, "_readableState"), &state)) return;
+        if (mal_value_is_object(state)
+            && !mal_vm_get_property(vm, state, mal_ncp_name_key(vm, "flowing"), &flowing)) return;
         if (mal_value_is_truthy(flowing) || mal_ncp_stream_has_listeners(vm, stream, "data")
             || mal_ncp_stream_has_listeners(vm, stream, "readable")) continue;
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_ncp_call_method(vm, stream, "resume", nullptr, 0);

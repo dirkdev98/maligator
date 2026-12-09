@@ -68,3 +68,4 @@ tests/native/application-images.test.ts
 tests/native/http-assets.test.ts
 tests/native/http-watch-proxy.test.ts
 tests/native/fetch-client.test.ts
+tests/native/node-http2-stream-surface.test.ts

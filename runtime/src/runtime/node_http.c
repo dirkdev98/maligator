@@ -1528,8 +1528,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
     // The source layout is what `new IncomingMessage()` builds, its own `socket` included.
     static const char *source_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "_malReadableQueue", "_malBlockedPipes",
-        "_malReadableIndex", "_malFlowing", "_malPaused", "_malReading",
+        "_readableState", "_malBlockedPipes", "_malPaused", "_malReading",
         "_malReadScheduled", "readable", "readableEnded", "socket",
     };
     static const char *dispatch_names[] = {
@@ -1635,9 +1634,11 @@ static void http_initialize_shaped_object(
     }
 }
 
+// The same fields, in the same order, as node:stream's ReadableState.
 static const char *http_readable_state_names[] = {
-    "encoding", "decoder", "ended", "endEmitted", "destroyed",
-    "objectMode", "highWaterMark", "reading", "sync", "length",
+    "highWaterMark", "buffer", "bufferIndex", "length", "pipes", "flowing",
+    "errored", "encoding", "decoder", "ended", "endEmitted", "destroyed",
+    "closeEmitted", "objectMode", "reading", "sync",
 };
 
 static const MalShapeAppendPlan *http_readable_state_append_plan(MalVm *vm) {
@@ -1751,7 +1752,7 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     MalValue roots[] = {
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -1764,13 +1765,15 @@ static MalValue http_new_incoming_message(MalVm *vm) {
         countof(http_readable_state_names)));
     roots[3] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
     roots[4] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+    roots[5] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
 
     MalValue state_values[] = {
-        mal_value_new_null(), mal_value_new_null(), mal_value_new_boolean(false),
+        mal_value_from_i32(16384), roots[3], mal_value_from_i32(0), mal_value_from_i32(0),
+        roots[5], mal_value_new_null(), mal_value_new_null(), mal_value_new_null(),
+        mal_value_new_null(), mal_value_new_boolean(false), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(false), mal_value_from_i32(16384),
-        mal_value_new_boolean(false), mal_value_new_boolean(true),
-        mal_value_from_i32(0),
+        mal_value_new_boolean(false), mal_value_new_boolean(false),
+        mal_value_new_boolean(true),
     };
     static_assert(countof(state_values) == countof(http_readable_state_names));
     http_initialize_shaped_object(
@@ -1780,18 +1783,15 @@ static MalValue http_new_incoming_message(MalVm *vm) {
     http_incoming_message_dispatch_shapes(vm);
     static const char *request_names[] = {
         "_events", "_eventsCount", "_maxListeners", "destroyed", "_malStreamKind",
-        "_readableState", "_malReadableQueue", "_malBlockedPipes",
-        "_malReadableIndex", "_malFlowing", "_malPaused", "_malReading",
+        "_readableState", "_malBlockedPipes", "_malPaused", "_malReading",
         "_malReadScheduled", "readable", "readableEnded", "socket",
     };
     MalValue request_values[] = {
         roots[1], mal_value_from_i32(0), mal_value_new_undefined(),
         mal_value_new_boolean(false), mal_value_from_i32(STREAM_READABLE),
-        roots[2], roots[3], roots[4], mal_value_from_i32(0),
+        roots[2], roots[4], mal_value_new_boolean(true), mal_value_new_boolean(false),
         mal_value_new_boolean(false), mal_value_new_boolean(true),
-        mal_value_new_boolean(false), mal_value_new_boolean(false),
-        mal_value_new_boolean(true), mal_value_new_boolean(false),
-        mal_value_new_undefined(),
+        mal_value_new_boolean(false), mal_value_new_undefined(),
     };
     http_initialize_shaped_object(
         vm, roots[0], &vm->node_http_incoming_message_source_append_plan,

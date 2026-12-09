@@ -63,10 +63,10 @@ static const byte *const mal_hot_intrinsic_names[MAL_HOT_KEY_COUNT] = {
     [MAL_HOT_KEY_EMIT] = (const byte *) "emit",
     [MAL_HOT_KEY_PENDING] = (const byte *) "pending",
     [MAL_HOT_KEY_DATA] = (const byte *) "data",
-    [MAL_HOT_KEY_READABLE_QUEUE] = (const byte *) "_malReadableQueue",
-    [MAL_HOT_KEY_READABLE_INDEX] = (const byte *) "_malReadableIndex",
+    [MAL_HOT_KEY_READABLE_BUFFER] = (const byte *) "buffer",
+    [MAL_HOT_KEY_READABLE_BUFFER_INDEX] = (const byte *) "bufferIndex",
     [MAL_HOT_KEY_ENCODING] = (const byte *) "encoding",
-    [MAL_HOT_KEY_FLOWING] = (const byte *) "_malFlowing",
+    [MAL_HOT_KEY_FLOWING] = (const byte *) "flowing",
     [MAL_HOT_KEY_NEW_LISTENER] = (const byte *) "newListener",
     [MAL_HOT_KEY_REMOVE_LISTENER] = (const byte *) "removeListener",
     [MAL_HOT_KEY_READABLE_ENDED] = (const byte *) "readableEnded",
@@ -159,14 +159,14 @@ static MalHotIntrinsicKey mal_hot_intrinsic_key(const byte *name, usize length) 
             return memcmp(name, "pending", 7) == 0 ? MAL_HOT_KEY_PENDING : MAL_HOT_KEY_COUNT;
         case MAL_HOT_KEY_SIGNATURE(4, 'd', 'a'):
             return memcmp(name, "data", 4) == 0 ? MAL_HOT_KEY_DATA : MAL_HOT_KEY_COUNT;
-        case MAL_HOT_KEY_SIGNATURE(17, '_', 'e'):
-            return memcmp(name, "_malReadableQueue", 17) == 0 ? MAL_HOT_KEY_READABLE_QUEUE : MAL_HOT_KEY_COUNT;
-        case MAL_HOT_KEY_SIGNATURE(17, '_', 'x'):
-            return memcmp(name, "_malReadableIndex", 17) == 0 ? MAL_HOT_KEY_READABLE_INDEX : MAL_HOT_KEY_COUNT;
+        case MAL_HOT_KEY_SIGNATURE(6, 'b', 'r'):
+            return memcmp(name, "buffer", 6) == 0 ? MAL_HOT_KEY_READABLE_BUFFER : MAL_HOT_KEY_COUNT;
+        case MAL_HOT_KEY_SIGNATURE(11, 'b', 'x'):
+            return memcmp(name, "bufferIndex", 11) == 0 ? MAL_HOT_KEY_READABLE_BUFFER_INDEX : MAL_HOT_KEY_COUNT;
         case MAL_HOT_KEY_SIGNATURE(8, 'e', 'g'):
             return memcmp(name, "encoding", 8) == 0 ? MAL_HOT_KEY_ENCODING : MAL_HOT_KEY_COUNT;
-        case MAL_HOT_KEY_SIGNATURE(11, '_', 'g'):
-            return memcmp(name, "_malFlowing", 11) == 0 ? MAL_HOT_KEY_FLOWING : MAL_HOT_KEY_COUNT;
+        case MAL_HOT_KEY_SIGNATURE(7, 'f', 'g'):
+            return memcmp(name, "flowing", 7) == 0 ? MAL_HOT_KEY_FLOWING : MAL_HOT_KEY_COUNT;
         case MAL_HOT_KEY_SIGNATURE(11, 'n', 'r'):
             return memcmp(name, "newListener", 11) == 0 ? MAL_HOT_KEY_NEW_LISTENER : MAL_HOT_KEY_COUNT;
         case MAL_HOT_KEY_SIGNATURE(14, 'r', 'r'):
