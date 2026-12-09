@@ -142,7 +142,8 @@ bootstrap calibration weak; bootstrap iterations are not additional measurements
 One-pair runs remain screening evidence and cannot produce an acceptance decision.
 Families run independently under their declared budgets. JavaScript uses the
 production closed-compiled mode and HTTP uses one-second scenarios. Self-compile
-builds each exact revision's production compiler once, then runs the requested
+builds each exact revision's production compiler once, with the self-compile profile
+that revision pins, then runs the requested
 interleaved pairs over one frozen baseline source graph and requires each revision's
 native output to match its Node-hosted output. Self-compile instrumentation, owner,
 and resource samples remain in the specialized command and
@@ -210,7 +211,8 @@ ES module through the probed production native plan across the closed/open x
 compiled/interpreted matrix and records the exact compiler, target, optimization
 flags, LTO, and strip decisions in its snapshot. The HTTP family runs the fully
 closed compiled bare and Express servers. `--full` adds the slower fully closed
-self-compile family, built with the production native plan like the release CLI.
+self-compile family, built with the production native plan and the pinned
+[self-compile profile](native-builds.md#clang-profiles), like the release CLI.
 
 Every classified metric reports the paired median change and a bootstrapped 95%
 confidence interval. Wall time and throughput have no minimum effect size: a

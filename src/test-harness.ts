@@ -55,6 +55,7 @@ import type {
 	NativeBuildPhaseEvent,
 } from "./native-build-context.ts";
 import { resolveNativeHostFeatures } from "./native-host-components.ts";
+import type { ProgramProfileRequest } from "./native-profile.ts";
 import type { MaligatorIntlFeature } from "./public-api.d.ts";
 import { recordTestTelemetry } from "./test-telemetry.ts";
 import {
@@ -183,6 +184,8 @@ export interface BuildOptions {
 	profileEnabled?: boolean;
 	/** Use the probed production native plan (LTO and stripping where supported). */
 	production?: boolean;
+	/** Compile a production build with the program's own clang profile. */
+	programProfile?: ProgramProfileRequest;
 	/** Include the compiler bridge exposed to the internal test drivers. */
 	toolchainBridge?: boolean;
 	/**
@@ -520,6 +523,7 @@ function resolveHarnessNativeContext(
 			environment: options.environment,
 			compilerBake: options.compilerBake ?? defaultCompilerBake(),
 			production: options.production,
+			programProfile: options.programProfile,
 			measureCommandResources: options.measureNativeBuildResources,
 			onCacheEvent: (event) => {
 				recordTestTelemetry({

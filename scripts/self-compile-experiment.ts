@@ -29,6 +29,7 @@ import {
 	digestSelfCompileOutput,
 	prepareSelfCompileSource,
 	SELF_COMPILE_CONFIG,
+	selfCompileProfile,
 } from "./self-compile-workload.ts";
 
 const HELP = `Usage: npm run bench:self-compile-experiment -- <command> [options]
@@ -273,6 +274,7 @@ async function captureCompiler(options: Options): Promise<void> {
 			name: "self-compile-experiment",
 			config: SELF_COMPILE_CONFIG,
 			production: true,
+			programProfile: selfCompileProfile(),
 			compiled: true,
 			translationUnits: true,
 			environment: cleanEnvironment(),

@@ -60,6 +60,7 @@ import {
 	digestSelfCompileOutput,
 	prepareSelfCompileSource,
 	SELF_COMPILE_CONFIG,
+	selfCompileProfile,
 	summarizeEmittedC,
 } from "./self-compile-workload.ts";
 import type { EmittedCSummary } from "./self-compile-workload.ts";
@@ -1037,6 +1038,7 @@ function benchSelfCompile(
 		name: "bench-self-compile",
 		config: SELF_COMPILE_CONFIG,
 		production: true,
+		programProfile: selfCompileProfile(),
 		cacheDirectory: nativeCacheDirectory,
 		onNativeBuildPhase: nativeBuild.observe,
 		measureNativeBuildResources: true,
@@ -1308,6 +1310,7 @@ function benchSelfCompileCheckpoint(
 				name: "bench-self-compile",
 				config: SELF_COMPILE_CONFIG,
 				production: true,
+				programProfile: selfCompileProfile(),
 				cacheDirectory: nativeCacheDirectory,
 				outDir: root,
 				onNativeBuildPhase: nativeBuild.observe,

@@ -20,6 +20,7 @@ import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { createCacheLease } from "../src/cache-management.ts";
+import { pinnedClangProfile } from "../src/clang-profile-pins.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import { parseGcStats } from "./runtime-gap.ts";
 import { prepareSelfCompileSource } from "./self-compile-workload.ts";
@@ -598,6 +599,11 @@ async function run(value: Options): Promise<void> {
 					for (const revision of ["baseline", "candidate"] as const) {
 						if (value.workload === "self-compile-node") continue;
 						const artifact = path.join(preparation, revision);
+						// Each revision builds with the self-compile profile it pins, if any.
+						const profile =
+							value.workload === "self-compile"
+								? pinnedClangProfile(value[revision], "self-compile")
+								: undefined;
 						await execute(
 							`build-${revision}`,
 							process.execPath,
@@ -612,6 +618,7 @@ async function run(value: Options): Promise<void> {
 								path.join(preparation, "maligator.build.mts"),
 								"--artifact",
 								artifact,
+								...(profile === undefined ? [] : ["--pgo", profile]),
 							],
 							value[revision],
 						);

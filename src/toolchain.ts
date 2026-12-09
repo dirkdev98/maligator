@@ -21,7 +21,7 @@ import {
 	pinnedZigDownload,
 	PINNED_ZIG_VERSION,
 } from "./toolchain-fetch.ts";
-import type { FetchZigArchive, ZigDownload } from "./toolchain-fetch.ts";
+import type { DownloadFile, ZigDownload } from "./toolchain-fetch.ts";
 
 const CACHE_SCHEMA = 2;
 const INSPECTION_SCHEMA = 5;
@@ -153,7 +153,7 @@ export interface InspectToolchainOptions {
 	prebuiltRustTarget?: string;
 	zigFallback?: {
 		mode: "install" | "report";
-		fetch?: FetchZigArchive;
+		fetch?: DownloadFile;
 		download?: ZigDownload;
 	};
 }

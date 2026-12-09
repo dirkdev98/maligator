@@ -120,6 +120,10 @@ jobs:
         if: success() || failure()
         run: npm run generate:third-party-notices -- --check
 
+      - name: Check the pinned clang profiles
+        if: success() || failure()
+        run: node scripts/clang-profiles.ts check-pins
+
       - name: Run strict Test262 GC coverage
         if: success() || failure()
         run: >-

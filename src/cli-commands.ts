@@ -59,6 +59,7 @@ import {
 	volumeFreeBytes,
 } from "./cache-management.ts";
 import { maligatorCacheDirectory, MaligatorCacheRootError } from "./cache-root.ts";
+import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { executeBinary, executeBinaryReported } from "./cli-run.ts";
 import type { RunOutcome } from "./cli-run.ts";
@@ -244,6 +245,8 @@ export interface CompilerInstallation {
 	platformSourceRoot?: string;
 	/** Absolute runtime source tree owned by this compiler installation. */
 	runtimeDirectory: string;
+	/** The source checkout this compiler runs from, which pins Maligator's clang profiles. */
+	repositoryRoot?: string;
 	/** Maligator's license and third-party notices, copied into deployable artifacts. */
 	licensePaths?: Array<string>;
 	/** Source implementation supplied for the virtual maligator:test module. */
@@ -276,6 +279,7 @@ export function developmentCompilerInstallation(
 	return {
 		platformSourceRoot: sourceDirectory,
 		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
+		repositoryRoot: path.resolve(sourceDirectory, ".."),
 		licensePaths: [
 			path.resolve(sourceDirectory, "../LICENSE"),
 			path.resolve(sourceDirectory, "../THIRD_PARTY_NOTICES.md"),
@@ -2810,6 +2814,9 @@ export async function runCli(
 					command.verbose,
 				),
 			);
+			if (context.installation.repositoryRoot !== undefined)
+				for (const line of ensurePinnedClangProfiles(context.installation.repositoryRoot))
+					log.info(line);
 			if (report.toolchain === undefined) exitCode = 1;
 			return;
 		}

@@ -141,10 +141,21 @@ is retrained.
 `MAL_RUNTIME_PROFILE=off` builds without the runtime's profile, for comparisons.
 `MAL_RUNTIME_PROFILE=generate` instruments only the runtime of a production build,
 and its binaries write counts to `LLVM_PROFILE_FILE` when they exit through `exit(3)`.
-`node scripts/runtime-profile.ts train` builds and runs the training programs this
-way and rewrites the profile. The `Runtime profile` workflow does that weekly on Linux
-and macOS and commits the merged profile to `main`; dispatch it to refresh the
+`node scripts/clang-profiles.ts train runtime` builds and runs the training programs
+this way and rewrites the profile. The `Runtime profile` workflow does that weekly on
+Linux and macOS and commits the merged profile to `main`; dispatch it to refresh the
 profile before a release.
+
+The product CLI and the self-compile benchmark program, which runs the same
+compiler, have profiles of their own. They are too large to commit with every
+refresh, so each release trains them and attaches them as gzipped LLVM text, and
+`profile/profiles.json` pins the assets of the newest release by SHA-256. A release
+builds its CLI with the profile the previous release attached, and benchmarks build
+the self-compile program with its pinned profile; neither trains first, so a
+measurement depends only on the checked-out revision. Each download lands in the
+user cache once, and `doctor` in a source checkout reports and fetches missing ones.
+`node scripts/clang-profiles.ts train self-compile|cli --output <file>` trains one
+locally.
 
 ## Builtin lookup
 

@@ -12,21 +12,41 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
+import {
+	CLANG_PROFILE_NAMES,
+	CLANG_PROFILE_PINS_FILE,
+	pinnedClangProfile,
+} from "../src/clang-profile-pins.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
+import { buildProductCli } from "../src/product-builder.ts";
 import { requireToolchain } from "../src/toolchain.ts";
 import type { ToolExecutable } from "../src/toolchain.ts";
 import { waitForHttpPort } from "./bench-http-ordinary.ts";
 import { planExpressHttpWorkload } from "./bench-http.ts";
+import { requireHeapLimit } from "./heap-limit.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
-const HELP = `Usage: node scripts/runtime-profile.ts train [--output FILE]
-       node scripts/runtime-profile.ts merge OUTPUT INPUT...
+const HELP = `Usage: node scripts/clang-profiles.ts train runtime [--output FILE]
+       node scripts/clang-profiles.ts train self-compile|cli --output FILE
+       node scripts/clang-profiles.ts merge OUTPUT INPUT...
+       node scripts/clang-profiles.ts check-pins
 
-train  Builds the training programs with an instrumented runtime, runs them, and writes
-       the merged counts as LLVM text. Defaults to runtime/${RUNTIME_PROFILE_FILE}.
-merge  Sums text profiles, such as one per platform, into OUTPUT.
+train       Builds the profile's training subject instrumented, runs its workloads,
+            and writes the merged counts as LLVM text. The runtime profile defaults to
+            the committed runtime/${RUNTIME_PROFILE_FILE}; releases attach the others.
+              runtime       The runtime of every benchmark program, run once each.
+              self-compile  The self-compile benchmark program, compiling other
+                            programs.
+              cli           The product CLI, building the benchmark programs from a
+                            cold cache.
+merge       Sums text profiles, such as one per platform, into OUTPUT.
+check-pins  Downloads the profiles ${CLANG_PROFILE_PINS_FILE} pins and checks that
+            llvm-profdata reads them.
 
-Both use the llvm-profdata of the selected clang.`;
+All of them use the llvm-profdata of the selected clang.`;
+
+// Building the self-compiler and the product CLI outgrows Node's default heap.
+requireHeapLimit(8192);
 
 const root = path.resolve(import.meta.dirname, "..");
 const SELF_COMPILE_CONFIG = {
@@ -52,10 +72,7 @@ interface Program {
 	) => void | Promise<void>;
 }
 
-/**
- * The benchmark families' programs. Each contributes equally to the merged profile, so
- * the long self-compile run does not make every other program's paths look cold.
- */
+/** The benchmark families' programs, with a run of each that stands for its benchmark. */
 const PROGRAMS: Array<Program> = [
 	{
 		name: "self-compile",
@@ -222,17 +239,25 @@ function runTool(tool: ToolExecutable, args: ReadonlyArray<string>): string {
 	return result.stdout;
 }
 
-function build(program: Program, work: string, environment: NodeJS.ProcessEnv): string {
+/**
+ * Builds a program for production with `maligator`, which is the source checkout's
+ * CLI unless another executable is given, and returns its executable.
+ */
+function build(
+	program: Program,
+	work: string,
+	environment: NodeJS.ProcessEnv,
+	options: { readonly cli?: string; readonly args?: ReadonlyArray<string> } = {},
+): string {
 	const artifact = path.join(work, "artifacts", program.name);
+	rmSync(artifact, { recursive: true, force: true });
 	const args = [
-		// Building the self-compiler outgrows Node's default heap on smaller hosts.
-		"--max-old-space-size=8192",
-		path.join(root, "src/index.ts"),
 		"build",
 		program.entry(work),
 		"--production",
 		"--artifact",
 		artifact,
+		...(options.args ?? []),
 	];
 	if (program.config !== undefined) {
 		let config = program.config;
@@ -243,17 +268,90 @@ function build(program: Program, work: string, environment: NodeJS.ProcessEnv): 
 		args.push("--config", config);
 	}
 	console.log(`building ${program.name}`);
-	const result = spawnSync(process.execPath, args, {
-		cwd: root,
-		env: environment,
-		stdio: ["ignore", "inherit", "inherit"],
-	});
-	if (result.status !== 0) fail(`building ${program.name} failed`);
+	const result =
+		options.cli === undefined
+			? spawnSync(
+					process.execPath,
+					["--max-old-space-size=8192", path.join(root, "src/index.ts"), ...args],
+					{ cwd: root, env: environment, stdio: ["ignore", "inherit", "inherit"] },
+				)
+			: spawnSync(options.cli, args, {
+					cwd: root,
+					env: environment,
+					stdio: ["ignore", "ignore", "pipe"],
+					maxBuffer: 64 * 1024 * 1024,
+				});
+	if (result.status !== 0)
+		fail(`building ${program.name} failed:\n${result.stderr?.toString() ?? ""}`);
 	const manifest = JSON.parse(
 		readFileSync(path.join(artifact, "artifact.json"), "utf8"),
 	) as { name: string; production: boolean };
 	if (manifest.production !== true) fail(`${program.name} did not build for production`);
 	return path.join(artifact, "bin", manifest.name);
+}
+
+function program(name: string): Program {
+	return PROGRAMS.find((candidate) => candidate.name === name)!;
+}
+
+/** One run of an instrumented binary whose counts form one weighted input. */
+interface Workload {
+	name: string;
+	run: (environment: NodeJS.ProcessEnv) => void | Promise<void>;
+}
+
+const PROFILE_KINDS = ["runtime", "self-compile", "cli"] as const;
+type ProfileKind = (typeof PROFILE_KINDS)[number];
+
+function isProfileKind(value: string | undefined): value is ProfileKind {
+	return PROFILE_KINDS.some((kind) => kind === value);
+}
+
+/**
+ * Builds each subject as its workload comes up, so a failing build stops training
+ * before the slower subjects build.
+ */
+function* workloads(kind: ProfileKind, work: string): Generator<Workload> {
+	if (kind === "runtime") {
+		const environment = cleanTestEnvironment({ MAL_RUNTIME_PROFILE: "generate" });
+		for (const subject of PROGRAMS) {
+			const binary = build(subject, work, environment);
+			yield { name: subject.name, run: (env) => subject.run(binary, work, env) };
+		}
+		return;
+	}
+	if (kind === "self-compile") {
+		const subject = program("self-compile");
+		const binary = build(subject, work, cleanTestEnvironment(), {
+			args: ["--pgo-generate"],
+		});
+		yield { name: subject.name, run: (env) => subject.run(binary, work, env) };
+		return;
+	}
+	console.log("building the product CLI");
+	const cli = buildProductCli({
+		repositoryRoot: root,
+		outDir: path.join(work, "cli"),
+		pgo: { kind: "generate" },
+		onProgress: (message) => console.log(`  ${message}`),
+	});
+	// The frontend cache keys on the compiler's sources, which the instrumented CLI
+	// shares with every other build of them, so only a fresh cache makes it compile.
+	const cache = path.join(work, "cli-cache");
+	for (const name of [
+		"self-compile",
+		"express-in-process",
+		"javascript-v2",
+		"app-batch",
+	]) {
+		const subject = program(name);
+		yield {
+			name: `build ${name}`,
+			run: (env) => {
+				build(subject, work, { ...env, MALIGATOR_CACHE_DIR: cache }, { cli });
+			},
+		};
+	}
 }
 
 /**
@@ -275,32 +373,33 @@ function totalCount(profdata: ToolExecutable, file: string, work: string): numbe
 	return total;
 }
 
-async function train(output: string): Promise<void> {
+/**
+ * Every workload contributes equally to the merged profile, so a long run, such as
+ * self-compile's, does not make the other workloads' paths look cold.
+ */
+async function train(kind: ProfileKind, output: string): Promise<void> {
 	const profdata = profileTool();
-	const work = mkdtempSync(path.join(os.tmpdir(), "mal-runtime-profile-"));
+	const work = mkdtempSync(path.join(os.tmpdir(), "mal-clang-profile-"));
 	try {
-		const buildEnvironment = cleanTestEnvironment({ MAL_RUNTIME_PROFILE: "generate" });
 		const weighted: Array<{ name: string; file: string; total: number }> = [];
-		for (const program of PROGRAMS) {
-			const binary = build(program, work, buildEnvironment);
-			const raw = path.join(work, "raw", program.name);
+		for (const workload of workloads(kind, work)) {
+			const slug = workload.name.replaceAll(" ", "-");
+			const raw = path.join(work, "raw", slug);
 			mkdirSync(raw, { recursive: true });
-			console.log(`running ${program.name}`);
+			console.log(`running ${workload.name}`);
 			const started = performance.now();
-			await program.run(
-				binary,
-				work,
+			await workload.run(
 				cleanTestEnvironment({ LLVM_PROFILE_FILE: path.join(raw, "%p.profraw") }),
 			);
 			const profiles = readdirSync(raw).map((name) => path.join(raw, name));
-			if (profiles.length === 0) fail(`${program.name} wrote no profile`);
-			const merged = path.join(work, `${program.name}.profdata`);
+			if (profiles.length === 0) fail(`${workload.name} wrote no profile`);
+			const merged = path.join(work, `${slug}.profdata`);
 			runTool(profdata, ["merge", "--sparse", "-o", merged, ...profiles]);
 			const total = totalCount(profdata, merged, work);
-			if (!(total > 0)) fail(`${program.name} recorded no runtime counts`);
-			weighted.push({ name: program.name, file: merged, total });
+			if (!(total > 0)) fail(`${workload.name} recorded no counts`);
+			weighted.push({ name: workload.name, file: merged, total });
 			console.log(
-				`${program.name}: ${profiles.length} profiles, ${total} counts, ${((performance.now() - started) / 1000).toFixed(1)} s`,
+				`${workload.name}: ${profiles.length} profiles, ${total} counts, ${((performance.now() - started) / 1000).toFixed(1)} s`,
 			);
 		}
 		const largest = Math.max(...weighted.map((profile) => profile.total));
@@ -322,15 +421,44 @@ async function train(output: string): Promise<void> {
 	}
 }
 
+/** Fails when a pinned profile cannot be downloaded or read, ahead of a release. */
+function checkPins(): void {
+	const profdata = profileTool();
+	const work = mkdtempSync(path.join(os.tmpdir(), "mal-clang-profile-pins-"));
+	try {
+		for (const name of CLANG_PROFILE_NAMES) {
+			const profile = pinnedClangProfile(root, name);
+			if (profile === undefined) {
+				console.log(`${name}: not pinned`);
+				continue;
+			}
+			runTool(profdata, [
+				"merge",
+				"--sparse",
+				"-o",
+				path.join(work, `${name}.profdata`),
+				profile,
+			]);
+			console.log(`${name}: ${profile} reads with ${profdata.version}`);
+		}
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === "train") {
-	const outputIndex = rest.indexOf("--output");
-	if (rest.length !== 0 && (outputIndex !== 0 || rest.length !== 2)) fail(HELP);
-	await train(
-		path.resolve(
-			outputIndex === 0 ? rest[1]! : path.join(root, "runtime", RUNTIME_PROFILE_FILE),
-		),
-	);
+	const [kind, ...options] = rest;
+	if (!isProfileKind(kind)) fail(HELP);
+	const output =
+		options.length === 2 && options[0] === "--output"
+			? options[1]!
+			: options.length === 0 && kind === "runtime"
+				? path.join(root, "runtime", RUNTIME_PROFILE_FILE)
+				: fail(HELP);
+	await train(kind, path.resolve(output));
+} else if (command === "check-pins" && rest.length === 0) {
+	checkPins();
 } else if (command === "merge" && rest.length >= 2) {
 	const [output, ...inputs] = rest.map((file) => path.resolve(file));
 	runTool(profileTool(), ["merge", "--sparse", "--text", "-o", output!, ...inputs]);

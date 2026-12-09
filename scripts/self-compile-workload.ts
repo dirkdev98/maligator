@@ -9,11 +9,26 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
+import { pinnedClangProfile } from "../src/clang-profile-pins.ts";
 import { stripCompactTypes } from "../src/compiler/frontend/compact-type-strip.ts";
+import type { ProgramProfileRequest } from "../src/native-profile.ts";
 
 export const SELF_COMPILE_CONFIG = resolveBuildConfig({
 	engine: { eval: false, realms: false, regexp: true, intl: { enabled: false } },
 });
+
+/**
+ * The self-compile program's pinned clang profile, downloaded on first use. Benchmarks
+ * build the program for production with it, as the release CLI builds with its own,
+ * and never train first: a measurement then depends only on the checked-out revision.
+ * A checkout from before the first profiled release pins none.
+ */
+export function selfCompileProfile(
+	repositoryRoot = path.resolve(import.meta.dirname, ".."),
+): ProgramProfileRequest | undefined {
+	const profile = pinnedClangProfile(repositoryRoot, "self-compile");
+	return profile === undefined ? undefined : { kind: "use", path: profile };
+}
 
 export function digestSelfCompileOutput(
 	directory: string,

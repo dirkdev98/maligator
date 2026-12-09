@@ -47,9 +47,10 @@ export function pinnedZigDownload(
 	};
 }
 
-export type FetchZigArchive = (url: string, destination: string) => void;
+/** Downloads a pinned file; callers check its digest before using it. */
+export type DownloadFile = (url: string, destination: string) => void;
 
-const fetchArchive: FetchZigArchive = (url, destination) => {
+export const downloadHttpsFile: DownloadFile = (url, destination) => {
 	execFileSync(
 		"/usr/bin/curl",
 		[
@@ -89,7 +90,7 @@ const ZIG_INSTALL_PRODUCER = artifactProducer("zig-install", 1, "zig-distributio
 export function installPinnedZig(
 	download: ZigDownload,
 	cacheDirectory: string,
-	fetch: FetchZigArchive = fetchArchive,
+	fetch: DownloadFile = downloadHttpsFile,
 ): void {
 	withArtifactActionLock(
 		cacheDirectory,

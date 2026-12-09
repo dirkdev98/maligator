@@ -23,6 +23,7 @@ import { emitWorkerRegistryTranslationUnit } from "./compiler/target/emit-worker
 import type { ProgramImage } from "./compiler/target/program-image.ts";
 import { buildLocalBinary } from "./local-build.ts";
 import { resolveNativeBuildContext } from "./native-build-context.ts";
+import type { ProgramProfileRequest } from "./native-profile.ts";
 import { nativeSourcePath } from "./native-source-path.ts";
 import { portableEvalCompilerBake } from "./portable-compiler-bake.ts";
 import { prepareProfile } from "./profile-artifact.ts";
@@ -67,6 +68,8 @@ export interface BuildProductCliOptions {
 	 * its runs. Sampling records stacks; compiler mode records exact site counters.
 	 */
 	profile?: PreparedProfile["mode"];
+	/** The clang profile of a production build, or instrumentation to record one. */
+	pgo?: ProgramProfileRequest;
 	onProgress?: (message: string) => void;
 }
 
@@ -136,6 +139,7 @@ export function buildProductCli(options: BuildProductCliOptions): string {
 		runtimeDirectory,
 		features: { ...derivation.features, developmentApiEnabled: true },
 		compilerBake,
+		programProfile: options.pgo,
 		onCacheEvent: (event) =>
 			progress(`${event.artifact} cache ${event.hit ? "hit" : "miss"}: ${event.path}`),
 	});
