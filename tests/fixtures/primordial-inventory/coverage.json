@@ -58045,6 +58045,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"cork\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "cork",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"end\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
 			"ownerPaths": [
@@ -58054,6 +58067,19 @@
 			"key": "end",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"uncork\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "uncork",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -58080,7 +58106,7 @@
 			"key": "writableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -58095,7 +58121,7 @@
 			"key": "writableObjectMode",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -58110,9 +58136,44 @@
 			"key": "writableLength",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype\",\"writableCorked\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype",
+				"MAL_INTRINSIC_NODE_DUPLEX_PROTOTYPE"
+			],
+			"key": "writableCorked",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -58129,6 +58190,52 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableCorked<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableCorked<get>"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -58774,7 +58881,7 @@
 			"key": "readableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -58789,7 +58896,7 @@
 			"key": "readableEncoding",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -58804,7 +58911,7 @@
 			"key": "readableObjectMode",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -58819,7 +58926,22 @@
 			"key": "readableLength",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype\",\"readableFlowing\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype",
+				"MAL_INTRINSIC_NODE_READABLE_PROTOTYPE"
+			],
+			"key": "readableFlowing",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -59128,6 +59250,30 @@
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEncoding<get>",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEncoding<get>"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>"
 			],
 			"key": "name",
 			"kind": "data",
@@ -59546,6 +59692,19 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"cork\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "cork",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"end\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
 			"ownerPaths": [
@@ -59555,6 +59714,19 @@
 			"key": "end",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"uncork\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "uncork",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -59581,7 +59753,7 @@
 			"key": "writableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -59596,7 +59768,7 @@
 			"key": "writableObjectMode",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -59611,9 +59783,44 @@
 			"key": "writableLength",
 			"kind": "accessor",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype\",\"writableCorked\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype",
+				"MAL_INTRINSIC_NODE_WRITABLE_PROTOTYPE"
+			],
+			"key": "writableCorked",
+			"kind": "accessor",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
 			"decisions": []
 		},
 		{
@@ -59630,6 +59837,26 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -178120,6 +178347,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end"],
@@ -178140,6 +178387,56 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableCorked<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.writableCorked<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>",
 			"ownerPaths": [
@@ -178149,7 +178446,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178164,7 +178461,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178179,7 +178476,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178194,7 +178491,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178209,7 +178506,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178224,7 +178521,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178704,7 +179001,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178718,7 +179015,35 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178732,7 +179057,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178746,7 +179071,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178760,7 +179085,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178774,7 +179099,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178788,7 +179113,7 @@
 			"key": "<call>",
 			"kind": "call",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -178802,7 +179127,7 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>"
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -179068,6 +179393,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.end"],
@@ -179084,6 +179429,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -319628,6 +319993,13 @@
 			"identities": ["%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.fromWeb"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.cork",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.cork"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.end",
@@ -319635,12 +320007,21 @@
 			]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>",
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
 			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.uncork",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Writable.prototype.uncork"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableCorked<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableHighWaterMark<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableLength<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Duplex.prototype.writableObjectMode<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableEncoding<get>",
+				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableFlowing<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableHighWaterMark<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableLength<get>",
 				"%MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR%.Readable.prototype.readableObjectMode<get>"
