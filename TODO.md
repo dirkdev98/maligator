@@ -25,6 +25,16 @@ is not a prerequisite to independent work.
 Inventory and coverage ledgers record proved behavior; pending cells do not by
 themselves commit the project to optimizing every API.
 
+## Beta blockers
+
+- [ ] Compile every release target with its clang profiles. The release workflow
+      cross-builds all four targets through Zig on one macOS ARM runner, and Zig ships
+      no `llvm-profdata`, so every release CLI compiles without the runtime profile and
+      without a profile of its own. Build each target on a runner of its platform,
+      which the profile workflow already trains on, or give `--target` builds an
+      `llvm-profdata` whose output Zig's clang reads, such as one from Zig's LLVM
+      release.
+
 ## Verification workflow
 
 - [ ] Check that nightly differential discovery shards finish within budget across
@@ -126,11 +136,6 @@ executions, measuring both compiler hosts.
 Use representative compiled workloads to locate executed dispatch, allocation,
 property and collection costs. Keep field facts bounded and consumer-driven;
 static generated-code size and helper counts do not establish runtime cost.
-
-- [ ] Compile the runtime of cross builds with its profile. Zig ships no
-      `llvm-profdata`, so `--target` builds, including the release CLI, compile the
-      runtime without it. A host `llvm-profdata` from Zig's LLVM release or an older
-      one writes a format Zig's clang reads.
 
 - [ ] Inline more of self-compile's class-method calls. Accessor programs without a
       named read and with at most one element read now expand at their class-cell sites,
