@@ -1106,6 +1106,8 @@ static MAL_ISOLATE_LOCAL MalValue crypto_public_key_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_private_key_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_sign_prototype;
 static MAL_ISOLATE_LOCAL MalValue crypto_verify_prototype;
+static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_prototype;
+static MAL_ISOLATE_LOCAL MalValue crypto_ecdh_symbol;
 static MAL_ISOLATE_LOCAL bool crypto_keys_ready;
 
 static bool crypto_secret_key_bytes(MalValue value, const byte **data, usize *length) {
@@ -1617,6 +1619,8 @@ static void crypto_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(crypto_private_key_prototype);
         mal_gc_mark_value(crypto_sign_prototype);
         mal_gc_mark_value(crypto_verify_prototype);
+        mal_gc_mark_value(crypto_ecdh_prototype);
+        mal_gc_mark_value(crypto_ecdh_symbol);
     }
     if (crypto_x509_ready) {
         mal_gc_mark_value(crypto_x509_symbol);
@@ -3152,10 +3156,42 @@ static MalValue mal_node_crypto_get_hashes(
 }
 
 
+/* The EC curves this host implements, in the order Node's getCurves() lists OpenSSL's. `web` is
+ * the WebCrypto and JWK name; WebCrypto itself only takes the NIST curves. */
+typedef struct { const char *name; const char *web; u32 kind; usize size; } CryptoCurve;
+static const CryptoCurve CRYPTO_CURVES[] = {
+    {"prime256v1", "P-256", MAL_PKEY_EC_P256, 32},
+    {"secp256k1", "secp256k1", MAL_PKEY_EC_SECP256K1, 32},
+    {"secp384r1", "P-384", MAL_PKEY_EC_P384, 48},
+    {"secp521r1", "P-521", MAL_PKEY_EC_P521, 66},
+};
+
+static const CryptoCurve *crypto_curve_of_kind(u32 kind) {
+    for (usize i = 0; i < countof(CRYPTO_CURVES); i++)
+        if (CRYPTO_CURVES[i].kind == kind) return &CRYPTO_CURVES[i];
+    return nullptr;
+}
+
+static bool crypto_string_is(MalValue value, const char *ascii);
+
+/* An EC kind from its Node (OpenSSL short) name, or 0. */
+static u32 crypto_curve_kind(MalValue name) {
+    for (usize i = 0; i < countof(CRYPTO_CURVES); i++)
+        if (crypto_string_is(name, CRYPTO_CURVES[i].name)) return CRYPTO_CURVES[i].kind;
+    return 0;
+}
+
+/* Ed25519 and X25519 keys, which JWK calls octet key pairs. */
+static bool crypto_pkey_is_okp(u32 kind) {
+    return kind == MAL_PKEY_ED25519 || kind == MAL_PKEY_X25519;
+}
+
 static MalValue mal_node_crypto_get_curves(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-    return crypto_name_list(vm, nullptr, 0);
+    const char *names[countof(CRYPTO_CURVES)];
+    for (usize i = 0; i < countof(CRYPTO_CURVES); i++) names[i] = CRYPTO_CURVES[i].name;
+    return crypto_name_list(vm, names, countof(names));
 }
 
 /* OpenSSL-derived values Node 26 publishes; the TLS layer here is rustls, so they are informational. */
@@ -3599,9 +3635,12 @@ enum {
 
 static MalArrayBufferObject *crypto_web_stored(MalValue key);
 
-/* Converts a usage sequence to a list and mask. For a JWK `key_ops` member, `jwk_ops` skips
+/* Converts a usage sequence to a mask and to the list a CryptoKey reports: each usage once, in
+ * the specification's order, as Node lists them. For a JWK `key_ops` member, `jwk_ops` skips
  * operations WebCrypto does not define and rejects duplicates, which RFC 7517 forbids. */
 static bool crypto_web_usage_list(MalVm *vm, MalValue input, MalValue *list, u8 *mask, bool jwk_ops) {
+    static const char *const names[] = {"encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits",
+        "wrapKey", "unwrapKey"};
     MalValue roots[] = {input, mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0)),
         mal_value_new_undefined()};
     MalRootSpan root;
@@ -3618,9 +3657,6 @@ static bool crypto_web_usage_list(MalVm *vm, MalValue input, MalValue *list, u8 
         if (done) { ok = true; break; }
         MalString *text;
         if (!mal_vm_to_string(vm, roots[2], &text)) break;
-        roots[2] = mal_value_from_string(text);
-        static const char *const names[] = {"encrypt", "decrypt", "sign", "verify",
-            "deriveKey", "deriveBits", "wrapKey", "unwrapKey"};
         u8 bit = 0;
         for (usize i = 0; i < countof(names); i++)
             if (mal_string_equals_ascii(text, names[i])) bit = (u8) (1u << i);
@@ -3632,12 +3668,15 @@ static bool crypto_web_usage_list(MalVm *vm, MalValue input, MalValue *list, u8 
             mal_dom_exception_throw(vm, (const byte *) "Duplicate JWK key_ops entry", (const byte *) "DataError");
             break;
         }
-        if (bit == 0) continue;
         *mask |= bit;
+    }
+    if (!ok) mal_vm_iterator_close(vm, &iterator);
+    for (usize i = 0; ok && i < countof(names); i++) {
+        if ((*mask & (1u << i)) == 0) continue;
+        roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) names[i]));
         MalArrayObject *array = mal_value_to_array_object(roots[1]);
         mal_array_object_store(array, mal_key_index(mal_array_object_length(array)), roots[2]);
     }
-    if (!ok) mal_vm_iterator_close(vm, &iterator);
     if (ok) *list = roots[1];
     mal_gc_unroot(&iterator_root);
     mal_gc_unroot(&root);
@@ -3715,7 +3754,9 @@ static MalValue crypto_web_new_key(MalVm *vm, byte *stored, usize stored_length,
     u8 mask = 0;
     if (!crypto_web_usage_list(vm, roots[2], &roots[4], &mask, false)) goto failed;
     u8 tag = (u8) stored[0];
-    u8 allowed = tag < 0x90 ? crypto_web_secret_usages(tag) : tag == 0x90 ? CRYPTO_WEB_SIGN : CRYPTO_WEB_VERIFY;
+    // Asymmetric tags: 0x90/0x91 private/public signing keys, 0x92/0x93 key-agreement keys.
+    u8 allowed = tag < 0x90 ? crypto_web_secret_usages(tag) : tag == 0x90 ? CRYPTO_WEB_SIGN
+        : tag == 0x91 ? CRYPTO_WEB_VERIFY : tag == 0x92 ? CRYPTO_WEB_DERIVE_KEY | CRYPTO_WEB_DERIVE_BITS : 0;
     if ((mask & ~allowed) != 0 || (tag < 0x90 && mask == 0)) {
         mal_dom_exception_throw(vm, (const byte *) "Unsupported key usages", (const byte *) "SyntaxError");
         goto failed;
@@ -3754,7 +3795,6 @@ static bool crypto_web_uint32(MalVm *vm, MalValue value, u32 *out) {
     return true;
 }
 
-static bool crypto_string_is(MalValue value, const char *ascii);
 static bool crypto_input_bytes(MalVm *vm, MalValue value, MalValue encoding, const char *name, byte **out,
     usize *length);
 static void crypto_define_ascii(MalVm *vm, MalObject *object, const char *name, const char *value);
@@ -4047,8 +4087,124 @@ static MalValue crypto_web_derive_done(MalVm *vm, MalValue receiver, const MalVa
     return mal_value_new_undefined();
 }
 
+typedef enum {
+    CRYPTO_WEB_NONE, CRYPTO_WEB_RSASSA, CRYPTO_WEB_RSA_PSS, CRYPTO_WEB_ECDSA, CRYPTO_WEB_ED25519, CRYPTO_WEB_ECDH,
+    CRYPTO_WEB_X25519,
+} CryptoWebAsym;
+
+static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok);
+
+/* deriveKey's derivedKeyType: a secret-key tag, its hash and its length in bits. PBKDF2 and HKDF
+ * have no length, so only a derivation that can produce its whole output (`whole_output`) takes
+ * them, and reports a zero length. False with the promise rejected, or with an exception pending
+ * for the caller to settle. */
+static bool crypto_web_derived_type(MalVm *vm, MalValue promise, MalValue derived_type, bool whole_output,
+    u8 *derived, MalNodeCryptoStateKind *hash, u32 *bits) {
+    MalValue roots[] = {promise, derived_type, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = true, has_bits = false, result = false;
+    roots[2] = mal_value_is_object(roots[1]) ? crypto_get(vm, roots[1], "name", &ok) : roots[1];
+    if (!ok) goto done;
+    *derived = crypto_web_secret_tag(vm, roots[2], &ok);
+    if (!ok) goto done;
+    if (*derived == 0) {
+        crypto_web_reject_dom(vm, promise, "Unrecognized algorithm name", "NotSupportedError");
+        goto done;
+    }
+    if (*derived == CRYPTO_WEB_PBKDF2 || *derived == CRYPTO_WEB_HKDF) {
+        if (whole_output) {
+            *bits = 0;
+            result = true;
+        } else {
+            crypto_web_reject_dom(vm, promise, "The derived key algorithm has no key length", "OperationError");
+        }
+        goto done;
+    }
+    if (!crypto_web_secret_params(vm, roots[1], *derived, true, hash, bits, &has_bits)) goto done;
+    if (crypto_web_is_aes(*derived) && !has_bits) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "AES key derivation requires a length");
+        goto done;
+    }
+    if (crypto_web_is_aes(*derived) && *bits != 128 && *bits != 192 && *bits != 256) {
+        crypto_web_reject_dom(vm, promise, "Invalid key length", "OperationError");
+        goto done;
+    }
+    if (!has_bits) *bits = (u32) crypto_web_hmac_block(*hash) * 8;
+    result = true;
+done:
+    mal_gc_unroot(&root);
+    return result;
+}
+
+static bool crypto_web_is_agreement(CryptoWebAsym kind);
+static MalPkey *crypto_web_pkey(MalValue key);
+static bool crypto_web_is_asym_key(MalValue key);
+static bool crypto_web_is_private_key(MalValue key);
+static bool crypto_web_is_agreement_key(MalValue key);
+static bool crypto_web_kind_matches(u32 kind, CryptoWebAsym algorithm);
+
+/* ECDH or X25519 deriveBits/deriveKey. `bits` is the requested length; without one deriveBits
+ * returns the whole secret. A length beyond the secret is an OperationError and other lengths
+ * truncate to whole bits. Agreement is fast, so the promise settles synchronously. */
+static void crypto_web_agree(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, MalValue base, MalValue peer,
+    bool derive_key, bool has_bits, u32 bits, u8 derived, MalNodeCryptoStateKind derived_hash, bool extractable,
+    MalValue usages) {
+    MalValue roots[] = {promise, base, peer, usages, mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalPkey *private_key = crypto_web_pkey(roots[1]);
+    MalPkey *public_key = crypto_web_pkey(roots[2]);
+    u8 secret[66];
+    usize length = 0;
+    if (private_key == nullptr || !crypto_web_kind_matches(mal_pkey_kind(private_key), algorithm)
+        || !crypto_web_is_agreement_key(roots[1])) {
+        crypto_web_reject_dom(vm, promise, "Key algorithm mismatch", "InvalidAccessError");
+    } else if (public_key == nullptr || !crypto_web_kind_matches(mal_pkey_kind(public_key), algorithm)
+        || !crypto_web_is_agreement_key(roots[2])) {
+        crypto_web_reject_dom(vm, promise, "key algorithm mismatch", "InvalidAccessError");
+    } else if (crypto_web_is_private_key(roots[2])) {
+        crypto_web_reject_dom(vm, promise, "algorithm.public must be a public key", "InvalidAccessError");
+    } else if (!crypto_web_is_private_key(roots[1])
+        || !crypto_web_key_has_usage(roots[1], derive_key ? CRYPTO_WEB_DERIVE_KEY : CRYPTO_WEB_DERIVE_BITS)) {
+        crypto_web_reject_dom(vm, promise, derive_key ? "baseKey does not have deriveKey usage"
+            : "baseKey does not have deriveBits usage", "InvalidAccessError");
+    } else if (mal_pkey_kind(private_key) != mal_pkey_kind(public_key)) {
+        crypto_web_reject_dom(vm, promise, "Named curve mismatch", "InvalidAccessError");
+    } else if (mal_pkey_derive(private_key, public_key, secret, sizeof(secret), &length) != MAL_PKEY_OK) {
+        crypto_web_reject_dom(vm, promise, "The operation failed for an operation-specific reason", "OperationError");
+    } else if (has_bits && bits > length * 8) {
+        crypto_web_reject_dom(vm, promise, "derived bit length is too small", "OperationError");
+    } else {
+        if (has_bits) {
+            length = (bits + 7) / 8;
+            if (bits % 8 != 0) secret[length - 1] &= (u8) (0xff << (8 - bits % 8));
+        }
+        if (derive_key) {
+            roots[4] = crypto_web_secret_key(vm, derived, derived_hash, (const byte *) secret, length, extractable,
+                roots[3]);
+        } else {
+            byte *copy = malloc(length == 0 ? 1 : length);
+            if (copy == nullptr) {
+                mal_vm_throw_allocation_error(vm);
+            } else {
+                memcpy(copy, secret, length);
+                roots[4] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), copy, (u32) length,
+                    true));
+            }
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) crypto_settle_with_completion(vm, promise);
+        else mal_promise_fulfill(vm, mal_value_to_promise_object(promise), roots[4]);
+    }
+    mal_secure_scrub((byte *) secret, sizeof(secret));
+    mal_pkey_free(private_key);
+    mal_pkey_free(public_key);
+    mal_gc_unroot(&root);
+}
+
 /* deriveBits(algorithm, baseKey, length) and deriveKey(algorithm, baseKey, derivedKeyType,
- * extractable, keyUsages) over PBKDF2 and HKDF. */
+ * extractable, keyUsages) over PBKDF2, HKDF, ECDH and X25519. */
 static MalValue crypto_web_derive(MalVm *vm, const MalValue *args, i32 argc, bool derive_key) {
     enum { PROMISE, ALGORITHM, KEY, LENGTH, NAME, HASH, ITERATIONS, INFO, SALT, DERIVED, USAGES, CALLBACK, ROOT_COUNT };
     MalValue roots[ROOT_COUNT];
@@ -4078,6 +4234,26 @@ static MalValue crypto_web_derive(MalVm *vm, const MalValue *args, i32 argc, boo
     }
     roots[NAME] = mal_value_is_object(roots[ALGORITHM]) ? crypto_get(vm, roots[ALGORITHM], "name", &ok) : roots[ALGORITHM];
     if (!ok) goto settle;
+    CryptoWebAsym agreement = mal_value_is_string(roots[NAME]) ? crypto_web_asym(vm, roots[NAME], &ok) : CRYPTO_WEB_NONE;
+    if (crypto_web_is_agreement(agreement)) {
+        // EcdhKeyDeriveParams: `public` converts first, then the derived key type normalizes.
+        roots[SALT] = crypto_get(vm, roots[ALGORITHM], "public", &ok);
+        if (!ok) goto settle;
+        if (!crypto_web_is_asym_key(roots[SALT])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "algorithm.public must be a CryptoKey");
+            goto settle;
+        }
+        if (derive_key
+            && !crypto_web_derived_type(vm, roots[PROMISE], roots[DERIVED], true, &derived, &derived_hash, &bits)) {
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+            goto done;
+        }
+        bool has_bits = derive_key ? derived != CRYPTO_WEB_PBKDF2 && derived != CRYPTO_WEB_HKDF
+            : !mal_value_is_nil(roots[LENGTH]);
+        crypto_web_agree(vm, roots[PROMISE], agreement, roots[KEY], roots[SALT], derive_key, has_bits, bits, derived,
+            derived_hash, extractable, roots[USAGES]);
+        goto done;
+    }
     u8 tag = crypto_web_secret_tag(vm, roots[NAME], &ok);
     if (tag != CRYPTO_WEB_PBKDF2 && tag != CRYPTO_WEB_HKDF) {
         crypto_web_reject_dom(vm, roots[PROMISE], "Unrecognized algorithm name", "NotSupportedError");
@@ -4103,29 +4279,10 @@ static MalValue crypto_web_derive(MalVm *vm, const MalValue *args, i32 argc, boo
         crypto_web_reject_dom(vm, roots[PROMISE], "Unrecognized hash", "NotSupportedError");
         goto done;
     }
-    if (derive_key) {
-        roots[NAME] = mal_value_is_object(roots[DERIVED]) ? crypto_get(vm, roots[DERIVED], "name", &ok) : roots[DERIVED];
-        if (!ok) goto settle;
-        derived = crypto_web_secret_tag(vm, roots[NAME], &ok);
-        if (derived == 0) {
-            crypto_web_reject_dom(vm, roots[PROMISE], "Unrecognized algorithm name", "NotSupportedError");
-            goto done;
-        }
-        if (derived == CRYPTO_WEB_PBKDF2 || derived == CRYPTO_WEB_HKDF) {
-            crypto_web_reject_dom(vm, roots[PROMISE], "The derived key algorithm has no key length", "OperationError");
-            goto done;
-        }
-        bool has_bits;
-        if (!crypto_web_secret_params(vm, roots[DERIVED], derived, true, &derived_hash, &bits, &has_bits)) goto settle;
-        if (crypto_web_is_aes(derived) && !has_bits) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "AES key derivation requires a length");
-            goto settle;
-        }
-        if (crypto_web_is_aes(derived) && bits != 128 && bits != 192 && bits != 256) {
-            crypto_web_reject_dom(vm, roots[PROMISE], "Invalid key length", "OperationError");
-            goto done;
-        }
-        if (!has_bits) bits = (u32) crypto_web_hmac_block(derived_hash) * 8;
+    if (derive_key
+        && !crypto_web_derived_type(vm, roots[PROMISE], roots[DERIVED], false, &derived, &derived_hash, &bits)) {
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+        goto done;
     }
     // Normalization runs user getters, which may detach the views read before them.
     if (!crypto_web_buffer_span(vm, roots[SALT], &salt)
@@ -4454,9 +4611,6 @@ static MalValue mal_node_crypto_subtle_decrypt(
     return crypto_web_aes(vm, args, argc, false, false);
 }
 
-typedef enum { CRYPTO_WEB_NONE, CRYPTO_WEB_RSASSA, CRYPTO_WEB_RSA_PSS, CRYPTO_WEB_ECDSA, CRYPTO_WEB_ED25519 } CryptoWebAsym;
-
-static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok);
 static void crypto_web_import_asym(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, const MalValue *args,
     i32 argc);
 static void crypto_web_sign_asym(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, MalValue parameters,
@@ -5250,7 +5404,14 @@ static bool crypto_jwk_part(MalVm *vm, MalValue jwk, const char *name, byte **ou
     return ok;
 }
 
-static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key) {
+static u32 crypto_jwk_curve_kind(MalValue crv) {
+    for (usize i = 0; i < countof(CRYPTO_CURVES); i++)
+        if (crypto_string_is(crv, CRYPTO_CURVES[i].web)) return CRYPTO_CURVES[i].kind;
+    return 0;
+}
+
+/* `web` reports invalid key material as WebCrypto's DataError instead of node:crypto's TypeError. */
+static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key, bool web) {
     static const char *const RSA_FIELDS[] = {"n", "e", "d", "p", "q", "dp", "dq", "qi"};
     static const char *const EC_FIELDS[] = {"x", "y", "d"};
     MalValue kty, crv;
@@ -5260,11 +5421,11 @@ static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key) 
     usize field_count;
     if (crypto_string_is(kty, "RSA")) {
         kind = MAL_PKEY_RSA; fields = RSA_FIELDS; field_count = countof(RSA_FIELDS);
-    } else if (crypto_string_is(kty, "EC") && (crypto_string_is(crv, "P-256") || crypto_string_is(crv, "P-384"))) {
-        kind = crypto_string_is(crv, "P-256") ? MAL_PKEY_EC_P256 : MAL_PKEY_EC_P384;
+    } else if (crypto_string_is(kty, "EC") && (kind = crypto_jwk_curve_kind(crv)) != 0) {
         fields = EC_FIELDS; field_count = countof(EC_FIELDS);
-    } else if (crypto_string_is(kty, "OKP") && crypto_string_is(crv, "Ed25519")) {
-        kind = MAL_PKEY_ED25519; fields = EC_FIELDS; field_count = countof(EC_FIELDS);
+    } else if (crypto_string_is(kty, "OKP") && (crypto_string_is(crv, "Ed25519") || crypto_string_is(crv, "X25519"))) {
+        kind = crypto_string_is(crv, "X25519") ? MAL_PKEY_X25519 : MAL_PKEY_ED25519;
+        fields = EC_FIELDS; field_count = countof(EC_FIELDS);
     } else {
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The \"key.kty\" property must be one of: 'RSA', 'EC', 'OKP'.", "ERR_INVALID_ARG_VALUE");
@@ -5274,7 +5435,7 @@ static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key) 
     usize lengths[8] = {0};
     bool ok = true;
     for (usize i = 0; i < field_count && ok; i++) {
-        if (kind == MAL_PKEY_ED25519 && i == 1) continue;
+        if (crypto_pkey_is_okp(kind) && i == 1) continue;
         if (!private_key && strcmp(fields[i], "d") == 0) continue;
         if (!private_key && kind == MAL_PKEY_RSA && i >= 2) break;
         ok = crypto_jwk_part(vm, jwk, fields[i], &parts[i], &lengths[i]);
@@ -5282,7 +5443,10 @@ static MalPkey *crypto_pkey_from_jwk(MalVm *vm, MalValue jwk, bool private_key) 
     MalPkey *key = nullptr;
     if (ok) {
         i32 status = mal_pkey_import_jwk(kind, (const u8 *const *) parts, lengths, 8, private_key, &key);
-        if (status != MAL_PKEY_OK) {
+        if (status != MAL_PKEY_OK && web) {
+            mal_dom_exception_throw(vm, (const byte *) "Invalid keyData", (const byte *) "DataError");
+            key = nullptr;
+        } else if (status != MAL_PKEY_OK) {
             mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid JWK data", "ERR_CRYPTO_INVALID_JWK");
             key = nullptr;
         }
@@ -5322,7 +5486,7 @@ static MalPkey *crypto_pkey_from_input(MalVm *vm, MalValue input, bool private_k
     }
     if (crypto_string_is(roots[2], "jwk")) {
         if (!mal_value_is_object(roots[1])) crypto_throw_property_type(vm, "key.key", "of type object", roots[1]);
-        else handle = crypto_pkey_from_jwk(vm, roots[1], private_key);
+        else handle = crypto_pkey_from_jwk(vm, roots[1], private_key, false);
         goto done;
     }
     u32 format_code = MAL_PKEY_FORMAT_PEM, type_code = 0;
@@ -5399,6 +5563,12 @@ static MalValue mal_node_crypto_create_public_key(
     return key == nullptr ? mal_value_new_undefined() : crypto_new_pkey_object(vm, key);
 }
 
+/* A KeyObject's asymmetricKeyType. */
+static const char *crypto_pkey_type_name(u32 kind) {
+    return kind == MAL_PKEY_RSA ? "rsa" : kind == MAL_PKEY_ED25519 ? "ed25519" : kind == MAL_PKEY_X25519 ? "x25519"
+        : "ec";
+}
+
 static MalPkey *crypto_receiver_pkey(MalVm *vm, MalValue receiver) {
     MalPkey *key = crypto_pkey_from_object(receiver);
     if (key == nullptr) crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
@@ -5412,8 +5582,7 @@ static MalValue mal_node_crypto_pkey_type(
     if (key == nullptr) return mal_value_new_undefined();
     u32 kind = mal_pkey_kind(key);
     mal_pkey_free(key);
-    const char *name = kind == MAL_PKEY_RSA ? "rsa" : kind == MAL_PKEY_ED25519 ? "ed25519" : "ec";
-    return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name));
+    return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) crypto_pkey_type_name(kind)));
 }
 
 static MalValue mal_node_crypto_pkey_details(
@@ -5440,10 +5609,9 @@ static MalValue mal_node_crypto_pkey_details(
                     flags);
             }
         }
-    } else if (kind != MAL_PKEY_ED25519) {
+    } else if (crypto_curve_of_kind(kind) != nullptr) {
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "namedCurve",
-            mal_value_from_string(mal_intrinsic_ascii(vm,
-                (const byte *) (kind == MAL_PKEY_EC_P256 ? "prime256v1" : "secp384r1"))), flags);
+            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) crypto_curve_of_kind(kind)->name)), flags);
     }
     mal_pkey_free(key);
     mal_gc_unroot(&root);
@@ -5472,12 +5640,14 @@ static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key, MalValue web_key)
     roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "base64url"));
     MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
     MalObject *jwk = mal_value_to_object(roots[0]);
-    const char *kty = kind == MAL_PKEY_RSA ? "RSA" : kind == MAL_PKEY_ED25519 ? "OKP" : "EC";
-    const char *crv = kind == MAL_PKEY_EC_P256 ? "P-256" : kind == MAL_PKEY_EC_P384 ? "P-384" : "Ed25519";
+    bool okp = crypto_pkey_is_okp(kind);
+    const char *kty = kind == MAL_PKEY_RSA ? "RSA" : okp ? "OKP" : "EC";
+    const char *crv = kind == MAL_PKEY_ED25519 ? "Ed25519" : kind == MAL_PKEY_X25519 ? "X25519"
+        : crypto_curve_of_kind(kind) != nullptr ? crypto_curve_of_kind(kind)->web : "";
     const char *const *fields = kind == MAL_PKEY_RSA ? RSA_FIELDS : EC_FIELDS;
     usize count = kind == MAL_PKEY_RSA ? (private_key ? 8 : 2) : (private_key ? 3 : 2);
     // Node orders EC members x, y, crv, d and OKP members crv, x, d.
-    usize crv_before = kind == MAL_PKEY_RSA ? SIZE_MAX : kind == MAL_PKEY_ED25519 ? 0 : 2;
+    usize crv_before = kind == MAL_PKEY_RSA ? SIZE_MAX : okp ? 0 : 2;
     if (mal_value_is_object(web_key)) {
         crypto_web_jwk_header(vm, jwk, web_key);
         if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return roots[0]; }
@@ -5485,7 +5655,7 @@ static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key, MalValue web_key)
     crypto_define_ascii(vm, jwk, "kty", kty);
     for (usize i = 0; i <= count; i++) {
         if (i == crv_before) crypto_define_ascii(vm, jwk, "crv", crv);
-        if (i == count || (kind == MAL_PKEY_ED25519 && i == 1)) continue;
+        if (i == count || (okp && i == 1)) continue;
         u8 buffer[1024];
         usize length = 0;
         if (mal_pkey_jwk_field(key, (u32) i, buffer, sizeof(buffer), &length) != MAL_PKEY_OK) continue;
@@ -5604,6 +5774,17 @@ static u32 crypto_default_hash(const MalPkey *key, u32 hash) {
     return hash == MAL_PKEY_HASH_NONE && mal_pkey_kind(key) != MAL_PKEY_ED25519 ? MAL_PKEY_HASH_SHA256 : hash;
 }
 
+/* Like crypto_throw_pkey_status, with OpenSSL's error for a key-agreement key passed to sign or verify. */
+static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status) {
+    if (status == MAL_PKEY_UNSUPPORTED && kind == MAL_PKEY_X25519) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:03000096:digital envelope routines::operation not supported for this keytype",
+            "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE");
+        return;
+    }
+    crypto_throw_pkey_status(vm, status);
+}
+
 static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize length, MalValue key_input,
     MalValue encoding) {
     MalPkey *key = crypto_pkey_from_input(vm, key_input, true);
@@ -5615,8 +5796,9 @@ static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize
     usize written = 0;
     i32 status = mal_pkey_sign(key, hash, options.padding, options.salt, options.p1363, (const u8 *) message, length,
         signature, sizeof(signature), &written);
+    u32 kind = mal_pkey_kind(key);
     mal_pkey_free(key);
-    if (status != MAL_PKEY_OK) { crypto_throw_pkey_status(vm, status); return mal_value_new_undefined(); }
+    if (status != MAL_PKEY_OK) { crypto_throw_signature_status(vm, kind, status); return mal_value_new_undefined(); }
     return mal_node_buffer_encode_bytes(vm, (const byte *) signature, written, encoding, false);
 }
 
@@ -5636,10 +5818,11 @@ static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usi
     }
     i32 status = mal_pkey_verify(key, hash, options.padding, options.salt, options.p1363, (const u8 *) message, length,
         (const u8 *) sig, sig_length);
+    u32 kind = mal_pkey_kind(key);
     mal_pkey_free(key);
     free(sig);
     if (status == MAL_PKEY_OK || status == MAL_PKEY_BAD_SIGNATURE) return mal_value_new_boolean(status == MAL_PKEY_OK);
-    crypto_throw_pkey_status(vm, status);
+    crypto_throw_signature_status(vm, kind, status);
     return mal_value_new_undefined();
 }
 
@@ -5903,8 +6086,7 @@ static bool crypto_key_encoding(
         out->type = MAL_PKEY_TYPE_PKCS8;
     else if (crypto_string_is(roots[2], "spki") && !private_key)
         out->type = MAL_PKEY_TYPE_SPKI;
-    else if (crypto_string_is(roots[2], "sec1") && private_key
-        && (kind == MAL_PKEY_EC_P256 || kind == MAL_PKEY_EC_P384))
+    else if (crypto_string_is(roots[2], "sec1") && private_key && crypto_curve_of_kind(kind) != nullptr)
         out->type = MAL_PKEY_TYPE_SEC1;
     else {
         crypto_throw_property_type(vm, "options.type", "a key encoding for this algorithm", roots[2]);
@@ -5928,17 +6110,18 @@ static bool crypto_key_pair_plan(
     bool ok = false;
     if (crypto_string_is(roots[0], "ed25519")) {
         job->kind = MAL_PKEY_ED25519;
+    } else if (crypto_string_is(roots[0], "x25519")) {
+        job->kind = MAL_PKEY_X25519;
     } else if (crypto_string_is(roots[0], "ec")) {
         if (!crypto_option(vm, roots[1], "namedCurve", &roots[2])) goto done;
         if (!mal_value_is_string(roots[2])) {
             crypto_throw_property_type(vm, "options.namedCurve", "of type string", roots[2]);
             goto done;
         }
-        if (crypto_string_is(roots[2], "P-256") || crypto_string_is(roots[2], "prime256v1"))
-            job->kind = MAL_PKEY_EC_P256;
-        else if (crypto_string_is(roots[2], "P-384") || crypto_string_is(roots[2], "secp384r1"))
-            job->kind = MAL_PKEY_EC_P384;
-        else {
+        // Like OpenSSL, generateKeyPair also takes the NIST names; createECDH does not.
+        job->kind = crypto_jwk_curve_kind(roots[2]);
+        if (job->kind == 0) job->kind = crypto_curve_kind(roots[2]);
+        if (job->kind == 0) {
             mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "Invalid EC curve name", "ERR_CRYPTO_INVALID_CURVE");
             goto done;
@@ -6085,9 +6268,16 @@ static MalValue mal_node_crypto_generate_key_pair(
     return mal_value_new_undefined();
 }
 
-/* Asymmetric key payloads use canonical PKCS#8 or SPKI DER. */
+/* Asymmetric key payloads use canonical PKCS#8 or SPKI DER. Key-agreement keys have their own
+ * tags because their usages differ. */
 #define CRYPTO_WEB_PRIVATE 0x90
 #define CRYPTO_WEB_PUBLIC 0x91
+#define CRYPTO_WEB_AGREE_PRIVATE 0x92
+#define CRYPTO_WEB_AGREE_PUBLIC 0x93
+
+static bool crypto_web_is_agreement(CryptoWebAsym kind) {
+    return kind == CRYPTO_WEB_ECDH || kind == CRYPTO_WEB_X25519;
+}
 
 static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok) {
     *ok = true;
@@ -6095,7 +6285,8 @@ static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok) {
     if (!*ok || !mal_value_is_string(name)) return CRYPTO_WEB_NONE;
     static const struct { const char *name; CryptoWebAsym kind; } names[] = {
         {"RSASSA-PKCS1-v1_5", CRYPTO_WEB_RSASSA}, {"RSA-PSS", CRYPTO_WEB_RSA_PSS},
-        {"ECDSA", CRYPTO_WEB_ECDSA}, {"Ed25519", CRYPTO_WEB_ED25519}};
+        {"ECDSA", CRYPTO_WEB_ECDSA}, {"Ed25519", CRYPTO_WEB_ED25519}, {"ECDH", CRYPTO_WEB_ECDH},
+        {"X25519", CRYPTO_WEB_X25519}};
     for (usize i = 0; i < countof(names); i++) {
         if (mal_string_equals_ascii_ci(mal_value_to_string(name), names[i].name)) return names[i].kind;
     }
@@ -6107,6 +6298,8 @@ static const char *crypto_web_asym_name(CryptoWebAsym kind) {
         case CRYPTO_WEB_RSASSA: return "RSASSA-PKCS1-v1_5";
         case CRYPTO_WEB_RSA_PSS: return "RSA-PSS";
         case CRYPTO_WEB_ECDSA: return "ECDSA";
+        case CRYPTO_WEB_ECDH: return "ECDH";
+        case CRYPTO_WEB_X25519: return "X25519";
         default: return "Ed25519";
     }
 }
@@ -6142,7 +6335,9 @@ static MalValue crypto_web_asym_key(MalVm *vm, MalPkey *key, CryptoWebAsym algor
     if (!exported) return mal_value_new_undefined();
     byte *stored = malloc(length + CRYPTO_WEB_KEY_HEADER);
     if (stored == nullptr) { crypto_scrub_free(der, length); mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
-    stored[0] = (byte) (private_key ? CRYPTO_WEB_PRIVATE : CRYPTO_WEB_PUBLIC);
+    bool agreement = crypto_web_is_agreement(algorithm);
+    stored[0] = (byte) (private_key ? (agreement ? CRYPTO_WEB_AGREE_PRIVATE : CRYPTO_WEB_PRIVATE)
+        : (agreement ? CRYPTO_WEB_AGREE_PUBLIC : CRYPTO_WEB_PUBLIC));
     memcpy(stored + CRYPTO_WEB_KEY_HEADER, der, length);
     crypto_scrub_free(der, length);
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), usages, mal_value_new_undefined(),
@@ -6163,9 +6358,9 @@ static MalValue crypto_web_asym_key(MalVm *vm, MalPkey *key, CryptoWebAsym algor
         crypto_set(vm, roots[2], "name", mal_value_from_string(mal_intrinsic_ascii(vm,
             (const byte *) crypto_web_hash_name(hash))));
         crypto_set(vm, roots[0], "hash", roots[2]);
-    } else if (kind != MAL_PKEY_ED25519) {
+    } else if (crypto_curve_of_kind(kind) != nullptr) {
         crypto_set(vm, roots[0], "namedCurve", mal_value_from_string(mal_intrinsic_ascii(vm,
-            (const byte *) (kind == MAL_PKEY_EC_P256 ? "P-256" : "P-384"))));
+            (const byte *) crypto_curve_of_kind(kind)->web)));
     }
     roots[3] = crypto_web_new_key(vm, stored, length + CRYPTO_WEB_KEY_HEADER, roots[0], extractable, roots[1]);
     if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return mal_value_new_undefined(); }
@@ -6186,17 +6381,36 @@ static MalArrayBufferObject *crypto_web_stored(MalValue key) {
 
 static bool crypto_web_is_asym_key(MalValue key) {
     MalArrayBufferObject *stored = crypto_web_stored(key);
-    return stored != nullptr && ((u8) stored->data[0] == CRYPTO_WEB_PRIVATE || (u8) stored->data[0] == CRYPTO_WEB_PUBLIC);
+    return stored != nullptr && (u8) stored->data[0] >= CRYPTO_WEB_PRIVATE
+        && (u8) stored->data[0] <= CRYPTO_WEB_AGREE_PUBLIC;
+}
+
+static bool crypto_web_is_private_key(MalValue key) {
+    MalArrayBufferObject *stored = crypto_web_stored(key);
+    return stored != nullptr
+        && ((u8) stored->data[0] == CRYPTO_WEB_PRIVATE || (u8) stored->data[0] == CRYPTO_WEB_AGREE_PRIVATE);
+}
+
+static bool crypto_web_is_agreement_key(MalValue key) {
+    MalArrayBufferObject *stored = crypto_web_stored(key);
+    return stored != nullptr
+        && ((u8) stored->data[0] == CRYPTO_WEB_AGREE_PRIVATE || (u8) stored->data[0] == CRYPTO_WEB_AGREE_PUBLIC);
 }
 
 static MalPkey *crypto_web_pkey(MalValue key) {
+    if (!crypto_web_is_asym_key(key)) return nullptr;
     MalArrayBufferObject *stored = crypto_web_stored(key);
-    if (stored == nullptr) return nullptr;
-    bool private_key = (u8) stored->data[0] == CRYPTO_WEB_PRIVATE;
+    bool private_key = crypto_web_is_private_key(key);
     MalPkey *handle = nullptr;
     if (mal_pkey_import((const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER, stored->byte_length - CRYPTO_WEB_KEY_HEADER, MAL_PKEY_FORMAT_DER,
             private_key ? MAL_PKEY_TYPE_PKCS8 : MAL_PKEY_TYPE_SPKI, private_key, nullptr, 0, &handle) != MAL_PKEY_OK) return nullptr;
     return handle;
+}
+
+/* A WebCrypto namedCurve: the NIST curves only. */
+static u32 crypto_web_curve_kind(MalValue curve) {
+    u32 kind = crypto_jwk_curve_kind(curve);
+    return kind == MAL_PKEY_EC_SECP256K1 ? 0 : kind;
 }
 
 static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue data, CryptoWebAsym algorithm,
@@ -6204,7 +6418,7 @@ static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue 
     if (crypto_string_is(format, "jwk")) {
         MalValue d;
         if (!crypto_option(vm, data, "d", &d)) return nullptr;
-        return crypto_pkey_from_jwk(vm, data, !mal_value_is_undefined(d));
+        return crypto_pkey_from_jwk(vm, data, !mal_value_is_undefined(d), true);
     }
     MalBufferSourceSpan span;
     if (!crypto_is_byte_source(data) || mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
@@ -6219,26 +6433,18 @@ static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue 
         status = mal_pkey_import((const u8 *) span.data, span.length, MAL_PKEY_FORMAT_DER, MAL_PKEY_TYPE_SPKI, false, nullptr, 0, &key);
     } else if (crypto_string_is(format, "pkcs8")) {
         status = mal_pkey_import((const u8 *) span.data, span.length, MAL_PKEY_FORMAT_DER, MAL_PKEY_TYPE_PKCS8, true, nullptr, 0, &key);
-    } else if (crypto_string_is(format, "raw") && (algorithm == CRYPTO_WEB_ECDSA || algorithm == CRYPTO_WEB_ED25519)) {
-        const u8 *parts[8] = {0};
-        usize lengths[8] = {0};
-        u32 kind = MAL_PKEY_ED25519;
-        if (algorithm == CRYPTO_WEB_ECDSA) {
+    } else if (crypto_string_is(format, "raw") && algorithm != CRYPTO_WEB_RSASSA && algorithm != CRYPTO_WEB_RSA_PSS) {
+        u32 kind = algorithm == CRYPTO_WEB_ED25519 ? MAL_PKEY_ED25519 : MAL_PKEY_X25519;
+        if (algorithm == CRYPTO_WEB_ECDSA || algorithm == CRYPTO_WEB_ECDH) {
             MalValue curve;
             if (!crypto_option(vm, parameters, "namedCurve", &curve)) return nullptr;
-            kind = crypto_string_is(curve, "P-384") ? MAL_PKEY_EC_P384 : MAL_PKEY_EC_P256;
-            usize size = kind == MAL_PKEY_EC_P256 ? 32 : 48;
-            if (span.length == 1 + 2 * size && span.data[0] == 4) {
-                parts[0] = (const u8 *) span.data + 1;
-                lengths[0] = size;
-                parts[1] = (const u8 *) span.data + 1 + size;
-                lengths[1] = size;
+            kind = crypto_web_curve_kind(curve);
+            if (kind == 0) {
+                mal_dom_exception_throw(vm, (const byte *) "Unrecognized namedCurve", (const byte *) "NotSupportedError");
+                return nullptr;
             }
-        } else {
-            parts[0] = (const u8 *) span.data;
-            lengths[0] = span.length;
         }
-        status = mal_pkey_import_jwk(kind, parts, lengths, 8, false, &key);
+        status = mal_pkey_import_raw(kind, (const u8 *) span.data, span.length, false, &key);
     } else {
         mal_dom_exception_throw(vm, (const byte *) "Unsupported key format", (const byte *) "NotSupportedError");
         return nullptr;
@@ -6253,8 +6459,10 @@ static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue 
 static bool crypto_web_kind_matches(u32 kind, CryptoWebAsym algorithm) {
     switch (algorithm) {
         case CRYPTO_WEB_RSASSA: case CRYPTO_WEB_RSA_PSS: return kind == MAL_PKEY_RSA;
-        case CRYPTO_WEB_ECDSA: return kind == MAL_PKEY_EC_P256 || kind == MAL_PKEY_EC_P384;
+        case CRYPTO_WEB_ECDSA: case CRYPTO_WEB_ECDH: return kind == MAL_PKEY_EC_P256 || kind == MAL_PKEY_EC_P384
+            || kind == MAL_PKEY_EC_P521;
         case CRYPTO_WEB_ED25519: return kind == MAL_PKEY_ED25519;
+        case CRYPTO_WEB_X25519: return kind == MAL_PKEY_X25519;
         default: return false;
     }
 }
@@ -6278,7 +6486,28 @@ static void crypto_web_settle_key(MalVm *vm, MalValue promise, MalPkey *key, Cry
         crypto_web_reject_dom(vm, promise, "Invalid key type", "DataError");
         return;
     }
+    if (algorithm == CRYPTO_WEB_ECDSA || algorithm == CRYPTO_WEB_ECDH) {
+        MalValue curve;
+        if (!crypto_option(vm, parameters, "namedCurve", &curve)) {
+            mal_pkey_free(key);
+            crypto_settle_with_completion(vm, promise);
+            return;
+        }
+        u32 kind = crypto_web_curve_kind(curve);
+        if (kind != mal_pkey_kind(key)) {
+            mal_pkey_free(key);
+            if (kind == 0) crypto_web_reject_dom(vm, promise, "Unrecognized namedCurve", "NotSupportedError");
+            else crypto_web_reject_dom(vm, promise, "Named curve mismatch", "DataError");
+            return;
+        }
+    }
+    bool private_key = mal_pkey_is_private(key);
     MalValue value = crypto_web_asym_key(vm, key, algorithm, hash, extractable, usages);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && private_key && crypto_web_is_agreement(algorithm)
+        && crypto_web_stored(value)->data[1] == 0) {
+        mal_dom_exception_throw(vm, (const byte *) "Usages cannot be empty when importing a private key.",
+            (const byte *) "SyntaxError");
+    }
     if (vm->completion.kind == MAL_COMPLETION_THROW) { crypto_settle_with_completion(vm, promise); return; }
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
@@ -6477,15 +6706,15 @@ static MalValue mal_node_crypto_subtle_export_key(
         if (vm->completion.kind == MAL_COMPLETION_THROW) crypto_settle_with_completion(vm, roots[0]);
         else mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[1]);
     } else if (crypto_string_is(format, "raw") && !mal_pkey_is_private(key) && mal_pkey_kind(key) != MAL_PKEY_RSA) {
-        u8 point[97];
+        u8 point[133];
         usize length = 0;
         usize x_length = 0;
         usize y_length = 0;
-        bool ed25519 = mal_pkey_kind(key) == MAL_PKEY_ED25519;
-        if (!ed25519) point[length++] = 4;
+        bool okp = crypto_pkey_is_okp(mal_pkey_kind(key));
+        if (!okp) point[length++] = 4;
         (void) mal_pkey_jwk_field(key, 0, point + length, sizeof(point) - length, &x_length);
         length += x_length;
-        if (!ed25519) {
+        if (!okp) {
             (void) mal_pkey_jwk_field(key, 1, point + length, sizeof(point) - length, &y_length);
             length += y_length;
         }
@@ -6762,16 +6991,43 @@ static bool crypto_web_usages_within(MalValue usages, const char *first, const c
     return true;
 }
 
+static MalValue crypto_web_empty_array(MalVm *vm) {
+    return mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
+}
+
 static void crypto_web_split_usages(MalVm *vm, MalValue public_key, MalValue private_key, MalValue usages) {
-    MalValue roots[] = {public_key, private_key, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalValue roots[] = {public_key, private_key, mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *array_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    MalArrayBufferObject *public_stored = crypto_web_stored(roots[0]);
+    if ((u8) public_stored->data[0] == CRYPTO_WEB_AGREE_PUBLIC) {
+        // Key agreement: no usages on the public key, the derive usages in canonical order on the private one.
+        roots[3] = crypto_web_empty_array(vm);
+        crypto_set(vm, roots[0], "usages", roots[3]);
+        u8 mask = 0;
+        u32 count = 0;
+        if (crypto_web_usage_has(usages, "deriveKey")) {
+            roots[2 + count++] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "deriveKey"));
+            mask |= CRYPTO_WEB_DERIVE_KEY;
+        }
+        if (crypto_web_usage_has(usages, "deriveBits")) {
+            roots[2 + count++] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "deriveBits"));
+            mask |= CRYPTO_WEB_DERIVE_BITS;
+        }
+        roots[4] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap, array_prototype, &roots[2],
+            count));
+        crypto_set(vm, roots[1], "usages", roots[4]);
+        crypto_web_stored(roots[1])->data[1] = (byte) mask;
+        mal_gc_unroot(&root);
+        return;
+    }
     roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "verify"));
     roots[3] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap, array_prototype, &roots[2],
         crypto_web_usage_has(usages, "verify") ? 1 : 0));
     crypto_set(vm, roots[0], "usages", roots[3]);
-    MalArrayBufferObject *public_stored = crypto_web_stored(roots[0]);
     public_stored->data[1] = (byte) (crypto_web_usage_has(usages, "verify") ? CRYPTO_WEB_VERIFY : 0);
     roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "sign"));
     roots[3] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap, array_prototype, &roots[2],
@@ -6782,11 +7038,6 @@ static void crypto_web_split_usages(MalVm *vm, MalValue public_key, MalValue pri
     mal_gc_unroot(&root);
 }
 
-static MalValue crypto_web_empty_array(MalVm *vm) {
-    return mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
-}
-
 /* Fulfills `promise` with a CryptoKeyPair made from both handles (consumed), or rejects. */
 static void crypto_web_settle_pair(MalVm *vm, MalValue promise, MalPkey *public_key, MalPkey *private_key,
     CryptoWebAsym algorithm, MalNodeCryptoStateKind hash, bool extractable, MalValue usages) {
@@ -6794,7 +7045,7 @@ static void crypto_web_settle_pair(MalVm *vm, MalValue promise, MalPkey *public_
         mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    // Node splits the requested usages: verify on the public key, sign on the private one.
+    // Node splits the requested usages between the keys, as crypto_web_split_usages does.
     roots[2] = crypto_web_asym_key(vm, public_key, algorithm, hash, true, crypto_web_empty_array(vm));
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
         roots[3] = crypto_web_asym_key(vm, private_key, algorithm, hash, extractable, crypto_web_empty_array(vm));
@@ -6929,11 +7180,10 @@ static MalValue mal_node_crypto_subtle_generate_key(
         return roots[0];
     }
     CryptoWebAsym algorithm = ok ? crypto_web_asym(vm, roots[2], &ok) : CRYPTO_WEB_NONE;
-    u32 kind = MAL_PKEY_ED25519;
-    if (ok && algorithm == CRYPTO_WEB_ECDSA) {
+    u32 kind = algorithm == CRYPTO_WEB_X25519 ? MAL_PKEY_X25519 : MAL_PKEY_ED25519;
+    if (ok && (algorithm == CRYPTO_WEB_ECDSA || algorithm == CRYPTO_WEB_ECDH)) {
         MalValue curve = crypto_get(vm, parameters, "namedCurve", &ok);
-        kind = crypto_string_is(curve, "P-384") ? MAL_PKEY_EC_P384
-            : crypto_string_is(curve, "P-256") ? MAL_PKEY_EC_P256 : 0;
+        kind = crypto_web_curve_kind(curve);
     }
     MalPkey *private_key = nullptr;
     MalPkey *public_key = nullptr;
@@ -6941,8 +7191,15 @@ static MalValue mal_node_crypto_subtle_generate_key(
         crypto_settle_with_completion(vm, roots[0]);
     } else if (algorithm == CRYPTO_WEB_RSASSA || algorithm == CRYPTO_WEB_RSA_PSS) {
         crypto_web_generate_rsa(vm, roots[0], parameters, algorithm, extractable, roots[1]);
-    } else if ((algorithm != CRYPTO_WEB_ECDSA && algorithm != CRYPTO_WEB_ED25519) || kind == 0) {
+    } else if (algorithm == CRYPTO_WEB_NONE) {
         crypto_web_reject_dom(vm, roots[0], "Unrecognized algorithm name", "NotSupportedError");
+    } else if (kind == 0) {
+        crypto_web_reject_dom(vm, roots[0], "Unrecognized namedCurve", "NotSupportedError");
+    } else if (crypto_web_is_agreement(algorithm) && !crypto_web_usages_within(roots[1], "deriveKey", "deriveBits")) {
+        crypto_web_reject_dom(vm, roots[0], "Unsupported key usage for a key-agreement key", "SyntaxError");
+    } else if (crypto_web_is_agreement(algorithm) && !crypto_web_usage_has(roots[1], "deriveKey")
+        && !crypto_web_usage_has(roots[1], "deriveBits")) {
+        crypto_web_reject_dom(vm, roots[0], "Usages cannot be empty when creating a key.", "SyntaxError");
     } else if (mal_pkey_generate(kind, 0, 0, &private_key) != MAL_PKEY_OK
         || mal_pkey_public(private_key, &public_key) != MAL_PKEY_OK) {
         mal_pkey_free(private_key);
@@ -7169,6 +7426,419 @@ static MalValue mal_node_crypto_verify_constructor(
     return mal_node_crypto_create_verify(vm, receiver, args, argc, new_target, callee);
 }
 
+/* crypto.diffieHellman({ privateKey, publicKey }[, callback]) over EC and X25519 keys in any form
+ * createPrivateKey and createPublicKey take. The agreement is fast, so the callback form computes
+ * synchronously and only delivers later. */
+static MalValue mal_node_crypto_diffie_hellman(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    MalValue roots[] = {argc > 0 ? args[0] : mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalPkey *private_key = nullptr, *public_key = nullptr;
+    if (!mal_value_is_object(roots[0])) {
+        crypto_throw_arg_type(vm, "options", "of type object", roots[0]);
+        goto done;
+    }
+    if (!crypto_check_callback(vm, roots[1])) goto done;
+    if (!crypto_option(vm, roots[0], "privateKey", &roots[2]) || !crypto_option(vm, roots[0], "publicKey", &roots[3]))
+        goto done;
+    for (usize i = 2; i <= 3; i++) {
+        if (mal_value_is_nil(roots[i])) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, i == 2
+                ? "The property 'options.privateKey' is invalid." : "The property 'options.publicKey' is invalid.",
+                "ERR_INVALID_ARG_VALUE");
+            goto done;
+        }
+    }
+    private_key = crypto_pkey_from_input(vm, roots[2], true);
+    if (private_key == nullptr) goto done;
+    public_key = crypto_pkey_from_input(vm, roots[3], false);
+    if (public_key == nullptr) goto done;
+    u32 kind = mal_pkey_kind(private_key), peer = mal_pkey_kind(public_key);
+    bool ec = crypto_curve_of_kind(kind) != nullptr;
+    if ((!ec && kind != MAL_PKEY_X25519) || ec != (crypto_curve_of_kind(peer) != nullptr)
+        || (!ec && peer != MAL_PKEY_X25519)) {
+        char message[96];
+        snprintf(message, sizeof(message), "Incompatible key types for Diffie-Hellman: %s and %s",
+            crypto_pkey_type_name(kind), crypto_pkey_type_name(peer));
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INCOMPATIBLE_KEY");
+        goto done;
+    }
+    if (kind != peer) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:1C8000CB:Provider routines::mismatching domain parameters", "ERR_OSSL_MISMATCHING_DOMAIN_PARAMETERS");
+        goto done;
+    }
+    u8 secret[66];
+    usize length = 0;
+    if (mal_pkey_derive(private_key, public_key, secret, sizeof(secret), &length) != MAL_PKEY_OK) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:1C8000A4:Provider routines::failed during derivation", "ERR_OSSL_FAILED_DURING_DERIVATION");
+        goto done;
+    }
+    byte *bytes = malloc(length);
+    if (bytes == nullptr) {
+        mal_secure_scrub((byte *) secret, sizeof(secret));
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    memcpy(bytes, secret, length);
+    mal_secure_scrub((byte *) secret, sizeof(secret));
+    if (mal_value_is_undefined(roots[1])) {
+        roots[4] = mal_node_buffer_from_owned_secret_bytes(vm, bytes, length);
+        goto done;
+    }
+    if (!crypto_require_host(vm)) { crypto_scrub_free(bytes, length); goto done; }
+    // The bytes payload delivers as (null, Buffer), the shape randomBytes's callback takes too.
+    CryptoImmediateResult *result = calloc(1, sizeof(CryptoImmediateResult));
+    MalNodeCryptoAsync *state = crypto_async_new(vm, CRYPTO_ASYNC_RANDOM_BYTES, roots[1]);
+    if (result == nullptr || state == nullptr) {
+        free(result);
+        free(state);
+        crypto_scrub_free(bytes, length);
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    result->bytes = bytes;
+    result->length = length;
+    if (!crypto_complete_immediately(vm, state, result)) {
+        crypto_immediate_destroy(result);
+        free(state);
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Crypto operation failed");
+    }
+done:
+    mal_pkey_free(private_key);
+    mal_pkey_free(public_key);
+    mal_gc_unroot(&root);
+    return roots[4];
+}
+
+/* An ECDH object's state: the curve kind, which halves are set, then the private scalar and the
+ * uncompressed public point, each as wide as the curve. setPublicKey can pair a private scalar
+ * with another key's point, which Node lets stand until computeSecret checks the pair. */
+enum { CRYPTO_ECDH_KIND, CRYPTO_ECDH_SET, CRYPTO_ECDH_SCALAR };
+enum { CRYPTO_ECDH_HAS_PRIVATE = 1, CRYPTO_ECDH_HAS_PUBLIC = 2 };
+
+static MalArrayBufferObject *crypto_ecdh_state(MalVm *vm, MalValue receiver, const CryptoCurve **curve) {
+    MalPropertyLookup lookup = {0};
+    if (mal_value_is_object(receiver) && mal_value_is_symbol(crypto_ecdh_symbol)) {
+        lookup = mal_object_get_own(mal_value_to_object(receiver),
+            (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_ecdh_symbol});
+    }
+    if (!lookup.present || !mal_value_is_array_buffer_object(lookup.desc.value)) {
+        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
+        return nullptr;
+    }
+    MalArrayBufferObject *state = mal_value_to_array_buffer_object(lookup.desc.value);
+    *curve = crypto_curve_of_kind((u8) state->data[CRYPTO_ECDH_KIND]);
+    return state;
+}
+
+/* The curve a createECDH/convertKey argument names, or nullptr with a TypeError pending. */
+static const CryptoCurve *crypto_ecdh_curve(MalVm *vm, MalValue name) {
+    if (!mal_value_is_string(name)) {
+        crypto_throw_arg_type(vm, "curve", "of type string", name);
+        return nullptr;
+    }
+    const CryptoCurve *curve = crypto_curve_of_kind(crypto_curve_kind(name));
+    if (curve == nullptr) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid EC curve name",
+            "ERR_CRYPTO_INVALID_CURVE");
+    }
+    return curve;
+}
+
+/* Node's ECDH point formats, from `format` (undefined or null is uncompressed). */
+static bool crypto_ecdh_format(MalVm *vm, MalValue format, u8 *prefix) {
+    *prefix = 4;
+    if (mal_value_is_nil(format) || crypto_string_is(format, "uncompressed")) return true;
+    if (crypto_string_is(format, "compressed")) { *prefix = 2; return true; }
+    if (crypto_string_is(format, "hybrid")) { *prefix = 6; return true; }
+    char name[64] = "";
+    if (mal_value_is_string(format)) crypto_copy_string(mal_value_to_string(format), name, sizeof(name));
+    char message[96];
+    snprintf(message, sizeof(message), "Invalid ECDH format: %s", name);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_ECDH_INVALID_FORMAT");
+    return false;
+}
+
+static MalValue crypto_ecdh_encode(MalVm *vm, const u8 *bytes, usize length, MalValue encoding, bool secret) {
+    MalValue normalized = mal_value_is_nil(encoding) ? mal_value_new_undefined() : encoding;
+    return secret ? mal_node_buffer_encode_secret_bytes(vm, (const byte *) bytes, length, normalized, false)
+                  : mal_node_buffer_encode_bytes(vm, (const byte *) bytes, length, normalized, false);
+}
+
+/* Encodes an uncompressed point (0x04, x, y) in `format`: compressed keeps x behind 0x02 | the parity of y,
+ * hybrid keeps both coordinates behind it. */
+static MalValue crypto_ecdh_point(MalVm *vm, const u8 *point, usize size, MalValue encoding, MalValue format) {
+    u8 prefix;
+    if (!crypto_ecdh_format(vm, format, &prefix)) return mal_value_new_undefined();
+    u8 encoded[133];
+    usize length = prefix == 2 ? 1 + size : 1 + 2 * size;
+    memcpy(encoded, point, length);
+    if (prefix != 4) encoded[0] = (u8) (prefix | (point[2 * size] & 1));
+    return crypto_ecdh_encode(vm, encoded, length, encoding, false);
+}
+
+/* Stores `key` (consumed) as the object's key pair. */
+static void crypto_ecdh_store(MalArrayBufferObject *state, const CryptoCurve *curve, MalPkey *key) {
+    u8 *scalar = (u8 *) state->data + CRYPTO_ECDH_SCALAR;
+    u8 *point = scalar + curve->size;
+    usize written = 0;
+    (void) mal_pkey_jwk_field(key, 2, scalar, curve->size, &written);
+    point[0] = 4;
+    (void) mal_pkey_jwk_field(key, 0, point + 1, curve->size, &written);
+    (void) mal_pkey_jwk_field(key, 1, point + 1 + curve->size, curve->size, &written);
+    state->data[CRYPTO_ECDH_SET] = CRYPTO_ECDH_HAS_PRIVATE | CRYPTO_ECDH_HAS_PUBLIC;
+    mal_pkey_free(key);
+}
+
+static MalValue crypto_ecdh_new(MalVm *vm, MalValue name) {
+    const CryptoCurve *curve = crypto_ecdh_curve(vm, name);
+    if (curve == nullptr) return mal_value_new_undefined();
+    usize length = CRYPTO_ECDH_SCALAR + 3 * curve->size + 1;
+    byte *storage = calloc(1, length);
+    if (storage == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    storage[CRYPTO_ECDH_KIND] = (byte) curve->kind;
+    MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(crypto_ecdh_prototype))),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), storage, (u32) length, true));
+    mal_object_set(mal_value_to_object(roots[0]), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = crypto_ecdh_symbol},
+        roots[1]);
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
+/* ECDH(curve) constructs with or without `new`, like createECDH. */
+static MalValue mal_node_crypto_create_ecdh(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return crypto_ecdh_new(vm, argc > 0 ? args[0] : mal_value_new_undefined());
+}
+
+static MalValue mal_node_crypto_ecdh_generate_keys(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    MalPkey *key = nullptr;
+    if (mal_pkey_generate(curve->kind, 0, 0, &key) != MAL_PKEY_OK) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to generate ECDH key",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    crypto_ecdh_store(state, curve, key);
+    return crypto_ecdh_point(vm, (const u8 *) state->data + CRYPTO_ECDH_SCALAR + curve->size, curve->size,
+        argc > 0 ? args[0] : mal_value_new_undefined(), argc > 1 ? args[1] : mal_value_new_undefined());
+}
+
+static MalValue mal_node_crypto_ecdh_get_public_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    MalValue format = argc > 1 ? args[1] : mal_value_new_undefined();
+    u8 prefix;
+    if (!crypto_ecdh_format(vm, format, &prefix)) return mal_value_new_undefined();
+    if ((state->data[CRYPTO_ECDH_SET] & CRYPTO_ECDH_HAS_PUBLIC) == 0) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to get ECDH public key",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    return crypto_ecdh_point(vm, (const u8 *) state->data + CRYPTO_ECDH_SCALAR + curve->size, curve->size,
+        argc > 0 ? args[0] : mal_value_new_undefined(), format);
+}
+
+static MalValue mal_node_crypto_ecdh_get_private_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    if ((state->data[CRYPTO_ECDH_SET] & CRYPTO_ECDH_HAS_PRIVATE) == 0) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to get ECDH private key",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    // Node returns the scalar as a minimal big-endian integer, not padded to the curve.
+    const u8 *scalar = (const u8 *) state->data + CRYPTO_ECDH_SCALAR;
+    usize skip = 0;
+    while (skip + 1 < curve->size && scalar[skip] == 0) skip++;
+    return crypto_ecdh_encode(vm, scalar + skip, curve->size - skip, argc > 0 ? args[0] : mal_value_new_undefined(),
+        true);
+}
+
+static MalValue mal_node_crypto_ecdh_set_private_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    byte *bytes;
+    usize length;
+    if (!crypto_input_bytes(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
+            argc > 1 ? args[1] : mal_value_new_undefined(), "key", &bytes, &length)) return mal_value_new_undefined();
+    usize skip = 0;
+    while (skip < length && bytes[skip] == 0) skip++;
+    MalPkey *key = nullptr;
+    i32 status = mal_pkey_import_raw(curve->kind, (const u8 *) bytes + skip, length - skip, true, &key);
+    crypto_scrub_free(bytes, length);
+    if (status != MAL_PKEY_OK) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Private key is not valid for specified curve.",
+            "ERR_CRYPTO_INVALID_KEYTYPE");
+        return mal_value_new_undefined();
+    }
+    crypto_ecdh_store(state, curve, key);
+    return receiver;
+}
+
+/* An EC public key from bytes in any X9.62 form; nullptr when they are not a point on `curve`. */
+static MalPkey *crypto_ecdh_peer(MalVm *vm, const CryptoCurve *curve, MalValue value, MalValue encoding, bool *ok) {
+    byte *bytes;
+    usize length;
+    *ok = crypto_input_bytes(vm, value, encoding, "key", &bytes, &length);
+    if (!*ok) return nullptr;
+    MalPkey *key = nullptr;
+    if (mal_pkey_import_raw(curve->kind, (const u8 *) bytes, length, false, &key) != MAL_PKEY_OK) key = nullptr;
+    free(bytes);
+    return key;
+}
+
+/* Node's deprecated setPublicKey, which replaces only the public half. */
+static MalValue mal_node_crypto_ecdh_set_public_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    bool ok;
+    MalPkey *key = crypto_ecdh_peer(vm, curve, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined(), &ok);
+    if (!ok) return mal_value_new_undefined();
+    if (key == nullptr) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to convert Buffer to EC_POINT",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    u8 *point = (u8 *) state->data + CRYPTO_ECDH_SCALAR + curve->size;
+    usize written = 0;
+    point[0] = 4;
+    (void) mal_pkey_jwk_field(key, 0, point + 1, curve->size, &written);
+    (void) mal_pkey_jwk_field(key, 1, point + 1 + curve->size, curve->size, &written);
+    mal_pkey_free(key);
+    state->data[CRYPTO_ECDH_SET] |= CRYPTO_ECDH_HAS_PUBLIC;
+    return receiver;
+}
+
+static MalValue mal_node_crypto_ecdh_compute_secret(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target; (void) callee;
+    const CryptoCurve *curve;
+    MalArrayBufferObject *state = crypto_ecdh_state(vm, receiver, &curve);
+    if (state == nullptr) return mal_value_new_undefined();
+    const u8 *scalar = (const u8 *) state->data + CRYPTO_ECDH_SCALAR;
+    MalPkey *own = nullptr;
+    if ((state->data[CRYPTO_ECDH_SET] & CRYPTO_ECDH_HAS_PRIVATE) != 0
+        && mal_pkey_import_raw(curve->kind, scalar, curve->size, true, &own) == MAL_PKEY_OK) {
+        u8 point[133];
+        usize written = 0;
+        point[0] = 4;
+        (void) mal_pkey_jwk_field(own, 0, point + 1, curve->size, &written);
+        (void) mal_pkey_jwk_field(own, 1, point + 1 + curve->size, curve->size, &written);
+        if (memcmp(point, scalar + curve->size, 1 + 2 * curve->size) != 0) {
+            mal_pkey_free(own);
+            mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid key pair", "ERR_CRYPTO_INVALID_KEYPAIR");
+            return mal_value_new_undefined();
+        }
+    }
+    bool ok;
+    MalPkey *peer = crypto_ecdh_peer(vm, curve, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 1 ? args[1] : mal_value_new_undefined(), &ok);
+    if (peer == nullptr) mal_pkey_free(own);
+    if (!ok) return mal_value_new_undefined();
+    if (peer == nullptr) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Public key is not valid for specified curve",
+            "ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY");
+        return mal_value_new_undefined();
+    }
+    u8 secret[66];
+    usize length = 0;
+    i32 status = own == nullptr ? MAL_PKEY_NOT_PRIVATE : mal_pkey_derive(own, peer, secret, sizeof(secret), &length);
+    mal_pkey_free(own);
+    mal_pkey_free(peer);
+    if (status != MAL_PKEY_OK) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to compute ECDH key",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    MalValue result = crypto_ecdh_encode(vm, secret, length, argc > 2 ? args[2] : mal_value_new_undefined(), true);
+    mal_secure_scrub((byte *) secret, sizeof(secret));
+    return result;
+}
+
+/* ECDH.convertKey(key, curve[, inputEncoding[, outputEncoding[, format]]]). */
+static MalValue mal_node_crypto_ecdh_convert_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    const CryptoCurve *curve = crypto_ecdh_curve(vm, argc > 1 ? args[1] : mal_value_new_undefined());
+    if (curve == nullptr) return mal_value_new_undefined();
+    bool ok;
+    MalPkey *key = crypto_ecdh_peer(vm, curve, argc > 0 ? args[0] : mal_value_new_undefined(),
+        argc > 2 ? args[2] : mal_value_new_undefined(), &ok);
+    if (!ok) return mal_value_new_undefined();
+    if (key == nullptr) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to convert Buffer to EC_POINT",
+            "ERR_CRYPTO_OPERATION_FAILED");
+        return mal_value_new_undefined();
+    }
+    u8 point[133];
+    usize written = 0;
+    point[0] = 4;
+    (void) mal_pkey_jwk_field(key, 0, point + 1, curve->size, &written);
+    (void) mal_pkey_jwk_field(key, 1, point + 1 + curve->size, curve->size, &written);
+    mal_pkey_free(key);
+    return crypto_ecdh_point(vm, point, curve->size, argc > 3 ? args[3] : mal_value_new_undefined(),
+        argc > 4 ? args[4] : mal_value_new_undefined());
+}
+
+/* Exports ECDH and returns its prototype. */
+static MalValue crypto_ecdh_class(MalVm *vm, MalObject *module) {
+    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *prototype = mal_value_to_object(roots[0]);
+    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), mal_intrinsic_ascii(vm, (const byte *) "ECDH"),
+        1, mal_node_crypto_create_ecdh);
+    mal_native_function_object_set_constructor(constructor);
+    roots[1] = mal_value_from_native_function_object(constructor);
+    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", roots[0], MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", roots[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_method_n(vm, (MalObject *) constructor, (const byte *) "convertKey", 5,
+        mal_node_crypto_ecdh_convert_key);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "computeSecret", 3, mal_node_crypto_ecdh_compute_secret);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "setPrivateKey", 2, mal_node_crypto_ecdh_set_private_key);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "setPublicKey", 2, mal_node_crypto_ecdh_set_public_key);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "getPrivateKey", 1, mal_node_crypto_ecdh_get_private_key);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "generateKeys", 2, mal_node_crypto_ecdh_generate_keys);
+    mal_intrinsic_define_method_n(vm, prototype, (const byte *) "getPublicKey", 2, mal_node_crypto_ecdh_get_public_key);
+    mal_intrinsic_define_data(vm, module, (const byte *) "ECDH", roots[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
 /* Returns Sign.prototype or Verify.prototype and exports the class on `module`. */
 static MalValue crypto_signer_class(MalVm *vm, MalObject *module, bool sign) {
     MalValue roots[] = {mal_value_from_object(mal_object_new(&vm->heap,
@@ -7205,10 +7875,13 @@ static void crypto_install_asymmetric(MalVm *vm, MalObject *module) {
     crypto_private_key_prototype = mal_value_new_undefined();
     crypto_sign_prototype = mal_value_new_undefined();
     crypto_verify_prototype = mal_value_new_undefined();
+    crypto_ecdh_prototype = mal_value_new_undefined();
+    crypto_ecdh_symbol = mal_value_new_undefined();
     crypto_signer_meta_symbol = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_new_undefined();
     crypto_pkey_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     crypto_signer_meta_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+    crypto_ecdh_symbol = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalValue key_prototype = mal_value_new_undefined();
     if (!crypto_option(vm, crypto_key_object_constructor, "prototype", &key_prototype)) return;
     crypto_asymmetric_key_prototype = crypto_key_subclass(vm, crypto_key_object_constructor, key_prototype,
@@ -7231,6 +7904,7 @@ static void crypto_install_asymmetric(MalVm *vm, MalObject *module) {
         mal_node_crypto_key_object_from);
     crypto_sign_prototype = crypto_signer_class(vm, module, true);
     crypto_verify_prototype = crypto_signer_class(vm, module, false);
+    crypto_ecdh_prototype = crypto_ecdh_class(vm, module);
 }
 
 static bool crypto_key_object_brand(MalValue value) {
@@ -8169,6 +8843,8 @@ static const CryptoExport CRYPTO_EXPORTS[] = {
     {"generateKeyPairSync", 2, mal_node_crypto_generate_key_pair_sync},
     {"generateKey", 3, mal_node_crypto_generate_key},
     {"generateKeySync", 2, mal_node_crypto_generate_key_sync},
+    {"createECDH", 1, mal_node_crypto_create_ecdh},
+    {"diffieHellman", 2, mal_node_crypto_diffie_hellman},
 	{"publicEncrypt", 2, mal_node_crypto_asymmetric_unavailable},
 };
 

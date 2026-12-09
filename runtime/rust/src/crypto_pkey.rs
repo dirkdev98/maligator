@@ -1,16 +1,24 @@
-//! Asymmetric keys for node:crypto: RSA, EC (P-256, P-384) and Ed25519 key
-//! import/export in PEM, DER and raw JWK components, signing and verification.
+//! Asymmetric keys for node:crypto and WebCrypto: RSA, EC (P-256, P-384, P-521,
+//! secp256k1), Ed25519 and X25519 key import/export in PEM, DER, raw and JWK
+//! components, signing, verification and key agreement.
 //!
-//! ring performs signing and verification; RustCrypto generates RSA keys.
-//! The PKCS#1/PKCS#8/SPKI/SEC1 framing is read and written here because ring
-//! neither exports keys nor exposes RSA's CRT components. Handles are released with
+//! ring signs and verifies RSA, Ed25519 and the ECDSA curve/digest pairs it
+//! implements, which are its fastest paths. RustCrypto covers the rest of EC:
+//! P-521 and secp256k1, ECDSA with any SHA-2 digest, ECDH, public points derived
+//! from scalars and point decompression; it also generates RSA and EC keys. The
+//! PKCS#1/PKCS#8/SPKI/SEC1 framing is read and written here because ring neither
+//! exports keys nor exposes RSA's CRT components. Handles are released with
 //! `mal_pkey_free`; no Rust panic or message string crosses the ABI.
 
 use alloc::{boxed::Box, format, vec, vec::Vec};
+use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::elliptic_curve::Generate;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair, UnparsedPublicKey};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey};
 use rsa::rand_core::{TryCryptoRng, TryRng};
+use sha2::Digest;
 use zeroize::Zeroize;
 
 pub const MAL_PKEY_OK: i32 = 0;
@@ -28,6 +36,9 @@ const KIND_RSA: u32 = 1;
 const KIND_EC_P256: u32 = 2;
 const KIND_EC_P384: u32 = 3;
 const KIND_ED25519: u32 = 4;
+const KIND_EC_P521: u32 = 5;
+const KIND_EC_SECP256K1: u32 = 6;
+const KIND_X25519: u32 = 7;
 
 const FORMAT_PEM: u32 = 0;
 const FORMAT_DER: u32 = 1;
@@ -46,7 +57,10 @@ const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+const OID_P521: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
+const OID_SECP256K1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x0a];
 const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
+const OID_X25519: &[u8] = &[0x2b, 0x65, 0x6e];
 
 enum Material {
     Rsa {
@@ -58,9 +72,11 @@ enum Material {
         point: Vec<u8>,
         scalar: Option<Vec<u8>>,
     },
-    Ed25519 {
+    /// Ed25519 (the private half is the RFC 8032 seed) or X25519.
+    Okp {
+        kind: u32,
         public: [u8; 32],
-        seed: Option<[u8; 32]>,
+        private: Option<[u8; 32]>,
     },
 }
 
@@ -78,7 +94,9 @@ impl Material {
             Material::Ec {
                 scalar: Some(d), ..
             } => d.zeroize(),
-            Material::Ed25519 { seed: Some(s), .. } => s.zeroize(),
+            Material::Okp {
+                private: Some(k), ..
+            } => k.zeroize(),
             _ => {}
         }
     }
@@ -166,10 +184,19 @@ fn rsa_algorithm() -> Vec<u8> {
 }
 
 fn ec_curve_oid(kind: u32) -> &'static [u8] {
-    if kind == KIND_EC_P256 {
-        OID_P256
+    match kind {
+        KIND_EC_P256 => OID_P256,
+        KIND_EC_P384 => OID_P384,
+        KIND_EC_P521 => OID_P521,
+        _ => OID_SECP256K1,
+    }
+}
+
+fn okp_oid(kind: u32) -> &'static [u8] {
+    if kind == KIND_X25519 {
+        OID_X25519
     } else {
-        OID_P384
+        OID_ED25519
     }
 }
 
@@ -178,10 +205,10 @@ fn ec_algorithm(kind: u32) -> Vec<u8> {
 }
 
 fn ec_scalar_len(kind: u32) -> usize {
-    if kind == KIND_EC_P256 {
-        32
-    } else {
-        48
+    match kind {
+        KIND_EC_P384 => 48,
+        KIND_EC_P521 => 66,
+        _ => 32,
     }
 }
 
@@ -189,7 +216,163 @@ fn curve_from_oid(oid: &[u8]) -> Option<u32> {
     match oid {
         OID_P256 => Some(KIND_EC_P256),
         OID_P384 => Some(KIND_EC_P384),
+        OID_P521 => Some(KIND_EC_P521),
+        OID_SECP256K1 => Some(KIND_EC_SECP256K1),
         _ => None,
+    }
+}
+
+/// Runs `$body` with `$curve` naming the RustCrypto crate for an EC kind.
+macro_rules! with_curve {
+    ($kind:expr, $curve:ident => $body:expr) => {
+        match $kind {
+            KIND_EC_P256 => {
+                use p256 as $curve;
+                $body
+            }
+            KIND_EC_P384 => {
+                use p384 as $curve;
+                $body
+            }
+            KIND_EC_P521 => {
+                use p521 as $curve;
+                $body
+            }
+            KIND_EC_SECP256K1 => {
+                use k256 as $curve;
+                $body
+            }
+            _ => Err(MAL_PKEY_UNSUPPORTED),
+        }
+    };
+}
+
+/// The uncompressed SEC1 encoding of a public point given in any X9.62 form;
+/// rejects points off the curve and the identity.
+fn ec_public_point(kind: u32, encoded: &[u8]) -> Result<Vec<u8>, i32> {
+    with_curve!(kind, curve => {
+        // X9.62's hybrid form (0x06/0x07, x, y) is the uncompressed point with y's parity in the tag,
+        // which OpenSSL accepts and RustCrypto does not.
+        let hybrid = matches!(encoded.first(), Some(0x06 | 0x07));
+        let key = if hybrid {
+            let mut uncompressed = encoded.to_vec();
+            uncompressed[0] = 0x04;
+            curve::PublicKey::from_sec1_bytes(&uncompressed)
+        } else {
+            curve::PublicKey::from_sec1_bytes(encoded)
+        }
+        .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        let point = key.to_sec1_point(false).as_bytes().to_vec();
+        if hybrid && encoded[0] & 1 != point[point.len() - 1] & 1 {
+            return Err(MAL_PKEY_INVALID_KEY);
+        }
+        Ok(point)
+    })
+}
+
+/// The uncompressed public point of a full-width scalar in [1, n).
+fn ec_point_for_scalar(kind: u32, d: &[u8]) -> Result<Vec<u8>, i32> {
+    with_curve!(kind, curve => {
+        let secret = curve::SecretKey::from_slice(d).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        Ok(secret.public_key().to_sec1_point(false).as_bytes().to_vec())
+    })
+}
+
+fn ec_generate(kind: u32) -> Result<Material, i32> {
+    let mut d = with_curve!(kind, curve => {
+        let secret = curve::SecretKey::try_generate_from_rng(&mut SystemRng(SystemRandom::new()))
+            .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        Ok(secret.to_bytes().to_vec())
+    })?;
+    let material = ec_from_parts(kind, &d, None);
+    d.zeroize();
+    material
+}
+
+/// The ECDH shared secret: the x-coordinate of d*Q, as wide as the field.
+fn ec_shared_secret(kind: u32, d: &[u8], point: &[u8]) -> Result<Vec<u8>, i32> {
+    with_curve!(kind, curve => {
+        let secret = curve::SecretKey::from_slice(d).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        let public = curve::PublicKey::from_sec1_bytes(point).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        Ok(secret.diffie_hellman(&public).raw_secret_bytes().to_vec())
+    })
+}
+
+fn ecdsa_sign_prehash(kind: u32, d: &[u8], digest: &[u8], p1363: bool) -> Result<Vec<u8>, i32> {
+    with_curve!(kind, curve => {
+        let key = curve::ecdsa::SigningKey::from_slice(d).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        let sig: curve::ecdsa::Signature =
+            key.sign_prehash(digest).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        Ok(if p1363 {
+            sig.to_bytes().to_vec()
+        } else {
+            sig.to_der().as_bytes().to_vec()
+        })
+    })
+}
+
+fn ecdsa_verify_prehash(
+    kind: u32,
+    point: &[u8],
+    digest: &[u8],
+    sig: &[u8],
+    p1363: bool,
+) -> Result<bool, i32> {
+    with_curve!(kind, curve => {
+        let key = curve::ecdsa::VerifyingKey::from_sec1_bytes(point)
+            .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        let parsed = if p1363 {
+            curve::ecdsa::Signature::from_slice(sig)
+        } else {
+            curve::ecdsa::Signature::from_der(sig)
+        };
+        // (r, s) and (r, n - s) verify alike; secp256k1's verifier only takes the low form.
+        Ok(parsed.is_ok_and(|sig| key.verify_prehash(digest, &sig.normalize_s()).is_ok()))
+    })
+}
+
+fn sha2_digest(hash: u32, message: &[u8]) -> Option<Vec<u8>> {
+    match hash {
+        HASH_SHA256 => Some(sha2::Sha256::digest(message).to_vec()),
+        HASH_SHA384 => Some(sha2::Sha384::digest(message).to_vec()),
+        HASH_SHA512 => Some(sha2::Sha512::digest(message).to_vec()),
+        _ => None,
+    }
+}
+
+/// ring's ECDSA signing algorithm for a curve/digest pair, when it has one.
+fn ring_ecdsa_signing(
+    kind: u32,
+    hash: u32,
+    p1363: bool,
+) -> Option<&'static signature::EcdsaSigningAlgorithm> {
+    match (kind, hash, p1363) {
+        (KIND_EC_P256, HASH_SHA256, false) => Some(&signature::ECDSA_P256_SHA256_ASN1_SIGNING),
+        (KIND_EC_P256, HASH_SHA256, true) => Some(&signature::ECDSA_P256_SHA256_FIXED_SIGNING),
+        (KIND_EC_P384, HASH_SHA384, false) => Some(&signature::ECDSA_P384_SHA384_ASN1_SIGNING),
+        (KIND_EC_P384, HASH_SHA384, true) => Some(&signature::ECDSA_P384_SHA384_FIXED_SIGNING),
+        _ => None,
+    }
+}
+
+fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
+    x25519_dalek::x25519(*private, x25519_dalek::X25519_BASEPOINT_BYTES)
+}
+
+fn x25519_from_private(private: &[u8]) -> Result<Material, i32> {
+    let private: [u8; 32] = private.try_into().map_err(|_| MAL_PKEY_INVALID_KEY)?;
+    Ok(Material::Okp {
+        kind: KIND_X25519,
+        public: x25519_public(&private),
+        private: Some(private),
+    })
+}
+
+fn okp_from_private(kind: u32, private: &[u8]) -> Result<Material, i32> {
+    if kind == KIND_X25519 {
+        x25519_from_private(private)
+    } else {
+        ed25519_from_seed(private)
     }
 }
 
@@ -242,25 +425,30 @@ fn rsa_from_pkcs1_public(der: &[u8]) -> Result<Material, i32> {
     })
 }
 
-fn ec_from_parts(kind: u32, scalar: &[u8], point: &[u8]) -> Result<Material, i32> {
+/// A private EC key from a big-endian scalar of at most the field width; a
+/// given public point must match the one the scalar derives.
+fn ec_from_parts(kind: u32, scalar: &[u8], point: Option<&[u8]>) -> Result<Material, i32> {
     let size = ec_scalar_len(kind);
-    if scalar.len() > size || point.len() != 1 + 2 * size || point[0] != 4 {
+    if scalar.len() > size {
         return Err(MAL_PKEY_INVALID_KEY);
     }
     let mut d = vec![0u8; size - scalar.len()];
     d.extend_from_slice(scalar);
-    let alg = if kind == KIND_EC_P256 {
-        &signature::ECDSA_P256_SHA256_ASN1_SIGNING
-    } else {
-        &signature::ECDSA_P384_SHA384_ASN1_SIGNING
-    };
-    EcdsaKeyPair::from_private_key_and_public_key(alg, &d, point, &SystemRandom::new())
-        .map_err(|_| MAL_PKEY_INVALID_KEY)?;
-    Ok(Material::Ec {
-        kind,
-        point: point.to_vec(),
-        scalar: Some(d),
-    })
+    let derived = ec_point_for_scalar(kind, &d).and_then(|derived| match point {
+        Some(point) if ec_public_point(kind, point)? != derived => Err(MAL_PKEY_INVALID_KEY),
+        _ => Ok(derived),
+    });
+    match derived {
+        Ok(point) => Ok(Material::Ec {
+            kind,
+            point,
+            scalar: Some(d),
+        }),
+        Err(status) => {
+            d.zeroize();
+            Err(status)
+        }
+    }
 }
 
 /// SEC1 ECPrivateKey; `curve` comes from the PKCS#8 algorithm when wrapped.
@@ -295,10 +483,7 @@ fn ec_from_sec1(der: &[u8], curve: Option<u32>) -> Result<Material, i32> {
         }
         body = rest;
     }
-    let kind = kind.ok_or(MAL_PKEY_INVALID_KEY)?;
-    // ring cannot derive the public point from the scalar alone.
-    let point = point.ok_or(MAL_PKEY_UNSUPPORTED)?;
-    ec_from_parts(kind, scalar, point)
+    ec_from_parts(kind.ok_or(MAL_PKEY_INVALID_KEY)?, scalar, point)
 }
 
 fn ed25519_from_seed(seed: &[u8]) -> Result<Material, i32> {
@@ -307,9 +492,10 @@ fn ed25519_from_seed(seed: &[u8]) -> Result<Material, i32> {
     public.copy_from_slice(pair.public_key().as_ref());
     let mut owned = [0u8; 32];
     owned.copy_from_slice(seed);
-    Ok(Material::Ed25519 {
+    Ok(Material::Okp {
+        kind: KIND_ED25519,
         public,
-        seed: Some(owned),
+        private: Some(owned),
     })
 }
 
@@ -331,14 +517,22 @@ fn parse_pkcs8(der: &[u8]) -> Result<Material, i32> {
                 Some(curve_from_oid(curve).ok_or(MAL_PKEY_UNSUPPORTED)?),
             )
         }
-        OID_ED25519 => {
-            let (seed, _) = expect(private, 0x04).ok_or(MAL_PKEY_INVALID_KEY)?;
-            if seed.len() != 32 {
+        OID_ED25519 | OID_X25519 => {
+            let (key, _) = expect(private, 0x04).ok_or(MAL_PKEY_INVALID_KEY)?;
+            if key.len() != 32 {
                 return Err(MAL_PKEY_INVALID_KEY);
             }
-            ed25519_from_seed(seed)
+            okp_from_private(okp_kind(oid), key)
         }
         _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+fn okp_kind(oid: &[u8]) -> u32 {
+    if oid == OID_X25519 {
+        KIND_X25519
+    } else {
+        KIND_ED25519
     }
 }
 
@@ -356,23 +550,19 @@ fn parse_spki(der: &[u8]) -> Result<Material, i32> {
         OID_EC => {
             let (curve, _) = expect(params, 0x06).ok_or(MAL_PKEY_INVALID_KEY)?;
             let kind = curve_from_oid(curve).ok_or(MAL_PKEY_UNSUPPORTED)?;
-            if key.len() != 1 + 2 * ec_scalar_len(kind) || key[0] != 4 {
-                // Compressed points would need decompression ring does not expose.
-                return Err(if key.first() == Some(&4) {
-                    MAL_PKEY_INVALID_KEY
-                } else {
-                    MAL_PKEY_UNSUPPORTED
-                });
-            }
             Ok(Material::Ec {
                 kind,
-                point: key.to_vec(),
+                point: ec_public_point(kind, key)?,
                 scalar: None,
             })
         }
-        OID_ED25519 => {
+        OID_ED25519 | OID_X25519 => {
             let public: [u8; 32] = key.try_into().map_err(|_| MAL_PKEY_INVALID_KEY)?;
-            Ok(Material::Ed25519 { public, seed: None })
+            Ok(Material::Okp {
+                kind: okp_kind(oid),
+                public,
+                private: None,
+            })
         }
         _ => Err(MAL_PKEY_UNSUPPORTED),
     }
@@ -602,12 +792,16 @@ fn public_half(mut material: Material) -> Material {
             point,
             scalar: None,
         },
-        Material::Ed25519 { public, .. } => Material::Ed25519 { public, seed: None },
+        Material::Okp { kind, public, .. } => Material::Okp {
+            kind,
+            public,
+            private: None,
+        },
     }
 }
 
 /// JWK import from raw big-endian components (absent ones have length 0):
-/// RSA n,e,d,p,q,dp,dq,qi; EC x,y,d; Ed25519 x,d (in slots 0 and 2).
+/// RSA n,e,d,p,q,dp,dq,qi; EC x,y,d; Ed25519 and X25519 x,d (in slots 0 and 2).
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_import_jwk(
     kind: u32,
@@ -639,7 +833,7 @@ pub unsafe extern "C" fn mal_pkey_import_jwk(
                 rsa_from_pkcs1_public(&seq(&[&unsigned_integer(n), &unsigned_integer(e)]))
             }
         }
-        KIND_EC_P256 | KIND_EC_P384 => {
+        KIND_EC_P256 | KIND_EC_P384 | KIND_EC_P521 | KIND_EC_SECP256K1 => {
             let size = ec_scalar_len(kind);
             let (x, y, d) = (part(0), part(1), part(2));
             if x.len() != size || y.len() != size {
@@ -650,10 +844,10 @@ pub unsafe extern "C" fn mal_pkey_import_jwk(
                     if d.len() != size {
                         Err(MAL_PKEY_INVALID_KEY)
                     } else {
-                        ec_from_parts(kind, d, &point)
+                        ec_from_parts(kind, d, Some(&point))
                     }
                 } else {
-                    Ok(Material::Ec {
+                    ec_public_point(kind, &point).map(|point| Material::Ec {
                         kind,
                         point,
                         scalar: None,
@@ -661,20 +855,19 @@ pub unsafe extern "C" fn mal_pkey_import_jwk(
                 }
             }
         }
-        KIND_ED25519 => {
+        KIND_ED25519 | KIND_X25519 => {
             let (x, d) = (part(0), part(2));
             match <[u8; 32]>::try_from(x) {
                 Err(_) => Err(MAL_PKEY_INVALID_KEY),
-                Ok(public) if !private => Ok(Material::Ed25519 { public, seed: None }),
-                Ok(public) => {
-                    if d.len() != 32 {
-                        Err(MAL_PKEY_INVALID_KEY)
-                    } else {
-                        Ed25519KeyPair::from_seed_and_public_key(d, &public)
-                            .map_err(|_| MAL_PKEY_INVALID_KEY)
-                            .and_then(|_| ed25519_from_seed(d))
-                    }
-                }
+                Ok(public) if !private => Ok(Material::Okp {
+                    kind,
+                    public,
+                    private: None,
+                }),
+                Ok(public) => okp_from_private(kind, d).and_then(|material| match &material {
+                    Material::Okp { public: derived, .. } if *derived == public => Ok(material),
+                    _ => Err(MAL_PKEY_INVALID_KEY),
+                }),
             }
         }
         _ => Err(MAL_PKEY_UNSUPPORTED),
@@ -682,7 +875,8 @@ pub unsafe extern "C" fn mal_pkey_import_jwk(
     into_handle(material, out)
 }
 
-struct RsaRandom(SystemRandom);
+/// ring's system randomness behind rand_core's traits, for RustCrypto key generation.
+struct SystemRng(SystemRandom);
 
 #[derive(Debug)]
 struct SystemEntropyUnavailable;
@@ -695,7 +889,7 @@ impl core::fmt::Display for SystemEntropyUnavailable {
 
 impl core::error::Error for SystemEntropyUnavailable {}
 
-impl TryRng for RsaRandom {
+impl TryRng for SystemRng {
     type Error = SystemEntropyUnavailable;
 
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
@@ -717,7 +911,7 @@ impl TryRng for RsaRandom {
     }
 }
 
-impl TryCryptoRng for RsaRandom {}
+impl TryCryptoRng for SystemRng {}
 
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_generate(
@@ -737,7 +931,7 @@ pub unsafe extern "C" fn mal_pkey_generate(
             return MAL_PKEY_UNSUPPORTED;
         }
         let material = rsa::PrivateKey::new_with_exp(
-            &mut RsaRandom(SystemRandom::new()),
+            &mut SystemRng(SystemRandom::new()),
             modulus_bits as usize,
             public_exponent.into(),
         )
@@ -749,20 +943,29 @@ pub unsafe extern "C" fn mal_pkey_generate(
         return into_handle(material, out);
     }
     let rng = SystemRandom::new();
-    let pkcs8 = match kind {
-        KIND_EC_P256 => {
-            EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+    let material = match kind {
+        KIND_EC_P256 | KIND_EC_P384 | KIND_EC_P521 | KIND_EC_SECP256K1 => ec_generate(kind),
+        KIND_ED25519 => Ed25519KeyPair::generate_pkcs8(&rng)
+            .map_err(|_| MAL_PKEY_UNSUPPORTED)
+            .and_then(|document| parse_pkcs8(document.as_ref())),
+        KIND_X25519 => {
+            let mut private = [0u8; 32];
+            let material = rng
+                .fill(&mut private)
+                .map_err(|_| MAL_PKEY_UNSUPPORTED)
+                .and_then(|_| {
+                    // RFC 7748 clamping, as OpenSSL applies to the private key it generates.
+                    private[0] &= 248;
+                    private[31] &= 127;
+                    private[31] |= 64;
+                    x25519_from_private(&private)
+                });
+            private.zeroize();
+            material
         }
-        KIND_EC_P384 => {
-            EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P384_SHA384_ASN1_SIGNING, &rng)
-        }
-        KIND_ED25519 => Ed25519KeyPair::generate_pkcs8(&rng),
-        _ => return MAL_PKEY_UNSUPPORTED,
+        _ => Err(MAL_PKEY_UNSUPPORTED),
     };
-    match pkcs8 {
-        Ok(document) => into_handle(parse_pkcs8(document.as_ref()), out),
-        Err(_) => MAL_PKEY_UNSUPPORTED,
-    }
+    into_handle(material, out)
 }
 
 #[no_mangle]
@@ -790,9 +993,10 @@ pub unsafe extern "C" fn mal_pkey_public(key: *const MalPkey, out: *mut *mut Mal
             point: point.clone(),
             scalar: None,
         },
-        Material::Ed25519 { public, .. } => Material::Ed25519 {
+        Material::Okp { kind, public, .. } => Material::Okp {
+            kind: *kind,
             public: *public,
-            seed: None,
+            private: None,
         },
     };
     into_handle(Ok(material), out)
@@ -803,7 +1007,7 @@ pub unsafe extern "C" fn mal_pkey_kind(key: *const MalPkey) -> u32 {
     match unsafe { key.as_ref() }.map(|k| &k.material) {
         Some(Material::Rsa { .. }) => KIND_RSA,
         Some(Material::Ec { kind, .. }) => *kind,
-        Some(Material::Ed25519 { .. }) => KIND_ED25519,
+        Some(Material::Okp { kind, .. }) => *kind,
         None => 0,
     }
 }
@@ -813,7 +1017,7 @@ pub unsafe extern "C" fn mal_pkey_is_private(key: *const MalPkey) -> bool {
     match unsafe { key.as_ref() }.map(|k| &k.material) {
         Some(Material::Rsa { private, .. }) => private.is_some(),
         Some(Material::Ec { scalar, .. }) => scalar.is_some(),
-        Some(Material::Ed25519 { seed, .. }) => seed.is_some(),
+        Some(Material::Okp { private, .. }) => private.is_some(),
         None => false,
     }
 }
@@ -864,7 +1068,7 @@ pub unsafe extern "C" fn mal_pkey_modulus_bits(key: *const MalPkey) -> u32 {
 }
 
 /// JWK components as raw big-endian bytes. Field ids: 0 n, 1 e, 2 d, 3 p, 4 q,
-/// 5 dp, 6 dq, 7 qi for RSA; 0 x, 1 y, 2 d for EC; 0 x, 2 d for Ed25519.
+/// 5 dp, 6 dq, 7 qi for RSA; 0 x, 1 y, 2 d for EC; 0 x, 2 d for Ed25519 and X25519.
 /// Length-probe: a too-small buffer reports the needed size in `written`.
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_jwk_field(
@@ -913,9 +1117,11 @@ pub unsafe extern "C" fn mal_pkey_jwk_field(
                 _ => MAL_PKEY_INVALID_ARGUMENT,
             }
         }
-        Material::Ed25519 { public, seed } => match field {
+        Material::Okp {
+            public, private, ..
+        } => match field {
             0 => write_out(public, out, cap, written),
-            2 => match seed {
+            2 => match private {
                 Some(s) => write_out(s, out, cap, written),
                 None => MAL_PKEY_NOT_PRIVATE,
             },
@@ -939,8 +1145,8 @@ fn export_der(
                 seq(&[&ec_algorithm(*kind), &bit_string(point)]),
                 "PUBLIC KEY",
             )),
-            (Material::Ed25519 { public, .. }, TYPE_SPKI) => Ok((
-                seq(&[&seq(&[&tlv(0x06, OID_ED25519)]), &bit_string(public)]),
+            (Material::Okp { kind, public, .. }, TYPE_SPKI) => Ok((
+                seq(&[&seq(&[&tlv(0x06, okp_oid(*kind))]), &bit_string(public)]),
                 "PUBLIC KEY",
             )),
             _ => Err(MAL_PKEY_INVALID_ARGUMENT),
@@ -1000,17 +1206,24 @@ fn export_der(
                 "PRIVATE KEY",
             ))
         }
-        (Material::Ed25519 { seed: Some(s), .. }, TYPE_PKCS8) => Ok((
+        (
+            Material::Okp {
+                kind,
+                private: Some(k),
+                ..
+            },
+            TYPE_PKCS8,
+        ) => Ok((
             seq(&[
                 version0,
-                &seq(&[&tlv(0x06, OID_ED25519)]),
-                &tlv(0x04, &tlv(0x04, s)),
+                &seq(&[&tlv(0x06, okp_oid(*kind))]),
+                &tlv(0x04, &tlv(0x04, k)),
             ]),
             "PRIVATE KEY",
         )),
         (Material::Rsa { private: None, .. }, _)
         | (Material::Ec { scalar: None, .. }, _)
-        | (Material::Ed25519 { seed: None, .. }, _) => Err(MAL_PKEY_NOT_PRIVATE),
+        | (Material::Okp { private: None, .. }, _) => Err(MAL_PKEY_NOT_PRIVATE),
         _ => Err(MAL_PKEY_INVALID_ARGUMENT),
     }
 }
@@ -1079,15 +1292,17 @@ pub unsafe extern "C" fn mal_pkey_equals(a: *const MalPkey, b: *const MalPkey) -
             },
         ) => ka == kb && pa == pb && sa == sb,
         (
-            Material::Ed25519 {
+            Material::Okp {
+                kind: ka,
                 public: pa,
-                seed: sa,
+                private: sa,
             },
-            Material::Ed25519 {
+            Material::Okp {
+                kind: kb,
                 public: pb,
-                seed: sb,
+                private: sb,
             },
-        ) => pa == pb && sa == sb,
+        ) => ka == kb && pa == pb && sa == sb,
         _ => false,
     }
 }
@@ -1158,25 +1373,29 @@ pub unsafe extern "C" fn mal_pkey_sign(
             point,
             scalar: Some(d),
         } => {
-            let alg = match (*kind, hash, p1363) {
-                (KIND_EC_P256, HASH_SHA256, false) => &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-                (KIND_EC_P256, HASH_SHA256, true) => &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-                (KIND_EC_P384, HASH_SHA384, false) => &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
-                (KIND_EC_P384, HASH_SHA384, true) => &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
-                _ => return MAL_PKEY_UNSUPPORTED,
-            };
-            let Ok(pair) = EcdsaKeyPair::from_private_key_and_public_key(alg, d, point, &rng)
-            else {
-                return MAL_PKEY_INVALID_KEY;
-            };
-            match pair.sign(&rng, message) {
-                Ok(sig) => sig.as_ref().to_vec(),
-                Err(_) => return MAL_PKEY_INVALID_KEY,
+            if let Some(alg) = ring_ecdsa_signing(*kind, hash, p1363) {
+                let Ok(pair) = EcdsaKeyPair::from_private_key_and_public_key(alg, d, point, &rng)
+                else {
+                    return MAL_PKEY_INVALID_KEY;
+                };
+                match pair.sign(&rng, message) {
+                    Ok(sig) => sig.as_ref().to_vec(),
+                    Err(_) => return MAL_PKEY_INVALID_KEY,
+                }
+            } else {
+                let Some(digest) = sha2_digest(hash, message) else {
+                    return MAL_PKEY_UNSUPPORTED;
+                };
+                match ecdsa_sign_prehash(*kind, d, &digest, p1363) {
+                    Ok(sig) => sig,
+                    Err(status) => return status,
+                }
             }
         }
-        Material::Ed25519 {
+        Material::Okp {
+            kind: KIND_ED25519,
             public,
-            seed: Some(s),
+            private: Some(s),
         } => {
             if hash != HASH_NONE {
                 return MAL_PKEY_UNSUPPORTED;
@@ -1186,6 +1405,9 @@ pub unsafe extern "C" fn mal_pkey_sign(
             };
             pair.sign(message).as_ref().to_vec()
         }
+        Material::Okp {
+            kind: KIND_X25519, ..
+        } => return MAL_PKEY_UNSUPPORTED,
         _ => return MAL_PKEY_NOT_PRIVATE,
     };
     write_out(&signature, out, cap, written)
@@ -1250,7 +1472,16 @@ pub unsafe extern "C" fn mal_pkey_verify(
                 (KIND_EC_P256, HASH_SHA384) => &signature::ECDSA_P256_SHA384_ASN1,
                 (KIND_EC_P384, HASH_SHA256) => &signature::ECDSA_P384_SHA256_ASN1,
                 (KIND_EC_P384, HASH_SHA384) => &signature::ECDSA_P384_SHA384_ASN1,
-                _ => return MAL_PKEY_UNSUPPORTED,
+                _ => {
+                    let Some(digest) = sha2_digest(hash, message) else {
+                        return MAL_PKEY_UNSUPPORTED;
+                    };
+                    return match ecdsa_verify_prehash(*kind, point, &digest, sig, p1363) {
+                        Ok(true) => MAL_PKEY_OK,
+                        Ok(false) => MAL_PKEY_BAD_SIGNATURE,
+                        Err(status) => status,
+                    };
+                }
             };
             let der;
             let sig = if p1363 {
@@ -1268,7 +1499,11 @@ pub unsafe extern "C" fn mal_pkey_verify(
                 .verify(message, sig)
                 .is_ok()
         }
-        Material::Ed25519 { public, .. } => {
+        Material::Okp {
+            kind: KIND_ED25519,
+            public,
+            ..
+        } => {
             if hash != HASH_NONE {
                 return MAL_PKEY_UNSUPPORTED;
             }
@@ -1276,11 +1511,129 @@ pub unsafe extern "C" fn mal_pkey_verify(
                 .verify(message, sig)
                 .is_ok()
         }
+        Material::Okp { .. } => return MAL_PKEY_UNSUPPORTED,
     };
     if ok {
         MAL_PKEY_OK
     } else {
         MAL_PKEY_BAD_SIGNATURE
+    }
+}
+
+/// Imports a key from its raw form: an EC public point in any X9.62 form or a
+/// big-endian scalar of at most the field width, or the 32-byte Ed25519/X25519
+/// public key or private key. Private imports derive the public half.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_import_raw(
+    kind: u32,
+    data: *const u8,
+    len: usize,
+    private: bool,
+    out: *mut *mut MalPkey,
+) -> i32 {
+    if out.is_null() {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    }
+    let input = unsafe { slice(data, len) };
+    let material = match (kind, private) {
+        (KIND_EC_P256 | KIND_EC_P384 | KIND_EC_P521 | KIND_EC_SECP256K1, false) => {
+            ec_public_point(kind, input).map(|point| Material::Ec {
+                kind,
+                point,
+                scalar: None,
+            })
+        }
+        (KIND_EC_P256 | KIND_EC_P384 | KIND_EC_P521 | KIND_EC_SECP256K1, true) => {
+            ec_from_parts(kind, input, None)
+        }
+        (KIND_ED25519 | KIND_X25519, false) => <[u8; 32]>::try_from(input)
+            .map(|public| Material::Okp {
+                kind,
+                public,
+                private: None,
+            })
+            .map_err(|_| MAL_PKEY_INVALID_KEY),
+        (KIND_ED25519 | KIND_X25519, true) => okp_from_private(kind, input),
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    };
+    into_handle(material, out)
+}
+
+/// Key agreement: the ECDH x-coordinate (as wide as the field) or the X25519
+/// shared secret. Both keys must be the same kind; an all-zero X25519 result,
+/// from a small-order public key, is rejected as RFC 7748 allows.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_derive(
+    private_key: *const MalPkey,
+    public_key: *const MalPkey,
+    out: *mut u8,
+    cap: usize,
+    written: *mut usize,
+) -> i32 {
+    let (Some(private_key), Some(public_key)) =
+        (unsafe { private_key.as_ref() }, unsafe { public_key.as_ref() })
+    else {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    };
+    let secret = match (&private_key.material, &public_key.material) {
+        (
+            Material::Ec {
+                kind,
+                scalar: Some(d),
+                ..
+            },
+            Material::Ec {
+                kind: peer, point, ..
+            },
+        ) if kind == peer => ec_shared_secret(*kind, d, point),
+        (
+            Material::Okp {
+                kind: KIND_X25519,
+                private: Some(k),
+                ..
+            },
+            Material::Okp {
+                kind: KIND_X25519,
+                public,
+                ..
+            },
+        ) => {
+            let mut shared = x25519_dalek::x25519(*k, *public);
+            let result = if shared.iter().all(|&b| b == 0) {
+                Err(MAL_PKEY_INVALID_KEY)
+            } else {
+                Ok(shared.to_vec())
+            };
+            shared.zeroize();
+            result
+        }
+        (Material::Ec { scalar: None, .. }, Material::Ec { .. })
+        | (
+            Material::Okp {
+                kind: KIND_X25519,
+                private: None,
+                ..
+            },
+            Material::Okp {
+                kind: KIND_X25519, ..
+            },
+        ) => Err(MAL_PKEY_NOT_PRIVATE),
+        (Material::Ec { .. }, Material::Ec { .. })
+        | (
+            Material::Okp {
+                kind: KIND_X25519, ..
+            },
+            _,
+        ) => Err(MAL_PKEY_INVALID_ARGUMENT),
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    };
+    match secret {
+        Ok(mut secret) => {
+            let status = write_out(&secret, out, cap, written);
+            secret.zeroize();
+            status
+        }
+        Err(status) => status,
     }
 }
 
@@ -1290,7 +1643,7 @@ mod tests {
 
     #[test]
     fn rsa_import_rejects_inconsistent_serialized_crt_components() {
-        let key = rsa::PrivateKey::new(&mut RsaRandom(SystemRandom::new()), 1024).unwrap();
+        let key = rsa::PrivateKey::new(&mut SystemRng(SystemRandom::new()), 1024).unwrap();
         let encoded = key.to_pkcs1_der().unwrap();
         assert!(rsa_from_pkcs1_private(encoded.as_bytes()).is_ok());
         let mut corrupted = encoded.as_bytes().to_vec();

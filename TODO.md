@@ -1202,17 +1202,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 
 - [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
       signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted
-      private-key export, RSA-PSS salt
-      lengths other than the digest length, ECDSA signing with a hash other than the
-      curve's own, publicEncrypt, DiffieHellman and Cipheriv as Transform streams.
-      The rest of WebCrypto: RSA-OAEP (also as a wrapKey and unwrapKey algorithm) and ECDH/X25519.
+      private-key export, RSA-PSS salt lengths other than the digest length,
+      publicEncrypt, finite-field DiffieHellman, the OpenSSL curves getCurves leaves
+      out (brainpool, X448, Ed448) and Cipheriv as Transform streams.
+      The rest of WebCrypto: RSA-OAEP (also as a wrapKey and unwrapKey algorithm).
 
-- [ ] crypto: createECDH/ECDH needs elliptic-curve arithmetic that ring does not
-      expose (private-key import and export, reusable computeSecret), so it waits on a
-      crate decision. X509Certificate: OpenSSL-exact checkIssued (key identifiers and
+- [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
       fields, issuerCertificate, and the DEP0179/DEP0181 warnings of the Hash and Hmac
-      constructors.
+      constructors and DEP0031 of ECDH's setPublicKey.
 
 - [ ] tls and https: Implement `setDefaultCACertificates`, PKCS#12 (`pfx`) and
       Node's remaining `ERR_OSSL_*` codes for malformed credentials. Complete TLS

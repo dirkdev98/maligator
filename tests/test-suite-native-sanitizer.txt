@@ -201,6 +201,8 @@ tests/native/webcrypto-pbkdf2.test.ts
 tests/native/webcrypto-aes-cbc.test.ts
 tests/native/webcrypto-secret-keys.test.ts
 tests/native/webcrypto-wrap-keys.test.ts
+tests/native/webcrypto-ecdh.test.ts
+tests/native/node-crypto-ecdh.test.ts
 tests/native/node-crypto-differential.test.ts
 tests/native/node-crypto-start-failure.test.ts
 tests/native/node-crypto.test.ts

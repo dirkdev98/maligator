@@ -832,13 +832,14 @@ const CLUSTER: HostModuleSpec = {
 };
 
 // The authentication-grade slice: hashing, HMAC, PBKDF2, Argon2 (sync and
-// off-event-loop), the CSPRNG helpers, RSA/EC/Ed25519 signing, plus what pinned
-// Express dependencies reach for.
+// off-event-loop), the CSPRNG helpers, RSA/EC/Ed25519 signing, EC and X25519 key
+// agreement, plus what pinned Express dependencies reach for.
 const CRYPTO: HostModuleSpec = {
 	id: "node:crypto",
 	named: [
 		"Cipheriv",
 		"Decipheriv",
+		"ECDH",
 		"Hash",
 		"Hmac",
 		"KeyObject",
@@ -850,6 +851,7 @@ const CRYPTO: HostModuleSpec = {
 		"constants",
 		"createCipheriv",
 		"createDecipheriv",
+		"createECDH",
 		"createHash",
 		"createHmac",
 		"createPrivateKey",
@@ -857,6 +859,7 @@ const CRYPTO: HostModuleSpec = {
 		"createSecretKey",
 		"createSign",
 		"createVerify",
+		"diffieHellman",
 		"generateKey",
 		"generateKeyPair",
 		"generateKeyPairSync",

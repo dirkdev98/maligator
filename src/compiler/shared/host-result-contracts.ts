@@ -2112,6 +2112,7 @@ const crypto = exportsWithContracts(
 	[hostObject("Decipheriv"), "createDecipheriv"],
 	[hostObject("Sign"), "createSign"],
 	[hostObject("Verify"), "createVerify"],
+	[hostObject("ECDH"), "createECDH"],
 	[hostObject("SecretKeyObject"), "createSecretKey"],
 	[hostObject("AsymmetricKeyObject"), "createPrivateKey", "createPublicKey"],
 	[installedObject("Crypto"), "webcrypto"],
@@ -2122,6 +2123,7 @@ const crypto = exportsWithContracts(
 			"Hmac",
 			"Cipheriv",
 			"Decipheriv",
+			"ECDH",
 			"Sign",
 			"Verify",
 			"X509Certificate",
@@ -2130,7 +2132,7 @@ const crypto = exportsWithContracts(
 	[returned(STRING), "randomUUID", "randomUUIDv7"],
 	[returned(BOOLEAN), "timingSafeEqual", "verify"],
 	[strings, "getCiphers", "getCurves", "getHashes"],
-	[returned(OBJECT | UNDEFINED), "getCipherInfo", "randomBytes"],
+	[returned(OBJECT | UNDEFINED), "diffieHellman", "getCipherInfo", "randomBytes"],
 	[
 		selected("return", { kind: "random-int", argument: 0 }, NUMBER | UNDEFINED),
 		"randomInt",
@@ -2171,6 +2173,7 @@ withInputs(
 		"createVerify",
 		"createCipheriv",
 		"createDecipheriv",
+		"createECDH",
 	],
 	[
 		validates(input(0, STRING), input(1, STRING | OBJECT), input(2, STRING | UNDEFINED)),
@@ -2936,6 +2939,7 @@ export type HostObjectKind =
 	| "Hmac"
 	| "Sign"
 	| "Verify"
+	| "ECDH"
 	| "X509Certificate"
 	| "SecretKeyObject"
 	| "AsymmetricKeyObject"
@@ -3790,6 +3794,10 @@ export const HOST_OBJECT_RESULTS: {
 		),
 		AsyncLocalStorage: exportsWithContracts([returned(OBJECT), "bind", "snapshot"]),
 		AsyncResource: exportsWithContracts([returned(OBJECT), "bind"]),
+		ECDH: exportsWithContracts([
+			selected("return", { kind: "digest-encoding", argument: 3 }),
+			"convertKey",
+		]),
 		MIMEType: exportsWithContracts([
 			hostObject("MIMEType", undefined, OBJECT | NULL),
 			"parse",
@@ -4232,6 +4240,16 @@ export const HOST_OBJECT_RESULTS: {
 				[callback, "_write"],
 			),
 		]),
+		ECDH: exportsWithContracts(
+			[
+				selected("return", { kind: "digest-encoding", argument: 0 }),
+				"generateKeys",
+				"getPublicKey",
+				"getPrivateKey",
+			],
+			[selected("return", { kind: "digest-encoding", argument: 2 }), "computeSecret"],
+			[hostObject("ECDH"), "setPrivateKey", "setPublicKey"],
+		),
 		X509Certificate: exportsWithContracts(
 			[returned(STRING), "toString", "toJSON"],
 			[returned(STRING | UNDEFINED), "checkHost", "checkEmail", "checkIP"],

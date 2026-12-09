@@ -104,6 +104,31 @@ rsa = { version = "0.10.0", default-features = false, features = [
 	"encoding",
 ], optional = true }
 
+# Elliptic-curve arithmetic ring lacks: P-521 and secp256k1, ECDH with static
+# keys, ECDSA with any SHA-2 digest, public points derived from scalars and point
+# decompression. Defaults off: they would add std, PEM and an OS RNG; the runtime
+# draws its randomness from ring's SystemRandom.
+p256 = { version = "0.14.0", default-features = false, features = [
+	"ecdh",
+	"ecdsa",
+], optional = true }
+p384 = { version = "0.14.0", default-features = false, features = [
+	"ecdh",
+	"ecdsa",
+], optional = true }
+p521 = { version = "0.14.0", default-features = false, features = [
+	"ecdh",
+	"ecdsa",
+], optional = true }
+k256 = { version = "0.14.0", default-features = false, features = [
+	"ecdh",
+	"ecdsa",
+], optional = true }
+x25519-dalek = { version = "3.0.0", default-features = false, features = [
+	"zeroize",
+], optional = true }
+sha2 = { version = "0.11.0", default-features = false, optional = true }
+
 pkcs8 = { version = "0.11.0", default-features = false, features = [
 	"encryption",
 	"sha1-insecure",
@@ -148,6 +173,12 @@ node-crypto = [
 	"dep:poly1305",
 	"dep:ring",
 	"dep:rsa",
+	"dep:p256",
+	"dep:p384",
+	"dep:p521",
+	"dep:k256",
+	"dep:x25519-dalek",
+	"dep:sha2",
 	"dep:pkcs8",
 	"dep:zeroize",
 ]
