@@ -508,6 +508,7 @@ static MalValue stream_run_task(
 enum {
     STREAM_TASK_WRITE_DONE,
     STREAM_TASK_FINISH,
+    STREAM_TASK_FINISH_AFTER_FINAL,
     STREAM_TASK_END_READABLE,
     STREAM_TASK_END_WRITABLE,
     STREAM_TASK_PULL,
@@ -1894,13 +1895,17 @@ static void stream_emit_finish(MalVm *vm, MalValue receiver) {
     }
 }
 
-void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver) {
+static void stream_schedule_finish(MalVm *vm, MalValue receiver, i32 action) {
     if (stream_truthy_own(vm, receiver, "_malFinishScheduled")
         || stream_truthy_own(vm, receiver, "writableFinished")) {
         return;
     }
     stream_set(vm, receiver, "_malFinishScheduled", mal_value_new_boolean(true));
-    stream_enqueue_receiver_task(vm, STREAM_TASK_FINISH, receiver);
+    stream_enqueue_receiver_task(vm, action, receiver);
+}
+
+void mal_node_stream_schedule_finish(MalVm *vm, MalValue receiver) {
+    stream_schedule_finish(vm, receiver, STREAM_TASK_FINISH);
 }
 
 static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_callback) {
@@ -1997,8 +2002,12 @@ static void stream_finish_if_ready(MalVm *vm, MalValue receiver, bool final_call
         mal_node_events_emit_named(vm, receiver, "prefinish", nullptr);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     }
-    if (final_callback || stream_i32_own(vm, receiver, "_malPendingAfterWrites", 0) == 0) {
-        mal_node_stream_schedule_finish(vm, receiver);
+    // Node's onFinish commits to 'finish' once _final completes; a destroy() before the
+    // tick runs emits it with `destroyed` set. Without _final, finishMaybe checks again.
+    if (final_callback) {
+        stream_schedule_finish(vm, receiver, STREAM_TASK_FINISH_AFTER_FINAL);
+    } else if (stream_i32_own(vm, receiver, "_malPendingAfterWrites", 0) == 0) {
+        stream_schedule_finish(vm, receiver, STREAM_TASK_FINISH);
     }
 }
 
@@ -2429,14 +2438,17 @@ static MalValue stream_run_task(
 }
 
 static void stream_run_receiver_task(MalVm *vm, i32 action, MalValue stream) {
-    if (action == STREAM_TASK_FINISH) {
+    if (action == STREAM_TASK_FINISH || action == STREAM_TASK_FINISH_AFTER_FINAL) {
         stream_set(vm, stream, "_malFinishScheduled", mal_value_new_boolean(false));
-        if (!stream_truthy_own(vm, stream, "destroyed")) {
+        if (action == STREAM_TASK_FINISH_AFTER_FINAL || !stream_truthy_own(vm, stream, "destroyed")) {
             stream_emit_finish(vm, stream);
         }
     } else if (action == STREAM_TASK_END_READABLE) {
         stream_set(vm, stream, "_malEndScheduled", mal_value_new_boolean(false));
-        if (!stream_truthy_own(vm, stream, "destroyed")) {
+        // Like endReadableNT, a destroy() before this tick still emits 'end' unless the
+        // stream errored or already emitted 'close'.
+        if (!mal_value_is_truthy(stream_own(vm, stream, "_malStreamError"))
+            && !stream_truthy_own(vm, stream, "_malCloseEmitted")) {
             stream_end_readable(vm, stream);
             if (vm->completion.kind == MAL_COMPLETION_THROW || stream_truthy_own(vm, stream, "destroyed")) return;
             if (stream_truthy_own(vm, stream, "writable")
