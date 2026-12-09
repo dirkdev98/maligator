@@ -7,6 +7,7 @@ import {
 	buildNativeBinaryResult,
 	FIBER_MAIN,
 	HTTP_MAIN,
+	HTTP2_MAIN,
 	NET_MAIN,
 	REACTOR_MAIN,
 	runToStdout,
@@ -19,13 +20,14 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 // C driver acceptance tests: each links a bespoke *_test_main.c against a trivial
 // isolate and prints a "<tag> PASS N/N" line. All but the pure-function HTTP
-// parser also run under collect-at-every-safepoint (they suspend fibers / hold
+// parsers also run under collect-at-every-safepoint (they suspend fibers / hold
 // live callbacks / sockets across a GC).
 const DRIVERS = [
 	{ tag: "fibertest", mainFile: FIBER_MAIN, stress: true },
 	{ tag: "reactortest", mainFile: REACTOR_MAIN, stress: true },
 	{ tag: "nettest", mainFile: NET_MAIN, stress: true },
 	{ tag: "httptest", mainFile: HTTP_MAIN, stress: false },
+	{ tag: "http2test", mainFile: HTTP2_MAIN, stress: false },
 ];
 
 describe.each(DRIVERS)("$tag", ({ tag, mainFile, stress }) => {
