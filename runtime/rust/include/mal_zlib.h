@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MAL_ZLIB_ABI_VERSION 5u
+#define MAL_ZLIB_ABI_VERSION 6u
 
 typedef struct MalZlibStream MalZlibStream;
 
@@ -30,6 +30,8 @@ typedef struct MalZlibStream MalZlibStream;
 #define MAL_ZLIB_STATUS_DATA_ERROR       -1
 #define MAL_ZLIB_STATUS_TRUNCATED        -2
 #define MAL_ZLIB_STATUS_INVALID_ARGUMENT -3
+/* Input after the end of the data, refused after mal_zlib_reject_trailing_input. Sticky. */
+#define MAL_ZLIB_STATUS_TRAILING_JUNK    -4
 /* A libzstd failure: MAL_ZLIB_STATUS_ZSTD_ERROR - ZSTD_ErrorCode. Sticky, like DATA_ERROR. */
 #define MAL_ZLIB_STATUS_ZSTD_ERROR    -1000
 
@@ -101,6 +103,11 @@ int32_t mal_zlib_finish(MalZlibStream *handle);
 
 /* Restart with the creation parameters; NEED_INPUT on success. */
 int32_t mal_zlib_reset(MalZlibStream *handle);
+/* Node's rejectGarbageAfterEnd for a decoder, kept across resets. Gzip stops after
+ * its first member and every decoder then leaves the rest unconsumed after
+ * STREAM_END, for the caller to refuse; Zstandard reports data that cannot start
+ * a frame, and at finish a partial frame prefix, as TRAILING_JUNK itself. */
+void mal_zlib_reject_trailing_input(MalZlibStream *handle);
 
 /* Deflate encoders only; NEED_OUTPUT means pending output must be flushed first. */
 int32_t mal_zlib_set_level(MalZlibStream *handle, int32_t level);

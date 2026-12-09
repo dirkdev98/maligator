@@ -8,7 +8,8 @@ use core::ffi::{c_char, c_int, c_uint, c_void};
 
 use super::{
     Codec, PumpResult, MAL_ZLIB_STATUS_INVALID_ARGUMENT, MAL_ZLIB_STATUS_NEED_INPUT,
-    MAL_ZLIB_STATUS_NEED_OUTPUT, MAL_ZLIB_STATUS_STREAM_END, MAL_ZLIB_STATUS_ZSTD_ERROR,
+    MAL_ZLIB_STATUS_NEED_OUTPUT, MAL_ZLIB_STATUS_STREAM_END, MAL_ZLIB_STATUS_TRAILING_JUNK,
+    MAL_ZLIB_STATUS_TRUNCATED, MAL_ZLIB_STATUS_ZSTD_ERROR,
 };
 
 // zstd-sys builds and links libzstd. Its bindings model parameters as Rust enums,
@@ -218,6 +219,7 @@ pub(super) struct ZstdDecoder {
     frame_complete: bool,
     decoding_frame_after_complete: bool,
     ignoring_trailing_input: bool,
+    reject_trailing_input: bool,
     frame_prefix_size: usize,
     // Bit 0: the next frame can still be a zstd frame; bit 1: a skippable frame.
     possible_frame_types: u8,
@@ -234,6 +236,7 @@ impl ZstdDecoder {
             frame_complete: false,
             decoding_frame_after_complete: false,
             ignoring_trailing_input: false,
+            reject_trailing_input: false,
             frame_prefix_size: 0,
             possible_frame_types: 0,
         };
@@ -252,8 +255,12 @@ impl ZstdDecoder {
         Ok(decoder)
     }
 
+    fn in_frame_prefix(&self) -> bool {
+        self.decoding_frame_after_complete && self.frame_prefix_size < 4
+    }
+
     /// Classifies the bytes after a complete frame. Node decodes a following zstd or
-    /// skippable frame and silently ignores anything else.
+    /// skippable frame and silently ignores or, when rejecting, refuses anything else.
     fn scan_frame_prefix(&mut self, input: &[u8]) {
         for &byte in input.iter().take(4 - self.frame_prefix_size) {
             let index = self.frame_prefix_size;
@@ -299,6 +306,9 @@ impl Codec for ZstdDecoder {
                 if self.possible_frame_types == 0 {
                     self.frame_complete = true;
                     self.decoding_frame_after_complete = false;
+                    if self.reject_trailing_input {
+                        return (source.pos, target.pos, MAL_ZLIB_STATUS_TRAILING_JUNK);
+                    }
                     self.ignoring_trailing_input = true;
                     return (source.pos, target.pos, MAL_ZLIB_STATUS_STREAM_END);
                 }
@@ -325,11 +335,23 @@ impl Codec for ZstdDecoder {
     }
 
     /// Node's GetErrorInfo under ZSTD_e_end: complete frames end the stream, and so
-    /// does an incomplete prefix of what follows one.
+    /// does an incomplete prefix of what follows one, unless trailing input is refused.
     fn is_finished(&mut self) -> bool {
         self.ignoring_trailing_input
             || self.frame_complete
-            || (self.decoding_frame_after_complete && self.frame_prefix_size < 4)
+            || (!self.reject_trailing_input && self.in_frame_prefix())
+    }
+
+    fn unfinished_status(&self) -> i32 {
+        if self.in_frame_prefix() {
+            MAL_ZLIB_STATUS_TRAILING_JUNK
+        } else {
+            MAL_ZLIB_STATUS_TRUNCATED
+        }
+    }
+
+    fn reject_trailing_input(&mut self) {
+        self.reject_trailing_input = true;
     }
 
     fn reset(&mut self) {

@@ -141,6 +141,7 @@ typedef struct ZlibOptions {
     usize chunk_size;
     usize max_output;
     bool info;
+    bool reject_garbage;
     bool has_param[ZLIB_BROTLI_PARAMS];
     u32 param[ZLIB_BROTLI_PARAMS];
     /* Zstandard: ascending (id, Uint32 value) pairs, the pledged size and an owned dictionary copy. */
@@ -279,6 +280,11 @@ static void zlib_throw_status(MalVm *vm, i32 status, usize max_output) {
         return;
     }
     if (status == ZLIB_STATUS_NO_MEMORY) { mal_vm_throw_allocation_error(vm); return; }
+    if (status == MAL_ZLIB_STATUS_TRAILING_JUNK) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Trailing junk found after the end of the compressed stream", "ERR_TRAILING_JUNK_AFTER_STREAM_END");
+        return;
+    }
     i32 errno_value = status == MAL_ZLIB_STATUS_TRUNCATED ? -5
         : status == MAL_ZLIB_STATUS_DATA_ERROR ? -3 : -2;
     if (status <= MAL_ZLIB_STATUS_ZSTD_ERROR && zlib_zstd_message != nullptr) {
@@ -477,6 +483,15 @@ static bool zlib_parse_format_options(MalVm *vm, const ZlibKind *kind, MalValue 
     if (!zlib_option_range(vm, options, "maxOutputLength", "options.maxOutputLength", 1,
             ZLIB_MAX_LENGTH, ZLIB_MAX_LENGTH, &value)) return false;
     out->max_output = value >= (f64) SIZE_MAX ? SIZE_MAX : (usize) value;
+    if (mal_value_is_object(options)) {
+        MalValue reject = zlib_get(vm, options, "rejectGarbageAfterEnd");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+        if (!mal_value_is_undefined(reject) && !mal_value_is_boolean(reject)) {
+            zlib_throw_arg_type(vm, "options.rejectGarbageAfterEnd", "of type boolean", reject);
+            return false;
+        }
+        out->reject_garbage = mal_value_is_boolean(reject) && mal_value_to_boolean(reject);
+    }
     out->level = -1;
     out->window_bits = 15;
     if (mal_value_is_object(options)) {
@@ -534,9 +549,11 @@ static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options
 typedef i32 ZlibOpen(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out);
 
 static i32 zlib_decoder(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out) {
-    return kind->format == MAL_ZLIB_FORMAT_BROTLI
+    i32 status = kind->format == MAL_ZLIB_FORMAT_BROTLI
         ? mal_zlib_create_brotli_decoder(kind->format, options->level, options->window_bits, out)
         : mal_zlib_create_deflate_decoder(kind->format, options->level, options->window_bits, out);
+    if (status >= 0 && options->reject_garbage) mal_zlib_reject_trailing_input(*out);
+    return status;
 }
 
 static i32 zlib_encoder(const ZlibKind *kind, const ZlibOptions *options, MalZlibStream **out) {
@@ -570,7 +587,10 @@ static i32 zlib_zstd(const ZlibKind *kind, const ZlibOptions *options, MalZlibSt
         .dictionary = (const uint8_t *) options->dictionary,
         .dictionary_len = options->dictionary_length,
     };
-    return kind->encode ? mal_zlib_create_zstd_encoder(&zstd, out) : mal_zlib_create_zstd_decoder(&zstd, out);
+    if (kind->encode) return mal_zlib_create_zstd_encoder(&zstd, out);
+    i32 status = mal_zlib_create_zstd_decoder(&zstd, out);
+    if (status >= 0 && options->reject_garbage) mal_zlib_reject_trailing_input(*out);
+    return status;
 }
 
 static void zlib_throw_init(MalVm *vm, const ZlibKind *kind, i32 status) {
@@ -590,9 +610,10 @@ static bool zlib_strict_finish(const ZlibKind *kind, i32 finish_flush) {
 }
 
 /* Runs a whole buffer through `codec` into one exactly sized allocation; shared by
- * the sync calls and the blocking-pool jobs. */
+ * the sync calls and the blocking-pool jobs. With `reject`, input left after the
+ * end of the data fails, as Node's rejectGarbageAfterEnd does. */
 static i32 zlib_run(MalZlibStream *codec, const byte *input, usize length, i32 flush,
-    bool strict, usize maximum, bool encode, byte **out, usize *out_length,
+    bool strict, bool reject, usize maximum, bool encode, byte **out, usize *out_length,
     usize *consumed_out) {
     usize guess = encode ? length / 2 + 64 : length * 4 + 64;
     if (guess > ZLIB_OUTPUT_CHUNK * 64) guess = ZLIB_OUTPUT_CHUNK * 64;
@@ -628,6 +649,7 @@ static i32 zlib_run(MalZlibStream *codec, const byte *input, usize length, i32 f
             break;
         }
     }
+    if (reject && status == MAL_ZLIB_STATUS_STREAM_END && offset < length) status = MAL_ZLIB_STATUS_TRAILING_JUNK;
     if (consumed_out != nullptr) *consumed_out = offset;
     if (status < 0) { free(output); return status; }
     if (used < capacity) {
@@ -685,8 +707,8 @@ static MalValue zlib_sync(
     byte *output = nullptr;
     usize produced = 0;
     i32 status = zlib_run(codec, bytes, length, options.finish_flush,
-        zlib_strict_finish(kind, options.finish_flush), options.max_output, kind->encode,
-        &output, &produced, nullptr);
+        zlib_strict_finish(kind, options.finish_flush), options.reject_garbage, options.max_output,
+        kind->encode, &output, &produced, nullptr);
     mal_zlib_free(&codec);
     free(owned);
     if (status < 0) { zlib_throw_status(vm, status, options.max_output); return mal_value_new_undefined(); }
@@ -743,8 +765,8 @@ static void zlib_job_free(void *data) {
 static void zlib_job_run(void *data) {
     ZlibJob *job = data;
     job->status = zlib_run(job->codec, job->input, job->length, job->options.finish_flush,
-        zlib_strict_finish(job->kind, job->options.finish_flush), job->options.max_output,
-        job->kind->encode, &job->output, &job->produced, nullptr);
+        zlib_strict_finish(job->kind, job->options.finish_flush), job->options.reject_garbage,
+        job->options.max_output, job->kind->encode, &job->output, &job->produced, nullptr);
     mal_zlib_free(&job->codec);
 }
 
@@ -931,6 +953,11 @@ static void zlib_stream_pump(MalVm *vm, MalValue state_value, MalValue receiver)
         bool drained = status == MAL_ZLIB_STATUS_STREAM_END
             || (status == MAL_ZLIB_STATUS_NEED_INPUT && state->input_offset == span.length);
         if (drained) {
+            // Rejected trailing input fails the stream instead of ending its readable side.
+            if (state->reject_garbage && state->input_offset < span.length) {
+                zlib_throw_status(vm, MAL_ZLIB_STATUS_TRAILING_JUNK, 0);
+                break;
+            }
             if (!state->finishing && zlib_strict_finish(&kind, flush)) {
                 status = mal_zlib_finish(state->handle);
                 if (status != MAL_ZLIB_STATUS_STREAM_END) { zlib_throw_status(vm, status, 0); break; }
@@ -1107,6 +1134,7 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     state->marker_flush = options.flush;
     state->pending_level = options.level;
     state->has_pending_level = false;
+    state->reject_garbage = options.reject_garbage;
     state->finishing = false;
     state->pumping = false;
     state->process_chunk = false;
@@ -1268,7 +1296,7 @@ static MalValue zlib_process_chunk(MalVm *vm, MalValue receiver, const MalValue 
     byte *output = nullptr;
     usize produced = 0, consumed = 0;
     i32 status = zlib_run(state->handle, input, length, flush,
-        zlib_strict_finish(&kind, flush), output_limit, state->encode,
+        zlib_strict_finish(&kind, flush), state->reject_garbage, output_limit, state->encode,
         &output, &produced, &consumed);
     free(owned);
     state->bytes_written = (double) consumed;

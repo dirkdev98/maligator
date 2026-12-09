@@ -23,6 +23,7 @@ typedef struct MalNodeZlibObject {
     i32 pending_level;
     bool encode;
     bool has_pending_level;
+    bool reject_garbage;
     bool finishing;
     bool pumping;
     bool process_chunk;

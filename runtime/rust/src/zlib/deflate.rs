@@ -42,6 +42,7 @@ pub(super) struct DeflateDecoder {
     format: u32,
     state: DecodeState,
     bits: u8,
+    reject_trailing: bool,
 }
 
 impl DeflateDecoder {
@@ -61,6 +62,7 @@ impl DeflateDecoder {
             format,
             state,
             bits,
+            reject_trailing: false,
         })
     }
 }
@@ -79,6 +81,7 @@ impl Codec for DeflateDecoder {
             };
         }
 
+        let reject_trailing = self.reject_trailing;
         match &mut self.state {
             DecodeState::Unzip => unreachable!(),
             DecodeState::Zlib { decoder, complete } => {
@@ -117,7 +120,15 @@ impl Codec for DeflateDecoder {
                 if *finished {
                     (0, 0, MAL_ZLIB_STATUS_STREAM_END)
                 } else {
-                    pump_gzip(decoder, members, at_member_boundary, input, output)
+                    pump_gzip(
+                        decoder,
+                        members,
+                        at_member_boundary,
+                        finished,
+                        reject_trailing,
+                        input,
+                        output,
+                    )
                 }
             }
         }
@@ -142,8 +153,14 @@ impl Codec for DeflateDecoder {
     }
 
     fn reset(&mut self) {
+        let reject_trailing = self.reject_trailing;
         *self = Self::with_window(self.format, self.bits)
             .expect("reset uses the validated creation format");
+        self.reject_trailing = reject_trailing;
+    }
+
+    fn reject_trailing_input(&mut self) {
+        self.reject_trailing = true;
     }
 }
 
@@ -263,6 +280,8 @@ fn pump_gzip(
     decoder: &mut Inflate,
     members: &mut usize,
     at_member_boundary: &mut bool,
+    finished: &mut bool,
+    reject_trailing: bool,
     input: &[u8],
     output: &mut [u8],
 ) -> (usize, usize, i32) {
@@ -273,6 +292,11 @@ fn pump_gzip(
         if *at_member_boundary {
             if consumed == input.len() {
                 return (consumed, produced, MAL_ZLIB_STATUS_NEED_INPUT);
+            }
+            // As in Node, a zero byte after a member is padding that ends the data.
+            if reject_trailing || input[consumed] == 0 {
+                *finished = true;
+                return (consumed, produced, MAL_ZLIB_STATUS_STREAM_END);
             }
             *decoder = Inflate::new(true, 16 + 15);
             *at_member_boundary = false;

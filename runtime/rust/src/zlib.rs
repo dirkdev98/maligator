@@ -12,7 +12,7 @@ use self::brotli::{BrotliDecoder, BrotliEncoder};
 use deflate::{DeflateDecoder, DeflateEncoder};
 use zstd::{MalZlibZstdOptions, ZstdDecoder, ZstdEncoder};
 
-pub const MAL_ZLIB_ABI_VERSION: u32 = 5;
+pub const MAL_ZLIB_ABI_VERSION: u32 = 6;
 
 pub const MAL_ZLIB_FORMAT_ZLIB: u32 = 1;
 pub const MAL_ZLIB_FORMAT_GZIP: u32 = 2;
@@ -27,6 +27,8 @@ pub const MAL_ZLIB_STATUS_STREAM_END: i32 = 3;
 pub const MAL_ZLIB_STATUS_DATA_ERROR: i32 = -1;
 pub const MAL_ZLIB_STATUS_TRUNCATED: i32 = -2;
 pub const MAL_ZLIB_STATUS_INVALID_ARGUMENT: i32 = -3;
+/// Input after the end of the compressed data, which `reject_trailing_input` refuses.
+pub const MAL_ZLIB_STATUS_TRAILING_JUNK: i32 = -4;
 /// A libzstd failure: `MAL_ZLIB_STATUS_ZSTD_ERROR - ZSTD_ErrorCode`.
 pub const MAL_ZLIB_STATUS_ZSTD_ERROR: i32 = -1000;
 
@@ -37,6 +39,16 @@ trait Codec {
     fn pump(&mut self, input: &[u8], output: &mut [u8], flush: i32) -> PumpResult;
     fn is_finished(&mut self) -> bool;
     fn reset(&mut self);
+
+    /// Stops after the first gzip member, and treats data that cannot start a
+    /// Zstandard frame as an error, so nothing after the end goes unnoticed. The
+    /// other decoders always stop at their end and leave the rest unconsumed.
+    fn reject_trailing_input(&mut self) {}
+
+    /// The error for an end of input that `is_finished` does not accept.
+    fn unfinished_status(&self) -> i32 {
+        MAL_ZLIB_STATUS_TRUNCATED
+    }
 
     fn set_level(&mut self, _level: i32) -> i32 {
         MAL_ZLIB_STATUS_NEED_INPUT
@@ -52,6 +64,8 @@ struct StreamOperations {
     pump: Pump,
     is_finished: unsafe fn(*mut MalZlibStream) -> bool,
     reset: unsafe fn(*mut MalZlibStream),
+    reject_trailing_input: unsafe fn(*mut MalZlibStream),
+    unfinished_status: unsafe fn(*mut MalZlibStream) -> i32,
     set_level: unsafe fn(*mut MalZlibStream, i32) -> i32,
     set_brotli_parameter: unsafe fn(*mut MalZlibStream, u32, u32) -> i32,
     free: unsafe fn(*mut MalZlibStream),
@@ -76,6 +90,8 @@ impl<C: Codec> CodecStream<C> {
         pump: Self::pump,
         is_finished: Self::is_finished,
         reset: Self::reset,
+        reject_trailing_input: Self::reject_trailing_input,
+        unfinished_status: Self::unfinished_status,
         set_level: Self::set_level,
         set_brotli_parameter: Self::set_brotli_parameter,
         free: Self::free,
@@ -111,6 +127,14 @@ impl<C: Codec> CodecStream<C> {
         unsafe { &mut (*handle.cast::<Self>()).codec }.reset();
     }
 
+    unsafe fn reject_trailing_input(handle: *mut MalZlibStream) {
+        unsafe { &mut (*handle.cast::<Self>()).codec }.reject_trailing_input();
+    }
+
+    unsafe fn unfinished_status(handle: *mut MalZlibStream) -> i32 {
+        unsafe { &(*handle.cast::<Self>()).codec }.unfinished_status()
+    }
+
     unsafe fn set_level(handle: *mut MalZlibStream, level: i32) -> i32 {
         unsafe { &mut (*handle.cast::<Self>()).codec }.set_level(level)
     }
@@ -134,7 +158,10 @@ unsafe fn pump_stream(
         return (0, 0, error);
     }
     let result = unsafe { ((*handle).operations.pump)(handle, input, output, flush) };
-    if result.2 == MAL_ZLIB_STATUS_DATA_ERROR || result.2 <= MAL_ZLIB_STATUS_ZSTD_ERROR {
+    if result.2 == MAL_ZLIB_STATUS_DATA_ERROR
+        || result.2 == MAL_ZLIB_STATUS_TRAILING_JUNK
+        || result.2 <= MAL_ZLIB_STATUS_ZSTD_ERROR
+    {
         unsafe { (*handle).error = Some(result.2) };
     }
     result
@@ -341,7 +368,8 @@ pub unsafe extern "C" fn mal_zlib_pump(
     status
 }
 
-/// Confirm end-of-input. Returns TRUNCATED unless a complete stream/member ended.
+/// Confirm end-of-input. Returns TRUNCATED, or TRAILING_JUNK for a rejected partial
+/// Zstandard frame prefix, unless a complete stream/member ended.
 ///
 /// # Safety
 ///
@@ -358,9 +386,25 @@ pub unsafe extern "C" fn mal_zlib_finish(handle: *mut MalZlibStream) -> i32 {
         if ((*handle).operations.is_finished)(handle) {
             MAL_ZLIB_STATUS_STREAM_END
         } else {
-            (*handle).error = Some(MAL_ZLIB_STATUS_TRUNCATED);
-            MAL_ZLIB_STATUS_TRUNCATED
+            let status = ((*handle).operations.unfinished_status)(handle);
+            (*handle).error = Some(status);
+            status
         }
+    }
+}
+
+/// Make a decoder refuse input after the end of its data, for Node's
+/// `rejectGarbageAfterEnd`. The caller reports input that a pump leaves unconsumed
+/// after STREAM_END; the decoder reports what it reads itself as TRAILING_JUNK.
+/// The setting survives `mal_zlib_reset`.
+///
+/// # Safety
+///
+/// `handle` must be a live handle with exclusive access for the call.
+#[no_mangle]
+pub unsafe extern "C" fn mal_zlib_reject_trailing_input(handle: *mut MalZlibStream) {
+    if !handle.is_null() {
+        unsafe { ((*handle).operations.reject_trailing_input)(handle) };
     }
 }
 
