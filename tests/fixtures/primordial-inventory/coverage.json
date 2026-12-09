@@ -28937,6 +28937,51 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"privateDecrypt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "privateDecrypt",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"privateEncrypt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "privateEncrypt",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"publicDecrypt\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:crypto\"]",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
+				"MAL_INTRINSIC_NODE_CRYPTO_MODULE",
+				"mal_host_install_node_crypto:default"
+			],
+			"key": "publicDecrypt",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%\",\"KeyObject\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%",
 			"ownerPaths": [
@@ -31872,7 +31917,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"update\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "update",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.update"],
@@ -31882,7 +31930,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"digest\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "digest",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.digest"],
@@ -31892,7 +31943,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"copy\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "copy",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
@@ -31900,9 +31954,25 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"write\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "write",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31912,7 +31982,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"end\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "end",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31922,7 +31995,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"pipe\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "pipe",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31932,7 +32008,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"unpipe\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "unpipe",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31942,7 +32021,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"on\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "on",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31952,7 +32034,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"addListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "addListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31962,7 +32047,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"once\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "once",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31972,7 +32060,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"prependListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "prependListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31982,7 +32073,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"prependOnceListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "prependOnceListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -31992,7 +32086,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"removeListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "removeListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32002,7 +32099,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"off\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "off",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32012,7 +32112,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"removeAllListeners\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "removeAllListeners",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32022,7 +32125,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"setEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "setEncoding",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32032,7 +32138,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"read\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "read",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32042,7 +32151,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"resume\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "resume",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32052,7 +32164,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"pause\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "pause",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32062,7 +32177,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"isPaused\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "isPaused",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32072,7 +32190,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"unshift\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "unshift",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32082,7 +32203,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"cork\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "cork",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32092,7 +32216,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"uncork\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "uncork",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32102,7 +32229,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"destroy\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "destroy",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32112,7 +32242,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"setDefaultEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "setDefaultEncoding",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32122,7 +32255,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"push\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "push",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -32132,7 +32268,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "readableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
@@ -32144,7 +32283,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "readableEncoding",
 			"kind": "accessor",
 			"operations": [
@@ -32156,7 +32298,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableObjectMode\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "readableObjectMode",
 			"kind": "accessor",
 			"operations": [
@@ -32168,7 +32313,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"readableLength\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "readableLength",
 			"kind": "accessor",
 			"operations": [
@@ -32180,7 +32328,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "writableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
@@ -32192,7 +32343,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableObjectMode\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "writableObjectMode",
 			"kind": "accessor",
 			"operations": [
@@ -32204,7 +32358,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"writableLength\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "writableLength",
 			"kind": "accessor",
 			"operations": [
@@ -32216,7 +32373,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"_transform\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "_transform",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._transform"],
@@ -32226,7 +32386,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype\",\"_flush\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor.prototype"
+			],
 			"key": "_flush",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._flush"],
@@ -32288,6 +32451,36 @@
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.addListener",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.addListener"],
 			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"],
+			"key": "prototype",
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
@@ -33027,7 +33220,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"update\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "update",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.update"],
@@ -33037,7 +33233,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"digest\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "digest",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.digest"],
@@ -33045,9 +33244,25 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"write\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "write",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33057,7 +33272,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"end\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "end",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33067,7 +33285,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"pipe\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "pipe",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33077,7 +33298,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"unpipe\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "unpipe",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33087,7 +33311,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"on\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "on",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33097,7 +33324,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"addListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "addListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33107,7 +33337,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"once\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "once",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33117,7 +33350,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"prependListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "prependListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33127,7 +33363,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"prependOnceListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "prependOnceListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33137,7 +33376,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"removeListener\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "removeListener",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33147,7 +33389,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"off\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "off",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33157,7 +33402,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"removeAllListeners\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "removeAllListeners",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33167,7 +33415,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"setEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "setEncoding",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33177,7 +33428,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"read\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "read",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33187,7 +33441,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"resume\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "resume",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33197,7 +33454,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"pause\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "pause",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33207,7 +33467,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"isPaused\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "isPaused",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33217,7 +33480,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"unshift\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "unshift",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33227,7 +33493,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"cork\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "cork",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33237,7 +33506,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"uncork\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "uncork",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33247,7 +33519,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"destroy\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "destroy",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33257,7 +33532,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"setDefaultEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "setDefaultEncoding",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33267,7 +33545,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"push\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "push",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
@@ -33277,7 +33558,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "readableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
@@ -33289,7 +33573,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableEncoding\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "readableEncoding",
 			"kind": "accessor",
 			"operations": [
@@ -33301,7 +33588,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableObjectMode\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "readableObjectMode",
 			"kind": "accessor",
 			"operations": [
@@ -33313,7 +33603,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"readableLength\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "readableLength",
 			"kind": "accessor",
 			"operations": [
@@ -33325,7 +33618,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableHighWaterMark\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "writableHighWaterMark",
 			"kind": "accessor",
 			"operations": [
@@ -33337,7 +33633,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableObjectMode\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "writableObjectMode",
 			"kind": "accessor",
 			"operations": [
@@ -33349,7 +33648,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"writableLength\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "writableLength",
 			"kind": "accessor",
 			"operations": [
@@ -33361,7 +33663,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"_transform\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "_transform",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._transform"],
@@ -33371,7 +33676,10 @@
 		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype\",\"_flush\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
-			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype"],
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor.prototype"
+			],
 			"key": "_flush",
 			"kind": "data",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._flush"],
@@ -33433,6 +33741,36 @@
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.addListener",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.addListener"],
 			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"],
+			"key": "prototype",
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
@@ -36994,6 +37332,84 @@
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.pbkdf2Sync",
 				"mal_host_install_node_crypto:pbkdf2Sync"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+				"mal_host_install_node_crypto:privateDecrypt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+				"mal_host_install_node_crypto:privateDecrypt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+				"mal_host_install_node_crypto:privateEncrypt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+				"mal_host_install_node_crypto:privateEncrypt"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+				"mal_host_install_node_crypto:publicDecrypt"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+				"mal_host_install_node_crypto:publicDecrypt"
 			],
 			"key": "name",
 			"kind": "data",
@@ -55078,7 +55494,37 @@
 			],
 			"key": "StatementSync",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%\",\"Session\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sqlite\"]",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%",
+				"MAL_INTRINSIC_NODE_SQLITE_MODULE",
+				"mal_host_install_node_sqlite:default"
+			],
+			"key": "Session",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%\",\"constants\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_BUILTIN_MODULES%[\"node:sqlite\"]",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%",
+				"MAL_INTRINSIC_NODE_SQLITE_MODULE",
+				"mal_host_install_node_sqlite:default"
+			],
+			"key": "constants",
+			"kind": "data",
+			"operations": [],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -55210,6 +55656,232 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"open\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "open",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"function\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "function",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"serialize\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "serialize",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"deserialize\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "deserialize",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"setAuthorizer\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "setAuthorizer",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"location\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "location",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"aggregate\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "aggregate",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"enableDefensive\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "enableDefensive",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"applyChangeset\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "applyChangeset",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"createSession\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "createSession",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"createTagStore\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "createTagStore",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype\",\"symbol:%Symbol.dispose%\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_DATABASE_PROTOTYPE"
+			],
+			"key": "symbol:%Symbol.dispose%",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close"],
@@ -55230,6 +55902,102 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec"],
@@ -55243,6 +56011,30 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -55298,6 +56090,50 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare"],
@@ -55311,6 +56147,220 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.constructor",
+				"mal_host_install_node_sqlite:Session"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.constructor",
+				"mal_host_install_node_sqlite:Session"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session\",\"prototype\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.constructor",
+				"mal_host_install_node_sqlite:Session"
+			],
+			"key": "prototype",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype\",\"changeset\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype"],
+			"key": "changeset",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype\",\"patchset\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype"],
+			"key": "patchset",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype\",\"close\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype"],
+			"key": "close",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype\",\"constructor\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype"],
+			"key": "constructor",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -55371,8 +56421,23 @@
 			],
 			"key": "constructor",
 			"kind": "data",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
 			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"iterate\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "iterate",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -55415,16 +56480,74 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"setReturnArrays\"]",
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"columns\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
 			"ownerPaths": [
 				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
 				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
 			],
-			"key": "setReturnArrays",
+			"key": "columns",
 			"kind": "data",
 			"operations": [
-				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReturnArrays"
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"stat\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "stat",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"resetStats\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "resetStats",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"setAllowBareNamedParameters\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "setAllowBareNamedParameters",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"setAllowUnknownNamedParameters\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "setAllowUnknownNamedParameters",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -55445,6 +56568,49 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"setReturnArrays\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "setReturnArrays",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReturnArrays"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"close\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "close",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype\",\"symbol:%Symbol.dispose%\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype",
+				"MAL_INTRINSIC_NODE_SQLITE_STATEMENT_PROTOTYPE"
+			],
+			"key": "symbol:%Symbol.dispose%",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all"],
@@ -55458,6 +56624,50 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -55485,6 +56695,54 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run"],
@@ -55498,6 +56756,54 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -55550,6 +56856,635 @@
 			"kind": "data",
 			"operations": [],
 			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_OMIT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_OMIT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_REPLACE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_REPLACE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_ABORT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_ABORT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_DATA\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_DATA",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_NOTFOUND\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_NOTFOUND",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_CONFLICT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_CONFLICT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_CONSTRAINT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_CONSTRAINT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CHANGESET_FOREIGN_KEY\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CHANGESET_FOREIGN_KEY",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_OK\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_OK",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DENY\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DENY",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_IGNORE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_IGNORE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_INDEX\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_INDEX",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TEMP_INDEX\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TEMP_INDEX",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TEMP_TABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TEMP_TABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TEMP_TRIGGER\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TEMP_TRIGGER",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TEMP_VIEW\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TEMP_VIEW",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_TRIGGER\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_TRIGGER",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_VIEW\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_VIEW",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DELETE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DELETE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_INDEX\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_INDEX",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TEMP_INDEX\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TEMP_INDEX",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TEMP_TABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TEMP_TABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TEMP_TRIGGER\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TEMP_TRIGGER",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TEMP_VIEW\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TEMP_VIEW",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_TRIGGER\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_TRIGGER",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_VIEW\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_VIEW",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_INSERT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_INSERT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_PRAGMA\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_PRAGMA",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_READ\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_READ",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_SELECT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_SELECT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_TRANSACTION\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_TRANSACTION",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_UPDATE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_UPDATE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_ATTACH\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_ATTACH",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DETACH\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DETACH",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_ALTER_TABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_ALTER_TABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_REINDEX\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_REINDEX",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_ANALYZE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_ANALYZE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_CREATE_VTABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_CREATE_VTABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_DROP_VTABLE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_DROP_VTABLE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_FUNCTION\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_FUNCTION",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_SAVEPOINT\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_SAVEPOINT",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_COPY\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_COPY",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants\",\"SQLITE_RECURSIVE\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.constants",
+				"mal_host_install_node_sqlite:constants"
+			],
+			"key": "SQLITE_RECURSIVE",
+			"kind": "data",
+			"operations": [],
+			"task": "N-06",
 			"decisions": []
 		},
 		{
@@ -59137,6 +61072,52 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"getSession\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "getSession",
+			"kind": "data",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"isSessionReused\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "isSessionReused",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"getEphemeralKeyInfo\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "getEphemeralKeyInfo",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"getSharedSigalgs\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
+			"key": "getSharedSigalgs",
+			"kind": "data",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype\",\"_start\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype"],
@@ -59841,6 +61822,30 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate\",\"length\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate",
 			"ownerPaths": [
@@ -59878,6 +61883,74 @@
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol\",\"name\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"key": "name",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused\",\"length\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
+			"key": "length",
+			"kind": "data",
+			"operations": [],
+			"task": "H-10",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused\",\"name\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
 			"key": "name",
 			"kind": "data",
 			"operations": [],
@@ -68894,188 +70967,6 @@
 			"ownerPaths": [
 				"%mal_host_install_maligator_internal_fs_watch:openWatch%",
 				"mal_host_install_maligator_internal_fs_watch:openWatch"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:close%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:close%",
-				"mal_host_install_maligator_internal_http2:close"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:close%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:close%",
-				"mal_host_install_maligator_internal_http2:close"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:open%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:open%",
-				"mal_host_install_maligator_internal_http2:open"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:open%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:open%",
-				"mal_host_install_maligator_internal_http2:open"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:output%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:output%",
-				"mal_host_install_maligator_internal_http2:output"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:output%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:output%",
-				"mal_host_install_maligator_internal_http2:output"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:query%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:query%",
-				"mal_host_install_maligator_internal_http2:query"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:query%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:query%",
-				"mal_host_install_maligator_internal_http2:query"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:receive%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:receive%",
-				"mal_host_install_maligator_internal_http2:receive"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:receive%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:receive%",
-				"mal_host_install_maligator_internal_http2:receive"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:settings%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:settings%",
-				"mal_host_install_maligator_internal_http2:settings"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:settings%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:settings%",
-				"mal_host_install_maligator_internal_http2:settings"
-			],
-			"key": "name",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"length\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:submit%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:submit%",
-				"mal_host_install_maligator_internal_http2:submit"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"name\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:submit%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:submit%",
-				"mal_host_install_maligator_internal_http2:submit"
 			],
 			"key": "name",
 			"kind": "data",
@@ -164319,6 +166210,26 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.copy"],
@@ -165121,6 +167032,26 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Cipheriv.prototype.addListener"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -167547,6 +169478,84 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.pbkdf2Sync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+				"mal_host_install_node_crypto:privateDecrypt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+				"mal_host_install_node_crypto:privateDecrypt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+				"mal_host_install_node_crypto:privateEncrypt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+				"mal_host_install_node_crypto:privateEncrypt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+				"mal_host_install_node_crypto:publicDecrypt"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+				"mal_host_install_node_crypto:publicDecrypt"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175119,6 +177128,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close"],
@@ -175139,6 +177204,118 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec"],
@@ -175155,6 +177332,34 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175215,6 +177420,54 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare"],
@@ -175235,6 +177488,178 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.constructor",
+				"mal_host_install_node_sqlite:Session"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.constructor",
+				"mal_host_install_node_sqlite:Session"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync",
 			"ownerPaths": [
@@ -175245,7 +177670,7 @@
 			],
 			"key": "<call>",
 			"kind": "call",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175260,7 +177685,7 @@
 			],
 			"key": "<construct>",
 			"kind": "construct",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175285,6 +177710,54 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.get\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.get",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.get"],
@@ -175305,6 +177778,62 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run",
 			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run"],
@@ -175321,6 +177850,62 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -175376,6 +177961,54 @@
 			"kind": "construct",
 			"operations": [
 				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReturnArrays"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
 			],
 			"task": "N-06",
 			"decisions": []
@@ -177811,6 +180444,34 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate\",\"<call>\"]",
 			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate",
 			"ownerPaths": [
@@ -177855,6 +180516,82 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"key": "<call>",
+			"kind": "call",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession",
+			"ownerPaths": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused\",\"<call>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
+			"key": "<call>",
+			"kind": "call",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused\",\"<construct>\"]",
+			"owner": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused",
+			"ownerPaths": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
+			"key": "<construct>",
+			"kind": "construct",
+			"operations": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -181677,188 +184414,6 @@
 			"key": "<construct>",
 			"kind": "construct",
 			"operations": ["%mal_host_install_maligator_internal_fs_watch:openWatch%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:close%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:close%",
-				"mal_host_install_maligator_internal_http2:close"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:close%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:close%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:close%",
-				"mal_host_install_maligator_internal_http2:close"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:open%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:open%",
-				"mal_host_install_maligator_internal_http2:open"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:open%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:open%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:open%",
-				"mal_host_install_maligator_internal_http2:open"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:output%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:output%",
-				"mal_host_install_maligator_internal_http2:output"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:output%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:output%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:output%",
-				"mal_host_install_maligator_internal_http2:output"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:query%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:query%",
-				"mal_host_install_maligator_internal_http2:query"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:query%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:query%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:query%",
-				"mal_host_install_maligator_internal_http2:query"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:receive%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:receive%",
-				"mal_host_install_maligator_internal_http2:receive"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:receive%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:receive%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:receive%",
-				"mal_host_install_maligator_internal_http2:receive"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:settings%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:settings%",
-				"mal_host_install_maligator_internal_http2:settings"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:settings%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:settings%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:settings%",
-				"mal_host_install_maligator_internal_http2:settings"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"<call>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:submit%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:submit%",
-				"mal_host_install_maligator_internal_http2:submit"
-			],
-			"key": "<call>",
-			"kind": "call",
-			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_internal_http2:submit%\",\"<construct>\"]",
-			"owner": "%mal_host_install_maligator_internal_http2:submit%",
-			"ownerPaths": [
-				"%mal_host_install_maligator_internal_http2:submit%",
-				"mal_host_install_maligator_internal_http2:submit"
-			],
-			"key": "<construct>",
-			"kind": "construct",
-			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
 			"task": "N-05",
 			"decisions": []
 		},
@@ -301107,7 +303662,7 @@
 			"ownerPaths": ["[[roots]]"],
 			"key": "MAL_INTRINSIC_NODE_SQLITE_STATEMENT_CONSTRUCTOR",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -303112,76 +305667,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:close\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:close",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:close%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:open\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:open",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:open%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:output\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:output",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:output%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:query\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:query",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:query%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:receive\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:receive",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:receive%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:settings\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:settings",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:settings%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http2:submit\"]",
-			"owner": "[[roots]]",
-			"ownerPaths": ["[[roots]]"],
-			"key": "mal_host_install_maligator_internal_http2:submit",
-			"kind": "binding",
-			"operations": ["%mal_host_install_maligator_internal_http2:submit%"],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
 			"id": "[\"[[roots]]\",\"mal_host_install_maligator_internal_http:assetProxy\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
@@ -304844,6 +307329,36 @@
 			"key": "mal_host_install_node_crypto:pbkdf2Sync",
 			"kind": "binding",
 			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.pbkdf2Sync"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:privateDecrypt\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:privateDecrypt",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:privateEncrypt\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:privateEncrypt",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_crypto:publicDecrypt\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_crypto:publicDecrypt",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt"],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -309522,12 +312037,32 @@
 			"decisions": []
 		},
 		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_sqlite:Session\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_sqlite:Session",
+			"kind": "binding",
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
 			"id": "[\"[[roots]]\",\"mal_host_install_node_sqlite:StatementSync\"]",
 			"owner": "[[roots]]",
 			"ownerPaths": ["[[roots]]"],
 			"key": "mal_host_install_node_sqlite:StatementSync",
 			"kind": "binding",
-			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"],
+			"operations": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session"],
+			"task": "N-06",
+			"decisions": []
+		},
+		{
+			"id": "[\"[[roots]]\",\"mal_host_install_node_sqlite:constants\"]",
+			"owner": "[[roots]]",
+			"ownerPaths": ["[[roots]]"],
+			"key": "mal_host_install_node_sqlite:constants",
+			"kind": "binding",
+			"operations": [],
 			"task": "N-06",
 			"decisions": []
 		},
@@ -315601,7 +318136,10 @@
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash",
-			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash"]
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype.constructor"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hash.prototype._flush",
@@ -315631,7 +318169,10 @@
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac",
-			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac"]
+			"identities": [
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac",
+				"%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.Hmac.prototype.constructor"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.KeyObject",
@@ -315856,6 +318397,18 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.pbkdf2Sync",
 			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.pbkdf2Sync"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateDecrypt"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.privateEncrypt"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt",
+			"identities": ["%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicDecrypt"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_CRYPTO_MODULE%.publicEncrypt",
@@ -316886,12 +319439,52 @@
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.aggregate"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.applyChangeset"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.close"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createSession"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.createTagStore"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.deserialize"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.enableDefensive"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.exec"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.function"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.isOpen<get>",
@@ -316906,24 +319499,95 @@
 			]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.location"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.open"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.prepare"]
 		},
 		{
-			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync",
-			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"]
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.serialize"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype.setAuthorizer"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.DatabaseSync.prototype[%Symbol.dispose%]"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session",
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.changeset"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.close"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.Session.prototype.patchset"]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.all"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.close"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.columns"]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.get",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.get"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.iterate"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.resetStats"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run",
 			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.run"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowBareNamedParameters"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setAllowUnknownNamedParameters"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReadBigInts",
@@ -316935,6 +319599,16 @@
 			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReturnArrays",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.setReturnArrays"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat",
+			"identities": ["%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype.stat"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_SQLITE_MODULE%.StatementSync.prototype[%Symbol.dispose%]"
 			]
 		},
 		{
@@ -317338,6 +320012,12 @@
 			"identities": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getCipher"]
 		},
 		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getEphemeralKeyInfo"
+			]
+		},
+		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate",
 			"identities": [
 				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getPeerCertificate"
@@ -317346,6 +320026,22 @@
 		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol",
 			"identities": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getProtocol"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession",
+			"identities": ["%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSession"]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.getSharedSigalgs"
+			]
+		},
+		{
+			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused",
+			"identities": [
+				"%MAL_INTRINSIC_NODE_TLS_MODULE%.TLSSocket.prototype.isSessionReused"
+			]
 		},
 		{
 			"id": "%MAL_INTRINSIC_NODE_TLS_MODULE%.checkServerIdentity",
@@ -317913,34 +320609,6 @@
 		{
 			"id": "%mal_host_install_maligator_internal_fs_watch:openWatch%",
 			"identities": ["%mal_host_install_maligator_internal_fs_watch:openWatch%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:close%",
-			"identities": ["%mal_host_install_maligator_internal_http2:close%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:open%",
-			"identities": ["%mal_host_install_maligator_internal_http2:open%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:output%",
-			"identities": ["%mal_host_install_maligator_internal_http2:output%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:query%",
-			"identities": ["%mal_host_install_maligator_internal_http2:query%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:receive%",
-			"identities": ["%mal_host_install_maligator_internal_http2:receive%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:settings%",
-			"identities": ["%mal_host_install_maligator_internal_http2:settings%"]
-		},
-		{
-			"id": "%mal_host_install_maligator_internal_http2:submit%",
-			"identities": ["%mal_host_install_maligator_internal_http2:submit%"]
 		},
 		{
 			"id": "%mal_host_install_maligator_internal_http:assetProxy%",
