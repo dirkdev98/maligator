@@ -4257,6 +4257,7 @@ export const HOST_OBJECT_RESULTS: {
 				fulfilled(OBJECT),
 				"digest",
 				"deriveBits",
+				"deriveKey",
 				"encrypt",
 				"decrypt",
 				"sign",

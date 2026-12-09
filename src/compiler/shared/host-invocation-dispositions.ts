@@ -1189,6 +1189,7 @@ const memberGroups: ReadonlyArray<
 		"Algorithm dictionaries and byte-source inputs select property lookup, copying, and deferred crypto work.",
 		"digest",
 		"deriveBits",
+		"deriveKey",
 		"encrypt",
 		"decrypt",
 		"sign",
