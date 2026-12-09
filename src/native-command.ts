@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import {
+	accessSync,
+	closeSync,
+	constants,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { NativeBuildContext } from "./native-build-context.ts";
@@ -135,6 +143,30 @@ fi
 	} finally {
 		rmSync(state, { recursive: true, force: true });
 	}
+}
+
+let timeToolAvailable: boolean | undefined;
+
+/**
+ * A build that asked for resource reports requires /usr/bin/time. Commands measured
+ * only to schedule later builds run unmeasured without it: minimal Linux images such
+ * as Debian's do not install the `time` package.
+ */
+function measuresResources(
+	context: NativeBuildContext,
+	options: NativeCommandOptions,
+): boolean {
+	if (context.measureCommandResources) return true;
+	if (options.measureResources !== true) return false;
+	if (timeToolAvailable === undefined) {
+		try {
+			accessSync("/usr/bin/time", constants.X_OK);
+			timeToolAvailable = true;
+		} catch {
+			timeToolAvailable = false;
+		}
+	}
+	return timeToolAvailable;
 }
 
 function resourceReportPath(context: NativeBuildContext): string {
@@ -294,7 +326,7 @@ export function runNativeCommand(
 ): NativeCommandMeasurement | undefined {
 	const command = { tool, args };
 	context.onCommand?.({ ...command, cwd: options.cwd });
-	if (context.measureCommandResources || options.measureResources === true) {
+	if (measuresResources(context, options)) {
 		return measuredCommand(context, command, options);
 	}
 	const stdout = runCommandWithFileOutput(tool, args, {
@@ -327,7 +359,7 @@ export function runNativeCommands(
 	for (const command of commands) {
 		context.onCommand?.({ tool: command.tool, args: command.args, cwd: options.cwd });
 	}
-	if (context.measureCommandResources || options.measureResources === true) {
+	if (measuresResources(context, options)) {
 		const reportPaths = commands.map(() => resourceReportPath(context));
 		try {
 			const timedCommands = commands.map((command, index) => ({

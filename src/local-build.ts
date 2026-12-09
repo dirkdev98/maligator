@@ -829,16 +829,10 @@ function ensureGeneratedObjects(
 		);
 		for (const [index, entry] of orderedPending.entries()) {
 			const measurement = measurements[index];
-			if (measurement === undefined) {
-				throw new Error(`generated object measurement missing for ${entry.sourcePath}`);
-			}
-			entry.measurement = measurement;
+			if (measurement !== undefined) entry.measurement = measurement;
 		}
 		for (const entry of pending) {
 			const measurement = entry.measurement;
-			if (measurement === undefined) {
-				throw new Error(`generated object measurement missing for ${entry.sourcePath}`);
-			}
 			const published = publishArtifactAction(
 				context.cacheDirectory,
 				"generated-object",
@@ -848,28 +842,30 @@ function ensureGeneratedObjects(
 			);
 			const output = artifactOutput(published, "unit.o");
 			const input = inputs[entry.index]!;
-			const costPath = `${entry.temporaryObject}.measurement.json`;
-			writeFileSync(
-				costPath,
-				`${JSON.stringify({
-					durationMs: measurement.durationMs,
-					sourceBytes: entry.sourceBytes,
-				})}\n`,
-			);
-			withArtifactActionLock(
-				context.cacheDirectory,
-				"generated-object-cost",
-				GENERATED_OBJECT_COST_PRODUCER,
-				entry.costKey,
-				() =>
-					publishArtifactAction(
-						context.cacheDirectory,
-						"generated-object-cost",
-						GENERATED_OBJECT_COST_PRODUCER,
-						entry.costKey,
-						[{ name: "measurement.json", file: costPath }],
-					),
-			);
+			if (measurement !== undefined) {
+				const costPath = `${entry.temporaryObject}.measurement.json`;
+				writeFileSync(
+					costPath,
+					`${JSON.stringify({
+						durationMs: measurement.durationMs,
+						sourceBytes: entry.sourceBytes,
+					})}\n`,
+				);
+				withArtifactActionLock(
+					context.cacheDirectory,
+					"generated-object-cost",
+					GENERATED_OBJECT_COST_PRODUCER,
+					entry.costKey,
+					() =>
+						publishArtifactAction(
+							context.cacheDirectory,
+							"generated-object-cost",
+							GENERATED_OBJECT_COST_PRODUCER,
+							entry.costKey,
+							[{ name: "measurement.json", file: costPath }],
+						),
+				);
+			}
 			results[entry.index] = {
 				path: output.path,
 				digest: output.digest,
@@ -888,10 +884,10 @@ function ensureGeneratedObjects(
 					cache: "miss",
 					sourceBytes: entry.sourceBytes,
 					objectBytes: statSync(output.path).size,
-					compileDurationMs: measurement.durationMs,
-					userCpuMs: measurement.userCpuMs,
-					systemCpuMs: measurement.systemCpuMs,
-					...(measurement.peakRssBytes === undefined
+					compileDurationMs: measurement?.durationMs ?? null,
+					userCpuMs: measurement?.userCpuMs ?? null,
+					systemCpuMs: measurement?.systemCpuMs ?? null,
+					...(measurement?.peakRssBytes === undefined
 						? {}
 						: { peakRssBytes: measurement.peakRssBytes }),
 					path: output.path,

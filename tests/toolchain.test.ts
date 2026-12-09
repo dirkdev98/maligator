@@ -212,8 +212,8 @@ if [ "$1" = "version" ]; then printf '%s\\n' "0.15.2"; exit 0; fi
 subcommand="$1"
 shift
 if [ "$subcommand" = "cc" ] || [ "$subcommand" = "c++" ]; then
-${options.zigClangVersion === undefined ? "" : `	if [ "$1" = "--version" ]; then printf '%s\\n' 'clang version ${options.zigClangVersion}'; exit 0; fi\n`}	if [ "$1" = "-target" ]; then zig_target="$2"; shift 2; fi
-	if [ "$1" = "-dumpmachine" ]; then printf '%s\\n' "$zig_target"; exit 0; fi
+	if [ "$1" = "-target" ]; then zig_target="$2"; shift 2; fi
+${options.zigClangVersion === undefined ? "" : `	if [ "$1" = "--version" ]; then printf '%s\\n' 'clang version ${options.zigClangVersion}'; exit 0; fi\n`}	if [ "$1" = "-dumpmachine" ]; then printf '%s\\n' "$zig_target"; exit 0; fi
 	out=''
 	preprocess=''
 	source=''

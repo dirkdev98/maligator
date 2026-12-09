@@ -1125,7 +1125,12 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				version: `zig objcopy ${zig.version}`,
 				args: ["objcopy"],
 			};
-			const zigClang = run(zig.path, ["cc", "--version"], { cwd: rootDir, env });
+			// Ask the selected cross compiler: Zig 0.17.1's `zig cc --version` without a
+			// target also writes an empty a.o into its working directory, the project.
+			const zigClang = run(tools.cc.path, toolArguments(tools.cc, ["--version"]), {
+				cwd: rootDir,
+				env,
+			});
 			const clangMajor = zigClang.ok ? clangMajorVersion(zigClang.stdout) : undefined;
 			if (clangMajor !== undefined)
 				selectProfdata(tools.cc, clangMajor, searchPath, rootDir, env, tools, issues);
