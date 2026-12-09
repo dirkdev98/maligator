@@ -1064,9 +1064,10 @@ static bool h2_on_settings(MalH2Session *session, u8 flags, const u8 *payload, u
     return true;
 }
 
-/* Returns flow-control credit for bytes the application has consumed (or the
- * session discarded), batching updates until half the window is used. */
-static bool h2_credit(MalH2Session *session, H2Stream *stream, usize length) {
+/* Connection credit returns as DATA arrives, batched until half the window is
+ * used. Each stream's own window bounds what its consumer leaves unread, so a
+ * stalled stream cannot starve its siblings of the connection window. */
+static bool h2_connection_credit(MalH2Session *session, usize length) {
     if (length == 0) return true;
     session->unacknowledged += (u32) length;
     if (session->unacknowledged >= session->receive_target / 2) {
@@ -1074,7 +1075,13 @@ static bool h2_credit(MalH2Session *session, H2Stream *stream, usize length) {
         session->receive_window += session->unacknowledged;
         session->unacknowledged = 0;
     }
-    if (stream == nullptr || stream->state == H2_STREAM_HALF_CLOSED_REMOTE) return true;
+    return true;
+}
+
+/* Stream credit returns once the application consumed the bytes, batched until
+ * half the stream window is used. */
+static bool h2_stream_credit(MalH2Session *session, H2Stream *stream, usize length) {
+    if (length == 0 || stream == nullptr || stream->state == H2_STREAM_HALF_CLOSED_REMOTE) return true;
     stream->unacknowledged += (u32) length;
     if (stream->unacknowledged >= session->local.initial_window_size / 2) {
         if (!h2_window_update(session, stream->id, stream->unacknowledged)) return false;
@@ -1100,24 +1107,22 @@ static bool h2_on_data(MalH2Session *session, u32 stream_id, u8 flags, const u8 
     session->receive_window -= (i64) flow;
     if (session->receive_window < 0)
         return h2_connection_error(session, MAL_H2_FLOW_CONTROL_ERROR, "connection window exceeded");
+    if (!h2_connection_credit(session, flow)) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     if (!h2_strip_padding(session, flags, &payload, &length)) return false;
     H2Stream *stream = h2_stream(session, stream_id);
     if (stream == nullptr || stream->state == H2_STREAM_HALF_CLOSED_REMOTE
         || stream->state == H2_STREAM_RESERVED_LOCAL || stream->state == H2_STREAM_RESERVED_REMOTE) {
         if (stream == nullptr && !h2_stream_was_used(session, stream_id))
             return h2_connection_error(session, MAL_H2_PROTOCOL_ERROR, "DATA on idle stream");
-        // Discarded bytes still consumed connection credit.
-        if (!h2_credit(session, nullptr, flow)) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
         if (stream != nullptr) return h2_stream_error(session, stream_id, MAL_H2_STREAM_CLOSED, "DATA after END_STREAM");
         return true;
     }
     stream->receive_window -= (i64) flow;
-    if (stream->receive_window < 0) {
-        (void) h2_credit(session, nullptr, flow);
+    if (stream->receive_window < 0)
         return h2_stream_error(session, stream_id, MAL_H2_FLOW_CONTROL_ERROR, "stream window exceeded");
-    }
     // Padding counts against flow control but never reaches the application.
-    if (!h2_credit(session, stream, flow - length)) return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
+    if (!h2_stream_credit(session, stream, flow - length))
+        return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
     MalH2Event *event = h2_event(session, MAL_H2_EVENT_DATA, stream_id);
     if (event == nullptr || (event->bytes = malloc(length > 0 ? length : 1)) == nullptr)
         return h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
@@ -1394,6 +1399,9 @@ bool mal_h2_session_receive(MalH2Session *session, const byte *bytes, usize leng
 bool mal_h2_session_can_open_stream(const MalH2Session *session) {
     if (session->failed || session->goaway_sent || session->goaway_received) return false;
     if (session->next_stream_id > MAL_H2_MAX_WINDOW) return false;
+    // The peer's limit counts as one stream until its SETTINGS arrive: APNs, for
+    // one, allows a single stream at first and refuses streams above its limit.
+    if (!session->server && !session->settings_received) return session->local_streams == 0;
     return session->remote.max_concurrent_streams == MAL_H2_UNLIMITED
         || session->local_streams < session->remote.max_concurrent_streams;
 }
@@ -1550,7 +1558,7 @@ bool mal_h2_session_submit_goaway(
 
 void mal_h2_session_consume(MalH2Session *session, u32 stream_id, usize length) {
     if (session->failed || length == 0) return;
-    if (!h2_credit(session, h2_stream(session, stream_id), length))
+    if (!h2_stream_credit(session, h2_stream(session, stream_id), length))
         h2_connection_error(session, MAL_H2_INTERNAL_ERROR, "out of memory");
 }
 

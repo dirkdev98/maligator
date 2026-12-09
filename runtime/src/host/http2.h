@@ -81,8 +81,9 @@ typedef enum MalH2EventKind {
     /* A complete header block. The consumer tells request or response heads,
      * informational heads and trailers apart from the stream's history. */
     MAL_H2_EVENT_HEADERS = 1,
-    /* DATA payload, without padding. Return flow-control credit with
-     * mal_h2_session_consume once the bytes are consumed. */
+    /* DATA payload, without padding. The session returns connection credit on
+     * receipt; return the stream's credit with mal_h2_session_consume once the
+     * bytes are consumed. */
     MAL_H2_EVENT_DATA,
     /* The peer reset the stream (RST_STREAM) with `error_code`. */
     MAL_H2_EVENT_STREAM_RESET,
@@ -157,7 +158,8 @@ void mal_h2_session_wrote(MalH2Session *session, usize length);
 usize mal_h2_session_output_pending(const MalH2Session *session);
 
 /* Whether a new stream can be opened now: no GOAWAY either way, the peer's
- * concurrency limit has room, and stream identifiers remain. */
+ * concurrency limit has room, and stream identifiers remain. A client counts the
+ * limit as one stream until the peer's SETTINGS arrive. */
 bool mal_h2_session_can_open_stream(const MalH2Session *session);
 /* Client: opens the next stream with a request head. */
 bool mal_h2_session_submit_request(
@@ -180,7 +182,7 @@ bool mal_h2_session_submit_ping(MalH2Session *session, const byte payload[8]);
 /* Graceful shutdown: no new peer streams beyond those already received. */
 bool mal_h2_session_submit_goaway(
     MalH2Session *session, u32 error_code, const byte *debug, usize debug_length);
-/* Returns receive credit for `length` consumed DATA bytes of `stream_id`. */
+/* Returns stream receive credit for `length` consumed DATA bytes of `stream_id`. */
 void mal_h2_session_consume(MalH2Session *session, u32 stream_id, usize length);
 /* Grows the connection receive window to `window` (never shrinks it). */
 void mal_h2_session_set_connection_window(MalH2Session *session, u32 window);

@@ -3,6 +3,7 @@ tests/native/express-http-server.test.ts
 tests/native/express-test-fetch-loopback.test.ts
 tests/native/fetch-hardening.test.ts
 tests/native/fetch-http2.test.ts
+tests/native/http2-load.test.ts
 tests/native/fetch.test.ts
 tests/native/node-async-hooks.test.ts
 tests/native/node-crypto-async.test.ts

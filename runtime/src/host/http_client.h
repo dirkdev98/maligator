@@ -84,8 +84,10 @@ typedef enum MalHttpClientWriteResult {
 } MalHttpClientWriteResult;
 
 /* Start one streamed HTTP request; secure transport verifies the hostname and offers
- * HTTP/2 through ALPN, multiplexing requests to one origin over a shared connection
- * when the server accepts it. The task protocol is the same for both versions. The host takes
+ * HTTP/2 through ALPN unless MAL_FETCH_HTTP2=0, multiplexing requests to one origin
+ * over a shared connection when the server accepts it. Concurrent requests to an
+ * origin being connected wait for that handshake. The task protocol is the same for
+ * both versions. The host takes
  * ownership of request_head on success. A negative content length selects chunked
  * framing; nonnegative lengths are validated across accepted writes. keep_alive
  * permits bounded reuse only after a clean complete exchange; uploads are never replayed.

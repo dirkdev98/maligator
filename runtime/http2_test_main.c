@@ -522,6 +522,25 @@ static void test_concurrency_limit(void) {
     mal_h2_session_free(server);
 }
 
+static void test_streams_before_settings(void) {
+    MalH2Options client_options = mal_h2_default_options(false);
+    MalH2Options server_options = mal_h2_default_options(true);
+    MalH2Session *client = mal_h2_session_new(&client_options);
+    MalH2Session *server = mal_h2_session_new(&server_options);
+    MalH2Field request[] = {field(":method", "GET"), field(":scheme", "https"), field(":path", "/"),
+        field(":authority", "example.test")};
+    u32 first;
+    check(mal_h2_session_submit_request(client, request, countof(request), true, &first)
+        && !mal_h2_session_can_open_stream(client),
+        "a client opens one stream until the server's SETTINGS arrive");
+    exchange(client, server);
+    drain(client);
+    drain(server);
+    check(mal_h2_session_can_open_stream(client), "the server's SETTINGS lift the provisional limit");
+    mal_h2_session_free(client);
+    mal_h2_session_free(server);
+}
+
 int main(void) {
     test_hpack_request_examples();
     test_hpack_response_eviction();
@@ -534,6 +553,7 @@ int main(void) {
     test_protocol_errors();
     test_server_push();
     test_concurrency_limit();
+    test_streams_before_settings();
     printf("http2test PASS %d/%d\n", g_pass, g_total);
     return g_pass == g_total ? 0 : 1;
 }

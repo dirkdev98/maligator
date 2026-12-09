@@ -92,6 +92,8 @@ console.log(response.status, await response.text());
 
 As in Deno and Node, a server has no browser context: `fetch` enforces no CORS, keeps no cookies or HTTP cache, sends no referrer, and resolves `redirect: "manual"` with the 3xx response itself. A network failure rejects with a `TypeError` whose `cause` says what failed. HTTPS requests offer HTTP/2 and share one connection per origin when the server accepts it, and fall back to HTTP/1.1 otherwise; plain `http:` requests use HTTP/1.1. A request the server refused or never processed is sent again when its body is not a stream. `integrity` metadata is not verified yet, so a request that sets it rejects.
 
+Concurrent requests to a new origin wait for the first one's handshake and then share its connection. Requests above the server's stream limit queue in order until a stream frees up. An idle HTTP/2 connection stays open until the server closes it, as services such as Apple Push Notifications expect, and doesn't keep the process alive. Set `MAL_FETCH_HTTP2=0` in the environment to keep `fetch` on HTTP/1.1, for example when a server's HTTP/2 support misbehaves; `node:http2` is unaffected.
+
 ## Use node:http
 
 Import `createServer` from `node:http` to use Node’s request and response streams.
@@ -108,7 +110,7 @@ createServer((_request, response) => {
 
 ## Use node:http2
 
-`node:http2` provides Node’s HTTP/2 sessions and streams for clients and servers. `createSecureServer` negotiates `h2` through ALPN and, with `allowHTTP1: true`, answers HTTP/1.1 clients through the same request handler. `createServer` speaks cleartext HTTP/2 only, as in Node. Use `connect` when a service requires HTTP/2 itself or when you need streams, trailers or pushed responses on one session. Name the module with a literal specifier, such as `import http2 from "node:http2"` or `require("http2")`: a name computed at runtime doesn't reach it, which keeps its code out of programs that never use it.
+`node:http2` provides Node’s HTTP/2 sessions and streams for clients and servers. `createSecureServer` negotiates `h2` through ALPN and, with `allowHTTP1: true`, answers HTTP/1.1 clients through the same request handler. `createServer` speaks cleartext HTTP/2 only, as in Node. Use `connect` when a service requires HTTP/2 itself or when you need streams, trailers or pushed responses on one session. Its options pass through to `tls.connect`, so PEM `ca`, `cert` and `key` options present a client certificate to servers that require one. Name the module with a literal specifier, such as `import http2 from "node:http2"` or `require("http2")`: a name computed at runtime doesn't reach it, which keeps its code out of programs that never use it.
 
 ```typescript src/index.ts
 import { readFileSync } from "node:fs";

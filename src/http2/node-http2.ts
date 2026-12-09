@@ -907,7 +907,15 @@ class SessionCore {
 	}
 
 	flush(): void {
-		if (this.handle === 0 || this.connecting || this.socket.destroyed) return;
+		// The socket's writable side can end before its close reaches the session, as
+		// when the peer ends the connection first; writing then throws.
+		if (
+			this.handle === 0 ||
+			this.connecting ||
+			this.socket.destroyed ||
+			!this.socket.writable
+		)
+			return;
 		for (;;) {
 			const bytes = takeOutput(this.handle);
 			if (bytes === undefined) return;

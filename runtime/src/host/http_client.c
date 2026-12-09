@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,11 @@
 #define MAL_HTTP_CLIENT_WRITE_MAX (256 * 1024)
 #define MAL_HTTP_CLIENT_IDLE_MAX 16
 #define MAL_HTTP_CLIENT_IDLE_NS 5000000000LL
+// TCP keep-alive on pooled HTTP/2 connections: probe after this much silence,
+// then every interval, and drop the connection after `count` missed probes.
+#define MAL_HTTP2_KEEP_ALIVE_DELAY_S 60
+#define MAL_HTTP2_KEEP_ALIVE_INTERVAL_S 15
+#define MAL_HTTP2_KEEP_ALIVE_COUNT 4
 // Receive windows sized for throughput on high-latency links; each stream still
 // buffers at most its window while its consumer withholds read credit.
 #define MAL_HTTP2_STREAM_WINDOW (1024 * 1024)
@@ -128,6 +134,15 @@ typedef struct MalHttpClient {
     u32 h2_stream;
     struct MalHttp2Connection *h2;
     struct MalHttpClient *h2_next;
+    // An exchange that offered h2 to an origin another exchange is already
+    // connecting to waits for that handshake instead of opening its own
+    // connection. `h2_leader` is the exchange it waits on and `h2_followers`
+    // a leader's waiters, linked through `h2_next`.
+    bool h2_parked;
+    struct MalHttpClient *h2_leader;
+    struct MalHttpClient *h2_followers;
+    // Start order, so exchanges that share a connection open streams first come first served.
+    u64 sequence;
     // Received DATA events waiting for read credit, oldest first.
     MalH2Event *h2_body;
     MalH2Event *h2_body_tail;
@@ -159,11 +174,14 @@ typedef struct MalHttpClientIdle {
 typedef struct MalHttp2Connection {
     MalHttpClient transport;
     MalH2Session *session;
-    // Exchanges in arrival order, so queued requests open streams first come first served.
+    // Exchanges in start order, so queued requests open streams first come first served.
     MalHttpClient *clients;
     // Deferred servicing for exchange calls that must not re-enter the frame loop.
     MalTimer service_timer;
+    // Retires the connection when the pool holds too many idle ones.
     MalTimer idle_timer;
+    // When the last exchange left, or 0 while exchanges use the connection.
+    i64 idle_since;
     // No new streams: a GOAWAY went either way, or the session or transport failed.
     bool closing;
     const char *error;
@@ -178,6 +196,7 @@ struct MalHttpClientDns {
 };
 
 static MalHttpClientDns *client_resolutions;
+static atomic_ullong client_sequence;
 
 static void client_read_ready(void *data);
 static void client_write_ready(void *data);
@@ -188,6 +207,9 @@ static void h2_adopt(MalHttpClient *client);
 static void h2_detach(MalHttpClient *client);
 static void h2_kick(MalHttp2Connection *conn);
 static void h2_deliver(MalHttpClient *client);
+static bool h2_join(MalHttpClient *client);
+static void h2_release_followers(MalHttpClient *leader);
+static void h2_unpark(MalHttpClient *client);
 
 static bool client_tls_clean(MalHttpClient *client) {
     bool raw_pending = client->write_head != nullptr && client->write_head->raw_operation != 0;
@@ -409,6 +431,12 @@ static void client_destroy(MalHttpClient *client) {
     if (client == nullptr) return;
     if (client->socket != nullptr) mal_http_agent_socket_unbind(client->socket);
     if (client->h2 != nullptr) h2_detach(client);
+    if (client->h2_leader != nullptr) {
+        MalHttpClient **link = &client->h2_leader->h2_followers;
+        while (*link != client) link = &(*link)->h2_next;
+        *link = client->h2_next;
+    }
+    h2_release_followers(client);
     mal_host_operation_unbind(
         &client->host->tasks, client->operation, client);
     MalHttpClient **link = &client->host->http_clients;
@@ -562,6 +590,10 @@ static void client_connect_next(MalHttpClient *client) {
 
 static void client_attempt_timeout(void *data) {
     MalHttpClient *client = data;
+    if (client->h2_parked) {
+        h2_unpark(client);
+        return;
+    }
     client_record_failure(client, ETIMEDOUT);
     client_connect_next(client);
 }
@@ -592,6 +624,7 @@ void mal_http_client_resolved(MalHost *host, MalHostHandle operation, MalNetAddr
         client->attempts = calloc(count, sizeof(*client->attempts));
         if (client->attempts == nullptr) { client_fail(client, "Failed to allocate HTTP connection attempts"); return; }
     }
+    if (h2_join(client)) return;
     client_connect_next(client);
 }
 
@@ -1439,8 +1472,11 @@ static bool client_negotiated_h2(MalHttpClient *client) {
         return false;
     client->h2_offered = false;
     byte protocol[3];
-    return mal_tls_session_info(client->tls, MAL_TLS_INFO_ALPN, (uint8_t *) protocol, sizeof(protocol)) == 2
+    bool h2 = mal_tls_session_info(client->tls, MAL_TLS_INFO_ALPN, (uint8_t *) protocol, sizeof(protocol)) == 2
         && memcmp(protocol, "h2", 2) == 0;
+    // h2_adopt takes the waiters along; over HTTP/1.1 each needs its own connection.
+    if (!h2) h2_release_followers(client);
+    return h2;
 }
 
 static void h2_read_ready(void *data);
@@ -1487,6 +1523,25 @@ static void h2_idle_due(void *data) {
     h2_service(conn);
 }
 
+/*
+ * Idle HTTP/2 connections stay pooled until the server closes them: services such
+ * as APNs expect one long-lived connection and treat reconnecting as abuse, and
+ * servers retire idle connections themselves with GOAWAY. Pooled connections never
+ * hold the loop open. Past MAL_HTTP_CLIENT_IDLE_MAX idle connections, the one idle
+ * longest is retired so a program that visits many origins keeps bounded sockets.
+ */
+static void h2_prune_idle(MalHost *host) {
+    usize idle = 0;
+    MalHttp2Connection *oldest = nullptr;
+    for (MalHttp2Connection *conn = host->http2_connections; conn != nullptr; conn = conn->next) {
+        if (conn->closing || conn->clients != nullptr || conn->idle_since == 0) continue;
+        idle++;
+        if (oldest == nullptr || conn->idle_since < oldest->idle_since) oldest = conn;
+    }
+    if (idle > MAL_HTTP_CLIENT_IDLE_MAX && oldest->idle_timer.heap_index < 0)
+        mal_reactor_rearm_timer(&host->reactor, &oldest->idle_timer, mal_reactor_now_ns());
+}
+
 static MalHttp2Connection *h2_find(MalHttpClient *client) {
     for (MalHttp2Connection *conn = client->host->http2_connections; conn != nullptr; conn = conn->next) {
         if (!conn->closing && conn->transport.port == client->port
@@ -1498,15 +1553,78 @@ static MalHttp2Connection *h2_find(MalHttpClient *client) {
 }
 
 static void h2_attach(MalHttp2Connection *conn, MalHttpClient *client) {
+    // An exchange whose lookup finished late still queues behind earlier ones.
     MalHttpClient **link = &conn->clients;
-    while (*link != nullptr) link = &(*link)->h2_next;
+    while (*link != nullptr && (*link)->sequence < client->sequence) link = &(*link)->h2_next;
+    client->h2_next = *link;
     *link = client;
     client->h2 = conn;
-    client->h2_next = nullptr;
+    client->connecting = false;
+    conn->idle_since = 0;
     mal_reactor_cancel_timer(&conn->transport.host->reactor, &conn->idle_timer);
     // The stream opens on the next turn, after the caller has queued what it
     // uploads synchronously, so a request without a body ends with its HEADERS.
     h2_kick(conn);
+}
+
+static bool h2_park(MalHttpClient *client) {
+    for (MalHttpClient *leader = client->host->http_clients; leader != nullptr; leader = leader->next) {
+        if (leader == client || !leader->h2_offered || leader->h2_parked || leader->fd < 0 || !leader->keep_alive
+            || leader->port != client->port || strcmp(leader->host_name, client->host_name) != 0
+            || !client->tls_operations->can_reuse(client->tls, leader->tls))
+            continue;
+        MalHttpClient **link = &leader->h2_followers;
+        while (*link != nullptr) link = &(*link)->h2_next;
+        *link = client;
+        client->h2_next = nullptr;
+        client->h2_leader = leader;
+        client->h2_parked = true;
+        return true;
+    }
+    return false;
+}
+
+static void h2_release_followers(MalHttpClient *leader) {
+    while (leader->h2_followers != nullptr) {
+        MalHttpClient *follower = leader->h2_followers;
+        leader->h2_followers = follower->h2_next;
+        follower->h2_next = nullptr;
+        follower->h2_leader = nullptr;
+        // Deferred to the follower's own timer, so a leader's teardown never starts
+        // connections from inside its frame.
+        mal_reactor_rearm_timer(&follower->host->reactor, &follower->attempt_timer, mal_reactor_now_ns());
+    }
+}
+
+/* Before connecting, an exchange that offered h2 joins its origin's pooled
+ * connection, or waits for the one another exchange is establishing. */
+static bool h2_join(MalHttpClient *client) {
+    if (!client->h2_offered || !client->keep_alive) return false;
+    MalHttp2Connection *shared = h2_find(client);
+    if (shared == nullptr) return h2_park(client);
+    client_release_tls(client);
+    client->h2_offered = false;
+    h2_attach(shared, client);
+    return true;
+}
+
+static void h2_unpark(MalHttpClient *client) {
+    client->h2_parked = false;
+    if (h2_join(client)) return;
+    if (client->connect_addresses != nullptr) {
+        client_connect_next(client);
+        return;
+    }
+    // Only an IP literal parks without resolved addresses.
+    struct sockaddr_storage address;
+    socklen_t address_length;
+    if (!mal_net_parse_ip(client->host_name, client->port, &address, &address_length)) {
+        client_fail(client, "HTTP connection address missing");
+    } else if (!client_connect(client, (const struct sockaddr *) &address, address_length)) {
+        client_fail_connect(client, client->connect_error);
+    } else if (!client_arm_write(client)) {
+        client_fail(client, "Failed to wait for HTTP connection");
+    }
 }
 
 static void h2_detach(MalHttpClient *client) {
@@ -1520,11 +1638,9 @@ static void h2_detach(MalHttpClient *client) {
     while (client->h2_body != nullptr) {
         MalH2Event *chunk = client->h2_body;
         client->h2_body = chunk->next;
-        // Undelivered bytes still occupy the connection window.
-        mal_h2_session_consume(conn->session, client->h2_stream, chunk->length - client->h2_body_offset);
-        client->h2_body_offset = 0;
         mal_h2_event_free(chunk);
     }
+    client->h2_body_offset = 0;
     client->h2_body_tail = nullptr;
     h2_kick(conn);
 }
@@ -1553,6 +1669,11 @@ static void h2_adopt(MalHttpClient *client) {
     transport->timeout.heap_index = -1;
     transport->attempt_timer.heap_index = -1;
     transport->fd = client->fd;
+    // Detects a peer that vanished while the connection sat idle, and keeps NAT
+    // state alive across idle gaps.
+    (void) mal_net_keep_alive(transport->fd, (MalNetKeepAlive) {.enabled = true,
+        .delay = MAL_HTTP2_KEEP_ALIVE_DELAY_S, .interval = MAL_HTTP2_KEEP_ALIVE_INTERVAL_S,
+        .count = MAL_HTTP2_KEEP_ALIVE_COUNT});
     transport->tls_operations = client->tls_operations;
     transport->tls = client->tls;
     transport->tls_read_retry = client->tls_read_retry;
@@ -1579,6 +1700,15 @@ static void h2_adopt(MalHttpClient *client) {
     conn->clients = client;
     client->h2 = conn;
     client->h2_next = nullptr;
+    while (client->h2_followers != nullptr) {
+        MalHttpClient *follower = client->h2_followers;
+        client->h2_followers = follower->h2_next;
+        follower->h2_parked = false;
+        follower->h2_leader = nullptr;
+        follower->h2_offered = false;
+        client_release_tls(follower);
+        h2_attach(conn, follower);
+    }
     // The server may have sent its SETTINGS in the flight that ended the handshake.
     // A protocol error surfaces as a connection error event.
     if (client->read_length != 0)
@@ -1949,10 +2079,7 @@ static void h2_events(MalHttp2Connection *conn) {
                 if (client != nullptr) h2_on_headers(client, event);
                 break;
             case MAL_H2_EVENT_DATA:
-                if (client == nullptr) {
-                    mal_h2_session_consume(conn->session, event->stream_id, event->length);
-                    break;
-                }
+                if (client == nullptr) break;
                 h2_on_data(client, event);
                 event = nullptr;
                 break;
@@ -2022,7 +2149,10 @@ static void h2_fail_all(MalHttp2Connection *conn, const char *message, MalHttpCl
 static void h2_service(MalHttp2Connection *conn) {
     MalHttpClient *transport = &conn->transport;
     h2_events(conn);
-    if (mal_h2_session_goaway_received(conn->session)) conn->closing = true;
+    // A transport that already ended or failed must not take new streams: requests
+    // that joined the pooled connection meanwhile are replayed on a new one.
+    if (mal_h2_session_goaway_received(conn->session) || transport->read_ended || transport->read_failed)
+        conn->closing = true;
     h2_dispatch(conn);
     usize turn = 0;
     int flushed;
@@ -2055,9 +2185,10 @@ static void h2_service(MalHttp2Connection *conn) {
         h2_close(conn);
         return;
     }
-    if (conn->clients == nullptr && !conn->closing && conn->idle_timer.heap_index < 0)
-        mal_reactor_rearm_timer(&transport->host->reactor, &conn->idle_timer,
-            mal_reactor_now_ns() + MAL_HTTP_CLIENT_IDLE_NS);
+    if (conn->clients == nullptr && !conn->closing && conn->idle_since == 0) {
+        conn->idle_since = mal_reactor_now_ns();
+        h2_prune_idle(transport->host);
+    }
     if ((flushed == 0 && !h2_arm(conn, &transport->write_op, MAL_IO_WRITE, h2_write_ready))
         || !h2_arm(conn, &transport->read_op, MAL_IO_READ, h2_read_ready)) {
         h2_fail_all(conn, "Failed to wait for HTTP/2 connection", MAL_HTTP_CLIENT_FAILURE_OTHER);
@@ -2095,6 +2226,19 @@ static void h2_write_ready(void *data) {
 }
 
 static void client_shutdown(MalHost *host);
+
+/* MAL_FETCH_HTTP2=0 keeps fetch on HTTP/1.1, for servers whose HTTP/2 support
+ * misbehaves. The environment is read once per process. */
+static bool client_fetch_offers_h2(void) {
+    static atomic_int offered = -1;
+    int value = atomic_load_explicit(&offered, memory_order_relaxed);
+    if (value < 0) {
+        const char *setting = getenv("MAL_FETCH_HTTP2");
+        value = setting == nullptr || strcmp(setting, "0") != 0;
+        atomic_store_explicit(&offered, value, memory_order_relaxed);
+    }
+    return value != 0;
+}
 
 byte *mal_http_client_encode_head(const byte *request_head, usize request_head_len,
     i64 content_length, bool keep_alive, usize *length) {
@@ -2160,6 +2304,7 @@ static bool client_start(
     if (client == nullptr) goto fail;
     client->host = host;
     client->operation = *operation;
+    client->sequence = atomic_fetch_add_explicit(&client_sequence, 1, memory_order_relaxed);
     client->fd = -1;
     client->timeout.heap_index = -1;
     client->attempt_timeout_ms = attempt_timeout_ms;
@@ -2187,7 +2332,7 @@ static bool client_start(
         // Agent connections serve node:https, whose sockets speak HTTP/1.1 only.
         static const byte h1[] = "\x08http/1.1";
         static const byte h2_or_h1[] = "\x02h2\x08http/1.1";
-        client->h2_offered = agent == nullptr;
+        client->h2_offered = agent == nullptr && client_fetch_offers_h2();
         int status = tls->create((const byte *)verify_name, strlen(verify_name), ca_pem, ca_pem_length,
                 client->h2_offered ? h2_or_h1 : h1, client->h2_offered ? sizeof(h2_or_h1) - 1 : sizeof(h1) - 1,
                 tls_options, agent != nullptr && agent->insecure, &client->tls);
@@ -2240,7 +2385,7 @@ static bool client_start(
     } else if (reused) {
         if (!client_arm_write(client) || !client_arm_read(client)) goto fail_linked;
     } else if (mal_net_parse_ip(host_name, port, &address, &address_length)) {
-        if (client_connect(client, (const struct sockaddr *) &address, address_length)
+        if (!h2_join(client) && client_connect(client, (const struct sockaddr *) &address, address_length)
             && !client_arm_write(client)) {
             goto fail_linked;
         }

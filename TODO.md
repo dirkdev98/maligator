@@ -1120,6 +1120,12 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Curate the WPT `fetch/api` tests that need a server, with a local stand-in for
       wptserve's handlers, and run them on the native fetch.
 
+- [ ] fetch over HTTP/2: check a long-idle pooled connection before reusing it. A
+      server that vanished silently is only noticed by TCP keep-alive, after about
+      two minutes, and a request sent on it meanwhile waits for TCP to give up. Send
+      a PING when reusing a connection idle for a while, and move to a new
+      connection if no answer comes.
+
 - [ ] Define server-runtime origin, credentials, cache, default User-Agent, and
       decompression policies. Document intentional Fetch divergences.
 
@@ -1221,6 +1227,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       list, and no certificate compression is offered. Plain 'connection' listeners
       on a tls.Server see a TLSSocket where Node passes the raw socket. https.Server
       needs 'connection' and TLSSocket-like sockets for 'tlsClientError'.
+
+- [ ] net and tls: emit a socket's `close` only after it is destroyed, as Node does.
+      node:http2 saw `close` while `destroyed` was still false and the writable side
+      had ended; its flush guards against that, but the ordering belongs in the
+      socket layer.
 
 - [ ] modules: make dynamic CommonJS wrapper `require` opt-in. Enable the runtime
       lookup and retain the builtin loader together when the option is selected.
