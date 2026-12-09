@@ -100,8 +100,17 @@ chacha20 = { version = "0.10.2", default-features = false, features = [
 poly1305 = { version = "0.9.1", default-features = false, optional = true }
 # Asymmetric signing for node:crypto; already in the tree through rustls.
 ring = { version = "0.17", optional = true }
+# RSA key generation, encryption and the signatures ring refuses. `hazmat` exposes the
+# raw blinded operations node:crypto's unpadded and type-1 modes need; `pkcs1v15` gates
+# PKCS#1 v1.5 encryption, whose decryption uses implicit rejection.
 rsa = { version = "0.10.0", default-features = false, features = [
 	"encoding",
+	"hazmat",
+	"pkcs1v15",
+], optional = true }
+# SHA-1 for RSA-OAEP and RSA signatures; already in the tree through pkcs8.
+sha1 = { version = "0.11.0", default-features = false, features = [
+	"oid",
 ], optional = true }
 
 # Elliptic-curve arithmetic ring lacks: P-521 and secp256k1, ECDH with static
@@ -178,6 +187,7 @@ node-crypto = [
 	"dep:p521",
 	"dep:k256",
 	"dep:x25519-dalek",
+	"dep:sha1",
 	"dep:sha2",
 	"dep:pkcs8",
 	"dep:zeroize",

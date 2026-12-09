@@ -1516,6 +1516,11 @@ typedef struct {
     u32 kind;
     u32 modulus_bits;
     u32 public_exponent;
+    /* An rsa-pss key's restriction, set when generateKeyPair names any PSS parameter. */
+    bool pss_restricted;
+    u32 pss_hash;
+    u32 pss_mgf1_hash;
+    u32 pss_salt;
     CryptoKeyEncoding public_encoding;
     CryptoKeyEncoding private_encoding;
     i32 status;
@@ -1535,6 +1540,8 @@ static void crypto_key_pair_run(void *data) {
     CryptoKeyPairJob *job = data;
     job->status = mal_pkey_generate(job->kind, job->modulus_bits,
         job->public_exponent, &job->private_key);
+    if (job->status == MAL_PKEY_OK && job->pss_restricted)
+        job->status = mal_pkey_restrict_pss(job->private_key, job->pss_hash, job->pss_mgf1_hash, job->pss_salt);
     if (job->status == MAL_PKEY_OK)
         job->status = mal_pkey_public(job->private_key, &job->public_key);
 }
@@ -3622,6 +3629,15 @@ static MalValue crypto_new_promise(MalVm *vm) {
 /* Public CryptoKey metadata can be shadowed, so capability checks use private bytes. */
 #define CRYPTO_WEB_KEY_HEADER 3
 
+/* Asymmetric key payloads use canonical PKCS#8 or SPKI DER. Key-agreement keys have their own
+ * tags because their usages differ, as do RSA-OAEP keys. */
+#define CRYPTO_WEB_PRIVATE 0x90
+#define CRYPTO_WEB_PUBLIC 0x91
+#define CRYPTO_WEB_AGREE_PRIVATE 0x92
+#define CRYPTO_WEB_AGREE_PUBLIC 0x93
+#define CRYPTO_WEB_CRYPT_PRIVATE 0x94
+#define CRYPTO_WEB_CRYPT_PUBLIC 0x95
+
 enum {
     CRYPTO_WEB_ENCRYPT = 1,
     CRYPTO_WEB_DECRYPT = 2,
@@ -3754,10 +3770,12 @@ static MalValue crypto_web_new_key(MalVm *vm, byte *stored, usize stored_length,
     u8 mask = 0;
     if (!crypto_web_usage_list(vm, roots[2], &roots[4], &mask, false)) goto failed;
     u8 tag = (u8) stored[0];
-    // Asymmetric tags: 0x90/0x91 private/public signing keys, 0x92/0x93 key-agreement keys.
-    u8 allowed = tag < 0x90 ? crypto_web_secret_usages(tag) : tag == 0x90 ? CRYPTO_WEB_SIGN
-        : tag == 0x91 ? CRYPTO_WEB_VERIFY : tag == 0x92 ? CRYPTO_WEB_DERIVE_KEY | CRYPTO_WEB_DERIVE_BITS : 0;
-    if ((mask & ~allowed) != 0 || (tag < 0x90 && mask == 0)) {
+    u8 allowed = tag < CRYPTO_WEB_PRIVATE ? crypto_web_secret_usages(tag) : tag == CRYPTO_WEB_PRIVATE ? CRYPTO_WEB_SIGN
+        : tag == CRYPTO_WEB_PUBLIC ? CRYPTO_WEB_VERIFY
+        : tag == CRYPTO_WEB_AGREE_PRIVATE ? CRYPTO_WEB_DERIVE_KEY | CRYPTO_WEB_DERIVE_BITS
+        : tag == CRYPTO_WEB_CRYPT_PRIVATE ? CRYPTO_WEB_DECRYPT | CRYPTO_WEB_UNWRAP_KEY
+        : tag == CRYPTO_WEB_CRYPT_PUBLIC ? CRYPTO_WEB_ENCRYPT | CRYPTO_WEB_WRAP_KEY : 0;
+    if ((mask & ~allowed) != 0 || (tag < CRYPTO_WEB_PRIVATE && mask == 0)) {
         mal_dom_exception_throw(vm, (const byte *) "Unsupported key usages", (const byte *) "SyntaxError");
         goto failed;
     }
@@ -4089,7 +4107,7 @@ static MalValue crypto_web_derive_done(MalVm *vm, MalValue receiver, const MalVa
 
 typedef enum {
     CRYPTO_WEB_NONE, CRYPTO_WEB_RSASSA, CRYPTO_WEB_RSA_PSS, CRYPTO_WEB_ECDSA, CRYPTO_WEB_ED25519, CRYPTO_WEB_ECDH,
-    CRYPTO_WEB_X25519,
+    CRYPTO_WEB_X25519, CRYPTO_WEB_RSA_OAEP,
 } CryptoWebAsym;
 
 static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok);
@@ -4581,14 +4599,99 @@ done:
     mal_gc_unroot(&root);
 }
 
+static MalPkey *crypto_web_pkey(MalValue key);
+static bool crypto_web_param_hash(MalVm *vm, MalValue parameters, MalNodeCryptoStateKind *kind);
+static u32 crypto_web_pkey_hash(MalNodeCryptoStateKind kind);
+static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok);
+
+/* RSA-OAEP over args {algorithm, key, data}, settling `promise`; `wrapping` is the cipher step of
+ * wrapKey and unwrapKey and requires their usages instead of encrypt or decrypt. */
+static void crypto_web_rsa_oaep_run(MalVm *vm, MalValue promise, const MalValue *args, i32 argc, bool encrypt,
+    bool wrapping) {
+    enum { PROMISE, ALGORITHM, KEY, DATA, LABEL, KEY_ALGORITHM, RESULT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    roots[PROMISE] = promise;
+    for (i32 i = 0; i < 3 && i < argc; i++) roots[ALGORITHM + i] = args[i];
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalPkey *key = nullptr;
+    u8 *out = nullptr;
+    usize out_capacity = 0;
+    bool ok = true;
+    if (mal_value_is_object(roots[ALGORITHM])) roots[LABEL] = crypto_get(vm, roots[ALGORITHM], "label", &ok);
+    if (!ok) goto settle;
+    if (!mal_value_is_undefined(roots[LABEL]) && !crypto_is_byte_source(roots[LABEL])) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Failed to normalize algorithm: label in passed algorithm is not instance of ArrayBuffer, Buffer, "
+            "TypedArray, or DataView.", "ERR_INVALID_ARG_TYPE");
+        goto settle;
+    }
+    MalArrayBufferObject *stored = crypto_web_stored(roots[KEY]);
+    if (stored == nullptr) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The \"key\" argument must be an instance of CryptoKey.", "ERR_INVALID_ARG_TYPE");
+        goto settle;
+    }
+    u8 tag = (u8) stored->data[0];
+    if (tag != CRYPTO_WEB_CRYPT_PRIVATE && tag != CRYPTO_WEB_CRYPT_PUBLIC) {
+        crypto_web_reject_dom(vm, roots[PROMISE], "Key algorithm mismatch", "InvalidAccessError");
+        goto done;
+    }
+    u8 usage = wrapping ? (encrypt ? CRYPTO_WEB_WRAP_KEY : CRYPTO_WEB_UNWRAP_KEY)
+        : encrypt ? CRYPTO_WEB_ENCRYPT : CRYPTO_WEB_DECRYPT;
+    if (tag != (encrypt ? CRYPTO_WEB_CRYPT_PUBLIC : CRYPTO_WEB_CRYPT_PRIVATE) || !crypto_web_key_has_usage(roots[KEY], usage)) {
+        char message[48];
+        snprintf(message, sizeof(message), "Unable to use this key to %s",
+            wrapping ? (encrypt ? "wrapKey" : "unwrapKey") : encrypt ? "encrypt" : "decrypt");
+        crypto_web_reject_dom(vm, roots[PROMISE], message, "InvalidAccessError");
+        goto done;
+    }
+    MalNodeCryptoStateKind hash = MAL_NODE_CRYPTO_SHA256;
+    roots[KEY_ALGORITHM] = crypto_get(vm, roots[KEY], "algorithm", &ok);
+    if (!ok) goto settle;
+    (void) crypto_web_param_hash(vm, roots[KEY_ALGORITHM], &hash);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
+    // Spans are taken last: the getters above may run user code that detaches a buffer.
+    MalBufferSourceSpan data, label = {0};
+    if (!crypto_web_buffer_span(vm, roots[DATA], &data)) goto settle;
+    if (!mal_value_is_undefined(roots[LABEL]) && mal_buffer_source_span(roots[LABEL], &label) != MAL_BUFFER_SOURCE_SPAN_OK) {
+        label = (MalBufferSourceSpan) {0};
+    }
+    key = crypto_web_pkey(roots[KEY]);
+    out_capacity = key == nullptr ? 0 : (mal_pkey_modulus_bits(key) + 7) / 8;
+    out = out_capacity == 0 ? nullptr : malloc(out_capacity);
+    usize written = 0;
+    if (out == nullptr || mal_pkey_rsa_crypt(key, encrypt ? MAL_PKEY_PUBLIC_ENCRYPT : MAL_PKEY_PRIVATE_DECRYPT,
+            MAL_PKEY_PADDING_OAEP, crypto_web_pkey_hash(hash), (const u8 *) label.data, label.length,
+            (const u8 *) data.data, data.length, out, out_capacity, &written) != MAL_PKEY_OK) {
+        crypto_web_reject_dom(vm, roots[PROMISE], "The operation failed for an operation-specific reason", "OperationError");
+        goto done;
+    }
+    roots[RESULT] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) written, !encrypt));
+    out = nullptr;
+    mal_promise_fulfill(vm, mal_value_to_promise_object(roots[PROMISE]), roots[RESULT]);
+    goto done;
+settle:
+    crypto_settle_with_completion(vm, roots[PROMISE]);
+done:
+    if (out != nullptr) crypto_scrub_free((byte *) out, out_capacity);
+    mal_pkey_free(key);
+    mal_gc_unroot(&root);
+}
+
 /* encrypt and decrypt, or unwrapKey's cipher step when `wrapping`. */
-static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool encrypt, bool wrapping) {
+static MalValue crypto_web_cipher(MalVm *vm, const MalValue *args, i32 argc, bool encrypt, bool wrapping) {
     MalValue promise = crypto_new_promise(vm);
     MalRootSpan root;
     mal_gc_root(&root, &promise, 1);
     bool ok = true;
-    u8 tag = crypto_web_secret_tag(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &ok);
-    if (!ok) {
+    MalValue algorithm = argc > 0 ? args[0] : mal_value_new_undefined();
+    u8 tag = crypto_web_secret_tag(vm, algorithm, &ok);
+    if (ok && tag == 0 && crypto_web_asym(vm, algorithm, &ok) == CRYPTO_WEB_RSA_OAEP) {
+        crypto_web_rsa_oaep_run(vm, promise, args, argc, encrypt, wrapping);
+    } else if (!ok) {
         crypto_settle_with_completion(vm, promise);
     } else if (!crypto_web_is_aes(tag) || (tag == CRYPTO_WEB_AES_KW && !wrapping)) {
         crypto_web_reject_dom(vm, promise, "Unrecognized algorithm name", "NotSupportedError");
@@ -4602,13 +4705,13 @@ static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool e
 static MalValue mal_node_crypto_subtle_encrypt(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    return crypto_web_aes(vm, args, argc, true, false);
+    return crypto_web_cipher(vm, args, argc, true, false);
 }
 
 static MalValue mal_node_crypto_subtle_decrypt(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    return crypto_web_aes(vm, args, argc, false, false);
+    return crypto_web_cipher(vm, args, argc, false, false);
 }
 
 static void crypto_web_import_asym(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, const MalValue *args,
@@ -5300,6 +5403,59 @@ static void crypto_throw_pkey_status(MalVm *vm, i32 status) {
     }
 }
 
+static const struct { i32 status; const char *message; const char *code; } CRYPTO_RSA_ERRORS[] = {
+    {MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE, "error:0200006E:rsa routines::data too large for key size",
+        "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE"},
+    {MAL_PKEY_DATA_TOO_SMALL_FOR_KEY_SIZE, "error:0200007A:rsa routines::data too small for key size",
+        "ERR_OSSL_RSA_DATA_TOO_SMALL_FOR_KEY_SIZE"},
+    {MAL_PKEY_DATA_TOO_LARGE_FOR_MODULUS, "error:02000084:rsa routines::data too large for modulus",
+        "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS"},
+    {MAL_PKEY_DATA_GREATER_THAN_MOD_LEN, "error:0200006C:rsa routines::data greater than mod len",
+        "ERR_OSSL_RSA_DATA_GREATER_THAN_MOD_LEN"},
+    {MAL_PKEY_DATA_TOO_SMALL, "error:0200006F:rsa routines::data too small", "ERR_OSSL_RSA_DATA_TOO_SMALL"},
+    {MAL_PKEY_OAEP_DECODING_ERROR, "error:02000079:rsa routines::oaep decoding error",
+        "ERR_OSSL_RSA_OAEP_DECODING_ERROR"},
+    {MAL_PKEY_INVALID_PADDING, "error:0200008A:rsa routines::invalid padding", "ERR_OSSL_RSA_INVALID_PADDING"},
+    {MAL_PKEY_BLOCK_TYPE_IS_NOT_01, "error:0200006A:rsa routines::block type is not 01",
+        "ERR_OSSL_RSA_BLOCK_TYPE_IS_NOT_01"},
+    {MAL_PKEY_BAD_FIXED_HEADER_DECRYPT, "error:02000066:rsa routines::bad fixed header decrypt",
+        "ERR_OSSL_RSA_BAD_FIXED_HEADER_DECRYPT"},
+    {MAL_PKEY_NULL_BEFORE_BLOCK_MISSING, "error:02000071:rsa routines::null before block missing",
+        "ERR_OSSL_RSA_NULL_BEFORE_BLOCK_MISSING"},
+    {MAL_PKEY_BAD_PAD_BYTE_COUNT, "error:02000067:rsa routines::bad pad byte count",
+        "ERR_OSSL_RSA_BAD_PAD_BYTE_COUNT"},
+    {MAL_PKEY_DIGEST_TOO_BIG_FOR_RSA_KEY, "error:02000070:rsa routines::digest too big for rsa key",
+        "ERR_OSSL_RSA_DIGEST_TOO_BIG_FOR_RSA_KEY"},
+    {MAL_PKEY_KEY_SIZE_TOO_SMALL, "error:1C8000AB:Provider routines::key size too small",
+        "ERR_OSSL_KEY_SIZE_TOO_SMALL"},
+    {MAL_PKEY_ILLEGAL_PADDING_MODE, "error:1C8000A5:Provider routines::illegal or unsupported padding mode",
+        "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE"},
+    {MAL_PKEY_DIGEST_NOT_ALLOWED, "error:1C8000AE:Provider routines::digest not allowed",
+        "ERR_OSSL_DIGEST_NOT_ALLOWED"},
+    {MAL_PKEY_PSS_SALT_TOO_SMALL, "error:1C8000AC:Provider routines::pss saltlen too small",
+        "ERR_OSSL_PSS_SALTLEN_TOO_SMALL"},
+    {MAL_PKEY_KEY_TYPE_NOT_SUPPORTED, "error:1C8000B2:Provider routines::operation not supported for this keytype",
+        "ERR_OSSL_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE"},
+    {MAL_PKEY_INVALID_SALT_LENGTH, "error:1C800070:Provider routines::invalid salt length",
+        "ERR_OSSL_INVALID_SALT_LENGTH"},
+};
+
+static void crypto_throw_pkcs1_only_rsa(MalVm *vm) {
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "The selected key encoding pkcs1 can only be used for RSA keys.", "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+}
+
+static void crypto_throw_rsa_status(MalVm *vm, i32 status) {
+    for (usize i = 0; i < countof(CRYPTO_RSA_ERRORS); i++) {
+        if (CRYPTO_RSA_ERRORS[i].status == status) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, CRYPTO_RSA_ERRORS[i].message,
+                CRYPTO_RSA_ERRORS[i].code);
+            return;
+        }
+    }
+    crypto_throw_pkey_status(vm, status);
+}
+
 /* A malloc'd copy of a string (decoded with `encoding`) or byte source. */
 static bool crypto_input_bytes(MalVm *vm, MalValue value, MalValue encoding, const char *name, byte **out,
     usize *length) {
@@ -5565,8 +5721,8 @@ static MalValue mal_node_crypto_create_public_key(
 
 /* A KeyObject's asymmetricKeyType. */
 static const char *crypto_pkey_type_name(u32 kind) {
-    return kind == MAL_PKEY_RSA ? "rsa" : kind == MAL_PKEY_ED25519 ? "ed25519" : kind == MAL_PKEY_X25519 ? "x25519"
-        : "ec";
+    return kind == MAL_PKEY_RSA ? "rsa" : kind == MAL_PKEY_RSA_PSS ? "rsa-pss" : kind == MAL_PKEY_ED25519 ? "ed25519"
+        : kind == MAL_PKEY_X25519 ? "x25519" : "ec";
 }
 
 static MalPkey *crypto_receiver_pkey(MalVm *vm, MalValue receiver) {
@@ -5585,6 +5741,27 @@ static MalValue mal_node_crypto_pkey_type(
     return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) crypto_pkey_type_name(kind)));
 }
 
+static usize crypto_pkey_hash_length(u32 hash) {
+    switch (hash) {
+    case MAL_PKEY_HASH_SHA1: return 20;
+    case MAL_PKEY_HASH_SHA224: return 28;
+    case MAL_PKEY_HASH_SHA384: return 48;
+    case MAL_PKEY_HASH_SHA512: return 64;
+    default: return 32;
+    }
+}
+
+/* Node's name for a MAL_PKEY_HASH_* value. */
+static const char *crypto_pkey_hash_name(u32 hash) {
+    switch (hash) {
+    case MAL_PKEY_HASH_SHA1: return "sha1";
+    case MAL_PKEY_HASH_SHA224: return "sha224";
+    case MAL_PKEY_HASH_SHA384: return "sha384";
+    case MAL_PKEY_HASH_SHA512: return "sha512";
+    default: return "sha256";
+    }
+}
+
 static MalValue mal_node_crypto_pkey_details(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) args; (void) argc; (void) new_target; (void) callee;
@@ -5595,7 +5772,7 @@ static MalValue mal_node_crypto_pkey_details(
     mal_gc_root(&root, roots, countof(roots));
     MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
     u32 kind = mal_pkey_kind(key);
-    if (kind == MAL_PKEY_RSA) {
+    if (kind == MAL_PKEY_RSA || kind == MAL_PKEY_RSA_PSS) {
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "modulusLength",
             mal_ops_number_value((f64) mal_pkey_modulus_bits(key)), flags);
         u8 exponent[16];
@@ -5608,6 +5785,14 @@ static MalValue mal_node_crypto_pkey_details(
                 mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "publicExponent", roots[1],
                     flags);
             }
+        }
+        u32 hash, mgf1_hash, salt;
+        if (vm->completion.kind != MAL_COMPLETION_THROW && mal_pkey_pss_restriction(key, &hash, &mgf1_hash, &salt)) {
+            MalObject *details = mal_value_to_object(roots[0]);
+            crypto_define_ascii(vm, details, "hashAlgorithm", crypto_pkey_hash_name(hash));
+            crypto_define_ascii(vm, details, "mgf1HashAlgorithm", crypto_pkey_hash_name(mgf1_hash));
+            mal_intrinsic_define_data(vm, details, (const byte *) "saltLength", mal_ops_number_value((f64) salt),
+                flags);
         }
     } else if (crypto_curve_of_kind(kind) != nullptr) {
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "namedCurve",
@@ -5632,6 +5817,11 @@ static MalValue crypto_pkey_jwk(MalVm *vm, const MalPkey *key, MalValue web_key)
     static const char *const RSA_FIELDS[] = {"n", "e", "d", "p", "q", "dp", "dq", "qi"};
     static const char *const EC_FIELDS[] = {"x", "y", "d"};
     u32 kind = mal_pkey_kind(key);
+    if (kind == MAL_PKEY_RSA_PSS) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported JWK Key Type.",
+            "ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE");
+        return mal_value_new_undefined();
+    }
     bool private_key = mal_pkey_is_private(key);
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined(),
         mal_value_new_undefined()};
@@ -5701,6 +5891,11 @@ static MalValue mal_node_crypto_pkey_export(
         return mal_value_new_undefined();
     }
     u32 type_code;
+    if (crypto_string_is(type, "pkcs1") && mal_pkey_kind(key) != MAL_PKEY_RSA) {
+        mal_pkey_free(key);
+        crypto_throw_pkcs1_only_rsa(vm);
+        return mal_value_new_undefined();
+    }
     if (crypto_string_is(type, "pkcs1")) type_code = MAL_PKEY_TYPE_PKCS1;
     else if (crypto_string_is(type, "pkcs8") && private_key) type_code = MAL_PKEY_TYPE_PKCS8;
     else if (crypto_string_is(type, "spki") && !private_key) type_code = MAL_PKEY_TYPE_SPKI;
@@ -5725,21 +5920,29 @@ static MalValue mal_node_crypto_pkey_export(
     return text;
 }
 
+/* The RSA hash a digest kind names, or MAL_PKEY_HASH_NONE. */
+static u32 crypto_pkey_hash_of(MalNodeCryptoStateKind kind) {
+    switch (kind) {
+    case MAL_NODE_CRYPTO_SHA1: return MAL_PKEY_HASH_SHA1;
+    case MAL_NODE_CRYPTO_SHA224: return MAL_PKEY_HASH_SHA224;
+    case MAL_NODE_CRYPTO_SHA256: return MAL_PKEY_HASH_SHA256;
+    case MAL_NODE_CRYPTO_SHA384: return MAL_PKEY_HASH_SHA384;
+    case MAL_NODE_CRYPTO_SHA512: return MAL_PKEY_HASH_SHA512;
+    default: return MAL_PKEY_HASH_NONE;
+    }
+}
+
 static bool crypto_sign_hash(MalVm *vm, MalValue algorithm, u32 *hash) {
     MalNodeCryptoStateKind kind;
     if (!mal_value_is_string(algorithm) || !crypto_digest_kind(mal_value_to_string(algorithm), &kind)) {
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid digest", "ERR_CRYPTO_INVALID_DIGEST");
         return false;
     }
-    switch (kind) {
-    case MAL_NODE_CRYPTO_SHA256: *hash = MAL_PKEY_HASH_SHA256; return true;
-    case MAL_NODE_CRYPTO_SHA384: *hash = MAL_PKEY_HASH_SHA384; return true;
-    case MAL_NODE_CRYPTO_SHA512: *hash = MAL_PKEY_HASH_SHA512; return true;
-    default:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "This digest is not supported for signatures by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
-        return false;
-    }
+    *hash = crypto_pkey_hash_of(kind);
+    if (*hash != MAL_PKEY_HASH_NONE) return true;
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "This digest is not supported for signatures by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+    return false;
 }
 
 typedef struct {
@@ -5748,9 +5951,19 @@ typedef struct {
     bool p1363;
 } CryptoSignOptions;
 
-static bool crypto_sign_options(MalVm *vm, MalValue input, u32 hash, CryptoSignOptions *options) {
-    options->padding = MAL_PKEY_PADDING_PKCS1;
-    options->salt = -1;
+/* Node's defaults: PKCS#1 v1.5 for RSA keys, and RSA_PSS_SALTLEN_MAX_SIGN, which verification
+ * reads as RSA_PSS_SALTLEN_AUTO. An rsa-pss key uses PSS and, like OpenSSL, its restricted salt
+ * length for both directions, or else signs with the digest length. */
+static bool crypto_sign_options(MalVm *vm, const MalPkey *key, MalValue input, bool signing,
+    CryptoSignOptions *options) {
+    bool pss_key = mal_pkey_kind(key) == MAL_PKEY_RSA_PSS;
+    u32 hash, mgf1_hash, restricted_salt;
+    options->padding = pss_key ? MAL_PKEY_PADDING_PSS : MAL_PKEY_PADDING_PKCS1;
+    options->salt = -2;
+    if (pss_key && mal_pkey_pss_restriction(key, &hash, &mgf1_hash, &restricted_salt))
+        options->salt = (i32) restricted_salt;
+    else if (pss_key && signing)
+        options->salt = -1;
     options->p1363 = false;
     if (!mal_value_is_object(input) || crypto_is_byte_source(input)) return true;
     MalValue padding, salt, encoding;
@@ -5763,15 +5976,15 @@ static bool crypto_sign_options(MalVm *vm, MalValue input, u32 hash, CryptoSignO
         crypto_throw_property_type(vm, "options.dsaEncoding", "one of: 'der', 'ieee-p1363'", encoding);
         return false;
     }
-    // RSA_PSS_SALTLEN_DIGEST, and ring's only PSS salt length, so it doubles as the sign default.
-    static const i32 HASH_LENGTHS[] = {0, 32, 48, 64};
-    if (options->salt < 0) options->salt = options->salt == -1 || options->salt == -2 ? (i32) HASH_LENGTHS[hash] : -1;
     return true;
 }
 
-/* A null algorithm means SHA-256 for RSA and ECDSA keys, as OpenSSL's default digest. */
+/* A null algorithm means a restricted rsa-pss key's hash, and otherwise SHA-256 for RSA and
+ * ECDSA keys, as OpenSSL's default digest. */
 static u32 crypto_default_hash(const MalPkey *key, u32 hash) {
-    return hash == MAL_PKEY_HASH_NONE && mal_pkey_kind(key) != MAL_PKEY_ED25519 ? MAL_PKEY_HASH_SHA256 : hash;
+    if (hash != MAL_PKEY_HASH_NONE || mal_pkey_kind(key) == MAL_PKEY_ED25519) return hash;
+    u32 restricted, mgf1_hash, salt;
+    return mal_pkey_pss_restriction(key, &restricted, &mgf1_hash, &salt) ? restricted : MAL_PKEY_HASH_SHA256;
 }
 
 /* Like crypto_throw_pkey_status, with OpenSSL's error for a key-agreement key passed to sign or verify. */
@@ -5782,7 +5995,7 @@ static void crypto_throw_signature_status(MalVm *vm, u32 kind, i32 status) {
             "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE");
         return;
     }
-    crypto_throw_pkey_status(vm, status);
+    crypto_throw_rsa_status(vm, status);
 }
 
 static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize length, MalValue key_input,
@@ -5791,7 +6004,10 @@ static MalValue crypto_sign_with(MalVm *vm, u32 hash, const byte *message, usize
     if (key == nullptr) return mal_value_new_undefined();
     hash = crypto_default_hash(key, hash);
     CryptoSignOptions options;
-    if (!crypto_sign_options(vm, key_input, hash, &options)) { mal_pkey_free(key); return mal_value_new_undefined(); }
+    if (!crypto_sign_options(vm, key, key_input, true, &options)) {
+        mal_pkey_free(key);
+        return mal_value_new_undefined();
+    }
     u8 signature[1024];
     usize written = 0;
     i32 status = mal_pkey_sign(key, hash, options.padding, options.salt, options.p1363, (const u8 *) message, length,
@@ -5811,7 +6027,7 @@ static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usi
     if (key == nullptr) { free(sig); return mal_value_new_undefined(); }
     hash = crypto_default_hash(key, hash);
     CryptoSignOptions options;
-    if (!crypto_sign_options(vm, key_input, hash, &options)) {
+    if (!crypto_sign_options(vm, key, key_input, false, &options)) {
         mal_pkey_free(key);
         free(sig);
         return mal_value_new_undefined();
@@ -5828,7 +6044,7 @@ static MalValue crypto_verify_with(MalVm *vm, u32 hash, const byte *message, usi
 
 /* Sign/Verify buffer the message in an ArrayBuffer (ring signs whole messages)
  * whose capacity grows geometrically; the used length and digest sit in a meta
- * number as used * 4 + hash. */
+ * number as used * 8 + hash. */
 static bool crypto_signer_state(MalVm *vm, MalValue receiver, MalArrayBufferObject **buffer, usize *used,
     u32 *hash) {
     if (!crypto_keys_ready || !mal_value_is_object(receiver)) goto illegal;
@@ -5844,8 +6060,8 @@ static bool crypto_signer_state(MalVm *vm, MalValue receiver, MalArrayBufferObje
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Not initialised", "ERR_CRYPTO_INVALID_STATE");
         return false;
     }
-    *used = (usize) (packed / 4);
-    *hash = (u32) (packed - (f64) *used * 4);
+    *used = (usize) (packed / 8);
+    *hash = (u32) (packed - (f64) *used * 8);
     return true;
 illegal:
     crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Illegal invocation");
@@ -5953,7 +6169,7 @@ static MalValue mal_node_crypto_signer_update(
     }
     if (length > 0) memcpy(buffer->data + used, bytes, length);
     free(bytes);
-    crypto_signer_set(vm, receiver, crypto_signer_meta_symbol, mal_ops_number_value((f64) (used + length) * 4 + hash));
+    crypto_signer_set(vm, receiver, crypto_signer_meta_symbol, mal_ops_number_value((f64) (used + length) * 8 + hash));
     return receiver;
 }
 
@@ -6080,7 +6296,11 @@ static bool crypto_key_encoding(
         crypto_throw_property_type(vm, "options.format", "one of: 'pem', 'der', 'jwk'", roots[1]);
         goto done;
     }
-    if (crypto_string_is(roots[2], "pkcs1") && kind == MAL_PKEY_RSA)
+    if (crypto_string_is(roots[2], "pkcs1") && kind != MAL_PKEY_RSA) {
+        crypto_throw_pkcs1_only_rsa(vm);
+        goto done;
+    }
+    if (crypto_string_is(roots[2], "pkcs1"))
         out->type = MAL_PKEY_TYPE_PKCS1;
     else if (crypto_string_is(roots[2], "pkcs8") && private_key)
         out->type = MAL_PKEY_TYPE_PKCS8;
@@ -6092,6 +6312,59 @@ static bool crypto_key_encoding(
         crypto_throw_property_type(vm, "options.type", "a key encoding for this algorithm", roots[2]);
         goto done;
     }
+    ok = true;
+done:
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+/* An rsa-pss digest option: a hash the key can sign with, or Node's error for the name. */
+static bool crypto_pss_digest(MalVm *vm, MalValue name, const char *prefix, u32 *hash) {
+    MalNodeCryptoStateKind kind;
+    if (!crypto_digest_kind(mal_value_to_string(name), &kind)) {
+        char text[64];
+        crypto_copy_string(mal_value_to_string(name), text, sizeof(text));
+        char message[CRYPTO_MESSAGE_CAPACITY];
+        snprintf(message, sizeof(message), "Invalid %sdigest: %s", prefix, text);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
+        return false;
+    }
+    *hash = crypto_pkey_hash_of(kind);
+    if (*hash != MAL_PKEY_HASH_NONE) return true;
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "This digest is not supported for signatures by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+    return false;
+}
+
+/* generateKeyPair('rsa-pss') restricts the key once any PSS parameter is named. Like
+ * OpenSSL, an omitted MGF1 hash follows the hash and an omitted salt length is the hash's
+ * length. Validation follows Node: the salt length, both names' types, then the digests. */
+static bool crypto_pss_generate_options(MalVm *vm, MalValue options, CryptoKeyPairJob *job) {
+    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    if (!crypto_option(vm, options, "hashAlgorithm", &roots[0])
+        || !crypto_option(vm, options, "mgf1HashAlgorithm", &roots[1])
+        || !crypto_option(vm, options, "saltLength", &roots[2])) goto done;
+    job->pss_restricted = !mal_value_is_undefined(roots[0]) || !mal_value_is_undefined(roots[1])
+        || !mal_value_is_undefined(roots[2]);
+    if (!mal_value_is_undefined(roots[2])
+        && !crypto_parameter_number(vm, roots[2], "options.saltLength", 0, INT32_MAX, &job->pss_salt)) goto done;
+    if (!mal_value_is_undefined(roots[0]) && !mal_value_is_string(roots[0])) {
+        crypto_throw_property_type(vm, "options.hashAlgorithm", "of type string", roots[0]);
+        goto done;
+    }
+    if (!mal_value_is_undefined(roots[1]) && !mal_value_is_string(roots[1])) {
+        crypto_throw_property_type(vm, "options.mgf1HashAlgorithm", "of type string", roots[1]);
+        goto done;
+    }
+    job->pss_hash = MAL_PKEY_HASH_SHA1;
+    if (!mal_value_is_undefined(roots[0]) && !crypto_pss_digest(vm, roots[0], "", &job->pss_hash)) goto done;
+    job->pss_mgf1_hash = job->pss_hash;
+    if (!mal_value_is_undefined(roots[1]) && !crypto_pss_digest(vm, roots[1], "MGF1 ", &job->pss_mgf1_hash))
+        goto done;
+    if (mal_value_is_undefined(roots[2])) job->pss_salt = (u32) crypto_pkey_hash_length(job->pss_hash);
     ok = true;
 done:
     mal_gc_unroot(&root);
@@ -6126,12 +6399,12 @@ static bool crypto_key_pair_plan(
                 "Invalid EC curve name", "ERR_CRYPTO_INVALID_CURVE");
             goto done;
         }
-    } else if (crypto_string_is(roots[0], "rsa")) {
+    } else if (crypto_string_is(roots[0], "rsa") || crypto_string_is(roots[0], "rsa-pss")) {
         if (!mal_value_is_object(roots[1])) {
             crypto_throw_arg_type(vm, "options", "of type object", roots[1]);
             goto done;
         }
-        job->kind = MAL_PKEY_RSA;
+        job->kind = crypto_string_is(roots[0], "rsa") ? MAL_PKEY_RSA : MAL_PKEY_RSA_PSS;
         if (!crypto_option(vm, roots[1], "modulusLength", &roots[2])
             || !crypto_parameter_number(vm, roots[2], "options.modulusLength", 0, UINT32_MAX,
                 &job->modulus_bits)) goto done;
@@ -6140,9 +6413,7 @@ static bool crypto_key_pair_plan(
         if (!mal_value_is_nil(roots[2])
             && !crypto_parameter_number(vm, roots[2], "options.publicExponent", 0, UINT32_MAX,
                 &job->public_exponent)) goto done;
-    } else if (crypto_string_is(roots[0], "rsa-pss")) {
-        crypto_throw_pkey_status(vm, MAL_PKEY_UNSUPPORTED);
-        goto done;
+        if (job->kind == MAL_PKEY_RSA_PSS && !crypto_pss_generate_options(vm, roots[1], job)) goto done;
     } else {
         char name[64];
         crypto_copy_string(mal_value_to_string(roots[0]), name, sizeof(name));
@@ -6188,7 +6459,7 @@ static MalValue crypto_generated_key(MalVm *vm, MalPkey *key, CryptoKeyEncoding 
 static bool crypto_key_pair_result(
     MalVm *vm, CryptoKeyPairJob *job, MalValue *public_key, MalValue *private_key) {
     if (job->status != MAL_PKEY_OK) {
-        crypto_throw_pkey_status(vm, job->status);
+        crypto_throw_rsa_status(vm, job->status);
         return false;
     }
     MalPkey *key = job->public_key;
@@ -6268,12 +6539,6 @@ static MalValue mal_node_crypto_generate_key_pair(
     return mal_value_new_undefined();
 }
 
-/* Asymmetric key payloads use canonical PKCS#8 or SPKI DER. Key-agreement keys have their own
- * tags because their usages differ. */
-#define CRYPTO_WEB_PRIVATE 0x90
-#define CRYPTO_WEB_PUBLIC 0x91
-#define CRYPTO_WEB_AGREE_PRIVATE 0x92
-#define CRYPTO_WEB_AGREE_PUBLIC 0x93
 
 static bool crypto_web_is_agreement(CryptoWebAsym kind) {
     return kind == CRYPTO_WEB_ECDH || kind == CRYPTO_WEB_X25519;
@@ -6286,7 +6551,7 @@ static CryptoWebAsym crypto_web_asym(MalVm *vm, MalValue algorithm, bool *ok) {
     static const struct { const char *name; CryptoWebAsym kind; } names[] = {
         {"RSASSA-PKCS1-v1_5", CRYPTO_WEB_RSASSA}, {"RSA-PSS", CRYPTO_WEB_RSA_PSS},
         {"ECDSA", CRYPTO_WEB_ECDSA}, {"Ed25519", CRYPTO_WEB_ED25519}, {"ECDH", CRYPTO_WEB_ECDH},
-        {"X25519", CRYPTO_WEB_X25519}};
+        {"X25519", CRYPTO_WEB_X25519}, {"RSA-OAEP", CRYPTO_WEB_RSA_OAEP}};
     for (usize i = 0; i < countof(names); i++) {
         if (mal_string_equals_ascii_ci(mal_value_to_string(name), names[i].name)) return names[i].kind;
     }
@@ -6300,6 +6565,7 @@ static const char *crypto_web_asym_name(CryptoWebAsym kind) {
         case CRYPTO_WEB_ECDSA: return "ECDSA";
         case CRYPTO_WEB_ECDH: return "ECDH";
         case CRYPTO_WEB_X25519: return "X25519";
+        case CRYPTO_WEB_RSA_OAEP: return "RSA-OAEP";
         default: return "Ed25519";
     }
 }
@@ -6314,8 +6580,12 @@ static bool crypto_web_param_hash(MalVm *vm, MalValue parameters, MalNodeCryptoS
 }
 
 static u32 crypto_web_pkey_hash(MalNodeCryptoStateKind kind) {
-    return kind == MAL_NODE_CRYPTO_SHA384 ? MAL_PKEY_HASH_SHA384
+    return kind == MAL_NODE_CRYPTO_SHA1 ? MAL_PKEY_HASH_SHA1 : kind == MAL_NODE_CRYPTO_SHA384 ? MAL_PKEY_HASH_SHA384
         : kind == MAL_NODE_CRYPTO_SHA512 ? MAL_PKEY_HASH_SHA512 : MAL_PKEY_HASH_SHA256;
+}
+
+static bool crypto_web_is_rsa(CryptoWebAsym kind) {
+    return kind == CRYPTO_WEB_RSASSA || kind == CRYPTO_WEB_RSA_PSS || kind == CRYPTO_WEB_RSA_OAEP;
 }
 
 /* Consumes `key`; `hash` matters for the RSA algorithms only. */
@@ -6336,8 +6606,10 @@ static MalValue crypto_web_asym_key(MalVm *vm, MalPkey *key, CryptoWebAsym algor
     byte *stored = malloc(length + CRYPTO_WEB_KEY_HEADER);
     if (stored == nullptr) { crypto_scrub_free(der, length); mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
     bool agreement = crypto_web_is_agreement(algorithm);
-    stored[0] = (byte) (private_key ? (agreement ? CRYPTO_WEB_AGREE_PRIVATE : CRYPTO_WEB_PRIVATE)
-        : (agreement ? CRYPTO_WEB_AGREE_PUBLIC : CRYPTO_WEB_PUBLIC));
+    bool encryption = algorithm == CRYPTO_WEB_RSA_OAEP;
+    stored[0] = (byte) (private_key
+        ? (agreement ? CRYPTO_WEB_AGREE_PRIVATE : encryption ? CRYPTO_WEB_CRYPT_PRIVATE : CRYPTO_WEB_PRIVATE)
+        : (agreement ? CRYPTO_WEB_AGREE_PUBLIC : encryption ? CRYPTO_WEB_CRYPT_PUBLIC : CRYPTO_WEB_PUBLIC));
     memcpy(stored + CRYPTO_WEB_KEY_HEADER, der, length);
     crypto_scrub_free(der, length);
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), usages, mal_value_new_undefined(),
@@ -6382,13 +6654,13 @@ static MalArrayBufferObject *crypto_web_stored(MalValue key) {
 static bool crypto_web_is_asym_key(MalValue key) {
     MalArrayBufferObject *stored = crypto_web_stored(key);
     return stored != nullptr && (u8) stored->data[0] >= CRYPTO_WEB_PRIVATE
-        && (u8) stored->data[0] <= CRYPTO_WEB_AGREE_PUBLIC;
+        && (u8) stored->data[0] <= CRYPTO_WEB_CRYPT_PUBLIC;
 }
 
 static bool crypto_web_is_private_key(MalValue key) {
     MalArrayBufferObject *stored = crypto_web_stored(key);
-    return stored != nullptr
-        && ((u8) stored->data[0] == CRYPTO_WEB_PRIVATE || (u8) stored->data[0] == CRYPTO_WEB_AGREE_PRIVATE);
+    return stored != nullptr && ((u8) stored->data[0] == CRYPTO_WEB_PRIVATE
+        || (u8) stored->data[0] == CRYPTO_WEB_AGREE_PRIVATE || (u8) stored->data[0] == CRYPTO_WEB_CRYPT_PRIVATE);
 }
 
 static bool crypto_web_is_agreement_key(MalValue key) {
@@ -6433,7 +6705,7 @@ static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue 
         status = mal_pkey_import((const u8 *) span.data, span.length, MAL_PKEY_FORMAT_DER, MAL_PKEY_TYPE_SPKI, false, nullptr, 0, &key);
     } else if (crypto_string_is(format, "pkcs8")) {
         status = mal_pkey_import((const u8 *) span.data, span.length, MAL_PKEY_FORMAT_DER, MAL_PKEY_TYPE_PKCS8, true, nullptr, 0, &key);
-    } else if (crypto_string_is(format, "raw") && algorithm != CRYPTO_WEB_RSASSA && algorithm != CRYPTO_WEB_RSA_PSS) {
+    } else if (crypto_string_is(format, "raw") && !crypto_web_is_rsa(algorithm)) {
         u32 kind = algorithm == CRYPTO_WEB_ED25519 ? MAL_PKEY_ED25519 : MAL_PKEY_X25519;
         if (algorithm == CRYPTO_WEB_ECDSA || algorithm == CRYPTO_WEB_ECDH) {
             MalValue curve;
@@ -6458,7 +6730,7 @@ static MalPkey *crypto_web_import_material(MalVm *vm, MalValue format, MalValue 
 
 static bool crypto_web_kind_matches(u32 kind, CryptoWebAsym algorithm) {
     switch (algorithm) {
-        case CRYPTO_WEB_RSASSA: case CRYPTO_WEB_RSA_PSS: return kind == MAL_PKEY_RSA;
+        case CRYPTO_WEB_RSASSA: case CRYPTO_WEB_RSA_PSS: case CRYPTO_WEB_RSA_OAEP: return kind == MAL_PKEY_RSA;
         case CRYPTO_WEB_ECDSA: case CRYPTO_WEB_ECDH: return kind == MAL_PKEY_EC_P256 || kind == MAL_PKEY_EC_P384
             || kind == MAL_PKEY_EC_P521;
         case CRYPTO_WEB_ED25519: return kind == MAL_PKEY_ED25519;
@@ -6471,7 +6743,7 @@ static bool crypto_web_kind_matches(u32 kind, CryptoWebAsym algorithm) {
 static void crypto_web_settle_key(MalVm *vm, MalValue promise, MalPkey *key, CryptoWebAsym algorithm,
     MalValue parameters, bool extractable, MalValue usages) {
     MalNodeCryptoStateKind hash = MAL_NODE_CRYPTO_SHA256;
-    if (algorithm == CRYPTO_WEB_RSASSA || algorithm == CRYPTO_WEB_RSA_PSS) {
+    if (crypto_web_is_rsa(algorithm)) {
         if (!crypto_web_param_hash(vm, parameters, &hash)) {
             mal_pkey_free(key);
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -6503,7 +6775,8 @@ static void crypto_web_settle_key(MalVm *vm, MalValue promise, MalPkey *key, Cry
     }
     bool private_key = mal_pkey_is_private(key);
     MalValue value = crypto_web_asym_key(vm, key, algorithm, hash, extractable, usages);
-    if (vm->completion.kind != MAL_COMPLETION_THROW && private_key && crypto_web_is_agreement(algorithm)
+    if (vm->completion.kind != MAL_COMPLETION_THROW && private_key
+        && (crypto_web_is_agreement(algorithm) || algorithm == CRYPTO_WEB_RSA_OAEP)
         && crypto_web_stored(value)->data[1] == 0) {
         mal_dom_exception_throw(vm, (const byte *) "Usages cannot be empty when importing a private key.",
             (const byte *) "SyntaxError");
@@ -6515,10 +6788,71 @@ static void crypto_web_settle_key(MalVm *vm, MalValue promise, MalPkey *key, Cry
     mal_gc_unroot(&root);
 }
 
+static const char *crypto_web_jwk_alg(MalVm *vm, MalValue algorithm, bool *ok);
+
+/* Node's checks of an RSA JWK's use, key_ops, ext and alg members against the import; false once
+ * `promise` is settled. */
+static bool crypto_web_check_rsa_jwk(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, MalValue jwk,
+    MalValue parameters, bool extractable, MalValue usages) {
+    enum { JWK, PARAMETERS, USAGES, ALG, EXT, KEY_OPS, USE, LIST, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT] = {jwk, parameters, usages};
+    for (usize i = ALG; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = crypto_option(vm, roots[JWK], "alg", &roots[ALG]) && crypto_option(vm, roots[JWK], "ext", &roots[EXT])
+        && crypto_option(vm, roots[JWK], "key_ops", &roots[KEY_OPS]) && crypto_option(vm, roots[JWK], "use", &roots[USE]);
+    u8 requested = 0, operations = 0xff;
+    if (ok) ok = crypto_web_usage_list(vm, roots[USAGES], &roots[LIST], &requested, false);
+    if (ok && !mal_value_is_undefined(roots[KEY_OPS])) {
+        ok = crypto_web_usage_list(vm, roots[KEY_OPS], &roots[LIST], &operations, true);
+    }
+    MalNodeCryptoStateKind hash = MAL_NODE_CRYPTO_SHA256;
+    if (ok && !mal_value_is_undefined(roots[ALG]) && !crypto_web_param_hash(vm, roots[PARAMETERS], &hash)) {
+        // An unrecognized hash is reported once the key is imported.
+        ok = vm->completion.kind != MAL_COMPLETION_THROW;
+        roots[ALG] = mal_value_new_undefined();
+    }
+    if (!ok) {
+        crypto_settle_with_completion(vm, promise);
+        mal_gc_unroot(&root);
+        return false;
+    }
+    const char *problem = nullptr;
+    const char *use = algorithm == CRYPTO_WEB_RSA_OAEP ? "enc" : "sig";
+    if (requested != 0 && !mal_value_is_undefined(roots[USE]) && !crypto_string_is(roots[USE], use)) {
+        problem = "Invalid JWK \"use\" Parameter";
+    } else if ((requested & ~operations) != 0) {
+        problem = "Key operations and usage mismatch";
+    } else if (extractable && mal_value_is_boolean(roots[EXT]) && !mal_value_to_boolean(roots[EXT])) {
+        problem = "JWK \"ext\" Parameter and extractable mismatch";
+    } else if (!mal_value_is_undefined(roots[ALG])) {
+        MalValue algorithm_object = mal_value_from_object(mal_intrinsic_new_object(vm));
+        roots[LIST] = algorithm_object;
+        crypto_set(vm, algorithm_object, "name", mal_value_from_string(mal_intrinsic_ascii(vm,
+            (const byte *) crypto_web_asym_name(algorithm))));
+        crypto_set(vm, algorithm_object, "hash", mal_value_from_string(mal_intrinsic_ascii(vm,
+            (const byte *) crypto_web_hash_name(hash))));
+        bool named = true;
+        const char *expected = crypto_web_jwk_alg(vm, algorithm_object, &named);
+        if (expected == nullptr || !crypto_string_is(roots[ALG], expected)) {
+            problem = "JWK \"alg\" does not match the requested algorithm";
+        }
+    }
+    mal_gc_unroot(&root);
+    if (problem == nullptr) return true;
+    crypto_web_reject_dom(vm, promise, problem, "DataError");
+    return false;
+}
+
 static void crypto_web_import_asym(MalVm *vm, MalValue promise, CryptoWebAsym algorithm, const MalValue *args,
     i32 argc) {
     MalValue format = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue parameters = argc > 2 ? args[2] : mal_value_new_undefined();
+    if (crypto_string_is(format, "jwk") && crypto_web_is_rsa(algorithm) && argc > 1 && mal_value_is_object(args[1])
+        && !crypto_web_check_rsa_jwk(vm, promise, algorithm, args[1], parameters, argc > 3 && mal_value_is_truthy(args[3]),
+            argc > 4 ? args[4] : mal_value_new_undefined())) {
+        return;
+    }
     MalPkey *key = crypto_web_import_material(vm, format, argc > 1 ? args[1] : mal_value_new_undefined(), algorithm,
         parameters);
     if (key == nullptr) { crypto_settle_with_completion(vm, promise); return; }
@@ -6622,7 +6956,7 @@ static const char *crypto_web_jwk_alg(MalVm *vm, MalValue algorithm, bool *ok) {
     CryptoWebAsym kind = crypto_web_asym(vm, algorithm, ok);
     if (!*ok) return nullptr;
     if (kind == CRYPTO_WEB_ED25519) return "Ed25519";
-    if (kind != CRYPTO_WEB_RSASSA && kind != CRYPTO_WEB_RSA_PSS) return nullptr;
+    if (!crypto_web_is_rsa(kind)) return nullptr;
     MalNodeCryptoStateKind hash;
     if (!crypto_web_param_hash(vm, algorithm, &hash)) {
         *ok = vm->completion.kind != MAL_COMPLETION_THROW;
@@ -6630,9 +6964,10 @@ static const char *crypto_web_jwk_alg(MalVm *vm, MalValue algorithm, bool *ok) {
     }
     static const char *const RS[] = {"RS1", "RS256", "RS384", "RS512"};
     static const char *const PS[] = {"PS1", "PS256", "PS384", "PS512"};
+    static const char *const OAEP[] = {"RSA-OAEP", "RSA-OAEP-256", "RSA-OAEP-384", "RSA-OAEP-512"};
     usize index = hash == MAL_NODE_CRYPTO_SHA1 ? 0 : hash == MAL_NODE_CRYPTO_SHA256 ? 1
         : hash == MAL_NODE_CRYPTO_SHA384 ? 2 : 3;
-    return kind == CRYPTO_WEB_RSASSA ? RS[index] : PS[index];
+    return kind == CRYPTO_WEB_RSASSA ? RS[index] : kind == CRYPTO_WEB_RSA_PSS ? PS[index] : OAEP[index];
 }
 
 static void crypto_web_jwk_header(MalVm *vm, MalObject *jwk, MalValue web_key) {
@@ -6829,7 +7164,8 @@ static MalValue crypto_web_wrap_exported(MalVm *vm, MalValue receiver, const Mal
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), bytes, (u32) padded, true));
     }
     roots[3] = crypto_new_promise(vm);
-    crypto_web_aes_run(vm, roots[3], tag, roots, 3, true, true);
+    if (tag == CRYPTO_WEB_CRYPT_PUBLIC) crypto_web_rsa_oaep_run(vm, roots[3], roots, 3, true, true);
+    else crypto_web_aes_run(vm, roots[3], tag, roots, 3, true, true);
 done:
     mal_gc_unroot(&root);
     return roots[3];
@@ -6857,8 +7193,10 @@ static MalValue mal_node_crypto_subtle_wrap_key(
     // The step reuses this tag, so the algorithm's name is read once.
     roots[NAME] = mal_value_is_object(args[3]) ? crypto_get(vm, args[3], "name", &ok) : args[3];
     u8 tag = ok ? crypto_web_secret_tag(vm, roots[NAME], &ok) : 0;
+    // RSA-OAEP wraps with the public key, whose tag stands in for the algorithm's.
+    if (ok && tag == 0 && crypto_web_asym(vm, roots[NAME], &ok) == CRYPTO_WEB_RSA_OAEP) tag = CRYPTO_WEB_CRYPT_PUBLIC;
     if (!ok) goto settle;
-    if (!crypto_web_is_aes(tag)) {
+    if (!crypto_web_is_aes(tag) && tag != CRYPTO_WEB_CRYPT_PUBLIC) {
         crypto_web_reject_dom(vm, roots[PROMISE], "Unrecognized algorithm name", "NotSupportedError");
         goto done;
     }
@@ -6956,7 +7294,7 @@ static MalValue mal_node_crypto_subtle_unwrap_key(
     roots[ALGORITHM] = args[3];
     roots[KEY] = args[2];
     roots[DATA] = args[1];
-    roots[DECRYPTED] = crypto_web_aes(vm, &roots[ALGORITHM], 3, false, true);
+    roots[DECRYPTED] = crypto_web_cipher(vm, &roots[ALGORITHM], 3, false, true);
     MalValue slots[] = {roots[FORMAT], args[4], mal_value_new_boolean(mal_value_is_truthy(args[5])), roots[USAGES]};
     roots[STEP] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
@@ -6979,16 +7317,23 @@ static bool crypto_web_usage_has(MalValue usages, const char *name) {
     return false;
 }
 
-/* Whether every entry of `usages` is `first` or `second`. */
-static bool crypto_web_usages_within(MalValue usages, const char *first, const char *second) {
+/* Whether every entry of `usages` is one of the four names. */
+static bool crypto_web_usages_within4(MalValue usages, const char *first, const char *second, const char *third,
+    const char *fourth) {
     if (!mal_value_is_array_object(usages)) return true;
     MalArrayObject *array = mal_value_to_array_object(usages);
     for (u32 i = 0; i < mal_array_object_length(array); i++) {
         MalValue entry;
         if (!mal_array_object_dense_get(array, i, &entry)) return false;
-        if (!crypto_string_is(entry, first) && !crypto_string_is(entry, second)) return false;
+        if (!crypto_string_is(entry, first) && !crypto_string_is(entry, second) && !crypto_string_is(entry, third)
+            && !crypto_string_is(entry, fourth)) return false;
     }
     return true;
+}
+
+/* Whether every entry of `usages` is `first` or `second`. */
+static bool crypto_web_usages_within(MalValue usages, const char *first, const char *second) {
+    return crypto_web_usages_within4(usages, first, second, first, second);
 }
 
 static MalValue crypto_web_empty_array(MalVm *vm) {
@@ -7021,6 +7366,28 @@ static void crypto_web_split_usages(MalVm *vm, MalValue public_key, MalValue pri
             count));
         crypto_set(vm, roots[1], "usages", roots[4]);
         crypto_web_stored(roots[1])->data[1] = (byte) mask;
+        mal_gc_unroot(&root);
+        return;
+    }
+    if ((u8) public_stored->data[0] == CRYPTO_WEB_CRYPT_PUBLIC) {
+        // RSA-OAEP: encrypt and wrapKey on the public key, decrypt and unwrapKey on the private one.
+        static const struct { const char *name; u8 bit; bool private_key; } SPLIT[] = {
+            {"encrypt", CRYPTO_WEB_ENCRYPT, false}, {"wrapKey", CRYPTO_WEB_WRAP_KEY, false},
+            {"decrypt", CRYPTO_WEB_DECRYPT, true}, {"unwrapKey", CRYPTO_WEB_UNWRAP_KEY, true},
+        };
+        for (usize half = 0; half < 2; half++) {
+            u8 mask = 0;
+            u32 count = 0;
+            for (usize i = half * 2; i < half * 2 + 2; i++) {
+                if (!crypto_web_usage_has(usages, SPLIT[i].name)) continue;
+                roots[2 + count++] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) SPLIT[i].name));
+                mask |= SPLIT[i].bit;
+            }
+            roots[4] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap, array_prototype,
+                &roots[2], count));
+            crypto_set(vm, roots[half], "usages", roots[4]);
+            crypto_web_stored(roots[half])->data[1] = (byte) mask;
+        }
         mal_gc_unroot(&root);
         return;
     }
@@ -7112,11 +7479,14 @@ static void crypto_web_generate_rsa(MalVm *vm, MalValue promise, MalValue parame
         else crypto_web_reject_dom(vm, roots[0], "Unrecognized hash", "NotSupportedError");
         goto done;
     }
-    if (!crypto_web_usages_within(roots[1], "sign", "verify")) {
+    bool encryption = algorithm == CRYPTO_WEB_RSA_OAEP;
+    if (encryption ? !crypto_web_usages_within4(roots[1], "encrypt", "decrypt", "wrapKey", "unwrapKey")
+                   : !crypto_web_usages_within(roots[1], "sign", "verify")) {
         crypto_web_reject_dom(vm, roots[0], "Unsupported key usage for an RSA key", "SyntaxError");
         goto done;
     }
-    if (!crypto_web_usage_has(roots[1], "sign")) {
+    if (encryption ? !crypto_web_usage_has(roots[1], "decrypt") && !crypto_web_usage_has(roots[1], "unwrapKey")
+                   : !crypto_web_usage_has(roots[1], "sign")) {
         crypto_web_reject_dom(vm, roots[0], "Usages cannot be empty when creating a key.", "SyntaxError");
         goto done;
     }
@@ -7130,7 +7500,11 @@ static void crypto_web_generate_rsa(MalVm *vm, MalValue promise, MalValue parame
         crypto_web_reject_dom(vm, roots[0], "Bad public exponent", "OperationError");
         goto done;
     }
-    if (modulus_bits < 1024 || modulus_bits > 8192 || modulus_bits % 8 != 0) {
+    if (modulus_bits < 512) {
+        crypto_web_reject_dom(vm, roots[0], "algorithm.modulusLength must be at least 512", "OperationError");
+        goto done;
+    }
+    if (modulus_bits > 8192) {
         crypto_web_reject_dom(vm, roots[0], "Unsupported modulus length", "OperationError");
         goto done;
     }
@@ -7189,7 +7563,7 @@ static MalValue mal_node_crypto_subtle_generate_key(
     MalPkey *public_key = nullptr;
     if (!ok) {
         crypto_settle_with_completion(vm, roots[0]);
-    } else if (algorithm == CRYPTO_WEB_RSASSA || algorithm == CRYPTO_WEB_RSA_PSS) {
+    } else if (crypto_web_is_rsa(algorithm)) {
         crypto_web_generate_rsa(vm, roots[0], parameters, algorithm, extractable, roots[1]);
     } else if (algorithm == CRYPTO_WEB_NONE) {
         crypto_web_reject_dom(vm, roots[0], "Unrecognized algorithm name", "NotSupportedError");
@@ -7221,7 +7595,7 @@ static MalValue mal_node_crypto_pkey_to_crypto_key(
     bool ok = true;
     CryptoWebAsym algorithm = crypto_web_asym(vm, parameters, &ok);
     MalNodeCryptoStateKind hash = MAL_NODE_CRYPTO_SHA256;
-    bool rsa = algorithm == CRYPTO_WEB_RSASSA || algorithm == CRYPTO_WEB_RSA_PSS;
+    bool rsa = crypto_web_is_rsa(algorithm);
     if (!ok || algorithm == CRYPTO_WEB_NONE || !crypto_web_kind_matches(mal_pkey_kind(key), algorithm)
         || (rsa && !crypto_web_param_hash(vm, parameters, &hash))) {
         mal_pkey_free(key);
@@ -7927,17 +8301,144 @@ typedef struct {
     MalNativeFunctionCallback callback;
 } CryptoExport;
 
-static MalValue mal_node_crypto_asymmetric_unavailable(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-        "Asymmetric cryptography is not supported by this host");
-    return mal_value_new_undefined();
+/* OpenSSL's refusal of a padding mode, which differs by operation as its RSA provider checks
+ * them; false when `padding` is one the operation takes. */
+static bool crypto_rsa_refuse_padding(MalVm *vm, u32 operation, u32 padding) {
+    if (padding == MAL_PKEY_PADDING_PKCS1 || padding == MAL_PKEY_PADDING_NONE) return false;
+    bool encryption = operation == MAL_PKEY_PUBLIC_ENCRYPT || operation == MAL_PKEY_PRIVATE_DECRYPT;
+    if (encryption && padding == MAL_PKEY_PADDING_OAEP) return false;
+    if (encryption && padding == MAL_PKEY_PADDING_PSS) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:00000000:lib(0)::reason(0)");
+    } else if (encryption) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:02000076:rsa routines::unknown padding type",
+            "ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE");
+    } else if (padding == 5) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:1C8000AA:Provider routines::invalid x931 digest",
+            "ERR_OSSL_INVALID_X931_DIGEST");
+    } else if (padding == MAL_PKEY_PADDING_PSS && operation == MAL_PKEY_PRIVATE_ENCRYPT) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:1C8000A6:Provider routines::invalid digest length", "ERR_OSSL_INVALID_DIGEST_LENGTH");
+    } else {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:1C8000A5:Provider routines::illegal or unsupported padding mode",
+            "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE");
+    }
+    return true;
+}
+
+/* Node's rsaFunctionFor: `args[0]` is a key input whose object form may add padding, oaepHash,
+ * oaepLabel and encoding; the public operations also take private keys. */
+static MalValue crypto_rsa_crypt(MalVm *vm, const MalValue *args, i32 argc, u32 operation, u32 default_padding) {
+    enum { OPTIONS, BUFFER, PADDING, HASH, LABEL, ENCODING, RESULT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    if (argc > 0) roots[OPTIONS] = args[0];
+    if (argc > 1) roots[BUFFER] = args[1];
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool private_operation = operation == MAL_PKEY_PRIVATE_DECRYPT || operation == MAL_PKEY_PRIVATE_ENCRYPT;
+    MalPkey *key = nullptr;
+    byte *label = nullptr, *input = nullptr, *output = nullptr;
+    usize label_length = 0, input_length = 0, output_capacity = 0;
+    if (mal_value_is_undefined(roots[OPTIONS]) || mal_value_is_null(roots[OPTIONS])) {
+        crypto_throw_arg_type(vm, "key",
+            "of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey",
+            roots[OPTIONS]);
+        goto done;
+    }
+    key = crypto_pkey_from_input(vm, roots[OPTIONS], private_operation);
+    if (key == nullptr) goto done;
+    if (mal_value_is_object(roots[OPTIONS]) && !crypto_is_byte_source(roots[OPTIONS])
+        && (!crypto_option(vm, roots[OPTIONS], "padding", &roots[PADDING])
+            || !crypto_option(vm, roots[OPTIONS], "oaepHash", &roots[HASH])
+            || !crypto_option(vm, roots[OPTIONS], "oaepLabel", &roots[LABEL])
+            || !crypto_option(vm, roots[OPTIONS], "encoding", &roots[ENCODING]))) {
+        goto done;
+    }
+    u32 padding = default_padding;
+    if (mal_value_is_truthy(roots[PADDING])) {
+        f64 number;
+        if (!mal_vm_to_number(vm, roots[PADDING], &number)) goto done;
+        // Uint32Value: truncate toward zero, then wrap modulo 2^32.
+        padding = isfinite(number) ? (u32) (i64) fmod(trunc(number), 4294967296.0) : 0;
+    }
+    if (!mal_value_is_undefined(roots[HASH]) && !mal_value_is_string(roots[HASH])) {
+        crypto_throw_property_type(vm, "key.oaepHash", "of type string", roots[HASH]);
+        goto done;
+    }
+    if (!mal_value_is_undefined(roots[LABEL])) {
+        if (!mal_value_is_string(roots[LABEL]) && !crypto_is_byte_source(roots[LABEL])) {
+            crypto_throw_property_type(vm, "key.oaepLabel",
+                "of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView", roots[LABEL]);
+            goto done;
+        }
+        if (!crypto_input_bytes(vm, roots[LABEL], roots[ENCODING], "key.oaepLabel", &label, &label_length)) goto done;
+    }
+    if (!crypto_input_bytes(vm, roots[BUFFER], roots[ENCODING], "buffer", &input, &input_length)) goto done;
+    // Node resolves the digest name natively, after validating every argument.
+    u32 hash = MAL_PKEY_HASH_SHA1;
+    MalNodeCryptoStateKind kind;
+    if (mal_value_is_string(roots[HASH])) {
+        if (!crypto_digest_kind(mal_value_to_string(roots[HASH]), &kind)) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Invalid digest used", "ERR_OSSL_EVP_INVALID_DIGEST");
+            goto done;
+        }
+        hash = crypto_pkey_hash_of(kind);
+        if (hash == MAL_PKEY_HASH_NONE) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "This digest is not supported for RSA-OAEP by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+            goto done;
+        }
+    }
+    if (mal_pkey_kind(key) != MAL_PKEY_RSA && mal_pkey_kind(key) != MAL_PKEY_RSA_PSS) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:03000096:digital envelope routines::operation not supported for this keytype",
+            "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE");
+        goto done;
+    }
+    if (crypto_rsa_refuse_padding(vm, operation, padding)) goto done;
+    output_capacity = (mal_pkey_modulus_bits(key) + 7) / 8;
+    output = malloc(output_capacity > 0 ? output_capacity : 1);
+    if (output == nullptr) { mal_vm_throw_allocation_error(vm); goto done; }
+    usize written = 0;
+    i32 status = mal_pkey_rsa_crypt(key, operation, padding, hash, (const u8 *) label, label_length,
+        (const u8 *) input, input_length, (u8 *) output, output_capacity, &written);
+    if (status != MAL_PKEY_OK) { crypto_throw_rsa_status(vm, status); goto done; }
+    bool decrypted = operation == MAL_PKEY_PRIVATE_DECRYPT || operation == MAL_PKEY_PUBLIC_DECRYPT;
+    roots[RESULT] = decrypted ? mal_node_buffer_from_owned_secret_bytes(vm, output, written)
+                              : mal_node_buffer_from_owned_bytes(vm, output, written);
+    output = nullptr;
+done:
+    if (output != nullptr) crypto_scrub_free(output, output_capacity);
+    if (input != nullptr) crypto_scrub_free(input, input_length);
+    if (label != nullptr) crypto_scrub_free(label, label_length);
+    mal_pkey_free(key);
+    mal_gc_unroot(&root);
+    return roots[RESULT];
+}
+
+static MalValue mal_node_crypto_public_encrypt(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return crypto_rsa_crypt(vm, args, argc, MAL_PKEY_PUBLIC_ENCRYPT, MAL_PKEY_PADDING_OAEP);
+}
+
+static MalValue mal_node_crypto_private_decrypt(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return crypto_rsa_crypt(vm, args, argc, MAL_PKEY_PRIVATE_DECRYPT, MAL_PKEY_PADDING_OAEP);
+}
+
+static MalValue mal_node_crypto_private_encrypt(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return crypto_rsa_crypt(vm, args, argc, MAL_PKEY_PRIVATE_ENCRYPT, MAL_PKEY_PADDING_PKCS1);
+}
+
+static MalValue mal_node_crypto_public_decrypt(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    return crypto_rsa_crypt(vm, args, argc, MAL_PKEY_PUBLIC_DECRYPT, MAL_PKEY_PADDING_PKCS1);
 }
 
 
@@ -8845,7 +9346,10 @@ static const CryptoExport CRYPTO_EXPORTS[] = {
     {"generateKeySync", 2, mal_node_crypto_generate_key_sync},
     {"createECDH", 1, mal_node_crypto_create_ecdh},
     {"diffieHellman", 2, mal_node_crypto_diffie_hellman},
-	{"publicEncrypt", 2, mal_node_crypto_asymmetric_unavailable},
+    {"publicEncrypt", 2, mal_node_crypto_public_encrypt},
+    {"privateDecrypt", 2, mal_node_crypto_private_decrypt},
+    {"privateEncrypt", 2, mal_node_crypto_private_encrypt},
+    {"publicDecrypt", 2, mal_node_crypto_public_decrypt},
 };
 
 static void crypto_define_flat_export(MalVm *vm, MalObject *module, const CryptoExport *export_entry) {

@@ -18,8 +18,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair, UnparsedPublicKey};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey};
 use rsa::rand_core::{TryCryptoRng, TryRng};
+use rsa::traits::PublicKeyParts;
+use sha2::digest::FixedOutputReset;
 use sha2::Digest;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MAL_PKEY_OK: i32 = 0;
 pub const MAL_PKEY_INVALID_KEY: i32 = 1;
@@ -31,6 +33,24 @@ pub const MAL_PKEY_NOT_PRIVATE: i32 = 6;
 pub const MAL_PKEY_INVALID_ARGUMENT: i32 = 7;
 pub const MAL_PKEY_BAD_DECRYPT: i32 = 8;
 pub const MAL_PKEY_PASSPHRASE_REQUIRED: i32 = 9;
+pub const MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE: i32 = 10;
+pub const MAL_PKEY_DATA_TOO_SMALL_FOR_KEY_SIZE: i32 = 11;
+pub const MAL_PKEY_DATA_TOO_LARGE_FOR_MODULUS: i32 = 12;
+pub const MAL_PKEY_DATA_GREATER_THAN_MOD_LEN: i32 = 13;
+pub const MAL_PKEY_DATA_TOO_SMALL: i32 = 14;
+pub const MAL_PKEY_OAEP_DECODING_ERROR: i32 = 15;
+pub const MAL_PKEY_INVALID_PADDING: i32 = 16;
+pub const MAL_PKEY_BLOCK_TYPE_IS_NOT_01: i32 = 17;
+pub const MAL_PKEY_BAD_FIXED_HEADER_DECRYPT: i32 = 18;
+pub const MAL_PKEY_NULL_BEFORE_BLOCK_MISSING: i32 = 19;
+pub const MAL_PKEY_BAD_PAD_BYTE_COUNT: i32 = 20;
+pub const MAL_PKEY_DIGEST_TOO_BIG_FOR_RSA_KEY: i32 = 21;
+pub const MAL_PKEY_KEY_SIZE_TOO_SMALL: i32 = 22;
+pub const MAL_PKEY_ILLEGAL_PADDING_MODE: i32 = 23;
+pub const MAL_PKEY_DIGEST_NOT_ALLOWED: i32 = 24;
+pub const MAL_PKEY_PSS_SALT_TOO_SMALL: i32 = 25;
+pub const MAL_PKEY_KEY_TYPE_NOT_SUPPORTED: i32 = 26;
+pub const MAL_PKEY_INVALID_SALT_LENGTH: i32 = 27;
 
 const KIND_RSA: u32 = 1;
 const KIND_EC_P256: u32 = 2;
@@ -39,6 +59,7 @@ const KIND_ED25519: u32 = 4;
 const KIND_EC_P521: u32 = 5;
 const KIND_EC_SECP256K1: u32 = 6;
 const KIND_X25519: u32 = 7;
+const KIND_RSA_PSS: u32 = 8;
 
 const FORMAT_PEM: u32 = 0;
 const FORMAT_DER: u32 = 1;
@@ -52,8 +73,43 @@ const HASH_NONE: u32 = 0;
 const HASH_SHA256: u32 = 1;
 const HASH_SHA384: u32 = 2;
 const HASH_SHA512: u32 = 3;
+const HASH_SHA1: u32 = 4;
+const HASH_SHA224: u32 = 5;
+
+/// Runs `$body` with `$digest` bound to the RustCrypto hash that `$hash` names.
+macro_rules! with_digest {
+    ($hash:expr, $digest:ident => $body:expr, $otherwise:expr) => {
+        match $hash {
+            HASH_SHA1 => {
+                type $digest = sha1::Sha1;
+                $body
+            }
+            HASH_SHA224 => {
+                type $digest = sha2::Sha224;
+                $body
+            }
+            HASH_SHA256 => {
+                type $digest = sha2::Sha256;
+                $body
+            }
+            HASH_SHA384 => {
+                type $digest = sha2::Sha384;
+                $body
+            }
+            HASH_SHA512 => {
+                type $digest = sha2::Sha512;
+                $body
+            }
+            _ => $otherwise,
+        }
+    };
+}
 
 const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const OID_RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+const OID_MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
+const OID_SHA1: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
+const OID_SHA2_ARC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02];
 const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
@@ -62,10 +118,26 @@ const OID_SECP256K1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x0a];
 const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 const OID_X25519: &[u8] = &[0x2b, 0x65, 0x6e];
 
+/// What an RSA key may do: anything, or only PSS signatures (an `rsa-pss` key, RFC 4055),
+/// optionally restricted to one hash and a minimum salt length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RsaScheme {
+    Any,
+    Pss(Option<PssRestriction>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PssRestriction {
+    hash: u32,
+    mgf1_hash: u32,
+    salt: u32,
+}
+
 enum Material {
     Rsa {
         public: Vec<u8>,
         private: Option<(Vec<u8>, Option<RsaKeyPair>)>,
+        scheme: RsaScheme,
     },
     Ec {
         kind: u32,
@@ -179,8 +251,121 @@ fn bit_string(content: &[u8]) -> Vec<u8> {
     tlv(0x03, &body)
 }
 
-fn rsa_algorithm() -> Vec<u8> {
-    seq(&[&tlv(0x06, OID_RSA), &[0x05, 0x00]])
+fn rsa_algorithm(scheme: RsaScheme) -> Vec<u8> {
+    let restriction = match scheme {
+        RsaScheme::Any => return seq(&[&tlv(0x06, OID_RSA), &[0x05, 0x00]]),
+        RsaScheme::Pss(None) => return seq(&[&tlv(0x06, OID_RSA_PSS)]),
+        RsaScheme::Pss(Some(restriction)) => restriction,
+    };
+    // DER leaves out the RSASSA-PSS-params fields that equal their defaults.
+    let mut params = Vec::new();
+    if restriction.hash != HASH_SHA1 {
+        params.extend(tlv(0xa0, &hash_algorithm(restriction.hash)));
+    }
+    if restriction.mgf1_hash != HASH_SHA1 {
+        let mgf1 = seq(&[&tlv(0x06, OID_MGF1), &hash_algorithm(restriction.mgf1_hash)]);
+        params.extend(tlv(0xa1, &mgf1));
+    }
+    if restriction.salt != 20 {
+        params.extend(tlv(0xa2, &unsigned_integer(&restriction.salt.to_be_bytes())));
+    }
+    seq(&[&tlv(0x06, OID_RSA_PSS), &tlv(0x30, &params)])
+}
+
+fn hash_algorithm(hash: u32) -> Vec<u8> {
+    let oid = match hash {
+        HASH_SHA1 => OID_SHA1.to_vec(),
+        _ => {
+            let last = match hash {
+                HASH_SHA256 => 1,
+                HASH_SHA384 => 2,
+                HASH_SHA512 => 3,
+                _ => 4,
+            };
+            [OID_SHA2_ARC, &[last]].concat()
+        }
+    };
+    seq(&[&tlv(0x06, &oid), &[0x05, 0x00]])
+}
+
+/// The hash an AlgorithmIdentifier names.
+fn algorithm_hash(field: &[u8]) -> Result<u32, i32> {
+    let (algorithm, _) = expect(field, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
+    let (oid, _) = read_algorithm(algorithm).ok_or(MAL_PKEY_INVALID_KEY)?;
+    match oid {
+        OID_SHA1 => Ok(HASH_SHA1),
+        [arc @ .., last] if arc == OID_SHA2_ARC => match last {
+            1 => Ok(HASH_SHA256),
+            2 => Ok(HASH_SHA384),
+            3 => Ok(HASH_SHA512),
+            4 => Ok(HASH_SHA224),
+            _ => Err(MAL_PKEY_UNSUPPORTED),
+        },
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+/// An `rsa-pss` key's RSASSA-PSS-params (RFC 4055 section 3.1). Without parameters the key
+/// is unrestricted; a present sequence restricts it, with SHA-1, MGF1 over SHA-1 and a
+/// 20-byte salt for the fields it leaves out.
+fn pss_scheme(params: &[u8]) -> Result<RsaScheme, i32> {
+    if params.is_empty() {
+        return Ok(RsaScheme::Pss(None));
+    }
+    let (mut body, rest) = expect(params, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
+    if !rest.is_empty() {
+        return Err(MAL_PKEY_INVALID_KEY);
+    }
+    let mut restriction = PssRestriction {
+        hash: HASH_SHA1,
+        mgf1_hash: HASH_SHA1,
+        salt: 20,
+    };
+    if let Some((field, next)) = expect(body, 0xa0) {
+        restriction.hash = algorithm_hash(field)?;
+        body = next;
+    }
+    if let Some((field, next)) = expect(body, 0xa1) {
+        let (mgf, _) = expect(field, 0x30).ok_or(MAL_PKEY_INVALID_KEY)?;
+        let (oid, hash) = read_algorithm(mgf).ok_or(MAL_PKEY_INVALID_KEY)?;
+        if oid != OID_MGF1 {
+            return Err(MAL_PKEY_UNSUPPORTED);
+        }
+        restriction.mgf1_hash = algorithm_hash(hash)?;
+        body = next;
+    }
+    if let Some((field, next)) = expect(body, 0xa2) {
+        let (salt, _) = expect(field, 0x02).ok_or(MAL_PKEY_INVALID_KEY)?;
+        let non_negative = salt.first().is_some_and(|&b| b & 0x80 == 0);
+        if !non_negative || strip_zeros(salt).len() > 4 {
+            return Err(MAL_PKEY_INVALID_KEY);
+        }
+        restriction.salt = salt.iter().fold(0, |acc, &b| acc << 8 | u32::from(b));
+        body = next;
+    }
+    if let Some((field, next)) = expect(body, 0xa3) {
+        if expect(field, 0x02).map(|(trailer, _)| trailer) != Some(&[1][..]) {
+            return Err(MAL_PKEY_INVALID_KEY);
+        }
+        body = next;
+    }
+    if !body.is_empty() {
+        return Err(MAL_PKEY_INVALID_KEY);
+    }
+    Ok(RsaScheme::Pss(Some(restriction)))
+}
+
+fn with_rsa_scheme(material: Material, scheme: RsaScheme) -> Material {
+    match material {
+        Material::Rsa {
+            public, private, ..
+        } => Material::Rsa {
+            public,
+            private,
+            scheme,
+        },
+        other => other,
+    }
 }
 
 fn ec_curve_oid(kind: u32) -> &'static [u8] {
@@ -331,13 +516,8 @@ fn ecdsa_verify_prehash(
     })
 }
 
-fn sha2_digest(hash: u32, message: &[u8]) -> Option<Vec<u8>> {
-    match hash {
-        HASH_SHA256 => Some(sha2::Sha256::digest(message).to_vec()),
-        HASH_SHA384 => Some(sha2::Sha384::digest(message).to_vec()),
-        HASH_SHA512 => Some(sha2::Sha512::digest(message).to_vec()),
-        _ => None,
-    }
+fn message_digest(hash: u32, message: &[u8]) -> Option<Vec<u8>> {
+    with_digest!(hash, D => Some(D::digest(message).to_vec()), None)
 }
 
 /// ring's ECDSA signing algorithm for a curve/digest pair, when it has one.
@@ -409,6 +589,7 @@ fn rsa_from_pkcs1_private(der: &[u8]) -> Result<Material, i32> {
     Ok(Material::Rsa {
         public,
         private: Some((der.to_vec(), pair)),
+        scheme: RsaScheme::Any,
     })
 }
 
@@ -422,6 +603,7 @@ fn rsa_from_pkcs1_public(der: &[u8]) -> Result<Material, i32> {
     Ok(Material::Rsa {
         public: der.to_vec(),
         private: None,
+        scheme: RsaScheme::Any,
     })
 }
 
@@ -510,6 +692,10 @@ fn parse_pkcs8(der: &[u8]) -> Result<Material, i32> {
     let (oid, params) = read_algorithm(algorithm).ok_or(MAL_PKEY_INVALID_KEY)?;
     match oid {
         OID_RSA => rsa_from_pkcs1_private(private),
+        OID_RSA_PSS => {
+            let scheme = pss_scheme(params)?;
+            rsa_from_pkcs1_private(private).map(|material| with_rsa_scheme(material, scheme))
+        }
         OID_EC => {
             let (curve, _) = expect(params, 0x06).ok_or(MAL_PKEY_INVALID_KEY)?;
             ec_from_sec1(
@@ -547,6 +733,10 @@ fn parse_spki(der: &[u8]) -> Result<Material, i32> {
     let (oid, params) = read_algorithm(algorithm).ok_or(MAL_PKEY_INVALID_KEY)?;
     match oid {
         OID_RSA => rsa_from_pkcs1_public(key),
+        OID_RSA_PSS => {
+            let scheme = pss_scheme(params)?;
+            rsa_from_pkcs1_public(key).map(|material| with_rsa_scheme(material, scheme))
+        }
         OID_EC => {
             let (curve, _) = expect(params, 0x06).ok_or(MAL_PKEY_INVALID_KEY)?;
             let kind = curve_from_oid(curve).ok_or(MAL_PKEY_UNSUPPORTED)?;
@@ -783,9 +973,10 @@ pub unsafe extern "C" fn mal_pkey_import(
 fn public_half(mut material: Material) -> Material {
     material.clear_private();
     match material {
-        Material::Rsa { public, .. } => Material::Rsa {
+        Material::Rsa { public, scheme, .. } => Material::Rsa {
             public,
             private: None,
+            scheme,
         },
         Material::Ec { kind, point, .. } => Material::Ec {
             kind,
@@ -923,22 +1114,32 @@ pub unsafe extern "C" fn mal_pkey_generate(
     if out.is_null() {
         return MAL_PKEY_INVALID_ARGUMENT;
     }
-    if kind == KIND_RSA {
+    if kind == KIND_RSA || kind == KIND_RSA_PSS {
         if public_exponent < 3 || public_exponent % 2 == 0 {
             return MAL_PKEY_INVALID_ARGUMENT;
         }
-        if !(1024..=8192).contains(&modulus_bits) {
+        if modulus_bits < 512 {
+            return MAL_PKEY_KEY_SIZE_TOO_SMALL;
+        }
+        if modulus_bits > 8192 {
             return MAL_PKEY_UNSUPPORTED;
         }
-        let material = rsa::PrivateKey::new_with_exp(
-            &mut SystemRng(SystemRandom::new()),
-            modulus_bits as usize,
-            public_exponent.into(),
-        )
-        .map_err(|_| MAL_PKEY_INVALID_KEY)
-        .and_then(|key| {
+        let mut rng = SystemRng(SystemRandom::new());
+        let bits = modulus_bits as usize;
+        // OpenSSL generates keys from 512 bits; the rsa crate's checked constructor starts at 1024.
+        let key = if bits < rsa::PublicKey::MIN_SIZE {
+            rsa::PrivateKey::new_with_exp_unchecked(&mut rng, bits, public_exponent.into())
+        } else {
+            rsa::PrivateKey::new_with_exp(&mut rng, bits, public_exponent.into())
+        };
+        let material = key.map_err(|_| MAL_PKEY_INVALID_KEY).and_then(|key| {
             let der = key.to_pkcs1_der().map_err(|_| MAL_PKEY_INVALID_KEY)?;
-            rsa_from_pkcs1_private(der.as_bytes())
+            let scheme = if kind == KIND_RSA_PSS {
+                RsaScheme::Pss(None)
+            } else {
+                RsaScheme::Any
+            };
+            rsa_from_pkcs1_private(der.as_bytes()).map(|material| with_rsa_scheme(material, scheme))
         });
         return into_handle(material, out);
     }
@@ -984,9 +1185,10 @@ pub unsafe extern "C" fn mal_pkey_public(key: *const MalPkey, out: *mut *mut Mal
         return MAL_PKEY_INVALID_ARGUMENT;
     }
     let material = match &key.material {
-        Material::Rsa { public, .. } => Material::Rsa {
+        Material::Rsa { public, scheme, .. } => Material::Rsa {
             public: public.clone(),
             private: None,
+            scheme: *scheme,
         },
         Material::Ec { kind, point, .. } => Material::Ec {
             kind: *kind,
@@ -1005,7 +1207,11 @@ pub unsafe extern "C" fn mal_pkey_public(key: *const MalPkey, out: *mut *mut Mal
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_kind(key: *const MalPkey) -> u32 {
     match unsafe { key.as_ref() }.map(|k| &k.material) {
-        Some(Material::Rsa { .. }) => KIND_RSA,
+        Some(Material::Rsa {
+            scheme: RsaScheme::Any,
+            ..
+        }) => KIND_RSA,
+        Some(Material::Rsa { .. }) => KIND_RSA_PSS,
         Some(Material::Ec { kind, .. }) => *kind,
         Some(Material::Okp { kind, .. }) => *kind,
         None => 0,
@@ -1082,7 +1288,9 @@ pub unsafe extern "C" fn mal_pkey_jwk_field(
         return MAL_PKEY_INVALID_ARGUMENT;
     };
     match &key.material {
-        Material::Rsa { public, private } => {
+        Material::Rsa {
+            public, private, ..
+        } => {
             let Some((n, e)) = rsa_public_parts(public) else {
                 return MAL_PKEY_INVALID_KEY;
             };
@@ -1137,10 +1345,18 @@ fn export_der(
 ) -> Result<(Vec<u8>, &'static str), i32> {
     if !private {
         return match (material, key_type) {
-            (Material::Rsa { public, .. }, TYPE_PKCS1) => Ok((public.clone(), "RSA PUBLIC KEY")),
-            (Material::Rsa { public, .. }, TYPE_SPKI) => {
-                Ok((seq(&[&rsa_algorithm(), &bit_string(public)]), "PUBLIC KEY"))
-            }
+            (
+                Material::Rsa {
+                    public,
+                    scheme: RsaScheme::Any,
+                    ..
+                },
+                TYPE_PKCS1,
+            ) => Ok((public.clone(), "RSA PUBLIC KEY")),
+            (Material::Rsa { public, scheme, .. }, TYPE_SPKI) => Ok((
+                seq(&[&rsa_algorithm(*scheme), &bit_string(public)]),
+                "PUBLIC KEY",
+            )),
             (Material::Ec { kind, point, .. }, TYPE_SPKI) => Ok((
                 seq(&[&ec_algorithm(*kind), &bit_string(point)]),
                 "PUBLIC KEY",
@@ -1157,6 +1373,7 @@ fn export_der(
         (
             Material::Rsa {
                 private: Some((der, _)),
+                scheme: RsaScheme::Any,
                 ..
             },
             TYPE_PKCS1,
@@ -1164,11 +1381,12 @@ fn export_der(
         (
             Material::Rsa {
                 private: Some((der, _)),
+                scheme,
                 ..
             },
             TYPE_PKCS8,
         ) => Ok((
-            seq(&[version0, &rsa_algorithm(), &tlv(0x04, der)]),
+            seq(&[version0, &rsa_algorithm(*scheme), &tlv(0x04, der)]),
             "PRIVATE KEY",
         )),
         (
@@ -1273,12 +1491,14 @@ pub unsafe extern "C" fn mal_pkey_equals(a: *const MalPkey, b: *const MalPkey) -
             Material::Rsa {
                 public: pa,
                 private: sa,
+                scheme: ca,
             },
             Material::Rsa {
                 public: pb,
                 private: sb,
+                scheme: cb,
             },
-        ) => pa == pb && sa.as_ref().map(|s| &s.0) == sb.as_ref().map(|s| &s.0),
+        ) => pa == pb && ca == cb && sa.as_ref().map(|s| &s.0) == sb.as_ref().map(|s| &s.0),
         (
             Material::Ec {
                 kind: ka,
@@ -1321,8 +1541,236 @@ fn p1363_to_der(signature: &[u8], size: usize) -> Option<Vec<u8>> {
 const PADDING_PKCS1: u32 = 1;
 const PADDING_PSS: u32 = 6;
 
-/// Signs `message`. `pss_salt` is the PSS salt length, which ring fixes to the
-/// digest length; other lengths are reported as unsupported.
+/// Node's RSA_PSS_SALTLEN_DIGEST, and RSA_PSS_SALTLEN_MAX_SIGN, which verification reads as
+/// RSA_PSS_SALTLEN_AUTO.
+const PSS_SALT_DIGEST: i32 = -1;
+const PSS_SALT_MAX: i32 = -2;
+
+fn rsa_modulus_bits(public: &[u8]) -> usize {
+    let n = rsa_public_parts(public).map_or(&[][..], |(n, _)| n);
+    n.first()
+        .map_or(0, |&top| (n.len() - 1) * 8 + (8 - top.leading_zeros() as usize))
+}
+
+/// The salt length a PSS signature uses: the digest length, the most the key allows, or an
+/// explicit length of at most that.
+fn pss_sign_salt(pss_salt: i32, modulus_bits: usize, digest_len: usize) -> Result<usize, i32> {
+    let max = modulus_bits
+        .saturating_sub(1)
+        .div_ceil(8)
+        .checked_sub(digest_len + 2)
+        .ok_or(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE)?;
+    let salt = match pss_salt {
+        PSS_SALT_DIGEST => digest_len,
+        PSS_SALT_MAX => max,
+        explicit => usize::try_from(explicit).map_err(|_| MAL_PKEY_INVALID_ARGUMENT)?,
+    };
+    if salt > max {
+        return Err(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE);
+    }
+    Ok(salt)
+}
+
+/// OpenSSL's checks for an `rsa-pss` key: PSS padding only, and for a restricted key its hash
+/// and at least its salt length. A restricted key signs with no automatic salt length;
+/// verification may still recover one.
+fn pss_policy(
+    scheme: RsaScheme,
+    hash: u32,
+    padding: u32,
+    pss_salt: i32,
+    signing: bool,
+) -> Result<(), i32> {
+    let RsaScheme::Pss(restriction) = scheme else {
+        return Ok(());
+    };
+    if padding != PADDING_PSS {
+        return Err(MAL_PKEY_ILLEGAL_PADDING_MODE);
+    }
+    let Some(restriction) = restriction else {
+        return Ok(());
+    };
+    if hash != restriction.hash {
+        return Err(MAL_PKEY_DIGEST_NOT_ALLOWED);
+    }
+    // The `rsa` crate's PSS masks with the message hash.
+    if restriction.mgf1_hash != restriction.hash {
+        return Err(MAL_PKEY_UNSUPPORTED);
+    }
+    let salt = match pss_salt {
+        PSS_SALT_DIGEST => hash_len(hash),
+        PSS_SALT_MAX if signing => return Err(MAL_PKEY_INVALID_SALT_LENGTH),
+        PSS_SALT_MAX => return Ok(()),
+        explicit => usize::try_from(explicit).map_err(|_| MAL_PKEY_INVALID_ARGUMENT)?,
+    };
+    if salt < restriction.salt as usize {
+        return Err(MAL_PKEY_PSS_SALT_TOO_SMALL);
+    }
+    Ok(())
+}
+
+/// Restricts an `rsa-pss` key to one hash, MGF1 hash and minimum salt length.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_restrict_pss(
+    key: *mut MalPkey,
+    hash: u32,
+    mgf1_hash: u32,
+    salt: u32,
+) -> i32 {
+    let Some(key) = (unsafe { key.as_mut() }) else {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    };
+    if hash_len(hash) == 0 || hash_len(mgf1_hash) == 0 {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    }
+    match &mut key.material {
+        Material::Rsa {
+            scheme: scheme @ RsaScheme::Pss(_),
+            ..
+        } => {
+            *scheme = RsaScheme::Pss(Some(PssRestriction {
+                hash,
+                mgf1_hash,
+                salt,
+            }));
+            MAL_PKEY_OK
+        }
+        _ => MAL_PKEY_INVALID_ARGUMENT,
+    }
+}
+
+/// Reports a restricted `rsa-pss` key's parameters; false for any other key.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_pss_restriction(
+    key: *const MalPkey,
+    hash: *mut u32,
+    mgf1_hash: *mut u32,
+    salt: *mut u32,
+) -> bool {
+    let Some(Material::Rsa {
+        scheme: RsaScheme::Pss(Some(restriction)),
+        ..
+    }) = (unsafe { key.as_ref() }).map(|key| &key.material)
+    else {
+        return false;
+    };
+    if hash.is_null() || mgf1_hash.is_null() || salt.is_null() {
+        return false;
+    }
+    unsafe {
+        *hash = restriction.hash;
+        *mgf1_hash = restriction.mgf1_hash;
+        *salt = restriction.salt;
+    }
+    true
+}
+
+/// ring signs 2048-bit and larger keys with SHA-2 and a digest-length PSS salt, its fastest
+/// path; the `rsa` crate signs the rest: smaller keys, SHA-1 and SHA-224, and other salts.
+#[allow(clippy::too_many_arguments)]
+fn rsa_sign(
+    public: &[u8],
+    der: &[u8],
+    pair: Option<&RsaKeyPair>,
+    hash: u32,
+    padding: u32,
+    pss_salt: i32,
+    message: &[u8],
+    rng: &SystemRandom,
+) -> Result<Vec<u8>, i32> {
+    let digest_len = hash_len(hash);
+    if digest_len == 0 || (padding != PADDING_PKCS1 && padding != PADDING_PSS) {
+        return Err(MAL_PKEY_UNSUPPORTED);
+    }
+    let salt = if padding == PADDING_PSS {
+        pss_sign_salt(pss_salt, rsa_modulus_bits(public), digest_len)?
+    } else {
+        0
+    };
+    let encoding: Option<&'static dyn signature::RsaEncoding> = match (padding, hash) {
+        (PADDING_PKCS1, HASH_SHA256) => Some(&signature::RSA_PKCS1_SHA256),
+        (PADDING_PKCS1, HASH_SHA384) => Some(&signature::RSA_PKCS1_SHA384),
+        (PADDING_PKCS1, HASH_SHA512) => Some(&signature::RSA_PKCS1_SHA512),
+        (PADDING_PSS, HASH_SHA256) if salt == digest_len => Some(&signature::RSA_PSS_SHA256),
+        (PADDING_PSS, HASH_SHA384) if salt == digest_len => Some(&signature::RSA_PSS_SHA384),
+        (PADDING_PSS, HASH_SHA512) if salt == digest_len => Some(&signature::RSA_PSS_SHA512),
+        _ => None,
+    };
+    if let (Some(pair), Some(encoding)) = (pair, encoding) {
+        let mut buffer = vec![0u8; pair.public().modulus_len()];
+        pair.sign(encoding, rng, message, &mut buffer)
+            .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+        return Ok(buffer);
+    }
+    let key = rsa::PrivateKey::from_pkcs1_der(der).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+    let digest = message_digest(hash, message).ok_or(MAL_PKEY_UNSUPPORTED)?;
+    let mut rng = SystemRng(rng.clone());
+    let signature = if padding == PADDING_PSS {
+        with_digest!(hash, D => key.sign_with_rng(&mut rng, rsa::Pss::<D>::new_with_salt(salt), &digest),
+            return Err(MAL_PKEY_UNSUPPORTED))
+    } else {
+        with_digest!(hash, D => key.sign_with_rng(&mut rng, rsa::Pkcs1v15Sign::new::<D>(), &digest),
+            return Err(MAL_PKEY_UNSUPPORTED))
+    };
+    // `pss_sign_salt` already fit the PSS encoding to the key, so the only failure left is a
+    // PKCS#1 DigestInfo too long for the modulus.
+    signature.map_err(|_| MAL_PKEY_DIGEST_TOO_BIG_FOR_RSA_KEY)
+}
+
+/// ring verifies its algorithms; the `rsa` crate verifies the rest, including PSS signatures
+/// with any salt length or with the length recovered from the signature.
+fn rsa_verify(
+    public: &[u8],
+    hash: u32,
+    padding: u32,
+    pss_salt: i32,
+    message: &[u8],
+    sig: &[u8],
+) -> Result<bool, i32> {
+    let digest_len = hash_len(hash);
+    if digest_len == 0 || (padding != PADDING_PKCS1 && padding != PADDING_PSS) {
+        return Err(MAL_PKEY_UNSUPPORTED);
+    }
+    let salt_len = match pss_salt {
+        PSS_SALT_DIGEST => Some(digest_len),
+        PSS_SALT_MAX => None,
+        explicit => Some(usize::try_from(explicit).map_err(|_| MAL_PKEY_INVALID_ARGUMENT)?),
+    };
+    let ring_pss = padding == PADDING_PSS && salt_len == Some(digest_len);
+    let large = rsa_modulus_bits(public) >= 2048;
+    let alg: Option<&'static signature::RsaParameters> = match (padding, hash, large) {
+        (PADDING_PKCS1, HASH_SHA256, true) => Some(&signature::RSA_PKCS1_2048_8192_SHA256),
+        (PADDING_PKCS1, HASH_SHA384, true) => Some(&signature::RSA_PKCS1_2048_8192_SHA384),
+        (PADDING_PKCS1, HASH_SHA512, true) => Some(&signature::RSA_PKCS1_2048_8192_SHA512),
+        (PADDING_PKCS1, HASH_SHA256, false) => {
+            Some(&signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY)
+        }
+        (PADDING_PKCS1, HASH_SHA512, false) => {
+            Some(&signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY)
+        }
+        (PADDING_PSS, HASH_SHA256, true) if ring_pss => Some(&signature::RSA_PSS_2048_8192_SHA256),
+        (PADDING_PSS, HASH_SHA384, true) if ring_pss => Some(&signature::RSA_PSS_2048_8192_SHA384),
+        (PADDING_PSS, HASH_SHA512, true) if ring_pss => Some(&signature::RSA_PSS_2048_8192_SHA512),
+        _ => None,
+    };
+    // ring's legacy table starts at 1024 bits; smaller keys fall through to the rsa crate.
+    if let Some(alg) = alg.filter(|_| rsa_modulus_bits(public) >= 1024) {
+        return Ok(UnparsedPublicKey::new(alg, public).verify(message, sig).is_ok());
+    }
+    let key = rsa_public_key(public)?;
+    let digest = message_digest(hash, message).ok_or(MAL_PKEY_UNSUPPORTED)?;
+    let valid = if padding == PADDING_PSS {
+        with_digest!(hash, D => key
+            .verify(rsa::Pss::<D> { blinded: false, digest: D::new(), salt_len }, &digest, sig)
+            .is_ok(), return Err(MAL_PKEY_UNSUPPORTED))
+    } else {
+        with_digest!(hash, D => key.verify(rsa::Pkcs1v15Sign::new::<D>(), &digest, sig).is_ok(),
+            return Err(MAL_PKEY_UNSUPPORTED))
+    };
+    Ok(valid)
+}
+
+/// Signs `message`. `pss_salt` is an explicit PSS salt length or Node's digest or max sentinel.
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_sign(
     key: *const MalPkey,
@@ -1343,31 +1791,15 @@ pub unsafe extern "C" fn mal_pkey_sign(
     let rng = SystemRandom::new();
     let signature: Vec<u8> = match &key.material {
         Material::Rsa {
-            private: Some((_, Some(pair))),
-            ..
-        } => {
-            let encoding: &'static dyn signature::RsaEncoding = match (padding, hash) {
-                (PADDING_PKCS1, HASH_SHA256) => &signature::RSA_PKCS1_SHA256,
-                (PADDING_PKCS1, HASH_SHA384) => &signature::RSA_PKCS1_SHA384,
-                (PADDING_PKCS1, HASH_SHA512) => &signature::RSA_PKCS1_SHA512,
-                (PADDING_PSS, HASH_SHA256) => &signature::RSA_PSS_SHA256,
-                (PADDING_PSS, HASH_SHA384) => &signature::RSA_PSS_SHA384,
-                (PADDING_PSS, HASH_SHA512) => &signature::RSA_PSS_SHA512,
-                _ => return MAL_PKEY_UNSUPPORTED,
-            };
-            if padding == PADDING_PSS && pss_salt != hash_len(hash) as i32 {
-                return MAL_PKEY_UNSUPPORTED;
-            }
-            let mut buffer = vec![0u8; pair.public().modulus_len()];
-            if pair.sign(encoding, &rng, message, &mut buffer).is_err() {
-                return MAL_PKEY_INVALID_KEY;
-            }
-            buffer
-        }
-        Material::Rsa {
-            private: Some((_, None)),
-            ..
-        } => return MAL_PKEY_UNSUPPORTED,
+            public,
+            private: Some((der, pair)),
+            scheme,
+        } => match pss_policy(*scheme, hash, padding, pss_salt, true)
+            .and_then(|()| rsa_sign(public, der, pair.as_ref(), hash, padding, pss_salt, message, &rng))
+        {
+            Ok(signature) => signature,
+            Err(status) => return status,
+        },
         Material::Ec {
             kind,
             point,
@@ -1383,7 +1815,7 @@ pub unsafe extern "C" fn mal_pkey_sign(
                     Err(_) => return MAL_PKEY_INVALID_KEY,
                 }
             } else {
-                let Some(digest) = sha2_digest(hash, message) else {
+                let Some(digest) = message_digest(hash, message) else {
                     return MAL_PKEY_UNSUPPORTED;
                 };
                 match ecdsa_sign_prehash(*kind, d, &digest, p1363) {
@@ -1418,11 +1850,14 @@ fn hash_len(hash: u32) -> usize {
         HASH_SHA256 => 32,
         HASH_SHA384 => 48,
         HASH_SHA512 => 64,
+        HASH_SHA1 => 20,
+        HASH_SHA224 => 28,
         _ => 0,
     }
 }
 
-/// Verifies with the public half of any key. Returns OK or BAD_SIGNATURE.
+/// Verifies with the public half of any key. Returns OK or BAD_SIGNATURE. `pss_salt` is an
+/// explicit PSS salt length or Node's digest or auto sentinel.
 #[no_mangle]
 pub unsafe extern "C" fn mal_pkey_verify(
     key: *const MalPkey,
@@ -1441,30 +1876,13 @@ pub unsafe extern "C" fn mal_pkey_verify(
     let message = unsafe { slice(message, message_len) };
     let sig = unsafe { slice(sig, sig_len) };
     let ok = match &key.material {
-        Material::Rsa { public, .. } => {
-            let bits = unsafe { mal_pkey_modulus_bits(key) };
-            let alg: &'static signature::RsaParameters = match (padding, hash, bits >= 2048) {
-                (PADDING_PKCS1, HASH_SHA256, true) => &signature::RSA_PKCS1_2048_8192_SHA256,
-                (PADDING_PKCS1, HASH_SHA384, true) => &signature::RSA_PKCS1_2048_8192_SHA384,
-                (PADDING_PKCS1, HASH_SHA512, true) => &signature::RSA_PKCS1_2048_8192_SHA512,
-                (PADDING_PKCS1, HASH_SHA256, false) => {
-                    &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY
-                }
-                (PADDING_PKCS1, HASH_SHA512, false) => {
-                    &signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY
-                }
-                (PADDING_PSS, HASH_SHA256, true) => &signature::RSA_PSS_2048_8192_SHA256,
-                (PADDING_PSS, HASH_SHA384, true) => &signature::RSA_PSS_2048_8192_SHA384,
-                (PADDING_PSS, HASH_SHA512, true) => &signature::RSA_PSS_2048_8192_SHA512,
-                _ => return MAL_PKEY_UNSUPPORTED,
-            };
-            // Negative salt lengths are Node's digest/auto sentinels.
-            if padding == PADDING_PSS && pss_salt >= 0 && pss_salt != hash_len(hash) as i32 {
-                return MAL_PKEY_UNSUPPORTED;
+        Material::Rsa { public, scheme, .. } => {
+            match pss_policy(*scheme, hash, padding, pss_salt, false)
+                .and_then(|()| rsa_verify(public, hash, padding, pss_salt, message, sig))
+            {
+                Ok(valid) => valid,
+                Err(status) => return status,
             }
-            UnparsedPublicKey::new(alg, public)
-                .verify(message, sig)
-                .is_ok()
         }
         Material::Ec { kind, point, .. } => {
             let alg = match (*kind, hash) {
@@ -1473,7 +1891,7 @@ pub unsafe extern "C" fn mal_pkey_verify(
                 (KIND_EC_P384, HASH_SHA256) => &signature::ECDSA_P384_SHA256_ASN1,
                 (KIND_EC_P384, HASH_SHA384) => &signature::ECDSA_P384_SHA384_ASN1,
                 _ => {
-                    let Some(digest) = sha2_digest(hash, message) else {
+                    let Some(digest) = message_digest(hash, message) else {
                         return MAL_PKEY_UNSUPPORTED;
                     };
                     return match ecdsa_verify_prehash(*kind, point, &digest, sig, p1363) {
@@ -1632,6 +2050,262 @@ pub unsafe extern "C" fn mal_pkey_derive(
             let status = write_out(&secret, out, cap, written);
             secret.zeroize();
             status
+        }
+        Err(status) => status,
+    }
+}
+
+/// Node's RSA_NO_PADDING and RSA_PKCS1_OAEP_PADDING.
+const PADDING_NONE: u32 = 3;
+const PADDING_OAEP: u32 = 4;
+
+const RSA_PUBLIC_ENCRYPT: u32 = 1;
+const RSA_PRIVATE_DECRYPT: u32 = 2;
+const RSA_PRIVATE_ENCRYPT: u32 = 3;
+const RSA_PUBLIC_DECRYPT: u32 = 4;
+
+fn rsa_public_key(public: &[u8]) -> Result<rsa::PublicKey, i32> {
+    let (n, e) = rsa_public_parts(public).ok_or(MAL_PKEY_INVALID_KEY)?;
+    // OpenSSL takes any modulus; the upper bound keeps public-key operations bounded.
+    rsa::PublicKey::new_with_size_limits(
+        rsa::BoxedUint::from_be_slice_vartime(n),
+        rsa::BoxedUint::from_be_slice_vartime(e),
+        1..=16384,
+    )
+    .map_err(|_| MAL_PKEY_INVALID_KEY)
+}
+
+fn rsa_private_key(material: &Material) -> Result<rsa::PrivateKey, i32> {
+    let Material::Rsa { private, .. } = material else {
+        return Err(MAL_PKEY_UNSUPPORTED);
+    };
+    let (der, _) = private.as_ref().ok_or(MAL_PKEY_NOT_PRIVATE)?;
+    rsa::PrivateKey::from_pkcs1_der(der).map_err(|_| MAL_PKEY_INVALID_KEY)
+}
+
+/// The `k`-byte big-endian encoding of a value below the modulus.
+fn rsa_octets(value: &rsa::BoxedUint, k: usize) -> Vec<u8> {
+    let bytes = Zeroizing::new(value.to_be_bytes());
+    bytes[bytes.len() - k..].to_vec()
+}
+
+/// The integer representative of a `k`-byte block, which must be below the modulus.
+fn rsa_representative(key: &impl PublicKeyParts, block: &[u8]) -> Result<rsa::BoxedUint, i32> {
+    let value = rsa::BoxedUint::from_be_slice(block, key.n_bits_precision())
+        .map_err(|_| MAL_PKEY_DATA_TOO_LARGE_FOR_MODULUS)?;
+    if &value >= key.n().as_ref() {
+        return Err(MAL_PKEY_DATA_TOO_LARGE_FOR_MODULUS);
+    }
+    Ok(value)
+}
+
+fn rsa_raw_public(key: &rsa::PublicKey, block: &[u8]) -> Result<Vec<u8>, i32> {
+    let value = rsa_representative(key, block)?;
+    let result = rsa::hazmat::rsa_encrypt(key, &value).map_err(|_| MAL_PKEY_INVALID_KEY)?;
+    Ok(rsa_octets(&result, key.size()))
+}
+
+/// The blinded private-key operation, with the CRT result checked against the public key.
+fn rsa_raw_private(key: &rsa::PrivateKey, block: &[u8]) -> Result<Vec<u8>, i32> {
+    let value = rsa_representative(key, block)?;
+    let mut rng = SystemRng(SystemRandom::new());
+    let result = rsa::hazmat::rsa_decrypt_and_check(key, Some(&mut rng), &value)
+        .map_err(|_| MAL_PKEY_INVALID_KEY)?;
+    Ok(rsa_octets(&result, key.size()))
+}
+
+/// A no-padding block: exactly the modulus length.
+fn rsa_unpadded_block(input: &[u8], k: usize) -> Result<&[u8], i32> {
+    match input.len().cmp(&k) {
+        core::cmp::Ordering::Less => Err(MAL_PKEY_DATA_TOO_SMALL_FOR_KEY_SIZE),
+        core::cmp::Ordering::Greater => Err(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE),
+        core::cmp::Ordering::Equal => Ok(input),
+    }
+}
+
+/// A ciphertext as OpenSSL reads it: a big-endian integer of at most the modulus length,
+/// left-padded to it.
+fn rsa_ciphertext(input: &[u8], k: usize) -> Result<Zeroizing<Vec<u8>>, i32> {
+    if input.is_empty() {
+        return Err(MAL_PKEY_DATA_TOO_SMALL);
+    }
+    if input.len() > k {
+        return Err(MAL_PKEY_DATA_GREATER_THAN_MOD_LEN);
+    }
+    let mut block = Zeroizing::new(vec![0u8; k]);
+    block[k - input.len()..].copy_from_slice(input);
+    Ok(block)
+}
+
+fn oaep<D: Digest + FixedOutputReset>(label: &[u8]) -> rsa::Oaep<D> {
+    if label.is_empty() {
+        rsa::Oaep::new()
+    } else {
+        rsa::Oaep::new_with_label(label.to_vec())
+    }
+}
+
+fn rsa_public_encrypt(
+    key: &rsa::PublicKey,
+    padding: u32,
+    hash: u32,
+    label: &[u8],
+    input: &[u8],
+) -> Result<Vec<u8>, i32> {
+    let k = key.size();
+    let mut rng = SystemRng(SystemRandom::new());
+    match padding {
+        PADDING_OAEP => {
+            let h = hash_len(hash);
+            if h == 0 {
+                return Err(MAL_PKEY_UNSUPPORTED);
+            }
+            if k < 2 * h + 2 || input.len() > k - 2 * h - 2 {
+                return Err(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE);
+            }
+            with_digest!(hash, D => key.encrypt(&mut rng, oaep::<D>(label), input),
+                return Err(MAL_PKEY_UNSUPPORTED))
+            .map_err(|_| MAL_PKEY_INVALID_KEY)
+        }
+        PADDING_PKCS1 => {
+            if input.len() + 11 > k {
+                return Err(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE);
+            }
+            key.encrypt(&mut rng, rsa::Pkcs1v15Encrypt, input)
+                .map_err(|_| MAL_PKEY_INVALID_KEY)
+        }
+        PADDING_NONE => rsa_raw_public(key, rsa_unpadded_block(input, k)?),
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+/// PKCS#1 v1.5 decryption uses the `rsa` crate's implicit rejection (the
+/// draft-irtf-cfrg-rsa-guidance construction OpenSSL also implements): invalid padding yields
+/// a synthetic message derived from the key and ciphertext instead of an error, so padding
+/// validity never leaks through errors or timing.
+fn rsa_private_decrypt(
+    key: &rsa::PrivateKey,
+    padding: u32,
+    hash: u32,
+    label: &[u8],
+    input: &[u8],
+) -> Result<Vec<u8>, i32> {
+    let k = key.size();
+    let block = rsa_ciphertext(input, k)?;
+    rsa_representative(key, &block)?;
+    let mut rng = SystemRng(SystemRandom::new());
+    match padding {
+        PADDING_OAEP => {
+            let h = hash_len(hash);
+            if h == 0 {
+                return Err(MAL_PKEY_UNSUPPORTED);
+            }
+            if k < 2 * h + 2 {
+                return Err(MAL_PKEY_OAEP_DECODING_ERROR);
+            }
+            with_digest!(hash, D => key.decrypt_blinded(&mut rng, oaep::<D>(label), &block),
+                return Err(MAL_PKEY_UNSUPPORTED))
+            .map_err(|_| MAL_PKEY_OAEP_DECODING_ERROR)
+        }
+        PADDING_PKCS1 => key
+            .decrypt_blinded(&mut rng, rsa::Pkcs1v15Encrypt, &block)
+            .map_err(|_| MAL_PKEY_INVALID_KEY),
+        PADDING_NONE => rsa_raw_private(key, &block),
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+/// PKCS#1 type-1 padding without a DigestInfo, as OpenSSL's RSA_private_encrypt applies it.
+fn rsa_private_encrypt(key: &rsa::PrivateKey, padding: u32, input: &[u8]) -> Result<Vec<u8>, i32> {
+    let k = key.size();
+    match padding {
+        PADDING_PKCS1 => {
+            if input.len() + 11 > k {
+                return Err(MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE);
+            }
+            let mut block = Zeroizing::new(vec![0xffu8; k]);
+            block[0] = 0;
+            block[1] = 1;
+            block[k - input.len() - 1] = 0;
+            block[k - input.len()..].copy_from_slice(input);
+            rsa_raw_private(key, &block)
+        }
+        PADDING_NONE => rsa_raw_private(key, rsa_unpadded_block(input, k)?),
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+/// Recovers a type-1 block, reporting the first defect in the order OpenSSL's
+/// RSA_padding_check_PKCS1_type_1 checks them. Public data only, so this need not be
+/// constant-time.
+fn rsa_public_decrypt(key: &rsa::PublicKey, padding: u32, input: &[u8]) -> Result<Vec<u8>, i32> {
+    let k = key.size();
+    let block = rsa_ciphertext(input, k)?;
+    let em = rsa_raw_public(key, &block)?;
+    match padding {
+        PADDING_NONE => Ok(em),
+        PADDING_PKCS1 => {
+            if k < 11 || em[0] != 0 {
+                return Err(MAL_PKEY_INVALID_PADDING);
+            }
+            if em[1] != 1 {
+                return Err(MAL_PKEY_BLOCK_TYPE_IS_NOT_01);
+            }
+            let fill = em[2..].iter().take_while(|&&b| b == 0xff).count();
+            match em.get(2 + fill) {
+                None => Err(MAL_PKEY_NULL_BEFORE_BLOCK_MISSING),
+                Some(0) if fill < 8 => Err(MAL_PKEY_BAD_PAD_BYTE_COUNT),
+                Some(0) => Ok(em[3 + fill..].to_vec()),
+                Some(_) => Err(MAL_PKEY_BAD_FIXED_HEADER_DECRYPT),
+            }
+        }
+        _ => Err(MAL_PKEY_UNSUPPORTED),
+    }
+}
+
+/// node:crypto's publicEncrypt, privateDecrypt, privateEncrypt and publicDecrypt over an RSA
+/// key. The output never exceeds the modulus length; decrypted output is zeroized once copied.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_rsa_crypt(
+    key: *const MalPkey,
+    operation: u32,
+    padding: u32,
+    oaep_hash: u32,
+    label: *const u8,
+    label_len: usize,
+    input: *const u8,
+    input_len: usize,
+    out: *mut u8,
+    cap: usize,
+    written: *mut usize,
+) -> i32 {
+    let Some(key) = (unsafe { key.as_ref() }) else {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    };
+    let Material::Rsa { public, scheme, .. } = &key.material else {
+        return MAL_PKEY_UNSUPPORTED;
+    };
+    if *scheme != RsaScheme::Any {
+        return MAL_PKEY_KEY_TYPE_NOT_SUPPORTED;
+    }
+    let label = unsafe { slice(label, label_len) };
+    let input = unsafe { slice(input, input_len) };
+    let result = match operation {
+        RSA_PUBLIC_ENCRYPT => rsa_public_key(public)
+            .and_then(|key| rsa_public_encrypt(&key, padding, oaep_hash, label, input)),
+        RSA_PUBLIC_DECRYPT => {
+            rsa_public_key(public).and_then(|key| rsa_public_decrypt(&key, padding, input))
+        }
+        RSA_PRIVATE_DECRYPT => rsa_private_key(&key.material)
+            .and_then(|key| rsa_private_decrypt(&key, padding, oaep_hash, label, input)),
+        RSA_PRIVATE_ENCRYPT => rsa_private_key(&key.material)
+            .and_then(|key| rsa_private_encrypt(&key, padding, input)),
+        _ => Err(MAL_PKEY_INVALID_ARGUMENT),
+    };
+    match result {
+        Ok(bytes) => {
+            let bytes = Zeroizing::new(bytes);
+            write_out(&bytes, out, cap, written)
         }
         Err(status) => status,
     }

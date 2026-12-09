@@ -33,6 +33,28 @@ enum {
     MAL_PKEY_INVALID_ARGUMENT = 7,
     MAL_PKEY_BAD_DECRYPT = 8,
     MAL_PKEY_PASSPHRASE_REQUIRED = 9,
+    /* RSA failures, one per OpenSSL reason node:crypto reports. */
+    MAL_PKEY_DATA_TOO_LARGE_FOR_KEY_SIZE = 10,
+    MAL_PKEY_DATA_TOO_SMALL_FOR_KEY_SIZE = 11,
+    MAL_PKEY_DATA_TOO_LARGE_FOR_MODULUS = 12,
+    MAL_PKEY_DATA_GREATER_THAN_MOD_LEN = 13,
+    MAL_PKEY_DATA_TOO_SMALL = 14,
+    MAL_PKEY_OAEP_DECODING_ERROR = 15,
+    MAL_PKEY_INVALID_PADDING = 16,
+    MAL_PKEY_BLOCK_TYPE_IS_NOT_01 = 17,
+    MAL_PKEY_BAD_FIXED_HEADER_DECRYPT = 18,
+    MAL_PKEY_NULL_BEFORE_BLOCK_MISSING = 19,
+    MAL_PKEY_BAD_PAD_BYTE_COUNT = 20,
+    MAL_PKEY_DIGEST_TOO_BIG_FOR_RSA_KEY = 21,
+    /* An RSA modulus under 512 bits, OpenSSL's generation minimum. */
+    MAL_PKEY_KEY_SIZE_TOO_SMALL = 22,
+    /* An rsa-pss key used without PSS, with another hash, a shorter or automatic signing salt
+     * length, or for encryption. */
+    MAL_PKEY_ILLEGAL_PADDING_MODE = 23,
+    MAL_PKEY_DIGEST_NOT_ALLOWED = 24,
+    MAL_PKEY_PSS_SALT_TOO_SMALL = 25,
+    MAL_PKEY_KEY_TYPE_NOT_SUPPORTED = 26,
+    MAL_PKEY_INVALID_SALT_LENGTH = 27,
 };
 
 enum {
@@ -43,12 +65,22 @@ enum {
     MAL_PKEY_EC_P521 = 5,
     MAL_PKEY_EC_SECP256K1 = 6,
     MAL_PKEY_X25519 = 7,
+    /* An rsa-pss key: RSA limited to PSS signatures (RFC 4055). */
+    MAL_PKEY_RSA_PSS = 8,
 };
 enum { MAL_PKEY_FORMAT_PEM = 0, MAL_PKEY_FORMAT_DER = 1 };
 enum { MAL_PKEY_TYPE_PKCS1 = 1, MAL_PKEY_TYPE_PKCS8 = 2, MAL_PKEY_TYPE_SPKI = 3, MAL_PKEY_TYPE_SEC1 = 4 };
-enum { MAL_PKEY_HASH_NONE = 0, MAL_PKEY_HASH_SHA256 = 1, MAL_PKEY_HASH_SHA384 = 2, MAL_PKEY_HASH_SHA512 = 3 };
-/* Node's RSA_PKCS1_PADDING and RSA_PKCS1_PSS_PADDING values. */
-enum { MAL_PKEY_PADDING_PKCS1 = 1, MAL_PKEY_PADDING_PSS = 6 };
+enum {
+    MAL_PKEY_HASH_NONE = 0,
+    MAL_PKEY_HASH_SHA256 = 1,
+    MAL_PKEY_HASH_SHA384 = 2,
+    MAL_PKEY_HASH_SHA512 = 3,
+    MAL_PKEY_HASH_SHA1 = 4,
+    MAL_PKEY_HASH_SHA224 = 5,
+};
+/* Node's RSA_PKCS1_PADDING, RSA_NO_PADDING, RSA_PKCS1_OAEP_PADDING and RSA_PKCS1_PSS_PADDING values. */
+enum { MAL_PKEY_PADDING_PKCS1 = 1, MAL_PKEY_PADDING_NONE = 3, MAL_PKEY_PADDING_OAEP = 4, MAL_PKEY_PADDING_PSS = 6 };
+enum { MAL_PKEY_PUBLIC_ENCRYPT = 1, MAL_PKEY_PRIVATE_DECRYPT = 2, MAL_PKEY_PRIVATE_ENCRYPT = 3, MAL_PKEY_PUBLIC_DECRYPT = 4 };
 
 typedef struct MalPkey MalPkey;
 
@@ -73,6 +105,10 @@ int32_t mal_pkey_jwk_field(const MalPkey *key, uint32_t field, uint8_t *out, siz
 int32_t mal_pkey_export(const MalPkey *key, uint32_t format, uint32_t type, bool private_key, uint8_t *out,
     size_t cap, size_t *written);
 bool mal_pkey_equals(const MalPkey *a, const MalPkey *b);
+/* Restricts an rsa-pss key to one hash, MGF1 hash and minimum salt length, which its SPKI and
+ * PKCS#8 encodings then carry. */
+int32_t mal_pkey_restrict_pss(MalPkey *key, uint32_t hash, uint32_t mgf1_hash, uint32_t salt);
+bool mal_pkey_pss_restriction(const MalPkey *key, uint32_t *hash, uint32_t *mgf1_hash, uint32_t *salt);
 
 /* ECDH (the x-coordinate, as wide as the field) or X25519 between a private key and a
  * public key of the same kind: MAL_PKEY_INVALID_ARGUMENT for different kinds, and
@@ -80,12 +116,22 @@ bool mal_pkey_equals(const MalPkey *a, const MalPkey *b);
 int32_t mal_pkey_derive(const MalPkey *private_key, const MalPkey *public_key, uint8_t *out, size_t cap,
     size_t *written);
 
-/* PSS salt lengths other than the digest length are MAL_PKEY_UNSUPPORTED (ring's limit);
- * verify treats negative salt lengths as Node's digest/auto sentinels. */
+/* `pss_salt` is an explicit PSS salt length or one of Node's sentinels: -1 for the digest length,
+ * -2 for the longest salt the key allows when signing and for a recovered length when verifying. */
 int32_t mal_pkey_sign(const MalPkey *key, uint32_t hash, uint32_t padding, int32_t pss_salt, bool p1363,
     const uint8_t *message, size_t message_len, uint8_t *out, size_t cap, size_t *written);
 int32_t mal_pkey_verify(const MalPkey *key, uint32_t hash, uint32_t padding, int32_t pss_salt, bool p1363,
     const uint8_t *message, size_t message_len, const uint8_t *sig, size_t sig_len);
+
+/* node:crypto's publicEncrypt, privateDecrypt, privateEncrypt and publicDecrypt on an RSA key; a
+ * public operation also takes a private key. `oaep_hash` and the label apply to OAEP padding.
+ * Every padding but OAEP and PKCS#1 v1.5 decryption is deterministic. The output is at most the
+ * modulus length, so a buffer of (mal_pkey_modulus_bits + 7) / 8 bytes always suffices; a
+ * non-RSA key is MAL_PKEY_UNSUPPORTED. PKCS#1 v1.5 decryption never reports bad padding: it
+ * returns a synthetic message (implicit rejection, as OpenSSL does). */
+int32_t mal_pkey_rsa_crypt(const MalPkey *key, uint32_t operation, uint32_t padding, uint32_t oaep_hash,
+    const uint8_t *label, size_t label_len, const uint8_t *input, size_t input_len, uint8_t *out, size_t cap,
+    size_t *written);
 
 #ifdef __cplusplus
 }

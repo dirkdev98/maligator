@@ -2138,7 +2138,17 @@ const crypto = exportsWithContracts(
 		selected("return", { kind: "random-int", argument: 0 }, NUMBER | UNDEFINED),
 		"randomInt",
 	],
-	[returned(OBJECT, "Uint8Array"), "argon2Sync", "pbkdf2Sync", "scryptSync", "sign"],
+	[
+		returned(OBJECT, "Uint8Array"),
+		"argon2Sync",
+		"pbkdf2Sync",
+		"privateDecrypt",
+		"privateEncrypt",
+		"publicDecrypt",
+		"publicEncrypt",
+		"scryptSync",
+		"sign",
+	],
 	[
 		returned(OBJECT),
 		"hkdfSync",
@@ -2151,7 +2161,6 @@ const crypto = exportsWithContracts(
 	[
 		neverReturns("The native entry is a compatibility stub or an abstract constructor."),
 		"KeyObject",
-		"publicEncrypt",
 	],
 	[
 		callback,

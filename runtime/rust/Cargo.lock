@@ -1130,6 +1130,7 @@ dependencies = [
  "rsa",
  "rust-argon2",
  "rustls",
+ "sha1",
  "sha2",
  "temporal_capi",
  "temporal_rs",

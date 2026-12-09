@@ -203,6 +203,8 @@ tests/native/webcrypto-secret-keys.test.ts
 tests/native/webcrypto-wrap-keys.test.ts
 tests/native/webcrypto-ecdh.test.ts
 tests/native/node-crypto-ecdh.test.ts
+tests/native/webcrypto-rsa-oaep.test.ts
+tests/native/node-crypto-rsa.test.ts
 tests/native/node-crypto-differential.test.ts
 tests/native/node-crypto-start-failure.test.ts
 tests/native/node-crypto.test.ts

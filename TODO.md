@@ -1214,12 +1214,10 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       once its compiled size allows adding it to every program that imports
       `node:module`; until then those calls report it as missing.
 
-- [ ] crypto: RSA-PSS key generation, RSA generation outside 1024..8192 bits,
-      signing with RSA keys ring cannot represent, legacy encrypted PEM, encrypted
-      private-key export, RSA-PSS salt lengths other than the digest length,
-      publicEncrypt, finite-field DiffieHellman, the OpenSSL curves getCurves leaves
-      out (brainpool, X448, Ed448) and Cipheriv as Transform streams.
-      The rest of WebCrypto: RSA-OAEP (also as a wrapKey and unwrapKey algorithm).
+- [ ] crypto: RSA keys above 8192 bits, signing with rsa-pss keys whose MGF1 hash
+      differs from the message hash, legacy encrypted PEM, encrypted private-key
+      export, finite-field DiffieHellman, the OpenSSL curves getCurves leaves out
+      (brainpool, X448, Ed448) and Cipheriv as Transform streams.
 
 - [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
