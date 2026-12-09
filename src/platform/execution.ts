@@ -99,7 +99,6 @@ export function resolveExecution(
 export function executionTarget(triple: string): ExecutionTarget {
 	const targets: Record<string, ExecutionTarget> = {
 		"aarch64-apple-darwin": { platform: "darwin", arch: "arm64", triple },
-		"x86_64-apple-darwin": { platform: "darwin", arch: "x64", triple },
 		"aarch64-unknown-linux-gnu": { platform: "linux", arch: "arm64", triple },
 		"x86_64-unknown-linux-gnu": { platform: "linux", arch: "x64", triple },
 		"wasm32-wasip1": { platform: "wasi", arch: "wasm32", triple },

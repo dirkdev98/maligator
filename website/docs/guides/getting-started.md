@@ -1,6 +1,6 @@
 Install the CLI, initialize a project, and run its entry point. The npm launcher needs Node.js 20 or newer. The installed native CLI and the executables it produces do not need Node.js.
 
-Prebuilt packages cover macOS 15 or newer and glibc-based Linux on arm64 and x64.
+Prebuilt packages cover macOS 15 or newer on Apple silicon and glibc-based Linux on arm64 and x64.
 
 ## Install the CLI
 

@@ -4,7 +4,6 @@ Maligator ships as numbered alpha prereleases on npm. `@maligator/cli` is a smal
 Node.js launcher with exact-version optional dependencies on the native packages:
 
 - `@maligator/cli-darwin-arm64`
-- `@maligator/cli-darwin-x64`
 - `@maligator/cli-linux-arm64`
 - `@maligator/cli-linux-x64`
 
@@ -39,7 +38,7 @@ crate has no license text; a crate that publishes none gets its repository's
 `LICENSE` under `runtime/vendor/crate-licenses`.
 
 The `Prepare release packages` GitHub Actions workflow is the preferred packaging
-path. Dispatch it on the exact release commit. It cross-builds each of the four
+path. Dispatch it on the exact release commit. It cross-builds each of the three
 targets in its own macOS ARM job, including the development runtime archives and
 runner for its platform package. It assembles and packs them in one workspace.
 
@@ -126,7 +125,7 @@ permission. The CLI equivalent for each package is:
 npm trust github @maligator/cli --repo dirkdev98/maligator --file npm-release.yml --allow-publish --yes
 ```
 
-Repeat that command for the four `@maligator/cli-<platform>-<arch>` packages listed
+Repeat that command for the three `@maligator/cli-<platform>-<arch>` packages listed
 above. npm protects this one-time trust change with 2FA; subsequent workflow
 publishes use short-lived OIDC credentials and require neither an npm token nor an
 OTP.

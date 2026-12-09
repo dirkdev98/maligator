@@ -127,13 +127,6 @@ const targets = [
 		packedSizeBudget: 84 * MEBIBYTE,
 	},
 	{
-		rust: "x86_64-apple-darwin",
-		platform: "darwin",
-		arch: "x64",
-		packageName: "@maligator/cli-darwin-x64",
-		packedSizeBudget: 116 * MEBIBYTE,
-	},
-	{
 		rust: "aarch64-unknown-linux-gnu",
 		platform: "linux",
 		arch: "arm64",

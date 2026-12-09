@@ -185,7 +185,6 @@ describe("release targets", () => {
 		expect(selectReleaseTargetTriples([])).toEqual(["aarch64-apple-darwin"]);
 		expect(selectReleaseTargetTriples(["--all-targets"])).toEqual([
 			"aarch64-apple-darwin",
-			"x86_64-apple-darwin",
 			"aarch64-unknown-linux-gnu",
 			"x86_64-unknown-linux-gnu",
 		]);

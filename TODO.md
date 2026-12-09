@@ -28,7 +28,7 @@ themselves commit the project to optimizing every API.
 ## Beta blockers
 
 - [ ] Compile every release target with its clang profiles. The release workflow
-      cross-builds all four targets through Zig on one macOS ARM runner, and Zig ships
+      cross-builds all three targets through Zig on one macOS ARM runner, and Zig ships
       no `llvm-profdata`, so every release CLI compiles without the runtime profile and
       without a profile of its own. Build each target on a runner of its platform,
       which the profile workflow already trains on, or give `--target` builds an

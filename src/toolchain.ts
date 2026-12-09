@@ -171,11 +171,6 @@ const ZIG_CROSS_TARGETS: Record<string, Omit<ZigCrossTarget, "rustTarget">> = {
 		platform: "darwin",
 		arch: "arm64",
 	},
-	"x86_64-apple-darwin": {
-		zigTarget: "x86_64-macos",
-		platform: "darwin",
-		arch: "x64",
-	},
 	"aarch64-unknown-linux-gnu": {
 		zigTarget: "aarch64-linux-gnu",
 		platform: "linux",

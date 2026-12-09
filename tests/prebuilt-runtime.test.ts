@@ -25,6 +25,7 @@ import {
 	runtimeReleaseArchiveIdentity,
 } from "../src/runtime-build.ts";
 import { ensureRustArtifacts } from "../src/rust-build.ts";
+import { SUPPORTED_ZIG_CROSS_TARGETS } from "../src/toolchain.ts";
 import type { Toolchain } from "../src/toolchain.ts";
 
 const macTarget = "aarch64-apple-darwin";
@@ -187,7 +188,10 @@ describe("prebuilt runtime archives", () => {
 	it("builds locally when the package declares a different target", () => {
 		const context = fixtureContext("consumer");
 		const identity = runtimeReleaseArchiveIdentity(context);
-		stageRelease({ ...identity, target: "x86_64-apple-darwin" });
+		const otherTarget = SUPPORTED_ZIG_CROSS_TARGETS.find(
+			(target) => target !== identity.target,
+		)!;
+		stageRelease({ ...identity, target: otherTarget });
 		expect(() => ensureNativeArtifacts(context)).toThrow(localBuild);
 	});
 

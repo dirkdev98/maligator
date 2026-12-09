@@ -110,8 +110,8 @@ full requirements and cross-compilation instructions.
 
 ## Alpha support
 
-Native packages cover macOS and glibc-based Linux on arm64 and x64. Windows is not
-supported.
+Native packages cover macOS on Apple silicon and glibc-based Linux on arm64 and x64.
+Windows is not supported.
 
 There is no source-build fallback for the CLI package. The alpha binaries are
 unsigned, and macOS binaries are not notarized. APIs, configuration, and supported

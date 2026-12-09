@@ -7,7 +7,6 @@ import { dirname, resolve } from "node:path";
 /** @type {Record<string, string>} */
 const packages = {
 	"darwin-arm64": "@maligator/cli-darwin-arm64",
-	"darwin-x64": "@maligator/cli-darwin-x64",
 	"linux-arm64": "@maligator/cli-linux-arm64",
 	"linux-x64": "@maligator/cli-linux-x64",
 };
@@ -17,7 +16,7 @@ const packageName = packages[platform];
 if (packageName === undefined) {
 	console.error(
 		`Maligator does not provide a binary for ${platform}. ` +
-			"Supported platforms are macOS and Linux on arm64 and x64.",
+			"Supported platforms are macOS on arm64 and Linux on arm64 and x64.",
 	);
 	process.exit(1);
 }
