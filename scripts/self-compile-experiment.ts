@@ -272,6 +272,7 @@ async function captureCompiler(options: Options): Promise<void> {
 		const built = buildNativeProgramImageResult(image, {
 			name: "self-compile-experiment",
 			config: SELF_COMPILE_CONFIG,
+			production: true,
 			compiled: true,
 			translationUnits: true,
 			environment: cleanEnvironment(),

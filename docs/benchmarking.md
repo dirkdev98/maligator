@@ -210,7 +210,7 @@ ES module through the probed production native plan across the closed/open x
 compiled/interpreted matrix and records the exact compiler, target, optimization
 flags, LTO, and strip decisions in its snapshot. The HTTP family runs the fully
 closed compiled bare and Express servers. `--full` adds the slower fully closed
-self-compile family.
+self-compile family, built with the production native plan like the release CLI.
 
 Every classified metric reports the paired median change and a bootstrapped 95%
 confidence interval. Wall time and throughput have no minimum effect size: a
@@ -509,8 +509,9 @@ npm run bench:self-compile-experiment -- capture .cache/compiler-candidate
 npm run bench:self-compile-experiment -- compare .cache/compiler-base .cache/compiler-candidate --output .cache/compiler-pairs --workload parser --pairs 5 --budget-seconds 600 --plan=json
 ```
 
-Remove `--plan=json` to execute. Select `--workload shape` or `--workload full`
-for larger inputs, and `--host node` for a separate Node-hosted comparison.
+Remove `--plan=json` to execute. Each capture builds a production compiler. Select
+`--workload shape` or `--workload full` for larger inputs, and `--host node` for a
+separate Node-hosted comparison.
 Pass `--bun /absolute/path/bun` to check and time Bun against the same frozen
 Node oracle. The report records the executable digest and version; each reference
 is one process observation, separate from the alternating native pairs.
