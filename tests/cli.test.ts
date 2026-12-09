@@ -200,9 +200,23 @@ describe("parseCliArgs", () => {
 		expect(
 			parseCliArgs(["build", "app.ts", "--production", "--pgo", "profiles"]),
 		).toMatchObject({ pgo: { kind: "use", path: "profiles" } });
+		expect(
+			parseCliArgs([
+				"build",
+				"app.ts",
+				"--production",
+				"--pgo",
+				"profiles",
+				"--target",
+				"aarch64-unknown-linux-gnu",
+			]),
+		).toMatchObject({
+			pgo: { kind: "use", path: "profiles" },
+			target: "aarch64-unknown-linux-gnu",
+		});
 	});
 
-	it("rejects profile-guided builds other than one kind of host production build", () => {
+	it("rejects profile-guided builds other than one kind of production build", () => {
 		expect(() => parseCliArgs(["build", "app.ts", "--pgo", "profiles"])).toThrow(
 			"requires --production",
 		);

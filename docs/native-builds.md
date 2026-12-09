@@ -121,7 +121,8 @@ Production builds compile the handwritten runtime with clang profile-guided
 optimization. `runtime/profile/runtime.proftext` holds counts from the benchmark
 programs in LLVM's text format, which every LLVM release reads. A build converts it
 with the `llvm-profdata` of the selected clang's release, checks that the runtime's
-compiler reads the result, and caches both outcomes. Without such a tool, or when
+compiler reads the result, and caches both outcomes. A Zig cross build looks for the
+`llvm-profdata` of the LLVM release Zig bundles, such as `llvm-profdata-22`. Without such a tool, or when
 the check fails, the runtime compiles as it would without a profile; `doctor` lists
 the missing tool.
 

@@ -623,8 +623,9 @@ function compile(
 }
 
 /**
- * The `llvm-profdata` of the selected clang's LLVM release. A compiler rejects indexed
- * profiles in a newer format than its own, so a tool from another release is skipped.
+ * The `llvm-profdata` of the selected clang's LLVM release, which for Zig is the release
+ * Zig bundles. A compiler rejects indexed profiles in a newer format than its own, so
+ * a tool from another release is skipped.
  */
 function inspectProfdata(
 	cc: ToolExecutable,
@@ -645,6 +646,26 @@ function inspectProfdata(
 			return { path: executable, version: version[0] };
 	}
 	return undefined;
+}
+
+function selectProfdata(
+	cc: ToolExecutable,
+	clangMajor: string,
+	searchPath: string,
+	rootDir: string,
+	env: NodeJS.ProcessEnv,
+	tools: Partial<ToolchainTools>,
+	issues: Array<ToolchainIssue>,
+): void {
+	const profdata = inspectProfdata(cc, clangMajor, searchPath, rootDir, env);
+	if (profdata === undefined)
+		addMissingIssue(
+			issues,
+			"profdata",
+			`llvm-profdata ${clangMajor} was not found; production builds compile the runtime without its training profile`,
+			false,
+		);
+	else tools.profdata = profdata;
 }
 
 function lldCandidates(
@@ -1104,6 +1125,10 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				version: `zig objcopy ${zig.version}`,
 				args: ["objcopy"],
 			};
+			const zigClang = run(zig.path, ["cc", "--version"], { cwd: rootDir, env });
+			const clangMajor = zigClang.ok ? clangMajorVersion(zigClang.stdout) : undefined;
+			if (clangMajor !== undefined)
+				selectProfdata(tools.cc, clangMajor, searchPath, rootDir, env, tools, issues);
 		}
 	} else {
 		let appleDeveloperTools: boolean | undefined;
@@ -1166,17 +1191,8 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 			addMissingIssue(issues, "strip", "symbol stripping is unavailable", false);
 		else tools.strip = strip;
 
-		if (cc !== undefined && clangMajor !== undefined) {
-			const profdata = inspectProfdata(cc, clangMajor, searchPath, rootDir, env);
-			if (profdata === undefined)
-				addMissingIssue(
-					issues,
-					"profdata",
-					`llvm-profdata ${clangMajor} was not found; production builds compile the runtime without its training profile`,
-					false,
-				);
-			else tools.profdata = profdata;
-		}
+		if (cc !== undefined && clangMajor !== undefined)
+			selectProfdata(cc, clangMajor, searchPath, rootDir, env, tools, issues);
 	}
 
 	const cc = tools.cc;

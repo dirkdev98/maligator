@@ -172,6 +172,7 @@ function createFakeToolchain(
 		thinLto?: boolean;
 		strip?: boolean;
 		lldThinLtoCache?: boolean;
+		zigClangVersion?: string;
 	} = {},
 ): FakeToolchain {
 	const root = mkdtempSync(path.join(os.tmpdir(), "mal-toolchain-"));
@@ -211,7 +212,7 @@ if [ "$1" = "version" ]; then printf '%s\\n' "0.15.2"; exit 0; fi
 subcommand="$1"
 shift
 if [ "$subcommand" = "cc" ] || [ "$subcommand" = "c++" ]; then
-	if [ "$1" = "-target" ]; then zig_target="$2"; shift 2; fi
+${options.zigClangVersion === undefined ? "" : `	if [ "$1" = "--version" ]; then printf '%s\\n' 'clang version ${options.zigClangVersion}'; exit 0; fi\n`}	if [ "$1" = "-target" ]; then zig_target="$2"; shift 2; fi
 	if [ "$1" = "-dumpmachine" ]; then printf '%s\\n' "$zig_target"; exit 0; fi
 	out=''
 	preprocess=''
@@ -569,9 +570,13 @@ describe("production toolchain selection", () => {
  * text profile in a minimal runtime. `buildBinary` compiles two generated units.
  */
 function createProfilingToolchain(
-	options: { compilerReadsProfile?: boolean; profdataVersion?: string } = {},
+	options: {
+		compilerReadsProfile?: boolean;
+		profdataVersion?: string;
+		target?: string;
+	} = {},
 ) {
-	const fake = createFakeToolchain();
+	const fake = createFakeToolchain({ zigClangVersion: "23.0.0" });
 	executable(
 		path.join(fake.bin, "fake-cc"),
 		`${options.compilerReadsProfile === false ? 'case " $* " in *" -fprofile-instr-use="*) exit 1;; esac\n' : ""}${compilerScript("clang version 23.0.0", fake.logPath)}`,
@@ -593,6 +598,7 @@ printf 'indexed' > "$out"
 		env: fake.env,
 		needsCxx: false,
 		platform: "linux",
+		target: options.target,
 	}).toolchain!;
 	return {
 		build: (environment: NodeJS.ProcessEnv = {}, production = true) =>
@@ -774,6 +780,21 @@ describe("clang profiles", () => {
 			const compiles = profiling.runtimeObjectCompiles();
 			expect(compiles.length).toBeGreaterThan(0);
 			expect(compiles.join("\n")).not.toContain("-fprofile-instr");
+		} finally {
+			profiling.dispose();
+		}
+	});
+
+	it("compiles Zig cross builds with the llvm-profdata of Zig's LLVM release", () => {
+		const profiling = createProfilingToolchain({ target: "x86_64-unknown-linux-gnu" });
+		try {
+			profiling.build();
+			const compiles = profiling.runtimeObjectCompiles();
+			expect(compiles.length).toBeGreaterThan(0);
+			for (const line of compiles) {
+				expect(line).toContain("zig cc -target x86_64-linux-gnu");
+				expect(profileUsedBy(line)).toBe("indexed");
+			}
 		} finally {
 			profiling.dispose();
 		}

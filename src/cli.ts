@@ -733,8 +733,8 @@ function parseBuild(args: Array<string>): CliCommand {
 		throw new CliUsageError(
 			`build ${command.pgo.kind === "generate" ? "--pgo-generate" : "--pgo"} requires --production`,
 		);
-	if (command.pgo !== undefined && command.target !== undefined)
-		throw new CliUsageError("profile-guided builds compile for the host; drop --target");
+	if (command.pgo?.kind === "generate" && command.target !== undefined)
+		throw new CliUsageError("training builds run on the host; drop --target");
 	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))
 		throw new CliUsageError(
 			"parallel build compilation requires --production without --profile",

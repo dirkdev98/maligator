@@ -56,7 +56,7 @@ maligator build --production --pgo profiles --artifact dist/my-app
 
 The instrumented executable writes its counts when it exits normally, including through `process.exit`. A process killed by a signal writes nothing, so give a server a `SIGTERM` handler that calls `process.exit`. Each process writes its own file under the `%p` pattern.
 
-`--pgo` takes a profile file or a directory, and merges every `.profraw`, `.profdata` and `.proftext` file in it with the `llvm-profdata` of the selected clang. `maligator doctor` reports when that tool is missing; a profile the compiler cannot read fails the build. The profile covers the runtime and your compiled code, and replaces the profile the runtime ships with. Code changed since training keeps the compiler's usual heuristics, so retrain when its hot paths change. Profile-guided builds compile for the host only.
+`--pgo` takes a profile file or a directory, and merges every `.profraw`, `.profdata` and `.proftext` file in it with the `llvm-profdata` of the selected clang. `maligator doctor` reports when that tool is missing; a profile the compiler cannot read fails the build. The profile covers the runtime and your compiled code, and replaces the profile the runtime ships with. Code changed since training keeps the compiler's usual heuristics, so retrain when its hot paths change. Training builds run on the host, so `--pgo-generate` refuses `--target`. A `--target` build reads a profile with the `llvm-profdata` of the LLVM release Zig bundles, which `maligator doctor --target <triple>` names.
 
 ## Bound worker-image compilation
 
