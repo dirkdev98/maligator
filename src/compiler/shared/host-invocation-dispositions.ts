@@ -1190,6 +1190,8 @@ const memberGroups: ReadonlyArray<
 		"digest",
 		"deriveBits",
 		"deriveKey",
+		"wrapKey",
+		"unwrapKey",
 		"encrypt",
 		"decrypt",
 		"sign",

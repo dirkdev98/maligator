@@ -48,6 +48,14 @@ int32_t mal_cipher_get_tag(const MalCipher *cipher, uint8_t *out, size_t len);
 /* Before a decrypting final: the expected tag; a shorter tag checks its prefix. */
 int32_t mal_cipher_set_tag(MalCipher *cipher, const uint8_t *tag, size_t len);
 
+/* RFC 3394 AES key wrap (WebCrypto AES-KW). Wrapping takes a multiple of 8 bytes, at
+ * least 16, and writes input_len + 8 bytes; unwrapping writes input_len - 8 bytes and
+ * returns MAL_CIPHER_AUTH_FAILED, with `out` cleared, when the integrity check fails. */
+int32_t mal_aes_key_wrap(const uint8_t *key, size_t key_len, const uint8_t *input, size_t input_len,
+    uint8_t *out);
+int32_t mal_aes_key_unwrap(const uint8_t *key, size_t key_len, const uint8_t *input, size_t input_len,
+    uint8_t *out);
+
 #ifdef __cplusplus
 }
 #endif

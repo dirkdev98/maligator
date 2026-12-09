@@ -23,7 +23,9 @@
 #include <arm_neon.h>
 #endif
 #include "builtin_data_view.h"
+#include "builtin_json.h"
 #include "builtin_math.h"
+#include "builtin_promise.h"
 #include "function_object.h"
 #include "gc.h"
 #include "entropy.h"
@@ -3665,7 +3667,7 @@ static bool crypto_web_key_extractable(MalValue key) {
 
 static const struct { const char *name; u8 tag; } CRYPTO_WEB_SECRET_ALGORITHMS[] = {
     {"AES-GCM", CRYPTO_WEB_AES_GCM}, {"AES-CBC", CRYPTO_WEB_AES_CBC}, {"AES-CTR", CRYPTO_WEB_AES_CTR},
-    {"HMAC", CRYPTO_WEB_HMAC}, {"PBKDF2", CRYPTO_WEB_PBKDF2},
+    {"AES-KW", CRYPTO_WEB_AES_KW}, {"HMAC", CRYPTO_WEB_HMAC}, {"PBKDF2", CRYPTO_WEB_PBKDF2},
     {"HKDF", CRYPTO_WEB_HKDF},
 };
 
@@ -3691,12 +3693,6 @@ static const char *crypto_web_secret_name(u8 tag) {
 static bool crypto_web_is_aes(u8 tag) {
     return tag == CRYPTO_WEB_AES_GCM || tag == CRYPTO_WEB_AES_CBC || tag == CRYPTO_WEB_AES_CTR
         || tag == CRYPTO_WEB_AES_KW;
-}
-
-/* The AES modes encrypt and decrypt accept; AES-KW only wraps keys. */
-static u8 crypto_web_aes_tag(MalVm *vm, MalValue algorithm, bool *ok) {
-    u8 tag = crypto_web_secret_tag(vm, algorithm, ok);
-    return crypto_web_is_aes(tag) && tag != CRYPTO_WEB_AES_KW ? tag : 0;
 }
 
 /* Usages a secret key with `tag` may carry. */
@@ -4248,23 +4244,24 @@ static bool crypto_web_ctr_split(const u8 counter[16], u32 counter_bits, usize l
     return true;
 }
 
-static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool encrypt) {
-    MalValue roots[] = {crypto_new_promise(vm), argc > 0 ? args[0] : mal_value_new_undefined(),
+/* Runs the AES algorithm `tag` that args[0] names over args {algorithm, key, data} and settles
+ * `promise`. `wrapping` is the cipher step of wrapKey and unwrapKey: it also takes AES-KW and
+ * requires the wrapKey or unwrapKey usage instead of encrypt or decrypt. */
+static void crypto_web_aes_run(MalVm *vm, MalValue promise, u8 tag, const MalValue *args, i32 argc, bool encrypt,
+    bool wrapping) {
+    MalValue roots[] = {promise, argc > 0 ? args[0] : mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     byte *storage = nullptr;
     usize storage_size = mal_cipher_state_size();
     u8 *out = nullptr;
+    usize out_capacity = 0;
+    // Unwrapped bytes are key material.
+    bool sensitive = wrapping && !encrypt;
     bool ok = true;
-    u8 tag = crypto_web_aes_tag(vm, roots[1], &ok);
     bool gcm = tag == CRYPTO_WEB_AES_GCM;
     bool ctr = tag == CRYPTO_WEB_AES_CTR;
-    if (tag == 0) {
-        if (!ok) crypto_settle_with_completion(vm, roots[0]);
-        else crypto_web_reject_dom(vm, roots[0], "Unrecognized algorithm name", "NotSupportedError");
-        goto done;
-    }
     MalValue key = argc > 1 ? args[1] : mal_value_new_undefined();
     MalPropertyLookup lookup = {0};
     if (mal_value_is_object(key)) {
@@ -4278,9 +4275,44 @@ static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool e
         goto done;
     }
     MalArrayBufferObject *stored = mal_value_to_array_buffer_object(lookup.desc.value);
-    if ((u8) stored->data[0] != tag
-        || !crypto_web_key_has_usage(key, encrypt ? CRYPTO_WEB_ENCRYPT : CRYPTO_WEB_DECRYPT)) {
+    u8 usage = wrapping ? (encrypt ? CRYPTO_WEB_WRAP_KEY : CRYPTO_WEB_UNWRAP_KEY)
+        : encrypt ? CRYPTO_WEB_ENCRYPT : CRYPTO_WEB_DECRYPT;
+    if ((u8) stored->data[0] != tag || !crypto_web_key_has_usage(key, usage)) {
         crypto_web_reject_dom(vm, roots[0], "Key algorithm mismatch", "InvalidAccessError");
+        goto done;
+    }
+    if (tag == CRYPTO_WEB_AES_KW) {
+        MalBufferSourceSpan data;
+        roots[2] = argc > 2 ? args[2] : mal_value_new_undefined();
+        if (!crypto_web_buffer_span(vm, roots[2], &data)) {
+            crypto_settle_with_completion(vm, roots[0]);
+            goto done;
+        }
+        // RFC 3394 works on 64-bit blocks and wraps at least two of them.
+        if (data.length % 8 != 0 || data.length < (encrypt ? 16u : 24u) || data.length > UINT32_MAX - 8) {
+            crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
+            goto done;
+        }
+        out_capacity = encrypt ? data.length + 8 : data.length - 8;
+        out = malloc(out_capacity);
+        if (out == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            crypto_settle_with_completion(vm, roots[0]);
+            goto done;
+        }
+        const u8 *kek = (const u8 *) stored->data + CRYPTO_WEB_KEY_HEADER;
+        usize kek_length = stored->byte_length - CRYPTO_WEB_KEY_HEADER;
+        i32 status = encrypt ? mal_aes_key_wrap(kek, kek_length, (const u8 *) data.data, data.length, out)
+            : mal_aes_key_unwrap(kek, kek_length, (const u8 *) data.data, data.length, out);
+        if (status != MAL_CIPHER_OK) {
+            crypto_web_reject_dom(vm, roots[0], "The operation failed for an operation-specific reason", "OperationError");
+            goto done;
+        }
+        roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) out_capacity,
+            sensitive));
+        out = nullptr;
+        mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[2]);
         goto done;
     }
     if (gcm) roots[4] = crypto_get(vm, roots[1], "additionalData", &ok);
@@ -4342,7 +4374,8 @@ static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool e
     }
     storage = crypto_cipher_storage(storage_size);
     // The result ArrayBuffer has a u32 length; a longer output would silently lose its tag.
-    out = body <= UINT32_MAX - 32 ? malloc(body + 32) : nullptr;
+    out_capacity = body + 32;
+    out = body <= UINT32_MAX - 32 ? malloc(out_capacity) : nullptr;
     if (storage == nullptr || out == nullptr) {
         mal_vm_throw_allocation_error(vm);
         crypto_settle_with_completion(vm, roots[0]);
@@ -4381,26 +4414,44 @@ static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool e
     }
     roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), (byte *) out, (u32) (written + tail),
-        false));
+        sensitive));
     out = nullptr;
     mal_promise_fulfill(vm, mal_value_to_promise_object(roots[0]), roots[2]);
 done:
     if (storage != nullptr) crypto_scrub_free(storage, storage_size);
-    free(out);
+    // A failed GCM check leaves the streamed plaintext behind.
+    if (out != nullptr) crypto_scrub_free((byte *) out, out_capacity);
     mal_gc_unroot(&root);
-    return roots[0];
+}
+
+/* encrypt and decrypt, or unwrapKey's cipher step when `wrapping`. */
+static MalValue crypto_web_aes(MalVm *vm, const MalValue *args, i32 argc, bool encrypt, bool wrapping) {
+    MalValue promise = crypto_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    bool ok = true;
+    u8 tag = crypto_web_secret_tag(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &ok);
+    if (!ok) {
+        crypto_settle_with_completion(vm, promise);
+    } else if (!crypto_web_is_aes(tag) || (tag == CRYPTO_WEB_AES_KW && !wrapping)) {
+        crypto_web_reject_dom(vm, promise, "Unrecognized algorithm name", "NotSupportedError");
+    } else {
+        crypto_web_aes_run(vm, promise, tag, args, argc, encrypt, wrapping);
+    }
+    mal_gc_unroot(&root);
+    return promise;
 }
 
 static MalValue mal_node_crypto_subtle_encrypt(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    return crypto_web_aes(vm, args, argc, true);
+    return crypto_web_aes(vm, args, argc, true, false);
 }
 
 static MalValue mal_node_crypto_subtle_decrypt(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
-    return crypto_web_aes(vm, args, argc, false);
+    return crypto_web_aes(vm, args, argc, false, false);
 }
 
 typedef enum { CRYPTO_WEB_NONE, CRYPTO_WEB_RSASSA, CRYPTO_WEB_RSA_PSS, CRYPTO_WEB_ECDSA, CRYPTO_WEB_ED25519 } CryptoWebAsym;
@@ -6475,6 +6526,220 @@ static MalValue mal_node_crypto_subtle_export_key(
     return roots[0];
 }
 
+static bool crypto_web_arguments(MalVm *vm, const char *operation, i32 argc, i32 required) {
+    if (argc >= required) return true;
+    char message[128];
+    snprintf(message, sizeof(message), "Failed to execute '%s' on 'SubtleCrypto': %d arguments required, but only %d present.",
+        operation, (int) required, (int) argc);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_MISSING_ARGS");
+    return false;
+}
+
+/* Web IDL's KeyFormat conversion, which stringifies before matching. */
+static bool crypto_web_key_format(MalVm *vm, MalValue value, const char *operation, MalValue *format) {
+    MalString *text;
+    if (!mal_vm_to_string(vm, value, &text)) return false;
+    static const char *const formats[] = {"raw", "spki", "pkcs8", "jwk"};
+    for (usize i = 0; i < countof(formats); i++) {
+        if (mal_string_equals_ascii(text, formats[i])) {
+            *format = mal_value_from_string(text);
+            return true;
+        }
+    }
+    char message[128];
+    snprintf(message, sizeof(message),
+        "Failed to execute '%s' on 'SubtleCrypto': 1st argument is not a valid enum value of type KeyFormat.", operation);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
+    return false;
+}
+
+static bool crypto_web_crypto_key_argument(MalVm *vm, MalValue value, const char *operation, const char *ordinal) {
+    if (crypto_web_stored(value) != nullptr) return true;
+    char message[128];
+    snprintf(message, sizeof(message), "Failed to execute '%s' on 'SubtleCrypto': %s argument is not of type CryptoKey.",
+        operation, ordinal);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_TYPE");
+    return false;
+}
+
+/* wrapKey's cipher step once exportKey fulfils. Slots: the wrap algorithm, the wrapping key, and
+ * the algorithm's tag | jwk << 8. */
+static MalValue crypto_web_wrap_exported(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt,
+    MalValue callee) {
+    (void) receiver; (void) nt;
+    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    u32 packed = (u32) mal_value_to_i32(mal_native_function_object_get_slot(self, 2));
+    u8 tag = (u8) packed;
+    MalValue roots[] = {mal_native_function_object_get_slot(self, 0), mal_native_function_object_get_slot(self, 1),
+        argc > 0 ? args[0] : mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if ((packed >> 8 & 1) != 0) {
+        roots[2] = mal_builtin_json_stringify_intrinsic(vm, roots[2]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        if (!mal_value_is_string(roots[2])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The exported JWK did not serialize to JSON");
+            goto done;
+        }
+        usize length = 0;
+        byte *text = mal_string_to_utf8(mal_value_to_string(roots[2]), &length);
+        // AES-KW takes whole 64-bit blocks, so like Node, pad the JSON with spaces as the
+        // WebCrypto spec's note on wrapKey suggests.
+        usize padded = tag == CRYPTO_WEB_AES_KW ? (length + 7) / 8 * 8 : length;
+        byte *bytes = text != nullptr && padded <= UINT32_MAX ? malloc(padded == 0 ? 1 : padded) : nullptr;
+        if (bytes != nullptr) {
+            memcpy(bytes, text, length);
+            memset(bytes + length, ' ', padded - length);
+        }
+        if (text != nullptr) crypto_scrub_free(text, length);
+        if (bytes == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+        roots[2] = mal_value_from_array_buffer_object(mal_array_buffer_object_adopt(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]), bytes, (u32) padded, true));
+    }
+    roots[3] = crypto_new_promise(vm);
+    crypto_web_aes_run(vm, roots[3], tag, roots, 3, true, true);
+done:
+    mal_gc_unroot(&root);
+    return roots[3];
+}
+
+/* wrapKey(format, key, wrappingKey, wrapAlgorithm) over the AES algorithms: exportKey, then
+ * encrypt the exported bytes, or a JWK's JSON text. */
+static MalValue mal_node_crypto_subtle_wrap_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    // FORMAT and KEY are exportKey's arguments.
+    enum { PROMISE, FORMAT, KEY, NAME, EXPORTED, STEP, RESOLVE, REJECT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    roots[PROMISE] = crypto_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = true;
+    if (!crypto_web_arguments(vm, "wrapKey", argc, 4) || !crypto_web_key_format(vm, args[0], "wrapKey", &roots[FORMAT])
+        || !crypto_web_crypto_key_argument(vm, args[1], "wrapKey", "2nd")
+        || !crypto_web_crypto_key_argument(vm, args[2], "wrapKey", "3rd")) {
+        goto settle;
+    }
+    roots[KEY] = args[1];
+    // The step reuses this tag, so the algorithm's name is read once.
+    roots[NAME] = mal_value_is_object(args[3]) ? crypto_get(vm, args[3], "name", &ok) : args[3];
+    u8 tag = ok ? crypto_web_secret_tag(vm, roots[NAME], &ok) : 0;
+    if (!ok) goto settle;
+    if (!crypto_web_is_aes(tag)) {
+        crypto_web_reject_dom(vm, roots[PROMISE], "Unrecognized algorithm name", "NotSupportedError");
+        goto done;
+    }
+    // The spec checks the wrapping key before exporting; the cipher step checks it again.
+    if ((u8) crypto_web_stored(args[2])->data[0] != tag || !crypto_web_key_has_usage(args[2], CRYPTO_WEB_WRAP_KEY)) {
+        crypto_web_reject_dom(vm, roots[PROMISE], "Key algorithm mismatch", "InvalidAccessError");
+        goto done;
+    }
+    roots[EXPORTED] = mal_node_crypto_subtle_export_key(vm, mal_value_new_undefined(), &roots[FORMAT], 2,
+        mal_value_new_undefined(), mal_value_new_undefined());
+    MalValue slots[] = {args[3], args[2],
+        mal_value_from_i32((i32) ((u32) tag | (u32) crypto_string_is(roots[FORMAT], "jwk") << 8))};
+    roots[STEP] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "wrapKey"), 1, crypto_web_wrap_exported, slots, countof(slots)));
+    mal_promise_create_resolving(vm, roots[PROMISE], &roots[RESOLVE], &roots[REJECT]);
+    mal_promise_perform_then(vm, roots[EXPORTED], roots[STEP], mal_value_new_undefined(), roots[RESOLVE],
+        roots[REJECT]);
+    goto done;
+settle:
+    crypto_settle_with_completion(vm, roots[PROMISE]);
+done:
+    mal_gc_unroot(&root);
+    return roots[PROMISE];
+}
+
+/* unwrapKey's import step once the cipher fulfils. Slots: the format, the unwrapped key's
+ * algorithm, extractable and usage list, which surround the key data in importKey's arguments. */
+static MalValue crypto_web_unwrap_decrypted(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt;
+    MalNativeFunctionObject *self = mal_value_to_native_function_object(callee);
+    MalValue roots[] = {mal_native_function_object_get_slot(self, 0), argc > 0 ? args[0] : mal_value_new_undefined(),
+        mal_native_function_object_get_slot(self, 1), mal_native_function_object_get_slot(self, 2),
+        mal_native_function_object_get_slot(self, 3), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (crypto_string_is(roots[0], "jwk")) {
+        // Node decodes with a fatal TextDecoder, which drops a byte order mark, and reports any
+        // decoding or parsing failure as a DataError.
+        MalBufferSourceSpan span = {0};
+        bool valid = mal_buffer_source_span(roots[1], &span) == MAL_BUFFER_SOURCE_SPAN_OK;
+        const byte *text = span.data;
+        usize length = valid ? span.length : 0;
+        if (length >= 3 && memcmp(text, "\xEF\xBB\xBF", 3) == 0) {
+            text += 3;
+            length -= 3;
+        }
+        valid = valid && mal_utf8_is_valid(text, length);
+        MalString *string = valid ? mal_string_from_utf8(&vm->heap, text, length) : nullptr;
+        if (valid && string == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+        if (valid) {
+            roots[5] = mal_value_from_string(string);
+            roots[1] = mal_builtin_json_parse_intrinsic(vm, roots[5]);
+            valid = vm->completion.kind != MAL_COMPLETION_THROW;
+        }
+        if (!valid) {
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+            mal_dom_exception_throw(vm, (const byte *) "Invalid wrapped JWK key", (const byte *) "DataError");
+            goto done;
+        }
+    }
+    roots[5] = mal_node_crypto_subtle_import_key(vm, mal_value_new_undefined(), roots, 5, mal_value_new_undefined(),
+        mal_value_new_undefined());
+done:
+    mal_gc_unroot(&root);
+    return roots[5];
+}
+
+/* unwrapKey(format, wrappedKey, unwrappingKey, unwrapAlgorithm, unwrappedKeyAlgorithm, extractable,
+ * keyUsages) over the AES algorithms: decrypt, then importKey the bytes, or the JWK they hold. */
+static MalValue mal_node_crypto_subtle_unwrap_key(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target; (void) callee;
+    // ALGORITHM, KEY and DATA are the cipher's arguments.
+    enum { PROMISE, FORMAT, USAGES, ALGORITHM, KEY, DATA, DECRYPTED, STEP, RESOLVE, REJECT, ROOT_COUNT };
+    MalValue roots[ROOT_COUNT];
+    for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = mal_value_new_undefined();
+    roots[PROMISE] = crypto_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalBufferSourceSpan span;
+    u8 mask;
+    // Web IDL converts every argument, the usages included, before the algorithm normalizes.
+    if (!crypto_web_arguments(vm, "unwrapKey", argc, 7)
+        || !crypto_web_key_format(vm, args[0], "unwrapKey", &roots[FORMAT]) || !crypto_web_buffer_span(vm, args[1], &span)
+        || !crypto_web_crypto_key_argument(vm, args[2], "unwrapKey", "3rd")
+        || !crypto_web_usage_list(vm, args[6], &roots[USAGES], &mask, false)) {
+        crypto_settle_with_completion(vm, roots[PROMISE]);
+        goto done;
+    }
+    roots[ALGORITHM] = args[3];
+    roots[KEY] = args[2];
+    roots[DATA] = args[1];
+    roots[DECRYPTED] = crypto_web_aes(vm, &roots[ALGORITHM], 3, false, true);
+    MalValue slots[] = {roots[FORMAT], args[4], mal_value_new_boolean(mal_value_is_truthy(args[5])), roots[USAGES]};
+    roots[STEP] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, (const byte *) "unwrapKey"), 1, crypto_web_unwrap_decrypted, slots, countof(slots)));
+    mal_promise_create_resolving(vm, roots[PROMISE], &roots[RESOLVE], &roots[REJECT]);
+    mal_promise_perform_then(vm, roots[DECRYPTED], roots[STEP], mal_value_new_undefined(), roots[RESOLVE],
+        roots[REJECT]);
+done:
+    mal_gc_unroot(&root);
+    return roots[PROMISE];
+}
+
 static bool crypto_web_usage_has(MalValue usages, const char *name) {
     if (!mal_value_is_array_object(usages)) return false;
     MalArrayObject *array = mal_value_to_array_object(usages);
@@ -6759,6 +7024,8 @@ static const CryptoWebMethod SUBTLE_OPERATIONS[] = {
     {"deriveBits", 2, mal_node_crypto_subtle_derive_bits},
     {"importKey", 5, mal_node_crypto_subtle_import_key},
     {"exportKey", 2, mal_node_crypto_subtle_export_key},
+    {"wrapKey", 4, mal_node_crypto_subtle_wrap_key},
+    {"unwrapKey", 7, mal_node_crypto_subtle_unwrap_key},
 };
 
 static bool crypto_web_slot(MalValue self, MalValue callee, MalValue *value) {

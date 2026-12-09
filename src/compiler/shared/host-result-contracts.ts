@@ -4258,6 +4258,8 @@ export const HOST_OBJECT_RESULTS: {
 				"digest",
 				"deriveBits",
 				"deriveKey",
+				"wrapKey",
+				"unwrapKey",
 				"encrypt",
 				"decrypt",
 				"sign",

@@ -11,6 +11,7 @@ use chacha20::ChaCha20;
 use ghash::GHash;
 use poly1305::universal_hash::UniversalHash;
 use poly1305::Poly1305;
+use zeroize::Zeroize;
 
 pub const MAL_CIPHER_OK: i32 = 0;
 pub const MAL_CIPHER_INVALID_KEY: i32 = 1;
@@ -649,4 +650,139 @@ pub unsafe extern "C" fn mal_cipher_set_tag(
     cipher.tag_set = true;
     cipher.expected_len = len;
     MAL_CIPHER_OK
+}
+
+const KEY_WRAP_IV: [u8; 8] = [0xa6; 8];
+
+/// RFC 3394 AES key wrap with the default IV, as WebCrypto's AES-KW uses it.
+///
+/// # Safety
+/// `key` is readable for `key_len` bytes, `input` for `input_len`, and `out` is
+/// writable for `input_len + 8` bytes and does not overlap `input`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mal_aes_key_wrap(
+    key: *const u8,
+    key_len: usize,
+    input: *const u8,
+    input_len: usize,
+    out: *mut u8,
+) -> i32 {
+    let Some(block) = Block::new(unsafe { slice(key, key_len) }) else {
+        return MAL_CIPHER_INVALID_KEY;
+    };
+    if input_len < 16 || !input_len.is_multiple_of(8) {
+        return MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH;
+    }
+    let out = unsafe { slice_mut(out, input_len + 8) };
+    out[8..].copy_from_slice(unsafe { slice(input, input_len) });
+    let n = input_len / 8;
+    let mut a = KEY_WRAP_IV;
+    let mut b = [0u8; 16];
+    for j in 0..6 {
+        for i in 1..=n {
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&out[i * 8..i * 8 + 8]);
+            block.encrypt(&mut b);
+            let t = ((n * j + i) as u64).to_be_bytes();
+            for k in 0..8 {
+                a[k] = b[k] ^ t[k];
+            }
+            out[i * 8..i * 8 + 8].copy_from_slice(&b[8..]);
+        }
+    }
+    out[..8].copy_from_slice(&a);
+    b.zeroize();
+    MAL_CIPHER_OK
+}
+
+/// RFC 3394 AES key unwrap; `MAL_CIPHER_AUTH_FAILED` when the integrity check fails,
+/// with `out` cleared.
+///
+/// # Safety
+/// `key` is readable for `key_len` bytes, `input` for `input_len`, and `out` is
+/// writable for `input_len - 8` bytes and does not overlap `input`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mal_aes_key_unwrap(
+    key: *const u8,
+    key_len: usize,
+    input: *const u8,
+    input_len: usize,
+    out: *mut u8,
+) -> i32 {
+    let Some(block) = Block::new(unsafe { slice(key, key_len) }) else {
+        return MAL_CIPHER_INVALID_KEY;
+    };
+    if input_len < 24 || !input_len.is_multiple_of(8) {
+        return MAL_CIPHER_WRONG_FINAL_BLOCK_LENGTH;
+    }
+    let input = unsafe { slice(input, input_len) };
+    let n = input_len / 8 - 1;
+    let out = unsafe { slice_mut(out, input_len - 8) };
+    out.copy_from_slice(&input[8..]);
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&input[..8]);
+    let mut b = [0u8; 16];
+    for j in (0..6).rev() {
+        for i in (1..=n).rev() {
+            let t = ((n * j + i) as u64).to_be_bytes();
+            for k in 0..8 {
+                b[k] = a[k] ^ t[k];
+            }
+            b[8..].copy_from_slice(&out[(i - 1) * 8..i * 8]);
+            block.decrypt(&mut b);
+            a.copy_from_slice(&b[..8]);
+            out[(i - 1) * 8..i * 8].copy_from_slice(&b[8..]);
+        }
+    }
+    b.zeroize();
+    // Constant-time, so a failed check reveals nothing about which bytes differed.
+    let difference = a.iter().zip(KEY_WRAP_IV).fold(0u8, |d, (x, y)| d | (x ^ y));
+    if difference != 0 {
+        out.zeroize();
+        return MAL_CIPHER_AUTH_FAILED;
+    }
+    MAL_CIPHER_OK
+}
+
+#[cfg(test)]
+mod key_wrap_tests {
+    use super::*;
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn wrap(kek: &[u8], key: &[u8]) -> (i32, Vec<u8>) {
+        let mut out = vec![0u8; key.len() + 8];
+        let ptr = out.as_mut_ptr();
+        (unsafe { mal_aes_key_wrap(kek.as_ptr(), kek.len(), key.as_ptr(), key.len(), ptr) }, out)
+    }
+
+    fn unwrap(kek: &[u8], wrapped: &[u8]) -> (i32, Vec<u8>) {
+        let mut out = vec![0xffu8; wrapped.len() - 8];
+        let (input, len, ptr) = (wrapped.as_ptr(), wrapped.len(), out.as_mut_ptr());
+        (unsafe { mal_aes_key_unwrap(kek.as_ptr(), kek.len(), input, len, ptr) }, out)
+    }
+
+    // RFC 3394 section 4.6: a 256-bit key wrapped with a 256-bit KEK.
+    #[test]
+    fn wraps_and_unwraps_the_rfc_3394_vector() {
+        let kek = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        let key = hex("00112233445566778899aabbccddeeff000102030405060708090a0b0c0d0e0f");
+        let expected = "28c9f404c4b810f4cbccb35cfb87f8263f5786e2d80ed326cbc7f0e71a99f43bfb988b9b7a02dd21";
+        let (status, wrapped) = wrap(&kek, &key);
+        assert_eq!((status, wrapped.clone()), (MAL_CIPHER_OK, hex(expected)));
+        assert_eq!(unwrap(&kek, &wrapped), (MAL_CIPHER_OK, key.clone()));
+    }
+
+    #[test]
+    fn rejects_and_clears_a_tampered_unwrap() {
+        let kek = [7u8; 16];
+        let (_, mut wrapped) = wrap(&kek, &[1u8; 16]);
+        wrapped[3] ^= 1;
+        assert_eq!(unwrap(&kek, &wrapped), (MAL_CIPHER_AUTH_FAILED, vec![0u8; 16]));
+    }
 }
