@@ -511,4 +511,35 @@ describe("maligator:http serve hardening", () => {
 			expect(notModified.split("HTTP/1.1 ").filter((p) => p.length > 0).length).toBe(2);
 		});
 	});
+
+	it("advertises the length a bodiless HEAD or 304 answer declares", async () => {
+		const head = (response: string) =>
+			response.slice(0, response.indexOf("\r\n\r\n")).toLowerCase();
+		await withServer(bin, {}, async (base) => {
+			const declared = await rawExchange(
+				base,
+				"HEAD /declared-length HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HTTP/1.1\r\nHost: x\r\n\r\n",
+			);
+			expect(head(declared)).toContain("content-length: 12345");
+			const responses = declared.split("HTTP/1.1 ").filter((part) => part.length > 0);
+			expect(responses.length).toBe(2);
+			expect(responses[1]).toContain("ok");
+
+			// An ambiguous length is not repeated; HEAD falls back to the empty body.
+			const malformed = await rawExchange(
+				base,
+				"HEAD /malformed-length HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+			);
+			expect(head(malformed)).toContain("content-length: 0");
+			expect(head(malformed)).not.toContain("12345");
+
+			const notModified = await rawExchange(
+				base,
+				"GET /not-modified-length HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HTTP/1.1\r\nHost: x\r\n\r\n",
+			);
+			expect(statusLine(notModified)).toContain("304");
+			expect(head(notModified)).toContain("content-length: 8");
+			expect(notModified.split("HTTP/1.1 ").filter((p) => p.length > 0).length).toBe(2);
+		});
+	});
 });

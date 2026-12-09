@@ -35,6 +35,16 @@ const server = serve({
 		if (path === "/head") {
 			return new Response("headbody");
 		}
+		// A HEAD or 304 answer describes the GET representation without carrying it.
+		if (path === "/declared-length") {
+			return new Response(null, { headers: { "content-length": "12345" } });
+		}
+		if (path === "/malformed-length") {
+			return new Response(null, { headers: { "content-length": "12345, 12345" } });
+		}
+		if (path === "/not-modified-length") {
+			return new Response(null, { status: 304, headers: { "content-length": "8" } });
+		}
 		if (path === "/no-content") {
 			return new Response(null, { status: 204 });
 		}

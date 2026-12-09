@@ -3781,6 +3781,30 @@ static char *mal_fetch_serialize_headers(
     return buf;
 }
 
+/* The handler's Content-Length when it is exactly one non-negative decimal, else -1.
+ * Only a response that transmits no body may advertise it: HEAD and 304 describe
+ * the representation a GET would carry (RFC 9110 §8.6), which a bodiless Response
+ * cannot measure. Duplicates or anything else stay unadvertised. */
+static i64 mal_fetch_declared_length(MalResponseObject *r) {
+    if (!mal_value_is_headers_object(r->headers)) return -1;
+    MalHeadersObject *headers = mal_value_to_headers_object(r->headers);
+    i64 declared = -1;
+    for (i32 i = 0; i < headers->count; i++) {
+        if (!mal_fetch_name_is(headers->entries[i].name, "content-length")) continue;
+        if (declared >= 0) return -1;
+        const MalString *value = headers->entries[i].value;
+        usize length = mal_string_length(value);
+        const c16 *units = mal_string_code_units(value);
+        if (length == 0 || length > 18) return -1;
+        declared = 0;
+        for (usize k = 0; k < length; k++) {
+            if (units[k] < '0' || units[k] > '9') return -1;
+            declared = declared * 10 + (units[k] - '0');
+        }
+    }
+    return declared;
+}
+
 /* Send a fixed-text reply, honouring the request method's body rules. */
 static void mal_fetch_respond_text(
     MalFetchRequest *req, int status, const char *reason, const char *body, usize body_len) {
@@ -3845,15 +3869,20 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
 
     // A body on HEAD or an entity-forbidden status desynchronizes the response queue
     // of every keep-alive peer, so transmit nothing and only advertise the length
-    // where RFC 9110 still expects one (HEAD mirrors GET; 1xx/204/304 carry none).
+    // where RFC 9110 still expects one: HEAD mirrors GET, and 304 may repeat the
+    // length of the 200 it stands for, while 1xx and 204 carry none. A buffered body
+    // is measured; a bodiless HEAD or 304 can only state the handler's length.
     bool entity_forbidden =
         (r->status >= 100 && r->status < 200) || r->status == 204 || r->status == 304;
     req->responded = true;
     if (entity_forbidden) {
-        mal_http_conn_respond_framed(req->conn, r->status, reason, block, hlen, "", 0, -1);
-    } else if (req->head_request) {
+        i64 declared = r->status == 304 ? mal_fetch_declared_length(r) : -1;
         mal_http_conn_respond_framed(
-            req->conn, r->status, reason, block, hlen, "", 0, (i64) r->body_len);
+            req->conn, r->status, reason, block, hlen, "", 0, declared);
+    } else if (req->head_request) {
+        i64 declared = r->body_len == 0 ? mal_fetch_declared_length(r) : -1;
+        mal_http_conn_respond_framed(req->conn, r->status, reason, block, hlen, "", 0,
+            declared >= 0 ? declared : (i64) r->body_len);
     } else {
         mal_http_conn_respond(req->conn, r->status, reason, block, hlen,
             r->body != nullptr ? r->body : "", r->body_len);
