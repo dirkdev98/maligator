@@ -659,6 +659,12 @@ object. Retained loop experiments preserve effects, authoritative state and fall
       request for header scanners that the production build already runs as typed
       loops, and pointed at the wrong fix.
 
+- [ ] bench:size: surface a fixture's linker error instead of ENOENT from the
+      link-map replay in scripts/binary-size.ts. Its forbidden-component check fails on
+      main: serve, fetch and http-bare retain node_async_hooks.o
+      (mal_async_define_resource_class, through timers and immediates), and express
+      retains Rust backtrace and ring.
+
 ## Compiler acceptance policy
 
 Start with an exercised consumer, the work a candidate removes, and a bounded pilot.
@@ -1061,6 +1067,10 @@ completions.
       that declares them.
 
 ## HTTP serving
+
+- [ ] node:http: allocate the Node-shaped ReadableState lazily. An IncomingMessage
+      allocates 146 B more per request since ReadableState took Node's fields and an
+      eager `pipes` array; Express routes lost about 1.6% requests per second.
 
 - [ ] Add route tables to `maligator:http` once a server API settles in WinterTC or a
       clear consumer pattern emerges. A literal table can compile to a native matcher
