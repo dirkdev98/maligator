@@ -16,6 +16,7 @@
 #include "gc.h"
 #include "intrinsics.h"
 #include "monotonic_clock.h"
+#include "node_immediate.h"
 #include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
@@ -255,9 +256,12 @@ enum {
     PERF_ENTRY_PROTO,
     PERF_MARK_PROTO,
     PERF_MEASURE_PROTO,
+    PERF_RESOURCE_PROTO,
     PERF_OBSERVER_PROTO,
     PERF_LIST_PROTO,
     PERF_BUFFER,
+    PERF_RESOURCE_EXCESS,
+    PERF_BUFFER_FULL_HANDLER,
     PERF_OBSERVERS,
     PERF_PERFORMANCE,
     PERF_NODE_TIMING,
@@ -267,12 +271,20 @@ enum {
 
 /* Entry fields behind the private symbol: [name, entryType, startTime, duration, detail]. */
 enum { ENTRY_NAME, ENTRY_TYPE, ENTRY_START, ENTRY_DURATION, ENTRY_DETAIL, ENTRY_FIELDS };
+enum {
+    RESOURCE_TIMING = ENTRY_FIELDS, RESOURCE_INITIATOR, RESOURCE_CACHE,
+    RESOURCE_BODY, RESOURCE_STATUS, RESOURCE_DELIVERY, RESOURCE_FIELDS,
+};
 /* Observer fields: [callback, types, records, pending, buffered-type]. */
 enum { OBSERVER_CALLBACK, OBSERVER_TYPES, OBSERVER_RECORDS, OBSERVER_PENDING, OBSERVER_FIELDS };
 
 static MAL_ISOLATE_LOCAL MalValue perf_state[PERF_STATE_COUNT];
 static MAL_ISOLATE_LOCAL bool perf_ready;
 static MAL_ISOLATE_LOCAL f64 perf_bootstrap_ms;
+static MAL_ISOLATE_LOCAL u32 perf_resource_limit;
+static MAL_ISOLATE_LOCAL u32 perf_resource_count;
+static MAL_ISOLATE_LOCAL bool perf_resource_flush_pending;
+static MAL_ISOLATE_LOCAL bool perf_buffer_full_listening;
 
 static void perf_scan_roots(MalVm *vm, void *data) {
     (void) vm; (void) data;
@@ -364,8 +376,128 @@ static MalValue perf_new_entry(MalVm *vm, MalValue prototype, MalValue name, con
     return roots[0];
 }
 
+static MalValue perf_get(MalVm *vm, MalValue object, const char *name) {
+    MalValue value = mal_value_new_undefined();
+    mal_vm_get_property(vm, object, mal_intrinsic_string_key(vm, name), &value);
+    return value;
+}
+
+enum {
+    RESOURCE_NAME_GETTER, RESOURCE_START_GETTER, RESOURCE_DURATION_GETTER,
+    RESOURCE_INITIATOR_GETTER, RESOURCE_HOP_GETTER, RESOURCE_WORKER_GETTER,
+    RESOURCE_REDIRECT_START_GETTER, RESOURCE_REDIRECT_END_GETTER, RESOURCE_FETCH_GETTER,
+    RESOURCE_DNS_START_GETTER, RESOURCE_DNS_END_GETTER, RESOURCE_CONNECT_START_GETTER,
+    RESOURCE_CONNECT_END_GETTER, RESOURCE_SECURE_GETTER, RESOURCE_REQUEST_GETTER,
+    RESOURCE_HEADERS_GETTER, RESOURCE_INTERIM_GETTER, RESOURCE_RESPONSE_GETTER,
+    RESOURCE_END_GETTER, RESOURCE_TRANSFER_GETTER, RESOURCE_ENCODED_GETTER, RESOURCE_DECODED_GETTER,
+    RESOURCE_DELIVERY_GETTER, RESOURCE_STATUS_GETTER, RESOURCE_BLOCKING_GETTER,
+    RESOURCE_CONTENT_GETTER, RESOURCE_ENCODING_GETTER,
+};
+
+static const struct {
+    const char *name;
+    const char *property;
+} perf_resource_getters[] = {
+    [RESOURCE_NAME_GETTER] = {"name", nullptr},
+    [RESOURCE_START_GETTER] = {"startTime", "startTime"},
+    [RESOURCE_DURATION_GETTER] = {"duration", nullptr},
+    [RESOURCE_INITIATOR_GETTER] = {"initiatorType", nullptr},
+    [RESOURCE_HOP_GETTER] = {"nextHopProtocol", "ALPNNegotiatedProtocol"},
+    [RESOURCE_WORKER_GETTER] = {"workerStart", "finalServiceWorkerStartTime"},
+    [RESOURCE_REDIRECT_START_GETTER] = {"redirectStart", "redirectStartTime"},
+    [RESOURCE_REDIRECT_END_GETTER] = {"redirectEnd", "redirectEndTime"},
+    [RESOURCE_FETCH_GETTER] = {"fetchStart", "postRedirectStartTime"},
+    [RESOURCE_DNS_START_GETTER] = {"domainLookupStart", "domainLookupStartTime"},
+    [RESOURCE_DNS_END_GETTER] = {"domainLookupEnd", "domainLookupEndTime"},
+    [RESOURCE_CONNECT_START_GETTER] = {"connectStart", "connectionStartTime"},
+    [RESOURCE_CONNECT_END_GETTER] = {"connectEnd", "connectionEndTime"},
+    [RESOURCE_SECURE_GETTER] = {"secureConnectionStart", "secureConnectionStartTime"},
+    [RESOURCE_REQUEST_GETTER] = {"requestStart", "finalNetworkRequestStartTime"},
+    [RESOURCE_HEADERS_GETTER] = {"finalResponseHeadersStart", "finalNetworkResponseStartTime"},
+    [RESOURCE_INTERIM_GETTER] = {"firstInterimResponseStart", "firstInterimNetworkResponseStartTime"},
+    [RESOURCE_RESPONSE_GETTER] = {"responseStart", nullptr},
+    [RESOURCE_END_GETTER] = {"responseEnd", "endTime"},
+    [RESOURCE_TRANSFER_GETTER] = {"transferSize", nullptr},
+    [RESOURCE_ENCODED_GETTER] = {"encodedBodySize", "encodedBodySize"},
+    [RESOURCE_DECODED_GETTER] = {"decodedBodySize", "decodedBodySize"},
+    [RESOURCE_DELIVERY_GETTER] = {"deliveryType", nullptr},
+    [RESOURCE_STATUS_GETTER] = {"responseStatus", nullptr},
+    [RESOURCE_BLOCKING_GETTER] = {"renderBlockingStatus", "renderBlocking"},
+    [RESOURCE_CONTENT_GETTER] = {"contentType", "contentType"},
+    [RESOURCE_ENCODING_GETTER] = {"contentEncoding", "contentEncoding"},
+};
+
+/* Node defines the accessors in this order, which differs from its toJSON order above. */
+static const u8 perf_resource_prototype_order[] = {
+    RESOURCE_NAME_GETTER, RESOURCE_START_GETTER, RESOURCE_DURATION_GETTER, RESOURCE_INITIATOR_GETTER,
+    RESOURCE_WORKER_GETTER, RESOURCE_REDIRECT_START_GETTER, RESOURCE_REDIRECT_END_GETTER,
+    RESOURCE_FETCH_GETTER, RESOURCE_DNS_START_GETTER, RESOURCE_DNS_END_GETTER,
+    RESOURCE_CONNECT_START_GETTER, RESOURCE_CONNECT_END_GETTER, RESOURCE_SECURE_GETTER,
+    RESOURCE_HOP_GETTER, RESOURCE_REQUEST_GETTER, RESOURCE_HEADERS_GETTER, RESOURCE_INTERIM_GETTER,
+    RESOURCE_RESPONSE_GETTER, RESOURCE_END_GETTER, RESOURCE_ENCODED_GETTER, RESOURCE_DECODED_GETTER,
+    RESOURCE_TRANSFER_GETTER, RESOURCE_DELIVERY_GETTER, RESOURCE_STATUS_GETTER,
+    RESOURCE_BLOCKING_GETTER, RESOURCE_CONTENT_GETTER, RESOURCE_ENCODING_GETTER,
+};
+static_assert(countof(perf_resource_prototype_order) == countof(perf_resource_getters),
+    "every resource accessor has a prototype position");
+
+static MalValue perf_resource_read(MalVm *vm, MalValue fields, i32 property) {
+    if (property == RESOURCE_NAME_GETTER) return perf_at(vm, fields, ENTRY_NAME);
+    if (property == RESOURCE_INITIATOR_GETTER) return perf_at(vm, fields, RESOURCE_INITIATOR);
+    if (property == RESOURCE_DELIVERY_GETTER) return perf_at(vm, fields, RESOURCE_DELIVERY);
+    if (property == RESOURCE_STATUS_GETTER) return perf_at(vm, fields, RESOURCE_STATUS);
+    MalValue timing = perf_at(vm, fields, RESOURCE_TIMING);
+    if (property == RESOURCE_DURATION_GETTER) {
+        MalValue roots[] = {timing, mal_value_new_undefined()};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        roots[1] = perf_get(vm, roots[0], "endTime");
+        MalValue result = mal_value_new_undefined();
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            MalValue start = perf_get(vm, roots[0], "startTime");
+            if (vm->completion.kind != MAL_COMPLETION_THROW)
+                result = mal_vm_binary_op(vm, MAL_BIN_SUB, roots[1], start);
+        }
+        mal_gc_unroot(&root);
+        return result;
+    }
+    if (property == RESOURCE_TRANSFER_GETTER) {
+        MalValue cache = perf_at(vm, fields, RESOURCE_CACHE);
+        if (mal_string_equals_ascii(mal_value_to_string(cache), "local")) return mal_value_from_i32(0);
+        MalValue bytes = perf_get(vm, timing, "encodedBodySize");
+        return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined()
+            : mal_vm_add(vm, bytes, mal_value_from_i32(300));
+    }
+    if (property == RESOURCE_RESPONSE_GETTER) {
+        MalValue interim = perf_get(vm, timing, "firstInterimNetworkResponseStartTime");
+        return vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_truthy(interim)
+            ? interim : perf_get(vm, timing, "finalNetworkResponseStartTime");
+    }
+    const char *key = perf_resource_getters[property].property;
+    if (property == RESOURCE_CONTENT_GETTER || property == RESOURCE_ENCODING_GETTER) {
+        MalValue body = perf_at(vm, fields, RESOURCE_BODY);
+        MalValue value = mal_value_is_nil(body) ? mal_value_new_undefined() : perf_get(vm, body, key);
+        return vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_nil(value)
+            ? value : perf_string(vm, "");
+    }
+    if (property == RESOURCE_HOP_GETTER ||
+        (property >= RESOURCE_DNS_START_GETTER && property <= RESOURCE_SECURE_GETTER)) {
+        MalValue connection = perf_get(vm, timing, "finalConnectionTimingInfo");
+        return vm->completion.kind == MAL_COMPLETION_THROW || mal_value_is_nil(connection)
+            ? mal_value_new_undefined() : perf_get(vm, connection, key);
+    }
+    MalValue value = perf_get(vm, timing, key);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
+    if (property == RESOURCE_INTERIM_GETTER && mal_value_is_nil(value)) return mal_value_from_i32(0);
+    if (property == RESOURCE_BLOCKING_GETTER)
+        return perf_string(vm, value == mal_value_new_boolean(true) ? "blocking" : "non-blocking");
+    return value;
+}
+
 static MalValue perf_field(MalVm *vm, MalValue entry, i32 field) {
     MalValue fields = perf_internal(entry);
+    if (field == ENTRY_START && perf_length(fields) == RESOURCE_FIELDS)
+        return perf_resource_read(vm, fields, RESOURCE_START_GETTER);
     return mal_value_is_array_object(fields) ? perf_at(vm, fields, (u32) field) : mal_value_new_undefined();
 }
 
@@ -380,7 +512,44 @@ static MalValue perf_entry_getter(
     }
     i32 field = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
     MalValue value = perf_at(vm, fields, (u32) field);
+    if (field == ENTRY_DETAIL && perf_length(fields) == RESOURCE_FIELDS) return mal_value_new_undefined();
     return field == ENTRY_DETAIL && mal_value_is_undefined(value) ? mal_value_new_null() : value;
+}
+
+static bool perf_is_resource(MalVm *vm, MalValue fields) {
+    if (perf_length(fields) == RESOURCE_FIELDS) return true;
+    perf_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Value of \"this\" must be of type PerformanceResourceTiming", "ERR_INVALID_THIS");
+    return false;
+}
+
+static MalValue perf_resource_getter(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    MalValue fields = perf_internal(receiver);
+    if (!perf_is_resource(vm, fields)) return mal_value_new_undefined();
+    i32 property = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    return perf_resource_read(vm, fields, property);
+}
+
+static MalValue perf_resource_to_json(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue fields = perf_internal(receiver);
+    if (!perf_is_resource(vm, fields)) return mal_value_new_undefined();
+    MalValue roots[] = {receiver, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    for (usize i = 0; i <= countof(perf_resource_getters); i++) {
+        // The base entry type appears between the resource name and its timing fields.
+        const char *key = i == 1 ? "entryType" : perf_resource_getters[i == 0 ? 0 : i - 1].name;
+        roots[2] = perf_get(vm, roots[0], key);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), key, roots[2], PERF_HOOKS_VISIBLE);
+    }
+    mal_gc_unroot(&root);
+    return roots[1];
 }
 
 static MalValue perf_entry_to_json(
@@ -473,6 +642,107 @@ static void perf_enqueue(MalVm *vm, MalValue entry) {
         }
     }
     mal_gc_unroot(&root);
+}
+
+static void perf_buffer_resource(MalValue entry) {
+    perf_push(perf_state[PERF_BUFFER], entry);
+    perf_resource_count++;
+}
+
+/*
+ * Dispatches 'resourcetimingbufferfull' until the excess fits or a listener frees no
+ * room. Entries that move into the buffer leave the excess: Node keeps them there and
+ * moves the same leading entries again on the next round, which never ends while a
+ * listener keeps clearing the buffer.
+ */
+static MalValue perf_flush_resources(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue roots[3] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    while (perf_length(perf_state[PERF_RESOURCE_EXCESS]) > 0) {
+        u32 before = perf_length(perf_state[PERF_RESOURCE_EXCESS]);
+        roots[0] = perf_string(vm, "resourcetimingbufferfull");
+        MalCompletion event = mal_vm_construct_value(vm, vm->intrinsics[MAL_INTRINSIC_EVENT_CONSTRUCTOR], roots, 1);
+        if (event.kind == MAL_COMPLETION_THROW) break;
+        roots[0] = event.value;
+        roots[1] = perf_get(vm, vm->intrinsics[MAL_INTRINSIC_EVENT_TARGET_PROTOTYPE], "dispatchEvent");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+        MalCompletion dispatched = mal_vm_call_value(vm, roots[1], perf_state[PERF_PERFORMANCE], roots, 1);
+        if (dispatched.kind == MAL_COMPLETION_THROW) break;
+        MalValue excess = perf_state[PERF_RESOURCE_EXCESS];
+        u32 count = perf_length(excess);
+        u32 room = perf_resource_limit > perf_resource_count ? perf_resource_limit - perf_resource_count : 0;
+        u32 keep = room < count ? room : count;
+        for (u32 i = 0; i < keep; i++) perf_buffer_resource(perf_at(vm, excess, i));
+        if (count - keep >= before) break;
+        roots[2] = perf_array(vm, nullptr, 0);
+        for (u32 i = keep; i < count; i++) perf_push(roots[2], perf_at(vm, excess, i));
+        perf_state[PERF_RESOURCE_EXCESS] = roots[2];
+    }
+    // Drop excess when a listener makes no progress, or throws during delivery.
+    perf_state[PERF_RESOURCE_EXCESS] = mal_value_new_undefined();
+    perf_resource_flush_pending = false;
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+static MalValue perf_mark_resource_timing(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) receiver; (void) nt; (void) callee;
+    MalValue cache = argc >= 5 ? args[4] : mal_value_new_undefined();
+    if (!mal_value_is_string(cache) || (mal_string_length(mal_value_to_string(cache)) > 0 &&
+        !mal_string_equals_ascii(mal_value_to_string(cache), "local"))) {
+        perf_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "cache must be an empty string or 'local'", "ERR_INTERNAL_ASSERTION");
+        return mal_value_new_undefined();
+    }
+    MalValue fields[RESOURCE_FIELDS] = {
+        [ENTRY_NAME] = args[1],
+        [ENTRY_TYPE] = mal_value_new_undefined(),
+        [ENTRY_START] = mal_value_new_undefined(),
+        [ENTRY_DURATION] = mal_value_new_undefined(),
+        [ENTRY_DETAIL] = mal_value_new_undefined(),
+        [RESOURCE_TIMING] = args[0],
+        [RESOURCE_INITIATOR] = args[2],
+        [RESOURCE_CACHE] = cache,
+        [RESOURCE_BODY] = argc > 5 ? args[5] : mal_value_new_undefined(),
+        [RESOURCE_STATUS] = argc > 6 ? args[6] : mal_value_new_undefined(),
+        [RESOURCE_DELIVERY] = argc > 7 ? args[7] : mal_value_new_undefined(),
+    };
+    MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root, fields_root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_gc_root(&fields_root, fields, countof(fields));
+    fields[ENTRY_TYPE] = perf_string(vm, "resource");
+    if (mal_value_is_undefined(fields[RESOURCE_DELIVERY])) fields[RESOURCE_DELIVERY] = perf_string(vm, "");
+    roots[0] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(perf_state[PERF_RESOURCE_PROTO])));
+    roots[1] = perf_array(vm, fields, countof(fields));
+    mal_object_set(mal_value_to_object(roots[0]), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = perf_state[PERF_SYMBOL]}, roots[1]);
+    mal_gc_unroot(&fields_root);
+    perf_enqueue(vm, roots[0]);
+    if (!perf_resource_flush_pending && perf_resource_count < perf_resource_limit) {
+        perf_buffer_resource(roots[0]);
+    } else {
+        if (!perf_resource_flush_pending) {
+            perf_state[PERF_RESOURCE_EXCESS] = perf_array(vm, nullptr, 0);
+            roots[1] = mal_value_from_native_function_object(mal_native_function_object_new(
+                &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+                mal_intrinsic_ascii(vm, "flushResourceTiming"), perf_flush_resources));
+            // Async hooks can publish another entry while the immediate is registered.
+            perf_resource_flush_pending = true;
+            if (!mal_node_schedule_immediate(vm, roots[1])) {
+                perf_resource_flush_pending = false;
+                perf_state[PERF_RESOURCE_EXCESS] = mal_value_new_undefined();
+                goto done;
+            }
+        }
+        perf_push(perf_state[PERF_RESOURCE_EXCESS], roots[0]);
+    }
+done:
+    mal_gc_unroot(&root);
+    return roots[0];
 }
 
 static MalValue perf_validate_timestamp(MalVm *vm, MalValue value, bool *ok) {
@@ -667,21 +937,33 @@ static MalValue perf_filter(MalVm *vm, MalValue source, MalValue name, MalValue 
     MalRootSpan root, values_root;
     mal_gc_root(&root, roots, countof(roots));
     u32 kept = 0;
+    MalValue array = mal_value_new_undefined();
     for (u32 i = 0; i < count; i++) {
         MalValue entry = perf_at(vm, roots[0], i);
         if (!mal_value_is_undefined(roots[1]) && !perf_string_is(perf_field(vm, entry, ENTRY_NAME), roots[1])) continue;
         if (!mal_value_is_undefined(roots[2]) && !perf_string_is(perf_field(vm, entry, ENTRY_TYPE), roots[2])) continue;
-        f64 start = mal_ops_number_as_f64(perf_field(vm, entry, ENTRY_START));
         u32 at = kept++;
-        while (at > 0 && mal_ops_number_as_f64(perf_field(vm, values[at - 1], ENTRY_START)) > start) {
+        while (at > 0) {
+            MalValue start = perf_field(vm, entry, ENTRY_START);
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+            MalRootSpan start_root;
+            mal_gc_root(&start_root, &start, 1);
+            MalValue previous = perf_field(vm, values[at - 1], ENTRY_START);
+            MalValue difference = vm->completion.kind == MAL_COMPLETION_THROW
+                ? mal_value_new_undefined() : mal_vm_binary_op(vm, MAL_BIN_SUB, start, previous);
+            mal_gc_unroot(&start_root);
+            f64 order;
+            if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_vm_to_number(vm, difference, &order)) goto done;
+            if (!(order < 0)) break;
             values[at] = values[at - 1];
             at--;
         }
         values[at] = entry;
     }
     mal_gc_root(&values_root, values, (i32) kept);
-    MalValue array = perf_array(vm, values, kept);
+    array = perf_array(vm, values, kept);
     mal_gc_unroot(&values_root);
+done:
     mal_gc_unroot(&root);
     free(values);
     return array;
@@ -740,11 +1022,17 @@ static MalValue perf_clear(MalVm *vm, const MalValue *args, i32 argc, const char
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue buffer = perf_state[PERF_BUFFER];
+    perf_resource_count = 0;
     for (u32 i = 0; i < perf_length(buffer); i++) {
         MalValue entry = perf_at(vm, buffer, i);
         bool drop = perf_string_is(perf_field(vm, entry, ENTRY_TYPE), roots[1])
             && (mal_value_is_undefined(roots[0]) || perf_string_is(perf_field(vm, entry, ENTRY_NAME), roots[0]));
-        if (!drop) perf_push(roots[2], entry);
+        if (!drop) {
+            MalValue type = perf_field(vm, entry, ENTRY_TYPE);
+            if (mal_value_is_string(type) && mal_string_equals_ascii(mal_value_to_string(type), "resource"))
+                perf_resource_count++;
+            perf_push(roots[2], entry);
+        }
     }
     perf_state[PERF_BUFFER] = roots[2];
     mal_gc_unroot(&root);
@@ -759,6 +1047,124 @@ static MalValue perf_clear_marks(MalVm *vm, MalValue receiver, const MalValue *a
 static MalValue perf_clear_measures(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) receiver; (void) nt; (void) callee;
     return perf_clear(vm, args, argc, "measure");
+}
+
+static bool perf_performance_receiver(MalVm *vm, MalValue receiver) {
+    if (receiver == perf_state[PERF_PERFORMANCE]) return true;
+    perf_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Value of \"this\" must be of type Performance", "ERR_INVALID_THIS");
+    return false;
+}
+
+static MalValue perf_clear_resource_timings(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    return perf_performance_receiver(vm, receiver) ? perf_clear(vm, args, argc, "resource") : mal_value_new_undefined();
+}
+
+static MalValue perf_set_resource_timing_buffer_size(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    if (!perf_performance_receiver(vm, receiver)) return mal_value_new_undefined();
+    if (argc == 0) {
+        perf_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The \"maxSize\" argument must be specified", "ERR_MISSING_ARGS");
+        return mal_value_new_undefined();
+    }
+    f64 size;
+    if (mal_vm_to_number(vm, args[0], &size)) perf_resource_limit = mal_ops_number_to_uint32(size);
+    return mal_value_new_undefined();
+}
+
+static MalValue perf_buffer_full_dispatch(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    MalValue handler = perf_state[PERF_BUFFER_FULL_HANDLER];
+    return mal_value_is_callable(handler) ? mal_vm_call_value(vm, handler, receiver, args, argc).value
+        : mal_value_new_undefined();
+}
+
+static MalValue perf_buffer_full_handler_get(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) args; (void) argc; (void) nt; (void) callee;
+    MalValue handler = perf_state[PERF_BUFFER_FULL_HANDLER];
+    return receiver != perf_state[PERF_PERFORMANCE] || mal_value_is_nil(handler) ? mal_value_new_null() : handler;
+}
+
+/* Like Node's event handler attributes, the first assignment registers one listener, so the
+ * handler runs in that listener's position among the others. */
+static MalValue perf_buffer_full_handler_set(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt; (void) callee;
+    if (receiver != perf_state[PERF_PERFORMANCE]) return mal_value_new_undefined();
+    perf_state[PERF_BUFFER_FULL_HANDLER] = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (perf_buffer_full_listening) return mal_value_new_undefined();
+    perf_buffer_full_listening = true;
+    MalValue roots[] = {perf_string(vm, "resourcetimingbufferfull"), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, "eventHandler"), 0, perf_buffer_full_dispatch));
+    roots[2] = perf_get(vm, receiver, "addEventListener");
+    if (vm->completion.kind != MAL_COMPLETION_THROW) (void) mal_vm_call_value(vm, roots[2], receiver, roots, 2);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+static void perf_define_time(MalVm *vm, MalValue object, const char *name, i64 ns) {
+    f64 ms = ns == 0 ? 0 : (f64) (ns - node_perf_hooks_origin_ns) / 1.0e6;
+    mal_intrinsic_define_data(vm, mal_value_to_object(object), name, mal_ops_number_value(ms), PERF_HOOKS_VISIBLE);
+}
+
+/*
+ * Node's fetch passes undici's timing info, which has no connection timing yet: once
+ * connected, the connection fields repeat fetchStart and nextHopProtocol stays
+ * undefined. Its body info carries no content type, so contentType reads as empty too.
+ */
+static void perf_mark_fetch(MalVm *vm, MalValue url, const MalResourceTiming *timing) {
+    if (!perf_ready || !mal_value_is_object(perf_state[PERF_PERFORMANCE])) return;
+    i64 fetch_start = timing->redirect_end_ns != 0 ? timing->redirect_end_ns : timing->start_ns;
+    MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), url, mal_value_new_undefined(),
+        vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], mal_value_new_undefined(), mal_value_new_undefined(),
+        mal_value_from_i32(timing->status)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = perf_string(vm, "fetch");
+    roots[4] = perf_string(vm, "");
+    roots[5] = mal_value_new_null();
+    if (timing->connected) {
+        roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        static const char *const connection_times[] = {
+            "domainLookupStartTime", "domainLookupEndTime", "connectionStartTime", "connectionEndTime",
+            "secureConnectionStartTime",
+        };
+        for (usize i = 0; i < countof(connection_times); i++)
+            perf_define_time(vm, roots[5], connection_times[i], fetch_start);
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[5]), "ALPNNegotiatedProtocol",
+            mal_value_new_undefined(), PERF_HOOKS_VISIBLE);
+    }
+    perf_define_time(vm, roots[0], "startTime", timing->start_ns);
+    perf_define_time(vm, roots[0], "redirectStartTime", timing->redirect_start_ns);
+    perf_define_time(vm, roots[0], "redirectEndTime", timing->redirect_end_ns);
+    perf_define_time(vm, roots[0], "postRedirectStartTime", fetch_start);
+    perf_define_time(vm, roots[0], "finalServiceWorkerStartTime", 0);
+    perf_define_time(vm, roots[0], "finalNetworkResponseStartTime", timing->response_start_ns);
+    perf_define_time(vm, roots[0], "finalNetworkRequestStartTime", timing->request_start_ns);
+    perf_define_time(vm, roots[0], "endTime", timing->end_ns);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "encodedBodySize",
+        mal_ops_number_value((f64) timing->encoded_body_size), PERF_HOOKS_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "decodedBodySize",
+        mal_ops_number_value((f64) timing->decoded_body_size), PERF_HOOKS_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "finalConnectionTimingInfo", roots[5],
+        PERF_HOOKS_VISIBLE);
+    // markResourceTiming(timingInfo, requestedUrl, initiatorType, global, cacheMode, bodyInfo, responseStatus)
+    roots[5] = mal_value_new_undefined();
+    (void) perf_mark_resource_timing(vm, perf_state[PERF_PERFORMANCE], roots, (i32) countof(roots),
+        mal_value_new_undefined(), mal_value_new_undefined());
+    // Recording is a side channel of the fetch; a failure there must not surface in it.
+    if (vm->completion.kind == MAL_COMPLETION_THROW)
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    mal_gc_unroot(&root);
 }
 
 /* Loop milestones the runtime does not record are approximated by the module's first use. */
@@ -1116,6 +1522,34 @@ static void perf_entry_accessors(MalVm *vm, MalValue prototype, i32 first, i32 l
     }
 }
 
+static void perf_enumerable_method(MalVm *vm, MalValue object, const char *name, i32 length, MalNativeFunctionCallback callback) {
+    MalValue method = mal_value_from_native_function_object(mal_native_function_object_new_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, name), length, callback));
+    mal_intrinsic_define_data(vm, mal_value_to_object(object), name, method, PERF_HOOKS_VISIBLE);
+}
+
+static void perf_install_resource_accessors(MalVm *vm) {
+    MalObject *prototype = mal_value_to_object(perf_state[PERF_RESOURCE_PROTO]);
+    for (usize i = 0; i < countof(perf_resource_prototype_order); i++) {
+        i32 property = perf_resource_prototype_order[i];
+        const char *name = perf_resource_getters[property].name;
+        char getter_name[48];
+        snprintf(getter_name, sizeof(getter_name), "get %s", name);
+        MalValue slot = mal_value_from_i32(property);
+        MalValue getter = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, getter_name), 0, perf_resource_getter, &slot, 1));
+        MalRootSpan root;
+        mal_gc_root(&root, &getter, 1);
+        MalPropertyFlags attrs = MAL_PROPERTY_CONFIGURABLE;
+        if (property >= RESOURCE_INITIATOR_GETTER) attrs |= MAL_PROPERTY_ENUMERABLE;
+        MalPropertyDesc descriptor = mal_intrinsic_accessor_desc(getter, mal_value_new_undefined(), attrs);
+        mal_object_define_own(prototype, mal_intrinsic_string_key(vm, name), &descriptor);
+        mal_gc_unroot(&root);
+    }
+}
+
 static MalValue perf_node_timing_to_json(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) args; (void) argc; (void) nt; (void) callee;
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), receiver};
@@ -1197,6 +1631,10 @@ void mal_host_install_node_perf_hooks(
     perf_state[PERF_SYMBOL] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     perf_state[PERF_BUFFER] = perf_array(vm, nullptr, 0);
     perf_state[PERF_OBSERVERS] = perf_array(vm, nullptr, 0);
+    perf_resource_limit = 250;
+    perf_resource_count = 0;
+    perf_resource_flush_pending = false;
+    perf_buffer_full_listening = false;
 
     perf_state[PERF_ENTRY_PROTO] = perf_prototype(vm, object_prototype);
     perf_entry_accessors(vm, perf_state[PERF_ENTRY_PROTO], ENTRY_NAME, ENTRY_DETAIL);
@@ -1206,8 +1644,10 @@ void mal_host_install_node_perf_hooks(
     perf_class(vm, module, "PerformanceMark", perf_state[PERF_MARK_PROTO], perf_illegal_constructor);
     perf_state[PERF_MEASURE_PROTO] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
     perf_class(vm, module, "PerformanceMeasure", perf_state[PERF_MEASURE_PROTO], perf_illegal_constructor);
-    roots[1] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
-    perf_class(vm, module, "PerformanceResourceTiming", roots[1], perf_illegal_constructor);
+    perf_state[PERF_RESOURCE_PROTO] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
+    perf_class(vm, module, "PerformanceResourceTiming", perf_state[PERF_RESOURCE_PROTO], perf_illegal_constructor);
+    perf_install_resource_accessors(vm);
+    perf_enumerable_method(vm, perf_state[PERF_RESOURCE_PROTO], "toJSON", 0, perf_resource_to_json);
 
     perf_state[PERF_LIST_PROTO] = perf_prototype(vm, object_prototype);
     perf_method(vm, perf_state[PERF_LIST_PROTO], "getEntries", 0, perf_get_entries);
@@ -1285,6 +1725,27 @@ void mal_host_install_node_perf_hooks(
     for (usize i = 0; i < countof(methods); i++) {
         perf_method(vm, performance_prototype, methods[i].name, methods[i].length, methods[i].callback);
     }
+    perf_method(vm, performance_prototype, "markResourceTiming", 7, perf_mark_resource_timing);
+    perf_enumerable_method(vm, performance_prototype, "clearResourceTimings", 0, perf_clear_resource_timings);
+    perf_enumerable_method(vm, performance_prototype, "setResourceTimingBufferSize", 1, perf_set_resource_timing_buffer_size);
+    {
+        MalValue accessors[] = {
+            mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+                mal_intrinsic_ascii(vm, "get onresourcetimingbufferfull"), 0, perf_buffer_full_handler_get)),
+            mal_value_new_undefined(),
+        };
+        MalRootSpan accessors_root;
+        mal_gc_root(&accessors_root, accessors, countof(accessors));
+        accessors[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "set onresourcetimingbufferfull"), 1, perf_buffer_full_handler_set));
+        MalPropertyDesc handler = mal_intrinsic_accessor_desc(accessors[0], accessors[1],
+            MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_object_define_own(mal_value_to_object(performance_prototype),
+            mal_intrinsic_string_key(vm, "onresourcetimingbufferfull"), &handler);
+        mal_gc_unroot(&accessors_root);
+    }
     if (!shared) {
         mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[2]), (const byte *) "now", 0, node_performance_now);
         struct timespec wall;
@@ -1325,6 +1786,7 @@ void mal_host_install_node_perf_hooks(
     }
     mal_intrinsic_define_data(vm, module, (const byte *) "constants", roots[1], PERF_HOOKS_VISIBLE);
     vm->intrinsics[MAL_INTRINSIC_NODE_PERF_HOOKS_MODULE] = roots[0];
+    vm->mark_resource_timing = perf_mark_fetch;
     node_perf_hooks_define_globals(vm, roots[0]);
     mal_node_module_publish(vm, "node:perf_hooks", slots, count, roots[0]);
     mal_gc_unroot(&root);

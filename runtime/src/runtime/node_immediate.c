@@ -285,10 +285,11 @@ static MalValue node_clear_immediate(
     return mal_value_new_undefined();
 }
 
-void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {
+static bool ensure_node_immediates(MalVm *vm) {
+    if (immediate_vm == vm) return true;
     if (!mal_vm_register_runtime_cleanup(vm, immediate_runtime_cleanup)) {
         mal_vm_throw_allocation_error(vm);
-        return;
+        return false;
     }
     if (!node_immediate_roots_installed) {
         mal_gc_register_root_source(node_immediate_scan_roots, nullptr);
@@ -296,6 +297,17 @@ void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {
         node_immediate_roots_installed = true;
     }
     immediate_prototype_install(vm);
+    return true;
+}
+
+bool mal_node_schedule_immediate(MalVm *vm, MalValue callback) {
+    if (!ensure_node_immediates(vm)) return false;
+    return !mal_value_is_undefined(immediate_schedule(vm,
+        mal_value_to_object(immediate_prototype), callback, nullptr, 0));
+}
+
+void mal_node_immediates_install(MalVm *vm, MalObject *global_this) {
+    if (!ensure_node_immediates(vm)) return;
     mal_intrinsic_define_method_n(vm, global_this, "setImmediate", 1, node_set_immediate);
     mal_intrinsic_define_method_n(vm, global_this, "clearImmediate", 1, node_clear_immediate);
 }

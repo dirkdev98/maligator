@@ -199,7 +199,7 @@ it("eliminates a Number test inside a private FormData result loop", () => {
 	expect(operations).not.toContain("typeofCompare");
 });
 
-it("keeps an observed function entry name generic while specializing its timing", () => {
+it("keeps observed entry names generic and limits duration to numeric types", () => {
 	const operations = inspectHostCall(
 		"count",
 		"",
@@ -208,6 +208,7 @@ it("keeps an observed function entry name generic while specializing its timing"
 		let count = 0;
 		for (let i = 0; i < values.length; i++) {
 			if (typeof values[i].duration === "number") count++;
+			if (typeof values[i].duration === "boolean") count++;
 			if (typeof values[i].name === "string") count++;
 		}
 	`,
@@ -216,7 +217,7 @@ it("keeps an observed function entry name generic while specializing its timing"
 		"inspect",
 		"result",
 	);
-	expect(operations.filter((operation) => operation === "typeofCompare")).toHaveLength(1);
+	expect(operations.filter((operation) => operation === "typeofCompare")).toHaveLength(2);
 });
 
 it("uses own path.parse fields after a source wrapper returns", () => {
@@ -1766,6 +1767,7 @@ it("accounts for the installed host constructors, methods, and accessors", () =>
 				"Performance",
 				"PerformanceEntry",
 				"PerformanceObserverEntryList",
+				"PerformanceResourceTiming",
 				"MessagePort",
 				"ReadableByteStreamController",
 				"ReadableStreamDefaultController",

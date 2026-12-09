@@ -17,8 +17,10 @@
 #include "intrinsics.h"
 #include "mal_url.h"
 #include "mal_zlib.h"
+#include "monotonic_clock.h"
 #include "node_module.h"
 #include "node_http.h"
+#include "node_perf_hooks.h"
 #include "object.h"
 #include "object_ops.h"
 #include "promise_object.h"
@@ -67,6 +69,8 @@ typedef struct FetchClient {
     MalValue lookup_callback;
     MalValue reader;
     MalValue controller;
+    // The request URL, which names the resource timing entry even after redirects.
+    MalValue timing_url;
     void *url;
     char *method;
     byte *body;
@@ -88,6 +92,8 @@ typedef struct FetchClient {
     bool aborted;
     bool body_closed;
     bool body_collected;
+    bool timing_reported;
+    MalResourceTiming timing;
 } FetchClient;
 
 static MAL_ISOLATE_LOCAL FetchClient *fetch_clients;
@@ -112,6 +118,7 @@ static void fetch_scan_roots(MalVm *vm, void *data) {
         mal_gc_mark_value(client->abort);
         mal_gc_mark_value(client->lookup_callback);
         mal_gc_mark_value(client->reader);
+        mal_gc_mark_value(client->timing_url);
         // A read promise can outlive its reader. Keep its controller until the read settles.
         if (mal_value_is_promise_object(client->promise)
             || mal_readable_stream_controller_has_pending_reads(client->controller))
@@ -266,6 +273,8 @@ static void fetch_settle(MalVm *vm, FetchClient *client, bool reject, MalValue v
 static void fetch_fail(MalVm *vm, FetchClient *client, MalValue error) {
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
+    // A response whose body fails reports no resource timing.
+    client->timing_reported = true;
     if (!client->head_seen) {
         fetch_settle(vm, client, true, error);
     } else if (!client->body_closed && mal_value_is_object(client->controller)) {
@@ -587,6 +596,7 @@ static bool fetch_start(MalVm *vm, FetchClient *client) {
     MalNodeConnectOptions options;
     mal_node_net_connect_options(vm, mal_value_new_undefined(), false, &options);
     MalHttpClientStart *start = secure ? mal_http_client_start_tls : mal_http_client_start;
+    client->timing.request_start_ns = mal_monotonic_now_ns();
     if (!start(mal_host(vm), hostname, port, nullptr, 0, nullptr, true,
             head.data, head.length, content_length, strcmp(client->method, "HEAD") == 0, 0, 0, options.timeout_ms, vm->host_node,
             &client->operation, &reused)) {
@@ -608,6 +618,17 @@ done:
 /* ---------------------------------------------------------------------------
  * The response.
  * --------------------------------------------------------------------------- */
+
+// Node's fetch reports timing once the response body ends, whether read to the end or
+// cancelled, and for a network error, as an entry without a request or response.
+static void fetch_report_timing(MalVm *vm, FetchClient *client) {
+    if (client->timing_reported || vm->mark_resource_timing == nullptr) return;
+    client->timing_reported = true;
+    client->timing.connected = client->head_seen;
+    if (!client->head_seen) client->timing.request_start_ns = 0;
+    client->timing.end_ns = mal_monotonic_now_ns();
+    vm->mark_resource_timing(vm, client->timing_url, &client->timing);
+}
 
 static void fetch_grant(MalVm *vm, FetchClient *client) {
     if (client->operation != 0 && !client->response_complete && !client->body_closed)
@@ -633,6 +654,7 @@ static MalValue fetch_body_pull(
 static void fetch_cancel_body(MalVm *vm, FetchClient *client) {
     if (client->body_closed) return;
     client->body_closed = true;
+    fetch_report_timing(vm, client);
     if (client->operation != 0 && !client->response_complete)
         (void) mal_http_client_cancel(mal_host(vm), client->operation);
 }
@@ -647,6 +669,7 @@ static MalValue fetch_body_cancel(
 
 static void fetch_enqueue(MalVm *vm, FetchClient *client, const byte *bytes, usize length) {
     if (length == 0 || client->body_closed || !mal_value_is_object(client->controller)) return;
+    client->timing.decoded_body_size += length;
     MalValue roots[2] = {client->controller, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -762,6 +785,8 @@ static bool fetch_follow(MalVm *vm, FetchClient *client, const MalHttpCodecHead 
         client->has_body = false;
         client->drop_body_headers = true;
     }
+    if (client->timing.redirect_start_ns == 0) client->timing.redirect_start_ns = client->timing.start_ns;
+    client->timing.redirect_end_ns = mal_monotonic_now_ns();
     mal_url_free(client->url);
     client->url = next;
     fetch_orphan(vm, client->operation);
@@ -780,6 +805,8 @@ static void fetch_head(MalVm *vm, FetchClient *client, const MalHttpCodecHead *h
         return;
     }
     client->head_seen = true;
+    client->timing.response_start_ns = mal_monotonic_now_ns();
+    client->timing.status = status;
     MalValue roots[5] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -867,6 +894,7 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
             fetch_head(vm, client, progress->head);
             return;
         case MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY:
+            client->timing.encoded_body_size += progress->length;
             if (client->decoder != nullptr) {
                 if (!fetch_decode(vm, client, progress->bytes, progress->length)) {
                     fetch_fail(vm, client, fetch_type_error(vm, "terminated",
@@ -888,6 +916,7 @@ static void fetch_progress(MalVm *vm, FetchClient *client, MalHttpClientProgress
                 client->body_closed = true;
                 fetch_call_method(vm, client->controller, "close", nullptr, 0);
             }
+            fetch_report_timing(vm, client);
             if (!client->upload_complete || client->write_in_flight) {
                 if (!client->write_in_flight)
                     (void) mal_http_client_response_complete_ack(mal_host(vm), client->operation);
@@ -906,6 +935,8 @@ static void fetch_terminal(MalVm *vm, FetchClient *client, const MalHostTask *ta
         else fetch_free(vm, client);
         return;
     }
+    if (!client->aborted && (!client->head_seen || task->result == MAL_HOST_TERMINAL_OK))
+        fetch_report_timing(vm, client);
     if (!client->aborted && task->result != MAL_HOST_TERMINAL_OK) {
         const char *reason = result != nullptr && result->error != nullptr ? result->error
             : task->result == MAL_HOST_TERMINAL_CANCELLED ? "the request was cancelled" : "network error";
@@ -1345,6 +1376,8 @@ static MalValue fetch_function(
     client->abort = mal_value_new_undefined();
     client->controller = mal_value_new_undefined();
     client->reader = mal_value_new_undefined();
+    client->timing_url = roots[2];
+    client->timing.start_ns = mal_monotonic_now_ns();
     if (request->body != nullptr) {
         client->body = malloc(request->body_len == 0 ? 1 : request->body_len);
         if (client->body != nullptr) memcpy(client->body, request->body, request->body_len);

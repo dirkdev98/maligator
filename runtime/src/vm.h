@@ -956,6 +956,7 @@ typedef struct MalEnv MalEnv;
 
 struct MalGeneratorObject;
 struct MalIteratorRecord;
+struct MalResourceTiming;
 
 /**
  * A function lowered directly to C by the native backend. When set on a
@@ -2344,6 +2345,8 @@ typedef struct MalVm {
     MalValue blob_url_store;
     /** Set when the Fetch surface can produce FormData objects in this isolate. */
     byte *(*form_data_serialize)(MalVm *vm, MalValue value, usize *length, char *content_type);
+    /** Set by node:perf_hooks, so a native fetch records resource timing only when it can be observed. */
+    void (*mark_resource_timing)(MalVm *vm, MalValue url, const struct MalResourceTiming *timing);
     /** Installed by the optional URL surface for spread over its intrinsic iterators. */
     bool (*url_search_params_copy)(MalVm *vm, MalUrlSearchParamsObject *params,
         MalValue method, MalArrayObject *fresh);

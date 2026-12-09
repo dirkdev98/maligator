@@ -233,7 +233,6 @@ const strings = denseArray(stringField);
 const objects = denseArray({ mask: OBJECT });
 const arbitraryElements = denseArray({ mask: TOP });
 const eventNames = denseArray({ mask: STRING | SYMBOL });
-const performanceEntries = denseArray({ mask: OBJECT, hostObject: "PerformanceEntry" });
 const observedPerformanceEntries = denseArray({
 	mask: OBJECT,
 	hostObject: "ObservedPerformanceEntry",
@@ -2873,6 +2872,7 @@ export type HostObjectKind =
 	| "TtyWriteStream"
 	| "Performance"
 	| "PerformanceEntry"
+	| "PerformanceResourceTiming"
 	| "ObservedPerformanceEntry"
 	| "PerformanceObserver"
 	| "PerformanceObserverEntryList"
@@ -3522,8 +3522,15 @@ const performanceMethods = exportsWithContracts(
 	[hostObject("PerformanceEntry"), "mark", "measure"],
 	[eventLoopUtilizationRecord, "eventLoopUtilization"],
 	[returned(OBJECT), "timerify", "toJSON"],
-	[performanceEntries, "getEntries", "getEntriesByName", "getEntriesByType"],
-	[returned(UNDEFINED), "clearMarks", "clearMeasures"],
+	[observedPerformanceEntries, "getEntries", "getEntriesByName", "getEntriesByType"],
+	[hostObject("PerformanceResourceTiming"), "markResourceTiming"],
+	[
+		returned(UNDEFINED),
+		"clearMarks",
+		"clearMeasures",
+		"clearResourceTimings",
+		"setResourceTimingBufferSize",
+	],
 );
 const performanceEntryJSON = {
 	entryType: stringField,
@@ -3952,10 +3959,8 @@ export const HOST_OBJECT_RESULTS: {
 			ownRecord({ ...performanceEntryJSON, name: stringField }),
 			"toJSON",
 		]),
-		ObservedPerformanceEntry: exportsWithContracts([
-			ownRecord({ ...performanceEntryJSON, name: { mask: TOP } }),
-			"toJSON",
-		]),
+		PerformanceResourceTiming: exportsWithContracts([returned(OBJECT), "toJSON"]),
+		ObservedPerformanceEntry: exportsWithContracts([returned(OBJECT), "toJSON"]),
 		PerformanceObserver: exportsWithContracts(
 			[returned(UNDEFINED), "observe", "disconnect"],
 			[observedPerformanceEntries, "takeRecords"],
@@ -4871,19 +4876,60 @@ export const HOST_OBJECT_RESULTS: {
 		Performance: exportsWithContracts(
 			[numericResult("The origin is recorded in fractional milliseconds."), "timeOrigin"],
 			[hostObject("PerformanceNodeTiming", undefined, OBJECT | UNDEFINED), "nodeTiming"],
+			[
+				dynamic("Like Node's event handler attributes, it returns any assigned value."),
+				"onresourcetimingbufferfull",
+			],
 		),
 		PerformanceEntry: new Map([
 			...performanceEntryProperties,
 			["name", returned(STRING)],
 		]),
+		PerformanceResourceTiming: exportsWithContracts(
+			[returned(STRING), "entryType", "renderBlockingStatus"],
+			[returned(UNDEFINED), "detail"],
+			[returned(NUMBER | BIGINT), "duration"],
+			[
+				dynamic(
+					"Resource entries retain application-supplied arguments and read timing and response metadata when observed.",
+				),
+				"name",
+				"startTime",
+				"initiatorType",
+				"nextHopProtocol",
+				"workerStart",
+				"redirectStart",
+				"redirectEnd",
+				"fetchStart",
+				"domainLookupStart",
+				"domainLookupEnd",
+				"connectStart",
+				"connectEnd",
+				"secureConnectionStart",
+				"requestStart",
+				"finalResponseHeadersStart",
+				"firstInterimResponseStart",
+				"responseStart",
+				"responseEnd",
+				"transferSize",
+				"encodedBodySize",
+				"decodedBodySize",
+				"deliveryType",
+				"responseStatus",
+				"contentType",
+				"contentEncoding",
+			],
+		),
 		ObservedPerformanceEntry: new Map([
 			...performanceEntryProperties,
-			[
-				"name",
-				dynamic(
-					"Function entries copy the callable's name property without converting it.",
-				),
-			],
+			...exportsWithContracts(
+				[
+					dynamic("Function and resource entries can expose application values."),
+					"name",
+					"startTime",
+				],
+				[returned(NUMBER | BIGINT), "duration"],
+			),
 		]),
 		PerformanceNodeTiming: exportsWithContracts([
 			numericResult("Timing fields allow fractional milliseconds."),
