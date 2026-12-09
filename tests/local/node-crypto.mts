@@ -1,6 +1,6 @@
 // node:crypto acceptance fixture. Covers the synchronous
 // surface: `hash` against known SHA-256 vectors over string, UTF-8, and
-// byte-source (TypedArray / DataView / ArrayBuffer) inputs; streaming
+// view (TypedArray / DataView) inputs; streaming
 // hash/HMAC with the full Buffer encoding set; PBKDF2; timingSafeEqual across
 // every accepted source form; the CSPRNG helpers; and Argon2d/i/id known-answer
 // vectors, per-parameter divergence, and the whole invalid-input table.
@@ -27,11 +27,7 @@ const results: Array<[string, boolean]> = [];
 function check(name: string, ok: boolean): void {
 	results.push([name, !!ok]);
 }
-function eq(
-	name: string,
-	input: string | ArrayBufferView | ArrayBuffer,
-	expected: string,
-): void {
+function eq(name: string, input: string | ArrayBufferView, expected: string): void {
 	check(name, hash("sha256", input, "hex") === expected);
 }
 
@@ -78,11 +74,6 @@ const framed = new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4);
 eq(
 	"Uint8Array subarray (byteOffset)",
 	framed,
-	"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
-);
-eq(
-	"ArrayBuffer [1,2,3]",
-	new Uint8Array([1, 2, 3]).buffer,
 	"039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81",
 );
 const dataViewBuffer = new Uint8Array([9, 1, 2, 3, 9]).buffer;
@@ -415,8 +406,10 @@ throwsTypeError("rejects object data", () =>
 	hashUnchecked("sha256", coercibleObject, "hex"),
 );
 
-throwsTypeError("rejects non-string output encoding", () =>
-	hashUnchecked("sha256", "abc", coercibleObject),
+check(
+	"takes an object third argument as the options bag",
+	hashUnchecked("sha256", "abc", coercibleObject) ===
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 );
 check("does not coerce object arguments", toStringCalls === 0);
 throwsTypeError("hash rejects an unknown output encoding", () =>

@@ -145,9 +145,20 @@ x25519-dalek = { version = "3.0.0", default-features = false, features = [
 sha2 = { version = "0.11.0", default-features = false, optional = true }
 
 pkcs8 = { version = "0.11.0", default-features = false, features = [
+	"3des",
 	"encryption",
 	"sha1-insecure",
 ], optional = true }
+# MD5 for EVP_BytesToKey, which keys OpenSSL's legacy encrypted PEM (`DEK-Info`).
+md5 = { package = "md-5", version = "0.11.0", default-features = false, optional = true }
+# The node:crypto digests the C runtime lacks: SHA-3 and Keccak, the SHAKE XOFs (split out of
+# sha3 into RustCrypto's XOF crates), RIPEMD-160, BLAKE2 and SM3.
+sha3 = { version = "0.12.0", default-features = false, optional = true }
+shake = { version = "0.1.0", default-features = false, optional = true }
+ripemd = { version = "0.2.0", default-features = false, optional = true }
+blake2 = { version = "0.11.0", default-features = false, optional = true }
+sm3 = { version = "0.5.0", default-features = false, optional = true }
+digest = { version = "0.11", default-features = false, optional = true }
 
 zeroize = { version = "1.8", optional = true }
 
@@ -196,6 +207,15 @@ node-crypto = [
 	"dep:sha1",
 	"dep:sha2",
 	"dep:pkcs8",
+	"dep:cbc",
+	"dep:des",
+	"dep:md5",
+	"dep:sha3",
+	"dep:shake",
+	"dep:ripemd",
+	"dep:blake2",
+	"dep:sm3",
+	"dep:digest",
 	"dep:zeroize",
 ]
 

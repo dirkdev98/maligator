@@ -71,6 +71,10 @@ pub mod argon2;
 #[cfg(feature = "node-crypto")]
 pub mod crypto_cipher;
 #[cfg(feature = "node-crypto")]
+pub mod crypto_digest;
+#[cfg(feature = "node-crypto")]
+mod crypto_key_encryption;
+#[cfg(feature = "node-crypto")]
 pub mod crypto_pkey;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.

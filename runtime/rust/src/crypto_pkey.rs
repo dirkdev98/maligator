@@ -23,10 +23,12 @@ use sha2::digest::FixedOutputReset;
 use sha2::Digest;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::crypto_key_encryption;
+
 pub const MAL_PKEY_OK: i32 = 0;
 pub const MAL_PKEY_INVALID_KEY: i32 = 1;
 pub const MAL_PKEY_UNSUPPORTED: i32 = 2;
-pub const MAL_PKEY_ENCRYPTED: i32 = 3;
+pub const MAL_PKEY_UNSUPPORTED_ENCRYPTION: i32 = 3;
 pub const MAL_PKEY_BAD_SIGNATURE: i32 = 4;
 pub const MAL_PKEY_BUFFER_TOO_SMALL: i32 = 5;
 pub const MAL_PKEY_NOT_PRIVATE: i32 = 6;
@@ -51,6 +53,8 @@ pub const MAL_PKEY_DIGEST_NOT_ALLOWED: i32 = 24;
 pub const MAL_PKEY_PSS_SALT_TOO_SMALL: i32 = 25;
 pub const MAL_PKEY_KEY_TYPE_NOT_SUPPORTED: i32 = 26;
 pub const MAL_PKEY_INVALID_SALT_LENGTH: i32 = 27;
+pub const MAL_PKEY_PEM_NOT_ENCRYPTED: i32 = 28;
+pub const MAL_PKEY_PEM_NOT_DEK_INFO: i32 = 29;
 
 const KIND_RSA: u32 = 1;
 const KIND_EC_P256: u32 = 2;
@@ -211,7 +215,7 @@ fn expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     (found == tag).then_some((content, rest))
 }
 
-fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+pub(crate) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     let len = content.len();
     if len < 0x80 {
@@ -226,7 +230,7 @@ fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-fn seq(parts: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn seq(parts: &[&[u8]]) -> Vec<u8> {
     tlv(0x30, &parts.concat())
 }
 
@@ -897,13 +901,26 @@ fn parse_pem(text: &[u8], private: bool, password: Option<&[u8]>) -> Result<Mate
             }
             b"PUBLIC KEY" if !private => TYPE_SPKI,
             b"RSA PUBLIC KEY" if !private => TYPE_PKCS1,
+            // Like OpenSSL's PEM_read_bio_X509, which Node tries after the public-key labels.
+            b"CERTIFICATE" | b"X509 CERTIFICATE" | b"TRUSTED CERTIFICATE" if !private => {
+                let der = base64_decode(block.body).ok_or(MAL_PKEY_INVALID_KEY)?;
+                let certificate = crate::x509::parse(&der).ok_or(MAL_PKEY_INVALID_KEY)?;
+                return parse_spki(certificate.spki_tlv);
+            }
             _ => continue,
         };
+        let private_block = !matches!(block.label, b"PUBLIC KEY" | b"RSA PUBLIC KEY");
+        if block.headers && private_block {
+            let (headers, payload) = crypto_key_encryption::split_headers(block.body);
+            let mut ciphertext = base64_decode(payload).ok_or(MAL_PKEY_INVALID_KEY)?;
+            let plain = crypto_key_encryption::legacy_decrypt(headers, &ciphertext, password);
+            ciphertext.zeroize();
+            return parse_der(&plain?, key_type, true);
+        }
         if block.headers {
-            return Err(MAL_PKEY_ENCRYPTED);
+            return Err(MAL_PKEY_INVALID_KEY);
         }
         let mut der = base64_decode(block.body).ok_or(MAL_PKEY_INVALID_KEY)?;
-        let private_block = !matches!(block.label, b"PUBLIC KEY" | b"RSA PUBLIC KEY");
         let result = parse_der(&der, key_type, private_block);
         der.zeroize();
         return result;
@@ -1479,6 +1496,59 @@ pub unsafe extern "C" fn mal_pkey_export(
     };
     der.zeroize();
     status
+}
+
+/// Exports the private half encrypted under `password`: PKCS#8 as an
+/// EncryptedPrivateKeyInfo in PEM or DER, PKCS#1 and SEC1 as legacy encrypted PEM.
+/// Each call draws a fresh salt and IV, so a length probe and the fill that follows
+/// produce different bytes of the same length.
+#[no_mangle]
+pub unsafe extern "C" fn mal_pkey_export_encrypted(
+    key: *const MalPkey,
+    format: u32,
+    key_type: u32,
+    cipher: u32,
+    password: *const u8,
+    password_len: usize,
+    out: *mut u8,
+    cap: usize,
+    written: *mut usize,
+) -> i32 {
+    let Some(key) = (unsafe { key.as_ref() }) else {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    };
+    if password.is_null() && password_len != 0 {
+        return MAL_PKEY_INVALID_ARGUMENT;
+    }
+    let password = unsafe { slice(password, password_len) };
+    let (der, label) = match export_der(&key.material, key_type, true) {
+        Ok((der, label)) => (Zeroizing::new(der), label),
+        Err(status) => return status,
+    };
+    let encoded = if key_type == TYPE_PKCS8 {
+        crypto_key_encryption::pbes2_encrypt(cipher, password, &der).map(|encrypted| {
+            if format == FORMAT_DER {
+                return encrypted;
+            }
+            let mut pem = b"-----BEGIN ENCRYPTED PRIVATE KEY-----\n".to_vec();
+            pem.extend_from_slice(&base64_encode_lines(&encrypted));
+            pem.extend_from_slice(b"-----END ENCRYPTED PRIVATE KEY-----\n");
+            pem
+        })
+    } else if format == FORMAT_PEM {
+        crypto_key_encryption::legacy_encrypt(cipher, password, &der).map(|(headers, encrypted)| {
+            let mut pem = format!("-----BEGIN {label}-----\n{headers}").into_bytes();
+            pem.extend_from_slice(&base64_encode_lines(&encrypted));
+            pem.extend_from_slice(format!("-----END {label}-----\n").as_bytes());
+            pem
+        })
+    } else {
+        Err(MAL_PKEY_INVALID_ARGUMENT)
+    };
+    match encoded {
+        Ok(bytes) => write_out(&bytes, out, cap, written),
+        Err(status) => status,
+    }
 }
 
 #[no_mangle]

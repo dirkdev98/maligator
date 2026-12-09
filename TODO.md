@@ -1224,9 +1224,29 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       `node:module`; until then those calls report it as missing.
 
 - [ ] crypto: RSA keys above 8192 bits, signing with rsa-pss keys whose MGF1 hash
-      differs from the message hash, legacy encrypted PEM, encrypted private-key
-      export, finite-field DiffieHellman, the OpenSSL curves getCurves leaves out
-      (brainpool, X448, Ed448) and Cipheriv as Transform streams.
+      differs from the message hash, finite-field DiffieHellman (ssh2 uses the
+      group14/16 and group-exchange key exchanges), the OpenSSL curves getCurves
+      leaves out (brainpool, X448, Ed448), DSA, Ed448 and X448 key generation,
+      checkPrime and generatePrime, `crypto.Certificate` and `secureHeapUsed`.
+      Ciphers: aes-*-ecb, des-ede3-cbc, aes-ccm and aes-cfb/ofb in createCipheriv,
+      and key encryption with ciphers other than AES-CBC and DES-EDE3-CBC. Digests:
+      signatures over the SHA-3, SHA-512/t, RIPEMD-160 and SM3 digests, the
+      KECCAK-KMAC digests and OID digest names, SHA-3 and cSHAKE in subtle.digest,
+      the DEP0198 warning for SHAKE without outputLength and Node's XOF errors from
+      pbkdf2 and hkdf. ML-DSA in WebCrypto and generateKeyPair, with
+      `SubtleCrypto.supports` (SimpleWebAuthn's post-quantum passkeys). Errors:
+      ERR_INVALID_ARG_VALUE for an unknown `type` or `format` in KeyObject.export,
+      and Node's code for certificate DER given as a public key.
+
+- [ ] crypto: keep the extra digests out of programs that hash with SHA-2 only.
+      `createHash` takes the algorithm at run time, so SM3, BLAKE2, RIPEMD-160, SHA-3
+      and their dispatch add 49,696 bytes (+1.9%) to a program that only calls
+      `createHash('sha256')`. Compile the rarely used hasher crates for size, or
+      let the compiler select the hasher when the algorithm name is a constant.
+
+- [ ] crypto streams: `readable` and `writable` on a Hash, Hmac, Cipheriv or
+      Decipheriv before first use, `instanceof Writable` for Transform streams, and
+      `pipe` on Sign and Verify.
 
 - [ ] crypto: X509Certificate: OpenSSL-exact checkIssued (key identifiers and
       keyUsage), checkHost options, RSA-PSS verify, toLegacyObject's public-key
@@ -1234,22 +1254,23 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       constructors and DEP0031 of ECDH's setPublicKey.
 
 - [ ] tls and https: Implement `setDefaultCACertificates` and Node's remaining
-      `ERR_OSSL_*` codes for malformed credentials. Trust a `pfx` file's CA
-      certificates and list them as client CAs as Node does, and keep one `pfx`
-      identity per key type. Accept `secureContext`, `secureOptions`,
+      `ERR_OSSL_*` codes for malformed credentials, such as BAD_DECRYPT for a legacy
+      encrypted key passed without a passphrase (ERR_OSSL_UNSUPPORTED today). Trust
+      a `pfx` file's CA certificates and list them as client CAs as Node does, and
+      keep one `pfx` identity per key type. Accept `secureContext`, `secureOptions`,
       `ALPNProtocols` and an explicit `session` Buffer on HTTPS requests and Agents.
       Report `getSharedSigalgs()` on servers, report a sigalgs mismatch as the
       handshake-failure alert rather than ECONNRESET, and fail each handshake on a
       server whose version range rustls cannot satisfy instead of throwing at
       creation. ring offers no CBC, CCM or DHE suites and no P-521, X448, ffdhe or
       ML-KEM hybrid groups, while Node 26 negotiates X25519MLKEM768 by default.
-      Support TLSSocket construction around an unconnected socket or a
-      user-supplied Duplex. Include issuers found only in the trust
-      store, public-key metadata, `ext_key_usage` and `infoAccess` in peer
-      certificates. rootCertificates uses the system store rather than Node's NSS
-      list, and no certificate compression is offered. Plain 'connection' listeners
-      on a tls.Server see a TLSSocket where Node passes the raw socket. https.Server
-      needs 'connection' and TLSSocket-like sockets for 'tlsClientError'.
+      Support TLSSocket construction around an unconnected socket or a user-supplied
+      Duplex. Include issuers found only in the trust store, public-key metadata,
+      `ext_key_usage` and `infoAccess` in peer certificates. rootCertificates uses
+      the system store rather than Node's NSS list, and no certificate compression
+      is offered. Plain 'connection' listeners on a tls.Server see a TLSSocket where
+      Node passes the raw socket. https.Server needs 'connection' and TLSSocket-like
+      sockets for 'tlsClientError'.
 
 - [ ] net and tls: emit a socket's `close` only after it is destroyed, as Node does.
       node:http2 saw `close` while `destroyed` was still false and the writable side
@@ -1270,6 +1291,28 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       top-level `const` or `let` redeclares a CommonJS wrapper name (`require`,
       `module`, `exports`, `__filename`, `__dirname`). Maligator parses CommonJS
       without that wrapper, so such a file stays CommonJS.
+
+- [ ] primordials: let locked primordial objects accept new keys while their
+      existing properties stay locked. reflect-metadata (`Reflect.defineMetadata`,
+      `Reflect.decorate`), `Symbol.metadata ??=` and prototype polyfills throw
+      "Cannot define locked primordial property", so NestJS, TypeORM, inversify,
+      tsyringe and @simplewebauthn/server (through @peculiar/x509) fail at import
+      under the default build. First measure whether any optimization assumes a key
+      is absent from a locked primordial. Until then, name
+      `engine.primordials: "mutable"` in the error.
+
+- [ ] undici as an npm package (apns2, the Elasticsearch client): add zstd to
+      node:zlib (the `ZSTD_*` constants exist, the streams and one-shot functions
+      don't); give Http2Stream `cork`/`uncork`, an `id` and `rstCode` from creation,
+      and `session.originSet`; expose Node-shaped `_readableState` (`buffer`,
+      `bufferIndex`, `flowing`, `pipes`, `errored`) and `_writableState` (`corked`,
+      `writing`), with `readableFlowing` null and `writableCorked` 0 by default.
+      Its HTTP/1 parser ships only as WebAssembly: implement the WebAssembly JS API
+      or resolve `undici` to a module backed by the native HTTP client.
+
+- [ ] errors: use V8's TypeError messages for property reads on null or undefined
+      ("Cannot read properties of undefined (reading 'x')") and for iterating a
+      non-iterable ("x is not iterable"). Apps and libraries match on that text.
 
 - [ ] toolchain: `maligator ffi --target <triple>` calls `inspectToolchain` directly
       instead of `nativeToolchainOptions`, so it never installs the pinned Zig and a

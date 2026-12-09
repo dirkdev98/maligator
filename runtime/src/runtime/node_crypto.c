@@ -36,6 +36,7 @@
 #include "host.h"
 #include "intrinsics.h"
 #include "node_buffer.h"
+#include "node_inspect.h"
 #include "node_module.h"
 #include "node_stream.h"
 #include "object.h"
@@ -54,6 +55,7 @@
 
 #include "mal_argon2.h"
 #include "mal_crypto_cipher.h"
+#include "mal_crypto_digest.h"
 #include "mal_crypto_pkey.h"
 
 #define MAL_ROTL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
@@ -708,6 +710,28 @@ typedef enum {
     MAL_NODE_CRYPTO_SHA512,
     MAL_NODE_CRYPTO_MD5,
     MAL_NODE_CRYPTO_SHA224,
+    /* SHA-256 truncated to 192 bits, OpenSSL's SHA2-256/192. */
+    MAL_NODE_CRYPTO_SHA256_192,
+    /* The MD5 and SHA-1 digests concatenated, as TLS 1.0 signs. */
+    MAL_NODE_CRYPTO_MD5_SHA1,
+    /* Rust hashers (mal_crypto_digest.h). */
+    MAL_NODE_CRYPTO_SHA512_224,
+    MAL_NODE_CRYPTO_SHA512_256,
+    MAL_NODE_CRYPTO_SHA3_224,
+    MAL_NODE_CRYPTO_SHA3_256,
+    MAL_NODE_CRYPTO_SHA3_384,
+    MAL_NODE_CRYPTO_SHA3_512,
+    MAL_NODE_CRYPTO_KECCAK_224,
+    MAL_NODE_CRYPTO_KECCAK_256,
+    MAL_NODE_CRYPTO_KECCAK_384,
+    MAL_NODE_CRYPTO_KECCAK_512,
+    MAL_NODE_CRYPTO_RIPEMD160,
+    MAL_NODE_CRYPTO_BLAKE2B512,
+    MAL_NODE_CRYPTO_BLAKE2S256,
+    MAL_NODE_CRYPTO_SM3,
+    /* Extendable-output functions: createHash and crypto.hash only, never an HMAC or KDF. */
+    MAL_NODE_CRYPTO_SHAKE128,
+    MAL_NODE_CRYPTO_SHAKE256,
 } MalNodeCryptoStateKind;
 
 typedef union {
@@ -715,6 +739,11 @@ typedef union {
     MalSha256 sha256;
     MalSha512 sha512;
     MalMd5 md5;
+    struct {
+        MalMd5 md5;
+        MalSha1 sha1;
+    } md5_sha1;
+    _Alignas(16) u8 rust[MAL_DIGEST_STATE_BYTES];
 } MalNodeCryptoDigest;
 
 typedef enum {
@@ -728,6 +757,8 @@ typedef struct {
     MalNodeCryptoStateKind kind;
     CryptoDigestPhase phase;
     bool hmac;
+    /* An XOF's requested output length; other digests have a fixed one. */
+    u32 output_length;
     union {
         MalNodeCryptoDigest digest;
         u8 result[64];
@@ -739,10 +770,42 @@ typedef struct {
     MalNodeCryptoDigest outer;
 } CryptoHmac;
 
+/* The Rust hasher behind a digest kind, or 0 for the C ones. */
+static u32 crypto_rust_digest(MalNodeCryptoStateKind kind) {
+    switch (kind) {
+    case MAL_NODE_CRYPTO_SHA512_224: return MAL_DIGEST_SHA512_224;
+    case MAL_NODE_CRYPTO_SHA512_256: return MAL_DIGEST_SHA512_256;
+    case MAL_NODE_CRYPTO_SHA3_224: return MAL_DIGEST_SHA3_224;
+    case MAL_NODE_CRYPTO_SHA3_256: return MAL_DIGEST_SHA3_256;
+    case MAL_NODE_CRYPTO_SHA3_384: return MAL_DIGEST_SHA3_384;
+    case MAL_NODE_CRYPTO_SHA3_512: return MAL_DIGEST_SHA3_512;
+    case MAL_NODE_CRYPTO_KECCAK_224: return MAL_DIGEST_KECCAK_224;
+    case MAL_NODE_CRYPTO_KECCAK_256: return MAL_DIGEST_KECCAK_256;
+    case MAL_NODE_CRYPTO_KECCAK_384: return MAL_DIGEST_KECCAK_384;
+    case MAL_NODE_CRYPTO_KECCAK_512: return MAL_DIGEST_KECCAK_512;
+    case MAL_NODE_CRYPTO_RIPEMD160: return MAL_DIGEST_RIPEMD160;
+    case MAL_NODE_CRYPTO_BLAKE2B512: return MAL_DIGEST_BLAKE2B512;
+    case MAL_NODE_CRYPTO_BLAKE2S256: return MAL_DIGEST_BLAKE2S256;
+    case MAL_NODE_CRYPTO_SM3: return MAL_DIGEST_SM3;
+    case MAL_NODE_CRYPTO_SHAKE128: return MAL_DIGEST_SHAKE128;
+    case MAL_NODE_CRYPTO_SHAKE256: return MAL_DIGEST_SHAKE256;
+    default: return 0;
+    }
+}
+
+static bool crypto_digest_is_xof(MalNodeCryptoStateKind kind) {
+    return kind == MAL_NODE_CRYPTO_SHAKE128 || kind == MAL_NODE_CRYPTO_SHAKE256;
+}
+
 static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest) {
-    if (kind == MAL_NODE_CRYPTO_SHA1) {
+    if (crypto_rust_digest(kind) != 0) {
+        mal_digest_init(crypto_rust_digest(kind), digest->rust);
+    } else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
+        mal_md5_init(&digest->md5_sha1.md5);
+        mal_sha1_init(&digest->md5_sha1.sha1);
+    } else if (kind == MAL_NODE_CRYPTO_SHA1) {
         mal_sha1_init(&digest->sha1);
-    } else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224) {
+    } else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
         mal_sha256_init(&digest->sha256);
         if (kind == MAL_NODE_CRYPTO_SHA224) {
             static const u32 iv[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
@@ -756,39 +819,67 @@ static void crypto_digest_init(MalNodeCryptoStateKind kind, MalNodeCryptoDigest 
     }
 }
 
+/* An XOF's size is its default output length. */
 static usize crypto_digest_size(MalNodeCryptoStateKind kind) {
     switch (kind) {
         case MAL_NODE_CRYPTO_SHA1: return 20;
-        case MAL_NODE_CRYPTO_MD5: return 16;
-        case MAL_NODE_CRYPTO_SHA224: return 28;
-        case MAL_NODE_CRYPTO_SHA384: return 48;
-        case MAL_NODE_CRYPTO_SHA512: return 64;
+        case MAL_NODE_CRYPTO_MD5: case MAL_NODE_CRYPTO_SHAKE128: return 16;
+        case MAL_NODE_CRYPTO_SHA224: case MAL_NODE_CRYPTO_SHA512_224: case MAL_NODE_CRYPTO_SHA3_224:
+        case MAL_NODE_CRYPTO_KECCAK_224: return 28;
+        case MAL_NODE_CRYPTO_SHA256_192: return 24;
+        case MAL_NODE_CRYPTO_MD5_SHA1: return 36;
+        case MAL_NODE_CRYPTO_RIPEMD160: return 20;
+        case MAL_NODE_CRYPTO_SHA384: case MAL_NODE_CRYPTO_SHA3_384: case MAL_NODE_CRYPTO_KECCAK_384: return 48;
+        case MAL_NODE_CRYPTO_SHA512: case MAL_NODE_CRYPTO_SHA3_512: case MAL_NODE_CRYPTO_KECCAK_512:
+        case MAL_NODE_CRYPTO_BLAKE2B512: return 64;
         default: return 32;
     }
 }
 
+/* The HMAC block size: the Keccak rate for SHA-3, at most CRYPTO_MAX_BLOCK_SIZE. */
 static usize crypto_digest_block_size(MalNodeCryptoStateKind kind) {
-    return kind == MAL_NODE_CRYPTO_SHA384 || kind == MAL_NODE_CRYPTO_SHA512 ? 128 : 64;
+    switch (kind) {
+        case MAL_NODE_CRYPTO_SHA384: case MAL_NODE_CRYPTO_SHA512: case MAL_NODE_CRYPTO_SHA512_224:
+        case MAL_NODE_CRYPTO_SHA512_256: case MAL_NODE_CRYPTO_BLAKE2B512: return 128;
+        case MAL_NODE_CRYPTO_SHA3_224: case MAL_NODE_CRYPTO_KECCAK_224: return 144;
+        case MAL_NODE_CRYPTO_SHA3_256: case MAL_NODE_CRYPTO_KECCAK_256: case MAL_NODE_CRYPTO_SHAKE256: return 136;
+        case MAL_NODE_CRYPTO_SHA3_384: case MAL_NODE_CRYPTO_KECCAK_384: return 104;
+        case MAL_NODE_CRYPTO_SHA3_512: case MAL_NODE_CRYPTO_KECCAK_512: return 72;
+        case MAL_NODE_CRYPTO_SHAKE128: return 168;
+        default: return 64;
+    }
 }
+
+#define CRYPTO_MAX_BLOCK_SIZE 168
 
 static void crypto_digest_absorb(
     MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, const u8 *data, usize length) {
-    if (kind == MAL_NODE_CRYPTO_SHA1) mal_sha1_update(&digest->sha1, data, length);
-    else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224) {
+    if (crypto_rust_digest(kind) != 0) mal_digest_update(digest->rust, data, length);
+    else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
+        mal_md5_update(&digest->md5_sha1.md5, data, length);
+        mal_sha1_update(&digest->md5_sha1.sha1, data, length);
+    } else if (kind == MAL_NODE_CRYPTO_SHA1) mal_sha1_update(&digest->sha1, data, length);
+    else if (kind == MAL_NODE_CRYPTO_SHA256 || kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
         mal_sha256_update(&digest->sha256, data, length);
     } else if (kind == MAL_NODE_CRYPTO_MD5) mal_md5_update(&digest->md5, data, length);
     else mal_sha512_update(&digest->sha512, data, length);
 }
 
+/* Writes crypto_digest_size(kind) bytes; an XOF's default length. */
 static void crypto_digest_emit(MalNodeCryptoStateKind kind, MalNodeCryptoDigest *digest, u8 *out) {
-    if (kind == MAL_NODE_CRYPTO_SHA1) {
+    if (crypto_rust_digest(kind) != 0) {
+        mal_digest_finish(digest->rust, out, crypto_digest_size(kind));
+    } else if (kind == MAL_NODE_CRYPTO_MD5_SHA1) {
+        mal_md5_final(&digest->md5_sha1.md5, out);
+        mal_sha1_final(&digest->md5_sha1.sha1, out + 16);
+    } else if (kind == MAL_NODE_CRYPTO_SHA1) {
         mal_sha1_final(&digest->sha1, out);
     } else if (kind == MAL_NODE_CRYPTO_SHA256) {
         mal_sha256_final(&digest->sha256, out);
-    } else if (kind == MAL_NODE_CRYPTO_SHA224) {
+    } else if (kind == MAL_NODE_CRYPTO_SHA224 || kind == MAL_NODE_CRYPTO_SHA256_192) {
         u8 full[32];
         mal_sha256_final(&digest->sha256, full);
-        memcpy(out, full, 28);
+        memcpy(out, full, crypto_digest_size(kind));
         mal_secure_scrub((byte *) full, sizeof(full));
     } else if (kind == MAL_NODE_CRYPTO_MD5) {
         mal_md5_final(&digest->md5, out);
@@ -801,7 +892,14 @@ static void crypto_digest_start(MalNodeCryptoState *state, MalNodeCryptoStateKin
     state->kind = kind;
     state->phase = CRYPTO_DIGEST_ACTIVE;
     state->hmac = false;
+    state->output_length = (u32) crypto_digest_size(kind);
     crypto_digest_init(kind, &state->digest);
+}
+
+/* Finishes a plain digest into state->output_length bytes, which only an XOF may change. */
+static void crypto_digest_finish_plain(MalNodeCryptoState *state, u8 *out) {
+    if (crypto_digest_is_xof(state->kind)) mal_digest_finish(state->digest.rust, out, state->output_length);
+    else crypto_digest_emit(state->kind, &state->digest, out);
 }
 
 /* Writes crypto_digest_size(state->kind) bytes; an HMAC runs its outer pass here. */
@@ -818,30 +916,81 @@ static void crypto_digest_finish(MalNodeCryptoState *state, u8 *out) {
     mal_secure_scrub((byte *) inner, sizeof(inner));
 }
 
-static bool crypto_digest_kind(const MalString *name, MalNodeCryptoStateKind *kind) {
-    static const struct { const char *name; MalNodeCryptoStateKind kind; } digests[] = {
-        {"sha1", MAL_NODE_CRYPTO_SHA1}, {"sha224", MAL_NODE_CRYPTO_SHA224},
-        {"sha256", MAL_NODE_CRYPTO_SHA256}, {"sha384", MAL_NODE_CRYPTO_SHA384},
-        {"sha512", MAL_NODE_CRYPTO_SHA512}, {"md5", MAL_NODE_CRYPTO_MD5},
-        {"sha-1", MAL_NODE_CRYPTO_SHA1}, {"sha-224", MAL_NODE_CRYPTO_SHA224},
-        {"sha-256", MAL_NODE_CRYPTO_SHA256}, {"sha-384", MAL_NODE_CRYPTO_SHA384},
-        {"sha-512", MAL_NODE_CRYPTO_SHA512}, {"rsa-sha1", MAL_NODE_CRYPTO_SHA1},
-        {"rsa-sha256", MAL_NODE_CRYPTO_SHA256}, {"rsa-sha384", MAL_NODE_CRYPTO_SHA384},
-        {"rsa-sha512", MAL_NODE_CRYPTO_SHA512}, {"rsa-md5", MAL_NODE_CRYPTO_MD5},
-    };
-    for (usize i = 0; i < countof(digests); i++) {
-        if (mal_string_equals_ascii_ci(name, digests[i].name)) {
-            *kind = digests[i].kind;
+/* OpenSSL's digest names as Node 26 lists them in getHashes, which resolve
+ * case-insensitively. The common names come first because lookup scans in order.
+ * OpenSSL's KECCAK-KMAC digests are missing: no Rust crate exposes the raw sponge. */
+static const struct {
+    const char *name;
+    MalNodeCryptoStateKind kind;
+} CRYPTO_DIGEST_NAMES[] = {
+    {"sha256", MAL_NODE_CRYPTO_SHA256}, {"sha1", MAL_NODE_CRYPTO_SHA1},
+    {"md5", MAL_NODE_CRYPTO_MD5}, {"sha512", MAL_NODE_CRYPTO_SHA512},
+    {"sha384", MAL_NODE_CRYPTO_SHA384}, {"sha224", MAL_NODE_CRYPTO_SHA224},
+    {"RSA-MD5", MAL_NODE_CRYPTO_MD5}, {"RSA-RIPEMD160", MAL_NODE_CRYPTO_RIPEMD160},
+    {"RSA-SHA1", MAL_NODE_CRYPTO_SHA1}, {"RSA-SHA1-2", MAL_NODE_CRYPTO_SHA1},
+    {"RSA-SHA224", MAL_NODE_CRYPTO_SHA224}, {"RSA-SHA256", MAL_NODE_CRYPTO_SHA256},
+    {"RSA-SHA3-224", MAL_NODE_CRYPTO_SHA3_224}, {"RSA-SHA3-256", MAL_NODE_CRYPTO_SHA3_256},
+    {"RSA-SHA3-384", MAL_NODE_CRYPTO_SHA3_384}, {"RSA-SHA3-512", MAL_NODE_CRYPTO_SHA3_512},
+    {"RSA-SHA384", MAL_NODE_CRYPTO_SHA384}, {"RSA-SHA512", MAL_NODE_CRYPTO_SHA512},
+    {"RSA-SHA512/224", MAL_NODE_CRYPTO_SHA512_224}, {"RSA-SHA512/256", MAL_NODE_CRYPTO_SHA512_256},
+    {"RSA-SM3", MAL_NODE_CRYPTO_SM3},
+    {"blake2b-512", MAL_NODE_CRYPTO_BLAKE2B512}, {"blake2b512", MAL_NODE_CRYPTO_BLAKE2B512},
+    {"blake2s-256", MAL_NODE_CRYPTO_BLAKE2S256}, {"blake2s256", MAL_NODE_CRYPTO_BLAKE2S256},
+    {"id-rsassa-pkcs1-v1_5-with-sha3-224", MAL_NODE_CRYPTO_SHA3_224},
+    {"id-rsassa-pkcs1-v1_5-with-sha3-256", MAL_NODE_CRYPTO_SHA3_256},
+    {"id-rsassa-pkcs1-v1_5-with-sha3-384", MAL_NODE_CRYPTO_SHA3_384},
+    {"id-rsassa-pkcs1-v1_5-with-sha3-512", MAL_NODE_CRYPTO_SHA3_512},
+    {"keccak-224", MAL_NODE_CRYPTO_KECCAK_224}, {"keccak-256", MAL_NODE_CRYPTO_KECCAK_256},
+    {"keccak-384", MAL_NODE_CRYPTO_KECCAK_384}, {"keccak-512", MAL_NODE_CRYPTO_KECCAK_512},
+    {"md5-sha1", MAL_NODE_CRYPTO_MD5_SHA1}, {"md5WithRSAEncryption", MAL_NODE_CRYPTO_MD5},
+    {"ripemd", MAL_NODE_CRYPTO_RIPEMD160}, {"ripemd-160", MAL_NODE_CRYPTO_RIPEMD160},
+    {"ripemd160", MAL_NODE_CRYPTO_RIPEMD160}, {"ripemd160WithRSA", MAL_NODE_CRYPTO_RIPEMD160},
+    {"rmd160", MAL_NODE_CRYPTO_RIPEMD160},
+    {"sha-1", MAL_NODE_CRYPTO_SHA1}, {"sha-224", MAL_NODE_CRYPTO_SHA224},
+    {"sha-256", MAL_NODE_CRYPTO_SHA256}, {"sha-256/192", MAL_NODE_CRYPTO_SHA256_192},
+    {"sha-384", MAL_NODE_CRYPTO_SHA384}, {"sha-512", MAL_NODE_CRYPTO_SHA512},
+    {"sha-512/224", MAL_NODE_CRYPTO_SHA512_224}, {"sha-512/256", MAL_NODE_CRYPTO_SHA512_256},
+    {"sha1WithRSAEncryption", MAL_NODE_CRYPTO_SHA1},
+    {"sha2-224", MAL_NODE_CRYPTO_SHA224}, {"sha2-256", MAL_NODE_CRYPTO_SHA256},
+    {"sha2-256/192", MAL_NODE_CRYPTO_SHA256_192}, {"sha2-384", MAL_NODE_CRYPTO_SHA384},
+    {"sha2-512", MAL_NODE_CRYPTO_SHA512}, {"sha2-512/224", MAL_NODE_CRYPTO_SHA512_224},
+    {"sha2-512/256", MAL_NODE_CRYPTO_SHA512_256},
+    {"sha224WithRSAEncryption", MAL_NODE_CRYPTO_SHA224},
+    {"sha256-192", MAL_NODE_CRYPTO_SHA256_192}, {"sha256WithRSAEncryption", MAL_NODE_CRYPTO_SHA256},
+    {"sha3-224", MAL_NODE_CRYPTO_SHA3_224}, {"sha3-256", MAL_NODE_CRYPTO_SHA3_256},
+    {"sha3-384", MAL_NODE_CRYPTO_SHA3_384}, {"sha3-512", MAL_NODE_CRYPTO_SHA3_512},
+    {"sha384WithRSAEncryption", MAL_NODE_CRYPTO_SHA384},
+    {"sha512-224", MAL_NODE_CRYPTO_SHA512_224},
+    {"sha512-224WithRSAEncryption", MAL_NODE_CRYPTO_SHA512_224},
+    {"sha512-256", MAL_NODE_CRYPTO_SHA512_256},
+    {"sha512-256WithRSAEncryption", MAL_NODE_CRYPTO_SHA512_256},
+    {"sha512WithRSAEncryption", MAL_NODE_CRYPTO_SHA512},
+    {"shake-128", MAL_NODE_CRYPTO_SHAKE128}, {"shake-256", MAL_NODE_CRYPTO_SHAKE256},
+    {"shake128", MAL_NODE_CRYPTO_SHAKE128}, {"shake256", MAL_NODE_CRYPTO_SHAKE256},
+    {"sm3", MAL_NODE_CRYPTO_SM3}, {"sm3WithRSAEncryption", MAL_NODE_CRYPTO_SM3},
+    {"ssl3-md5", MAL_NODE_CRYPTO_MD5}, {"ssl3-sha1", MAL_NODE_CRYPTO_SHA1},
+};
+
+/* Any digest createHash accepts, the XOFs included. */
+static bool crypto_digest_lookup(const MalString *name, MalNodeCryptoStateKind *kind) {
+    for (usize i = 0; i < countof(CRYPTO_DIGEST_NAMES); i++) {
+        if (mal_string_equals_ascii_ci(name, CRYPTO_DIGEST_NAMES[i].name)) {
+            *kind = CRYPTO_DIGEST_NAMES[i].kind;
             return true;
         }
     }
     return false;
 }
 
+/* A fixed-length digest, the only kind an HMAC, a KDF or a signature can use. */
+static bool crypto_digest_kind(const MalString *name, MalNodeCryptoStateKind *kind) {
+    return crypto_digest_lookup(name, kind) && !crypto_digest_is_xof(*kind);
+}
+
 /* Absorbs both pads once, so each later MAC costs only the message and two finals. */
 static void crypto_hmac_init(CryptoHmac *state, MalNodeCryptoStateKind kind, const u8 *key, usize length) {
     usize block_size = crypto_digest_block_size(kind);
-    u8 block[128] = {0};
+    u8 block[CRYPTO_MAX_BLOCK_SIZE] = {0};
     if (length > block_size) {
         MalNodeCryptoDigest digest;
         crypto_digest_init(kind, &digest);
@@ -851,7 +1000,7 @@ static void crypto_hmac_init(CryptoHmac *state, MalNodeCryptoStateKind kind, con
     } else if (length > 0) {
         memcpy(block, key, length);
     }
-    u8 pad[128];
+    u8 pad[CRYPTO_MAX_BLOCK_SIZE];
     crypto_digest_start(&state->inner, kind);
     state->inner.hmac = true;
     crypto_digest_init(kind, &state->outer);
@@ -976,6 +1125,25 @@ static MalValue mal_node_crypto_update(
     return crypto_digest_update(vm, receiver, args, argc, callee, false);
 }
 
+/* An XOF may produce more bytes than state->result holds, so it squeezes a copy of the
+ * sponge on every call and keeps the original for a digest() after a stream flush. */
+static MalValue crypto_xof_result(MalVm *vm, MalNodeCryptoState *state, MalValue encoding, bool flush) {
+    usize length = state->output_length;
+    byte *out = malloc(length == 0 ? 1 : length);
+    if (out == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    MalNodeCryptoState sponge = *state;
+    crypto_digest_finish_plain(&sponge, (u8 *) out);
+    mal_secure_scrub((byte *) &sponge, sizeof(sponge));
+    if (!flush) state->phase = CRYPTO_DIGEST_FINALIZED;
+    else if (state->phase == CRYPTO_DIGEST_ACTIVE) state->phase = CRYPTO_DIGEST_FLUSHED;
+    MalValue value = mal_node_buffer_encode_secret_bytes(vm, out, length, encoding, false);
+    crypto_scrub_free(out, length);
+    return value;
+}
+
 static MalValue crypto_digest_result(MalVm *vm, MalNodeCryptoState *state, MalValue encoding, bool flush) {
     if (state->hmac && state->phase != CRYPTO_DIGEST_ACTIVE) {
         if (!flush) state->phase = CRYPTO_DIGEST_FINALIZED;
@@ -991,7 +1159,8 @@ static MalValue crypto_digest_result(MalVm *vm, MalNodeCryptoState *state, MalVa
             "error:030000BC:digital envelope routines::final error", "ERR_OSSL_EVP_FINAL_ERROR");
         return mal_value_new_undefined();
     }
-    usize length = crypto_digest_size(state->kind);
+    usize length = state->output_length;
+    if (crypto_digest_is_xof(state->kind)) return crypto_xof_result(vm, state, encoding, flush);
     if (state->phase == CRYPTO_DIGEST_ACTIVE) {
         u8 result[64];
         crypto_digest_finish(state, result);
@@ -1041,6 +1210,51 @@ static MalValue mal_node_crypto_new_state(
     return mal_value_from_object(object);
 }
 
+/* Node's validateUint32 for options.outputLength; `present` is false when it is undefined. */
+static bool crypto_output_length_option(
+    MalVm *vm, MalValue value, const char *name, bool *present, u32 *out) {
+    *present = !mal_value_is_undefined(value);
+    if (!*present) return true;
+    if (!mal_ops_is_number(value)) {
+        if (strchr(name, '.') != nullptr) crypto_throw_property_type(vm, name, "of type number", value);
+        else crypto_throw_arg_type(vm, name, "of type number", value);
+        return false;
+    }
+    f64 number = mal_ops_number_as_f64(value);
+    if (!isfinite(number) || trunc(number) != number) {
+        crypto_throw_out_of_range(vm, name, "an integer", value);
+        return false;
+    }
+    if (number < 0 || number > 4294967295.0) {
+        crypto_throw_out_of_range(vm, name, ">= 0 && <= 4294967295", value);
+        return false;
+    }
+    *out = (u32) number;
+    return true;
+}
+
+static bool crypto_hash_options_length(MalVm *vm, MalValue options, bool *present, u32 *length) {
+    MalValue value = mal_value_new_undefined();
+    if (mal_value_is_object(options) && !mal_vm_get_static(vm, options, (const byte *) "outputLength", &value)) {
+        return false;
+    }
+    return crypto_output_length_option(vm, value, "options.outputLength", present, length);
+}
+
+/* OpenSSL's EVP_DigestFinalXOF rule: only an XOF takes a length other than its digest size. */
+static bool crypto_hash_output_length(
+    MalVm *vm, MalNodeCryptoState *state, bool present, u32 length) {
+    if (!present) return true;
+    if (crypto_digest_is_xof(state->kind)) state->output_length = length;
+    else if (length != crypto_digest_size(state->kind)) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:030000B2:digital envelope routines::not XOF or invalid length",
+            "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH");
+        return false;
+    }
+    return true;
+}
+
 static MalValue mal_node_crypto_copy(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee
 ) {
@@ -1051,16 +1265,22 @@ static MalValue mal_node_crypto_copy(
         crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Hash.copy requires a Hash");
         return mal_value_new_undefined();
     }
+    MalValue options = argc > 0 ? args[0] : mal_value_new_undefined();
+    bool has_length;
+    u32 length;
+    if (!crypto_hash_options_length(vm, options, &has_length, &length)) return mal_value_new_undefined();
     MalNodeCryptoState *copy;
-    MalValue value = mal_node_crypto_new_state(vm, callee, argc > 0 ? args[0] : mal_value_new_undefined(), false, &copy);
-    if (copy != nullptr) {
-        if (source->phase == CRYPTO_DIGEST_ACTIVE) *copy = *source;
-        else {
-            copy->kind = source->kind;
-            copy->phase = CRYPTO_DIGEST_COPIED_AFTER_FLUSH;
-        }
+    MalValue value = mal_node_crypto_new_state(vm, callee, options, false, &copy);
+    if (copy == nullptr) return value;
+    if (source->phase == CRYPTO_DIGEST_ACTIVE) {
+        *copy = *source;
+        // Like Node, a copy produces the default length unless it asks for another.
+        copy->output_length = (u32) crypto_digest_size(source->kind);
+    } else {
+        copy->kind = source->kind;
+        copy->phase = CRYPTO_DIGEST_COPIED_AFTER_FLUSH;
     }
-    return value;
+    return crypto_hash_output_length(vm, copy, has_length, length) ? value : mal_value_new_undefined();
 }
 
 static MalValue mal_node_crypto_create_hash(
@@ -1069,21 +1289,25 @@ static MalValue mal_node_crypto_create_hash(
 ) {
     (void) receiver;
     (void) new_target;
-    if (argc < 1 || !mal_value_is_string(args[0])) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "crypto.createHash: algorithm must be a string");
+    MalValue algorithm = argc > 0 ? args[0] : mal_value_new_undefined();
+    if (!mal_value_is_string(algorithm)) {
+        crypto_throw_arg_type(vm, "algorithm", "of type string", algorithm);
         return mal_value_new_undefined();
     }
+    MalValue options = argc > 1 ? args[1] : mal_value_new_undefined();
+    bool has_length;
+    u32 length;
+    if (!crypto_hash_options_length(vm, options, &has_length, &length)) return mal_value_new_undefined();
     MalNodeCryptoStateKind kind;
-    if (!crypto_digest_kind(mal_value_to_string(args[0]), &kind)) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "crypto.createHash: unsupported algorithm");
+    if (!crypto_digest_lookup(mal_value_to_string(algorithm), &kind)) {
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Digest method not supported");
         return mal_value_new_undefined();
     }
     MalNodeCryptoState *state;
-    MalValue value = mal_node_crypto_new_state(vm, callee, argc > 1 ? args[1] : mal_value_new_undefined(), false, &state);
-    if (state != nullptr) crypto_digest_start(state, kind);
-    return value;
+    MalValue value = mal_node_crypto_new_state(vm, callee, options, false, &state);
+    if (state == nullptr) return value;
+    crypto_digest_start(state, kind);
+    return crypto_hash_output_length(vm, state, has_length, length) ? value : mal_value_new_undefined();
 }
 
 /* Secret KeyObjects keep their bytes in a sensitive ArrayBuffer behind a
@@ -1121,9 +1345,29 @@ static bool crypto_secret_key_bytes(MalValue value, const byte **data, usize *le
     return true;
 }
 
+/* Node validates the key before OpenSSL resolves the digest. */
+static bool crypto_hmac_digest(MalVm *vm, MalValue algorithm, MalNodeCryptoStateKind *kind) {
+    MalString *name = mal_value_to_string(algorithm);
+    if (!crypto_digest_lookup(name, kind)) {
+        char text[64];
+        crypto_copy_string(name, text, sizeof(text));
+        char message[CRYPTO_MESSAGE_CAPACITY];
+        snprintf(message, sizeof(message), "Invalid digest: %s", text);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
+        return false;
+    }
+    if (crypto_digest_is_xof(*kind)) {
+        // OpenSSL's HMAC_Init_ex fails without queuing an error for an XOF digest.
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:00000000:lib(0)::reason(0)");
+        return false;
+    }
+    return true;
+}
+
 static bool mal_node_crypto_hmac_init(
-    MalVm *vm, CryptoHmac *state, MalNodeCryptoStateKind kind, MalValue key, MalValue options
+    MalVm *vm, CryptoHmac *state, MalValue algorithm, MalValue key, MalValue options
 ) {
+    MalNodeCryptoStateKind kind;
     MalValue encoding = mal_value_new_undefined();
     if (mal_value_is_object(options) && !mal_vm_get_static(vm, options, (const byte *) "encoding", &encoding)) return false;
     if (!mal_value_is_nil(encoding) && !mal_value_is_string(encoding)) {
@@ -1133,6 +1377,7 @@ static bool mal_node_crypto_hmac_init(
     const byte *key_data;
     usize key_length;
     if (crypto_secret_key_bytes(key, &key_data, &key_length)) {
+        if (!crypto_hmac_digest(vm, algorithm, &kind)) return false;
         crypto_hmac_init(state, kind, (const u8 *) key_data, key_length);
         return true;
     }
@@ -1151,17 +1396,26 @@ static bool mal_node_crypto_hmac_init(
             mal_vm_throw_allocation_error(vm);
             return false;
         }
-        crypto_hmac_init(state, kind, (const u8 *) bytes, length);
         // This is the HMAC key, materialized by us from a JavaScript string.
+        bool known = crypto_hmac_digest(vm, algorithm, &kind);
+        if (known) crypto_hmac_init(state, kind, (const u8 *) bytes, length);
         crypto_scrub_free(bytes, length);
-        return true;
+        return known;
+    }
+    if (!crypto_is_byte_source(key)) {
+        crypto_throw_arg_type(vm, "key",
+            "of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey", key);
+        return false;
     }
     MalBufferSourceSpan span;
     byte *owned;
     if (!crypto_byte_source_span(vm, key, "key", &span, &owned)) return false;
-    crypto_hmac_init(state, kind, (const u8 *) span.data, span.length);
+    // The digest lookup cannot allocate, so it may run while the key view is borrowed;
+    // its error is thrown after the view is released.
+    bool known = crypto_digest_lookup(mal_value_to_string(algorithm), &kind) && !crypto_digest_is_xof(kind);
+    if (known) crypto_hmac_init(state, kind, (const u8 *) span.data, span.length);
     crypto_scrub_free(owned, span.length);
-    return true;
+    return known || crypto_hmac_digest(vm, algorithm, &kind);
 }
 
 static MalValue mal_node_crypto_create_hmac(
@@ -1171,17 +1425,7 @@ static MalValue mal_node_crypto_create_hmac(
     (void) receiver;
     (void) new_target;
     if (argc < 1 || !mal_value_is_string(args[0])) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "crypto.createHmac: algorithm must be a string");
-        return mal_value_new_undefined();
-    }
-    MalNodeCryptoStateKind kind;
-    if (!crypto_digest_kind(mal_value_to_string(args[0]), &kind)) {
-        char name[64];
-        crypto_copy_string(mal_value_to_string(args[0]), name, sizeof(name));
-        char message[CRYPTO_MESSAGE_CAPACITY];
-        snprintf(message, sizeof(message), "Invalid digest: %s", name);
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INVALID_DIGEST");
+        crypto_throw_arg_type(vm, "hmac", "of type string", argc > 0 ? args[0] : mal_value_new_undefined());
         return mal_value_new_undefined();
     }
     if (argc < 2) {
@@ -1195,7 +1439,7 @@ static MalValue mal_node_crypto_create_hmac(
     if (state == nullptr) return value;
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
-    bool ok = mal_node_crypto_hmac_init(vm, (CryptoHmac *) state, kind, args[1], options);
+    bool ok = mal_node_crypto_hmac_init(vm, (CryptoHmac *) state, args[0], args[1], options);
     mal_gc_unroot(&root);
     return ok ? value : mal_value_new_undefined();
 }
@@ -1505,11 +1749,25 @@ static void crypto_kdf_run(void *data) {
     }
 }
 
+/* A private-key output encryption: a MAL_PKEY_CIPHER_* code (0 for none) and its passphrase. */
+typedef struct {
+    u32 cipher;
+    byte *password;
+    usize password_length;
+} CryptoKeyCipher;
+
+static void crypto_key_cipher_dispose(CryptoKeyCipher *cipher) {
+    if (cipher->password != nullptr) crypto_scrub_free(cipher->password, cipher->password_length);
+    *cipher = (CryptoKeyCipher) {0};
+}
+
 typedef struct {
     bool encoded;
     bool jwk;
     u32 format;
     u32 type;
+    /* Owns the passphrase of an encrypted private-key encoding. */
+    CryptoKeyCipher cipher;
 } CryptoKeyEncoding;
 
 typedef struct {
@@ -1528,11 +1786,17 @@ typedef struct {
     MalPkey *private_key;
 } CryptoKeyPairJob;
 
+static void crypto_key_pair_dispose(CryptoKeyPairJob *job) {
+    mal_pkey_free(job->public_key);
+    mal_pkey_free(job->private_key);
+    job->public_key = job->private_key = nullptr;
+    crypto_key_cipher_dispose(&job->private_encoding.cipher);
+}
+
 static void crypto_key_pair_free(void *data) {
     CryptoKeyPairJob *job = data;
     if (job == nullptr) return;
-    mal_pkey_free(job->public_key);
-    mal_pkey_free(job->private_key);
+    crypto_key_pair_dispose(job);
     free(job);
 }
 
@@ -2235,6 +2499,9 @@ static MalValue mal_node_crypto_timing_safe_equal(
     return mal_value_new_boolean(difference == 0);
 }
 
+static void crypto_throw_invalid_value(MalVm *vm, const char *reason, MalValue value);
+
+/* Node's crypto.hash: validates in its order, then resolves the digest natively. */
 static MalValue mal_node_crypto_hash(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue new_target,
     MalValue callee) {
@@ -2244,38 +2511,75 @@ static MalValue mal_node_crypto_hash(
 
     MalValue algorithm = argc >= 1 ? args[0] : mal_value_new_undefined();
     MalValue data = argc >= 2 ? args[1] : mal_value_new_undefined();
-    MalValue encoding = argc >= 3 ? args[2] : mal_value_new_undefined();
+    MalValue options = argc >= 3 ? args[2] : mal_value_new_undefined();
 
     if (!mal_value_is_string(algorithm)) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "crypto.hash: algorithm must be a string");
+        crypto_throw_arg_type(vm, "algorithm", "of type string", algorithm);
         return mal_value_new_undefined();
     }
+    bool data_is_view = mal_value_is_typed_array_object(data) || mal_value_is_data_view_object(data);
+    if (!mal_value_is_string(data) && !data_is_view) {
+        crypto_throw_arg_type(vm, "input", "of type string or an instance of Buffer, TypedArray, or DataView", data);
+        return mal_value_new_undefined();
+    }
+    MalValue encoding = mal_value_new_undefined();
+    MalValue length_value = mal_value_new_undefined();
+    if (mal_value_is_string(options)) {
+        encoding = options;
+    } else if (!mal_value_is_undefined(options)) {
+        if (!mal_value_is_object(options)) {
+            crypto_throw_arg_type(vm, "options", "of type object", options);
+            return mal_value_new_undefined();
+        }
+        if (!mal_vm_get_static(vm, options, (const byte *) "outputLength", &length_value)
+            || !mal_vm_get_static(vm, options, (const byte *) "outputEncoding", &encoding)) {
+            return mal_value_new_undefined();
+        }
+    }
+    bool hex = mal_value_is_nil(encoding)
+        || (mal_value_is_string(encoding) && mal_string_equals_ascii(mal_value_to_string(encoding), "hex"));
+    bool buffer = false;
+    if (!hex) {
+        if (!mal_value_is_string(encoding)) {
+            crypto_throw_arg_type(vm, "outputEncoding", "of type string", encoding);
+            return mal_value_new_undefined();
+        }
+        buffer = mal_string_equals_ascii_ci(mal_value_to_string(encoding), "buffer");
+        if (!buffer && !mal_node_buffer_encoding_is_known(encoding)) {
+            crypto_throw_invalid_value(vm, "The argument 'outputEncoding' is invalid.", encoding);
+            return mal_value_new_undefined();
+        }
+    }
+    bool has_length;
+    u32 requested;
+    if (!crypto_output_length_option(vm, length_value, "outputLength", &has_length, &requested)) {
+        return mal_value_new_undefined();
+    }
+
     MalString *name = mal_value_to_string(algorithm);
-    MalNodeCryptoState state = {0};
     MalNodeCryptoStateKind kind;
-    if (!crypto_digest_kind(name, &kind)) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "crypto.hash: unsupported algorithm");
+    if (!crypto_digest_lookup(name, &kind)) {
+        char text[64], message[CRYPTO_MESSAGE_CAPACITY];
+        crypto_copy_string(name, text, sizeof(text));
+        snprintf(message, sizeof(message), "Digest method %s is not supported", text);
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message);
         return mal_value_new_undefined();
     }
+    MalNodeCryptoState state;
     crypto_digest_start(&state, kind);
-    usize digest_length = crypto_digest_size(kind);
-
-    // Validate the output encoding before extracting any raw byte pointer below.
-    // A non-string, non-undefined third argument is Node's `options` slot.
-    if (!mal_value_is_undefined(encoding) && !mal_value_is_string(encoding)) {
-        crypto_throw_arg_type(vm, "options", "of type object", encoding);
+    if (has_length && crypto_digest_is_xof(kind)) state.output_length = requested;
+    else if (has_length && requested != state.output_length) {
+        char text[64], message[CRYPTO_MESSAGE_CAPACITY];
+        crypto_copy_string(name, text, sizeof(text));
+        snprintf(message, sizeof(message), "Output length %u is invalid for %s, which does not support XOF",
+            requested, text);
+        crypto_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message);
         return mal_value_new_undefined();
     }
-
-    bool data_is_byte_source = crypto_is_byte_source(data);
-    if (!mal_value_is_string(data) && !data_is_byte_source) {
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "crypto.hash: data must be a string or byte source");
-        return mal_value_new_undefined();
-    }
+    usize digest_length = state.output_length;
 
     // No VM allocation occurs while an input view is borrowed.
-    if (data_is_byte_source) {
+    if (data_is_view) {
         MalBufferSourceSpan span;
         byte *owned;
         if (!mal_node_crypto_byte_span(vm, data, &span, &owned)) {
@@ -2297,39 +2601,36 @@ static MalValue mal_node_crypto_hash(
         crypto_scrub_free(bytes, byte_len);
     }
 
-    u8 digest[64];
-    crypto_digest_finish(&state, digest);
-    mal_secure_scrub((byte *) &state, sizeof(state));
-
-    if (mal_value_is_undefined(encoding)) {
-        char hex[128];
-        mal_hex_encode_lower((const byte *) digest, digest_length, hex);
-        MalValue result = mal_value_from_string(
-            mal_string_new_ascii(&vm->heap, (const byte *) hex, digest_length * 2));
-        mal_secure_scrub(digest, sizeof(digest));
-        mal_secure_scrub((byte *) hex, sizeof(hex));
-        return result;
-    }
-    if (mal_string_equals_ascii_ci(mal_value_to_string(encoding), "buffer")) {
-        MalValue result = mal_node_buffer_encode_secret_bytes(
-            vm, (const byte *) digest, digest_length, mal_value_new_undefined(), false);
-        mal_secure_scrub(digest, sizeof(digest));
-        return result;
-    }
-    // Unlike digest(), crypto.hash() rejects an unrecognized encoding.
-    if (!mal_node_buffer_encoding_is_known(encoding)) {
-        char received[128];
-        crypto_copy_string(mal_value_to_string(encoding), received, sizeof(received));
-        char message[CRYPTO_MESSAGE_CAPACITY];
-        snprintf(message, sizeof(message),
-            "The argument 'outputEncoding' is invalid. Received '%s'", received);
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
-        mal_secure_scrub(digest, sizeof(digest));
+    // Only an XOF outgrows the stack buffers.
+    u8 inline_digest[64];
+    char inline_hex[128];
+    bool large = digest_length > sizeof(inline_digest);
+    u8 *digest = large ? malloc(digest_length) : inline_digest;
+    char *text = hex && large ? malloc(digest_length * 2) : inline_hex;
+    if (digest == nullptr || text == nullptr) {
+        if (large) free(digest);
+        if (large && hex) free(text);
+        mal_secure_scrub((byte *) &state, sizeof(state));
+        mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    MalValue result = mal_node_buffer_encode_bytes(
-        vm, (const byte *) digest, digest_length, encoding, true);
-    mal_secure_scrub(digest, sizeof(digest));
+    crypto_digest_finish_plain(&state, digest);
+    mal_secure_scrub((byte *) &state, sizeof(state));
+
+    MalValue result;
+    if (hex) {
+        mal_hex_encode_lower((const byte *) digest, digest_length, text);
+        result = mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) text, digest_length * 2));
+        mal_secure_scrub((byte *) text, digest_length * 2);
+    } else if (buffer) {
+        result = mal_node_buffer_encode_secret_bytes(
+            vm, (const byte *) digest, digest_length, mal_value_new_undefined(), false);
+    } else {
+        result = mal_node_buffer_encode_bytes(vm, (const byte *) digest, digest_length, encoding, true);
+    }
+    mal_secure_scrub(digest, digest_length);
+    if (large) free(digest);
+    if (large && hex) free(text);
     return result;
 }
 
@@ -3155,13 +3456,19 @@ static MalValue crypto_name_list(MalVm *vm, const char *const *names, usize coun
     return array;
 }
 
+/* OpenSSL lists names in strcmp order, uppercase before lowercase. */
+static int crypto_compare_names(const void *left, const void *right) {
+    return strcmp(*(const char *const *) left, *(const char *const *) right);
+}
+
 static MalValue mal_node_crypto_get_hashes(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-    static const char *const names[] = {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"};
+    const char *names[countof(CRYPTO_DIGEST_NAMES)];
+    for (usize i = 0; i < countof(names); i++) names[i] = CRYPTO_DIGEST_NAMES[i].name;
+    qsort(names, countof(names), sizeof(names[0]), crypto_compare_names);
     return crypto_name_list(vm, names, countof(names));
 }
-
 
 /* The EC curves this host implements, in the order Node's getCurves() lists OpenSSL's. `web` is
  * the WebCrypto and JWK name; WebCrypto itself only takes the NIST curves. */
@@ -5384,9 +5691,17 @@ static void crypto_throw_pkey_status(MalVm *vm, i32 status) {
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "error:07880109:common libcrypto routines::interrupted or cancelled", "ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED");
         return;
-    case MAL_PKEY_ENCRYPTED:
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "Legacy encrypted PEM keys are not supported by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+    case MAL_PKEY_UNSUPPORTED_ENCRYPTION:
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:04800072:PEM routines::unsupported encryption", "ERR_OSSL_PEM_UNSUPPORTED_ENCRYPTION");
+        return;
+    case MAL_PKEY_PEM_NOT_ENCRYPTED:
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:0480006A:PEM routines::not encrypted", "ERR_OSSL_PEM_NOT_ENCRYPTED");
+        return;
+    case MAL_PKEY_PEM_NOT_DEK_INFO:
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:04800069:PEM routines::not dek info", "ERR_OSSL_PEM_NOT_DEK_INFO");
         return;
     case MAL_PKEY_UNSUPPORTED:
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unsupported crypto operation",
@@ -5443,6 +5758,95 @@ static const struct { i32 status; const char *message; const char *code; } CRYPT
 static void crypto_throw_pkcs1_only_rsa(MalVm *vm) {
     mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
         "The selected key encoding pkcs1 can only be used for RSA keys.", "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+}
+
+static void crypto_throw_unencryptable(MalVm *vm, const char *encoding) {
+    char message[CRYPTO_MESSAGE_CAPACITY];
+    snprintf(message, sizeof(message), "The selected key encoding %s does not support encryption.", encoding);
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS");
+}
+
+/* ERR_INVALID_ARG_VALUE: `reason` is the sentence before " Received <inspected value>". */
+static void crypto_throw_invalid_value(MalVm *vm, const char *reason, MalValue value) {
+    MalTextBuffer text = {0};
+    mal_text_buffer_append_ascii(&text, (const byte *) reason);
+    mal_text_buffer_append_ascii(&text, (const byte *) " Received ");
+    MalNodeInspectOptions options = {.options = mal_value_new_undefined()};
+    if (!mal_node_util_inspect_into(vm, &text, value, &options)) {
+        mal_text_buffer_dispose(&text);
+        return;
+    }
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &text), "ERR_INVALID_ARG_VALUE");
+}
+
+/* The ciphers OpenSSL encrypts private keys with that this host implements; OpenSSL resolves
+ * the names case-insensitively, aliases included. */
+static u32 crypto_key_cipher(MalValue name) {
+    static const struct { const char *name; u32 cipher; } ciphers[] = {
+        {"aes-128-cbc", MAL_PKEY_CIPHER_AES_128_CBC}, {"aes128", MAL_PKEY_CIPHER_AES_128_CBC},
+        {"aes-192-cbc", MAL_PKEY_CIPHER_AES_192_CBC}, {"aes192", MAL_PKEY_CIPHER_AES_192_CBC},
+        {"aes-256-cbc", MAL_PKEY_CIPHER_AES_256_CBC}, {"aes256", MAL_PKEY_CIPHER_AES_256_CBC},
+        {"des-ede3-cbc", MAL_PKEY_CIPHER_DES_EDE3_CBC}, {"des3", MAL_PKEY_CIPHER_DES_EDE3_CBC},
+    };
+    for (usize i = 0; i < countof(ciphers); i++) {
+        if (mal_string_equals_ascii_ci(mal_value_to_string(name), ciphers[i].name)) return ciphers[i].cipher;
+    }
+    return 0;
+}
+
+/* The encryption half of Node's parseKeyEncoding for a private-key output encoding, in its
+ * order: the cipher's type and the encodings that cannot carry one, a passphrase without a
+ * cipher, the passphrase's type, its bytes under `encoding`, then the cipher name. `path` is
+ * the option bag's name in messages. Leaves `out->cipher` 0 for an unencrypted encoding. */
+static bool crypto_key_cipher_options(MalVm *vm, MalValue options, const char *path, u32 format, u32 type,
+    CryptoKeyCipher *out) {
+    *out = (CryptoKeyCipher) {0};
+    MalValue roots[] = {options, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    char reason[CRYPTO_MESSAGE_CAPACITY];
+    if (!crypto_option(vm, roots[0], "cipher", &roots[1]) || !crypto_option(vm, roots[0], "passphrase", &roots[2])
+        || !crypto_option(vm, roots[0], "encoding", &roots[3])) goto done;
+    bool encrypted = !mal_value_is_nil(roots[1]);
+    if (encrypted && !mal_value_is_string(roots[1])) {
+        snprintf(reason, sizeof(reason), "The property '%s.cipher' is invalid.", path);
+        crypto_throw_invalid_value(vm, reason, roots[1]);
+        goto done;
+    }
+    if (encrypted && format == MAL_PKEY_FORMAT_DER && (type == MAL_PKEY_TYPE_PKCS1 || type == MAL_PKEY_TYPE_SEC1)) {
+        crypto_throw_unencryptable(vm, type == MAL_PKEY_TYPE_PKCS1 ? "pkcs1" : "sec1");
+        goto done;
+    }
+    if (!encrypted && !mal_value_is_undefined(roots[2])) {
+        snprintf(reason, sizeof(reason), "The property '%s.cipher' is required when a passphrase is specified.", path);
+        crypto_throw_invalid_value(vm, reason, roots[1]);
+        goto done;
+    }
+    if (!encrypted) {
+        ok = true;
+        goto done;
+    }
+    if (!mal_value_is_string(roots[2]) && !crypto_is_byte_source(roots[2])) {
+        snprintf(reason, sizeof(reason), "The property '%s.passphrase' is invalid.", path);
+        crypto_throw_invalid_value(vm, reason, roots[2]);
+        goto done;
+    }
+    if (!crypto_input_bytes(vm, roots[2], roots[3], "key.passphrase", &out->password, &out->password_length)) goto done;
+    out->cipher = crypto_key_cipher(roots[1]);
+    if (out->cipher == 0 && crypto_cipher_spec(roots[1]) != nullptr) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "This cipher is not supported for key encryption by this host", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM");
+    } else if (out->cipher == 0) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Unknown cipher", "ERR_CRYPTO_UNKNOWN_CIPHER");
+    } else {
+        ok = true;
+    }
+done:
+    if (!ok) crypto_key_cipher_dispose(out);
+    mal_gc_unroot(&root);
+    return ok;
 }
 
 static void crypto_throw_rsa_status(MalVm *vm, i32 status) {
@@ -5515,6 +5919,20 @@ static bool crypto_pkey_export_bytes(MalVm *vm, const MalPkey *key, u32 format, 
     if (*out == nullptr) { mal_vm_throw_allocation_error(vm); return false; }
     status = mal_pkey_export(key, format, type, private_key, (u8 *) *out, needed, length);
     if (status != MAL_PKEY_OK) { crypto_scrub_free(*out, needed); crypto_throw_pkey_status(vm, status); return false; }
+    return true;
+}
+
+static bool crypto_pkey_export_encrypted_bytes(MalVm *vm, const MalPkey *key, u32 format, u32 type,
+    const CryptoKeyCipher *cipher, byte **out, usize *length) {
+    usize needed = 0;
+    i32 status = mal_pkey_export_encrypted(key, format, type, cipher->cipher, (const u8 *) cipher->password,
+        cipher->password_length, nullptr, 0, &needed);
+    if (status != MAL_PKEY_BUFFER_TOO_SMALL) { crypto_throw_pkey_status(vm, status); return false; }
+    *out = malloc(needed > 0 ? needed : 1);
+    if (*out == nullptr) { mal_vm_throw_allocation_error(vm); return false; }
+    status = mal_pkey_export_encrypted(key, format, type, cipher->cipher, (const u8 *) cipher->password,
+        cipher->password_length, (u8 *) *out, needed, length);
+    if (status != MAL_PKEY_OK) { free(*out); crypto_throw_pkey_status(vm, status); return false; }
     return true;
 }
 
@@ -5866,21 +6284,24 @@ static MalValue mal_node_crypto_pkey_export(
         crypto_throw_arg_type(vm, "options", "of type object", options);
         return mal_value_new_undefined();
     }
-    MalValue format, type, cipher;
-    if (!crypto_option(vm, options, "format", &format) || !crypto_option(vm, options, "type", &type)
-        || !crypto_option(vm, options, "cipher", &cipher)) return mal_value_new_undefined();
+    MalValue format, type;
+    if (!crypto_option(vm, options, "format", &format) || !crypto_option(vm, options, "type", &type))
+        return mal_value_new_undefined();
     MalPkey *key = crypto_receiver_pkey(vm, receiver);
     if (key == nullptr) return mal_value_new_undefined();
     bool private_key = mal_pkey_is_private(key);
     if (crypto_string_is(format, "jwk")) {
-        MalValue result = crypto_pkey_jwk(vm, key, mal_value_new_undefined());
+        MalValue passphrase = mal_value_new_undefined();
+        MalValue result = mal_value_new_undefined();
+        if (private_key && !crypto_option(vm, options, "passphrase", &passphrase)) {
+            // The getter threw.
+        } else if (!mal_value_is_undefined(passphrase)) {
+            crypto_throw_unencryptable(vm, "jwk");
+        } else {
+            result = crypto_pkey_jwk(vm, key, mal_value_new_undefined());
+        }
         mal_pkey_free(key);
         return result;
-    }
-    if (!mal_value_is_undefined(cipher)) {
-        mal_pkey_free(key);
-        crypto_throw_pkey_status(vm, MAL_PKEY_ENCRYPTED);
-        return mal_value_new_undefined();
     }
     u32 format_code;
     if (crypto_string_is(format, "pem")) format_code = MAL_PKEY_FORMAT_PEM;
@@ -5906,9 +6327,17 @@ static MalValue mal_node_crypto_pkey_export(
             private_key ? "one of: 'pkcs1', 'pkcs8', 'sec1'" : "one of: 'pkcs1', 'spki'", type);
         return mal_value_new_undefined();
     }
+    CryptoKeyCipher cipher = {0};
+    if (private_key && !crypto_key_cipher_options(vm, options, "options", format_code, type_code, &cipher)) {
+        mal_pkey_free(key);
+        return mal_value_new_undefined();
+    }
     byte *bytes;
     usize length;
-    bool exported = crypto_pkey_export_bytes(vm, key, format_code, type_code, private_key, &bytes, &length);
+    bool exported = cipher.cipher != 0
+        ? crypto_pkey_export_encrypted_bytes(vm, key, format_code, type_code, &cipher, &bytes, &length)
+        : crypto_pkey_export_bytes(vm, key, format_code, type_code, private_key, &bytes, &length);
+    crypto_key_cipher_dispose(&cipher);
     mal_pkey_free(key);
     if (!exported) return mal_value_new_undefined();
     if (format_code == MAL_PKEY_FORMAT_DER) {
@@ -6272,22 +6701,16 @@ static bool crypto_key_encoding(
             : "options.publicKeyEncoding", "of type object", encoding);
         return false;
     }
-    MalValue roots[] = {encoding, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined()};
+    MalValue roots[] = {encoding, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool ok = false;
     if (!crypto_option(vm, roots[0], "format", &roots[1])
-        || !crypto_option(vm, roots[0], "type", &roots[2])
-        || !crypto_option(vm, roots[0], "cipher", &roots[3])) goto done;
+        || !crypto_option(vm, roots[0], "type", &roots[2])) goto done;
     out->encoded = true;
     if (crypto_string_is(roots[1], "jwk")) {
         out->jwk = true;
         ok = true;
-        goto done;
-    }
-    if (!mal_value_is_undefined(roots[3])) {
-        crypto_throw_pkey_status(vm, MAL_PKEY_ENCRYPTED);
         goto done;
     }
     if (crypto_string_is(roots[1], "pem")) out->format = MAL_PKEY_FORMAT_PEM;
@@ -6312,7 +6735,8 @@ static bool crypto_key_encoding(
         crypto_throw_property_type(vm, "options.type", "a key encoding for this algorithm", roots[2]);
         goto done;
     }
-    ok = true;
+    ok = !private_key || crypto_key_cipher_options(vm, roots[0], "options.privateKeyEncoding", out->format,
+        out->type, &out->cipher);
 done:
     mal_gc_unroot(&root);
     return ok;
@@ -6434,9 +6858,9 @@ done:
 }
 
 /* Consumes the handle, including failures while encoding its output. */
-static MalValue crypto_generated_key(MalVm *vm, MalPkey *key, CryptoKeyEncoding encoding) {
-    if (!encoding.encoded) return crypto_new_pkey_object(vm, key);
-    if (encoding.jwk) {
+static MalValue crypto_generated_key(MalVm *vm, MalPkey *key, const CryptoKeyEncoding *encoding) {
+    if (!encoding->encoded) return crypto_new_pkey_object(vm, key);
+    if (encoding->jwk) {
         MalValue value = crypto_pkey_jwk(vm, key, mal_value_new_undefined());
         mal_pkey_free(key);
         return value;
@@ -6444,12 +6868,14 @@ static MalValue crypto_generated_key(MalVm *vm, MalPkey *key, CryptoKeyEncoding 
     bool private_key = mal_pkey_is_private(key);
     byte *bytes;
     usize length;
-    bool exported = crypto_pkey_export_bytes(vm, key, encoding.format, encoding.type,
-        private_key, &bytes, &length);
+    bool exported = encoding->cipher.cipher != 0
+        ? crypto_pkey_export_encrypted_bytes(vm, key, encoding->format, encoding->type, &encoding->cipher,
+            &bytes, &length)
+        : crypto_pkey_export_bytes(vm, key, encoding->format, encoding->type, private_key, &bytes, &length);
     mal_pkey_free(key);
     if (!exported) return mal_value_new_undefined();
-    if (encoding.format == MAL_PKEY_FORMAT_DER)
-        return private_key ? mal_node_buffer_from_owned_secret_bytes(vm, bytes, length)
+    if (encoding->format == MAL_PKEY_FORMAT_DER)
+        return private_key && encoding->cipher.cipher == 0 ? mal_node_buffer_from_owned_secret_bytes(vm, bytes, length)
                            : mal_node_buffer_from_owned_bytes(vm, bytes, length);
     MalValue value = mal_value_from_string(mal_string_new_ascii(&vm->heap, bytes, length));
     crypto_scrub_free(bytes, length);
@@ -6464,11 +6890,11 @@ static bool crypto_key_pair_result(
     }
     MalPkey *key = job->public_key;
     job->public_key = nullptr;
-    *public_key = crypto_generated_key(vm, key, job->public_encoding);
+    *public_key = crypto_generated_key(vm, key, &job->public_encoding);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     key = job->private_key;
     job->private_key = nullptr;
-    *private_key = crypto_generated_key(vm, key, job->private_encoding);
+    *private_key = crypto_generated_key(vm, key, &job->private_encoding);
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
@@ -6477,7 +6903,10 @@ static MalValue mal_node_crypto_generate_key_pair_sync(
     (void) receiver; (void) new_target; (void) callee;
     CryptoKeyPairJob job = {0};
     if (!crypto_key_pair_plan(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
-        argc > 1 ? args[1] : mal_value_new_undefined(), &job)) return mal_value_new_undefined();
+        argc > 1 ? args[1] : mal_value_new_undefined(), &job)) {
+        crypto_key_pair_dispose(&job);
+        return mal_value_new_undefined();
+    }
     crypto_key_pair_run(&job);
     MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -6487,8 +6916,7 @@ static MalValue mal_node_crypto_generate_key_pair_sync(
         crypto_set(vm, roots[2], "publicKey", roots[0]);
         crypto_set(vm, roots[2], "privateKey", roots[1]);
     }
-    mal_pkey_free(job.public_key);
-    mal_pkey_free(job.private_key);
+    crypto_key_pair_dispose(&job);
     mal_gc_unroot(&root);
     return roots[2];
 }
@@ -9073,19 +9501,24 @@ static MalValue mal_node_crypto_hmac_constructor(
 static MalValue crypto_digest_class(
     MalVm *vm, MalObject *module, const char *name, i32 length, MalNativeFunctionCallback callback,
     const MalValue *slots) {
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, 3);
-    mal_native_function_object_set_constructor(constructor);
-    MalValue value = mal_value_from_native_function_object(constructor);
+    MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
-    mal_gc_root(&root, &value, 1);
-    // Node exports deprecation wrappers, so prototype.constructor is not the exported function.
-    mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", slots[1], MAL_PROPERTY_NONE);
-    mal_intrinsic_define_data(vm, module, (const byte *) name, value,
+    mal_gc_root(&root, values, countof(values));
+    // Node exports deprecation wrappers, so prototype.constructor is a second, internal function.
+    for (usize i = 0; i < countof(values); i++) {
+        MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, 3);
+        mal_native_function_object_set_constructor(constructor);
+        values[i] = mal_value_from_native_function_object(constructor);
+        mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", slots[1], MAL_PROPERTY_NONE);
+    }
+    mal_intrinsic_define_data(vm, mal_value_to_object(slots[1]), (const byte *) "constructor", values[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, module, (const byte *) name, values[0],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&root);
-    return value;
+    return values[0];
 }
 
 /*

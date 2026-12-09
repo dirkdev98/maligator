@@ -375,6 +375,10 @@ tests/native/http-stalled-pipeline.test.ts
 tests/native/node-http-request-cancel.test.ts
 
 tests/native/node-crypto-encrypted-pkcs8.test.ts
+tests/native/node-crypto-key-encryption.test.ts
+tests/native/node-crypto-certificate-keys.test.ts
+tests/native/node-crypto-streams.test.ts
+tests/native/node-crypto-digests.test.ts
 tests/native/primordial-binding-guards.test.ts
 tests/native/rest-forwarding.test.ts
 tests/native/captured-date-parse.test.ts

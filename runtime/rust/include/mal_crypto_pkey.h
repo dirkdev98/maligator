@@ -26,7 +26,8 @@ enum {
     MAL_PKEY_OK = 0,
     MAL_PKEY_INVALID_KEY = 1,
     MAL_PKEY_UNSUPPORTED = 2,
-    MAL_PKEY_ENCRYPTED = 3,
+    /* A legacy encrypted PEM whose DEK-Info names a cipher this host cannot decrypt. */
+    MAL_PKEY_UNSUPPORTED_ENCRYPTION = 3,
     MAL_PKEY_BAD_SIGNATURE = 4,
     MAL_PKEY_BUFFER_TOO_SMALL = 5,
     MAL_PKEY_NOT_PRIVATE = 6,
@@ -55,6 +56,9 @@ enum {
     MAL_PKEY_PSS_SALT_TOO_SMALL = 25,
     MAL_PKEY_KEY_TYPE_NOT_SUPPORTED = 26,
     MAL_PKEY_INVALID_SALT_LENGTH = 27,
+    /* Legacy PEM headers without `Proc-Type: 4,ENCRYPTED`, or without a `DEK-Info` line after it. */
+    MAL_PKEY_PEM_NOT_ENCRYPTED = 28,
+    MAL_PKEY_PEM_NOT_DEK_INFO = 29,
 };
 
 enum {
@@ -84,8 +88,9 @@ enum { MAL_PKEY_PUBLIC_ENCRYPT = 1, MAL_PKEY_PRIVATE_DECRYPT = 2, MAL_PKEY_PRIVA
 
 typedef struct MalPkey MalPkey;
 
-/* PEM finds the first key block; a public import also accepts private input.
- * A null password is absent; a non-null pointer with zero length is an empty password. */
+/* PEM finds the first key block; a public import also accepts private input. Encrypted PKCS#8
+ * and legacy encrypted PEM need the password. A null password is absent; a non-null pointer with
+ * zero length is an empty password. */
 int32_t mal_pkey_import(const uint8_t *data, size_t len, uint32_t format, uint32_t type, bool private_key,
     const uint8_t *password, size_t password_len, MalPkey **out);
 /* Raw JWK components, eight slots: RSA n,e,d,p,q,dp,dq,qi; EC x,y,d; Ed25519/X25519 x,-,d. */
@@ -104,6 +109,17 @@ uint32_t mal_pkey_modulus_bits(const MalPkey *key);
 int32_t mal_pkey_jwk_field(const MalPkey *key, uint32_t field, uint8_t *out, size_t cap, size_t *written);
 int32_t mal_pkey_export(const MalPkey *key, uint32_t format, uint32_t type, bool private_key, uint8_t *out,
     size_t cap, size_t *written);
+/* Private-key encryption: PKCS#8 as PBES2 with PBKDF2-HMAC-SHA256 in PEM or DER, PKCS#1 and
+ * SEC1 as legacy encrypted PEM keyed through EVP_BytesToKey with MD5, as OpenSSL 3 writes them.
+ * Each call draws a fresh salt and IV: a length probe and its fill differ in content only. */
+enum {
+    MAL_PKEY_CIPHER_AES_128_CBC = 1,
+    MAL_PKEY_CIPHER_AES_192_CBC = 2,
+    MAL_PKEY_CIPHER_AES_256_CBC = 3,
+    MAL_PKEY_CIPHER_DES_EDE3_CBC = 4,
+};
+int32_t mal_pkey_export_encrypted(const MalPkey *key, uint32_t format, uint32_t type, uint32_t cipher,
+    const uint8_t *password, size_t password_len, uint8_t *out, size_t cap, size_t *written);
 bool mal_pkey_equals(const MalPkey *a, const MalPkey *b);
 /* Restricts an rsa-pss key to one hash, MGF1 hash and minimum salt length, which its SPKI and
  * PKCS#8 encodings then carry. */
