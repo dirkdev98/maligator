@@ -1107,9 +1107,9 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Complete BodyInit validation, arbitrary stream bodies, asynchronous consumption,
       BYOB, tee, and remaining Request and Response properties, and curate
       `fetch/api/response/json.any.js`. Preserve single-use and cancellation behavior.
-      Stream `maligator:http` request and response bodies instead of imposing the
-      buffered 16 MiB total-size ceiling, and expose configurable budgets for callers
-      that choose buffering.
+      Stream `maligator:http` request and response bodies instead of buffering both
+      whole around the handler; today `maxRequestBodySize` (128 MiB by default) bounds
+      the buffered request body.
 
 - [ ] Complete Blob, File and FormData Web IDL behavior and curate the applicable
       File API, XHR and Fetch WPT. Check byte ownership, lifetime and MIME behavior
@@ -1216,6 +1216,11 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] Apply local bind and BlockList options to outbound sockets, including
       per-address bind and policy errors. Add dgram source-specific membership and
       collection of sockets that are never closed.
+
+- [ ] node:http: emit `'continue'` and `'information'` on `http.request`. The HTTP/1
+      client transport drops every 1xx head, so a request sent with
+      `Expect: 100-continue` that waits for `'continue'` never sends its body, and 102
+      and 103 heads never reach `'information'`. node:http2 already emits `'continue'`.
 
 - [ ] node:http2: send ALTSVC and ORIGIN frames from `altsvc()` and `origin()`, and
       emit the client session's 'altsvc' and 'origin' events, and add received ORIGIN
