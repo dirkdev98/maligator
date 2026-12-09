@@ -415,10 +415,11 @@ function resolvedRustArtifacts(
 		.map((item) => item.library);
 	const usesUrlParser = features.has("url");
 	const linkCxx = linkEveryComponent || usesUrlParser;
-	// The packaged Ada archive uses the libc++ ABI. ELF links its bundled
-	// archives together, while macOS resolves that ABI through the link driver.
-	// URLPattern in Ada calls back into the Rust RegExp provider. ELF archive
-	// resolution must revisit Rust after extracting the native component.
+	// A prebuilt runtime ships the libc++ archives Zig compiled Ada against, so its
+	// links take no C++ runtime from the driver. ELF links them in one group with
+	// Ada, and ld64 searches archives repeatedly. URLPattern in Ada calls back into
+	// the Rust RegExp provider, so ELF archive resolution must revisit Rust after
+	// extracting the native component.
 	const groupComponents = linkCxx && platform === "linux";
 	// BFD may extract Ada for a reference from dead Rust code. Its static
 	// initializers then keep C++ symbols live even under --as-needed.
@@ -432,7 +433,7 @@ function resolvedRustArtifacts(
 	const localCxx = linkAllRustComponents
 		? ["-Wl,--push-state,--as-needed", ...cxxRuntime, "-Wl,--pop-state"]
 		: cxxRuntime;
-	const cxx = prebuilt ? (platform === "darwin" ? ["-lc++"] : []) : localCxx;
+	const cxx = prebuilt ? [] : localCxx;
 	return {
 		...plan,
 		cacheKey: action.action,

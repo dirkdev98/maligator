@@ -246,8 +246,9 @@ lists. Shared runners and linked development builds that resolve installers by n
 include Ada. Ada's static initializers and ring's assembly objects can stay live
 once their archives enter the link.
 
-The macOS package uses the C++ runtime supplied by the link driver. Apple Clang
-links system libc++ and Zig supplies its own libc++.
+A host build of Ada on macOS links system libc++, and Zig supplies its own libc++.
+The npm packages ship the libc++ and libc++abi archives Zig compiled Ada against,
+because those headers call routines an older system libc++ lacks.
 
 Linux prefers LLD when the compiler can use it. GNU ld can require both
 components before discarding unused sections, so its fallback links both.

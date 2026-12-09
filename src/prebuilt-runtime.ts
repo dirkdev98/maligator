@@ -47,12 +47,19 @@ export const RUST_NO_STD_OUTPUT = "libmal_rust_no_std.a";
 export const NATIVE_OUTPUT_PREFIX = "native.";
 export const ADA_NO_EXCEPTIONS_OUTPUT = `${NATIVE_OUTPUT_PREFIX}ada-url.libcxx-noexceptions.a`;
 export const DEVELOPMENT_RUNNER = "maligator-dev";
+/**
+ * The C++ runtime a prebuilt runtime ships for Ada. Zig compiles Ada against its own
+ * libc++ headers, which call out-of-line routines that an older system libc++ lacks,
+ * so prebuilt links take Zig's libc++ instead of the host's on every platform.
+ */
 export function prebuiltRuntimeCxxLibraries(target: string) {
-	const shipsArchives = prebuiltRuntimeTarget(target).platform === "linux";
 	return [
-		{ archive: shipsArchives ? "libc++.a" : undefined, license: "libcxx" },
-		{ archive: shipsArchives ? "libc++abi.a" : undefined, license: "libcxxabi" },
-		...(shipsArchives ? [{ archive: "libunwind.a", license: "libunwind" }] : []),
+		{ archive: "libc++.a", license: "libcxx" },
+		{ archive: "libc++abi.a", license: "libcxxabi" },
+		// macOS resolves the unwinder from libSystem.
+		...(prebuiltRuntimeTarget(target).platform === "linux"
+			? [{ archive: "libunwind.a", license: "libunwind" }]
+			: []),
 	];
 }
 
@@ -381,8 +388,8 @@ function validArchiveNames(
 		...(includeC ? runtimeArchiveNames : []),
 		RUST_LIBRARY_OUTPUT,
 		"native.ada-url.libada.a",
-		...prebuiltRuntimeCxxLibraries(target).flatMap(({ archive, license }) =>
-			archive === undefined ? [] : [`native.ada-url.${license}.a`],
+		...prebuiltRuntimeCxxLibraries(target).map(
+			({ license }) => `native.ada-url.${license}.a`,
 		),
 	];
 	const optional = [

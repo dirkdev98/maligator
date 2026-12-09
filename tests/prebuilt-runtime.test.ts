@@ -132,9 +132,8 @@ function stageRelease(
 	const bytes = "#!/bin/sh\nprintf 'ready\\n'\n";
 	if (runner !== undefined)
 		writeFileSync(path.join(directory, name), bytes, { mode: 0o755 });
-	const cxxArchives = prebuiltRuntimeCxxLibraries(identity.target).flatMap(
-		({ archive, license }) =>
-			archive === undefined ? [] : [`native.ada-url.${license}.a`],
+	const cxxArchives = prebuiltRuntimeCxxLibraries(identity.target).map(
+		({ license }) => `native.ada-url.${license}.a`,
 	);
 	const manifest: PrebuiltRuntimeManifest = {
 		...identity,

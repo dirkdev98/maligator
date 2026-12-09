@@ -60,12 +60,10 @@ function bundledCxxFiles(
 	const components = prebuiltRuntimeCxxLibraries(toolchain.rustTarget);
 	const zig = toolchain.tools.zig!;
 	const lib = zigLibraryDirectory(zig, environment, cwd);
-	// The release executables can contain Zig's static libc++ on every platform.
 	const files = components.map(({ license }) => ({
 		name: `LICENSE.${license}`,
 		file: path.join(lib, license, "LICENSE.TXT"),
 	}));
-	if (components.every(({ archive }) => archive === undefined)) return files;
 	const cxx = toolchain.tools.cxx!;
 	const cache = environment.ZIG_GLOBAL_CACHE_DIR!;
 	const input = path.join(cwd, "cxx.cc");
@@ -81,7 +79,6 @@ function bundledCxxFiles(
 		.split(`${cache}${path.sep}`)
 		.flatMap((entry) => /^o\/[0-9a-f]+\/([^\s"]+\.a)\b/.exec(entry)?.[0] ?? []);
 	for (const { archive, license } of components) {
-		if (archive === undefined) continue;
 		const library = libraries.find((file) => path.basename(file) === archive);
 		if (library === undefined) throw new Error(`Zig did not link ${archive}`);
 		files.push({ name: `native.ada-url.${license}.a`, file: path.join(cache, library) });
