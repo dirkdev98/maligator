@@ -48,6 +48,7 @@ describe.each(["compiled", "interpreted"] as const)(
 				"records changesets and applies them with conflict and filter handlers",
 			],
 			["tag-store", "caches prepared statements for tagged templates"],
+			["prototypes", "returns rows, results and iterators with Node's prototypes"],
 			[
 				"database",
 				"reports location, toggles defensive mode, exports constants and disposes",

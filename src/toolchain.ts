@@ -137,6 +137,8 @@ export interface ToolchainReport {
 	production?: boolean;
 	prebuiltRust?: boolean;
 	zigDownload?: ZigDownload;
+	/** The Rust release `rust-toolchain.toml` pins for the runtime's Rust sources. */
+	rustToolchain?: string;
 }
 
 export interface InspectToolchainOptions {
@@ -974,6 +976,15 @@ function addMissingIssue(
 	issues.push({ tool, message: detail, required });
 }
 
+function pinnedRustToolchain(rustDir: string): string | undefined {
+	try {
+		const pin = readFileSync(path.join(rustDir, "rust-toolchain.toml"), "utf8");
+		return /^channel = "([^"]+)"$/m.exec(pin)?.[1];
+	} catch {
+		return undefined;
+	}
+}
+
 function inspectRustTools(
 	tools: Partial<ToolchainTools>,
 	issues: Array<ToolchainIssue>,
@@ -1026,6 +1037,10 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		options.target === undefined && options.zigFallback !== undefined && !env.CC?.trim()
 			? nativeRustTarget(hostPlatform, hostArch)
 			: undefined;
+	const inspectZigFallback = (): ToolchainReport => ({
+		...inspectToolchain({ ...options, target: fallbackTarget }),
+		production: true,
+	});
 	const issues: Array<ToolchainIssue> = [];
 	const tools: Partial<ToolchainTools> = {
 		cc: undefined,
@@ -1162,8 +1177,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		};
 		const ccName = env.CC?.trim() || "cc";
 		const cc = inspectNativeTool(ccName);
-		if (cc === undefined && fallbackTarget !== undefined)
-			return inspectToolchain({ ...options, target: fallbackTarget });
+		if (cc === undefined && fallbackTarget !== undefined) return inspectZigFallback();
 		if (cc === undefined) {
 			addMissingIssue(
 				issues,
@@ -1185,8 +1199,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				? inspectNativeTool(`llvm-ar-${clangMajor}`)
 				: undefined;
 		const ar = llvmAr ?? inspectNativeTool("ar", true);
-		if (ar === undefined && fallbackTarget !== undefined)
-			return inspectToolchain({ ...options, target: fallbackTarget });
+		if (ar === undefined && fallbackTarget !== undefined) return inspectZigFallback();
 		if (ar === undefined)
 			addMissingIssue(issues, "ar", "a static archive tool was not found on PATH");
 		else tools.ar = ar;
@@ -1240,9 +1253,12 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		platform,
 		target,
 		rustTarget,
-		production: options.zigFallback !== undefined,
+		// An explicit target compiles with Zig in every build mode; only the host
+		// fallback to Zig is specific to production builds.
+		production: options.zigFallback !== undefined && options.target === undefined,
 		prebuiltRust,
 		zigDownload,
+		rustToolchain: pinnedRustToolchain(rustDir),
 		cross: crossTarget !== undefined,
 		...(crossTarget === undefined ? {} : { zigTarget: crossTarget.zigTarget }),
 	};
@@ -1304,8 +1320,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 	}
 	report.probes = probes;
 	if (!probes.c2x) {
-		if (fallbackTarget !== undefined)
-			return inspectToolchain({ ...options, target: fallbackTarget });
+		if (fallbackTarget !== undefined) return inspectZigFallback();
 		addMissingIssue(issues, "cc", "the selected C compiler cannot compile and link C2x");
 	}
 	if (needsCxx && !probes.cxxLink) {
@@ -1518,20 +1533,29 @@ function installationSuggestions(
 		else if (platform === "darwin")
 			suggestions.push("Update the Apple command-line tools: xcode-select --install");
 	}
+	// Name the pinned release and target directly: an installed CLI keeps the
+	// runtime's Rust sources in its cache, not in the project being built.
+	const installPinnedRust = (target?: string) =>
+		`rustup toolchain install ${report.rustToolchain} --profile minimal${target === undefined ? "" : ` --target ${target}`}`;
 	if (["rustup", "cargo", "rustc"].some((tool) => missing.has(tool))) {
 		suggestions.push(
 			"Install Rustup: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
 		);
-		suggestions.push(
-			"Then install the pinned toolchain: (cd runtime/rust && rustup show)",
-		);
+		if (report.rustToolchain !== undefined)
+			suggestions.push(
+				`Then install the pinned toolchain: ${installPinnedRust(report.cross === true ? report.rustTarget : undefined)}`,
+			);
 	}
 	if (missing.has("zig")) {
 		suggestions.push("Install Zig and ensure 'zig' is on PATH, or set ZIG.");
 	}
 	if (missing.has("rust-target") && report.rustTarget !== undefined) {
 		suggestions.push(
-			`Install the Rust target: (cd runtime/rust && rustup target add ${report.rustTarget})`,
+			`Install the Rust target: ${
+				report.rustToolchain === undefined
+					? `rustup target add ${report.rustTarget}`
+					: installPinnedRust(report.rustTarget)
+			}`,
 		);
 	}
 	return suggestions;
@@ -1559,10 +1583,12 @@ export function formatToolchainReport(
 	const lines = ["Maligator native toolchain:"];
 	if (report.zigDownload !== undefined)
 		lines.push(
-			`Production builds will download Zig ${PINNED_ZIG_VERSION} from ${report.zigDownload.url} to ${report.zigDownload.directory}.`,
+			`${report.production ? "Production builds" : `Builds for ${report.rustTarget}`} will download Zig ${PINNED_ZIG_VERSION} from ${report.zigDownload.url} to ${report.zigDownload.directory}.`,
 		);
-	else if (report.production && report.tools.cc !== undefined)
-		lines.push(`Production C compiler: ${formatToolCommand(report.tools.cc)}`);
+	else if (report.tools.cc !== undefined && (report.production || report.cross === true))
+		lines.push(
+			`${report.production ? "Production C compiler" : `C compiler for ${report.rustTarget}`}: ${formatToolCommand(report.tools.cc)}`,
+		);
 	if (report.prebuiltRust) lines.push("[ok] Packaged Rust runtime archives");
 	if (!verbose) {
 		const nativeReady =

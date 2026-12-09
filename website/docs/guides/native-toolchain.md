@@ -40,7 +40,9 @@ when development uses a packaged runner.
 ## Cross-build for another target
 
 Pass a Rust target triple to `build` to cross-compile through [Zig](https://ziglang.org).
-Maligator supports ARM64 macOS and ARM64 and x86-64 glibc Linux targets.
+Maligator supports ARM64 macOS and ARM64 and x86-64 glibc Linux targets. Development
+and production builds for a target both use Zig, and download the pinned release
+when `ZIG` and `PATH` provide none.
 
 ```shell
 maligator doctor --target x86_64-unknown-linux-gnu --verbose
@@ -49,5 +51,6 @@ maligator build --production --target x86_64-unknown-linux-gnu
 
 If the selected platform package matches the build host, a different target can
 require a local Rust build. Install the Rust standard library for that target in
-the toolchain used by Maligator, or set `MALIGATOR_PREBUILT_RUNTIME_DIR` to a
-matching runtime archive directory. Test the executable on the intended host.
+the pinned toolchain, with the `rustup` command `doctor --target` suggests, or set
+`MALIGATOR_PREBUILT_RUNTIME_DIR` to a matching runtime archive directory. Test the
+executable on the intended host.

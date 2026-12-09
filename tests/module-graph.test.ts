@@ -325,6 +325,54 @@ test("detects .js entry goals from the nearest package type", () => {
 	expect(module.modules.get(module.entry)!.goal).toBe("module");
 });
 
+test("detects module syntax in .js and .ts files of an untyped package", () => {
+	const directory = "untyped-package";
+	const file = (name: string) => path.join(root, directory, name);
+	write(`${directory}/package.json`, JSON.stringify({ name: "untyped-package" }));
+	write(
+		`${directory}/entry.js`,
+		'import "./commonjs.js";\nimport "./typed.ts";\nawait import("./awaits.js");\n',
+	);
+	write(`${directory}/commonjs.js`, 'module.exports = require("./required.js");\n');
+	write(`${directory}/required.js`, "export const value = 1;\n");
+	write(`${directory}/typed.ts`, "export const value: number = 1;\n");
+	write(`${directory}/awaits.js`, "globalThis.value = await Promise.resolve(1);\n");
+
+	const graph = buildModuleGraph(file("entry.js"), { stripTypes: stripCompactTypes });
+	const goals = Object.fromEntries(
+		["entry.js", "commonjs.js", "required.js", "typed.ts", "awaits.js"].map((name) => [
+			name,
+			graph.modules.get(file(name))!.goal,
+		]),
+	);
+
+	expect(goals).toEqual({
+		"entry.js": "module",
+		"commonjs.js": "cjs",
+		"required.js": "module",
+		"typed.ts": "module",
+		"awaits.js": "module",
+	});
+});
+
+test("keeps module syntax a CommonJS parse error under an explicit commonjs type", () => {
+	write("explicit-commonjs/package.json", JSON.stringify({ type: "commonjs" }));
+	write("explicit-commonjs/entry.js", "export const value = 1;\n");
+
+	expect(() => buildModuleGraph(path.join(root, "explicit-commonjs/entry.js"))).toThrow(
+		/module goal/,
+	);
+});
+
+test("reports the module goal's error for an untyped file with module syntax", () => {
+	write("untyped-module-error/package.json", JSON.stringify({ name: "module-error" }));
+	write("untyped-module-error/entry.js", "export const value = 1;\nwith ({}) {}\n");
+
+	expect(() =>
+		buildModuleGraph(path.join(root, "untyped-module-error/entry.js")),
+	).toThrow(/with statement/);
+});
+
 test("refreshes entry and dependency goals after package type changes with a retained parse cache", () => {
 	const directory = "changing-package-type";
 	const entry = path.join(root, directory, "entry.js");

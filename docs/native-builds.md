@@ -48,8 +48,11 @@ Missing or mismatched files fall back to local builds. A local build with
 Native builds use the compiler and capability checks shown by `doctor`. `CC` and
 `CXX` override compiler selection. When the default C toolchain cannot build a
 production executable, the CLI tries Zig and then installs its pinned Zig release
-in the user cache. `doctor` reports whether the next build will download Zig.
-The installer verifies the archive's pinned SHA-256 before extraction.
+in the user cache. A build for an explicit `--target` compiles through Zig in
+development and production alike, so it uses Zig from `ZIG` or `PATH`, or else
+installs the pinned release the same way. `doctor` and `doctor --target <triple>`
+report whether the next build will download Zig. The installer verifies the
+archive's pinned SHA-256 before extraction.
 
 Local runtime builds compile translation units with the selected C compiler and
 collect them into static archives with `ar`. A prebuilt Rust archive skips Rustup

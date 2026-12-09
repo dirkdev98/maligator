@@ -243,14 +243,18 @@ export function nativeToolchainOptions(
 		target === undefined
 			? undefined
 			: packagedRuntimeRust({ runtimeDirectory, environment, cacheDirectory }, target);
+	// Zig is the only C toolchain for an explicit target, so every build for one may
+	// install the pinned release; a host build falls back to Zig only when asked to.
+	const fallbackMode =
+		zigFallbackMode ?? (options.target === undefined ? undefined : "install");
 	return {
 		...options,
 		cacheDirectory,
 		rustDir: path.join(runtimeDirectory, "rust"),
 		prebuiltRustTarget: bundle === undefined ? undefined : target,
-		...(zigFallbackMode === undefined
+		...(fallbackMode === undefined
 			? {}
-			: { zigFallback: options.zigFallback ?? { mode: zigFallbackMode } }),
+			: { zigFallback: options.zigFallback ?? { mode: fallbackMode } }),
 	};
 }
 

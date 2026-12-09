@@ -498,7 +498,7 @@ interface ResolveContext {
 	ffiModules: ReadonlyMap<string, HostModuleSpec>;
 	// Metadata and derived goals share one graph's lifetime, including cached misses.
 	packageJsonCache: Map<string, PackageJson | null>;
-	packageTypeCache: Map<string, ModuleGoal | undefined>;
+	packageTypeCache: Map<string, PackageType | undefined>;
 	observed: Map<string, string>;
 	/** The observations of the module whose load is being memoized. */
 	recording: Array<[string, string]> | undefined;
@@ -722,20 +722,26 @@ export function buildModuleGraph(
 	};
 	const load = (
 		filePath: string,
-		goal: ModuleGoal,
+		requestedGoal: GoalDecision,
 		sourceOverride?: string,
 		virtual = false,
 	) => {
 		if (modules.has(filePath)) {
 			return;
 		}
+		const settledGoal = (type: ModuleRecord["parsed"]["type"]): ModuleGoal =>
+			requestedGoal !== "ambiguous"
+				? requestedGoal
+				: type === "module"
+					? "module"
+					: "cjs";
 
 		const memoKey =
 			memoIdentity === undefined ||
 			filePath === entry ||
 			options.transformSource?.files.has(filePath) === true
 				? undefined
-				: `${memoIdentity}\0${goal}\0${filePath}`;
+				: `${memoIdentity}\0${requestedGoal}\0${filePath}`;
 		const memo =
 			memoKey === undefined ? undefined : options.parseCache?.memoizedLoad(memoKey);
 		const aliased = (specifier: string) =>
@@ -804,6 +810,7 @@ export function buildModuleGraph(
 									type: restored.type,
 									strict: restored.strict,
 									get ast() {
+										const goal = settledGoal(restored.type);
 										return (ast ??= parseWithGoal(
 											baseParseSource(filePath, source, goal, restored.sourcePath),
 											goal,
@@ -820,53 +827,82 @@ export function buildModuleGraph(
 						})()
 					: recordObservations(memoKey !== undefined, () => {
 							const sourcePath = catalogSources.get(filePath)?.sourcePath;
-							const baseSource = baseParseSource(filePath, source, goal, sourcePath);
-							const parseSource =
-								options.transformSource?.files.has(filePath) === true
-									? options.transformSource.transform(baseSource, filePath)
-									: baseSource;
-							const diagnosticFor = (loc: ESTree.SourceLocation | undefined) => {
-								if (loc === undefined) return undefined;
-								const sourceStart =
-									parseSource === baseSource ? 0 : parseSource.indexOf(baseSource);
-								if (sourceStart < 0) return undefined;
-								const prefix = positionAtOffset(parseSource, sourceStart);
-								const originalPosition = (position: ESTree.Position) => ({
-									line: position.line - prefix.line + 1,
-									column:
-										position.line === prefix.line
-											? position.column - prefix.column
-											: position.column,
-								});
-								return diagnosticSite(
-									sourcePath ?? filePath,
-									source,
-									originalPosition(loc.start),
-									originalPosition(loc.end),
-								);
-							};
-							const strict =
-								goal !== "cjs" &&
-								(filePath === entry ? (options.entryStrict ?? true) : true);
-							const parse = () => {
-								try {
-									const parsed = parseWithGoal(parseSource, goal, strict);
-									return { parsed, dependencies: extractDependencies(parsed, goal) };
-								} catch (error) {
-									if (error instanceof SyntaxError) {
-										const parseError = isParseError(error) ? error : undefined;
-										throw new SyntaxDiagnostic(
-											filePath === entry ? "parse" : "resolution",
-											parseError?.description ?? error.message,
-											{ cause: error, ...diagnosticFor(parseError?.loc) },
-										);
+							const parseAs = (goal: ModuleGoal) => {
+								const baseSource = baseParseSource(filePath, source, goal, sourcePath);
+								const parseSource =
+									options.transformSource?.files.has(filePath) === true
+										? options.transformSource.transform(baseSource, filePath)
+										: baseSource;
+								const diagnosticFor = (loc: ESTree.SourceLocation | undefined) => {
+									if (loc === undefined) return undefined;
+									const sourceStart =
+										parseSource === baseSource ? 0 : parseSource.indexOf(baseSource);
+									if (sourceStart < 0) return undefined;
+									const prefix = positionAtOffset(parseSource, sourceStart);
+									const originalPosition = (position: ESTree.Position) => ({
+										line: position.line - prefix.line + 1,
+										column:
+											position.line === prefix.line
+												? position.column - prefix.column
+												: position.column,
+									});
+									return diagnosticSite(
+										sourcePath ?? filePath,
+										source,
+										originalPosition(loc.start),
+										originalPosition(loc.end),
+									);
+								};
+								const strict =
+									goal !== "cjs" &&
+									(filePath === entry ? (options.entryStrict ?? true) : true);
+								const parse = () => {
+									try {
+										const parsed = parseWithGoal(parseSource, goal, strict);
+										return { parsed, dependencies: extractDependencies(parsed, goal) };
+									} catch (error) {
+										if (error instanceof SyntaxError) {
+											const parseError = isParseError(error) ? error : undefined;
+											throw new SyntaxDiagnostic(
+												filePath === entry ? "parse" : "resolution",
+												parseError?.description ?? error.message,
+												{ cause: error, ...diagnosticFor(parseError?.loc) },
+											);
+										}
+										throw error;
 									}
-									throw error;
+								};
+								return {
+									diagnosticFor,
+									parsedModule:
+										options.parseCache?.parse(
+											filePath,
+											parseSource,
+											goal,
+											parse,
+											strict,
+										) ?? parse(),
+								};
+							};
+							// Node's syntax detection: an ambiguous file is CommonJS unless that
+							// parse fails and the module goal parses it. When both fail, module
+							// syntax in the source makes the module goal's error the one to report.
+							const parseDetectingGoal = () => {
+								if (requestedGoal !== "ambiguous") return parseAs(requestedGoal);
+								try {
+									return parseAs("cjs");
+								} catch (commonJsError) {
+									if (!(commonJsError instanceof SyntaxDiagnostic)) throw commonJsError;
+									try {
+										return parseAs("module");
+									} catch (moduleError) {
+										throw isModuleSyntaxError(commonJsError)
+											? moduleError
+											: commonJsError;
+									}
 								}
 							};
-							const parsedModule =
-								options.parseCache?.parse(filePath, parseSource, goal, parse, strict) ??
-								parse();
+							const { diagnosticFor, parsedModule } = parseDetectingGoal();
 							const parsed = parsedModule.parsed;
 
 							const importMetaResolutions = parsedModule.dependencies.flatMap(
@@ -1091,6 +1127,7 @@ export function buildModuleGraph(
 			// A module the entry reaches only through `import()` fails when that import
 			// runs; the check after loading fails the build for one it imports statically.
 			if (filePath === entry || !(error instanceof SyntaxDiagnostic)) throw error;
+			const goal = requestedGoal === "ambiguous" ? "cjs" : requestedGoal;
 			modules.set(filePath, {
 				path: filePath,
 				goal,
@@ -1103,6 +1140,7 @@ export function buildModuleGraph(
 		}
 		const { sourcePath, parsed, dependencies, importMetaResolutions, importMetaScope } =
 			analyzed;
+		const goal = settledGoal(parsed.type);
 		const canonicalSyntax =
 			canonicalSourceRoot &&
 			(options.stripTypes === stripCompactTypes ||
@@ -1317,13 +1355,12 @@ export function buildModuleGraph(
 	};
 	for (const root of options.requiredRoots ?? []) {
 		const rootPath = path.resolve(root);
-		const goal = detectDependencyGoal(rootPath, ctx);
-		if (goal !== "cjs") {
+		load(rootPath, detectDependencyGoal(rootPath, ctx));
+		const record = modules.get(rootPath);
+		if (record?.loadError !== undefined) throw record.loadError;
+		if (record?.goal !== "cjs") {
 			throw new Error(`a required root must be a CommonJS module: ${rootPath}`);
 		}
-		load(rootPath, goal);
-		const loadError = modules.get(rootPath)?.loadError;
-		if (loadError !== undefined) throw loadError;
 	}
 	for (const candidate of options.dynamicImportCandidates ?? []) {
 		const candidatePath = path.resolve(candidate);
@@ -1539,11 +1576,20 @@ function locateInvalidJsonToken(source: string): number {
 }
 
 /**
- * A module's automatic goal follows Node: extension, then the nearest `package.json`
- * "type". A `.js` file under `type: module` is a module; otherwise it is
- * CommonJS.
+ * A module goal, or "ambiguous" when the file's syntax decides it: CommonJS unless
+ * only the module goal parses it.
  */
-function detectDependencyGoal(filePath: string, ctx: ResolveContext): ModuleGoal {
+type GoalDecision = ModuleGoal | "ambiguous";
+
+/** The `type` of the nearest `package.json`; "untyped" when it names neither goal. */
+type PackageType = "module" | "commonjs" | "untyped";
+
+/**
+ * A module's automatic goal follows Node: extension, then the nearest `package.json`
+ * "type". A `.js` or `.ts` file without a declared type is ambiguous, and Node's
+ * syntax detection decides it from the source.
+ */
+function detectDependencyGoal(filePath: string, ctx: ResolveContext): GoalDecision {
 	switch (path.extname(filePath)) {
 		case ".mjs":
 		case ".mts":
@@ -1554,24 +1600,27 @@ function detectDependencyGoal(filePath: string, ctx: ResolveContext): ModuleGoal
 		case ".json":
 			return "cjs";
 		default:
-			// `.ts` follows `.js`: nearest package.json "type" decides.
 			break;
 	}
 
-	return findNearestPackageType(path.dirname(filePath), ctx) === "module"
-		? "module"
-		: "cjs";
+	switch (findNearestPackageType(path.dirname(filePath), ctx)) {
+		case "module":
+			return "module";
+		case "commonjs":
+			return "cjs";
+		default:
+			return "ambiguous";
+	}
 }
 
 /**
  * Walk up from a directory looking for the nearest `package.json`. That package
- * boundary decides the goal: only `"type": "module"` selects ESM; an absent or
- * unrecognized type defaults to CommonJS and must not inherit from an ancestor.
+ * boundary decides the type, and an untyped package must not inherit an ancestor's.
  */
 function findNearestPackageType(
 	dir: string,
 	ctx: ResolveContext,
-): ModuleGoal | undefined {
+): PackageType | undefined {
 	const cache = ctx.packageTypeCache;
 	if (cache.has(dir)) {
 		return cache.get(dir);
@@ -1579,15 +1628,27 @@ function findNearestPackageType(
 
 	const pkg = readPackageJson(path.join(dir, "package.json"), ctx);
 	if (pkg) {
-		const goal: ModuleGoal = pkg.type === "module" ? "module" : "cjs";
-		cache.set(dir, goal);
-		return goal;
+		const type: PackageType =
+			pkg.type === "module" || pkg.type === "commonjs" ? pkg.type : "untyped";
+		cache.set(dir, type);
+		return type;
 	}
 
 	const parent = path.dirname(dir);
-	const goal = parent === dir ? undefined : findNearestPackageType(parent, ctx);
-	cache.set(dir, goal);
-	return goal;
+	const type = parent === dir ? undefined : findNearestPackageType(parent, ctx);
+	cache.set(dir, type);
+	return type;
+}
+
+/**
+ * The CommonJS parse errors that Node's syntax detection reads as module syntax:
+ * import and export declarations and `import.meta`.
+ */
+function isModuleSyntaxError(error: SyntaxDiagnostic): boolean {
+	return (
+		error.cause instanceof SyntaxError &&
+		/can only be used with the module goal|outside a module/.test(error.cause.message)
+	);
 }
 
 function importTypeField(node: {

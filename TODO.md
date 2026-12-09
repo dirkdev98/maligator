@@ -1249,6 +1249,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       module's ahead-of-time image. Invalid package import targets, configurations and
       wildcard captures still differ from Node in their error codes or messages.
 
+- [ ] modules: Node's syntax detection also runs an ambiguous file as ESM when a
+      top-level `const` or `let` redeclares a CommonJS wrapper name (`require`,
+      `module`, `exports`, `__filename`, `__dirname`). Maligator parses CommonJS
+      without that wrapper, so such a file stays CommonJS.
+
+- [ ] toolchain: `maligator ffi --target <triple>` calls `inspectToolchain` directly
+      instead of `nativeToolchainOptions`, so it never installs the pinned Zig and a
+      consumer without Zig on `PATH` gets "Zig was not found on PATH".
+
 - [ ] dns: resolveAny sends no query (ENOTIMP); decide whether to match Node 26's
       irregular cares_wrap output. resolve4/resolve6 still use getaddrinfo, so
       /etc/hosts applies and `ttl` is 0; route them through the record-query

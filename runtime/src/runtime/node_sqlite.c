@@ -1151,8 +1151,10 @@ static MalValue sqlite_execute(
                 statement->read_bigints);
             if (vm->completion.kind != MAL_COMPLETION_THROW) {
                 held[1] = mal_value_from_object(mal_object_new_shaped(
-                    &vm->heap, nullptr, vm->node_sqlite_run_result_shape,
-                    values, countof(values)));
+                    &vm->heap,
+                    mal_value_to_object(
+                        vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+                    vm->node_sqlite_run_result_shape, values, countof(values)));
             }
         }
         mal_gc_unroot(&values_root);
@@ -3019,7 +3021,7 @@ void mal_host_install_node_sqlite(
         roots[3], SQLITE_VISIBLE);
     mal_intrinsic_define_data(
         vm, module, (const byte *) "Session", roots[8], SQLITE_VISIBLE);
-    roots[6] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    roots[6] = mal_value_from_object(mal_intrinsic_new_object(vm));
     usize constant_count;
     const MalSqliteConstant *constants = mal_sqlite_constants(&constant_count);
     for (usize i = 0; i < constant_count; i++) {

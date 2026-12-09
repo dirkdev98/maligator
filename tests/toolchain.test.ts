@@ -35,6 +35,7 @@ import {
 import type { GeneratedObjectMeasurement } from "../src/local-build.ts";
 import {
 	nativeBuildEnvironmentFingerprint,
+	nativeToolchainOptions,
 	resolveNativeBuildContext,
 } from "../src/native-build-context.ts";
 import type { NativeBuildContext } from "../src/native-build-context.ts";
@@ -445,7 +446,7 @@ function createZigDownload(fake: FakeToolchain, directory: string) {
 	return archive;
 }
 
-describe("production toolchain selection", () => {
+describe("pinned Zig and production toolchain selection", () => {
 	it("builds with a fetched Zig when no C compiler is available", () => {
 		const fake = createFakeToolchain();
 		try {
@@ -538,6 +539,37 @@ describe("production toolchain selection", () => {
 			});
 			expect(toolchain.tools.cc.path).toBe(realpathSync(cc));
 			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			rmSync(fake.root, { recursive: true, force: true });
+		}
+	});
+
+	it("selects the cached pinned Zig for a development build for an explicit target", () => {
+		const fake = createFakeToolchain();
+		try {
+			const runtimeDirectory = createMinimalRuntime(fake);
+			const options = productionOptions(fake);
+			const pinned = pinnedZigDownload(
+				options.platform,
+				options.arch,
+				options.cacheDirectory,
+			)!;
+			mkdirSync(path.dirname(pinned.executable), { recursive: true });
+			const zig = path.join(fake.bin, "zig");
+			executable(
+				pinned.executable,
+				readFileSync(zig, "utf8").replace("0.15.2", PINNED_ZIG_VERSION),
+			);
+			rmSync(zig);
+
+			const toolchain = requireToolchain(
+				nativeToolchainOptions(runtimeDirectory, {
+					...options,
+					target: "x86_64-unknown-linux-gnu",
+				}),
+			);
+
+			expect(toolchain.tools.cc.path).toBe(realpathSync(pinned.executable));
 		} finally {
 			rmSync(fake.root, { recursive: true, force: true });
 		}
@@ -1050,6 +1082,11 @@ exit 7
 	it("reports a supported but uninstalled Rust cross target", () => {
 		const fake = createFakeToolchain();
 		const rustTarget = "aarch64-unknown-linux-gnu";
+		const pinnedRust = "1.88.4";
+		writeFileSync(
+			path.join(fake.rustDir, "rust-toolchain.toml"),
+			`[toolchain]\nchannel = "${pinnedRust}"\nprofile = "minimal"\n`,
+		);
 		const report = inspectToolchain({
 			rootDir: fake.root,
 			rustDir: fake.rustDir,
@@ -1062,7 +1099,9 @@ exit 7
 		);
 		const formatted = formatToolchainReport(report, "linux", true);
 		expect(formatted).toContain(`[missing] rust-target`);
-		expect(formatted).toContain(`rustup target add ${rustTarget}`);
+		expect(formatted).toContain(
+			`rustup toolchain install ${pinnedRust} --profile minimal --target ${rustTarget}`,
+		);
 	});
 
 	it("caches probes and invalidates when an executable identity/version changes", () => {

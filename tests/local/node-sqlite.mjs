@@ -55,7 +55,6 @@ equal(result.changes, 1, "run reports changes");
 equal(result.lastInsertRowid, 1, "run reports lastInsertRowid");
 const secondResult = insert.run(2n, "Grace", new Uint8Array([4, 5]));
 check(result !== secondResult, "run returns a fresh summary");
-equal(Object.getPrototypeOf(result), null, "run summary has null prototype");
 
 const text = db.prepare("SELECT ? AS value");
 equal(text.get("alpha").value, "alpha", "ASCII text bind");

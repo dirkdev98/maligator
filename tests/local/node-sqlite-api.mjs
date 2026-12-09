@@ -383,6 +383,46 @@ const scenarios = {
 		db.close();
 		attempt("closed database", () => sql.get`SELECT ${1}`);
 	},
+	prototypes() {
+		const prototypeOf = (value) => {
+			const prototype = Object.getPrototypeOf(value);
+			if (prototype === null) return "null";
+			if (prototype === Object.prototype) return "Object.prototype";
+			if (prototype === Array.prototype) return "Array.prototype";
+			if (prototype === Uint8Array.prototype) return "Uint8Array.prototype";
+			if (Object.getPrototypeOf(prototype) === Iterator.prototype) {
+				return "inherits Iterator.prototype";
+			}
+			return Object.prototype.toString.call(prototype);
+		};
+		const db = libraryDatabase();
+		const select = db.prepare("SELECT id, title FROM books ORDER BY id");
+		const iterator = db.prepare("SELECT id FROM books").iterate();
+		const session = db.createSession();
+		const sql = db.createTagStore();
+		const tagIterator = sql.iterate`SELECT id FROM books WHERE id > ${0}`;
+		const results = {
+			run: db.prepare("UPDATE books SET pages = pages + 1").run(),
+			"get row": select.get(),
+			all: select.all(),
+			"all row": select.all()[0],
+			iterate: iterator,
+			"iterate next": iterator.next(),
+			"iterate return": iterator.return(),
+			columns: select.columns(),
+			"columns entry": select.columns()[0],
+			constants,
+			changeset: session.changeset(),
+			"tag store run": sql.run`UPDATE books SET pages = ${1} WHERE id = ${1}`,
+			"tag store get": sql.get`SELECT id FROM books WHERE id = ${1}`,
+			"tag store all row": sql.all`SELECT id FROM books`[0],
+			"tag store iterate": tagIterator,
+			"tag store iterate next": tagIterator.next(),
+		};
+		for (const [label, value] of Object.entries(results)) show(label, prototypeOf(value));
+		select.setReturnArrays(true);
+		show("array row", prototypeOf(select.get()));
+	},
 	database() {
 		const db = new DatabaseSync(":memory:");
 		show("memory location", db.location());

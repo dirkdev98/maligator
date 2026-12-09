@@ -630,8 +630,11 @@ describe("command shell", () => {
 		expect(result.stdout).not.toContain("managed");
 	});
 
-	it("reports the pending production Zig download and missing Rustup", () => {
+	it("reports the pending production Zig download and the pinned Rust to install", () => {
 		const directory = tmpdir();
+		const pinnedRust = /^channel = "([^"]+)"$/m.exec(
+			readFileSync(path.join(repoRoot, "runtime/rust/rust-toolchain.toml"), "utf8"),
+		)?.[1];
 		try {
 			const result = invokeCli(["doctor"], directory, {
 				PATH: directory,
@@ -642,6 +645,25 @@ describe("command shell", () => {
 				`Production builds will download Zig ${PINNED_ZIG_VERSION} from`,
 			);
 			expect(result.stdout).toContain("Install Rustup");
+			expect(result.stdout).toContain(
+				`rustup toolchain install ${pinnedRust} --profile minimal`,
+			);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("reports that every build for an explicit target will download Zig", () => {
+		const directory = tmpdir();
+		const target = "x86_64-unknown-linux-gnu";
+		try {
+			const result = invokeCli(["doctor", "--target", target], directory, {
+				PATH: directory,
+				MALIGATOR_CACHE_DIR: directory,
+			});
+			expect(result.stdout).toContain(
+				`Builds for ${target} will download Zig ${PINNED_ZIG_VERSION} from`,
+			);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

@@ -10,7 +10,7 @@ Run `maligator init` to create a config, or pass an existing entry explicitly: `
 maligator doctor --verbose
 ```
 
-Check the selected compiler and target against the [toolchain guide](/guides/native-toolchain). A planned Zig download happens on the next production build. If `doctor` reports missing Rust tools, check whether a matching archive is available for the target and configuration. To diagnose a cross-build, pass `--target` to `doctor` too.
+Check the selected compiler and target against the [toolchain guide](/guides/native-toolchain). A planned Zig download happens on the next production build, or on the next build for a `--target`. If `doctor` reports missing Rust tools, check whether a matching archive is available for the target and configuration. To diagnose a cross-build, pass `--target` to `doctor` too.
 
 ## Unknown import or missing global
 
