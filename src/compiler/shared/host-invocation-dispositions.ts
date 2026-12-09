@@ -1320,6 +1320,8 @@ const streamMethods = new Set([
 	"[Symbol.asyncIterator]",
 	"write",
 	"end",
+	"cork",
+	"uncork",
 	"_read",
 ]);
 const streamBrands = new Set([
@@ -1607,9 +1609,11 @@ const gettersByBrand: ReadonlyArray<
 		"readableAborted",
 		"readableDidRead",
 		"readableEncoding",
+		"readableFlowing",
 		"readableHighWaterMark",
 		"readableLength",
 		"readableObjectMode",
+		"writableCorked",
 		"writableHighWaterMark",
 		"writableLength",
 		"writableObjectMode",
