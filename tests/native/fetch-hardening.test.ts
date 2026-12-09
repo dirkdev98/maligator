@@ -76,6 +76,7 @@ function statusLine(response: string): string {
 describe("maligator:http serve hardening", () => {
 	let bin: string;
 	let limitsBin: string;
+	let bodyLimitsBin: string;
 	beforeAll(() => {
 		bin = buildNativeBinary({
 			fixture: "tests/local/fetch_server_hardening.js",
@@ -86,6 +87,12 @@ describe("maligator:http serve hardening", () => {
 		limitsBin = buildNativeBinary({
 			fixture: "tests/local/fetch_server_limits.js",
 			name: "fetch-limits",
+			mainFile: HOST_MAIN,
+			outDir,
+		});
+		bodyLimitsBin = buildNativeBinary({
+			fixture: "tests/local/fetch_server_body_limits.js",
+			name: "fetch-body-limits",
 			mainFile: HOST_MAIN,
 			outDir,
 		});
@@ -246,22 +253,6 @@ describe("maligator:http serve hardening", () => {
 			]);
 			expect(statusLine(response)).toContain("200");
 			expect(response).toContain("len=11");
-		});
-	});
-
-	it("bounds the buffered request body", async () => {
-		await withServer(bin, {}, async (base) => {
-			// Declared past the 16 MiB cap: refused before any body byte is read.
-			const declared = await rawExchange(
-				base,
-				"POST /len HTTP/1.1\r\nHost: x\r\nContent-Length: 33554432\r\n\r\n",
-			);
-			expect(statusLine(declared)).toContain("413");
-
-			// A body under the cap still round-trips.
-			const body = "z".repeat(64 * 1024);
-			const accepted = await fetch(`${base}/len`, { method: "POST", body });
-			expect(await accepted.text()).toBe(`len=${body.length}`);
 		});
 	});
 
@@ -540,6 +531,35 @@ describe("maligator:http serve hardening", () => {
 			expect(statusLine(notModified)).toContain("304");
 			expect(head(notModified)).toContain("content-length: 8");
 			expect(notModified.split("HTTP/1.1 ").filter((p) => p.length > 0).length).toBe(2);
+		});
+	});
+
+	it("validates maxRequestBodySize like the other serve options", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const response = await fetch(`${base}/validation`);
+			expect(await response.text()).toBe(
+				"RangeError,TypeError,RangeError,RangeError,RangeError,accepted,accepted",
+			);
+		});
+	});
+
+	it("caps the buffered body at maxRequestBodySize", async () => {
+		await withServer(bodyLimitsBin, {}, async (base) => {
+			const declared = await rawExchange(
+				base,
+				"PUT /len HTTP/1.1\r\nHost: x\r\nContent-Length: 1025\r\n\r\n",
+			);
+			expect(statusLine(declared)).toContain("413");
+
+			const chunked = await rawExchange(base, [
+				"PUT /len HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+				`400\r\n${"a".repeat(1024)}\r\n`,
+				"1\r\nb\r\n0\r\n\r\n",
+			]);
+			expect(statusLine(chunked)).toContain("413");
+
+			const atCap = await fetch(`${base}/len`, { method: "PUT", body: "c".repeat(1024) });
+			expect(await atCap.text()).toBe("len=1024");
 		});
 	});
 });

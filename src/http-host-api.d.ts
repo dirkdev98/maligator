@@ -22,6 +22,7 @@ declare module "maligator:internal/http" {
 		requestTimeout?: number;
 		keepAliveTimeout?: number;
 		maxConnections?: number;
+		maxRequestBodySize?: number;
 	}) => { readonly port: number; close(): Promise<void> };
 	/**
 	 * The response an asset route gives a request.

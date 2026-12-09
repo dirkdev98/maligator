@@ -47,6 +47,8 @@ declare module "maligator:http" {
 		keepAliveTimeout?: number;
 		/** Concurrent connection limit; 0 selects the default of 1024. */
 		maxConnections?: number;
+		/** Largest request body in bytes, which the server buffers before calling `fetch`. A larger body is answered with 413. Defaults to 134217728 (128 MiB); `Infinity` removes the limit. */
+		maxRequestBodySize?: number;
 	};
 
 	/**

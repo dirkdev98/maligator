@@ -1,1 +1,1 @@
-Each `fetch` handler receives a buffered `Request`. Request bodies are limited to 16 MiB, and handlers return a `Response` whose body the server writes whole. See [Serve HTTP](/guides/http) for walkthroughs of handlers, assets and frontends.
+Each `fetch` handler receives a buffered `Request`: the server reads the whole body first and answers 413 to a body larger than `maxRequestBodySize`, 128 MiB by default. Handlers return a `Response` whose body the server writes whole. See [Serve HTTP](/guides/http) for walkthroughs of handlers, assets and frontends.

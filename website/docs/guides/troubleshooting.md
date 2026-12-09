@@ -60,7 +60,7 @@ Use a valid handler and an available port. `serve` throws when it cannot bind, n
 
 ## HTTP bodies and buffering
 
-`serve` returns HTTP 413 when an incoming request body exceeds 16 MiB. It buffers response bodies in full before writing them, including responses backed by a `ReadableStream`.
+`serve` returns HTTP 413 when an incoming request body exceeds `maxRequestBodySize`, 128 MiB by default. Raise it, or set it to `Infinity`, for larger uploads; note that the whole body stays in memory until the handler runs. `serve` also buffers response bodies in full before writing them, including responses backed by a `ReadableStream`.
 
 ## Inspect cache usage
 

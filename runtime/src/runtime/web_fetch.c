@@ -3358,11 +3358,12 @@ static MalValue mal_request_clone(
  *
  * Inbound framing is llhttp's (MalHttpCodec) — this layer only buffers the decoded
  * body so the WinterTC handler can see a whole Request. Two bounds matter: the total
- * buffered body (413 past MAL_FETCH_REQUEST_BODY_MAX) and the request target
+ * buffered body (413 past the server's maxRequestBodySize) and the request target
  * (414 past MAL_FETCH_TARGET_MAX); per-turn read bounds stay in the transport.
  * --------------------------------------------------------------------------- */
 
-#define MAL_FETCH_REQUEST_BODY_MAX ((usize) 16 * 1024 * 1024)
+/* Bun's default maxRequestBodySize. */
+#define MAL_FETCH_REQUEST_BODY_DEFAULT ((usize) 128 * 1024 * 1024)
 #define MAL_FETCH_TARGET_MAX ((usize) 8 * 1024)
 #define MAL_FETCH_URL_MAX ((usize) 16 * 1024)
 /* uri-host (253 for a maximal DNS name) plus ":65535". */
@@ -3409,6 +3410,8 @@ typedef struct MalFetchRequest {
     byte *body;
     usize body_len;
     usize body_cap;
+    /* The server's cap, copied because the request can outlive the server. */
+    usize body_max;
     MalFetchHead head;
 } MalFetchRequest;
 
@@ -3642,6 +3645,8 @@ struct MalFetchServer {
     MalVm *vm;
     MalHttpServer *native;
     u32 slot;
+    /* maxRequestBodySize; SIZE_MAX leaves only memory as the bound. */
+    usize max_request_body;
     bool closing;
     /* The isolate is going away: the close completes without settling its promise. */
     bool torn_down;
@@ -4158,7 +4163,7 @@ static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length) 
         free(owned_bytes);
         return;
     }
-    if (length > MAL_FETCH_REQUEST_BODY_MAX - req->body_len) {
+    if (length > req->body_max - req->body_len) {
         req->body_overflow = true;
         free(owned_bytes);
         if (req->conn != nullptr) mal_http_conn_request_discard(req->conn);
@@ -4168,8 +4173,8 @@ static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length) 
     if (required > req->body_cap) {
         usize capacity = req->body_cap == 0 ? 1024 : req->body_cap;
         while (capacity < required) {
-            if (capacity > MAL_FETCH_REQUEST_BODY_MAX / 2) {
-                capacity = MAL_FETCH_REQUEST_BODY_MAX;
+            if (capacity > req->body_max / 2) {
+                capacity = req->body_max;
                 break;
             }
             capacity *= 2;
@@ -4312,7 +4317,8 @@ static void mal_fetch_stream_handler(
     }
     // A declared length past the cap is refused before a single body byte is read;
     // an undeclared (chunked) body is bounded while it accumulates instead.
-    if (head->content_length > (i64) MAL_FETCH_REQUEST_BODY_MAX) {
+    MalFetchServer *server = data;
+    if (head->content_length > 0 && (u64) head->content_length > (u64) server->max_request_body) {
         mal_http_conn_close_after_response(conn);
         mal_http_conn_respond(
             conn, 413, "Content Too Large", nullptr, 0, "request body too large", 22);
@@ -4320,7 +4326,10 @@ static void mal_fetch_stream_handler(
     }
 
     MalFetchRequest *req = mal_fetch_request_new(vm, conn, head);
-    if (req != nullptr) req->server = data;
+    if (req != nullptr) {
+        req->server = server;
+        req->body_max = server->max_request_body;
+    }
     if (req == nullptr) {
         mal_http_conn_close_after_response(conn);
         mal_http_conn_respond(conn, 500, "Internal Server Error", nullptr, 0,
@@ -4332,7 +4341,7 @@ static void mal_fetch_stream_handler(
     mal_http_conn_on_response_complete(conn, mal_fetch_response_complete, req);
     // Buffered semantics: consume the body as fast as the transport delivers it.
     // The per-turn read budget and the codec's body-event cap still apply; the total
-    // is bounded by MAL_FETCH_REQUEST_BODY_MAX in mal_fetch_request_data.
+    // is bounded by the server's maxRequestBodySize in mal_fetch_request_data.
     mal_http_conn_request_autoread(conn);
 }
 
@@ -4361,6 +4370,35 @@ static bool mal_fetch_server_limit(
         return false;
     }
     *out = (u32) number;
+    return true;
+}
+
+/* maxRequestBodySize: a byte count, or Infinity for no cap. Unlike the transport
+ * limits, 0 is a real cap that admits only bodiless requests, since Infinity is
+ * the explicit way to lift it. */
+static bool mal_fetch_server_body_limit(MalVm *vm, MalValue opts, usize *out) {
+    MalValue value;
+    if (!mal_vm_get_property(vm, opts,
+            mal_intrinsic_string_key(vm, (const byte *) "maxRequestBodySize"), &value)
+        || mal_value_is_undefined(value)) {
+        return vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    static const char message[] =
+        "serve option 'maxRequestBodySize' must be a non-negative integer or Infinity";
+    if (!mal_ops_is_number(value)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        return false;
+    }
+    f64 number = mal_ops_to_number(value);
+    if (number == (f64) INFINITY) {
+        *out = SIZE_MAX;
+        return true;
+    }
+    if (!(number >= 0) || number > 9007199254740991.0 || floor(number) != number) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, (const byte *) message);
+        return false;
+    }
+    *out = number >= (f64) SIZE_MAX ? SIZE_MAX : (usize) number;
     return true;
 }
 
@@ -4526,10 +4564,12 @@ MalValue mal_fetch_server_start(MalVm *vm, MalValue options) {
 
     MalHttpServerLimits limits = {0};
     u32 max_connections = 0;
+    usize max_request_body = MAL_FETCH_REQUEST_BODY_DEFAULT;
     if (!mal_fetch_server_limit(vm, options, "headersTimeout", &limits.headers_timeout_ms)
         || !mal_fetch_server_limit(vm, options, "requestTimeout", &limits.request_timeout_ms)
         || !mal_fetch_server_limit(vm, options, "keepAliveTimeout", &limits.keep_alive_timeout_ms)
-        || !mal_fetch_server_limit(vm, options, "maxConnections", &max_connections)) {
+        || !mal_fetch_server_limit(vm, options, "maxConnections", &max_connections)
+        || !mal_fetch_server_body_limit(vm, options, &max_request_body)) {
         mal_http_asset_route_free(route);
         goto done;
     }
@@ -4544,6 +4584,7 @@ MalValue mal_fetch_server_start(MalVm *vm, MalValue options) {
     }
     server->vm = vm;
     server->route = route;
+    server->max_request_body = max_request_body;
     server->native = mal_http_server_start_stream_handler(
         vm, host, port, 128, false, mal_fetch_stream_handler, server);
     if (server->native == nullptr) {

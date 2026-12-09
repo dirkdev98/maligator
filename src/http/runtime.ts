@@ -73,6 +73,7 @@ export function serve(options: ServeOptions): Server {
 		requestTimeout: options.requestTimeout,
 		keepAliveTimeout: options.keepAliveTimeout,
 		maxConnections: options.maxConnections,
+		maxRequestBodySize: options.maxRequestBodySize,
 	});
 	const host =
 		hostname === "0.0.0.0" || hostname === "::"
