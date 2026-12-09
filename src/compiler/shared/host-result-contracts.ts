@@ -3240,7 +3240,11 @@ function nodeStreamMethods(kind: HostObjectKind, readable: boolean, writable: bo
 				)
 			: []),
 		...(writable
-			? exportsWithContracts([returned(BOOLEAN), "write"], [hostObject(kind), "end"])
+			? exportsWithContracts(
+					[returned(BOOLEAN), "write"],
+					[hostObject(kind), "end"],
+					[returned(UNDEFINED), "cork", "uncork"],
+				)
 			: []),
 	]);
 }
@@ -3253,6 +3257,7 @@ const readableStateFields = exportsWithContracts(
 		"readableHighWaterMark",
 		"readableEncoding",
 		"readableObjectMode",
+		"readableFlowing",
 	],
 );
 const writableStateFields = exportsWithContracts([
@@ -3260,6 +3265,7 @@ const writableStateFields = exportsWithContracts([
 	"writableLength",
 	"writableHighWaterMark",
 	"writableObjectMode",
+	"writableCorked",
 ]);
 const duplexStateFields = new Map([...readableStateFields, ...writableStateFields]);
 
