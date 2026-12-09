@@ -62,9 +62,7 @@ static bool node_tls_utf8(
  */
 static const char *const NODE_TLS_UNSUPPORTED_OPTIONS[] = {
     "clientCertEngine", "privateKeyEngine",
-    "crl", "ciphers", "sigalgs", "ecdhCurve", "dhparam", "minVersion",
-    "maxVersion", "secureProtocol",
-    "session", "sessionIdContext", "requestOCSP", "psk", "pskCallback",
+    "crl", "dhparam", "sessionIdContext", "requestOCSP", "psk", "pskCallback",
 };
 
 bool mal_node_tls_private_key(MalVm *vm, MalValue options, MalValue *key) {
@@ -105,6 +103,305 @@ static bool node_tls_reject_unsupported(MalVm *vm, MalValue options) {
 }
 
 static MalValue node_tls_string(MalVm *vm, const char *text, usize length);
+
+/*
+ * Negotiation options travel as one string so a context can carry them: four hex digits
+ * each for the minimum and maximum version, the cipher-order flag ('0', '1'), a flag for
+ * whether `sigalgs` is set, then the cipher, group and sigalgs lists separated by NULs.
+ * OpenSSL reads each list as a C string, so a NUL inside one ends it there as well.
+ */
+static const struct {
+const char *name;
+const char *value;
+} node_tls_defaults[] = {
+    {"DEFAULT_MIN_VERSION", "TLSv1.2"},
+    {"DEFAULT_MAX_VERSION", "TLSv1.3"},
+    {"DEFAULT_ECDH_CURVE", "auto"},
+    // Node 26's list verbatim: callers extend it, and the cipher-string parser keeps the
+    // suites rustls implements in the order this list gives them.
+    {"DEFAULT_CIPHERS",
+        "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:"
+        "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:"
+        "ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:"
+        "DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:"
+        "DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA"},
+};
+
+/* The live tls.DEFAULT_* value, or its initial value before node:tls is installed. */
+static bool node_tls_default(MalVm *vm, const char *name, MalValue *out) {
+    MalValue module = vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE];
+    if (mal_value_is_object(module)) return node_tls_get(vm, module, name, out);
+    for (usize i = 0; i < countof(node_tls_defaults); i++) {
+        if (strcmp(node_tls_defaults[i].name, name) == 0) {
+            *out = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) node_tls_defaults[i].value));
+            return true;
+        }
+    }
+    *out = mal_value_new_undefined();
+    return true;
+}
+
+enum { NODE_TLS_POLICY_HEADER = 10 };
+
+bool mal_node_tls_policy_decode(const byte *bytes, usize length, MalTlsPolicy *policy) {
+    if (length < NODE_TLS_POLICY_HEADER) return false;
+    char header[NODE_TLS_POLICY_HEADER + 1];
+    memcpy(header, bytes, NODE_TLS_POLICY_HEADER);
+    header[NODE_TLS_POLICY_HEADER] = '\0';
+    unsigned min = 0, max = 0;
+    if (sscanf(header, "%4x%4x", &min, &max) != 2) return false;
+    const byte *lists[3] = {bytes + NODE_TLS_POLICY_HEADER, nullptr, nullptr};
+    usize lengths[3] = {0, 0, 0};
+    const byte *end = bytes + length;
+    for (usize i = 0; i < 3; i++) {
+        if (lists[i] == nullptr) return false;
+        const byte *stop = memchr(lists[i], '\0', (usize) (end - lists[i]));
+        lengths[i] = (usize) ((stop == nullptr ? end : stop) - lists[i]);
+        if (i < 2) lists[i + 1] = stop == nullptr ? nullptr : stop + 1;
+    }
+    *policy = (MalTlsPolicy) {
+        .min_version = (uint16_t) min, .max_version = (uint16_t) max,
+        .ciphers = lists[0], .ciphers_len = lengths[0],
+        .groups = lists[1], .groups_len = lengths[1],
+        .sigalgs = header[9] == '1' ? lists[2] : nullptr, .sigalgs_len = lengths[2],
+        .honor_cipher_order = header[8] == '1' ? 1 : header[8] == '0' ? 0 : -1,
+    };
+    return true;
+}
+
+// The %j rendering of lib/internal/errors.js for a rejected version or method value.
+static bool node_tls_json(MalVm *vm, MalValue value, char *out, usize capacity) {
+    MalString *string;
+    if (!mal_vm_to_string(vm, value, &string)) return false;
+    usize length = 0;
+    byte *utf8 = mal_string_to_utf8(string, &length);
+    if (utf8 == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    snprintf(out, capacity, mal_value_is_string(value) ? "\"%.*s\"" : "%.*s", (int) length, (const char *) utf8);
+    free(utf8);
+    return true;
+}
+
+// lib/_tls_common.js toV().
+static bool node_tls_version(MalVm *vm, MalValue value, const char *which, u16 *out) {
+    static const struct {
+        const char *name;
+        u16 version;
+    } versions[] = {{"TLSv1", 0x0301}, {"TLSv1.1", 0x0302}, {"TLSv1.2", 0x0303}, {"TLSv1.3", 0x0304}};
+    for (usize i = 0; mal_value_is_string(value) && i < countof(versions); i++) {
+        if (mal_string_equals_ascii(mal_value_to_string(value), versions[i].name)) {
+            *out = versions[i].version;
+            return true;
+        }
+    }
+    char shown[160], message[256];
+    if (!node_tls_json(vm, value, shown, sizeof shown)) return false;
+    snprintf(message, sizeof message, "%s is not a valid %s TLS protocol version", shown, which);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_TLS_INVALID_PROTOCOL_VERSION");
+    return false;
+}
+
+// SecureContext::Init's secureProtocol table; 0xffff keeps the bound minVersion/maxVersion chose.
+static bool node_tls_secure_protocol(MalVm *vm, MalValue method, u16 *min, u16 *max) {
+    if (!mal_value_is_string(method)) return true;
+    static const struct {
+        const char *prefix;
+        u16 min;
+        u16 max;
+    } methods[] = {
+        {"SSLv23", 0xffff, 0x0303}, {"TLS", 0, 0x0304}, {"TLSv1", 0x0301, 0x0301},
+        {"TLSv1_1", 0x0302, 0x0302}, {"TLSv1_2", 0x0303, 0x0303},
+    };
+    static const char *const suffixes[] = {"_method", "_server_method", "_client_method"};
+    MalString *name = mal_value_to_string(method);
+    char candidate[32];
+    for (usize i = 0; i < countof(methods); i++) {
+        for (usize j = 0; j < countof(suffixes); j++) {
+            snprintf(candidate, sizeof candidate, "%s%s", methods[i].prefix, suffixes[j]);
+            if (!mal_string_equals_ascii(name, candidate)) continue;
+            if (methods[i].min != 0xffff) *min = methods[i].min;
+            *max = methods[i].max;
+            return true;
+        }
+    }
+    char message[200];
+    const char *disabled = nullptr;
+    for (usize j = 0; j < countof(suffixes); j++) {
+        snprintf(candidate, sizeof candidate, "SSLv2%s", suffixes[j]);
+        if (mal_string_equals_ascii(name, candidate)) disabled = "SSLv2 methods disabled";
+        snprintf(candidate, sizeof candidate, "SSLv3%s", suffixes[j]);
+        if (mal_string_equals_ascii(name, candidate)) disabled = "SSLv3 methods disabled";
+    }
+    if (disabled != nullptr) {
+        snprintf(message, sizeof message, "%s", disabled);
+    } else {
+        usize length = 0;
+        byte *utf8 = mal_string_to_utf8(name, &length);
+        if (utf8 == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        snprintf(message, sizeof message, "Unknown method: %.*s", (int) length, (const char *) utf8);
+        free(utf8);
+    }
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_TLS_INVALID_PROTOCOL_METHOD");
+    return false;
+}
+
+static bool node_tls_policy_string(MalVm *vm, MalValue options, const char *name, MalValue fallback,
+    MalValue *out) {
+    char label[48];
+    snprintf(label, sizeof label, "options.%s", name);
+    if (!node_tls_get(vm, options, name, out)) return false;
+    if (mal_value_is_nil(*out)) {
+        *out = fallback;
+        return true;
+    }
+    if (!mal_value_is_string(*out)) {
+        mal_node_throw_invalid_arg_type(vm, label, "of type string", *out);
+        return false;
+    }
+    return true;
+}
+
+static bool node_tls_throw_policy_error(MalVm *vm, int status) {
+    switch (status) {
+        case MAL_TLS_STATUS_NO_CIPHER_MATCH:
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "error:0A0000B9:SSL routines::no cipher match", "ERR_SSL_NO_CIPHER_MATCH");
+            return true;
+        case MAL_TLS_STATUS_BAD_CURVE:
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Failed to set ECDH curve",
+                "ERR_CRYPTO_OPERATION_FAILED");
+            return true;
+        case MAL_TLS_STATUS_BAD_SIGALGS:
+            // OpenSSL queues no reason for a bad sigalgs list, and Node reports exactly that.
+            mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "error:00000000:lib(0)::reason(0)");
+            return true;
+        default:
+            return false;
+    }
+}
+
+/*
+ * Node's createSecureContext negotiation options as an encoded policy, validated as Node
+ * validates them. Defaults come from the live tls.DEFAULT_* values. `server` marks a
+ * tls.Server's own context, which prefers its own cipher order by default. A bare context
+ * keeps an unsatisfiable version range for the handshake to report, as OpenSSL does; a
+ * server cannot fail each handshake that way on rustls, so it refuses the range up front.
+ */
+static bool node_tls_policy(MalVm *vm, MalValue options, bool server, MalValue *out) {
+    // [0] options [1] secureProtocol [2] min [3] max [4] ciphers [5] ecdhCurve [6] sigalgs [7] scratch
+    MalValue roots[8] = {options};
+    for (usize i = 1; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = false;
+    byte *lists[3] = {nullptr, nullptr, nullptr};
+    usize lengths[3] = {0, 0, 0};
+    byte *encoded = nullptr;
+    bool object = mal_value_is_object(roots[0]);
+    if (object && (!node_tls_get(vm, roots[0], "secureProtocol", &roots[1])
+        || !node_tls_get(vm, roots[0], "minVersion", &roots[2]) || !node_tls_get(vm, roots[0], "maxVersion", &roots[3])))
+        goto done;
+    if (mal_value_is_truthy(roots[1])) {
+        for (usize i = 2; i <= 3; i++) {
+            if (mal_value_is_nil(roots[i])) continue;
+            char version[160], method[160], message[400];
+            if (!node_tls_json(vm, roots[i], version, sizeof version) || !node_tls_json(vm, roots[1], method, sizeof method))
+                goto done;
+            snprintf(message, sizeof message, "TLS protocol version %s conflicts with secureProtocol %s", version, method);
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_TLS_PROTOCOL_VERSION_CONFLICT");
+            goto done;
+        }
+    }
+    if ((mal_value_is_nil(roots[2]) && !node_tls_default(vm, "DEFAULT_MIN_VERSION", &roots[2]))
+        || (mal_value_is_nil(roots[3]) && !node_tls_default(vm, "DEFAULT_MAX_VERSION", &roots[3])))
+        goto done;
+    u16 min = 0, max = 0;
+    if (!node_tls_version(vm, roots[2], "minimum", &min) || !node_tls_version(vm, roots[3], "maximum", &max)
+        || (mal_value_is_truthy(roots[1]) && !node_tls_secure_protocol(vm, roots[1], &min, &max)))
+        goto done;
+    if (!node_tls_default(vm, "DEFAULT_CIPHERS", &roots[7])
+        || (object && !node_tls_policy_string(vm, roots[0], "ciphers", roots[7], &roots[4]))
+        || !node_tls_default(vm, "DEFAULT_ECDH_CURVE", &roots[7])
+        || (object && !node_tls_policy_string(vm, roots[0], "ecdhCurve", roots[7], &roots[5]))
+        || (object && !node_tls_policy_string(vm, roots[0], "sigalgs", mal_value_new_undefined(), &roots[6])))
+        goto done;
+    if (!object) {
+        if (!node_tls_default(vm, "DEFAULT_CIPHERS", &roots[4]) || !node_tls_default(vm, "DEFAULT_ECDH_CURVE", &roots[5]))
+            goto done;
+    }
+    if (mal_value_is_string(roots[4]) && mal_string_length(mal_value_to_string(roots[4])) == 0
+        && !node_tls_default(vm, "DEFAULT_CIPHERS", &roots[4]))
+        goto done;
+    for (usize i = 0; i < 3; i++) {
+        MalValue value = roots[4 + i];
+        if (!mal_value_is_string(value)) continue;
+        lists[i] = mal_string_to_utf8(mal_value_to_string(value), &lengths[i]);
+        if (lists[i] == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            goto done;
+        }
+        lengths[i] = strnlen((const char *) lists[i], lengths[i]);
+    }
+    // processCiphers: a list of separators alone selects no suite for either version.
+    if (lengths[0] > 0 && strspn((const char *) lists[0], ":") == lengths[0]) {
+        char message[400];
+        usize used = (usize) snprintf(message, sizeof message, "The property 'options.ciphers' is invalid. Received [ ");
+        for (usize i = 0; i <= lengths[0] && used < sizeof message - 8; i++)
+            used += (usize) snprintf(message + used, sizeof message - used, i == 0 ? "''" : ", ''");
+        snprintf(message + used, sizeof message - used, " ]");
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
+        goto done;
+    }
+    if (mal_value_is_string(roots[6]) && lengths[2] == 0) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The property 'options.sigalgs' is invalid. Received ''", "ERR_INVALID_ARG_VALUE");
+        goto done;
+    }
+    int honor = server ? 1 : 0;
+    if (object) {
+        if (!node_tls_get(vm, roots[0], "honorCipherOrder", &roots[7])) goto done;
+        if (!mal_value_is_undefined(roots[7])) honor = mal_value_is_truthy(roots[7]) ? 1 : 0;
+    }
+    usize total = NODE_TLS_POLICY_HEADER + lengths[0] + lengths[1] + lengths[2] + 2;
+    encoded = malloc(total + 1);
+    if (encoded == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    snprintf((char *) encoded, NODE_TLS_POLICY_HEADER + 1, "%04x%04x%c%c", min, max, honor ? '1' : '0',
+        mal_value_is_string(roots[6]) ? '1' : '0');
+    usize used = NODE_TLS_POLICY_HEADER;
+    for (usize i = 0; i < 3; i++) {
+        if (lengths[i] > 0) memcpy(encoded + used, lists[i], lengths[i]);
+        used += lengths[i];
+        if (i < 2) encoded[used++] = '\0';
+    }
+    MalTlsPolicy policy;
+    if (!mal_node_tls_policy_decode(encoded, used, &policy)) goto done;
+    int status = mal_tls_policy_check(&policy);
+    if (node_tls_throw_policy_error(vm, status)) goto done;
+    if (server && status == MAL_TLS_STATUS_NO_PROTOCOLS) {
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "error:0A0000BF:SSL routines::no protocols available", "ERR_SSL_NO_PROTOCOLS_AVAILABLE");
+        goto done;
+    }
+    *out = node_tls_string(vm, (const char *) encoded, used);
+    ok = vm->completion.kind != MAL_COMPLETION_THROW;
+done:
+    for (usize i = 0; i < 3; i++) free(lists[i]);
+    free(encoded);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+bool mal_node_tls_policy_options(MalVm *vm, MalValue options, MalValue *out) {
+    return node_tls_policy(vm, options, false, out);
+}
 
 // Node's toBuf: strings become UTF-8 bytes, ArrayBuffer views are copied, anything else fails.
 static bool node_tls_pfx_bytes(MalVm *vm, MalValue value, bool passphrase, byte **bytes, usize *length) {
@@ -352,12 +649,13 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
     MalValue socket_prototype, bool bare) {
     // [0] options [1] socket [2] servername [3] ca [4] rejectUnauthorized
     // [5] ALPNProtocols [6] result socket [7] the selected ALPN protocol [8] cert [9] key
+    // [10] encoded negotiation policy [11] session
     MalValue roots[] = {
         options, raw_socket, mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -381,12 +679,16 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
     }
     {
         // Explicit options win over the context's, as Node's createSecureContext(options) merges them.
+        // A context's negotiation policy replaces the options', since Node builds no second context.
         MalValue context;
         if (!node_tls_get(vm, roots[0], "secureContext", &context)
             || (mal_value_is_object(context)
                 && ((mal_value_is_undefined(roots[3]) && !node_tls_get(vm, context, "_malCa", &roots[3]))
                     || (mal_value_is_undefined(roots[8]) && !node_tls_get(vm, context, "_malCert", &roots[8]))
-                    || (mal_value_is_undefined(roots[9]) && !node_tls_get(vm, context, "_malKey", &roots[9]))))) {
+                    || (mal_value_is_undefined(roots[9]) && !node_tls_get(vm, context, "_malKey", &roots[9]))
+                    || !node_tls_get(vm, context, "_malPolicy", &roots[10])))
+            || (!mal_value_is_string(roots[10]) && !node_tls_policy(vm, roots[0], false, &roots[10]))
+            || !node_tls_get(vm, roots[0], "session", &roots[11])) {
             mal_gc_unroot(&root);
             return mal_value_new_undefined();
         }
@@ -454,11 +756,54 @@ static MalValue node_tls_client_socket(MalVm *vm, MalValue options, MalValue raw
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, false, nullptr};
+    byte *policy_bytes = nullptr;
+    usize policy_length = 0;
+    MalTlsPolicy policy;
+    if (!node_tls_utf8(vm, roots[10], &policy_bytes, &policy_length)) {
+        free(server_name);
+        free(cert_pem);
+        free(key_pem);
+        free(ca_pem);
+        free(alpn);
+        mal_gc_unroot(&root);
+        return mal_value_new_undefined();
+    }
+    bool has_policy = mal_node_tls_policy_decode(policy_bytes, policy_length, &policy);
+    // A session Buffer names a ticket this process issued; anything else handshakes in full.
+    const MalTlsTicket *previous = nullptr;
+    MalBufferSourceSpan session_span;
+    if ((mal_value_is_typed_array_object(roots[11]) || mal_value_is_data_view_object(roots[11]))
+        && mal_buffer_source_span(roots[11], &session_span) == MAL_BUFFER_SOURCE_SPAN_OK && session_span.length <= 64) {
+        byte token[64];
+        mal_buffer_source_span_read(&session_span, 0, token, session_span.length);
+        previous = mal_tls_ticket_import(token, session_span.length);
+    }
+    MalTlsClientOptions tls_options = {cert_pem, cert_pem_length, key_pem, key_pem_length, omit_sni, true, true,
+        previous, has_policy ? &policy : nullptr};
     bool started = false;
     MalTlsClientConfig *config = nullptr;
     int status = mal_tcp_tls_create_client_config(server_name, server_name_length,
         ca_pem, ca_pem_length, alpn, alpn_length, &tls_options, insecure, &config);
+    mal_tls_ticket_free(previous);
+    free(policy_bytes);
+    if (status == MAL_TLS_STATUS_NO_PROTOCOLS) {
+        // OpenSSL fails this in its first handshake step, so Node reports it as an 'error' event.
+        roots[6] = node_tls_new_socket(vm, socket_prototype);
+        MalValue destroy;
+        if (vm->completion.kind != MAL_COMPLETION_THROW && node_tls_get(vm, roots[6], "destroy", &destroy)) {
+            MalValue error = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "error:0A0000BF:SSL routines::no protocols available", "ERR_SSL_NO_PROTOCOLS_AVAILABLE");
+            if (vm->completion.kind != MAL_COMPLETION_THROW) (void) mal_vm_call_value(vm, destroy, roots[6], &error, 1);
+        }
+        free(server_name);
+        free(ca_pem);
+        free(alpn);
+        free(cert_pem);
+        free(key_pem);
+        MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : roots[6];
+        mal_gc_unroot(&root);
+        return result;
+    }
     if (status == MAL_TLS_STATUS_OK) {
         roots[6] = node_tls_new_socket(vm, socket_prototype);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -1124,7 +1469,7 @@ static bool node_tls_validate_credentials(MalVm *vm, const MalValue *values) {
     if (ok) {
         MalTlsServerConfig *config = nullptr;
         int status = mal_tls_server_config_create(pem[0], lengths[0], pem[1], lengths[1],
-            pem[2], lengths[2], nullptr, 0, lengths[2] > 0, 1, &config);
+            pem[2], lengths[2], nullptr, 0, lengths[2] > 0, 1, nullptr, &config);
         mal_tls_server_config_free(&config);
         if (mal_node_tls_throw_credential_error(vm, status)) ok = false;
         else if (status != MAL_TLS_STATUS_OK) {
@@ -1136,14 +1481,16 @@ static bool node_tls_validate_credentials(MalVm *vm, const MalValue *values) {
     return ok;
 }
 
-/* `prototype` is SecureContext.prototype or undefined for a server's private context. */
-static MalValue node_tls_secure_context(MalVm *vm, MalValue options, MalValue prototype) {
+/* `prototype` is SecureContext.prototype or undefined for a server's private context.
+ * `server` marks a tls.Server's own context, as `node_tls_policy` reads it. */
+static MalValue node_tls_secure_context(MalVm *vm, MalValue options, MalValue prototype, bool server) {
     MalValue roots[] = {options, prototype, mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined()};
+        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    if (node_tls_credential_values(vm, roots[0], &roots[2]) && node_tls_validate_credentials(vm, &roots[2])) {
+    if (node_tls_policy(vm, roots[0], server, &roots[6]) && node_tls_credential_values(vm, roots[0], &roots[2])
+        && node_tls_validate_credentials(vm, &roots[2])) {
         MalObject *context = mal_value_is_object(roots[1])
             ? mal_object_new(&vm->heap, mal_value_to_object(roots[1])) : mal_intrinsic_new_object(vm);
         roots[5] = mal_value_from_object(context);
@@ -1153,6 +1500,8 @@ static MalValue node_tls_secure_context(MalVm *vm, MalValue options, MalValue pr
             mal_intrinsic_define_data(vm, context, (const byte *) node_tls_credentials[i], roots[2 + i],
                 MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         }
+        mal_intrinsic_define_data(vm, context, (const byte *) "_malPolicy", roots[6],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         result = roots[5];
     }
     mal_gc_unroot(&root);
@@ -1163,7 +1512,7 @@ static MalValue node_tls_secure_context_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc;
     MalValue target = mal_value_is_undefined(new_target) ? callee : new_target;
-    return node_tls_secure_context(vm, mal_value_new_undefined(), mal_vm_function_prototype(vm, target));
+    return node_tls_secure_context(vm, mal_value_new_undefined(), mal_vm_function_prototype(vm, target), false);
 }
 
 static MalValue node_tls_create_secure_context(
@@ -1171,7 +1520,7 @@ static MalValue node_tls_create_secure_context(
     (void) receiver; (void) new_target;
     MalValue constructor = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
     return node_tls_secure_context(vm, argc > 0 ? args[0] : mal_value_new_undefined(),
-        mal_vm_function_prototype(vm, constructor));
+        mal_vm_function_prototype(vm, constructor), false);
 }
 
 // Node's Server.prototype.addContext; the pattern stays a string that net_sni_matches reads.
@@ -1196,7 +1545,7 @@ MalValue mal_node_tls_server_add_context(
         && mal_object_get_own(mal_value_to_object(roots[2]),
             mal_intrinsic_string_key(vm, (const byte *) node_tls_credentials[0])).present;
     if (!secure_context) {
-        roots[2] = node_tls_secure_context(vm, roots[2], mal_value_new_undefined());
+        roots[2] = node_tls_secure_context(vm, roots[2], mal_value_new_undefined(), false);
         if (mal_value_is_undefined(roots[2])) goto done;
     }
     if (!node_tls_get(vm, roots[0], "_contexts", &roots[3]) || !mal_value_is_object(roots[3])) goto done;
@@ -1226,7 +1575,7 @@ MalValue mal_node_tls_server_set_secure_context(
     MalValue roots[] = {receiver, options, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[2] = node_tls_secure_context(vm, roots[1], mal_value_new_undefined());
+    roots[2] = node_tls_secure_context(vm, roots[1], mal_value_new_undefined(), true);
     if (!mal_value_is_undefined(roots[2]) && mal_value_is_object(roots[0])) {
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_sharedCreds", roots[2],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -1242,7 +1591,7 @@ bool mal_node_tls_server_setup(MalVm *vm, MalValue server, MalValue options) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool ok = false;
-    roots[2] = node_tls_secure_context(vm, roots[1], mal_value_new_undefined());
+    roots[2] = node_tls_secure_context(vm, roots[1], mal_value_new_undefined(), true);
     if (mal_value_is_undefined(roots[2])) goto done;
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "_sharedCreds", roots[2],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -1389,7 +1738,7 @@ static MalValue node_tls_socket_constructor(
         goto done;
     }
     if (!node_tls_reject_unsupported(vm, roots[0]) || !node_tls_get(vm, roots[0], "secureContext", &roots[2])) goto done;
-    if (!mal_value_is_object(roots[2])) roots[2] = node_tls_secure_context(vm, roots[0], mal_value_new_undefined());
+    if (!mal_value_is_object(roots[2])) roots[2] = node_tls_secure_context(vm, roots[0], mal_value_new_undefined(), true);
     if (vm->completion.kind == MAL_COMPLETION_THROW || !node_tls_get(vm, roots[0], "ALPNProtocols", &roots[3])
         || !node_tls_alpn_wire(vm, roots[3], &roots[3])) goto done;
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "_malAlpn", roots[3], MAL_PROPERTY_CONFIGURABLE);
@@ -1444,21 +1793,9 @@ static void node_tls_install_extras(MalVm *vm, MalObject *module) {
     mal_intrinsic_define_method_n(vm, module, (const byte *) "getCiphers", 0, node_tls_get_ciphers);
     mal_intrinsic_define_method_n(vm, module, (const byte *) "getCACertificates", 1, node_tls_get_ca_certificates);
     mal_intrinsic_define_method_n(vm, module, (const byte *) "checkServerIdentity", 2, node_tls_check_server_identity);
-    static const struct {
-        const char *name;
-        const char *value;
-    } strings[] = {
-        {"DEFAULT_MIN_VERSION", "TLSv1.2"},
-        {"DEFAULT_MAX_VERSION", "TLSv1.3"},
-        {"DEFAULT_ECDH_CURVE", "auto"},
-        {"DEFAULT_CIPHERS",
-            "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:"
-            "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:"
-            "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-CHACHA20-POLY1305"},
-    };
-    for (usize i = 0; i < countof(strings); i++) {
-        mal_intrinsic_define_data(vm, module, (const byte *) strings[i].name,
-            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) strings[i].value)), TLS_VISIBLE);
+    for (usize i = 0; i < countof(node_tls_defaults); i++) {
+        mal_intrinsic_define_data(vm, module, (const byte *) node_tls_defaults[i].name,
+            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) node_tls_defaults[i].value)), TLS_VISIBLE);
     }
     mal_intrinsic_define_data(vm, module, (const byte *) "CLIENT_RENEG_LIMIT", mal_value_from_i32(3), TLS_VISIBLE);
     mal_intrinsic_define_data(vm, module, (const byte *) "CLIENT_RENEG_WINDOW", mal_value_from_i32(600), TLS_VISIBLE);

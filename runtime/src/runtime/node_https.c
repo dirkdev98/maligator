@@ -27,17 +27,17 @@
 
 bool mal_node_https_validate_options(MalVm *vm, MalValue options) {
     if (!mal_value_is_object(options)) return true;
+    // The Agent owns resumption, so an explicit `session` is refused; null is Node's "none".
     static const char *unsupported[] = {
-        "secureContext", "secureProtocol", "secureOptions",
-        "minVersion", "maxVersion", "ciphers", "sigalgs", "ecdhCurve", "dhparam",
+        "secureContext", "secureOptions", "dhparam",
         "ALPNProtocols", "session", "clientCertEngine", "privateKeyIdentifier",
-        "privateKeyEngine", "honorCipherOrder", "crl", "requestOCSP",
+        "privateKeyEngine", "crl", "requestOCSP",
         "psk", "pskCallback", "sessionIdContext", "localPort",
     };
     for (usize i = 0; i < countof(unsupported); i++) {
         MalValue value;
         if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, unsupported[i]), &value)) return false;
-        if (!mal_value_is_undefined(value)) {
+        if (!mal_value_is_undefined(value) && !(mal_value_is_null(value) && !strcmp(unsupported[i], "session"))) {
             char message[128];
             snprintf(message, sizeof(message), "HTTPS option %s is not supported", unsupported[i]);
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);

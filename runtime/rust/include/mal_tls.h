@@ -27,6 +27,11 @@ extern "C" {
 #define MAL_TLS_STATUS_PFX_DECRYPT -12
 #define MAL_TLS_STATUS_PFX_NO_KEY -13
 #define MAL_TLS_STATUS_PFX_NO_CERT -14
+/* Negotiation options rustls cannot satisfy, each one OpenSSL failure Node reports. */
+#define MAL_TLS_STATUS_NO_CIPHER_MATCH -15
+#define MAL_TLS_STATUS_BAD_CURVE -16
+#define MAL_TLS_STATUS_BAD_SIGALGS -17
+#define MAL_TLS_STATUS_NO_PROTOCOLS -18
 
 #define MAL_TLS_INFO_ALPN 0
 #define MAL_TLS_INFO_PROTOCOL 1
@@ -37,6 +42,27 @@ extern "C" {
 #define MAL_TLS_INFO_FAILURE 5
 /* The OpenSSL verify code for a peer admitted unverified (rejectUnauthorized: false). */
 #define MAL_TLS_INFO_AUTHORIZATION_ERROR 6
+/* The IANA name of the negotiated suite; MAL_TLS_INFO_CIPHER is its OpenSSL name. */
+#define MAL_TLS_INFO_CIPHER_STANDARD 7
+/* "name:bits" of the negotiated key exchange group, as getEphemeralKeyInfo reports it. */
+#define MAL_TLS_INFO_KX_GROUP 8
+
+/* Node's negotiation options. Versions use OpenSSL's numbering (0x0303 is TLS 1.2) and zero
+ * leaves a bound open. `ciphers` is an OpenSSL cipher string, where `TLS_` names select TLS 1.3
+ * suites; `groups` is an `ecdhCurve` list and `sigalgs` a signature algorithm list, or null for
+ * the default. `honor_cipher_order` is 0 or 1, or -1 for the server default (server order).
+ * A null policy selects every default. */
+typedef struct MalTlsPolicy {
+    uint16_t min_version;
+    uint16_t max_version;
+    const uint8_t *ciphers;
+    size_t ciphers_len;
+    const uint8_t *groups;
+    size_t groups_len;
+    const uint8_t *sigalgs;
+    size_t sigalgs_len;
+    int32_t honor_cipher_order;
+} MalTlsPolicy;
 
 typedef struct MalTlsClient MalTlsClient;
 typedef struct MalTlsTicket MalTlsTicket;
@@ -51,8 +77,11 @@ int32_t mal_tls_server_config_create(
     const uint8_t *key_pem, size_t key_pem_len,
     const uint8_t *ca_pem, size_t ca_pem_len,
     const uint8_t *alpn_wire, size_t alpn_wire_len,
-    int32_t request_cert, int32_t reject_unauthorized,
+    int32_t request_cert, int32_t reject_unauthorized, const MalTlsPolicy *policy,
     MalTlsServerConfig **out_config);
+/* MAL_TLS_STATUS_OK, or the failure creating a configuration under `policy` would report.
+ * Bad lists come before MAL_TLS_STATUS_NO_PROTOCOLS, which Node reports at handshake time. */
+int32_t mal_tls_policy_check(const MalTlsPolicy *policy);
 void mal_tls_server_config_free(MalTlsServerConfig **config);
 /* The session shares the client handle's record I/O entry points. */
 int32_t mal_tls_server_create(
@@ -101,11 +130,16 @@ int32_t mal_tls_client_config_create(
     const uint8_t *cert_pem, size_t cert_pem_len,
     const uint8_t *key_pem, size_t key_pem_len,
     int32_t insecure, int32_t enable_sni, int32_t node_identity, int32_t agent_sessions,
-    const MalTlsTicket *previous, MalTlsClientConfig **out_config);
+    const MalTlsPolicy *policy, const MalTlsTicket *previous, MalTlsClientConfig **out_config);
 int32_t mal_tls_client_from_config(const MalTlsClientConfig *config, MalTlsClient **out_handle);
 /* Each issued ticket is owned by its caller. The config borrows previous for one call. */
 const MalTlsTicket *mal_tls_client_next_ticket(const MalTlsClient *client);
 void mal_tls_ticket_free(const MalTlsTicket *ticket);
+/* Node's session Buffers. Export consumes an owned ticket into a bounded process registry and
+ * writes its token (at most 16 bytes), returning the length or -1. Import returns an owned
+ * reference to the ticket a token names, or null for unknown or evicted bytes. */
+intptr_t mal_tls_ticket_export(const MalTlsTicket *ticket, uint8_t *output, size_t output_len);
+const MalTlsTicket *mal_tls_ticket_import(const uint8_t *token, size_t token_len);
 int32_t mal_tls_session_reused(const MalTlsClient *client);
 void mal_tls_client_config_free(MalTlsClientConfig **config);
 int32_t mal_tls_client_read_ciphertext(

@@ -1236,9 +1236,15 @@ The target is the complete ECMA-429 server surface except WebAssembly.
 - [ ] tls and https: Implement `setDefaultCACertificates` and Node's remaining
       `ERR_OSSL_*` codes for malformed credentials. Trust a `pfx` file's CA
       certificates and list them as client CAs as Node does, and keep one `pfx`
-      identity per key type. Complete TLS options on HTTPS Agents. Support
-      TLSSocket construction around an unconnected
-      socket or a user-supplied Duplex. Include issuers found only in the trust
+      identity per key type. Accept `secureContext`, `secureOptions`,
+      `ALPNProtocols` and an explicit `session` Buffer on HTTPS requests and Agents.
+      Report `getSharedSigalgs()` on servers, report a sigalgs mismatch as the
+      handshake-failure alert rather than ECONNRESET, and fail each handshake on a
+      server whose version range rustls cannot satisfy instead of throwing at
+      creation. ring offers no CBC, CCM or DHE suites and no P-521, X448, ffdhe or
+      ML-KEM hybrid groups, while Node 26 negotiates X25519MLKEM768 by default.
+      Support TLSSocket construction around an unconnected socket or a
+      user-supplied Duplex. Include issuers found only in the trust
       store, public-key metadata, `ext_key_usage` and `infoAccess` in peer
       certificates. rootCertificates uses the system store rather than Node's NSS
       list, and no certificate compression is offered. Plain 'connection' listeners
@@ -1313,12 +1319,13 @@ The target is the complete ECMA-429 server surface except WebAssembly.
       installers saved 960 bytes on the Linux website server, but it compiled a
       second C runtime for every program without async_hooks.
 
-- [ ] Extend HTTPS transport with protocol and cipher selection, IPv6 DNS address
-      selection. Forward session events through wrappers that delegate to
-      `Agent.prototype.createConnection` and handle tickets arriving on idle sockets.
-      Portable Buffers for the `session` option and `getSession()` need Rustls ticket
-      import and export. Rustls consumes each TLS 1.3 ticket once, keeps TLS 1.2
-      ticket renewal metadata private and trims trailing dots from wire SNI.
+- [ ] Extend HTTPS transport with IPv6 DNS address selection. Forward session
+      events through wrappers that delegate to
+      `Agent.prototype.createConnection` and handle tickets arriving on idle
+      sockets. `session` Buffers name tickets this process holds; portable
+      Buffers need Rustls session serialization. Rustls consumes each TLS 1.3
+      ticket once, keeps TLS 1.2 ticket renewal metadata private and trims
+      trailing dots from wire SNI.
 
 - [ ] Decide whether package resolution matches Node's `module-sync` condition, which
       Node enables alongside `import` and `require` now that `require()` loads ES

@@ -78,6 +78,8 @@ typedef struct MalTlsClientOptions {
     bool node_identity;
     bool agent_sessions;
     const struct MalTlsTicket *previous;
+    /* Null negotiates every default. */
+    const struct MalTlsPolicy *policy;
 } MalTlsClientOptions;
 
 /* Caller owns the system and NODE_EXTRA_CA_CERTS bundle. */

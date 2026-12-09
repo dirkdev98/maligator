@@ -19,6 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod pfx;
+mod policy;
+
+pub use policy::{mal_tls_policy_check, MalTlsPolicy};
+use policy::Policy;
 
 pub const MAL_TLS_STATUS_OK: i32 = 0;
 pub const MAL_TLS_STATUS_INVALID_ARGUMENT: i32 = -1;
@@ -28,6 +32,10 @@ pub const MAL_TLS_STATUS_BAD_KEY: i32 = -4;
 pub const MAL_TLS_STATUS_KEY_MISMATCH: i32 = -5;
 pub const MAL_TLS_STATUS_BAD_CA: i32 = -6;
 pub const MAL_TLS_STATUS_NAME_MISMATCH: i32 = -7;
+pub const MAL_TLS_STATUS_NO_CIPHER_MATCH: i32 = -15;
+pub const MAL_TLS_STATUS_BAD_CURVE: i32 = -16;
+pub const MAL_TLS_STATUS_BAD_SIGALGS: i32 = -17;
+pub const MAL_TLS_STATUS_NO_PROTOCOLS: i32 = -18;
 
 pub const MAL_TLS_INFO_ALPN: i32 = 0;
 pub const MAL_TLS_INFO_PROTOCOL: i32 = 1;
@@ -36,11 +44,57 @@ pub const MAL_TLS_INFO_SERVER_NAME: i32 = 3;
 pub const MAL_TLS_INFO_PEER_CERTIFIED: i32 = 4;
 pub const MAL_TLS_INFO_FAILURE: i32 = 5;
 pub const MAL_TLS_INFO_AUTHORIZATION_ERROR: i32 = 6;
+pub const MAL_TLS_INFO_CIPHER_STANDARD: i32 = 7;
+pub const MAL_TLS_INFO_KX_GROUP: i32 = 8;
 
 /// The handshake proves key possession. Node checks trust and identity before releasing application I/O.
 #[derive(Debug)]
 struct DeferredServerVerifier {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+/// Offers only the configured `sigalgs` in the client's signature_algorithms extension.
+#[derive(Debug)]
+struct SchemeFilter {
+    inner: Arc<dyn ServerCertVerifier>,
+    schemes: Vec<SignatureScheme>,
+}
+
+impl ServerCertVerifier for SchemeFilter {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, certificate, signature)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, certificate, signature)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        let mut schemes = self.inner.supported_verify_schemes();
+        schemes.retain(|scheme| self.schemes.contains(scheme));
+        schemes
+    }
 }
 
 impl ServerCertVerifier for DeferredServerVerifier {
@@ -198,6 +252,7 @@ struct ClientPolicy {
     key_pem: Vec<u8>,
     insecure: bool,
     node_identity: bool,
+    policy: Vec<u8>,
     config: Arc<ClientConfig>,
     /// Zero for native-only insecure connections. Node also partitions sockets by Agent policy.
     id: u64,
@@ -205,8 +260,9 @@ struct ClientPolicy {
 }
 
 impl ClientPolicy {
-    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool, node_identity: bool) -> bool {
+    fn matches(&self, ca_pem: &[u8], alpn: &[u8], cert_pem: &[u8], key_pem: &[u8], insecure: bool, enable_sni: bool, node_identity: bool, policy: &Policy) -> bool {
         self.insecure == insecure
+            && self.policy == policy.key
             && self.node_identity == node_identity
             && self.config.enable_sni == enable_sni
             && self.ca_pem == ca_pem
@@ -262,10 +318,11 @@ fn client_config(
     insecure: bool,
     enable_sni: bool,
     node_identity: bool,
+    policy: &Policy,
     previous: Option<&MalTlsTicket>,
 ) -> Result<Arc<ClientPolicy>, i32> {
     if let Some(ticket) = previous {
-        if ticket.config.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity) {
+        if ticket.config.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity, policy) {
             return Ok(ticket.config.clone());
         }
     }
@@ -274,13 +331,13 @@ fn client_config(
         let entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity, policy))
         {
             return Ok(entry.clone());
         }
     }
     let identity = client_identity(cert_pem, key_pem)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(policy.provider());
     let mut roots = RootCertStore::empty();
     let mut added = 0;
     for certificate in CertificateDer::pem_slice_iter(ca_pem) {
@@ -293,9 +350,9 @@ fn client_config(
         return Err(MAL_TLS_STATUS_INVALID_ARGUMENT);
     }
     let builder = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&policy.versions)
         .map_err(|_| MAL_TLS_STATUS_ERROR)?;
-    let (builder, deferred) = if insecure || node_identity {
+    let (verifier, deferred): (Arc<dyn ServerCertVerifier>, _) = if insecure || node_identity {
         let verifier = Arc::new(ServerTrust {
             roots,
             algorithms: provider.signature_verification_algorithms,
@@ -304,10 +361,18 @@ fn client_config(
         let deferred = Arc::new(DeferredServerVerifier {
             algorithms: provider.signature_verification_algorithms,
         });
-        (builder.dangerous().with_custom_certificate_verifier(deferred), Some(verifier))
+        (deferred, Some(verifier))
     } else {
-        (builder.with_root_certificates(roots), None)
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .map_err(|_| MAL_TLS_STATUS_INVALID_ARGUMENT)?;
+        (verifier, None)
     };
+    let verifier: Arc<dyn ServerCertVerifier> = match &policy.schemes {
+        Some(schemes) => Arc::new(SchemeFilter { inner: verifier, schemes: schemes.clone() }),
+        None => verifier,
+    };
+    let builder = builder.dangerous().with_custom_certificate_verifier(verifier);
     let mut config = match identity {
         Some((chain, key)) => builder
             .with_client_auth_cert(chain, key)
@@ -328,14 +393,14 @@ fn client_config(
     }
     let entry = Arc::new(ClientPolicy {
         ca_pem: ca_pem.to_vec(), alpn: alpn.to_vec(), cert_pem: cert_pem.to_vec(),
-        key_pem: key_pem.to_vec(), insecure, node_identity, config: Arc::new(config), id, deferred,
+        key_pem: key_pem.to_vec(), insecure, node_identity, policy: policy.key.clone(), config: Arc::new(config), id, deferred,
     });
     // Exact trust bytes prevent a changed CA file from borrowing an older connection policy.
     if ca_pem.len() <= 1024 * 1024 && alpn.len() <= 255 && cert_pem.len() + key_pem.len() <= 64 * 1024 {
         let mut entries = cache.lock().map_err(|_| MAL_TLS_STATUS_ERROR)?;
         if let Some(entry) = entries
             .iter()
-            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity))
+            .find(|entry| entry.matches(ca_pem, alpn, cert_pem, key_pem, insecure, enable_sni, node_identity, policy))
         {
             return Ok(entry.clone());
         }
@@ -348,7 +413,9 @@ fn client_config(
 }
 
 // A ticket becomes visible to another connection only when the Agent handles its
-// socket's session event. Rustls requires TLS 1.3 tickets to be consumed once.
+// socket's session event, or when a `session` Buffer names it. Rustls requires TLS 1.3
+// tickets to be consumed once, so a TLS 1.3 session resumes once where OpenSSL's resumes
+// as often as it is offered.
 enum SessionValue {
     Tls12(Tls12ClientSessionValue),
     Tls13(Tls13ClientSessionValue),
@@ -445,6 +512,73 @@ pub unsafe extern "C" fn mal_tls_ticket_free(ticket: *const MalTlsTicket) {
     if !ticket.is_null() { drop(unsafe { Arc::from_raw(ticket) }); }
 }
 
+/// Sessions handed to JavaScript as opaque tokens. Rustls cannot serialize a session, so a
+/// `session` Buffer names a ticket this process still holds; anything else, including a
+/// token the bounded registry has since dropped, resumes nothing and handshakes in full.
+struct TicketRegistry {
+    salt: [u8; 8],
+    serial: u64,
+    entries: VecDeque<([u8; TICKET_TOKEN_LEN], Arc<MalTlsTicket>)>,
+}
+
+const TICKET_TOKEN_LEN: usize = 16;
+const TICKET_REGISTRY_CAPACITY: usize = 256;
+static TICKETS: OnceLock<Mutex<TicketRegistry>> = OnceLock::new();
+
+fn ticket_registry() -> &'static Mutex<TicketRegistry> {
+    TICKETS.get_or_init(|| {
+        let mut salt = [0u8; 8];
+        // A fixed salt would only let a forged token name a live ticket, never weaken one.
+        let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt);
+        Mutex::new(TicketRegistry { salt, serial: 0, entries: VecDeque::new() })
+    })
+}
+
+#[no_mangle]
+/// Registers an owned ticket reference and writes its token. Returns the token length, or -1
+/// when `output` is too small, in which case the reference is still released.
+///
+/// # Safety
+/// `ticket` is an owned reference from `mal_tls_client_next_ticket`; `output` is valid for
+/// `output_len` bytes.
+pub unsafe extern "C" fn mal_tls_ticket_export(
+    ticket: *const MalTlsTicket,
+    output_pointer: *mut u8,
+    output_len: usize,
+) -> isize {
+    if ticket.is_null() {
+        return -1;
+    }
+    let ticket = unsafe { Arc::from_raw(ticket) };
+    let Some(output) = (unsafe { output(output_pointer, output_len) }) else { return -1 };
+    if output.len() < TICKET_TOKEN_LEN {
+        return -1;
+    }
+    let Ok(mut registry) = ticket_registry().lock() else { return -1 };
+    registry.serial += 1;
+    let mut token = [0u8; TICKET_TOKEN_LEN];
+    token[..8].copy_from_slice(&registry.salt);
+    token[8..].copy_from_slice(&registry.serial.to_be_bytes());
+    if registry.entries.len() == TICKET_REGISTRY_CAPACITY {
+        registry.entries.pop_front();
+    }
+    registry.entries.push_back((token, ticket));
+    output[..TICKET_TOKEN_LEN].copy_from_slice(&token);
+    TICKET_TOKEN_LEN as isize
+}
+
+#[no_mangle]
+/// Returns an owned reference to the ticket a token names, or null for any other bytes.
+///
+/// # Safety
+/// `token` is valid for `token_len` bytes.
+pub unsafe extern "C" fn mal_tls_ticket_import(token: *const u8, token_len: usize) -> *const MalTlsTicket {
+    let Some(token) = (unsafe { input(token, token_len) }) else { return core::ptr::null() };
+    let Ok(registry) = ticket_registry().lock() else { return core::ptr::null() };
+    registry.entries.iter().find(|entry| entry.0 == token)
+        .map_or(core::ptr::null(), |entry| Arc::into_raw(entry.1.clone()))
+}
+
 struct BoundedWriter<'a> {
     output: &'a mut [u8],
     produced: usize,
@@ -505,6 +639,7 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     enable_sni: i32,
     node_identity: i32,
     agent_sessions: i32,
+    policy: *const MalTlsPolicy,
     previous: *const MalTlsTicket,
     out_handle: *mut *mut MalTlsClientConfig,
 ) -> i32 {
@@ -532,7 +667,11 @@ pub unsafe extern "C" fn mal_tls_client_config_create(
     else {
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
-    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0, node_identity != 0, unsafe { previous.as_ref() }) {
+    let policy = match unsafe { policy::resolve(policy) } {
+        Ok(policy) => policy,
+        Err(status) => return status,
+    };
+    let policy = match client_config(ca_pem, alpn, cert_pem, key_pem, insecure != 0, enable_sni != 0, node_identity != 0, &policy, unsafe { previous.as_ref() }) {
         Ok(policy) => policy,
         Err(status) => return status,
     };
@@ -589,6 +728,7 @@ pub unsafe extern "C" fn mal_tls_client_create(
             1,
             0,
             0,
+            core::ptr::null(),
             core::ptr::null(),
             &mut config,
         )
@@ -777,11 +917,12 @@ fn server_config(
     alpn_wire: &[u8],
     request_cert: bool,
     reject_unauthorized: bool,
+    policy: &Policy,
 ) -> Result<(ServerConfig, Option<Arc<dyn ClientCertVerifier>>), i32> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(policy.provider());
     let mut deferred = None;
     let builder = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&policy.versions)
         .map_err(|_| MAL_TLS_STATUS_ERROR)?;
     let builder = if request_cert {
         let mut roots = RootCertStore::empty();
@@ -826,6 +967,16 @@ fn server_config(
         _ => builder.with_cert_resolver(Arc::new(NoServerCertificate)),
     };
     config.alpn_protocols = alpn_protocols(alpn_wire)?;
+    // tls.Server prefers its own cipher order unless honorCipherOrder is false.
+    config.ignore_client_order = policy.honor_cipher_order.unwrap_or(true);
+    // Stateless tickets resume as often as a client offers them, as OpenSSL's do.
+    config.ticketer = rustls::crypto::ring::Ticketer::new().map_err(|_| MAL_TLS_STATUS_ERROR)?;
+    if let Some(schemes) = &policy.schemes {
+        config.cert_resolver = Arc::new(policy::FilteredResolver {
+            inner: config.cert_resolver.clone(),
+            schemes: schemes.clone(),
+        });
+    }
     Ok((config, deferred))
 }
 
@@ -843,6 +994,7 @@ pub unsafe extern "C" fn mal_tls_server_config_create(
     alpn_wire_len: usize,
     request_cert: i32,
     reject_unauthorized: i32,
+    policy: *const MalTlsPolicy,
     out_config: *mut *mut MalTlsServerConfig,
 ) -> i32 {
     if out_config.is_null() {
@@ -859,6 +1011,10 @@ pub unsafe extern "C" fn mal_tls_server_config_create(
     }) else {
         return MAL_TLS_STATUS_INVALID_ARGUMENT;
     };
+    let policy = match unsafe { policy::resolve(policy) } {
+        Ok(policy) => policy,
+        Err(status) => return status,
+    };
     match server_config(
         cert,
         key,
@@ -866,6 +1022,7 @@ pub unsafe extern "C" fn mal_tls_server_config_create(
         alpn,
         request_cert != 0,
         reject_unauthorized != 0,
+        &policy,
     ) {
         Ok((config, client_verifier)) => {
             unsafe {
@@ -1062,7 +1219,18 @@ pub unsafe extern "C" fn mal_tls_session_info(
             Some(ProtocolVersion::TLSv1_2) => b"TLSv1.2",
             _ => return -1,
         },
-        MAL_TLS_INFO_CIPHER => match connection
+        MAL_TLS_INFO_CIPHER => match connection.negotiated_cipher_suite().and_then(policy::openssl_name) {
+            Some(name) => name.as_bytes(),
+            None => return -1,
+        },
+        MAL_TLS_INFO_KX_GROUP => match connection
+            .negotiated_key_exchange_group()
+            .and_then(|group| policy::group_info(group.name()))
+        {
+            Some(info) => info.as_bytes(),
+            None => return -1,
+        },
+        MAL_TLS_INFO_CIPHER_STANDARD => match connection
             .negotiated_cipher_suite()
             .and_then(|suite| suite.suite().as_str())
         {
@@ -1186,6 +1354,8 @@ fn failure_reason(error: &rustls::Error, first_input: Option<&[u8]>) -> Option<&
             })
             .map(|_| "http request"),
         Error::AlertReceived(AlertDescription::UnknownCA) => Some("tlsv1 alert unknown ca"),
+        Error::AlertReceived(AlertDescription::HandshakeFailure) => Some("ssl/tls alert handshake failure"),
+        Error::AlertReceived(AlertDescription::ProtocolVersion) => Some("tlsv1 alert protocol version"),
         Error::NoCertificatesPresented => Some("peer did not return a certificate"),
         _ => None,
     }

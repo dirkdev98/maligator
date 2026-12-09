@@ -1107,7 +1107,15 @@ const memberGroups: ReadonlyArray<
 		"hasColors",
 		"getWindowSize",
 	],
-	[["TlsSocket"], streamState, "_start"],
+	[
+		["TlsSocket"],
+		streamState,
+		"_start",
+		"getSession",
+		"isSessionReused",
+		"getEphemeralKeyInfo",
+		"getSharedSigalgs",
+	],
 	[
 		["NodeConsole"],
 		formatting,

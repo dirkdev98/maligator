@@ -1,9 +1,5 @@
 import https from "node:https";
 const constraints = [
-	"pfx",
-	"minVersion",
-	"maxVersion",
-	"ciphers",
 	"secureContext",
 	"secureOptions",
 	"ALPNProtocols",
@@ -28,13 +24,13 @@ for (const name of constraints) {
 	}
 }
 const agent = new https.Agent();
-agent.options.minVersion = "TLSv1.3";
+agent.options.secureOptions = 1;
 total++;
 try {
 	https.request({ hostname: "localhost", agent });
-	console.log("FAIL: ignored mutated minimum version");
+	console.log("FAIL: ignored mutated secure options");
 } catch (error) {
-	if (error.message.includes("minVersion")) passed++;
+	if (error.message.includes("secureOptions")) passed++;
 }
 total++;
 try {

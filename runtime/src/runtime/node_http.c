@@ -408,6 +408,9 @@ typedef struct MalNodeHttpClientState {
     usize cert_len;
     char *key;
     usize key_len;
+    /* https negotiation options in node:tls's encoded form; null negotiates the defaults. */
+    char *tls_policy;
+    usize tls_policy_len;
     char *method;
     usize method_len;
     char *path;
@@ -2974,6 +2977,7 @@ static void http_client_free(MalNodeHttpClientState *state) {
     free(state->ca);
     free(state->cert);
     free(state->key);
+    free(state->tls_policy);
     free(state->method);
     free(state->path);
     MalNodeHttpResponseWrite *write = state->write_head;
@@ -4176,6 +4180,10 @@ static bool http_agent_attach(MalNodeHttpClientState *state, MalNodeHttpAgentSoc
         .omit_sni = state->server_name == nullptr,
         .node_identity = state->secure, .agent_sessions = state->sessions != nullptr,
     };
+    MalTlsPolicy policy;
+    if (state->tls_policy != nullptr
+        && mal_node_tls_policy_decode((const byte *) state->tls_policy, state->tls_policy_len, &policy))
+        tls_options.policy = &policy;
     if (state->sessions != nullptr && !state->request_identity && s == nullptr) {
         tls_options.previous = state->sessions->lookup(vm, state->agent, state->name, state->identity_checker,
             &state->cached_identity_verified);
@@ -8008,6 +8016,16 @@ static bool http_client_tls_options(MalVm *vm, MalValue *roots, MalNodeHttpClien
         if (!mal_value_is_undefined(roots[4])
             && !http_client_replace_string(vm, roots[4], pem[i], lengths[i])) return false;
     }
+    if (!mal_node_tls_policy_options(vm, options, &roots[4])) return false;
+    usize policy_len = 0;
+    byte *policy = mal_string_to_utf8(mal_value_to_string(roots[4]), &policy_len);
+    if (policy == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    free(state->tls_policy);
+    state->tls_policy = (char *) policy;
+    state->tls_policy_len = policy_len;
     MalValue identity[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, identity, countof(identity));

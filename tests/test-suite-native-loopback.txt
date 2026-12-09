@@ -49,6 +49,7 @@ tests/native/node-stream-finished-legacy.test.ts
 tests/native/node-process-events.test.ts
 tests/native/node-tls-authentication.test.ts
 tests/native/node-tls-large-transfer.test.ts
+tests/native/node-tls-negotiation.test.ts
 tests/native/node-tls-pfx.test.ts
 tests/native/node-tls-server.test.ts
 tests/native/node-tls.test.ts

@@ -21,6 +21,13 @@ bool mal_node_tls_private_key(MalVm *vm, MalValue options, MalValue *key);
  * Node loads `pfx` after `cert` and `key`, so its identity wins. Both slots must be rooted. */
 bool mal_node_tls_pfx(MalVm *vm, MalValue options, MalValue *cert, MalValue *key);
 
+/* Decodes a context's `_malPolicy` string into a policy that borrows `bytes`. */
+struct MalTlsPolicy;
+bool mal_node_tls_policy_decode(const byte *bytes, usize length, struct MalTlsPolicy *policy);
+/* Validates a client's negotiation options (`minVersion`, `ciphers`, ...) and stores them in
+ * `out` as the string `mal_node_tls_policy_decode` reads. */
+bool mal_node_tls_policy_options(MalVm *vm, MalValue options, MalValue *out);
+
 typedef struct MalTlsClient MalTlsClient;
 MalValue mal_node_tls_peer_certificate(MalVm *vm, const MalTlsClient *session, bool detailed);
 void mal_node_tls_server_verdict(MalVm *vm, MalValue socket, const MalTlsClient *session);
