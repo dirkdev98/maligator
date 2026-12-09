@@ -18,9 +18,13 @@ try {
 console.log(
 	JSON.stringify({
 		names: builtinModules,
-		loadable: builtinModules.every(
-			(name) => require(name) === process.getBuiltinModule(name),
-		),
+		unloadable: builtinModules.filter((name) => {
+			try {
+				return require(name) !== process.getBuiltinModule(name);
+			} catch {
+				return true;
+			}
+		}),
 		prefixOnly: process.getBuiltinModule("sqlite") === undefined,
 		identity: Module.builtinModules === builtinModules && Module.isBuiltin === isBuiltin,
 		valid: builtinModules.every(

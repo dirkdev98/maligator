@@ -13,6 +13,7 @@ import type { ModuleGraph } from "../src/compiler/frontend/module-graph.ts";
 import { loadEntrypointAndRunSemanticAnalysis } from "../src/compiler/frontend/semantic-program.ts";
 
 const defaultConfig = resolveBuildConfig({});
+const evalConfig = resolveBuildConfig({ engine: { eval: true } });
 
 test.each([
 	["static-node-test.mjs", 'import { test } from "node:test"; globalThis.test = test;'],
@@ -87,17 +88,42 @@ test.each([
 	expect(graph.modules.has("http2")).toBe(false);
 });
 
-test("leaves node:http2 out of a program that loads built-ins only by computed name", () => {
-	write(
+test.each([
+	[
+		"a computed require",
 		"computed-builtin-loader.mjs",
 		'import { createRequire } from "node:module"; globalThis.load = (name) => createRequire(import.meta.url)(name);',
+		defaultConfig,
+	],
+	[
+		"evaluated source",
+		"evaluated-builtin-loader.mjs",
+		"globalThis.run = (source) => eval(source);",
+		evalConfig,
+	],
+])(
+	"leaves node:http2 out of a program that names built-ins only through %s",
+	(_, file, source, buildConfig) => {
+		write(file, source);
+		const graph = buildModuleGraph(path.join(root, file), {
+			buildConfig,
+			stripTypes: stripCompactTypes,
+		});
+		expect(graph.sourceBuiltinProviders).toContain("node:test");
+		expect(graph.modules.has("node:http2")).toBe(false);
+	},
+);
+
+test("keeps a literal node:http2 in a program that evaluates source", () => {
+	write(
+		"evaluated-literal-http2.mjs",
+		'globalThis.run = (source) => eval(source); globalThis.load = () => process.getBuiltinModule("node:http2");',
 	);
-	const graph = buildModuleGraph(path.join(root, "computed-builtin-loader.mjs"), {
-		buildConfig: defaultConfig,
+	const graph = buildModuleGraph(path.join(root, "evaluated-literal-http2.mjs"), {
+		buildConfig: evalConfig,
 		stripTypes: stripCompactTypes,
 	});
-	expect(graph.sourceBuiltinProviders).toContain("node:test");
-	expect(graph.modules.has("node:http2")).toBe(false);
+	expect(graph.sourceBuiltinProviders).toContain("node:http2");
 });
 
 test.each([

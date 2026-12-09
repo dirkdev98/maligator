@@ -141,7 +141,13 @@ it("preserves generic observations when a restored integer fusion takes either f
 				functions: programImage.native.functions.map((fn) => ({
 					...fn,
 					specializations: fn.specializations.map((region) => {
-						if (region.kind !== "numeric-fusion") return region;
+						if (
+							region.kind !== "numeric-fusion" ||
+							String.fromCharCode(
+								...(programImage.runtime.stringConstants[fn.body.nameStringIndex] ?? []),
+							) !== "probe"
+						)
+							return region;
 						upgraded++;
 						return {
 							...region,

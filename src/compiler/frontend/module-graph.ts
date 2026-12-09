@@ -1307,16 +1307,15 @@ export function buildModuleGraph(
 		options.goalOverride ?? options.entryGoal ?? detectDependencyGoal(entry, ctx),
 		options.entrySource,
 	);
-	// Evaluated source can name any built-in, so it needs every one compiled in.
-	const evaluatesSource = options.buildConfig?.engine.eval === true;
-	let loadsBuiltinsByName = evaluatesSource;
+	// Evaluated source names built-ins at run time, like a computed load, so it
+	// reaches every source built-in except the literal-only ones.
+	let loadsBuiltinsByName = options.buildConfig?.engine.eval === true;
 	const scannedSourceModules = new Set<string>();
 	const loadRuntimeSourceProviders = (): boolean => {
 		if (wasmTarget !== undefined) return false;
 		const count = modules.size;
 		const needed = new Set<string>();
 		for (const record of modules.values()) {
-			if (evaluatesSource) break;
 			if (
 				record.host !== undefined ||
 				SOURCE_HOST_MODULES.has(record.path) ||
@@ -1345,7 +1344,7 @@ export function buildModuleGraph(
 		}
 		if (loadsBuiltinsByName)
 			for (const id of SOURCE_HOST_MODULES.keys())
-				if (evaluatesSource || !LITERAL_ONLY_SOURCE_HOST_MODULES.has(id)) needed.add(id);
+				if (!LITERAL_ONLY_SOURCE_HOST_MODULES.has(id)) needed.add(id);
 		for (const id of needed) {
 			if (modules.has(id)) continue;
 			const source = virtualModule(id)!;

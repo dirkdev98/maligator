@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { supportedNodeBuiltinNames } from "../../src/compiler/frontend/host-modules.ts";
+import {
+	LITERAL_ONLY_SOURCE_HOST_MODULES,
+	supportedNodeBuiltinNames,
+} from "../../src/compiler/frontend/host-modules.ts";
 import {
 	assertResultPass,
 	buildNativeBinary,
@@ -18,7 +21,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 interface BuiltinResults {
 	names: Array<string>;
-	loadable: boolean;
+	unloadable: Array<string>;
 	prefixOnly: boolean;
 	identity: boolean;
 	valid: boolean;
@@ -52,6 +55,12 @@ describe("node:module builtin registry", () => {
 		) as BuiltinResults;
 		const names = supportedNodeBuiltinNames();
 		expect(names).toEqual(oracle.names.filter((name: string) => names.includes(name)));
+		// The fixture names no built-in literally, so its computed requires miss these.
+		const literalOnly = names.filter((name) =>
+			LITERAL_ONLY_SOURCE_HOST_MODULES.has(
+				name.startsWith("node:") ? name : `node:${name}`,
+			),
+		);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-builtin-modules",
@@ -64,9 +73,21 @@ describe("node:module builtin registry", () => {
 				expect(actual).toEqual({
 					...oracle,
 					names,
+					unloadable: literalOnly,
 					unsupported: [false, false, false, false],
 				});
 			}
 		}
+	});
+
+	it("loads a source built-in the program names through its bare spelling", () => {
+		const fixture = "tests/local/node-builtin-bare-source.mjs";
+		const expected = execFileSync(process.execPath, [fixture], { encoding: "utf8" });
+		const binary = buildNativeBinary({
+			fixture,
+			name: "node-builtin-bare-source",
+			outDir,
+		});
+		expect(runToStdout(binary)).toBe(expected);
 	});
 });

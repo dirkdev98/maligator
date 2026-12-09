@@ -2,6 +2,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+// http2 is missing on purpose: a computed name doesn't reach a literal-only built-in.
 for (const id of [
 	"assert",
 	"assert/strict",
@@ -17,7 +18,6 @@ for (const id of [
 	"fs",
 	"fs/promises",
 	"http",
-	"http2",
 	"https",
 	"inspector",
 	"module",

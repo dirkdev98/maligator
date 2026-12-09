@@ -5,10 +5,23 @@
 #include "heap_string.h"
 #include "vm_ops.h"
 
+// Node loads its newer modules only by their `node:` id; the compiler's
+// NODE_PREFIX_ONLY_BUILTIN_IDS names the same ones.
+static bool node_builtin_requires_prefix(const char *bare) {
+    return strcmp(bare, "sea") == 0 || strcmp(bare, "sqlite") == 0
+        || strcmp(bare, "test") == 0 || strncmp(bare, "test/", 5) == 0;
+}
+
+// Whether `name` is the `node:` id or a bare spelling Node accepts for `id`.
+static bool node_builtin_named(MalString *name, const char *id) {
+    return mal_string_equals_ascii(name, id)
+        || (strncmp(id, "node:", 5) == 0 && !node_builtin_requires_prefix(id + 5)
+            && mal_string_equals_ascii(name, id + 5));
+}
+
 /*
- * A complete module this isolate installed, named by its `node:` id or the bare spelling Node
- * also accepts. Node loads its newer modules only by their `node:` id; the compiler's
- * NODE_PREFIX_ONLY_BUILTIN_IDS names the same ones.
+ * A complete module this isolate installed or provides from source, named by its `node:` id
+ * or the bare spelling Node also accepts.
  */
 MalValue mal_node_module_get_linked(MalVm *vm, MalString *name) {
     char id[64] = "node:";
@@ -26,17 +39,17 @@ MalValue mal_node_module_get_linked(MalVm *vm, MalString *name) {
         if (!mal_value_is_undefined(cached)) return cached;
         return mal_node_module_get_source_builtin(vm, name);
     }
-    if (strcmp(spelled, "sea") == 0 || strcmp(spelled, "sqlite") == 0
-        || strcmp(spelled, "test") == 0 || strncmp(spelled, "test/", 5) == 0)
-        return mal_value_new_undefined();
-    return mal_node_module_get_complete(vm, id);
+    if (node_builtin_requires_prefix(spelled)) return mal_value_new_undefined();
+    MalValue cached = mal_node_module_get_complete(vm, id);
+    if (!mal_value_is_undefined(cached)) return cached;
+    return mal_node_module_get_source_builtin(vm, name);
 }
 
 MalValue mal_node_module_get_source_builtin(MalVm *vm, MalString *name) {
     const MalRuntimeImage *image = vm->runtime_image;
     for (i32 i = 0; i < image->source_builtin_provider_count; i++) {
         const MalSourceBuiltinProvider provider = image->source_builtin_providers[i];
-        if (!mal_string_equals_ascii(name, provider.id)) continue;
+        if (!node_builtin_named(name, provider.id)) continue;
         MalValue cached = mal_node_module_get_cached(vm, provider.id);
         if (!mal_value_is_undefined(cached)) return cached;
         for (i32 entry = 0; entry < provider.import_count; entry++) {

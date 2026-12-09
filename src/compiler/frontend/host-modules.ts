@@ -1611,8 +1611,8 @@ export const SOURCE_HOST_MODULES: ReadonlyMap<string, string> = new Map([
 /**
  * Source built-ins compiled in only when the program names them with a literal
  * specifier. A program that can load built-ins by a computed name, such as one that
- * imports `node:module`, otherwise carries every source built-in, and these are too
- * large to add to all of them.
+ * imports `node:module` or evaluates source, otherwise carries every source built-in,
+ * and these are too large to add to all of them.
  */
 export const LITERAL_ONLY_SOURCE_HOST_MODULES: ReadonlySet<string> = new Set([
 	"node:http2",
