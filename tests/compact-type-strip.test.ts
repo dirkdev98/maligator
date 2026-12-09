@@ -396,7 +396,7 @@ export { type Model, value };
 		expect(code(stripped[5]!)).toBe("export { value };");
 	});
 
-	test("keeps erased spans parseable by relocating brackets and terminators", () => {
+	test("keeps erased spans parseable by relocating brackets", () => {
 		const generic = strip(
 			`function recurseAst<
 	Args extends Array<unknown>,
@@ -422,17 +422,6 @@ export { type Model, value };
 		// closing parenthesis is relocated to the last erased type token.
 		expect(arrow.split("\n")[0]).toBe(`const createValue = (${blank(10)}`);
 		expect(arrow.split("\n")[2]).toBe(") => ({ ok: true });");
-
-		const boundary = strip(
-			`function runtime() {}
-interface Model {
-	value: number;
-}
-const value = runtime();`,
-			"asi.ts",
-		);
-		// `}` before an erased declaration would otherwise continue the statement.
-		expect(boundary.split("\n")[1]).toBe(`;${blank(16)}`);
 	});
 
 	test("erases annotations, assertions, satisfies, and non-null operators", () => {
@@ -995,7 +984,186 @@ const validateExercise = (
 	});
 
 	test.each([
+		["a type alias", "type Alias = number\nconst value = 7\nvalue"],
+		["a multiline union alias", "type Alias =\n\t| 'a'\n\t| 'b'\nconst value = 7\nvalue"],
+		["an empty object alias", "type Empty = {}\nconst value = 7\nvalue"],
+		[
+			"an ambient function",
+			"declare function ambient(x: number): void\nconst value = 7\nvalue",
+		],
+		["ambient variables", "declare var a: number, b: string\nconst value = 7\nvalue"],
+		["an ambient enum", "declare const enum Mode { One }\nconst value = 7\nvalue"],
+		[
+			"an ambient abstract class",
+			"declare abstract class Base { m(): void }\nconst value = 7\nvalue",
+		],
+		[
+			"a body-less ambient module",
+			"declare module 'virtual'\nconst value = { seven: 7 }\nvalue.seven",
+		],
+		[
+			"a function overload",
+			"function f(x: string): number\nfunction f(x: any) { return 7 }\nf('')",
+		],
+		[
+			"class overloads and abstract members",
+			"abstract class Base {\n\tabstract size(): number\n\tm(x: string): number\n\tm(x: any) { return 7 }\n}\nclass Box extends Base { size() { return 0 } }\nnew Box().m('')",
+		],
+	])("ends %s where automatic semicolon insertion ends it", (_name, source) => {
+		const stripped = strip(source);
+		expect(() => parseModule(stripped)).not.toThrow();
+		expect(runInNewContext(stripped)).toBe(7);
+	});
+
+	test.each([
+		["a type alias", "type Alias = number"],
+		["an interface", "interface Shape {}"],
+		["an ambient declaration", "declare const ambient: number"],
+		["a type-only namespace", "namespace Types { export type T = 1 }"],
+		["an assertion", "const asserted = 1 as number"],
+		["a satisfies check", "const checked = 1 satisfies number"],
+	])(
+		"keeps the line after %s from continuing the statement before it",
+		(_name, erased) => {
+			const stripped = strip(
+				`const seen = []\n${erased}\n[7].forEach((v) => seen.push(v))\nseen[0]`,
+			);
+			expect(() => parseModule(stripped)).not.toThrow();
+			expect(runInNewContext(stripped)).toBe(7);
+		},
+	);
+
+	test.each([
+		["a default type import", "import type Model from './model.ts'"],
+		["a namespace type import", "import type * as Models from './model.ts'"],
+		[
+			"a named type import without a semicolon",
+			"import type { Model } from './model.ts'",
+		],
+		[
+			"a type import with attributes",
+			"import type { Model } from './model.json' with { type: 'json' };",
+		],
+		["a namespace type re-export", "export type * as Models from './model.ts';"],
+		["a local type export without a semicolon", "type Model = 1\nexport type { Model }"],
+		["a default interface export", "export default interface Model { value: number }"],
+	])("erases %s whole", (_name, declaration) => {
+		const { ast } = parseModule(
+			strip(`${declaration}\nexport { value } from './value.ts'`),
+		);
+		expect(ast.body.filter((node) => node.type !== "EmptyStatement")).toMatchObject([
+			{ type: "ExportNamedDeclaration", source: { value: "./value.ts" } },
+		]);
+	});
+
+	test("keeps an export rename after a semicolon-less type export", () => {
+		const { ast } = parseModule(
+			strip(
+				"export type { Model } from './model.ts'\nexport { value as renamed } from './value.ts'",
+			),
+		);
+		expect(ast.body.filter((node) => node.type !== "EmptyStatement")).toMatchObject([
+			{ specifiers: [{ local: { name: "value" }, exported: { name: "renamed" } }] },
+		]);
+	});
+
+	test.each([
+		[
+			"optional methods",
+			"class Box {\n\tm?(): void\n\tg?<T>(x: T): T\n\tn?() { return 7 }\n}\nnew Box().n()",
+		],
+		["optional fields", "class Box { a?: number; b? = 7 }\nnew Box().b"],
+		[
+			"a declare field after an access modifier",
+			"class Box { public declare hidden: number; seven = 7 }\nObject.keys(new Box()).join() === 'seven' ? 7 : 0",
+		],
+		[
+			"index signatures",
+			"class Box {\n\t[key: string]: unknown\n\tstatic readonly [key: number]: number\n\tseven = 7\n}\nnew Box().seven",
+		],
+		[
+			"a typed field before a constructor",
+			"class Box {\n\tmap: Map<string, number>\n\tconstructor(seven: number) { this.seven = seven }\n}\nnew Box(7).seven",
+		],
+		[
+			"a field named set before another field",
+			"class Box {\n\tset: Set<number>\n\tseven = 7\n}\nnew Box().seven",
+		],
+		[
+			"an optional field named get before a method",
+			"class Box {\n\tget?: number\n\tseven() { return 7 }\n}\nnew Box().seven()",
+		],
+		[
+			"object-typed heritage arguments",
+			"class Base<T> {}\nclass Box extends Base<{ a: 1 }> implements Shape<{ b: 2 }> { seven = 7 }\nnew Box().seven",
+		],
+		[
+			"an anonymous generic class expression",
+			"const Box = class<T> implements Shape { seven: number = 7 }\nnew Box().seven",
+		],
+		[
+			"a class expression that only implements",
+			"const Box = class implements Shape { seven = 7 }\nnew Box().seven",
+		],
+	])("runs a class with %s", (_name, source) => {
+		const stripped = strip(source);
+		expect(() => parseModule(stripped)).not.toThrow();
+		expect(runInNewContext(stripped)).toBe(7);
+	});
+
+	test.each([
+		[
+			"a generic function expression",
+			"const f = function <T>(x: T): T { return x }\nf(7)",
+		],
+		[
+			"a generic generator expression",
+			"const g = function* <T>(x: T): Generator<T> { yield x }\ng(7).next().value",
+		],
+		[
+			"an object method returning a function type",
+			"const o = { m(): () => number { return () => 7 } }\no.m()()",
+		],
+		[
+			"an instantiation expression before a line break",
+			"const id = (x) => x\nconst numeric = id<number>\nnumeric(7)",
+		],
+		["type arguments after optional chaining", "const id = (x) => x\nid?.<number>(7)"],
+		[
+			"a comparison whose `<` precedes a later `>`",
+			"let i = 7\nif (i <= 1) {\n\ti++\n}\nconst big = i >\n\t1\nbig ? i : 0",
+		],
+		[
+			"division after a non-null assertion",
+			"const values: number[] = [14]\nvalues[0]! / 2",
+		],
+		["a repeated non-null assertion", "const map = new Map([[1, 14]])\nmap.get(1)!! / 2"],
+		[
+			"an assertion on a member named like a keyword",
+			"const o = { function: 7 }\no.function as never",
+		],
+		[
+			"a label after a declaration without an initializer",
+			"let seen = 0\nlet unset\nouter: for (const v of [7]) {\n\tseen = v\n\tbreak outer\n}\nseen",
+		],
+		[
+			"Unicode identifiers",
+			"const größe: number = 7\nfunction café(ä: number): number { return ä }\ncafé(größe)",
+		],
+	])("runs %s", (_name, source) => {
+		const stripped = strip(source);
+		expect(() => parseModule(stripped)).not.toThrow();
+		expect(runInNewContext(stripped)).toBe(7);
+	});
+
+	test.each([
 		["enums", "enum Mode { One }", /enums/],
+		["const enums", "const enum Mode { One }", /enums/],
+		[
+			"angle-bracket assertions",
+			"const value = <number>input;",
+			/angle-bracket type assertions/,
+		],
 		["decorators", "@sealed class Box {}", /decorators/],
 		[
 			"auto-accessor class fields",

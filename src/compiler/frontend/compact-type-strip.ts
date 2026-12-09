@@ -14,7 +14,7 @@
  * can produce different output for source that already stripped successfully;
  * frontend, fragment, and test image caches key their stripped input on it.
  */
-export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v9";
+export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v10";
 
 /**
  * Erase types in place: every type span becomes spaces, so the result has the
@@ -24,12 +24,14 @@ export const TYPE_STRIPPER_IDENTITY = "compact-type-strip-v9";
 export function stripCompactTypes(source: string, filePath = "<typescript>"): string {
 	const code = lexicalCodeMask(source, filePath);
 	const output = source.split("");
-	const words = scanWords(source, code);
+	let words = scanWords(source, code);
 
 	blankAmbientDeclarations(source, code, output, words, filePath);
 	blankTypeOnlyNamespaces(source, code, output, words, filePath);
+	words = maskErased(source, code, output, words);
 	rejectUnsupported(source, code, words, filePath);
 	blankTopLevelTypeDeclarations(source, code, output, words, filePath);
+	words = maskErased(source, code, output, words);
 	blankInlineTypeSpecifiers(source, code, output, words, filePath);
 	blankClassSyntax(source, code, output, words, filePath);
 	blankGenericSyntax(source, code, output, words, filePath);
@@ -40,6 +42,7 @@ export function stripCompactTypes(source: string, filePath = "<typescript>"): st
 	blankArrowAnnotations(source, code, output, filePath);
 	blankTypeAssertions(source, code, output, words, filePath);
 	blankNonNullAssertions(source, code, output);
+	rejectAngleBracketAssertions(source, code, output, filePath);
 
 	return output.join("");
 }
@@ -48,6 +51,24 @@ interface Word {
 	text: string;
 	start: number;
 	end: number;
+}
+
+/**
+ * Turn whole erased declarations into trivia. The later passes recognize
+ * annotations and statements by their tokens, and would otherwise read the
+ * contents of an erased `declare` or type declaration as live code.
+ */
+function maskErased(
+	source: string,
+	code: Array<boolean>,
+	output: Array<string>,
+	words: Array<Word>,
+): Array<Word> {
+	for (let i = 0; i < source.length; i++) {
+		if (code[i] && output[i] !== source[i]) code[i] = false;
+	}
+	anglePairs.delete(code);
+	return words.filter((word) => code[word.start]);
 }
 
 const expressionPrefixWords = new Set([
@@ -95,18 +116,32 @@ function fail(filePath: string, offset: number, syntax: string): never {
 	);
 }
 
+const nonAsciiIdentifierStart = /^[\p{ID_Start}\uD800-\uDFFF]$/u;
+const nonAsciiIdentifierPart = /^[\p{ID_Continue}\uD800-\uDFFF]$/u;
+
+/**
+ * Identifier characters, judged per UTF-16 code unit: both halves of a
+ * surrogate pair count. Outside literals and comments, a backslash only begins
+ * a Unicode escape inside an identifier.
+ */
 function isIdentifierStart(char: string | undefined): boolean {
-	return (
-		char !== undefined &&
-		((char >= "a" && char <= "z") ||
+	if (char === undefined) return false;
+	if (char < "\x80") {
+		return (
+			(char >= "a" && char <= "z") ||
 			(char >= "A" && char <= "Z") ||
 			char === "_" ||
-			char === "$")
-	);
+			char === "$" ||
+			char === "\\"
+		);
+	}
+	return nonAsciiIdentifierStart.test(char);
 }
 
 function isIdentifierPart(char: string | undefined): boolean {
-	return isIdentifierStart(char) || (char !== undefined && char >= "0" && char <= "9");
+	if (char === undefined) return false;
+	if (char < "\x80") return isIdentifierStart(char) || (char >= "0" && char <= "9");
+	return char === "\u200C" || char === "\u200D" || nonAsciiIdentifierPart.test(char);
 }
 
 export function lexicalCodeMask(source: string, filePath: string): Array<boolean> {
@@ -184,6 +219,19 @@ export function lexicalCodeMask(source: string, filePath: string): Array<boolean
 		if (previous < 0) return true;
 		if (source[previous] === ">" && closesAssertionGeneric(source, code, previous)) {
 			return false;
+		}
+		// A postfix `!` is a non-null assertion, so `value! / 2` divides.
+		if (source[previous] === "!") {
+			let operand = previous;
+			while (source[operand] === "!")
+				operand = previousCodeIndex(source, code, operand - 1);
+			const word = wordAtPreviousCode(source, code, operand + 1);
+			return !(
+				source[operand] === ")" ||
+				source[operand] === "]" ||
+				(isIdentifierPart(source[operand]) &&
+					(word === undefined || !regexPrefixWords.has(word.text)))
+			);
 		}
 		if ("([{=,:;!?&|+-*%^~<>".includes(source[previous]!)) return true;
 		const previousWord = wordAtPreviousCode(source, code, position);
@@ -293,20 +341,36 @@ export function lexicalCodeMask(source: string, filePath: string): Array<boolean
 	return code;
 }
 
+/**
+ * Whether the `>` at `close` ends type arguments in an `as` or `satisfies`
+ * type, as in `value as Box<T> / 2`. The lexer asks this before the code mask
+ * is complete, so it scans back instead of using the pairing of `pairAngles`,
+ * and stops where a type argument list cannot reach: at a `;` or `=`, or an
+ * unbalanced bracket.
+ */
 function closesAssertionGeneric(
 	source: string,
 	code: Array<boolean>,
 	close: number,
 ): boolean {
-	let depth = 0;
+	let angles = 0;
+	let brackets = 0;
 	let open = -1;
 	for (let i = close; i >= 0; i--) {
 		if (!code[i]) continue;
-		if (source[i] === ">" && source[i - 1] !== "=") depth++;
-		else if (source[i] === "<" && --depth === 0) {
+		const char = source[i]!;
+		if (char === ">" && source[i - 1] !== "=") angles++;
+		else if (char === "<" && --angles === 0) {
 			open = i;
 			break;
-		}
+		} else if (char === ")" || char === "]" || char === "}") brackets++;
+		else if (char === "(" || char === "[" || char === "{") {
+			if (--brackets < 0) return false;
+		} else if (
+			brackets === 0 &&
+			(char === ";" || (char === "=" && source[i + 1] !== ">"))
+		)
+			return false;
 	}
 	if (open < 0) return false;
 	let cursor = open;
@@ -347,7 +411,8 @@ function rejectUnsupported(
 ): void {
 	for (let wi = 0; wi < words.length; wi++) {
 		const word = words[wi]!;
-		if (word.text === "enum" && isDeclarationPosition(source, code, word.start)) {
+		const enumStart = words[wi - 1]?.text === "const" ? words[wi - 1]!.start : word.start;
+		if (word.text === "enum" && isDeclarationPosition(source, code, enumStart)) {
 			const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
 			if (name && source[nextCodeIndex(source, code, name.end)] === "{") {
 				fail(filePath, word.start, "enums");
@@ -387,37 +452,135 @@ function blankAmbientDeclarations(
 ): void {
 	for (let wi = 0; wi < words.length; wi++) {
 		const word = words[wi]!;
-		if (word.text !== "declare" || !isDeclarationPosition(source, code, word.start))
-			continue;
+		if (word.text !== "declare") continue;
+		// Class member modifiers such as `public` may precede `declare`.
+		const modifierStart = classMemberModifiersStart(source, code, word.start);
+		if (!isDeclarationPosition(source, code, modifierStart)) continue;
 		const immediate = nextCodeIndex(source, code, word.end);
 		if ("(:=;?!<,}".includes(source[immediate]!)) continue;
 		const declaration = words[wi + 1];
 		if (!declaration) fail(filePath, word.start, "malformed declare syntax");
-		if (
-			declaration.text === "class" ||
+		const keyword =
+			declaration.text === "const" || declaration.text === "abstract"
+				? (words[wi + 2] ?? declaration)
+				: declaration;
+		const bodylessModule =
+			declaration.text === "module" ? bodylessModuleEnd(source, code, declaration) : -1;
+		let end: number;
+		if (bodylessModule >= 0) {
+			end = bodylessModule;
+		} else if (
+			keyword.text === "class" ||
+			keyword.text === "enum" ||
 			declaration.text === "namespace" ||
 			declaration.text === "module" ||
 			declaration.text === "global"
 		) {
-			const open = findCodeChar(source, code, "{", declaration.end);
+			const open =
+				keyword.text === "class"
+					? findInterfaceBody(source, code, keyword.end)
+					: findCodeChar(source, code, "{", keyword.end);
 			if (open < 0) fail(filePath, word.start, "malformed ambient declarations");
 			const close = matching(source, code, open, "{", "}", filePath);
 			const semicolon = nextCodeIndex(source, code, close + 1);
-			blank(
-				output,
-				source,
-				declarationStart(source, code, word),
-				source[semicolon] === ";" ? semicolon + 1 : close + 1,
-			);
-			continue;
+			end = source[semicolon] === ";" ? semicolon + 1 : close + 1;
+		} else if (declaration.text === "type") {
+			const name = wordAt(source, code, nextCodeIndex(source, code, declaration.end));
+			if (!name) fail(filePath, word.start, "malformed ambient declarations");
+			end = typeAliasEnd(source, code, name, filePath);
+		} else if (declaration.text === "interface") {
+			const open = findInterfaceBody(source, code, declaration.end);
+			if (open < 0) fail(filePath, word.start, "malformed ambient declarations");
+			end = matching(source, code, open, "{", "}", filePath) + 1;
+		} else {
+			end = signatureEnd(source, code, declaration, filePath);
 		}
-		blank(
-			output,
+		const start =
+			modifierStart < word.start ? modifierStart : declarationStart(source, code, word);
+		blankTypeDeclaration(output, source, code, start, end);
+	}
+}
+
+/** End of `module "name";`, or -1 when the module has a body. */
+function bodylessModuleEnd(source: string, code: Array<boolean>, module: Word): number {
+	const name = nextCodeIndex(source, code, module.end);
+	if (source[name] !== '"' && source[name] !== "'") return -1;
+	const nameEnd = literalEnd(source, name);
+	const next = nextCodeIndex(source, code, nameEnd);
+	if (source[next] === "{") return -1;
+	return source[next] === ";" ? next + 1 : nameEnd;
+}
+
+/**
+ * End of a body-less declaration: an ambient variable or function, or an
+ * ambient or abstract class member. It ends at its `;`, or where automatic
+ * semicolon insertion ends it after a line break.
+ */
+function signatureEnd(
+	source: string,
+	code: Array<boolean>,
+	first: Word,
+	filePath: string,
+): number {
+	const pairs: Record<string, string> = { "{": "}", "[": "]", "(": ")", "<": ">" };
+	let i = first.start;
+	for (;;) {
+		const previousEnd = i;
+		i = nextCodeIndex(source, code, i);
+		const char = source[i];
+		if (char === undefined) return i;
+		if (char === ";") return i + 1;
+		if (i > first.end && hasLineBreak(source, previousEnd, i) && !",:=?!".includes(char))
+			return previousEnd;
+		const close = pairs[char];
+		if (close !== undefined) {
+			i = matching(source, code, i, char, close, filePath) + 1;
+		} else if (char === ":") {
+			i = findTypeEnd(source, code, i + 1, [",", ";", "="], filePath);
+			if (source[i] !== "," && source[i] !== ";" && source[i] !== "=") return i;
+		} else if (char === "=") {
+			return findStatementEnd(source, code, i, filePath);
+		} else if (char === '"' || char === "'") {
+			i = literalEnd(source, i);
+		} else if (",?!*".includes(char)) {
+			i++;
+		} else {
+			const name = wordAt(source, code, i);
+			if (!name) return findStatementEnd(source, code, i, filePath);
+			i = name.end;
+		}
+	}
+}
+
+/** End of `type Name<Parameters> = Type`, at its `;` or its automatic semicolon. */
+function typeAliasEnd(
+	source: string,
+	code: Array<boolean>,
+	name: Word,
+	filePath: string,
+): number {
+	let equals = nextCodeIndex(source, code, name.end);
+	if (source[equals] === "<") {
+		equals = nextCodeIndex(
 			source,
-			declarationStart(source, code, word),
-			findStatementEnd(source, code, word.end, filePath),
+			code,
+			matching(source, code, equals, "<", ">", filePath) + 1,
 		);
 	}
+	if (source[equals] !== "=") fail(filePath, name.start, "malformed type aliases");
+	const end = findTypeEnd(source, code, equals + 1, [";"], filePath);
+	return source[end] === ";" ? end + 1 : end;
+}
+
+/** Whether `name` begins `type Name<Parameters> =`, the shape of a type alias. */
+function startsTypeAlias(source: string, code: Array<boolean>, name: Word): boolean {
+	let next = nextCodeIndex(source, code, name.end);
+	if (source[next] === "<") {
+		const close = matchingOrMinusOne(source, code, next, "<", ">");
+		if (close < 0) return false;
+		next = nextCodeIndex(source, code, close + 1);
+	}
+	return source[next] === "=" && source[next + 1] !== "=" && source[next + 1] !== ">";
 }
 
 function blankTypeOnlyNamespaces(
@@ -451,9 +614,10 @@ function blankTypeOnlyNamespaces(
 			fail(filePath, word.start, "namespaces with runtime code");
 		}
 		const semicolon = nextCodeIndex(source, code, close + 1);
-		blank(
+		blankTypeDeclaration(
 			output,
 			source,
+			code,
 			declarationStart(source, code, word),
 			source[semicolon] === ";" ? semicolon + 1 : close + 1,
 		);
@@ -496,7 +660,17 @@ function isDeclarationPosition(
 	if (source[previous] === ";" || source[previous] === "{" || source[previous] === "}")
 		return true;
 	const previousWord = wordAtPreviousCode(source, code, position);
-	return previousWord?.text === "export" || previousWord?.text === "declare";
+	if (previousWord?.text === "export" || previousWord?.text === "declare") return true;
+	// A line break ends a statement that cannot continue with an identifier, and a
+	// contextual keyword only declares when its operand follows on the same line.
+	const word = wordAt(source, code, position);
+	const next = word === undefined ? -1 : nextCodeIndex(source, code, word.end);
+	return (
+		next >= 0 &&
+		hasLineBreak(source, previous, position) &&
+		!hasLineBreak(source, word!.end, next) &&
+		(isIdentifierPart(source[previous]) || ")]'\"`".includes(source[previous]!))
+	);
 }
 
 function rejectParameterProperties(
@@ -560,27 +734,31 @@ function isClassBodyMember(
 	return true;
 }
 
-function insideImportOrExportStatement(
-	source: string,
-	code: Array<boolean>,
-	words: Array<Word>,
-	wordIndex: number,
-): boolean {
-	const position = words[wordIndex]!.start;
-	let statementStart = 0;
-	for (let i = position - 1; i >= 0; i--) {
-		if (code[i] && (source[i] === ";" || source[i] === "}")) {
-			statementStart = i + 1;
-			break;
+/**
+ * Whether `as` renames a binding in an import or export specifier list. The
+ * walk back to the list's `{` only crosses specifier names and commas.
+ */
+function renamesSpecifier(source: string, code: Array<boolean>, as: Word): boolean {
+	let i = previousCodeIndex(source, code, as.start - 1);
+	while (source[i] !== "{") {
+		if (source[i] === "," || source[i] === '"' || source[i] === "'") {
+			i = previousCodeIndex(source, code, i - 1);
+			continue;
 		}
+		const name = wordAtPreviousCode(source, code, i + 1);
+		if (name === undefined) return false;
+		i = previousCodeIndex(source, code, name.start - 1);
 	}
-	const first = wordAt(source, code, nextCodeIndex(source, code, statementStart));
-	if (first?.text === "import") return true;
-	if (first?.text !== "export") return false;
-	const afterExport = nextCodeIndex(source, code, first.end);
-	const next = wordAt(source, code, afterExport);
+	let keyword = wordAtPreviousCode(source, code, i);
+	if (keyword?.text === "type") keyword = wordAtPreviousCode(source, code, keyword.start);
+	if (keyword?.text === "import" || keyword?.text === "export") return true;
+	// `import name, { a as b } from "module"`
+	const comma = previousCodeIndex(source, code, i - 1);
+	if (source[comma] !== ",") return false;
+	const binding = wordAtPreviousCode(source, code, comma);
 	return (
-		source[afterExport] === "{" || source[afterExport] === "*" || next?.text === "type"
+		binding !== undefined &&
+		wordAtPreviousCode(source, code, binding.start)?.text === "import"
 	);
 }
 
@@ -608,18 +786,13 @@ function blankTopLevelTypeDeclarations(
 			if (!"{;}".includes(source[before]!)) continue;
 			if (word.text === "type") {
 				const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
-				const equals = name ? findCodeChar(source, code, "=", name.end) : -1;
-				if (
-					name &&
-					equals >= 0 &&
-					!hasStatementBoundary(source, code, name.end, equals)
-				) {
+				if (name && startsTypeAlias(source, code, name)) {
 					blankTypeDeclaration(
 						output,
 						source,
 						code,
 						word.start,
-						findStatementEnd(source, code, name.end, filePath),
+						typeAliasEnd(source, code, name, filePath),
 					);
 				}
 			} else if (word.text === "interface") {
@@ -656,15 +829,32 @@ function blankTopLevelTypeDeclarations(
 					fail(filePath, word.start, "import type declarations without 'from'");
 				}
 				const end = moduleSpecifierStatementEnd(source, code, from.end, filePath);
-				blank(output, source, start, end);
+				blankTypeDeclaration(output, source, code, start, end);
 				continue;
 			}
-			const afterTypeWord = wordAt(source, code, afterType);
-			if (afterTypeWord?.text !== "from") {
-				fail(filePath, word.start, "non-braced import type declarations");
+			// `import type from "..."` and `import type, { x } from "..."` are
+			// ordinary default imports whose binding is named `type`; they must reach
+			// the JavaScript parser unchanged.
+			if (source[afterType] === ",") continue;
+			let binding = wordAt(source, code, afterType);
+			if (
+				binding?.text === "from" &&
+				!wordAt(source, code, nextCodeIndex(source, code, binding.end))
+			)
+				continue;
+			if (source[afterType] === "*") {
+				const as = wordAt(source, code, nextCodeIndex(source, code, afterType + 1));
+				binding =
+					as?.text === "as"
+						? wordAt(source, code, nextCodeIndex(source, code, as.end))
+						: undefined;
 			}
-			// `import type from "..."` is an ordinary default import whose binding is
-			// named `type`; it must reach the JavaScript parser unchanged.
+			const from =
+				binding && wordAt(source, code, nextCodeIndex(source, code, binding.end));
+			if (from?.text !== "from")
+				fail(filePath, word.start, "malformed import type declarations");
+			const end = moduleSpecifierStatementEnd(source, code, from.end, filePath);
+			blankTypeDeclaration(output, source, code, start, end);
 			continue;
 		}
 
@@ -675,13 +865,23 @@ function blankTopLevelTypeDeclarations(
 		) {
 			const afterType = nextCodeIndex(source, code, next.end);
 			if (source[afterType] === "*") {
-				const from = wordAt(source, code, nextCodeIndex(source, code, afterType + 1));
+				let from = wordAt(source, code, nextCodeIndex(source, code, afterType + 1));
+				if (from?.text === "as") {
+					const namespace = moduleNameAt(
+						source,
+						code,
+						nextCodeIndex(source, code, from.end),
+					);
+					from =
+						namespace && wordAt(source, code, nextCodeIndex(source, code, namespace.end));
+				}
 				if (from?.text !== "from") {
 					fail(filePath, word.start, "export type star declarations without 'from'");
 				}
-				blank(
+				blankTypeDeclaration(
 					output,
 					source,
+					code,
 					start,
 					moduleSpecifierStatementEnd(source, code, from.end, filePath),
 				);
@@ -691,39 +891,45 @@ function blankTopLevelTypeDeclarations(
 				const close = matching(source, code, afterType, "{", "}", filePath);
 				validateNamedTypeSpecifiers(source, code, afterType, close, filePath);
 				const afterClose = nextCodeIndex(source, code, close + 1);
+				const from = wordAt(source, code, afterClose);
 				let end: number;
-				if (source[afterClose] === ";") {
-					end = afterClose + 1;
-				} else {
-					const from = wordAt(source, code, afterClose);
-					if (from?.text !== "from") {
-						fail(filePath, word.start, "malformed export type declarations");
-					}
+				if (from?.text === "from") {
 					end = moduleSpecifierStatementEnd(source, code, from.end, filePath);
+				} else if (source[afterClose] === ";") {
+					end = afterClose + 1;
+				} else if (
+					afterClose >= source.length ||
+					source[afterClose] === "}" ||
+					hasLineBreak(source, close, afterClose)
+				) {
+					end = close + 1;
+				} else {
+					fail(filePath, word.start, "malformed export type declarations");
 				}
-				blank(output, source, start, end);
+				blankTypeDeclaration(output, source, code, start, end);
 				continue;
 			}
 			const name = wordAt(source, code, afterType);
-			const equals = name ? findCodeChar(source, code, "=", name.end) : -1;
-			if (name && equals >= 0 && !hasStatementBoundary(source, code, name.end, equals)) {
+			if (name && startsTypeAlias(source, code, name)) {
 				blankTypeDeclaration(
 					output,
 					source,
 					code,
 					start,
-					findStatementEnd(source, code, name.end, filePath),
+					typeAliasEnd(source, code, name, filePath),
 				);
 				continue;
 			}
 			fail(filePath, word.start, "malformed export type declarations");
 		}
+		const exported =
+			word.text === "export" && next?.text === "default" ? words[wi + 2] : next;
 		if (
 			word.text === "export" &&
-			next?.text === "interface" &&
-			nextCodeIndex(source, code, word.end) === next.start
+			exported?.text === "interface" &&
+			wordAt(source, code, nextCodeIndex(source, code, exported.end)) !== undefined
 		) {
-			const name = wordAt(source, code, nextCodeIndex(source, code, next.end));
+			const name = wordAt(source, code, nextCodeIndex(source, code, exported.end));
 			if (!name) fail(filePath, word.start, "malformed interface declarations");
 			const open = findInterfaceBody(source, code, name.end);
 			if (open < 0) {
@@ -743,14 +949,13 @@ function blankTopLevelTypeDeclarations(
 
 		if (word.text === "type") {
 			const name = wordAt(source, code, nextCodeIndex(source, code, word.end));
-			const equals = name ? findCodeChar(source, code, "=", name.end) : -1;
-			if (name && equals >= 0 && !hasStatementBoundary(source, code, name.end, equals)) {
+			if (name && startsTypeAlias(source, code, name)) {
 				blankTypeDeclaration(
 					output,
 					source,
 					code,
 					start,
-					findStatementEnd(source, code, name.end, filePath),
+					typeAliasEnd(source, code, name, filePath),
 				);
 			}
 			continue;
@@ -803,6 +1008,13 @@ function findInterfaceBody(source: string, code: Array<boolean>, start: number):
 	return -1;
 }
 
+/**
+ * Erase a whole statement. It becomes `;` unless a `;` or `{` precedes it:
+ * without the erased statement's own line break, automatic semicolon insertion
+ * would join an unterminated statement before it to a following line that opens
+ * with `(`, `[` or a template. A preceding erased statement is terminated
+ * already, so an extra `;` after it is a harmless empty statement.
+ */
 function blankTypeDeclaration(
 	output: Array<string>,
 	source: string,
@@ -811,14 +1023,27 @@ function blankTypeDeclaration(
 	end: number,
 ): void {
 	blank(output, source, start, end);
-	let previous = start - 1;
-	while (
-		previous >= 0 &&
-		(!code[previous] || /\s/u.test(output[previous]!) || output[previous] === "")
-	)
-		previous--;
-	if (output[previous] === "}" || (output[previous] === ";" && source[previous] !== ";"))
+	const previous = previousCodeIndex(source, code, start - 1);
+	if (previous >= 0 && source[previous] !== ";" && source[previous] !== "{")
 		output[start] = ";";
+}
+
+/** Index after the string literal that opens at `quote`. */
+function literalEnd(source: string, quote: number): number {
+	let end = quote + 1;
+	while (end < source.length && source[end] !== source[quote]) {
+		end += source[end] === "\\" ? 2 : 1;
+	}
+	return end + 1;
+}
+
+function hasLineBreak(source: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		const char = source[i];
+		if (char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029")
+			return true;
+	}
+	return false;
 }
 
 function hasStatementBoundary(
@@ -938,15 +1163,25 @@ function blankClassSyntax(
 			blank(output, source, beforeClass.start, beforeClass.end);
 		}
 
-		const name = wordAt(source, code, nextCodeIndex(source, code, classWord.end));
-		if (!name) continue;
-		let header = nextCodeIndex(source, code, name.end);
+		if (source[previousCodeIndex(source, code, classWord.start - 1)] === ".") continue;
+		let header = nextCodeIndex(source, code, classWord.end);
+		// A class expression may omit its name.
+		const name = wordAt(source, code, header);
+		if (name !== undefined && name.text !== "extends" && name.text !== "implements")
+			header = nextCodeIndex(source, code, name.end);
+		else if (name === undefined && source[header] !== "{" && source[header] !== "<")
+			continue;
 		if (source[header] === "<") {
 			const close = matching(source, code, header, "<", ">", filePath);
+			// `class<T>() {}` is a generic method named `class`.
+			if (name === undefined && source[nextCodeIndex(source, code, close + 1)] === "(")
+				continue;
 			blank(output, source, header, close + 1);
 			header = nextCodeIndex(source, code, close + 1);
 		}
-		const bodyOpen = findCodeChar(source, code, "{", header);
+		// Heritage type arguments may contain object types.
+		let bodyOpen = findInterfaceBody(source, code, header);
+		if (bodyOpen < 0) bodyOpen = findCodeChar(source, code, "{", header);
 		if (bodyOpen < 0) fail(filePath, classWord.start, "malformed classes");
 		const bodyClose = matching(source, code, bodyOpen, "{", "}", filePath);
 		for (let open = header; open < bodyOpen; open++) {
@@ -984,8 +1219,14 @@ function blankClassMembers(
 		const atMemberLevel = braces === 0 && parentheses === 0 && brackets === 0;
 		let genericOpen = -1;
 		let keyStart = -1;
+		let optionalMark = -1;
+		if (atMemberLevel && (char === "<" || char === "(")) {
+			optionalMark = previousCodeIndex(source, code, i - 1);
+			if (source[optionalMark] !== "?" || source[optionalMark - 1] === "?")
+				optionalMark = -1;
+		}
 		if (atMemberLevel && char === "<") {
-			keyStart = methodKeyStart(source, code, i);
+			keyStart = methodKeyStart(source, code, optionalMark < 0 ? i : optionalMark);
 			const genericClose =
 				keyStart < 0 ? -1 : matchingOrMinusOne(source, code, i, "<", ">");
 			if (genericClose >= 0) {
@@ -997,17 +1238,23 @@ function blankClassMembers(
 				}
 			}
 		}
+		if (atMemberLevel && char === "[" && isIndexSignature(source, code, i)) {
+			const start = classMemberModifiersStart(source, code, i);
+			const close = matching(source, code, i, "[", "]", filePath);
+			const colon = nextCodeIndex(source, code, close + 1);
+			const end = findTypeEnd(source, code, colon + 1, [";", ","], filePath);
+			blank(output, source, start, source[end] === ";" ? end + 1 : end);
+			i = end - 1;
+			continue;
+		}
 		if (atMemberLevel && char === "(") {
-			if (genericOpen < 0) keyStart = methodKeyStart(source, code, i);
-			const prefixEnd = keyStart < 0 ? i : keyStart;
-			const memberStart = findClassMemberStart(source, code, bodyOpen, prefixEnd);
-			let initializer = false;
-			for (let cursor = memberStart; cursor < prefixEnd; cursor++) {
-				if (code[cursor] && source[cursor] === "=" && source[cursor + 1] !== ">") {
-					initializer = true;
-					break;
-				}
-			}
+			if (genericOpen < 0)
+				keyStart = methodKeyStart(source, code, optionalMark < 0 ? i : optionalMark);
+			const memberStart =
+				keyStart < 0 ? -1 : classMemberModifiersStart(source, code, keyStart);
+			const initializer =
+				memberStart < 0 ||
+				!startsClassMember(source, code, output, bodyOpen, memberStart);
 			if (initializer && genericOpen >= 0) {
 				i = genericOpen;
 				continue;
@@ -1022,11 +1269,15 @@ function blankClassMembers(
 			if (source[after] === ":") {
 				memberEnd = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
 			}
-			if (source[memberEnd] === ";") {
-				blank(output, source, memberStart, memberEnd + 1);
-				i = memberEnd;
+			// A member without a body is an overload signature, ended by `;` or by
+			// automatic semicolon insertion.
+			if (source[memberEnd] !== "{") {
+				const end = source[memberEnd] === ";" ? memberEnd + 1 : memberEnd;
+				blank(output, source, memberStart, end);
+				i = end - 1;
 				continue;
 			}
+			if (optionalMark >= 0) blank(output, source, optionalMark, optionalMark + 1);
 			if (genericOpen >= 0) blank(output, source, genericOpen, i);
 			blankParameterAnnotations(source, code, output, i, close, filePath);
 			if (source[after] === ":") {
@@ -1055,19 +1306,29 @@ function blankClassMembers(
 				fail(filePath, word.start, "auto-accessor class fields");
 			}
 			if (word.text === "abstract") {
-				const end = findClassMemberSemicolon(source, code, word.start, bodyClose);
-				if (end < 0) fail(filePath, word.start, "malformed abstract class members");
-				blank(output, source, word.start, end + 1);
-				i = end;
+				const start = classMemberModifiersStart(source, code, word.start);
+				const end = signatureEnd(source, code, word, filePath);
+				blank(output, source, start, end);
+				i = end - 1;
 				continue;
 			}
 			if (modifiers.has(word.text)) blank(output, source, word.start, word.end);
 			i = word.end - 1;
 			continue;
 		}
-		if (char === "?" && source[nextCodeIndex(source, code, i + 1)] === ":") {
-			blank(output, source, i, i + 1);
-			continue;
+		// An optional field marker; expressions never put `:`, `=`, `;` or `}`
+		// directly after a `?` that does not belong to `??`.
+		if (char === "?" && source[i - 1] !== "?" && source[i + 1] !== "?") {
+			const after = nextCodeIndex(source, code, i + 1);
+			if (
+				source[after] === ":" ||
+				source[after] === ";" ||
+				source[after] === "}" ||
+				(source[after] === "=" && source[after + 1] !== "=")
+			) {
+				blank(output, source, i, i + 1);
+				continue;
+			}
 		}
 		if (char === "!" && source[nextCodeIndex(source, code, i + 1)] === ":") {
 			blank(output, source, i, i + 1);
@@ -1076,49 +1337,90 @@ function blankClassMembers(
 		if (char === ":") {
 			const end = findTypeEnd(source, code, i + 1, ["=", ";", "{"], filePath);
 			blank(output, source, i, end);
+			// Without its annotation, a field named like a modifier would apply to
+			// the member on the next line, so it needs its own terminator.
+			let keyEnd = previousCodeIndex(source, code, i - 1);
+			if (source[keyEnd] === "?" || source[keyEnd] === "!")
+				keyEnd = previousCodeIndex(source, code, keyEnd - 1);
+			const key = wordAtPreviousCode(source, code, keyEnd + 1);
+			if (
+				key !== undefined &&
+				(key.text === "get" || key.text === "set" || key.text === "static") &&
+				!"=;}".includes(source[nextCodeIndex(source, code, end)] ?? "}")
+			)
+				output[i] = ";";
 			i = end - 1;
 			continue;
 		}
 	}
 }
 
-function findClassMemberStart(
+const classMemberModifiers = new Set([
+	"abstract",
+	"accessor",
+	"async",
+	"declare",
+	"get",
+	"override",
+	"private",
+	"protected",
+	"public",
+	"readonly",
+	"set",
+	"static",
+]);
+
+/** Start of the class member whose key starts at `key`, including its modifiers. */
+function classMemberModifiersStart(
 	source: string,
 	code: Array<boolean>,
-	bodyOpen: number,
-	position: number,
+	key: number,
 ): number {
-	for (let i = position - 1; i > bodyOpen; i--) {
-		if (!code[i]) continue;
-		if (source[i] === ";" || source[i] === "}") {
-			return nextCodeIndex(source, code, i + 1);
+	let start = key;
+	for (;;) {
+		const previous = previousCodeIndex(source, code, start - 1);
+		if (
+			source[previous] === "*" ||
+			(source[previous] === "#" && previous === start - 1)
+		) {
+			start = previous;
+			continue;
 		}
+		const word = wordAtPreviousCode(source, code, start);
+		if (word === undefined || !classMemberModifiers.has(word.text)) return start;
+		start = word.start;
 	}
-	return nextCodeIndex(source, code, bodyOpen + 1);
 }
 
-function findClassMemberSemicolon(
+/**
+ * Whether a class member starts at `start`, rather than an initializer
+ * expression of the field before it continuing there. A member follows the
+ * body's `{`, a `;`, a method body's `}`, or a line break after a complete
+ * field, which automatic semicolon insertion terminates. Members are erased in
+ * source order, so an earlier field's type annotation is already blank here.
+ */
+function startsClassMember(
 	source: string,
 	code: Array<boolean>,
+	output: Array<string>,
+	bodyOpen: number,
 	start: number,
-	bodyClose: number,
-): number {
-	let braces = 0;
-	let parentheses = 0;
-	let brackets = 0;
-	for (let i = start; i < bodyClose; i++) {
-		if (!code[i]) continue;
-		const char = source[i]!;
-		if (char === "{") braces++;
-		else if (char === "}" && braces > 0) braces--;
-		else if (char === "(") parentheses++;
-		else if (char === ")" && parentheses > 0) parentheses--;
-		else if (char === "[") brackets++;
-		else if (char === "]" && brackets > 0) brackets--;
-		else if (char === ";" && braces === 0 && parentheses === 0 && brackets === 0)
-			return i;
-	}
-	return -1;
+): boolean {
+	let previous = start - 1;
+	while (previous > bodyOpen && (!code[previous] || /\s/u.test(output[previous]!)))
+		previous--;
+	if (previous === bodyOpen || source[previous] === ";" || source[previous] === "}")
+		return true;
+	return (
+		hasLineBreak(source, previous, start) &&
+		(isIdentifierPart(source[previous]) || ")]'\"`".includes(source[previous]!))
+	);
+}
+
+/** Whether the `[` at `open` starts an index signature such as `[key: string]: T`. */
+function isIndexSignature(source: string, code: Array<boolean>, open: number): boolean {
+	const name = wordAt(source, code, nextCodeIndex(source, code, open + 1));
+	return name !== undefined && source[nextCodeIndex(source, code, name.end)] === ":";
 }
 
 function findWordInRange(
@@ -1180,8 +1482,7 @@ function blankGenericSyntax(
 		let i = nextCodeIndex(source, code, word.end);
 		if (source[i] === "*") i = nextCodeIndex(source, code, i + 1);
 		const name = wordAt(source, code, i);
-		if (!name) continue;
-		i = nextCodeIndex(source, code, name.end);
+		if (name !== undefined) i = nextCodeIndex(source, code, name.end);
 		if (source[i] !== "<") continue;
 		functionGenerics.add(i);
 		const close = matching(source, code, i, "<", ">", filePath);
@@ -1207,17 +1508,18 @@ function blankGenericSyntax(
 		if (
 			!isIdentifierPart(source[before]) &&
 			source[before] !== ")" &&
-			source[before] !== "]"
+			source[before] !== "]" &&
+			!(source[before] === "." && source[before - 1] === "?")
 		)
 			continue;
 		const close = matchingOrMinusOne(source, code, open, "<", ">");
 		if (close < 0 || containsExpressionSyntax(open, close)) continue;
 		const after = nextCodeIndex(source, code, close + 1);
+		// As in TypeScript, a line break after `>` also ends type arguments.
 		const instantiationExpressionFollower =
 			after >= source.length ||
 			"([`.,;)]}?!+-*/%&|^".includes(source[after]!) ||
-			source[after] === "\n" ||
-			source[after] === "\r";
+			hasLineBreak(source, close + 1, after);
 		if (!instantiationExpressionFollower) continue;
 		blank(output, source, open, close + 1);
 		open = close;
@@ -1249,12 +1551,33 @@ function findArrowAfterParameters(
 	let brackets = 0;
 	let braces = 0;
 	let angles = 0;
+	let lastToken = -1;
 	for (i++; i < source.length - 1; i++) {
-		if (!code[i]) continue;
 		const char = source[i]!;
+		if (!code[i] || char === " " || char === "\t" || char === "\n" || char === "\r")
+			continue;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
 		if (topLevel && char === "=" && source[i + 1] === ">") return i;
 		if (topLevel && ";,)}]".includes(char)) return -1;
+		// A line break between two operands ends the statement, so no arrow follows.
+		if (
+			topLevel &&
+			lastToken >= 0 &&
+			isIdentifierStart(char) &&
+			hasLineBreak(source, lastToken + 1, i) &&
+			endsOperand(source, code, lastToken) &&
+			!typeOperatorWords.has(
+				wordAtPreviousCode(source, code, lastToken + 1)?.text ?? "",
+			) &&
+			!typeOperatorWords.has(wordAt(source, code, i)!.text)
+		)
+			return -1;
+		if (isIdentifierStart(char)) {
+			lastToken = wordAt(source, code, i)!.end - 1;
+			i = lastToken;
+			continue;
+		}
+		lastToken = i;
 		if (char === "(") parentheses++;
 		else if (char === ")" && parentheses > 0) parentheses--;
 		else if (char === "[") brackets++;
@@ -1325,17 +1648,22 @@ function moduleSpecifierStatementEnd(
 	if (quote !== '"' && quote !== "'") {
 		fail(filePath, start, "type declarations without a string specifier");
 	}
-	let end = specifier + 1;
-	while (end < source.length) {
-		if (source[end] === "\\") end++;
-		else if (source[end] === quote) break;
-		end++;
+	let end = literalEnd(source, specifier);
+	let next = nextCodeIndex(source, code, end);
+	const attributes = wordAt(source, code, next);
+	const attributesOpen = attributes && nextCodeIndex(source, code, attributes.end);
+	if (
+		(attributes?.text === "with" || attributes?.text === "assert") &&
+		source[attributesOpen!] === "{"
+	) {
+		end = matching(source, code, attributesOpen!, "{", "}", filePath) + 1;
+		next = nextCodeIndex(source, code, end);
 	}
-	const semicolon = nextCodeIndex(source, code, end + 1);
-	if (source[semicolon] !== ";") {
-		fail(filePath, start, "type declarations without a terminating semicolon");
-	}
-	return semicolon + 1;
+	if (source[next] === ";") return next + 1;
+	// Without a `;`, the declaration ends where automatic semicolon insertion ends it.
+	if (next >= source.length || source[next] === "}" || hasLineBreak(source, end, next))
+		return end;
+	fail(filePath, start, "type declarations without a terminating semicolon");
 }
 
 function blankVariableAnnotations(
@@ -1375,12 +1703,25 @@ function blankVariableAnnotations(
 		let nested = 0;
 		let angles = 0;
 		let initialized = false;
+		let lastToken = -1;
 		while (i < source.length) {
-			if (!code[i]) {
+			const char = source[i]!;
+			if (!code[i] || char === " " || char === "\t" || char === "\n" || char === "\r") {
 				i++;
 				continue;
 			}
-			const char = source[i]!;
+			// Automatic semicolon insertion ends the declaration at a line break
+			// between two operands. Scanning on would rescan every later statement
+			// of a semicolon-less file and read a label as an annotation.
+			if (
+				nested === 0 &&
+				lastToken >= 0 &&
+				isIdentifierStart(char) &&
+				hasLineBreak(source, lastToken + 1, i) &&
+				endsOperand(source, code, lastToken) &&
+				!operandContinuationWords.has(wordAt(source, code, i)!.text)
+			)
+				break;
 			if (
 				nested === 0 &&
 				!initialized &&
@@ -1391,11 +1732,12 @@ function blankVariableAnnotations(
 				const candidate = wordAt(source, code, i)!;
 				if (candidate.text === "in" || candidate.text === "of") break;
 			}
-			// A declaration inside a `for` header ends at the header's closing
-			// parenthesis. That delimiter was opened before this local scan, so it
-			// must not make the relative nesting depth negative and let the scan
-			// consume unrelated statements after the loop.
-			if (nested === 0 && (char === ";" || char === ")")) break;
+			// A declaration ends at the closer of the `for` header or block around
+			// it. That delimiter was opened before this local scan, so it must not
+			// make the relative nesting depth negative and let the scan consume
+			// unrelated statements after the loop or block.
+			if (nested === 0 && (char === ";" || char === ")" || char === "]" || char === "}"))
+				break;
 			if (char === "(" || char === "[" || char === "{") nested++;
 			if ((char === ")" || char === "]" || char === "}") && nested > 0) nested--;
 			if (char === "<") angles++;
@@ -1405,12 +1747,44 @@ function blankVariableAnnotations(
 			if (nested === 0 && angles === 0 && char === ":" && !initialized) {
 				const end = findTypeEnd(source, code, i + 1, ["=", ",", ";"], filePath);
 				blank(output, source, i, end);
+				lastToken = previousCodeIndex(source, code, end - 1);
 				i = end;
 				continue;
 			}
-			i++;
+			lastToken = isIdentifierPart(char)
+				? (wordAt(source, code, i)?.end ?? i + 1) - 1
+				: i;
+			i = lastToken + 1;
 		}
 	}
+}
+
+/** Words that join type operands, so a line break around them continues the type. */
+const typeOperatorWords = new Set([
+	"abstract",
+	"asserts",
+	"extends",
+	"infer",
+	"is",
+	"keyof",
+	"new",
+	"readonly",
+	"typeof",
+	"unique",
+]);
+
+/**
+ * Words that continue an expression from the previous line. TypeScript ends
+ * the expression before an `as` or `satisfies` on a new line.
+ */
+const operandContinuationWords = new Set(["in", "instanceof", "of"]);
+
+/** Whether the code token ending at `last` can end an operand. */
+function endsOperand(source: string, code: Array<boolean>, last: number): boolean {
+	const char = source[last]!;
+	if (isIdentifierPart(char))
+		return !operandPrefixWords.has(wordAtPreviousCode(source, code, last + 1)!.text);
+	return ")]}'\"`".includes(char);
 }
 
 function blankFunctionAnnotations(
@@ -1423,7 +1797,7 @@ function blankFunctionAnnotations(
 	for (const word of words) {
 		if (word.text !== "function") continue;
 		const immediate = nextCodeIndex(source, code, word.end);
-		if (":=;?!<,".includes(source[immediate]!)) continue;
+		if (":=;?!,".includes(source[immediate]!)) continue;
 		// `base.function` is a member name, not a declaration.
 		if (source[previousCodeIndex(source, code, word.start - 1)] === ".") continue;
 		if (source[immediate] === "(") {
@@ -1433,15 +1807,13 @@ function blankFunctionAnnotations(
 		let header = immediate;
 		if (source[header] === "*") header = nextCodeIndex(source, code, header + 1);
 		const name = wordAt(source, code, header);
-		if (name !== undefined) {
-			header = nextCodeIndex(source, code, name.end);
-			if (source[header] === "<") {
-				header = nextCodeIndex(
-					source,
-					code,
-					matching(source, code, header, "<", ">", filePath) + 1,
-				);
-			}
+		if (name !== undefined) header = nextCodeIndex(source, code, name.end);
+		if (source[header] === "<") {
+			header = nextCodeIndex(
+				source,
+				code,
+				matching(source, code, header, "<", ">", filePath) + 1,
+			);
 		}
 		const open = source[header] === "(" ? header : -1;
 		if (open < 0) fail(filePath, word.start, "generic or malformed functions");
@@ -1453,15 +1825,16 @@ function blankFunctionAnnotations(
 			end = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
 			blank(output, source, after, end);
 		}
-		// A body-less `function` is an overload or ambient signature. It must be erased
-		// whole: keeping its header would rebind the implementation's parameter list.
-		if (source[end] === ";") {
+		// A body-less `function` is an overload or ambient signature, ended by `;`
+		// or by automatic semicolon insertion. It must be erased whole: keeping its
+		// header would rebind the implementation's parameter list.
+		if (source[end] !== "{" && name !== undefined) {
 			blankTypeDeclaration(
 				output,
 				source,
 				code,
 				declarationModifierStart(source, code, word.start),
-				end + 1,
+				source[end] === ";" ? end + 1 : end,
 			);
 		}
 	}
@@ -1596,20 +1969,19 @@ function blankMethodAnnotations(
 		if (!"{,;}".includes(source[beforeDeclaration]!)) continue;
 		const close = matching(source, code, open, "(", ")", filePath);
 		const after = nextCodeIndex(source, code, close + 1);
-		// A typed arrow property has the same `name: (parameters): Return`
-		// prefix as an object method. Leave it for blankArrowAnnotations so the
-		// runtime `=>` token is never consumed as part of the return type.
-		if (findArrowAfterParameters(source, code, close) >= 0) {
-			open = close;
-			continue;
-		}
 		let returnTypeEnd = -1;
 		if (source[after] === ":") {
 			returnTypeEnd = findTypeEnd(source, code, after + 1, ["{", ";"], filePath);
-			if (source[returnTypeEnd] !== "{") continue;
-		} else if (source[after] !== "{") {
+		}
+		// An async arrow argument such as `f(a, async (x): T => x)` has the same
+		// prefix as a method named `async`. Leave it for blankArrowAnnotations so
+		// the runtime `=>` token is never consumed as part of the return type.
+		const end = returnTypeEnd < 0 ? after : returnTypeEnd;
+		if (source[end] === "=" && source[end + 1] === ">") {
+			open = close;
 			continue;
 		}
+		if (source[end] !== "{") continue;
 		if (returnTypeEnd < 0 && !parameterListHasAnnotation(source, code, open, close)) {
 			// A comparison expression can end at a line break before a separate block.
 			if (
@@ -1641,12 +2013,18 @@ function blankTypeAssertions(
 		if (output[word.start] === " ") continue;
 		if (
 			(word.text !== "as" && word.text !== "satisfies") ||
-			insideImportOrExportStatement(source, code, words, wi) ||
+			renamesSpecifier(source, code, word) ||
 			!isTypeAssertionOperator(source, code, word)
 		)
 			continue;
 		const end = findAssertionEnd(source, code, word.end, filePath);
 		blank(output, source, word.start, end);
+		// A line break after the type ended the statement; without the type, the
+		// next line would continue the operand.
+		const next = nextCodeIndex(source, code, end);
+		const typeEnd = previousCodeIndex(source, code, end - 1) + 1;
+		if (hasLineBreak(source, typeEnd, next) && "([`+-".includes(source[next] ?? ";"))
+			output[word.start] = ";";
 		blankedUntil = end;
 	}
 }
@@ -1663,7 +2041,11 @@ function isTypeAssertionOperator(
 		if (!isIdentifierPart(source[operand]) && !")]".includes(source[operand]!))
 			return false;
 	}
-	if (previousWord && expressionPrefixWords.has(previousWord.text)) {
+	if (
+		previousWord &&
+		expressionPrefixWords.has(previousWord.text) &&
+		source[previousCodeIndex(source, code, previousWord.start - 1)] !== "."
+	) {
 		const beforePrevious = wordAtPreviousCode(source, code, previousWord.start);
 		if (beforePrevious?.text !== "as" && beforePrevious?.text !== "satisfies") {
 			return false;
@@ -1706,10 +2088,37 @@ function findAssertionEnd(
 	let rawStart = start;
 	while (rawStart < source.length && /\s/u.test(source[rawStart]!)) rawStart++;
 	let sawType = source[rawStart] === "`";
+	let expectsOperand = true;
+	let lineBreak = false;
 	for (let i = nextCodeIndex(source, code, start); i < source.length; i++) {
-		if (!code[i]) continue;
 		const char = source[i]!;
+		if (char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029") {
+			lineBreak = true;
+			continue;
+		}
+		if (!code[i] || char === " " || char === "\t") continue;
+		const afterLineBreak = lineBreak;
+		lineBreak = false;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
+		// As in an annotation, a line break after a complete type ends the
+		// expression statement unless a binary type operator continues it.
+		if (
+			topLevel &&
+			sawType &&
+			!expectsOperand &&
+			afterLineBreak &&
+			!"|&.".includes(char) &&
+			!(char === "?" && pendingConditional > 0) &&
+			!(char === ":" && conditionalDepth > 0)
+		)
+			return i;
+		if (topLevel) {
+			if ("|&?:".includes(char) || (char === "=" && source[i + 1] === ">")) {
+				expectsOperand = true;
+			} else if (!isIdentifierStart(char) && !"([{<".includes(char)) {
+				expectsOperand = false;
+			}
+		}
 		if (topLevel && !sawType && char === "-") {
 			const next = nextCodeIndex(source, code, i + 1);
 			if (source[next] !== undefined && source[next] >= "0" && source[next] <= "9") {
@@ -1739,6 +2148,7 @@ function findAssertionEnd(
 		if (topLevel && isIdentifierStart(char)) {
 			const candidate = wordAt(source, code, i)!;
 			if (candidate.text === "extends") pendingConditional++;
+			expectsOperand = TYPE_OPERAND_WORDS.has(candidate.text);
 			const beforeCandidate = previousCodeIndex(source, code, i - 1);
 			if (
 				sawType &&
@@ -1815,24 +2225,66 @@ function findAssertionEnd(
 	fail(filePath, start, "empty type assertions");
 }
 
+/** Keywords after which an operand, never a postfix or binary operator, follows. */
+const operandPrefixWords = new Set([
+	"await",
+	"case",
+	"delete",
+	"in",
+	"instanceof",
+	"new",
+	"of",
+	"return",
+	"throw",
+	"typeof",
+	"void",
+	"yield",
+]);
+
+/**
+ * Reject `<Type>value`, which strip-only mode does not support. Every type is
+ * blank by now, so a `<` that survives where an operand starts can only open
+ * such an assertion.
+ */
+function rejectAngleBracketAssertions(
+	source: string,
+	code: Array<boolean>,
+	output: Array<string>,
+	filePath: string,
+): void {
+	for (let i = 0; i < source.length; i++) {
+		if (!code[i] || output[i] !== "<" || source[i + 1] === "<" || source[i + 1] === "=")
+			continue;
+		let previous = i - 1;
+		while (previous >= 0 && (!code[previous] || /\s/u.test(output[previous]!)))
+			previous--;
+		if (operandFollows(source, code, output, previous))
+			fail(filePath, i, "angle-bracket type assertions");
+	}
+}
+
+/** Whether an operand, rather than an operator, follows the output token ending at `last`. */
+function operandFollows(
+	source: string,
+	code: Array<boolean>,
+	output: Array<string>,
+	last: number,
+): boolean {
+	const char = output[last];
+	if (char === undefined) return true;
+	if (isIdentifierPart(char))
+		return operandPrefixWords.has(wordAtPreviousCode(source, code, last + 1)?.text ?? "");
+	if (char === ">") return source[last - 1] === "=";
+	// `x++ < y` compares.
+	if ((char === "+" || char === "-") && source[last - 1] === char) return false;
+	return "=(,[!&|?:+-*/%^~{;".includes(char);
+}
+
 function blankNonNullAssertions(
 	source: string,
 	code: Array<boolean>,
 	output: Array<string>,
 ): void {
-	const expressionPrefixWords = new Set([
-		"await",
-		"case",
-		"delete",
-		"in",
-		"instanceof",
-		"new",
-		"return",
-		"throw",
-		"typeof",
-		"void",
-		"yield",
-	]);
 	for (let i = 0; i < source.length; i++) {
 		if (!code[i] || source[i] !== "!" || source[i + 1] === "=" || source[i - 1] === "!")
 			continue;
@@ -1842,12 +2294,16 @@ function blankNonNullAssertions(
 			: undefined;
 		if (
 			(isIdentifierPart(source[before]) &&
-				(precedingWord === undefined ||
-					!expressionPrefixWords.has(precedingWord.text))) ||
+				(precedingWord === undefined || !operandPrefixWords.has(precedingWord.text))) ||
 			source[before] === ")" ||
 			source[before] === "]"
 		) {
 			blank(output, source, i, i + 1);
+			// `value!!` repeats the assertion.
+			while (source[i + 1] === "!" && source[i + 2] !== "=") {
+				i++;
+				blank(output, source, i, i + 1);
+			}
 		}
 	}
 }
@@ -2128,15 +2584,34 @@ function findTypeEnd(
 	let brackets = 0;
 	let braces = 0;
 	let angles = 0;
+	let lineBreak = false;
+	let tokenEnd = start;
+	let pendingConditionals = 0;
+	let conditionalBranches = 0;
 	for (let i = start; i < source.length; i++) {
-		if (!code[i]) continue;
 		const char = source[i]!;
+		if (char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029") {
+			lineBreak = true;
+			continue;
+		}
+		if (!code[i] || char === " " || char === "\t") continue;
+		const afterLineBreak = lineBreak;
+		const previousTokenEnd = tokenEnd;
+		lineBreak = false;
+		tokenEnd = char === '"' || char === "'" ? literalEnd(source, i) : i + 1;
 		const topLevel = parentheses === 0 && brackets === 0 && braces === 0 && angles === 0;
+		// Only a parenthesized parameter list makes `=>` part of a function type,
+		// as in `(x: number) => void`; after any other operand it is the arrow of
+		// the function this annotation belongs to.
 		if (char === "=" && source[i + 1] === ">") {
+			if (topLevel && sawType && source[previousCodeIndex(source, code, i - 1)] !== ")")
+				return i;
 			if (topLevel) expectsType = true;
 			i++;
 			continue;
 		}
+		// Types never contain an unmatched closer, so it ends the enclosing list.
+		if (topLevel && sawType && (char === ")" || char === "]" || char === "}")) return i;
 		// An object operand can follow a type operator; only a completed return
 		// type makes the next top-level brace the function body.
 		if (expectsType && topLevel && char === "{" && delimiters.includes("{")) {
@@ -2157,8 +2632,30 @@ function findTypeEnd(
 			if (!sawType) fail(filePath, start, "empty type annotations");
 			return i;
 		}
+		// A complete type followed by a line break ends where automatic semicolon
+		// insertion ends the statement: only binary type operators continue it,
+		// because array suffixes, type arguments and `extends` must stay on the
+		// line of their operand.
+		if (
+			topLevel &&
+			sawType &&
+			!expectsType &&
+			afterLineBreak &&
+			!"|&.".includes(char) &&
+			!(char === "?" && pendingConditionals > 0) &&
+			!(char === ":" && conditionalBranches > 0)
+		)
+			return previousTokenEnd;
+		if (topLevel && char === "?" && pendingConditionals > 0) {
+			pendingConditionals--;
+			conditionalBranches++;
+		} else if (topLevel && char === ":" && conditionalBranches > 0) {
+			conditionalBranches--;
+		}
 		if (topLevel && isIdentifierStart(char)) {
 			const word = wordAt(source, code, i)!;
+			if (word.text === "extends") pendingConditionals++;
+			tokenEnd = word.end;
 			expectsType = TYPE_OPERAND_WORDS.has(word.text);
 			sawType = true;
 			i = word.end - 1;
@@ -2191,10 +2688,13 @@ function findTypeEnd(
 			char === "'" ||
 			char === "`" ||
 			char === "[" ||
-			char === "("
+			char === "(" ||
+			char === "{"
 		)
 			sawType = true;
 	}
+	if (sawType && parentheses === 0 && brackets === 0 && braces === 0 && angles === 0)
+		return source.length;
 	fail(filePath, start, "unterminated type annotations");
 }
 
@@ -2298,21 +2798,9 @@ function matching(
 	close: string,
 	filePath: string,
 ): number {
-	let depth = 0;
-	for (let i = start; i < source.length; i++) {
-		if (!code[i]) continue;
-		if (source[i] === open) depth++;
-		// The `>` in an arrow is never the closing delimiter for a type argument
-		// list. Counting it let unrelated `<` comparisons consume later arrows as
-		// one giant generic region.
-		if (
-			source[i] === close &&
-			!(open === "<" && close === ">" && source[i - 1] === "=") &&
-			--depth === 0
-		)
-			return i;
-	}
-	fail(filePath, start, `unbalanced '${open}' syntax`);
+	const match = matchingOrMinusOne(source, code, start, open, close);
+	if (match < 0) fail(filePath, start, `unbalanced '${open}' syntax`);
+	return match;
 }
 
 function matchingOrMinusOne(
@@ -2322,18 +2810,69 @@ function matchingOrMinusOne(
 	open: string,
 	close: string,
 ): number {
+	if (open === "<") return anglePartnerOrMinusOne(source, code, start);
 	let depth = 0;
 	for (let i = start; i < source.length; i++) {
 		if (!code[i]) continue;
 		if (source[i] === open) depth++;
-		if (
-			source[i] === close &&
-			!(open === "<" && close === ">" && source[i - 1] === "=") &&
-			--depth === 0
-		)
-			return i;
+		if (source[i] === close && --depth === 0) return i;
 	}
 	return -1;
+}
+
+/** Each code mask's pairs of `<` and `>`, in both directions; `maskErased` invalidates it. */
+const anglePairs = new WeakMap<Array<boolean>, Map<number, number>>();
+
+/** The `>` closing the type list that opens at a `<`, or the `<` opening the one a `>` closes; -1 if none. */
+function anglePartnerOrMinusOne(
+	source: string,
+	code: Array<boolean>,
+	angle: number,
+): number {
+	let pairs = anglePairs.get(code);
+	if (pairs === undefined) {
+		pairs = pairAngles(source, code);
+		anglePairs.set(code, pairs);
+	}
+	return pairs.get(angle) ?? -1;
+}
+
+/**
+ * Pair every `<` with the `>` that would close it as a type list, in one pass.
+ * Such a list never holds a `;` outside an object type, an unbalanced bracket,
+ * or a `>` at another bracket depth, so those end the `<` entries they cut
+ * off: a `<` comparison then stays unpaired instead of reaching a `>`
+ * statements later. The `>` of an arrow never closes a list.
+ */
+function pairAngles(source: string, code: Array<boolean>): Map<number, number> {
+	const pairs = new Map<number, number>();
+	const opens: Array<number> = [];
+	const depths: Array<number> = [];
+	let depth = 0;
+	for (let i = 0; i < source.length; i++) {
+		if (!code[i]) continue;
+		const char = source[i]!;
+		if (char === "<") {
+			opens.push(i);
+			depths.push(depth);
+		} else if (char === ">" && source[i - 1] !== "=") {
+			if (depths.at(-1) === depth) {
+				const open = opens.pop()!;
+				depths.pop();
+				pairs.set(open, i);
+				pairs.set(i, open);
+			}
+		} else if (char === "(" || char === "[" || char === "{") {
+			depth++;
+		} else if (char === ")" || char === "]" || char === "}" || char === ";") {
+			if (char !== ";") depth--;
+			while (depths.length > 0 && depths.at(-1)! >= depth + (char === ";" ? 0 : 1)) {
+				opens.pop();
+				depths.pop();
+			}
+		}
+	}
+	return pairs;
 }
 
 function matchingBackward(
@@ -2356,6 +2895,7 @@ function matchingBackwardOrMinusOne(
 	open: string,
 	close: string,
 ): number {
+	if (open === "<") return anglePartnerOrMinusOne(source, code, start);
 	let depth = 0;
 	for (let i = start; i >= 0; i--) {
 		if (!code[i]) continue;
