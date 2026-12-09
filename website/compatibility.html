@@ -513,7 +513,7 @@
 				</div>
 				<aside class="summary-board" aria-label="Compatibility inventory summary">
 					<!-- compatibility-summary:start -->
-					<strong>107</strong><span>fully passing WPT files</span> <strong>51</strong
+					<strong>110</strong><span>fully passing WPT files</span> <strong>50</strong
 					><span>recognized Node.js modules</span> <strong>240</strong
 					><span>suppressed WPT failures</span>
 					<!-- compatibility-summary:end -->
@@ -912,6 +912,36 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">URLSearchParams#toString</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+									</tbody>
+								</table>
+							</div>
+						</section>
+						<section class="inventory-group" aria-labelledby="wpt-urlpattern">
+							<div class="inventory-heading">
+								<h3 id="wpt-urlpattern">URL Pattern</h3>
+								<span>3 API slices</span>
+							</div>
+							<div class="table-wrap">
+								<table>
+									<thead>
+										<tr>
+											<th>API</th>
+											<th>Status</th>
+										</tr>
+									</thead>
+									<tbody>
+										<tr>
+											<td><code class="api-name">URLPattern#constructor</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">URLPattern#hasRegExpGroups</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">URLPattern#exec</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 									</tbody>
@@ -1576,7 +1606,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:crypto">
 							<div class="inventory-heading">
 								<h3 id="node:crypto"><code>node:crypto</code></h3>
-								<span>48 recognized APIs · default export</span>
+								<span>64 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -1593,6 +1623,20 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:crypto#Decipheriv</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#DiffieHellman</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:crypto#DiffieHellmanGroup</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#ECDH</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -1628,6 +1672,14 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">node:crypto#checkPrime</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#checkPrimeSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:crypto#constants</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
@@ -1637,6 +1689,22 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:crypto#createDecipheriv</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:crypto#createDiffieHellman</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:crypto#createDiffieHellmanGroup</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#createECDH</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -1668,6 +1736,10 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">node:crypto#diffieHellman</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:crypto#generateKey</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
@@ -1686,6 +1758,14 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">node:crypto#generatePrime</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#generatePrimeSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:crypto#getCipherInfo</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
@@ -1695,6 +1775,10 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:crypto#getCurves</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#getDiffieHellman</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -1723,6 +1807,18 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:crypto#pbkdf2Sync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#privateDecrypt</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#privateEncrypt</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#publicDecrypt</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -1759,6 +1855,10 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:crypto#scryptSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:crypto#secureHeapUsed</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -3107,7 +3207,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:http2">
 							<div class="inventory-heading">
 								<h3 id="node:http2"><code>node:http2</code></h3>
-								<span>1 recognized API · default export</span>
+								<span>11 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -3119,8 +3219,54 @@
 									</thead>
 									<tbody>
 										<tr>
+											<td><code class="api-name">node:http2#constants</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#sensitiveHeaders</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#getDefaultSettings</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#getPackedSettings</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:http2#getUnpackedSettings</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:http2#connect</code></td>
-											<td><span class="status stub">Shape-only stub</span></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#createServer</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#createSecureServer</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:http2#performServerHandshake</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:http2#Http2ServerRequest</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:http2#Http2ServerResponse</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 									</tbody>
 								</table>
@@ -4373,7 +4519,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:sqlite">
 							<div class="inventory-heading">
 								<h3 id="node:sqlite"><code>node:sqlite</code></h3>
-								<span>2 recognized APIs · default export</span>
+								<span>4 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -4389,7 +4535,15 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">node:sqlite#Session</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:sqlite#StatementSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:sqlite#constants</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 									</tbody>
@@ -4745,7 +4899,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:sys">
 							<div class="inventory-heading">
 								<h3 id="node:sys"><code>node:sys</code></h3>
-								<span>43 recognized APIs · default export</span>
+								<span>44 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -4863,6 +5017,12 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td>
+												<code class="api-name">node:sys#isPartialDeepStrictEqual</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:sys#markPromiseAsHandled</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
@@ -4938,6 +5098,56 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:sys#types</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+									</tbody>
+								</table>
+							</div>
+						</section>
+						<section class="inventory-group module-group" aria-labelledby="node:test">
+							<div class="inventory-heading">
+								<h3 id="node:test"><code>node:test</code></h3>
+								<span>8 recognized APIs · default export</span>
+							</div>
+							<div class="table-wrap">
+								<table>
+									<thead>
+										<tr>
+											<th>API</th>
+											<th>Status</th>
+										</tr>
+									</thead>
+									<tbody>
+										<tr>
+											<td><code class="api-name">node:test#before</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#after</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#beforeEach</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#afterEach</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#test</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#describe</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#it</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:test#suite</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 									</tbody>
@@ -5158,7 +5368,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:url">
 							<div class="inventory-heading">
 								<h3 id="node:url"><code>node:url</code></h3>
-								<span>12 recognized APIs · default export</span>
+								<span>13 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -5171,6 +5381,10 @@
 									<tbody>
 										<tr>
 											<td><code class="api-name">node:url#URL</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:url#URLPattern</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -5224,7 +5438,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:util">
 							<div class="inventory-heading">
 								<h3 id="node:util"><code>node:util</code></h3>
-								<span>43 recognized APIs · default export</span>
+								<span>44 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -5339,6 +5553,12 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:util#isDeepStrictEqual</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:util#isPartialDeepStrictEqual</code>
+											</td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -5920,7 +6140,7 @@
 						<section class="inventory-group module-group" aria-labelledby="node:zlib">
 							<div class="inventory-heading">
 								<h3 id="node:zlib"><code>node:zlib</code></h3>
-								<span>39 recognized APIs · default export</span>
+								<span>47 recognized APIs · default export</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -5965,6 +6185,14 @@
 										</tr>
 										<tr>
 											<td><code class="api-name">node:zlib#Unzip</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#ZstdCompress</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#ZstdDecompress</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
@@ -6038,6 +6266,16 @@
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">node:zlib#createZstdCompress</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td>
+												<code class="api-name">node:zlib#createZstdDecompress</code>
+											</td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
 											<td><code class="api-name">node:zlib#deflate</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
@@ -6093,6 +6331,22 @@
 											<td><code class="api-name">node:zlib#unzipSync</code></td>
 											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#zstdCompress</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#zstdCompressSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#zstdDecompress</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">node:zlib#zstdDecompressSync</code></td>
+											<td><span class="status partial">Partial implementation</span></td>
+										</tr>
 									</tbody>
 								</table>
 							</div>
@@ -6114,7 +6368,7 @@
 		</main>
 
 		<footer class="site-footer">
-			<span>Maligator <span data-version>0.1.0-alpha.36</span></span>
+			<span>Maligator <span data-version>0.1.0-alpha.37</span></span>
 			<span>Self-contained. No analytics.</span>
 		</footer>
 	</body>
