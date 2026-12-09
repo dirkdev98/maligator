@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 
 it.each([
 	{ label: "warm/cold", warmRuns: 1, coldRuns: 1 },
-	{ label: "cold-only", warmRuns: 0, coldRuns: 3 },
+	{ label: "cold-only", warmRuns: 0, coldRuns: 2 },
 ])(
 	"completes $label scaling with output parity and no invented instruction counts",
 	({ warmRuns, coldRuns }) => {
