@@ -108,6 +108,8 @@ export const HTTP_WITHOUT_WEBSOCKET_INSTALLER =
 	"mal_host_install_node_http_without_websocket";
 export const HTTP_SERVER_INSTALLER = "mal_host_install_node_http_server";
 export const ZLIB_DECODERS_INSTALLER = "mal_host_install_node_zlib_decoders";
+/** The decoders plus Zstandard's, which leaves libzstd's encoder unlinked. */
+export const ZLIB_ZSTD_DECODERS_INSTALLER = "mal_host_install_node_zlib_zstd_decoders";
 /** node:zlib without Zstandard, which is the only codec that links a C library. */
 export const ZLIB_WITHOUT_ZSTD_INSTALLER = "mal_host_install_node_zlib_without_zstd";
 export const CRYPTO_DIGESTS_INSTALLER = "mal_host_install_node_crypto_digests";

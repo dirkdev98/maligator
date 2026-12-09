@@ -256,6 +256,7 @@ const SCANNED_HOST_INSTALLERS = new Set([
 	"mal_host_install_node_stream_consumers",
 	"mal_host_install_node_zlib",
 	"mal_host_install_node_zlib_decoders",
+	"mal_host_install_node_zlib_zstd_decoders",
 	"mal_host_install_node_zlib_without_zstd",
 	"mal_host_install_node_net",
 	"mal_host_install_node_http",

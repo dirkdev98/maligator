@@ -68,6 +68,7 @@ import {
 	unsupportedHostApi,
 	ZLIB_DECODERS_INSTALLER,
 	ZLIB_WITHOUT_ZSTD_INSTALLER,
+	ZLIB_ZSTD_DECODERS_INSTALLER,
 } from "../frontend/host-modules.ts";
 import { isImportMeta, isImportMetaResolveCall } from "../frontend/import-meta.ts";
 import { linkModules } from "../frontend/linker.ts";
@@ -1482,15 +1483,18 @@ const ZLIB_DECODER_EXPORTS = new Set([
 	"constants",
 	"crc32",
 ]);
-const ZLIB_ZSTD_EXPORTS = new Set([
-	"ZstdCompress",
+const ZLIB_ZSTD_DECODER_EXPORTS = new Set([
 	"ZstdDecompress",
-	"createZstdCompress",
 	"createZstdDecompress",
-	"zstdCompress",
-	"zstdCompressSync",
 	"zstdDecompress",
 	"zstdDecompressSync",
+]);
+const ZLIB_ZSTD_EXPORTS = new Set([
+	...ZLIB_ZSTD_DECODER_EXPORTS,
+	"ZstdCompress",
+	"createZstdCompress",
+	"zstdCompress",
+	"zstdCompressSync",
 ]);
 const CRYPTO_DIGEST_EXPORTS = new Set([
 	"createHash",
@@ -1570,6 +1574,13 @@ function selectHostExportInstallers(
 			exports.every((name) => ZLIB_DECODER_EXPORTS.has(name))
 		)
 			installers.set(hostInstallerSymbol(id), ZLIB_DECODERS_INSTALLER);
+		else if (
+			id === "node:zlib" &&
+			exports.every(
+				(name) => ZLIB_DECODER_EXPORTS.has(name) || ZLIB_ZSTD_DECODER_EXPORTS.has(name),
+			)
+		)
+			installers.set(hostInstallerSymbol(id), ZLIB_ZSTD_DECODERS_INSTALLER);
 		else if (
 			id === "node:zlib" &&
 			exports.every(

@@ -52,11 +52,26 @@ function bindingReads(
 	const names = new Set<string>();
 	for (const usage of binding.usageNodes) {
 		if (usage === declaration) continue;
-		const name = readMember(usage, parents);
+		const name = readMember(usage, parents) ?? testedMember(usage, parents);
 		if (name === undefined) return null;
 		names.add(name);
 	}
 	return names;
+}
+
+/** `"name" in value` observes one export, so feature tests stay static projections. */
+function testedMember(
+	value: ESTree.Node,
+	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
+): string | undefined {
+	const test = parents.get(value);
+	return test?.type === "BinaryExpression" &&
+		test.operator === "in" &&
+		test.right === value &&
+		test.left.type === "Literal" &&
+		typeof test.left.value === "string"
+		? test.left.value
+		: undefined;
 }
 
 function requiredUses(

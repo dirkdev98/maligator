@@ -67,3 +67,14 @@ it("decodes gzip through a statically used CommonJS export", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("alpha\n");
 });
+
+it("decodes Zstandard after a feature test of a statically used CommonJS export", () => {
+	const binary = buildNativeBinary({
+		...nativeFeatures,
+		fixture: "tests/local/node-zlib-static-zstd-decoder.cjs",
+		name: "node-zlib-static-zstd-decoder",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("alpha alpha\n");
+});

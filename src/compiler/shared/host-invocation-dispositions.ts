@@ -530,6 +530,7 @@ const aliases = new Map([
 	["sys", "util"],
 	["zlib_decoders", "zlib"],
 	["zlib_without_zstd", "zlib"],
+	["zlib_zstd_decoders", "zlib"],
 ]);
 const prefix = "mal_host_install_node_";
 const reasons = new Map<string, ReadonlyMap<string, string>>();

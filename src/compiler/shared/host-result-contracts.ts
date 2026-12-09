@@ -2386,6 +2386,7 @@ export const HOST_RESULT_CONTRACTS: ReadonlyMap<
 	["mal_host_install_node_assert_strict", assertions],
 	["mal_host_install_node_zlib", zlib],
 	["mal_host_install_node_zlib_decoders", zlib],
+	["mal_host_install_node_zlib_zstd_decoders", zlib],
 	["mal_host_install_node_zlib_without_zstd", zlib],
 	["mal_host_install_node_dns", dns],
 	["mal_host_install_node_dns_promises", dnsPromises],

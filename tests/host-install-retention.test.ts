@@ -22,6 +22,7 @@ import {
 	REGEXP_INSTALLER,
 	UNICODE_NORMALIZATION_INSTALLER,
 	ZLIB_DECODERS_INSTALLER,
+	ZLIB_ZSTD_DECODERS_INSTALLER,
 } from "../src/compiler/frontend/host-modules.ts";
 import { compileEntrypoint } from "../src/compiler/pipeline/compile-program.ts";
 import {
@@ -63,6 +64,25 @@ describe("selective host exports", () => {
 		);
 		expect(installs.has(ZLIB_DECODERS_INSTALLER)).toBe(true);
 		expect(installs.has(hostInstallerSymbol("node:zlib"))).toBe(false);
+	});
+
+	it("links only the zstd decoder for a feature test before a decoder call", () => {
+		const installs = manifest(
+			`import zlib from "node:zlib";
+			if ("createZstdDecompress" in zlib) globalThis.decode = zlib.createZstdDecompress;`,
+			defaultConfig,
+		);
+		expect(installs.has(ZLIB_ZSTD_DECODERS_INSTALLER)).toBe(true);
+		expect(installs.has(hostInstallerSymbol("node:zlib"))).toBe(false);
+	});
+
+	it("links the complete module for a feature test of an encoder", () => {
+		const installs = manifest(
+			`import zlib from "node:zlib";
+			globalThis.encode = "zstdCompressSync" in zlib && zlib.gunzipSync;`,
+			defaultConfig,
+		);
+		expect(installs.has(hostInstallerSymbol("node:zlib"))).toBe(true);
 	});
 
 	it.each([
